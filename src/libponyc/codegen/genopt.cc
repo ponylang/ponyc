@@ -570,8 +570,20 @@ static void keep_gc_entry_pairs(Module &module)
   if(entries.empty())
     return;
 
-  // IPO may change the signatures of internal functions. The table preserves
-  // both original signatures until the link-time GC pass uses them.
+  // The table takes the address of both functions. That keeps LLVM from
+  // changing either one in place to fit only its current callers, for example
+  // by adding argument attributes derived from those callers, changing its
+  // signature, propagating constant arguments across calls, or replacing its
+  // returned value with poison. That matters because libponylto's
+  // OptimizeGcCalls later adds callers to the ordinary method. The table
+  // doesn't stop function specialization from cloning either function, and
+  // calls moved to a clone are outside the table. A call that function
+  // specialization moves to a clone passes the same frame: a caller with roots
+  // passes them in a frame record it fills, and a caller with no roots passes
+  // its own parent frame. The table also doesn't stop dead-argument elimination
+  // from replacing an argument that a function never uses with poison at its
+  // call sites. The libponylto passes in src/libponylto/gc_calls.cc and
+  // src/libponylto/gc_maps.cc have to handle such calls.
   auto* type = ArrayType::get(entries.front()->getType(), entries.size());
   auto* pairs = new GlobalVariable(module, type, true,
     GlobalValue::PrivateLinkage, ConstantArray::get(type, entries),

@@ -32,10 +32,14 @@ actor \nodoc\ Main
     | "transfer" => _Owner
     | "alias-order" => _AliasSender
     | "recursion" => _Recurser
+    | "wide-recursion" => _WideRecurser
     | "unwind" => _Unwinder
     | "result" => _Returner
+    | "union-result" => _UnionResult
+    | "" | "check-finalizers" => _churn(43, true)
     else
-      _churn(43, true)
+      // An unknown mode fails instead of passing by running the default churn.
+      @pony_exitcode(99)
     end
 
   fun _save(seed: U64) =>

@@ -9,6 +9,9 @@ namespace pony {
 
 bool isGcRootBorrow(const llvm::CallBase& call);
 
+// A collecting copy takes its ordinary method's parameters plus a trailing
+// pointer to its parent's frame (built by genfun_gc_target in
+// src/libponyc/codegen/genfun.c). Both passes below rely on this layout.
 class OptimizeGcCalls
   : public llvm::PassInfoMixin<OptimizeGcCalls>
 {

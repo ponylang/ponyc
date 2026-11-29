@@ -131,7 +131,9 @@ typedef struct compile_frame_t
   LLVMMetadataRef di_file;
   LLVMMetadataRef di_scope;
   struct compile_frame_t* function;
-  LLVMValueRef gc_actor;
+  // True when this function may poll for garbage collection and make
+  // collecting calls.
+  bool gc_may_collect;
   LLVMValueRef gc_parent;
   ast_t* gc_receiver;
   struct gc_liveness_t* gc_liveness;

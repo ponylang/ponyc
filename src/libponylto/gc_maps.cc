@@ -218,6 +218,11 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
           (t->isIntegerTy() && t->getIntegerBitWidth() <= 64));
       }))
       continue;
+    // Dead-argument elimination replaces the operand for the callee's parent
+    // parameter with poison when the callee never uses its parent. Such a call
+    // is skipped here, which is safe: a callee that never uses its parent can't
+    // start a collection, directly or through the calls it makes, so the call
+    // needs no map.
     auto* identity = dyn_cast<CallInst>(call->getArgOperand(last));
     if(identity == nullptr || !identity->isInlineAsm() ||
       identity->arg_size() != 1)

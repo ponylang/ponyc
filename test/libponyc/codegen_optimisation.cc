@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <codegen/genopt.h>
+#include <gc_calls.h>
 #include <heap_to_stack.h>
 
 #include "util.h"
@@ -121,6 +122,21 @@ protected:
     auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
     return (call != nullptr) && (call->getCalledFunction() != nullptr) &&
       (call->getCalledFunction()->getName() == "ponyint_gc_poll");
+  }
+
+  static bool polls_scheduler_ctx(llvm::Instruction& poll)
+  {
+    auto* scheduler = llvm::dyn_cast<llvm::CallBase>(
+      llvm::cast<llvm::CallBase>(poll).getArgOperand(0));
+    return (scheduler != nullptr) &&
+      (scheduler->getCalledFunction() != nullptr) &&
+      (scheduler->getCalledFunction()->getName() == "pony_ctx");
+  }
+
+  unsigned frame_metadata_kind()
+  {
+    return llvm::unwrap(compile->module)->getContext()
+      .getMDKindID("pony.gc.frame");
   }
 
   static bool calls_poll(llvm::BasicBlock& block)
@@ -1635,4 +1651,458 @@ TEST_F(CodegenOptimisationTest, NestedReturnedBranchesPollOnce)
   TEST_COMPILE(src);
   // Entry and the two branches of the inner `if`.
   EXPECT_EQ(3u, polls_in("Main_ref_walk_", ".gc"));
+}
+
+static const char* const copy_shapes_source =
+  "actor Main\n"
+  "  new create(env: Env) => run(3)\n"
+  "  be run(n: U64) =>\n"
+  "    let s: Spinner ref = if n > 1 then First else Second end\n"
+  "    count(n)\n"
+  "    look(n)\n"
+  "    Walker.walk(n)\n"
+  "    P.spin(n)\n"
+  "    s.spin(n)\n"
+  "    var i: U64 = 0\n"
+  "    while i < n do\n"
+  "      Array[U64]\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "  fun ref count(n: U64): U64 =>\n"
+  "    Array[U64]\n"
+  "    if n == 0 then 0 else count(n - 1) + 1 end\n"
+  "  fun look(n: U64) =>\n"
+  "    var i: U64 = 0\n"
+  "    while i < n do\n"
+  "      Array[U64]\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "class Walker\n"
+  "  fun walk(n: U64) =>\n"
+  "    var i: U64 = 0\n"
+  "    while i < n do\n"
+  "      Array[U64]\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "primitive P\n"
+  "  fun spin(n: U64) =>\n"
+  "    var i: U64 = 0\n"
+  "    while i < n do\n"
+  "      Array[U64]\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "trait Spinner\n"
+  "  fun ref spin(n: U64) =>\n"
+  "    var i: U64 = 0\n"
+  "    while i < n do\n"
+  "      Array[U64]\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "class First is Spinner\n"
+  "class Second is Spinner";
+
+TEST_F(CodegenOptimisationTest, CollectingCopyAddsOnlyTheParentFrame)
+{
+  const char* src = copy_shapes_source;
+  TEST_COMPILE(src);
+  auto module = llvm::unwrap(compile->module);
+  for(const char* method : {"Main_ref_count_", "Main_ref_look_",
+    "Walker_ref_walk_", "P_val_spin_", "First_ref_spin_", "Second_ref_spin_"})
+  {
+    SCOPED_TRACE(method);
+    EXPECT_TRUE(has_copy(method));
+  }
+  auto copies = functions_named("", ".gc");
+  size_t checked = 0;
+  for(auto* copy : copies)
+  {
+    SCOPED_TRACE(copy->getName().str());
+    ASSERT_TRUE(copy->hasFnAttribute("pony-gc-original"));
+    auto* ordinary = module->getFunction(
+      copy->getFnAttribute("pony-gc-original").getValueAsString());
+    ASSERT_NE(nullptr, ordinary);
+    EXPECT_EQ(ordinary->arg_size() + 1, copy->arg_size());
+    llvm::Argument* parent = copy->getArg(copy->arg_size() - 1);
+    for(auto& block : *copy)
+      for(auto& inst : block)
+        if(is_poll(inst))
+        {
+          checked++;
+          EXPECT_EQ(parent, llvm::cast<llvm::CallBase>(inst).getArgOperand(1));
+        }
+  }
+  EXPECT_LT(0u, checked);
+  auto dispatchers = functions_named("_ref_spin_", ".gc.dispatch");
+  ASSERT_FALSE(dispatchers.empty());
+  for(auto* dispatch : dispatchers)
+  {
+    size_t targets = 0;
+    size_t ordinary = 0;
+    for(auto& block : *dispatch)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        {
+          if(call->getCalledFunction() == nullptr)
+          {
+            // The fallback: a vtable call to the ordinary method.
+            ordinary++;
+            EXPECT_EQ(call->arg_size() + 1, dispatch->arg_size());
+          } else if(call->getCalledFunction()->getName().ends_with(".gc")) {
+            targets++;
+            EXPECT_EQ(call->getCalledFunction()->arg_size(),
+              dispatch->arg_size());
+          }
+        }
+    EXPECT_EQ(2u, targets);
+    EXPECT_EQ(1u, ordinary);
+  }
+}
+
+TEST_F(CodegenOptimisationTest, PollsTakeTheSchedulerContext)
+{
+  TEST_COMPILE(copy_shapes_source);
+  size_t polls = 0;
+  for(auto& fn : *llvm::unwrap(compile->module))
+    for(auto& block : fn)
+      for(auto& inst : block)
+        if(is_poll(inst))
+        {
+          polls++;
+          EXPECT_TRUE(polls_scheduler_ctx(inst)) << fn.getName().str();
+        }
+  EXPECT_LT(0u, polls);
+  EXPECT_LT(0u, polls_in("", ".gc"));
+}
+
+#if defined(PLATFORM_IS_LINUX) && defined(__x86_64__) && !defined(__ILP32__)
+// native_signature in src/libponyc/codegen/gengc.c allows native frame maps
+// only for functions of at most six parameters. walk's collecting copy takes
+// its receiver, n, `extra` more parameters, and the parent frame. `keep` is
+// live across each call, so each call needs a frame map or a frame record.
+static std::string frame_map_source(unsigned extra)
+{
+  std::string params;
+  std::string args;
+  for(unsigned i = 0; i < extra; i++)
+  {
+    std::string name(1, (char)('a' + i));
+    params += ", " + name + ": U64";
+    args += ", " + name;
+  }
+  std::string constants;
+  for(unsigned i = 0; i < extra; i++)
+    constants += ", " + std::to_string(i + 1);
+  return "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let keep = Array[U64]\n"
+    "    keep.push(walk(n" + constants + "))\n"
+    "  fun ref walk(n: U64" + params + "): U64 =>\n"
+    "    let keep = Array[U64]\n"
+    "    if n == 0 then return n end\n"
+    "    let r = walk(n - 1" + args + ")\n"
+    "    keep.push(r)\n"
+    "    r";
+}
+
+TEST_F(CodegenOptimisationTest, SixParameterCopyRequestsANativeFrameMap)
+{
+  std::string src = frame_map_source(3);
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  auto copies = functions_named("Main_ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_EQ(6u, copies[0]->arg_size());
+  unsigned frame_kind = frame_metadata_kind();
+  bool from_behavior = false;
+  bool from_copy = false;
+  for(auto* user : copies[0]->users())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+    {
+      if(call->getFunction() == copies[0])
+        from_copy |= call->hasMetadata(frame_kind);
+      else if(call->getFunction()->getName().starts_with("Main_tag_run"))
+        from_behavior |= call->hasMetadata(frame_kind);
+    }
+  EXPECT_TRUE(from_behavior);
+  EXPECT_TRUE(from_copy);
+}
+
+TEST_F(CodegenOptimisationTest, SevenParameterCopyRequestsNoNativeFrameMap)
+{
+  std::string src = frame_map_source(4);
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  auto copies = functions_named("Main_ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  llvm::Function* copy = copies[0];
+  EXPECT_EQ(7u, copy->arg_size());
+  unsigned frame_kind = frame_metadata_kind();
+  size_t framed_behavior_calls = 0;
+  size_t framed_self_calls = 0;
+  for(auto* user : copy->users())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+    {
+      EXPECT_FALSE(call->hasMetadata(frame_kind));
+      // Count the calls whose last argument is a frame record rather than the
+      // caller's parent (null in the behavior, the parent parameter in the
+      // copy). Without such calls, the EXPECT_FALSE above would pass without
+      // checking a call that needs a frame map.
+      llvm::Value* parent = call->getArgOperand(call->arg_size() - 1);
+      if(call->getFunction() == copy)
+      {
+        if(parent != copy->getArg(copy->arg_size() - 1))
+          framed_self_calls++;
+      } else if(call->getFunction()->getName().starts_with("Main_tag_run")) {
+        if(!llvm::isa<llvm::Constant>(parent))
+          framed_behavior_calls++;
+      }
+    }
+  EXPECT_EQ(1u, framed_behavior_calls);
+  EXPECT_EQ(1u, framed_self_calls);
+}
+
+TEST_F(CodegenOptimisationTest, SevenParameterCallerRequestsNoNativeFrameMap)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => walk(n, 1, 2, 3, 4)\n"
+    "  fun ref walk(n: U64, a: U64, b: U64, c: U64, d: U64): U64 =>\n"
+    "    let keep = Array[U64]\n"
+    "    let r = small(n)\n"
+    "    keep.push(r)\n"
+    "    r + a + b + c + d\n"
+    "  fun ref small(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  opt.release = true;
+  TEST_COMPILE(src);
+  auto callers = functions_named("Main_ref_walk_", ".gc");
+  auto callees = functions_named("Main_ref_small_", ".gc");
+  ASSERT_EQ(1u, callers.size());
+  ASSERT_EQ(1u, callees.size());
+  llvm::Function* caller = callers[0];
+  EXPECT_EQ(7u, caller->arg_size());
+  EXPECT_GE(6u, callees[0]->arg_size());
+  unsigned frame_kind = frame_metadata_kind();
+  size_t framed = 0;
+  for(auto* user : callees[0]->users())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+      if(call->getFunction() == caller)
+      {
+        EXPECT_FALSE(call->hasMetadata(frame_kind));
+        if(call->getArgOperand(call->arg_size() - 1) !=
+          caller->getArg(caller->arg_size() - 1))
+          framed++;
+      }
+  EXPECT_EQ(1u, framed);
+}
+
+TEST_F(CodegenOptimisationTest, WideRecursionCallRequestsANativeFrameMap)
+{
+  // _descend here and _WideRecurser._descend in
+  // test/midbehavior-gc/_wide_recurser.pony must take the same parameters.
+  // Whether the recursive call can use a native frame map depends on the
+  // collecting copy's parameter count (native_signature in
+  // src/libponyc/codegen/gengc.c). Change both together.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => _run()\n"
+    "  be _run() => _descend(8, 1, 2, 3)\n"
+    "  fun \\noinline\\ _descend(depth: U64, a: U64, b: U64, c: U64) =>\n"
+    "    let held = Array[U64]\n"
+    "    if depth > 0 then _descend(depth - 1, a, b, c) end\n"
+    "    held.push(depth)";
+  opt.release = true;
+  TEST_COMPILE(src);
+  auto copies = functions_named("Main_ref__descend_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_EQ(6u, copies[0]->arg_size());
+  unsigned frame_kind = frame_metadata_kind();
+  size_t requested = 0;
+  for(auto* user : copies[0]->users())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+      if(call->getFunction() == copies[0] && call->hasMetadata(frame_kind))
+        requested++;
+  EXPECT_EQ(1u, requested);
+}
+
+TEST_F(CodegenOptimisationTest, SixParameterRecursiveCallGetsANativeFrameMap)
+{
+  std::string src = frame_map_source(3);
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  DO(optimise());
+  auto module = llvm::unwrap(compile->module);
+  llvm::PassBuilder passes;
+  llvm::LoopAnalysisManager loops;
+  llvm::FunctionAnalysisManager functions;
+  llvm::CGSCCAnalysisManager sccs;
+  llvm::ModuleAnalysisManager modules;
+  passes.registerLoopAnalyses(loops);
+  passes.registerFunctionAnalyses(functions);
+  passes.registerCGSCCAnalyses(sccs);
+  passes.registerModuleAnalyses(modules);
+  passes.crossRegisterProxies(loops, functions, sccs, modules);
+  pony::LowerGcMaps().run(*module, modules);
+  auto copies = functions_named("Main_ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_EQ(6u, copies[0]->arg_size());
+  EXPECT_TRUE(copies[0]->hasGC());
+  size_t mapped = 0;
+  for(auto* user : copies[0]->users())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+      if(call->getFunction() == copies[0] &&
+        call->getOperandBundle("deopt").has_value())
+        mapped++;
+  EXPECT_EQ(1u, mapped);
+}
+
+#endif
+
+TEST_F(CodegenOptimisationTest, OnlyFieldlessActorConstructorsPoll)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    Other\n"
+    "actor Other\n"
+    "  var _count: U64 = 0\n"
+    "  new create() =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end";
+  TEST_COMPILE(src);
+  size_t fieldless = 0;
+  for(auto* fn : functions_named("Main_tag_create_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(is_poll(inst))
+        {
+          fieldless++;
+          EXPECT_TRUE(polls_scheduler_ctx(inst)) << fn->getName().str();
+        }
+  EXPECT_LT(0u, fieldless);
+  ASSERT_FALSE(functions_named("Other_tag_create_", "").empty());
+  EXPECT_EQ(0u, polls_in("Other_tag_create_", ""));
+}
+
+TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
+{
+  // test/midbehavior-gc/_union_result.pony needs a collecting copy that never
+  // polls and doesn't use its parent parameter. never_polls here has the same
+  // loop shape as never_polls there, using U64 for USize and a constant for
+  // s.size(). Change both together. If this loop starts polling, the fixture
+  // needs another such copy.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => _UnionWalker.never_polls(n, 1)\n"
+    "class _UnionWalker\n"
+    "  fun \\noinline\\ never_polls(n: U64, k: U64): (U64 | None) =>\n"
+    "    var i = n\n"
+    "    var t = k\n"
+    "    while (let j = i; j > 0) do\n"
+    "      t = t + 3\n"
+    "      i = i - 1\n"
+    "    end\n"
+    "    if t == 0 then None else t end";
+  TEST_COMPILE(src);
+  auto copies = functions_named("_UnionWalker_ref_never_polls_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_EQ(0u, polls_in("_UnionWalker_ref_never_polls_", ".gc"));
+  EXPECT_TRUE(copies[0]->getArg(copies[0]->arg_size() - 1)->use_empty());
+  size_t from_behavior = 0;
+  for(auto* user : copies[0]->users())
+    if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
+      if(call->getFunction()->getName().starts_with("Main_tag_run"))
+        from_behavior++;
+  EXPECT_EQ(1u, from_behavior);
+}
+
+TEST_F(CodegenOptimisationTest,
+  CallRewriteRedirectsOnlyCallsWhoseOrdinaryCannotAllocate)
+{
+  // The else keeps sum's ordinary method from calling None's constructor, which
+  // isn't defined in this test's module.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    Walker.sum(n)\n"
+    "    Walker.boxed(n)\n"
+    "class Walker\n"
+    "  fun \\noinline\\ sum(n: U64): U64 =>\n"
+    "    var i = n\n"
+    "    var t: U64 = 0\n"
+    "    while i > 0 do\n"
+    "      t = t + 3\n"
+    "      i = i - 1\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "    t\n"
+    "  fun \\noinline\\ boxed(n: U64): (U64 | None) =>\n"
+    "    var i = n\n"
+    "    var t: U64 = 0\n"
+    "    while i > 0 do\n"
+    "      t = t + 3\n"
+    "      i = i - 1\n"
+    "    end\n"
+    "    if t == 0 then None else t end";
+  opt.release = true;
+  TEST_COMPILE(src);
+  DO(optimise());
+  auto module = llvm::unwrap(compile->module);
+  auto called_from_behavior = [&]()
+  {
+    std::vector<std::string> names;
+    for(auto& fn : *module)
+      if(fn.getName().starts_with("Main_tag_run"))
+        for(auto& block : fn)
+          for(auto& inst : block)
+            if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+              if(auto* callee = call->getCalledFunction())
+                if(callee->getName().starts_with("Walker_"))
+                  names.push_back(callee->getName().str());
+    return names;
+  };
+  bool sum_copy_before = false;
+  for(auto& name : called_from_behavior())
+    sum_copy_before |= name.find("_sum_") != std::string::npos &&
+      llvm::StringRef(name).ends_with(".gc");
+  ASSERT_TRUE(sum_copy_before);
+  llvm::ModuleAnalysisManager analyses;
+  pony::OptimizeGcCalls(true).run(*module, analyses);
+  pony::OptimizeGcCalls().run(*module, analyses);
+  bool sum_ordinary = false;
+  bool boxed_copy = false;
+  for(auto& name : called_from_behavior())
+  {
+    bool copy = llvm::StringRef(name).ends_with(".gc");
+    if(name.find("_sum_") != std::string::npos)
+    {
+      EXPECT_FALSE(copy) << name;
+      sum_ordinary |= !copy;
+    }
+    if(name.find("_boxed_") != std::string::npos)
+    {
+      EXPECT_TRUE(copy) << name;
+      boxed_copy |= copy;
+    }
+  }
+  EXPECT_TRUE(sum_ordinary);
+  EXPECT_TRUE(boxed_copy);
 }
