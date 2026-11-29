@@ -1,14 +1,15 @@
 #include "gc_calls.h"
 
-#include <llvm/ADT/DenseMap.h>
+#include <cassert>
+#include <optional>
+
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/Analysis/ValueTracking.h>
-#include <llvm/IR/CFG.h>
+#include <llvm/IR/AttributeMask.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Module.h>
-#include <llvm/Transforms/Utils/Cloning.h>
 
 using namespace llvm;
 
@@ -79,107 +80,64 @@ static bool can_allocate(Function* root, bool early,
   return false;
 }
 
-static bool small_allocation(Value* value)
+// Also looks inside struct, array and vector constants.
+static bool contains_poison_or_undef(const Constant* value)
 {
-  auto* call = dyn_cast<CallBase>(value);
-  return call != nullptr && call->getCalledFunction() != nullptr &&
-    call->getCalledFunction()->getName() == "pony_alloc_small";
-}
-
-// Count a recursive call as one small allocation. Its path must contain
-// no other allocations, including after the call returns.
-static bool at_most_one_small_allocation(Function &f,
-  SmallPtrSetImpl<Function*>& allocation_free)
-{
-  DenseMap<BasicBlock*, unsigned> reached;
-  SmallVector<std::pair<BasicBlock*, unsigned>, 16> work{
-    {&f.getEntryBlock(), 0}};
-  while(!work.empty())
+  if(isa<UndefValue>(value))
+    return true;
+  if(auto* aggregate = dyn_cast<ConstantAggregate>(value))
   {
-    auto [bb, count] = work.pop_back_val();
-    if(reached.lookup(bb) > count)
-      continue;
-    reached[bb] = count + 1;
-    for(Instruction &inst : *bb)
-    {
-      if(auto* call = dyn_cast<CallBase>(&inst))
-      {
-        Function* callee = call->getCalledFunction();
-        if(callee == &f || small_allocation(call))
-        {
-          if(++count > 1)
-            return false;
-        } else if(callee == nullptr ||
-          (callee->getName() != "pony_ctx" &&
-           callee->getName() != "ponyint_assert_fail" &&
-           !(callee->isIntrinsic() &&
-             (!call->mayWriteToMemory() || isa<LifetimeIntrinsic>(call))) &&
-           (callee->isDeclaration() ||
-             can_allocate(callee, false, allocation_free)))) {
-          return false;
-        }
-      } else if(inst.mayWriteToMemory()) {
-        auto* store = dyn_cast<StoreInst>(&inst);
-        if(store == nullptr)
-          return false;
-        Value* dest = getUnderlyingObject(store->getPointerOperand());
-        if(!isa<AllocaInst>(dest) && !small_allocation(dest) &&
-          !small_allocation(store->getValueOperand()))
-          return false;
-      }
-    }
-    for(BasicBlock* next : successors(bb))
-      work.emplace_back(next, count);
+    for(const Use& element : aggregate->operands())
+      if(contains_poison_or_undef(cast<Constant>(element.get())))
+        return true;
   }
-  return true;
+  return false;
 }
 
-static bool guard_bounded_call(Function &collecting, Function &ordinary,
-  SmallPtrSetImpl<Function*>& allocation_free)
+static bool passes_poison_or_undef(CallInst& call, unsigned i)
 {
-  Function* room =
-    ordinary.getParent()->getFunction("ponyint_gc_has_small_room");
-  if(room == nullptr || room->isDeclaration() ||
-    collecting.hasFnAttribute("pony-gc-bounded") ||
-    !at_most_one_small_allocation(ordinary, allocation_free))
-    return false;
+  auto* operand = dyn_cast<Constant>(call.getArgOperand(i));
+  return operand != nullptr && contains_poison_or_undef(operand);
+}
 
-  LLVMContext &ctx = ordinary.getContext();
-  BasicBlock* slow = &collecting.getEntryBlock();
-  BasicBlock* entry =
-    BasicBlock::Create(ctx, "gc_check_room", &collecting, slow);
-  BasicBlock* fast = BasicBlock::Create(ctx, "gc_has_room", &collecting, slow);
-  IRBuilder<> builder(entry);
-  if(auto* scope = collecting.getSubprogram())
-    builder.SetCurrentDebugLocation(DILocation::get(ctx, scope->getLine(), 0,
-      scope));
-  CallInst* check = builder.CreateCall(room,
-    {collecting.getArg(ordinary.arg_size())});
-  check->setCallingConv(room->getCallingConv());
-  builder.CreateCondBr(check, fast, slow);
-  builder.SetInsertPoint(fast);
-  SmallVector<Value*, 8> args;
-  for(Argument &param : ordinary.args())
-    args.push_back(collecting.getArg(param.getArgNo()));
-  CallInst* call = builder.CreateCall(&ordinary, args);
-  call->setCallingConv(ordinary.getCallingConv());
-  call->setTailCallKind(CallInst::TCK_Tail);
-  if(ordinary.getReturnType()->isVoidTy())
-    builder.CreateRetVoid();
-  else
-    builder.CreateRet(call);
-  InlineFunctionInfo info;
-  InlineFunction(*check, info);
-  collecting.addFnAttr("pony-gc-bounded");
-  allocation_free.clear();
-  return true;
+struct MeaninglessArgument
+{
+  unsigned index;
+  bool poisoned;
+};
+
+// A call's argument for a parameter is meaningless when it is poison or undef,
+// also inside an aggregate constant, or when the collecting copy doesn't use
+// that parameter: once the copy doesn't use a parameter, LLVM may pass any
+// value there, and dead-argument elimination passes poison. Returns
+// std::nullopt when the call gives a meaningless argument to a parameter the
+// ordinary method uses; the call can't be redirected. Otherwise returns a list,
+// possibly empty, with one entry for each parameter the ordinary method doesn't
+// use whose argument is meaningless: the parameter's index, and whether the
+// argument is poison or undef (poisoned) or a real value the copy ignores.
+static std::optional<SmallVector<MeaninglessArgument, 2>>
+attributes_to_drop_on_redirect(CallInst& call, Function& collecting,
+  Function& ordinary)
+{
+  SmallVector<MeaninglessArgument, 2> meaningless_unused;
+  for(Argument& param : ordinary.args())
+  {
+    unsigned i = param.getArgNo();
+    bool poisoned = passes_poison_or_undef(call, i);
+    if(!poisoned && !collecting.getArg(i)->use_empty())
+      continue;
+    if(!param.use_empty())
+      return std::nullopt;
+    meaningless_unused.push_back({i, poisoned});
+  }
+  return meaningless_unused;
 }
 
 static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
   SmallPtrSetImpl<Function*>& allocation_free)
 {
   if(ordinary->isDeclaration() ||
-    ordinary->arg_size() + 2 != collecting.arg_size() ||
+    ordinary->arg_size() + 1 != collecting.arg_size() ||
     ordinary->getReturnType() != collecting.getReturnType() ||
     ordinary->getCallingConv() != collecting.getCallingConv())
     return false;
@@ -191,17 +149,52 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
     !collecting.getArg(ordinary->arg_size())->getType()->isPointerTy())
     return false;
   if(can_allocate(ordinary, early, allocation_free))
-  {
-    return !early && guard_bounded_call(collecting, *ordinary, allocation_free);
-  }
+    return false;
 
   SmallVector<CallInst*, 8> calls;
+  // strip marks each parameter the ordinary method doesn't use that some
+  // redirected call gives a meaningless argument. poisoned marks each parameter
+  // that some redirected call passes poison or undef for.
+  SmallVector<bool, 8> strip(ordinary->arg_size(), false);
+  SmallVector<bool, 8> poisoned(ordinary->arg_size(), false);
   for(User* user : collecting.users())
   {
     auto* call = dyn_cast<CallInst>(user);
-    if(call != nullptr && call->getCalledFunction() == &collecting &&
-      !call->hasOperandBundles() && !call->isMustTailCall())
-      calls.push_back(call);
+    if(call == nullptr || call->getCalledFunction() != &collecting ||
+      call->hasOperandBundles() || call->isMustTailCall())
+      continue;
+    auto meaningless_unused =
+      attributes_to_drop_on_redirect(*call, collecting, *ordinary);
+    if(!meaningless_unused.has_value())
+      continue;
+    for(const MeaninglessArgument& argument : *meaningless_unused)
+    {
+      strip[argument.index] = true;
+      if(argument.poisoned)
+        poisoned[argument.index] = true;
+    }
+    calls.push_back(call);
+  }
+
+  static const AttributeMask ub_implying =
+    AttributeFuncs::getUBImplyingAttributes();
+  for(Argument& param : ordinary->args())
+  {
+    unsigned i = param.getArgNo();
+    if(!strip[i])
+      continue;
+    assert(param.use_empty());
+    // Remove the attributes that make a meaningless argument undefined
+    // behavior, once, before redirecting any call. The ordinary method doesn't
+    // use the parameters in strip, so removing the attributes can't change what
+    // it does for its other callers. Point debug records that refer to a
+    // parameter in poisoned at poison, as dead-argument elimination does: a
+    // redirected call's argument there has no defined value. When the calls
+    // pass only real values the copy ignores, leave the debug records alone,
+    // because those values are still the arguments.
+    ordinary->removeParamAttrs(i, ub_implying);
+    if(poisoned[i] && param.isUsedByMetadata())
+      param.replaceAllUsesWith(PoisonValue::get(param.getType()));
   }
 
   for(CallInst* call : calls)

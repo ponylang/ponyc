@@ -553,10 +553,8 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
   bool collecting = func == c_m->gc_func;
   if(collecting)
   {
-    unsigned n = LLVMCountParams(func);
-    c->frame->gc_actor = (t->underlying == TK_ACTOR && m->cap == TK_REF) ?
-      LLVMGetParam(func, 0) : LLVMGetParam(func, n - 2);
-    c->frame->gc_parent = LLVMGetParam(func, n - 1);
+    c->frame->gc_may_collect = true;
+    c->frame->gc_parent = LLVMGetParam(func, LLVMCountParams(func) - 1);
     if(t->underlying != TK_ACTOR)
       c->frame->gc_receiver = set_cap_and_ephemeral(t->ast, m->cap, TK_NONE);
 
@@ -659,13 +657,12 @@ LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
     if(c->per_module_count > 0)
       codegen_switch_module(c, ((compile_type_t*)t->c_type)->module_index);
     unsigned n = LLVMCountParamTypes(cm->func_type);
-    size_t bytes = (n + 2) * sizeof(LLVMTypeRef);
+    size_t bytes = (n + 1) * sizeof(LLVMTypeRef);
     LLVMTypeRef* params = (LLVMTypeRef*)ponyint_pool_alloc_size(bytes);
     LLVMGetParamTypes(cm->func_type, params);
     params[n] = c->ptr;
-    params[n + 1] = c->ptr;
     LLVMTypeRef type = LLVMFunctionType(LLVMGetReturnType(cm->func_type),
-      params, n + 2, false);
+      params, n + 1, false);
     ponyint_pool_free_size(bytes, params);
     const char* name = genname_program_fn(m->full_name, ".gc", c->opt->strtab);
     cm->gc_func = codegen_addfun(c, name, type, true);
@@ -674,8 +671,6 @@ LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
       "pony-gc-original", sizeof("pony-gc-original") - 1, m->full_name,
       (unsigned)strlen(m->full_name));
     LLVMAddAttributeAtIndex(cm->gc_func, LLVMAttributeFunctionIndex, original);
-    LLVM_DECLARE_ATTRIBUTEREF(nonnull_attr, nonnull, 0);
-    LLVMAddAttributeAtIndex(cm->gc_func, n + 1, nonnull_attr);
     set_inline_policy(c, m, cm->gc_func);
     cm->gc_owner = t;
     cm->gc_method = m;
@@ -720,7 +715,7 @@ static bool genfun_be(compile_t* c, reach_type_t* t, reach_method_t* m)
     false);
   c->frame->reach_method = m;
   name_params(c, t, m, c_m->func_handler);
-  c->frame->gc_actor = LLVMGetParam(c_m->func_handler, 0);
+  c->frame->gc_may_collect = true;
 
   LLVMValueRef value = gen_expr(c, body);
 
@@ -822,7 +817,7 @@ static bool genfun_newbe(compile_t* c, reach_type_t* t, reach_method_t* m)
   c->frame->reach_method = m;
   name_params(c, t, m, c_m->func_handler);
   if(t->field_count == 0)
-    c->frame->gc_actor = LLVMGetParam(c_m->func_handler, 0);
+    c->frame->gc_may_collect = true;
 
   LLVMValueRef value = gen_expr(c, body);
 

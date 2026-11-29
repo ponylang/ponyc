@@ -507,7 +507,7 @@ static bool collect_roots(compile_t* c, ast_t* site, bool loop_poll,
   stack_root_t** roots)
 {
   compile_frame_t* f = c->frame->function;
-  if(f->gc_actor == NULL)
+  if(!f->gc_may_collect)
     return false;
   ast_t* method = f->reify->ast;
   ast_t* body = ast_childidx(method, 7);
@@ -635,12 +635,12 @@ static void trace_value(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   gentrace(c, ctx, value, value, type, type);
 }
 
-static void finish_with_roots(compile_t* c, LLVMValueRef ctx,
+static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,
   stack_root_t* roots)
 {
   if(roots == NULL)
   {
-    gencall_runtime(c, "ponyint_gc_finish", &ctx, 1, "");
+    gencall_runtime(c, "ponyint_gc_finish", &trace_ctx, 1, "");
     return;
   }
 
@@ -652,7 +652,7 @@ static void finish_with_roots(compile_t* c, LLVMValueRef ctx,
   size_t args_size = n * sizeof(LLVMValueRef);
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(args_size);
   params[0] = c->ptr;
-  args[0] = ctx;
+  args[0] = trace_ctx;
   unsigned i = 1;
   for(stack_root_t* r = roots; r != NULL; r = r->next, i++)
   {
@@ -693,15 +693,15 @@ static void finish_with_roots(compile_t* c, LLVMValueRef ctx,
 static void emit_poll(compile_t* c, stack_root_t* roots)
 {
   compile_frame_t* f = c->frame->function;
-  LLVMValueRef args[] = {f->gc_actor,
+  LLVMValueRef args[] = {codegen_ctx(c),
     f->gc_parent != NULL ? f->gc_parent : LLVMConstNull(c->ptr)};
-  LLVMValueRef ctx = gencall_runtime(c, "ponyint_gc_poll", args, 2, "");
+  LLVMValueRef trace_ctx = gencall_runtime(c, "ponyint_gc_poll", args, 2, "");
   LLVMBasicBlockRef marking = codegen_block(c, "gc_trace");
   LLVMBasicBlockRef resume = codegen_block(c, "gc_resume");
-  LLVMBuildCondBr(c->builder, LLVMBuildIsNotNull(c->builder, ctx, ""),
+  LLVMBuildCondBr(c->builder, LLVMBuildIsNotNull(c->builder, trace_ctx, ""),
     marking, resume);
   LLVMPositionBuilderAtEnd(c->builder, marking);
-  finish_with_roots(c, ctx, roots);
+  finish_with_roots(c, trace_ctx, roots);
   LLVMBuildBr(c->builder, resume);
   LLVMPositionBuilderAtEnd(c->builder, resume);
 }
@@ -1230,7 +1230,7 @@ static bool routes_only_to_recursive(compile_t* c, reach_type_t* t,
 LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   reach_method_t* m, LLVMValueRef* args, unsigned n)
 {
-  if(c->frame->function->gc_actor == NULL ||
+  if(!c->frame->function->gc_may_collect ||
     !gencall_gc_routable(site, t, m) || contains_local(site) ||
     (gencall_is_concrete(t) && !gengc_method_has_copy(c, t, m)))
     return NULL;
@@ -1252,20 +1252,20 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
     free_roots(roots);
     return NULL;
   }
+  pony_assert(LLVMCountParamTypes(LLVMGlobalGetValueType(target)) == n + 1);
   compile_frame_t* f = c->frame->function;
   pony_assert(!f->gc_entry_declined);
   LLVMValueRef parent = f->gc_parent != NULL ? f->gc_parent :
     LLVMConstNull(c->ptr);
-  size_t bytes = (n + 2) * sizeof(LLVMValueRef);
+  size_t bytes = (n + 1) * sizeof(LLVMValueRef);
   LLVMValueRef* values = (LLVMValueRef*)ponyint_pool_alloc_size(bytes);
   memcpy(values, args, n * sizeof(LLVMValueRef));
-  values[n] = f->gc_actor;
   LLVMMetadataRef layout = NULL;
   LLVMValueRef storage = NULL;
-  values[n + 1] = caller_frame(c, parent, roots, &layout, target, &storage);
+  values[n] = caller_frame(c, parent, roots, &layout, target, &storage);
   free_roots(roots);
   LLVMValueRef result = codegen_call(c, LLVMGlobalGetValueType(target),
-    target, values, n + 2, true);
+    target, values, n + 1, true);
   if(f->gc_recursive_copy && routes_only_to_recursive(c, t, m))
     f->gc_recursive_result = result;
   if(storage != NULL)

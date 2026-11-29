@@ -180,33 +180,31 @@ static bool has_shared_objects(gc_t* gc)
   return false;
 }
 
-static PONY_NOINLINE pony_ctx_t* begin_mark(pony_actor_t* actor,
+static PONY_NOINLINE pony_ctx_t* begin_mark(pony_ctx_t* scheduler_ctx,
   gc_frame_t* frame)
 {
-  pony_ctx_t* ctx = pony_ctx();
-  if(actor != ctx->current)
-    return NULL;
-
+  pony_actor_t* actor = scheduler_ctx->current;
   int saved_errno = errno;
 #ifdef PLATFORM_IS_WINDOWS
   DWORD saved_error = GetLastError();
 #endif
 #ifdef USE_RUNTIMESTATS
-  uint64_t elapsed = ponyint_sched_cpu_used(ctx);
+  uint64_t elapsed = ponyint_sched_cpu_used(scheduler_ctx);
   actor->actorstats.app_cpu += elapsed;
-  ctx->schedulerstats.actor_app_cpu += elapsed;
+  scheduler_ctx->schedulerstats.actor_app_cpu += elapsed;
 #endif
   TRACING_ACTOR_GC_START(actor);
   TRACING_ACTOR_GC_MARK_START(actor);
-  if(ctx->trace_object != NULL || ctx->stack != NULL ||
-    ctx->msg_target != NULL || ponyint_actormap_size(&ctx->acquire) != 0)
+  if(scheduler_ctx->trace_object != NULL || scheduler_ctx->stack != NULL ||
+    scheduler_ctx->msg_target != NULL ||
+    ponyint_actormap_size(&scheduler_ctx->acquire) != 0)
   {
     TRACING_ACTOR_GC_MARK_END(actor);
     TRACING_ACTOR_GC_END(actor);
 #ifdef USE_RUNTIMESTATS
-    elapsed = ponyint_sched_cpu_used(ctx);
+    elapsed = ponyint_sched_cpu_used(scheduler_ctx);
     actor->actorstats.gc_mark_cpu += elapsed;
-    ctx->schedulerstats.actor_gc_mark_cpu += elapsed;
+    scheduler_ctx->schedulerstats.actor_gc_mark_cpu += elapsed;
 #endif
     errno = saved_errno;
 #ifdef PLATFORM_IS_WINDOWS
@@ -216,7 +214,7 @@ static PONY_NOINLINE pony_ctx_t* begin_mark(pony_actor_t* actor,
   }
   local_mark_t* mark = POOL_ALLOC(local_mark_t);
   memset(mark, 0, sizeof(*mark));
-  mark->scheduler_ctx = ctx;
+  mark->scheduler_ctx = scheduler_ctx;
   mark->saved_errno = saved_errno;
 #ifdef PLATFORM_IS_WINDOWS
   mark->saved_error = saved_error;
@@ -239,22 +237,23 @@ static PONY_NOINLINE pony_ctx_t* begin_mark(pony_actor_t* actor,
   return &mark->ctx;
 }
 
-// The LTO pass introduces calls to this predicate after runtime inlining.
-#ifdef __clang__
-__attribute__((used))
-#endif
-PONY_API bool ponyint_gc_has_small_room(pony_actor_t* actor)
+// scheduler_ctx must be the calling thread's scheduler context, the value
+// pony_ctx() returns, not a trace context.
+// May start a collection of the running actor, scheduler_ctx->current, which
+// must be non-NULL. frame is the calling collecting copy's parent frame, or
+// NULL when the caller has no parent frame. Returns the trace context when it
+// begins marking, or NULL. When the result is non-NULL, the caller traces its
+// roots into it and then calls ponyint_gc_finish.
+PONY_API pony_ctx_t* ponyint_gc_poll(pony_ctx_t* scheduler_ctx,
+  gc_frame_t* frame)
 {
-  return actor != NULL && actor->heap.used <= actor->heap.next_gc &&
-    HEAP_MAX <= actor->heap.next_gc - actor->heap.used;
-}
-
-PONY_API pony_ctx_t* ponyint_gc_poll(pony_actor_t* actor, gc_frame_t* frame)
-{
-  if(actor == NULL || actor->heap.used <= actor->heap.next_gc ||
-    actor->gc_native_alias || actor->gc_wait_finaliser)
+  pony_assert(scheduler_ctx == pony_ctx());
+  pony_assert(scheduler_ctx->current != NULL);
+  pony_actor_t* actor = scheduler_ctx->current;
+  if(actor->heap.used <= actor->heap.next_gc || actor->gc_native_alias ||
+    actor->gc_wait_finaliser)
     return NULL;
-  return begin_mark(actor, frame);
+  return begin_mark(scheduler_ctx, frame);
 }
 
 // True when this mark reached p through a readable reference to the object

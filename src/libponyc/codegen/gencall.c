@@ -461,7 +461,7 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
 
   LLVMTypeRef ordinary = ((compile_method_t*)m->c_method)->func_type;
   unsigned n = LLVMCountParamTypes(ordinary);
-  size_t bytes = (n + 2) * sizeof(LLVMValueRef);
+  size_t bytes = (n + 1) * sizeof(LLVMValueRef);
   LLVMValueRef* args = NULL;
   LLVMValueRef dispatch = NULL;
   LLVMBasicBlockRef caller = LLVMGetInsertBlock(c->builder);
@@ -475,6 +475,7 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
       continue;
     LLVMValueRef target = genfun_gc_target(c, sub, concrete);
     LLVMTypeRef type = LLVMGlobalGetValueType(target);
+    pony_assert(LLVMCountParamTypes(type) == n + 1);
     if(fun == NULL)
     {
       fun = codegen_addfun(c, name, type, true);
@@ -495,7 +496,7 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
     LLVMBasicBlockRef branch = codegen_block(c, "collecting");
     LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
     LLVMPositionBuilderAtEnd(c->builder, branch);
-    return_call(c, codegen_call(c, type, target, args, n + 2, true));
+    return_call(c, codegen_call(c, type, target, args, n + 1, true));
   }
   if(fun != NULL)
   {
