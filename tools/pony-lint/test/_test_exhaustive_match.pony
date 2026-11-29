@@ -171,3 +171,123 @@ class \nodoc\ _TestExhaustiveMatchMetadata is UnitTest
     else
       h.fail("default_status should be RuleOn")
     end
+
+primitive \nodoc\ _ExhaustiveMatchDiags
+  """
+  Helper: compile `source` to the expr pass and collect the exhaustive-match
+  diagnostics for its file, or fail the test.
+  """
+  fun apply(h: TestHelper, source: String val)
+    : (Array[lint.Diagnostic val] val | None)
+  =>
+    try
+      (let program, let sf) =
+        _ASTTestHelper.compile(h, source where pass = ast.PassExpr)?
+      match program.module()
+      | let pkg: ast.Module val =>
+        match pkg.file()
+        | let mod: ast.SourceFile val =>
+          return _CollectRuleDiags(mod, sf, lint.ExhaustiveMatch)
+        end
+      end
+      h.fail("no module")
+    else
+      h.fail("compilation failed")
+    end
+    None
+
+class \nodoc\ _TestExhaustiveMatchOnlyForProvider is UnitTest
+  """
+  A match in a trait's method that would be exhaustive only for a class that
+  provides the trait, where `v()` is the class's U8, is not reported: the
+  match is checked as written in the trait, where `v()` can be a String.
+  """
+  fun name(): String => "ExhaustiveMatch: exhaustive only for a provider"
+  fun exclusion_group(): String => "ast-compile"
+
+  fun apply(h: TestHelper) =>
+    let source: String val =
+      "trait T\n" +
+      "  fun v(): (U8 | String)\n" +
+      "\n" +
+      "  fun f(): None =>\n" +
+      "    match v()\n" +
+      "    | let u: U8 => None\n" +
+      "    end\n" +
+      "\n" +
+      "class C is T\n" +
+      "  new create() => None\n" +
+      "  fun v(): U8 => 1\n"
+    match _ExhaustiveMatchDiags(h, source)
+    | let diags: Array[lint.Diagnostic val] val =>
+      h.assert_eq[USize](0, diags.size())
+    end
+
+class \nodoc\ _TestExhaustiveMatchLiteralOnlyForProvider is UnitTest
+  """
+  A match in an object literal in a trait's method, which would be exhaustive
+  only for a class that provides the trait, is not reported: the literal is
+  checked as written in the trait.
+  """
+  fun name(): String => "ExhaustiveMatch: literal exhaustive only for provider"
+  fun exclusion_group(): String => "ast-compile"
+
+  fun apply(h: TestHelper) =>
+    let source: String val =
+      "interface Runner\n" +
+      "  fun apply(): None\n" +
+      "\n" +
+      "trait T\n" +
+      "  fun v(): (U8 | String)\n" +
+      "\n" +
+      "  fun mk(): Runner val =>\n" +
+      "    let x = v()\n" +
+      "    object val is Runner\n" +
+      "      fun apply(): None =>\n" +
+      "        match x\n" +
+      "        | let u: U8 => None\n" +
+      "        end\n" +
+      "    end\n" +
+      "\n" +
+      "class C is T\n" +
+      "  new create() => None\n" +
+      "  fun v(): U8 => 1\n"
+    match _ExhaustiveMatchDiags(h, source)
+    | let diags: Array[lint.Diagnostic val] val =>
+      h.assert_eq[USize](0, diags.size())
+    end
+
+class \nodoc\ _TestExhaustiveMatchOwnMethodBesideTrait is UnitTest
+  """
+  A class's own exhaustive, unannotated match is still reported when the class
+  also inherits a method from a trait in the same file.
+  """
+  fun name(): String => "ExhaustiveMatch: own method beside inherited method"
+  fun exclusion_group(): String => "ast-compile"
+
+  fun apply(h: TestHelper) =>
+    let source: String val =
+      "trait T\n" +
+      "  fun v(): (U8 | String)\n" +
+      "\n" +
+      "  fun f(): None =>\n" +
+      "    match v()\n" +
+      "    | let u: U8 => None\n" +
+      "    end\n" +
+      "\n" +
+      "class C is T\n" +
+      "  new create() => None\n" +
+      "  fun v(): U8 => 1\n" +
+      "  fun g(): None =>\n" +
+      "    match v()\n" +
+      "    | let u: U8 => None\n" +
+      "    end\n"
+    match _ExhaustiveMatchDiags(h, source)
+    | let diags: Array[lint.Diagnostic val] val =>
+      h.assert_eq[USize](1, diags.size())
+      try
+        h.assert_eq[USize](13, diags(0)?.line)
+      else
+        h.fail("could not access diagnostic")
+      end
+    end

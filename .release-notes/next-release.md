@@ -560,7 +560,7 @@ pony-mutate ./myapp
 
 Use `--format=json` to print a Stryker JSON report, or `--json-file=report.json` to write one alongside the terminal report. JSON reports include source contents, so the original source files must remain readable as UTF-8 text at their recorded paths. Reports are also written when no mutants are selected or covered.
 
-In generic types and methods, the same mutation uses one ID across instantiations of the same implementing type definition. Default methods inherited by different implementing types have separate mutant IDs for each implementing type. The `shared` field in `.mutants.json` marks sites in generic code, even when only one instantiation is compiled. Coverage is recorded separately for each replacement and only when an instantiation that supports it runs. For example, running a floating-point instantiation does not mark an integer-only complement replacement as covered, so `pony-mutate` reports no coverage for that replacement unless an integer instantiation runs.
+In generic types and methods, the same mutation uses one ID across instantiations of the same implementing type definition. A default method has one set of mutant IDs, shared by every type that inherits it, because its code is written once, in its trait or interface. The `shared` field in `.mutants.json` is `true` for sites in generic code, even when only one instantiation is compiled, and for sites in a trait's or interface's default method body. Coverage is recorded separately for each replacement and only when an instantiation that supports it runs. For example, running a floating-point instantiation does not mark an integer-only complement replacement as covered, so `pony-mutate` reports no coverage for that replacement unless an integer instantiation runs.
 
 ## Fix SkipBits encoding the wrong number of padding bits for counts above 255
 
@@ -730,8 +730,6 @@ The same kind of name clash caused other failures, which are also fixed:
 - The compiler could crash with an assertion failure in `is_nominal_sub_structural` when the type parameter was passed on through an intermediate trait.
 - The compiler could hang on an object literal inside a generic method when the object literal provided a trait whose generic method had a type parameter with the same name as the enclosing method's.
 
-In tools built on the `pony_compiler` library, some type parameters now have generated names that start with `$m$`: those of methods inherited from a trait or interface, those of methods and lambdas declared inside such a method, and the copies of these type parameters that an object literal written inside such a method gets. `AST.nice_name()` returns the name written in the source.
-
 Other problems with generic methods are also fixed:
 
 - An `iftype` condition or specialization guard in a trait's generic default method that mentions the method's own type parameter, such as `iftype B <: Comparable[B] val`, was rejected with `type argument is outside its constraint` in every type that inherited the method.
@@ -782,3 +780,630 @@ Some output now comes in a different order for the final link, which is the only
 
 If `ponyc` is killed with SIGKILL, the compiler is killed with it on Linux and FreeBSD. On macOS, OpenBSD, and DragonFly, the compiler runs to the end, then removes the link's temporary files and exits without linking.
 
+## Fix names in inherited default methods resolving in the inheriting type's scope
+
+When a type inherited a default method from a trait, names in the method's body could resolve to declarations visible from the inheriting type instead of the ones visible where the method is written. In this program, `Bar`'s type parameter `Helper` took the place of `lib`'s primitive `Helper` in `make()` as `Bar` inherits it:
+
+```pony
+// main.pony
+use l = "lib"
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Bar[Wrap].make())
+
+primitive Wrap
+  fun name(): String => "WRAP (captured!)"
+
+class Bar[Helper: Wrap] is l.Foo
+```
+
+```pony
+// lib/lib.pony
+trait Foo
+  fun make(): String => Helper.name()
+
+primitive Helper
+  fun name(): String => "helper"
+```
+
+The program printed `WRAP (captured!)`. It now prints `helper`. Names in an inherited default method now resolve where the method is written. This fixes issues #6710, #6711, #6725, and #6729.
+
+## Fix several compiler crashes and false errors
+
+These programs crashed the compiler, were rejected with errors they should not have had, or crashed at run time:
+
+- A class that defined its own body for a method that two of its traits gave default bodies, each declaring a local, was rejected with an unrelated error: `Local variable s is not assigned a value in all code paths`. It now compiles and uses the class's body. This fixes issue #6722.
+- Overriding one of a trait's guarded specializations, which this release adds (see "Preserve inherited `iftype` specializations when composing traits"), also works when the override writes the guard differently from the trait, for example as a union with its members in the other order, or through a type alias. The override is used both on the class and through the trait. This fixes issue #6728.
+- The compiler failed an assertion when an object literal provided an intersection of traits or interfaces declared after the literal, including through an alias of the intersection. This now compiles. This fixes issue #6731.
+- Two traits that declared the same generic method with different type parameter names got a `clashing definitions` error. The type parameters now match by position. This fixes issue #6733.
+- The compiler segfaulted when an object literal inherited a trait method that calls a method on a value narrowed by `iftype`. This now compiles. This fixes issue #6735.
+- A generic trait method got the wrong type argument when an object literal inside the method provided the same trait. The program compiled, then segfaulted when it called the method on an object made from the literal. The call now uses the type argument given in that call. This fixes issue #6736.
+
+## Fix object literals and lambdas in trait default methods
+
+Object literals and lambdas written in a trait's default methods crashed the compiler or failed to compile in these cases:
+
+- The literal's type grows with each use, such as a literal of `T[Array[A] val]` inside `T[A]`. One such program failed with `can't find definition of 'A'`.
+- The literal captures `this`.
+- The literal provides the trait it is written in.
+- Two traits build each other's literals.
+
+These now compile. A program that keeps calling methods whose types grow without limit still gets the compiler's maximum type instantiation depth error.
+
+## Fix generic code instantiated with unions
+
+A program that called a generic method returning `(A | B)` with `U8` for both `A` and `B` did not finish compiling: the compiler was still running when it was stopped after 10 minutes. The union of a type with itself is now that type, and the program compiles.
+
+A method of `Foo[A]` that returns a `Foo[(A | None)]`, called again on its result, failed with `reached the maximum type instantiation depth`. `Foo[((A | None) | None)]` is now the same type as `Foo[(A | None)]`, so the program compiles.
+
+## Fix debug info for inherited methods
+
+Debug info for a method a type inherits from a trait named the inheriting type's file. It now names the file and line of the trait method whose body it has. This affects what a debugger shows when it steps into an inherited method.
+
+## Fix errors in a trait's code being reported again for each inheriting type
+
+An error in a trait's code is now reported once, where it is written. Before, it was reported once for the trait and again for each type that inherited the code. This fixes issue #6724.
+
+For example, a trait method with a `try` that can never error, inherited by two classes, produced 3 `try expression never results in an error` errors. It now produces 1. A bad default argument in a trait method, inherited by two classes and called through both, produced 5 errors. It now produces 1:
+
+```
+Error:
+main.pony:2:17: default argument is not a subtype of the parameter type
+  fun f(x: U8 = "s"): U8 => x
+                ^
+```
+
+Some errors in a trait's code happen only for one inheriting type. Such an error now carries a note naming the method, the type, and the trait. Here `C1` replaces `g()` with one that sends nothing, and `C2` keeps `Foo`'s `g()`, which creates an actor:
+
+```pony
+actor Pinger
+  be ping() => None
+
+trait Foo
+  fun g() => Pinger
+  fun _final() => g()
+
+class C1 is Foo
+  new create() => None
+  fun g() => None
+
+class C2 is Foo
+  new create() => None
+
+actor Main
+  new create(env: Env) =>
+    C1
+    C2
+```
+
+The error now ends with a note that names `C2`:
+
+```
+Error:
+main.pony:6:3: _final cannot create actors or send messages
+  fun _final() => g()
+  ^
+    Info:
+    main.pony:6:20: a message can be sent here
+      fun _final() => g()
+                       ^
+    main.pony:12:13: in method '_final' inherited by C2 from Foo
+    class C2 is Foo
+                ^
+```
+
+## Fix compiler crash on a default argument that uses itself
+
+A default argument that needs itself through other default arguments crashed the compiler:
+
+```pony
+primitive P
+  fun f(x: U8 = P.g()): U8 => x
+  fun g(y: U8 = P.f()): U8 => y
+
+actor Main
+  new create(env: Env) => env.out.print(P.f(3).string())
+```
+
+It now reports `default argument of parameter 'x' of 'P.f' uses itself through default arguments`.
+
+## Fix numeric literals typed by an intersection with one machine word type
+
+A numeric literal assigned to an intersection that holds one machine word type was rejected with `Multiple possible types for literal`:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let x: (U8 & Stringable val) = 3
+    env.out.print(x.string())
+```
+
+The literal is now a `U8`, and the program prints `3`.
+
+## Fix compiler crash on a call through a type parameter whose constraint has a wider result type
+
+The compiler failed an assertion while generating code for this program. `G[A]` calls `get()` through its type parameter, whose constraint declares `get(): (U64 | None)`, and the type argument `Hi`'s `get()` returns the narrower `U64`:
+
+```pony
+interface HasGet
+  fun get(): (U64 | None)
+
+class Hi
+  new create() => None
+  fun get(): U64 => 7
+
+class G[A: HasGet box]
+  fun f(x: A): String =>
+    let v: (U64 | None) = x.get()
+    v.string()
+
+  fun g(x: A): String =>
+    match x.get()
+    | let n: U64 => "u64 " + n.string()
+    | None => "none"
+    end
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(G[Hi].f(Hi))
+    env.out.print(G[Hi].g(Hi))
+```
+
+It now compiles and prints `7` and `u64 7`.
+
+## Fix `_final` rejected for calling a generic method whose sending branch can't run
+
+A `_final` that called a generic method with a fixed type argument was rejected with `_final cannot create actors or send messages` when the method had a branch that might send a message, even if that branch can't run for that type argument. Here `g()`'s `iftype` branch can't run for `G[U8]`:
+
+```pony
+interface Pinger
+  fun ping()
+
+class Quiet is Pinger
+  fun ping() => None
+
+class G[A: Any val]
+  new create() => None
+  fun g(p: Pinger box) =>
+    iftype A <: String then p.ping() end
+
+class C
+  let _p: Quiet = Quiet
+  new create() => None
+  fun _final() => G[U8].g(_p)
+
+actor Main
+  new create(env: Env) =>
+    C
+    env.out.print("ok")
+```
+
+This now compiles and prints `ok`.
+
+## Calls on `this` in a trait's default methods use the trait's declared types
+
+Inside a trait's default method, a call on `this` now has the result type the trait declares, in every type that inherits the method. Before, in a class that overrode the called method with a narrower result type, the call had the class's narrower type. This changes which branch an `iftype` takes and which type argument a generic method gets.
+
+```pony
+primitive Name
+  fun apply[X](x: X): String =>
+    iftype X <: U64 then "u64" else "other" end
+
+trait T
+  fun get(): (U64 | None) => None
+  fun label(): String => Name(get())
+
+class C is T
+  new create() => None
+  fun get(): U64 => 1
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(C.label())
+```
+
+This printed `u64`. It now prints `other`, because `get()` in `label()` has the type `(U64 | None)`. To work with the narrower type, match on the value:
+
+```pony
+trait T
+  fun get(): (U64 | None) => None
+  fun label(): String =>
+    match get()
+    | let n: U64 => Name(n)
+    | None => Name(None)
+    end
+```
+
+This prints `u64`.
+
+Some trait code that 0.78.2 rejected now compiles. This program was rejected with `right side must be a subtype of left side`, because `v` got `C`'s type `U8`. It now prints `ok`:
+
+```pony
+trait Foo
+  fun mk(): (U8 | None)
+  fun f(): String =>
+    var v = mk()
+    v = None
+    "ok"
+
+class C is Foo
+  new create() => None
+  fun mk(): U8 => 3
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(C.f())
+```
+
+## Reject a trait's default `_final` that calls a sending method through a local, `if`, or tuple holding `this`
+
+A trait's default `_final` can be rejected where 0.78.2 accepted it. When the compiler checks whether a `_final` can create actors or send messages, it uses the inheriting type for `this`. A `let` or `var` bound to `this`, an `if` whose branches are `this`, and a tuple that holds `this` have the trait's type, so a call through them is checked as a call on the trait. This program compiled on 0.78.2 and is now rejected with `_final cannot create actors or send messages`. Call through `this` directly instead.
+
+Before:
+
+```pony
+actor Pinger
+  be ping() => None
+
+trait Foo
+  fun g() => Pinger
+  fun _final() =>
+    var me = this
+    me.g()
+
+class C is Foo
+  new create() => None
+  fun g() => None
+
+actor Main
+  new create(env: Env) =>
+    C
+    env.out.print("ok")
+```
+
+After:
+
+```pony
+trait Foo
+  fun g() => Pinger
+  fun _final() =>
+    this.g()
+```
+
+## A struct can no longer take a trait's default method that binds `this` to a local or partially applies a method on it
+
+A trait's default method is now checked once, in the trait, where `this` has the trait's type. A local bound to `this`, `let` or `var`, holds `this` as a value of the trait's type, and so does the object a partial application on `this` makes, such as `this~g()`. A struct is not a subtype of the traits it provides, so a struct that provides the trait can no longer take such a method. This program compiled on 0.78.2 and printed `n`:
+
+```pony
+trait T
+  fun n(): String => "n"
+  fun f(): String =>
+    let x = this
+    x.n()
+
+struct S is T
+  new create() => None
+
+actor Main
+  new create(env: Env) => env.out.print(S.f())
+```
+
+It is now rejected with `a struct can't inherit a method that uses 'this' as a value` at `this` in `f()`. Call the method on `this` directly instead:
+
+```pony
+trait T
+  fun n(): String => "n"
+  fun f(): String => this.n()
+```
+
+This program, with a partial application, compiled on 0.78.2 and printed `7`:
+
+```pony
+trait T
+  fun g(): U8 => 7
+  fun ref f(): U8 =>
+    let l = this~g()
+    l()
+
+struct S is T
+  new create() => None
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(S.f().string())
+```
+
+It is now rejected with `a struct can't inherit a method that uses 'this' as a value` at `this` in `f()`. Give the struct its own method, which compiles and prints `7`:
+
+```pony
+struct S is T
+  new create() => None
+  fun ref f(): U8 =>
+    let l = this~g()
+    l()
+```
+
+A default method that uses `this` only to call methods on it, directly or through a chain such as `this.>g().h()`, or that compares it with `is`, `isnt`, or `digestof`, still works in a struct. The other uses of `this` as a value, such as returning it, storing it in a field, or passing it as an argument, were already errors in a struct on 0.78.2. They are now reported at `this` in the trait's method, with the message `a struct can't inherit a method that uses 'this' as a value` and a note naming the struct, once for each struct that takes the method.
+
+## Calls in a trait's default methods use the trait's default arguments
+
+Inside a trait's default method, a call that leaves out an argument now uses the default argument the trait declares, even in a class that overrides the called method with a different default. A call through a value typed as the trait already used the trait's default on 0.78.2.
+
+```pony
+trait T
+  fun foo(x: String = "trait"): String
+  fun bar(): String => foo()
+
+class C is T
+  new create() => None
+  fun foo(x: String = "class"): String => x
+
+actor Main
+  new create(env: Env) =>
+    let t: T = C
+    env.out.print(t.foo() + " " + C.bar())
+```
+
+This printed `trait class`. It now prints `trait trait`. To keep the class's default, pass the argument, or override the calling method in the class:
+
+```pony
+class C is T
+  new create() => None
+  fun foo(x: String = "class"): String => x
+  fun bar(): String => foo()
+```
+
+This prints `trait class`.
+
+## Reject inheriting a default method from a trait provided with two sets of type arguments
+
+A type that provides one trait twice with different type arguments, and takes a default method from that trait without defining the method itself, is now rejected. On 0.78.2 it compiled, and when the method's body used the type arguments, which ones it used depended on the order of the provides list:
+
+```pony
+primitive Name
+  fun apply[X](): String =>
+    iftype X <: U8 then "u8" else "other" end
+
+trait T[A: Any val]
+  fun label(): String => Name[A]()
+
+trait S1 is T[U8]
+trait S2 is T[String]
+
+class C1 is (S1 & S2)
+  new create() => None
+
+class C2 is (S2 & S1)
+  new create() => None
+
+actor Main
+  new create(env: Env) => env.out.print(C1.label() + C2.label())
+```
+
+This printed `u8other`. It is now rejected with `C1 can't take T's method 'label' under two sets of type arguments, T[U8 val] and T[String val]`, with notes `T[U8 val] comes from here` and `T[String val] comes from here` at the two provides entries, and `the method is here; giving C1 its own 'label' resolves this`. `C2` gets the same error.
+
+The error is reported whether or not the method's body uses the type arguments, so a method such as `fun name(): String => "n"` in `T` is also rejected. Give the type its own method:
+
+```pony
+class C1 is (S1 & S2)
+  new create() => None
+  fun label(): String => Name[U8]()
+
+class C2 is (S2 & S1)
+  new create() => None
+  fun label(): String => Name[String]()
+```
+
+## `use` aliases in a trait's file no longer leak into inheriting types' files
+
+A `use` alias in a trait's file was visible in the file of a class that inherited from the trait. It no longer is. Code that relied on the leaked alias now fails with `can't find declaration of`. Add the `use` to the file that names the alias.
+
+Before:
+
+```pony
+// lib/lib.pony
+use u = "../ua"
+
+trait Foo
+  fun make(): String => u.Thing.name()
+```
+
+```pony
+// main.pony
+use l = "lib"
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Bar.make())
+    env.out.print(u.Thing.name())
+
+class Bar is l.Foo
+```
+
+After:
+
+```pony
+// main.pony
+use l = "lib"
+use u = "ua"
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Bar.make())
+    env.out.print(u.Thing.name())
+
+class Bar is l.Foo
+```
+
+## Object literals and lambdas in trait methods that capture nothing are one type
+
+An object literal or lambda written in a trait method that captures nothing is now one type wherever the method is inherited. This changes the results of `is` and `digestof` for these objects.
+
+```pony
+trait T
+  fun n(): String => "n"
+  fun m(): T val => object val is T end
+
+class C1 is T
+  new create() => None
+
+class C2 is T
+  new create() => None
+
+actor Main
+  new create(env: Env) =>
+    env.out.print((C1.m() is C2.m()).string() + " "
+      + (C1.m() is C1.m()).string() + " "
+      + (C1.m().m() is C2.m().m()).string() + " "
+      + (C1.m() is C1.m().m()).string())
+```
+
+This printed `false true true false`. It now prints `true true true true`.
+
+The same holds for a lambda whose type comes from the method it is passed to:
+
+```pony
+trait T
+  fun app(f: {(U64): U64} val): {(U64): U64} val => f
+  fun g(): {(U64): U64} val => app({(x) => x + 1})
+
+class val C is T
+  new val create() => None
+
+class val D is T
+  new val create() => None
+
+actor Main
+  new create(env: Env) =>
+    env.out.print((C.g() is D.g()).string() + " " + (C.g() is C.g()).string())
+```
+
+This printed `false true`. It now prints `true true`.
+
+In a generic trait, the literal is one type for each type argument. Two classes that both provide `T[U8]` share it.
+
+## Compiler-generated names of anonymous classes can be numbered differently
+
+The names the compiler generates for anonymous classes, such as `$1$4`, can be numbered differently. In this program, `__loc.type_name()` in the object literal in `Main` printed `$1$4`. It now prints `$1$2`:
+
+```pony
+// main.pony
+class C is T
+actor Main
+  new create(env: Env) =>
+    C.mk()
+    let o = object val fun n(): String => __loc.type_name() end
+    env.out.print(o.n())
+```
+
+```pony
+// t.pony
+trait T
+  fun mk(): Any val =>
+    let v: U8 = 1
+    object val fun k(): U8 => v end
+```
+
+The compiler generates these names and they are not stable, so don't depend on their numbers.
+
+## `__loc` default arguments filled in by calls in a trait's default method name the trait
+
+A `__loc` default argument filled in by a call in a trait's default method now names the trait as the type, not the inheriting type:
+
+```pony
+primitive Where
+  fun apply(l: SourceLoc = __loc): String =>
+    l.type_name() + "." + l.method_name()
+
+trait T
+  fun here(): String => Where()
+
+class C is T
+  new create() => None
+
+actor Main
+  new create(env: Env) => env.out.print(C.here())
+```
+
+This printed `C.here`. It now prints `T.here`.
+
+## Tools show each trait default method once
+
+Tools built on the `pony_compiler` library now visit each default method body once, where it is written in the trait. `AST.visit` and the position index skip the nodes for which `AST.is_inherited_code()` returns `true`.
+
+As a result:
+
+- pony-lint reports advice in a trait's default method, such as `exhaustive-match`, once instead of once per inheriting type.
+- pony-lsp hover inside a trait's default method shows the trait's types.
+- pony-agent-server's implementors list shows the class made from a literal in a trait method once.
+
+A type's method that comes from a trait's default method has no body when the program is compiled with a limit of `PassExpr`. It gets the trait's body when compiling goes on to `PassCompleteness` or later. Two errors are found only when a type gets the trait's body, so a session that stops at `PassExpr`, as pony-lint does, doesn't report them: a type taking a trait's default method under two sets of type arguments, and a struct taking a default method that uses `this` as a value.
+
+## Numeric literals typed by a trait's type parameter are no longer range-checked for each type argument
+
+A numeric literal in a trait's default method whose type is the trait's type parameter is no longer checked against each type argument. This program was rejected with `Literal value is out of range for type (U8)`:
+
+```pony
+trait T[A: (Real[A] val & Number)]
+  fun f(): A => 300
+
+class C is T[U8]
+  new create() => None
+
+class D is T[U64]
+  new create() => None
+
+primitive G
+  fun g[A: (Real[A] val & Number)](): A => 300
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(C.f().string() + " " + D.f().string() + " " + G.g[U8]().string())
+```
+
+It now compiles and prints `44 300 44`. In `C`, 300 wraps to 44 as a `U8`, the same as the generic function `G.g[U8]()` already did on 0.78.2.
+
+## Allow using a private type from another package through a public alias
+
+A private type can now be used from another package when a public type alias in the type's own package names it. You can call its public constructors and methods and read and assign its public fields. A package that wants to be the only one to create values of the type gives its constructors private names. Before, this was rejected with `can't lookup fields or methods on private types from other modules`.
+
+```pony
+// lib/lib.pony
+primitive _H
+  fun name(): String => "h"
+type PubH is _H
+primitive MakeH
+  fun apply(): PubH => _H
+```
+
+```pony
+// main.pony
+use l = "lib"
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(l.MakeH().name())
+```
+
+This now prints `h`. The type's private methods and fields stay private. An alias that names the private type only as a type argument does not count, and without such an alias the lookup is still rejected.
+
+## Add an `AST` method to identify inherited code
+
+`AST` in the `pony_compiler` library has a new `fun box` method, `is_inherited_code(): Bool`. It returns `true` for a method a type inherited from a trait or interface, whose body is written in the trait or interface. `AST.visit` skips these nodes and everything below them, and visits their text in the trait or interface where it is written. A class the compiler makes from an object literal in a trait method is not inherited code: it is one class, and `AST.visit` visits it where the literal is written.
+
+A walk that goes through `children()` itself can use `is_inherited_code()` to skip the same nodes `AST.visit` skips:
+
+```pony
+use "pony_compiler"
+
+primitive CountMethods
+  fun apply(ast: AST box): USize =>
+    var n: USize = if ast.id() == TokenIds.tk_fun() then 1 else 0 end
+    for child in ast.children() do
+      if not child.is_inherited_code() then
+        n = n + apply(child)
+      end
+    end
+    n
+```

@@ -22,6 +22,17 @@ bool expr_error(pass_opt_t* opt, ast_t* ast);
 bool expr_compile_error(pass_opt_t* opt, ast_t* ast);
 bool expr_location(pass_opt_t* opt, ast_t* ast);
 
+/** Whether an iftype condition with no type parameters left in it holds, so
+ * that its then branch runs.
+ */
+bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super);
+
+/** For an iftype set whose condition names no type parameter, the branch
+ * that runs, by iftype_condition_holds. NULL when the condition names a type
+ * parameter.
+ */
+ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set);
+
 PONY_EXTERN_C_END
 
 #endif

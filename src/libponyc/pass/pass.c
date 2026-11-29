@@ -263,6 +263,7 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   pony_assert(astp != NULL);
   bool r;
   bool is_program = ast_id(*astp) == TK_PROGRAM;
+  size_t errors_before = errors_get_count(options->check.errors);
 
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_SYNTAX);
@@ -328,6 +329,24 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_EXPR);
 
+  // Provided methods have no bodies until this step attaches them, so no
+  // later pass can run without it.
+  if(is_program && (last >= PASS_COMPLETENESS) &&
+    (options->limit >= PASS_COMPLETENESS))
+  {
+    if(errors_get_count(options->check.errors) > errors_before)
+      return false;
+
+    pass_timers_start(options->timers, PASS_TIMERS_PROGRAM_MOD,
+      "attach bodies");
+    bool attached = attach_provided_bodies(*astp, options);
+    pass_timers_stop(options->timers, PASS_TIMERS_PROGRAM_MOD,
+      "attach bodies");
+
+    if(!attached)
+      return false;
+  }
+
   if(!visit_pass(astp, options, last, &r, PASS_COMPLETENESS, NULL,
     pass_completeness))
     return r;
@@ -335,8 +354,14 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_COMPLETENESS);
 
-  if(!visit_pass(astp, options, last, &r, PASS_VERIFY, NULL, pass_verify))
+  if(!visit_pass(astp, options, last, &r, PASS_VERIFY, pass_pre_verify,
+    pass_verify))
     return r;
+
+  // An error verify reports in a provided method doesn't fail the visit
+  // (pass_pre_verify), so check the error count instead.
+  if(errors_get_count(options->check.errors) > errors_before)
+    return false;
 
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_VERIFY);

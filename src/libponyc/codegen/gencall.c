@@ -1120,7 +1120,9 @@ static bool subtree_has_definition(ast_t* ast)
   return false;
 }
 
-LLVMValueRef gen_call(compile_t* c, ast_t* ast)
+// See gen_call_narrow for `narrow`.
+static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
+  ast_t** narrow)
 {
   // Special case calls.
   LLVMValueRef special;
@@ -1415,11 +1417,52 @@ LLVMValueRef gen_call(compile_t* c, ast_t* ast)
   if((ast_id(postfix) == TK_BECHAIN) || (ast_id(postfix) == TK_FUNCHAIN))
     r = args[0];
 
+  // The call was type-checked with the result type its receiver's type
+  // declares. The method reached can declare a narrower one (an override, or
+  // a type argument that narrows the declared result), so the value is
+  // converted to the call's own type, unless the caller asked for the narrow
+  // value (gen_call_narrow). reachable_call (reach/reach.c) reaches that type;
+  // without it, rt below is NULL and the value isn't converted.
+  if((r != NULL) && !is_constructor && !is_chain &&
+    (ast_id(postfix) != TK_BEREF) && !(bare && is_none(m->result->ast)) &&
+    is_result_needed(ast, c->opt))
+  {
+    ast_t* call_type = deferred_reify(reify, ast_type(ast), c->opt);
+    reach_type_t* rt = reach_type(c->reach, call_type, c->opt);
+
+    // Only a machine word or a tuple is boxed by the conversion, so only those
+    // are left narrow. The narrow type is the reached method's own declared
+    // result, with the capability it declares: the reach type's ast_cap has
+    // the capability of whichever use reached that type first.
+    compile_type_t* result_c = (compile_type_t*)m->result->c_type;
+    bool boxed = (result_c->primitive != NULL) ||
+      (m->result->underlying == TK_TUPLETYPE);
+
+    if((narrow != NULL) && boxed && (rt != NULL) && (rt != m->result))
+      *narrow = deferred_reify(m->fun, ast_childidx(m->fun->ast, 4), c->opt);
+    else if(rt != NULL)
+      r = gen_assign_cast(c, ((compile_type_t*)rt->c_type)->use_type, r,
+        m->result->ast_cap);
+
+    ast_free_unattached(call_type);
+  }
+
   if(vcr_active && (r != NULL))
     r = mutate_vcr_end(c, r, vcr_skip, vcr_merge);
 
   ponyint_pool_free_size(buf_size, args);
   return r;
+}
+
+LLVMValueRef gen_call(compile_t* c, ast_t* ast)
+{
+  return gen_call_maybe_narrow(c, ast, NULL);
+}
+
+LLVMValueRef gen_call_narrow(compile_t* c, ast_t* ast, ast_t** narrow)
+{
+  *narrow = NULL;
+  return gen_call_maybe_narrow(c, ast, narrow);
 }
 
 LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,

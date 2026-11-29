@@ -41,19 +41,23 @@ compile_case(instrumented --mutate --mutate-scope=_donor.pony --mutate-operators
 run_case(ordinary 0 "true\nfalse\n5\n5\n6")
 run_case(instrumented 0 "true\nfalse\n5\n5\n6")
 
+# The closure is written once, in _Donor, so it has one set of mutants. Each
+# changes every closure the program makes, whatever type provides _Donor.
+# _Signature's \nomutate\ marks a declaration with no code, so it excludes
+# nothing.
 file(READ "${OUTPUT}/instrumented.mutants.json" _json)
 string(JSON _count LENGTH "${_json}" mutants)
 if(NOT _count EQUAL 2)
-    message(FATAL_ERROR "expected only the unmarked closure's mutants: ${_json}")
+    message(FATAL_ERROR "expected one set of the closure's mutants: ${_json}")
 endif()
-set(_result_sub 2)
-set(_result_mul 8)
+set(_result_sub "3\n3\n2")
+set(_result_mul "4\n4\n8")
 foreach(_index RANGE 0 1)
     string(JSON _replacement GET "${_json}" mutants ${_index} replacement)
     if(NOT DEFINED _result_${_replacement})
         message(FATAL_ERROR "unexpected replacement: ${_json}")
     endif()
     string(JSON _id GET "${_json}" mutants ${_index} id)
-    run_case(instrumented "${_id}" "true\nfalse\n5\n5\n${_result_${_replacement}}")
+    run_case(instrumented "${_id}" "true\nfalse\n${_result_${_replacement}}")
     unset(_result_${_replacement})
 endforeach()

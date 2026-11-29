@@ -35,6 +35,14 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
 
 LLVMValueRef gen_call(compile_t* c, ast_t* ast);
 
+/** Generate a call like gen_call. When the method reached declares a result
+ * type narrower than the call's own, and that result is a machine word or a
+ * tuple, the value keeps the method's declared result type and *narrow is set
+ * to that type, which the caller frees. Otherwise *narrow is NULL and the
+ * value is what gen_call returns.
+ */
+LLVMValueRef gen_call_narrow(compile_t* c, ast_t* ast, ast_t** narrow);
+
 LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern,
   LLVMValueRef r_value, bool emit_ror);
 

@@ -1,4 +1,5 @@
 #include "lookup.h"
+#include "typeparam.h"
 #include "assemble.h"
 #include "cap.h"
 #include "reify.h"
@@ -7,8 +8,14 @@
 #include "subtype.h"
 #include "../ast/token.h"
 #include "../ast/id.h"
+#include "../ast/printbuf.h"
+#include "../../libponyrt/mem/pool.h"
 #include "../pass/pass.h"
 #include "../pass/expr.h"
+#include "../pass/traits.h"
+#include "../pkg/package.h"
+#include "../pkg/program.h"
+#include "../ast/frame.h"
 #include "../expr/literal.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -250,6 +257,197 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
   return result;
 }
 
+// Whether the call that `from` belongs to supplies the parameter at `index`
+// named `name`, so its default is not needed there.
+static bool call_supplies_param(ast_t* from, size_t index, const char* name)
+{
+  if(from == NULL)
+    return false;
+
+  ast_t* call = ast_parent(from);
+
+  // A call with type arguments, recv.f[A](...), puts them between the call
+  // and the method's name.
+  if((call != NULL) && (ast_id(call) == TK_QUALIFY))
+    call = ast_parent(call);
+
+  if((call == NULL) || (ast_id(call) != TK_CALL))
+    return false;
+
+  AST_GET_CHILDREN(call, postfix, positional, named);
+  ast_t* arg = ast_childidx(positional, index);
+
+  if((arg != NULL) && (ast_id(arg) != TK_NONE))
+    return true;
+
+  for(ast_t* n = ast_child(named); n != NULL; n = ast_sibling(n))
+  {
+    if(ast_name(ast_child(n)) == name)
+      return true;
+  }
+
+  return false;
+}
+
+// Append to `buf` the name of the method or lambda that declares `param`,
+// with the name of its type for a method: "T.m".
+static void print_param_owner(printbuf_t* buf, ast_t* param)
+{
+  ast_t* owner = ast_parent(ast_parent(param));
+
+  switch(ast_id(owner))
+  {
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    {
+      ast_t* entity = method_entity(owner);
+
+      if((entity != NULL) && (ast_id(ast_child(entity)) == TK_ID))
+        printbuf(buf, "%s.", ast_name(ast_child(entity)));
+
+      printbuf(buf, "%s", ast_name(ast_childidx(owner, 1)));
+      break;
+    }
+
+    default:
+      printbuf(buf, "a lambda");
+  }
+}
+
+// Check the default argument of `param`, a parameter of `method`, that a call
+// at `from` needs before the method's own check has reached it. It is checked
+// in the frames of the method that declares it. A default that needs itself
+// through other defaults is an error.
+static bool check_default_param(pass_opt_t* opt, ast_t* from, ast_t* method,
+  ast_t* param)
+{
+  typecheck_t* t = &opt->check;
+  ast_t* anchor = t->frame->module;
+
+  if((anchor != NULL) && program_default_check_in_progress(anchor, param))
+  {
+    printbuf_t* owner = printbuf_new();
+    print_param_owner(owner, param);
+    ast_error(opt->check.errors, from,
+      "default argument of parameter '%s' of '%s' uses itself through "
+      "default arguments", ast_name(ast_child(param)), owner->m);
+    printbuf_free(owner);
+
+    // The parameters on the cycle, from the one re-entered to the latest.
+    astlist_t* cycle = NULL;
+    for(astlist_t* p = program_default_checks(anchor); p != NULL;
+      p = astlist_next(p))
+    {
+      cycle = astlist_push(cycle, astlist_data(p));
+      if(astlist_data(p) == param)
+        break;
+    }
+
+    for(astlist_t* p = cycle; p != NULL; p = astlist_next(p))
+    {
+      ast_t* on_cycle = astlist_data(p);
+      printbuf_t* its_owner = printbuf_new();
+      print_param_owner(its_owner, on_cycle);
+      ast_error_continue(opt->check.errors, ast_child(on_cycle),
+        "default argument of parameter '%s' of '%s' is here",
+        ast_name(ast_child(on_cycle)), its_owner->m);
+      printbuf_free(its_owner);
+    }
+
+    astlist_free(cycle);
+    return false;
+  }
+
+  ast_t* entity = method_entity(method);
+
+  ast_t* file = ast_nearest(method, TK_FILE);
+  ast_t* module = (file != NULL) ? ast_parent(file) : NULL;
+
+  if((file == NULL) || (module == NULL) || (entity == NULL))
+    return ast_visit_scope(&param, pass_pre_expr, pass_expr, opt, PASS_EXPR)
+      == AST_OK;
+
+  frame_push(t, NULL);
+  frame_push(t, module);
+  frame_push(t, file);
+  frame_push(t, entity);
+  frame_push(t, method);
+
+  ast_result_t r = ast_visit(&param, pass_pre_expr, pass_expr, opt,
+    PASS_EXPR);
+
+  // A check that stopped early didn't end its mark.
+  program_default_check_end(anchor, param);
+
+  frame_pop(t);
+  frame_pop(t);
+  frame_pop(t);
+  frame_pop(t);
+  frame_pop(t);
+
+  return r == AST_OK;
+}
+
+// Whether `type` names `def` as itself or as a member of a union,
+// intersection or tuple, following aliases. A type argument doesn't name it.
+static bool alias_names(ast_t* type, ast_t* def, size_t depth)
+{
+  if((type == NULL) || (depth > 32))
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return ast_data(type) == def;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(alias_names(c, def, depth + 1))
+          return true;
+      }
+      return false;
+
+    case TK_ARROW:
+      return alias_names(ast_childidx(type, 1), def, depth + 1);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* alias = (ast_t*)ast_data(type);
+      return (alias != NULL) &&
+        alias_names(ast_child(ast_childidx(alias, 3)), def, depth + 1);
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether a public type alias in `def`'s package names `def`. Such a
+// type is accessible outside its package.
+static bool is_published(ast_t* def)
+{
+  ast_t* package = ast_nearest(def, TK_MODULE);
+
+  if(package == NULL)
+    return false;
+
+  for(ast_t* file = ast_child(package); file != NULL; file = ast_sibling(file))
+  {
+    for(ast_t* e = ast_child(file); e != NULL; e = ast_sibling(e))
+    {
+      if((ast_id(e) == TK_TYPE) && !is_name_private(ast_name(ast_child(e))) &&
+        alias_names(ast_child(ast_childidx(e, 3)), def, 0))
+        return true;
+    }
+  }
+
+  return false;
+}
+
 static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private)
 {
@@ -264,7 +462,8 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
   {
     typecheck_t* t = &opt->check;
 
-    if(ast_nearest(def, TK_MODULE) != t->frame->module)
+    if((ast_nearest(def, TK_MODULE) != t->frame->module) &&
+      !is_published(def))
     {
       if(errors)
       {
@@ -321,15 +520,35 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
           {
             AST_GET_CHILDREN(param, name, type, def_arg);
 
-            if((ast_id(def_arg) != TK_NONE) && (ast_type(def_arg) == NULL))
+            // A default is checked when a call needs it, and only then: a
+            // default the call doesn't use can be one whose check is what
+            // led here.
+            if((ast_id(def_arg) != TK_NONE) && (ast_type(def_arg) == NULL) &&
+              !call_supplies_param(from, ast_index(param),
+                ast_name(ast_child(param))))
             {
-              ast_t* child = ast_child(def_arg);
+              // A provided method's default is checked once, in the trait
+              // where the method is written, and taken from there.
+              ast_t* member = provided_source(find, opt);
+              ast_t* checked_in = (member != NULL) ? member : find;
+              ast_t* checked = (member != NULL) ?
+                ast_childidx(ast_childidx(member, 3), ast_index(param)) :
+                param;
+              ast_t* checked_arg = ast_childidx(checked, 2);
 
-              if(ast_id(child) == TK_CALL)
-                ast_settype(child, ast_from(child, TK_INFERTYPE));
+              if(ast_type(checked_arg) == NULL)
+              {
+                ast_t* child = ast_child(checked_arg);
 
-              if(ast_visit_scope(&param, pass_pre_expr, pass_expr, opt,
-                PASS_EXPR) != AST_OK)
+                if(ast_id(child) == TK_CALL)
+                  ast_settype(child, ast_from(child, TK_INFERTYPE));
+
+                if(!check_default_param(opt, from, checked_in, checked))
+                  return NULL;
+              }
+
+              if((member != NULL) &&
+                !take_provided_default(find, param, opt))
                 return NULL;
 
               def_arg = ast_childidx(param, 2);
@@ -412,25 +631,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
       case TK_BE:
       case TK_FUN:
       {
-        // Given that we can pick up method bodies from default methods on
-        // traits, we need to allow the lookup of private methods from within
-        // the same module.
-        // We do this by getting the method we are calling from:
-        //
-        // t->frame->method
-        //
-        // And getting its body donor.
-        // If the body_donor is a trait then check if that trait is in the same
-        // module the method we are trying to lookup is defined in.
-        //
-        // If the method we are looking up is in the same module as the trait
-        // that we got our method body from then we can allow the lookup.
-        bool skip_check = false;
-        ast_t* body_donor = (ast_t*)ast_data(t->frame->method);
-        if ((body_donor != NULL) && (ast_id(body_donor) == TK_TRAIT) && (ast_nearest(find, TK_MODULE) == ast_nearest(body_donor, TK_MODULE)))
-           skip_check = true;
-
-        if(!skip_check && (ast_nearest(def, TK_MODULE) != t->frame->module))
+        if(ast_nearest(def, TK_MODULE) != t->frame->module)
         {
           if(errors)
           {
@@ -511,7 +712,7 @@ static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
     if(errors)
     {
       ast_t* type_id = ast_child(def);
-      const char* type_name = ast_nice_name(type_id);
+      const char* type_name = ast_name(type_id);
       ast_error(opt->check.errors, from, "couldn't find '%s' in '%s'",
         name, type_name);
     }

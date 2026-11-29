@@ -1,4 +1,5 @@
 #include "reference.h"
+#include "../pass/traits.h"
 #include "literal.h"
 #include "postfix.h"
 #include "call.h"
@@ -16,6 +17,7 @@
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
 #include "../ast/astbuild.h"
+#include "../ast/id.h"
 #include "ponyassert.h"
 
 static bool check_provides(pass_opt_t* opt, ast_t* type, ast_t* provides,
@@ -160,7 +162,11 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
   {
     // Initialiser type must match declared type.
     if(!coerce_literals(&init, type, opt))
+    {
+      // An error type, so a call that uses this default reports nothing more.
+      ast_settype(init, ast_from(init, TK_ERRORTYPE));
       return false;
+    }
 
     if(jumps_away_no_value(opt, init, "a default argument"))
       return false;
@@ -194,6 +200,9 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
     }
 
     ast_free_unattached(type);
+
+    if(!ok)
+      ast_settype(init, ast_from(init, TK_ERRORTYPE));
   }
 
   return ok;
@@ -385,6 +394,28 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
 
     if(is_typecheck_error(type))
       return false;
+
+    // The reference already names its definition, which for inherited code
+    // was found where the code is written. Looking the name up again here
+    // would search the scope the code was copied into.
+    ast_t* ref_def = (ast_t*)ast_data(ast);
+    if((ref_def != NULL) && (ast_id(type) == TK_NOMINAL) &&
+      (ast_data(type) == NULL))
+    {
+      if((module_name != NULL) && is_name_private(name))
+      {
+        ast_error(opt->check.errors, id,
+          "can't access a private type from another module");
+        ast_settype(ast, ast_from(type, TK_ERRORTYPE));
+        return false;
+      }
+
+      if(!names_nominal_def(opt, &type, ref_def, true))
+      {
+        ast_settype(ast, ast_from(type, TK_ERRORTYPE));
+        return false;
+      }
+    }
 
     // Has to be valid.
     if(!expr_nominal(opt, &type))
@@ -871,6 +902,16 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
     }
 
     typearg = ast_sibling(typearg);
+  }
+
+  // The class is the frame's type; looking its name up from here could find
+  // a method type parameter with the same name.
+  if((ast_data(nominal) == NULL) &&
+    !names_nominal_def(opt, &nominal, opt->check.frame->type, true))
+  {
+    ast_error(opt->check.errors, ast, "couldn't create a type for 'this'");
+    ast_free(type);
+    return false;
   }
 
   if(!expr_nominal(opt, &nominal))

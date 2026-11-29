@@ -244,5 +244,7 @@ struct _PassOpt
   var mutate_scopes: Pointer[None] ref = mutate_scopes.create()
   var defer_link: Bool = false
   var pending_link: Pointer[None] ref = pending_link.create()
+  // Mirrors pass_opt_t.verify_flags_only (pass.h), set only during verify.
+  var verify_flags_only: Bool = false
 
   new ref create() => None

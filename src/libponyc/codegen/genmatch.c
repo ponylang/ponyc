@@ -4,6 +4,7 @@
 #include "gencontrol.h"
 #include "gendesc.h"
 #include "genfun.h"
+#include "gengc.h"
 #include "genexpr.h"
 #include "gentagged.h"
 #include "genoperator.h"
@@ -937,7 +938,30 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
 
   ast_t* match_type = deferred_reify(reify, ast_type(match_expr), c->opt);
 
-  LLVMValueRef match_value = gen_expr(c, match_expr);
+  // A call whose method declares a narrower machine word or tuple result than
+  // the call is matched as that narrower type, so the value isn't boxed to the
+  // call's type only to be unboxed again by the patterns.
+  ast_t* inner = match_expr;
+
+  while((ast_id(inner) == TK_SEQ) && (ast_childcount(inner) == 1))
+    inner = ast_child(inner);
+
+  LLVMValueRef match_value;
+  ast_t* narrow = NULL;
+
+  if(ast_id(inner) == TK_CALL)
+  {
+    match_value = gen_call_narrow(c, inner, &narrow);
+    gengc_pointer_result(c, inner, match_value);
+
+    if(narrow != NULL)
+    {
+      ast_free_unattached(match_type);
+      match_type = narrow;
+    }
+  } else {
+    match_value = gen_expr(c, match_expr);
+  }
 
   LLVMBasicBlockRef pattern_block = codegen_block(c, "case_pattern");
   LLVMBasicBlockRef else_block = NULL;

@@ -1450,6 +1450,7 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   // Fetch the interface type parameters after we replace the ast, so that if
   // we are an interface type parameter, we get ourselves as the constraint.
   collect_type_params(ast, &interface_t_params, NULL, opt);
+  own_collected_typeparams(interface_t_params);
 
   if(drop_count > 0)
     filter_list(interface_t_params, drop_mask, drop_count);

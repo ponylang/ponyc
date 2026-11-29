@@ -1,4 +1,5 @@
 #include "genmutate.h"
+#include "../pass/traits.h"
 #include "codegen.h"
 #include "genexpr.h"
 #include "genoperator.h"
@@ -159,6 +160,15 @@ static int32_t record_site(compile_t* c,
       (ast_child(reify->type_typeparams) != NULL)) ||
       ((reify->method_typeparams != NULL) &&
       (ast_child(reify->method_typeparams) != NULL));
+
+    // A provided method runs the body written in its trait, which is one
+    // piece of code: its sites are the trait's, shared by every type that
+    // provides it.
+    if((reify->ast != NULL) && body_written_in_trait(owner, reify->ast))
+    {
+      owner = (ast_t*)ast_data(reify->ast);
+      shared = true;
+    }
   }
 
   int32_t coverage_counter;

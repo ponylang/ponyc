@@ -6,6 +6,42 @@
 #include <string.h>
 
 
+// A trait method and its template: a closed copy taken when the trait's
+// methods were complete and bound where written, before any check of them.
+typedef struct template_t
+{
+  ast_t* method;
+  ast_t* copy;
+} template_t;
+
+static size_t template_hash(template_t* t)
+{
+  return ponyint_hash_ptr(t->method);
+}
+
+static bool template_cmp(template_t* a, template_t* b)
+{
+  return a->method == b->method;
+}
+
+static void template_free(template_t* t)
+{
+  ast_free(t->copy);
+  POOL_FREE(template_t, t);
+}
+
+DECLARE_HASHMAP(template_map, template_map_t, template_t);
+DEFINE_HASHMAP(template_map, template_map_t, template_t, template_hash,
+  template_cmp, template_free);
+
+// A method type parameter and its one renamed copy.
+typedef struct alpha_typeparam_t
+{
+  ast_t* typeparam;
+  ast_t* alpha;
+  struct alpha_typeparam_t* next;
+} alpha_typeparam_t;
+
 // Per program state.
 typedef struct program_t
 {
@@ -29,6 +65,24 @@ typedef struct program_t
   size_t embedded_path_count;
   const char** embedded_libs;
   size_t embedded_lib_count;
+
+  // The traits and interfaces whose expr pass is running (innermost first);
+  // the anonymous classes made while a default argument was checked, waiting
+  // for that check to finish, in the order they were made; and whether those
+  // classes are being finished now.
+  astlist_t* trait_checks;
+  astlist_t* deferred;
+  bool draining;
+  attach_state_t attach_state;
+
+
+  // Parameters whose default argument is being checked, innermost first.
+  astlist_t* default_checks;
+
+  template_map_t templates;
+
+  // One renamed copy of each method type parameter (reify.c).
+  alpha_typeparam_t* alpha_typeparams;
 } program_t;
 
 
@@ -73,6 +127,14 @@ program_t* program_create()
   p->embedded_libs = NULL;
   p->embedded_lib_count = 0;
 
+  p->trait_checks = NULL;
+  p->deferred = NULL;
+  p->draining = false;
+  p->attach_state = ATTACH_NOT_RUN;
+  p->default_checks = NULL;
+  template_map_init(&p->templates, 64);
+  p->alpha_typeparams = NULL;
+
   return p;
 }
 
@@ -82,6 +144,20 @@ void program_free(program_t* program)
   pony_assert(program != NULL);
 
   module_group_list_free(program->module_groups);
+  astlist_free(program->trait_checks);
+  astlist_free(program->deferred);
+  astlist_free(program->default_checks);
+  template_map_destroy(&program->templates);
+
+  while(program->alpha_typeparams != NULL)
+  {
+    alpha_typeparam_t* next = program->alpha_typeparams->next;
+    ast_free(program->alpha_typeparams->alpha);
+    POOL_FREE(alpha_typeparam_t, program->alpha_typeparams);
+    program->alpha_typeparams = next;
+  }
+
+
 
   strlist_free(program->libpaths);
   strlist_free(program->libs);
@@ -527,4 +603,162 @@ void program_dump(ast_t* program)
     iter = module_group_list_next(iter);
     i++;
   }
+}
+
+
+static program_t* program_of(ast_t* ast)
+{
+  ast_t* program = ast_nearest(ast, TK_PROGRAM);
+  pony_assert(program != NULL);
+  return (program_t*)ast_data(program);
+}
+
+
+void program_trait_check_begin(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  p->trait_checks = astlist_push(p->trait_checks, entity);
+}
+
+
+void program_trait_check_end(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  ast_t* top = NULL;
+  p->trait_checks = astlist_pop(p->trait_checks, &top);
+  pony_assert(top == entity);
+  (void)top;
+}
+
+
+bool program_trait_check_in_progress(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  return astlist_find(p->trait_checks, entity) != NULL;
+}
+
+
+void program_default_check_begin(ast_t* anchor, ast_t* param)
+{
+  program_t* p = program_of(anchor);
+  p->default_checks = astlist_push(p->default_checks, param);
+}
+
+
+bool program_default_check_end(ast_t* anchor, ast_t* param)
+{
+  program_t* p = program_of(anchor);
+
+  if((p->default_checks == NULL) ||
+    (astlist_data(p->default_checks) != param))
+    return false;
+
+  ast_t* top = NULL;
+  p->default_checks = astlist_pop(p->default_checks, &top);
+  return true;
+}
+
+
+bool program_default_check_in_progress(ast_t* anchor, ast_t* param)
+{
+  return astlist_find(program_of(anchor)->default_checks, param) != NULL;
+}
+
+
+bool program_any_default_check(ast_t* anchor)
+{
+  return program_of(anchor)->default_checks != NULL;
+}
+
+
+astlist_t* program_default_checks(ast_t* anchor)
+{
+  return program_of(anchor)->default_checks;
+}
+
+
+void program_defer_class(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  p->deferred = astlist_append(p->deferred, entity);
+}
+
+
+ast_t* program_next_deferred(ast_t* ast)
+{
+  program_t* p = program_of(ast);
+
+  if(p->deferred == NULL)
+    return NULL;
+
+  ast_t* entity = NULL;
+  p->deferred = astlist_pop(p->deferred, &entity);
+  return entity;
+}
+
+
+bool program_draining(ast_t* ast)
+{
+  return program_of(ast)->draining;
+}
+
+
+attach_state_t program_attach_state(ast_t* ast)
+{
+  return program_of(ast)->attach_state;
+}
+
+
+void program_set_attach_state(ast_t* ast, attach_state_t state)
+{
+  program_of(ast)->attach_state = state;
+}
+
+
+void program_set_draining(ast_t* ast, bool draining)
+{
+  program_of(ast)->draining = draining;
+}
+
+
+void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy)
+{
+  program_t* p = program_of(anchor);
+  template_t* t = POOL_ALLOC(template_t);
+  t->method = method;
+  t->copy = copy;
+  template_map_put(&p->templates, t);
+}
+
+
+ast_t* program_template(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  template_t key;
+  key.method = method;
+  size_t index = HASHMAP_UNKNOWN;
+  template_t* t = template_map_get(&p->templates, &key, &index);
+  return (t == NULL) ? NULL : t->copy;
+}
+
+
+ast_t* program_alpha_typeparam(ast_t* typeparam)
+{
+  program_t* p = program_of(typeparam);
+
+  for(alpha_typeparam_t* l = p->alpha_typeparams; l != NULL; l = l->next)
+  {
+    if(l->typeparam == typeparam)
+      return l->alpha;
+  }
+
+  ast_t* alpha = ast_dup(typeparam);
+  ast_setdata(alpha, alpha);
+
+  alpha_typeparam_t* l = POOL_ALLOC(alpha_typeparam_t);
+  l->typeparam = typeparam;
+  l->alpha = alpha;
+  l->next = p->alpha_typeparams;
+  p->alpha_typeparams = l;
+  return alpha;
 }

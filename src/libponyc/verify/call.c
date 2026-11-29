@@ -41,6 +41,15 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   // Look up the original method definition for this method call.
   deferred_reification_t* method_def = lookup_try(opt, receiver, ast_type(receiver),
     ast_name(method), true); // allow private types
+
+  if(method_def == NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "internal error: the method '%s' called here does not resolve on its "
+      "receiver", ast_name(method));
+    return false;
+  }
+
   ast_t* method_ast = method_def->ast;
   deferred_reify_free(method_def);
 
@@ -53,14 +62,6 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   if((ast_child(receiver) != NULL) && (ast_id(ast_child(receiver)) == TK_ID) &&
     is_name_internal_test(ast_name(ast_child(receiver)))
     )
-    skip_partial_check = true;
-
-  // If the method definition containing the call site had its body inherited
-  // from a trait, we don't want to check partiality of the call site here -
-  // it should only be checked in the context of the original trait.
-  ast_t* body_donor = (ast_t*)ast_data(opt->check.frame->method);
-  if((body_donor != NULL) && (ast_id(body_donor) == TK_TRAIT)
-    && (opt->check.frame->type != body_donor))
     skip_partial_check = true;
 
   // Verify that the call partiality matches that of the method.
@@ -92,6 +93,9 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
+// Sets this node's error and send flags before any check that can fail.
+// When pass_verify (pass/verify.c) only records flags, it discards a failed
+// check's error and goes on, and code generation reads the flags.
 bool verify_function_call(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
@@ -106,6 +110,9 @@ bool verify_function_call(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Sets this node's error and send flags before any check that can fail.
+// When pass_verify (pass/verify.c) only records flags, it discards a failed
+// check's error and goes on, and code generation reads the flags.
 bool verify_behaviour_call(pass_opt_t* opt, ast_t* ast)
 {
   (void)opt;
@@ -118,17 +125,19 @@ bool verify_behaviour_call(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Sets this node's error and send flags before any check that can fail.
+// When pass_verify (pass/verify.c) only records flags, it discards a failed
+// check's error and goes on, and code generation reads the flags.
 bool verify_ffi_call(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_FFICALL);
+  ast_inheritflags(ast);
 
   if(!module_allow_ffi(&opt->check))
   {
     ast_error(opt->check.errors, ast, "this module isn't allowed to do C FFI");
     return false;
   }
-
-  ast_inheritflags(ast);
 
   return true;
 }

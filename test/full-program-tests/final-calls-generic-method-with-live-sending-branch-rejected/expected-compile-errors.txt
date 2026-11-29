@@ -1,0 +1,1 @@
+main.pony:18:3: _final cannot create actors or send messages

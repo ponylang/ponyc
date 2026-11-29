@@ -83,20 +83,23 @@ TEST_F(SugarTraitTest, PrimitiveNeNotAddedIfAlreadyPresent)
 
 TEST_F(SugarTraitTest, PrimitiveEqNotAddedIfInheritted)
 {
-  const char* short_form =
+  // Foo's eq is the one T provides, not one added for the primitive. Foo's ne
+  // is still added.
+  const char* src =
     "trait T\n"
     "  fun eq() => None\n"
 
     "primitive Foo is T";
 
-  const char* full_form =
-    "trait T\n"
-    "  fun eq() => None\n"
+  DO(test_compile(src, "traits"));
 
-    "primitive Foo is T\n"
-    "  new create() => true\n"
-    "  fun eq() => None\n"
-    "  fun ne(that: Foo): Bool => this isnt that";
+  ast_t* eq = lookup_member("Foo", "eq");
+  ASSERT_ID(TK_FUN, eq);
+  ASSERT_EQ(lookup_type("T"), ast_data(eq));
+  ASSERT_EQ(0U, ast_childcount(ast_childidx(eq, 3)));
 
-  TEST_EQUIV(short_form, full_form);
+  ast_t* ne = lookup_member("Foo", "ne");
+  ASSERT_ID(TK_FUN, ne);
+  ASSERT_EQ(lookup_type("Foo"), ast_data(ne));
+  ASSERT_EQ(1U, ast_childcount(ast_childidx(ne, 3)));
 }

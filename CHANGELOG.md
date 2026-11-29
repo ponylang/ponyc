@@ -83,6 +83,16 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reduce memory use, build time, and binary size of optimized builds ([PR #6747](https://github.com/ponylang/ponyc/pull/6747))
 - Use less memory while linking ([PR #6748](https://github.com/ponylang/ponyc/pull/6748))
 - Fix ponyc requiring the macOS version it was built on ([PR #6769](https://github.com/ponylang/ponyc/pull/6769))
+- Fix names in inherited default methods resolving in the inheriting type's scope ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix several compiler crashes and false errors ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix object literals and lambdas in trait default methods ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix generic code instantiated with unions ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix debug info for inherited methods ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix errors in a trait's code being reported again for each inheriting type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix compiler crash on a default argument that uses itself ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix numeric literals typed by an intersection with one machine word type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix compiler crash on a call through a type parameter whose constraint has a wider result type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix `_final` rejected for calling a generic method whose sending branch can't run ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 
 ### Added
 
@@ -90,6 +100,8 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add mutation testing ([PR #6311](https://github.com/ponylang/ponyc/pull/6311))
 - Allow garbage collection during a behavior ([PR #6688](https://github.com/ponylang/ponyc/pull/6688))
 - Add viewpoint adaptation hint to assignment errors ([PR #6720](https://github.com/ponylang/ponyc/pull/6720))
+- Allow using a private type from another package through a public alias ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Add an `AST` method to identify inherited code ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 
 ### Changed
 
@@ -107,6 +119,17 @@ All notable changes to the Pony compiler and standard library will be documented
 - cli float options and args now accept only decimal notation ([PR #6627](https://github.com/ponylang/ponyc/pull/6627))
 - cli bool options and args now accept only lowercase true and false ([PR #6645](https://github.com/ponylang/ponyc/pull/6645))
 - Release ponyc's memory before linking ([PR #6749](https://github.com/ponylang/ponyc/pull/6749))
+- Calls on `this` in a trait's default methods use the trait's declared types ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Reject a trait's default `_final` that calls a sending method through a local, `if`, or tuple holding `this` ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- A struct can no longer take a trait's default method that binds `this` to a local or partially applies a method on it ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Calls in a trait's default methods use the trait's default arguments ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Reject inheriting a default method from a trait provided with two sets of type arguments ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- `use` aliases in a trait's file no longer leak into inheriting types' files ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Object literals and lambdas in trait methods that capture nothing are one type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Compiler-generated names of anonymous classes can be numbered differently ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- `__loc` default arguments filled in by calls in a trait's default method name the trait ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Tools show each trait default method once ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Numeric literals typed by a trait's type parameter are no longer range-checked for each type argument ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 
 ## [0.78.2] - 2026-11-12
 

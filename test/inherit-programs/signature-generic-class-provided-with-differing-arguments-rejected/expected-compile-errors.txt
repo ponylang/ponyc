@@ -1,0 +1,4 @@
+main.pony:7:24: C can't take T's method 'label' under two sets of type arguments, T[X val] and T[U8 val]
+    main.pony:7:25: T[X val] comes from here
+    main.pony:7:32: T[U8 val] comes from here
+    main.pony:5:3: the method is here; giving C its own 'label' resolves this

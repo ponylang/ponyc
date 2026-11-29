@@ -2970,9 +2970,7 @@ TEST_F(BadPonyTest, FBoundedTraitWithSelfApplyEmitsConstraintError)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_2(src,
-    "type argument is outside its constraint",
-    "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
 TEST_F(BadPonyTest, SelfReferentialConstraintInUnionErrors)

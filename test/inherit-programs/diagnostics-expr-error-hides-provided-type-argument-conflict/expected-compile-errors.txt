@@ -1,0 +1,2 @@
+main.pony:20:15: right side must be a subtype of left side
+    main.pony:20:17: String val is not a subtype of U8 val^

@@ -1,0 +1,2 @@
+main.pony:4:3: a struct cannot have a _final method
+    main.pony:6:13: in method '_final' inherited by S from Foo

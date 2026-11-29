@@ -1,0 +1,2 @@
+main.pony:9:3: _final cannot create actors or send messages
+    main.pony:15:13: in method '_final' inherited by C2 from Foo

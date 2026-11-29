@@ -1028,8 +1028,8 @@ TEST_F(LiteralTest, For_Simple)
 
 TEST_F(LiteralTest, InheritedMethod_PossiblyIntegerErrorUsesSourceName)
 {
-  // The error is reported for the trait's method and for C's copy of it.
-  // Both must show the name written in the trait.
+  // The error is reported once, for the trait's method, and shows the name
+  // written in the trait.
   const char* src =
     "trait T\n"
     "  fun f[N: (Number & Real[N] val)](): N => 1.5\n"
@@ -1037,7 +1037,6 @@ TEST_F(LiteralTest, InheritedMethod_PossiblyIntegerErrorUsesSourceName)
     "class C is T";
 
   const char* errs[] = {
-    "Inferred possibly integer type N for float literal",
     "Inferred possibly integer type N for float literal",
     NULL
   };

@@ -1,0 +1,2 @@
+C:    iface default
+G[Hi]: iface default

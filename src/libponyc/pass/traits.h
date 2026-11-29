@@ -12,6 +12,68 @@ PONY_EXTERN_C_BEGIN
  */
 ast_result_t pass_traits(ast_t** astp, pass_opt_t* options);
 
+/** The internal annotation on a class made from a literal written in a
+ * trait's or interface's own text. A class made from a literal in ordinary
+ * code doesn't have it.
+ */
+#define ANON_TRAIT_ANNOTATION "ponyint_anon_trait"
+
+/** The internal annotation on a provided method: a method of a type whose
+ * body is written in a trait or interface the type provides. The body is
+ * checked once, where it is written, and attached to the type after the expr
+ * pass (attach_provided_bodies). The type checks only the method's signature.
+ */
+#define PROVIDED_ANNOTATION "ponyint_provided"
+
+/** The internal annotation on a default argument copied into a call. */
+#define COPIED_DEFAULT_ANNOTATION "ponyint_copied_default"
+
+/** Whether a method is marked as provided (PROVIDED_ANNOTATION): its
+ * body is checked where it is written and attached later. A type whose traits
+ * pass failed has no marked methods, unless it is a class made from a literal
+ * written in a trait's methods; use body_written_in_trait to ask where a
+ * method's body is written regardless.
+ */
+bool is_provided_method(ast_t* method, pass_opt_t* opt);
+
+/** Whether the body of `method` of `entity` is written in a trait or
+ * interface other than `entity`, whether or not the method is marked as
+ * provided and whether or not that body has been attached to `entity` yet.
+ */
+bool body_written_in_trait(ast_t* entity, ast_t* method);
+
+/** The type that holds a method, whether or not the method is in a method
+ * group, or NULL.
+ */
+ast_t* method_entity(ast_t* method);
+
+/** Give each error reported after the first `since` errors, in a check of
+ * `method` that depends on `entity` providing it, the note "in method 'M'
+ * inherited by C from T", at the provides entry the method arrived through.
+ * Does nothing for a method that is `entity`'s own.
+ */
+void note_provided_errors(ast_t* entity, ast_t* method, size_t since,
+  pass_opt_t* opt);
+
+/** Attach to each type of the program the bodies of the methods it is
+ * provided, as checked where they are written: to concrete types, and to
+ * traits and interfaces in place of the unchecked copies the traits pass
+ * made. Call it after the expr pass. Later calls on the same program return
+ * the first call's result.
+ */
+bool attach_provided_bodies(ast_t* program, pass_opt_t* opt);
+
+/** For a provided method, the method of the trait it is written in, which
+ * holds its body. NULL for the type's own methods.
+ */
+ast_t* provided_source(ast_t* method, pass_opt_t* opt);
+
+/** Replace the default argument of a parameter of a provided method with the
+ * default of the same parameter in the trait the method is written in,
+ * checked there, reified with the type arguments the provider gives the trait.
+ */
+bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

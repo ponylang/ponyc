@@ -713,3 +713,20 @@ bool expr_location(pass_opt_t* opt, ast_t* ast)
   ast_settype(ast, type_builtin(opt, ast, "SourceLoc"));
   return true;
 }
+
+bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super)
+{
+  return is_subtype_constraint(sub, super, NULL, opt);
+}
+
+ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)
+{
+  pony_assert(ast_id(iftype_set) == TK_IFTYPE_SET);
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  AST_GET_CHILDREN(left_control, sub, super, left);
+
+  if(type_mentions_typeparam(sub) || type_mentions_typeparam(super))
+    return NULL;
+
+  return iftype_condition_holds(opt, sub, super) ? left : right;
+}

@@ -46,6 +46,9 @@ protected:
   // used
   void set_builtin(const char* src);
 
+  // The builtin package source the tests use by default.
+  static const char* default_builtin();
+
   // Add an additional module source
   void add_module(const char* path, const char* src);
 

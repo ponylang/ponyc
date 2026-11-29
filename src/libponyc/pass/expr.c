@@ -1,4 +1,7 @@
 #include "expr.h"
+#include "../expr/lambda.h"
+#include "traits.h"
+#include "../pkg/program.h"
 #include "../expr/literal.h"
 #include "../expr/reference.h"
 #include "../expr/operator.h"
@@ -640,6 +643,22 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
 
+  // A provided method's body is checked where it is written.
+  if(is_provided_method(ast, options))
+    return AST_IGNORE;
+
+  // Record that this parameter's default argument is being checked: a call
+  // can't use the default until its check finishes.
+  if((ast_id(ast) == TK_PARAM) && (ast_id(ast_childidx(ast, 2)) != TK_NONE) &&
+    (options->check.frame->module != NULL))
+    program_default_check_begin(options->check.frame->module, ast);
+
+  // A trait's check is recorded so that a class made from a literal in its
+  // text, which provides the trait, doesn't start the trait's check again
+  // (catch_up_provided).
+  if((ast_id(ast) == TK_TRAIT) || (ast_id(ast) == TK_INTERFACE))
+    program_trait_check_begin(ast);
+
   switch(ast_id(ast))
   {
     case TK_ARRAY: return expr_pre_array(options, astp);
@@ -673,9 +692,26 @@ ast_result_t pass_expr(ast_t** astp, pass_opt_t* options)
     case TK_PRIMITIVE:
     case TK_STRUCT:
     case TK_CLASS:
-    case TK_ACTOR:
+    case TK_ACTOR:      r = expr_provides(options, ast); break;
+
     case TK_TRAIT:
-    case TK_INTERFACE:  r = expr_provides(options, ast); break;
+    case TK_INTERFACE:
+      r = expr_provides(options, ast);
+      program_trait_check_end(ast);
+      break;
+
+    case TK_PARAM:
+      if((options->check.frame->module != NULL) &&
+        program_default_check_end(options->check.frame->module, ast))
+      {
+        // Classes made while default arguments were checked wait for those
+        // checks to finish.
+        if(!drain_deferred_classes(options, options->check.frame->module))
+          return AST_FATAL;
+      }
+      r = expr_param(options, ast);
+      break;
+
     case TK_NOMINAL:    r = expr_nominal(options, astp); break;
     case TK_TYPEALIASREF:
     {
@@ -697,7 +733,6 @@ ast_result_t pass_expr(ast_t** astp, pass_opt_t* options)
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:      r = expr_field(options, ast); break;
-    case TK_PARAM:      r = expr_param(options, ast); break;
     case TK_NEW:
     case TK_BE:
     case TK_FUN:        r = expr_fun(options, ast); break;

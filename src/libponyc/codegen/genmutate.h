@@ -23,8 +23,11 @@ void mutate_record(mutate_state_t* state, int32_t id,
   const char* replacement, int32_t coverage_counter);
 
 // Reuse an ID and counter for the same owner, source site, and replacement.
-// Each distinct mutant has its own counter. owner is the implementing type
-// definition; shared marks generic sites, including single instantiations.
+// Each distinct mutant has its own counter. owner is the type definition the
+// code is written in: the implementing type, or the trait or interface whose
+// default body a type provides. shared is true for a site in generic code,
+// even when only one instantiation is compiled, and for a site in a trait's
+// or interface's default body.
 int32_t mutate_find_or_record(mutate_state_t* state, ast_t* owner, bool shared,
   const char* file, size_t line, size_t column, size_t end_column,
   const char* category, const char* original,

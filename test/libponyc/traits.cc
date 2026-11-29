@@ -5,9 +5,13 @@
 
 #include "util.h"
 
+#include <string>
+
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
-#define TEST_EQUIV(src, expect) DO(test_equiv(src, "expr", expect, "expr"))
+// Provided method bodies are attached after the expr pass.
+#define TEST_EQUIV(src, expect) \
+  DO(test_equiv(src, "completeness", expect, "completeness"))
 
 
 class TraitsTest : public PassTest
@@ -248,7 +252,6 @@ TEST_F(TraitsTest, MultiInheritNoLocalCapFail)
 
   TEST_ERROR(src);
 }
-
 
 
 // Contra- and co-variance
@@ -927,8 +930,11 @@ TEST_F(TraitsTest, MultiInheritGenericMethodClassTypeParamSameName)
   TEST_COMPILE(src);
 }
 
-TEST_F(TraitsTest, MultiInheritGenericMethodTypeParamNameFail)
+TEST_F(TraitsTest, MultiInheritGenericMethodTypeParamNameOnlyNoBody)
 {
+  // The two declarations differ only in the name of their type parameter, so
+  // they are one signature (#6733); with no body from either trait, the class
+  // has none.
   const char* src =
     "trait T1\n"
     "  fun f[T: Any val](x: T): T\n"
@@ -938,7 +944,7 @@ TEST_F(TraitsTest, MultiInheritGenericMethodTypeParamNameFail)
 
     "class C is (T1 & T2)";
 
-  const char* errs[] = {"clashing definitions for method 'f'", NULL};
+  const char* errs[] = {"no body found for method 'f'", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -1041,10 +1047,10 @@ TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamIsNotSubtype)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
-TEST_F(TraitsTest, InheritedMethodPackageQualifiedNameNotRenamed)
+TEST_F(TraitsTest, InheritedMethodPackageQualifiedNameKeepsMeaning)
 {
   // Inside f, `R` is the method's type parameter and `l.R` is lib's
-  // primitive. Only the former is renamed in C's copy.
+  // primitive. Both keep those meanings in C's copy, though C has its own `R`.
   add_module("lib",
     "primitive R\n"
     "  fun v(): U8 => 7");
@@ -1862,9 +1868,9 @@ TEST_F(TraitsTest, OverrideWithFewerGuardClausesDoesNotReplace)
 
 TEST_F(TraitsTest, InheritedMethodObjectLiteralTypeUsesSourceName)
 {
-  // The object literal's type names the type argument it is created with,
-  // which is the method's type parameter, in the trait's method and in C's
-  // copy of it.
+  // The object literal mentions the method's type parameter, so its type takes
+  // that parameter, named as written. The error is reported once, for the
+  // trait's method.
   const char* src =
     "interface Named\n"
     "  fun name(): U8\n"
@@ -1873,6 +1879,7 @@ TEST_F(TraitsTest, InheritedMethodObjectLiteralTypeUsesSourceName)
     "  fun make[R: Any val](r: R): U8 =>\n"
     "    let x: U8 = object is Named\n"
     "      fun name(): U8 => 0\n"
+    "      fun same(r': R): R => r'\n"
     "    end\n"
     "    x\n"
 
@@ -1880,13 +1887,97 @@ TEST_F(TraitsTest, InheritedMethodObjectLiteralTypeUsesSourceName)
 
   const char* errs[] = {
     "right side must be a subtype of left side",
-    "right side must be a subtype of left side",
     NULL
   };
   const char* frame0[] = {
     "object literal[R val] val^ is not a subtype of U8 val^", NULL
   };
-  const char** frames[] = {frame0, frame0, NULL};
+  const char** frames[] = {frame0, NULL};
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+
+TEST_F(TraitsTest, MachineWordThisAsValueInProvidedMethod)
+{
+  // Real's default methods use `this` as a value: as an argument, a result, a
+  // chain's value, a tuple element and with `is`. U8 takes them from Real. In
+  // the bodies U8 gets, the result, the chain, the argument, the tuple's first
+  // element and the left side of `is` have type U8.
+  std::string builtin = default_builtin();
+  std::string real = "trait val Real[A: Real[A] val]\n";
+  size_t at = builtin.find(real);
+  ASSERT_NE(std::string::npos, at);
+  builtin.insert(at + real.size(),
+    "  fun val as_arg(): Bool => _Take(this)\n"
+    "  fun val as_ret(): Real[A] val => this\n"
+    "  fun val as_chain(): Real[A] val => this.>as_arg()\n"
+    "  fun val as_tuple(): (Real[A] val, U8) => (this, 1)\n"
+    "  fun val as_is(o: Real[A] val): Bool => this is o\n");
+  builtin +=
+    "primitive _Take\n"
+    "  fun apply(x: Any val): Bool => true\n";
+  set_builtin(builtin.c_str());
+
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    U8(7).as_arg()\n"
+    "    U8(7).as_ret()\n"
+    "    U8(7).as_chain()\n"
+    "    U8(7).as_tuple()\n"
+    "    U8(7).as_is(U8(7))\n";
+
+  DO(test_compile(src, "verify"));
+
+  // U8 is in the builtin package, not the test's module.
+  ast_t* u8 = NULL;
+
+  for(ast_t* package = ast_child(program); package != NULL;
+    package = ast_sibling(package))
+  {
+    ast_t* found = lookup_in(package, "U8");
+
+    if(found != NULL)
+    {
+      u8 = found;
+      break;
+    }
+  }
+
+  ASSERT_NE((void*)NULL, u8);
+
+  auto type_name = [](ast_t* ast) -> const char*
+  {
+    ast_t* type = (ast != NULL) ? ast_type(ast) : NULL;
+    return ((type != NULL) && (ast_id(type) == TK_NOMINAL)) ?
+      ast_name(ast_childidx(type, 1)) : "";
+  };
+
+  auto body = [&](const char* method) -> ast_t*
+  {
+    ast_t* m = lookup_in(u8, method);
+    return (m != NULL) ? ast_childidx(m, 7) : NULL;
+  };
+
+  // The whole body, for a result and a chain's value.
+  ASSERT_STREQ("U8", type_name(body("as_ret")));
+  ASSERT_STREQ("U8", type_name(body("as_chain")));
+
+  // The argument to _Take.
+  ast_t* call = ast_child(body("as_arg"));
+  ASSERT_EQ(TK_CALL, ast_id(call));
+  ast_t* arg = ast_child(ast_childidx(call, 1));
+  ASSERT_STREQ("U8", type_name(arg));
+
+  // The tuple's first element.
+  ast_t* tuple = ast_child(body("as_tuple"));
+  ASSERT_EQ(TK_TUPLE, ast_id(tuple));
+  ASSERT_STREQ("U8", type_name(ast_child(tuple)));
+
+  // The left side of `is`.
+  ast_t* is = ast_child(body("as_is"));
+  ASSERT_EQ(TK_IS, ast_id(is));
+  ASSERT_STREQ("U8", type_name(ast_child(is)));
+}
+

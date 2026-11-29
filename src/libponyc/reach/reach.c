@@ -1882,6 +1882,16 @@ static void reachable_call(reach_t* r, reach_method_t* m,
     &callee);
   record_callee(m, ast, receiver, callee, opt);
 
+  // gen_call (codegen/gencall.c) converts a used result to the call's own
+  // type, which can be wider than the result of the method reached, and needs
+  // that type reached.
+  if(is_result_needed(ast, opt) && (ast_type(ast) != NULL))
+  {
+    ast_t* type = deferred_reify(reify, ast_type(ast), opt);
+    add_type(r, type, opt);
+    ast_free_unattached(type);
+  }
+
   if(!opt->mutate || m->intrinsic || r->limit_exceeded ||
     !ast_checkflag(ast, AST_FLAG_OBJECT_LITERAL) ||
     (receiver->literal_mutation_exclusions == MUTATE_OP_ALL) ||

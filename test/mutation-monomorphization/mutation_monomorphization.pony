@@ -1,3 +1,3 @@
 """
-Mutation selection and coverage across generic and inherited method copies.
+Mutation selection and coverage for generic methods and a trait default.
 """

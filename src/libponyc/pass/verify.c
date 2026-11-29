@@ -1,4 +1,5 @@
 #include "verify.h"
+#include "traits.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/compattype.h"
@@ -6,6 +7,7 @@
 #include "../type/typealias.h"
 #include "../verify/call.h"
 #include "../verify/control.h"
+#include "../expr/control.h"
 #include "../verify/fun.h"
 #include "../verify/type.h"
 #include "expr.h"
@@ -232,7 +234,13 @@ static ast_t* get_fun_def(pass_opt_t* opt, ast_t* ast)
   deferred_reification_t* method_def = lookup_try(opt, receiver,
     ast_type(receiver), ast_name(method), true);
 
-  pony_assert(method_def != NULL);
+  if(method_def == NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "internal error: the method '%s' referred to here does not resolve on "
+      "its receiver", ast_name(method));
+    return NULL;
+  }
 
   ast_t* method_ast = method_def->ast;
   deferred_reify_free(method_def);
@@ -504,15 +512,17 @@ static bool verify_reassign_consumed(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Sets this node's error and send flags before any check that can fail.
+// When pass_verify (pass/verify.c) only records flags, it discards a failed
+// check's error and goes on, and code generation reads the flags.
 static bool verify_assign(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_ASSIGN);
   AST_GET_CHILDREN(ast, left, right);
+  ast_inheritflags(ast);
 
   if(!verify_assign_lvalue(opt, left))
     return false;
-
-  ast_inheritflags(ast);
 
   // Reassign of consumed identifiers only allowed if there are no partial
   // calls involved
@@ -700,6 +710,9 @@ static bool verify_not_disjoint_concrete(pass_opt_t* opt, ast_t* ast,
   return ok;
 }
 
+// Sets this node's error and send flags before any check that can fail.
+// When pass_verify (pass/verify.c) only records flags, it discards a failed
+// check's error and goes on, and code generation reads the flags.
 static bool verify_is(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_IS) || (ast_id(ast) == TK_ISNT));
@@ -717,10 +730,82 @@ static bool verify_is(pass_opt_t* opt, ast_t* ast)
   return verify_not_disjoint_concrete(opt, ast, left, right);
 }
 
+// Visit `astp` to record on each expression whether it can raise an error or
+// send a message, reporting nothing: its errors belong to the code it was
+// checked as, where it is written.
+static void verify_recording_flags(ast_t** astp, pass_opt_t* options)
+{
+  errors_t* errors = options->check.errors;
+  bool flags_only = options->verify_flags_only;
+  options->check.errors = errors_alloc();
+  options->verify_flags_only = true;
+  ast_visit(astp, pass_pre_verify, pass_verify, options, PASS_VERIFY);
+  options->verify_flags_only = flags_only;
+  errors_free(options->check.errors);
+  options->check.errors = errors;
+}
+
+ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
+{
+  // A provided method's body was checked in the trait it is written in. Only
+  // the checks that depend on the type providing it report here, and their
+  // errors note the method's provider. They don't fail this visit: ast_passes
+  // stops after verify when the error count has grown.
+  if(is_provided_method(*astp, options))
+  {
+    size_t before = errors_get_count(options->check.errors);
+    verify_special_methods(options, *astp);
+    note_provided_errors(options->check.frame->type, *astp, before, options);
+
+    // Verify also records on each expression of the body whether it can
+    // raise an error or send a message, which the finaliser pass and code
+    // generation read. Record that for this copy, and report nothing: its
+    // errors are the trait's, reported where the body is written.
+    ast_t* body = ast_childidx(*astp, 7);
+    verify_recording_flags(&body, options);
+    return AST_IGNORE;
+  }
+
+  // A default argument copied into a call was verified where it is written.
+  // Errors found with the call's types are not errors of the default.
+  if(!options->verify_flags_only && (ast_id(*astp) == TK_SEQ) &&
+    ast_has_annotation(*astp, COPIED_DEFAULT_ANNOTATION, options->strtab))
+  {
+    verify_recording_flags(astp, options);
+    return AST_IGNORE;
+  }
+
+  // In a provided body or a copied default, an iftype whose condition names
+  // no type parameter runs one branch for these types; the flags record only
+  // what that branch can do.
+  if(options->verify_flags_only && (ast_id(*astp) == TK_IFTYPE_SET))
+  {
+    ast_t* taken = iftype_decided_branch(options, *astp);
+
+    if(taken != NULL)
+    {
+      ast_t* left_control = ast_child(*astp);
+      ast_t* visited = (taken == ast_childidx(left_control, 2)) ?
+        left_control : taken;
+      ast_visit(&visited, pass_pre_verify, pass_verify, options, PASS_VERIFY);
+      ast_inheritflags(*astp);
+      return AST_IGNORE;
+    }
+  }
+
+  return AST_OK;
+}
+
 ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
   bool r = true;
+
+  // Each case records whether the node can raise an error or send a message
+  // before any check that can fail: verify_assign, verify_is, verify_try and
+  // the verify_*_call functions say so where they set the flags. When verify
+  // only records flags (verify_flags_only), a failed check's error is
+  // discarded and the walk goes on, and the flags must still be there.
 
   switch(ast_id(ast))
   {

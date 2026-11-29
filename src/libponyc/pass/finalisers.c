@@ -5,6 +5,9 @@
 #include "../type/lookup.h"
 #include "../type/subtype.h"
 #include "../type/reify.h"
+#include "../type/typeparam.h"
+#include "../expr/control.h"
+#include "traits.h"
 #include "ponyassert.h"
 #include <string.h>
 #include <stdio.h>
@@ -21,6 +24,19 @@ static int check_body_send(pass_opt_t* opt, ast_t* ast, bool in_final);
 
 static void show_send(pass_opt_t* opt, ast_t* ast)
 {
+  // In an iftype whose condition names no type parameter, only the branch
+  // that runs can send.
+  if(ast_id(ast) == TK_IFTYPE_SET)
+  {
+    ast_t* taken = iftype_decided_branch(opt, ast);
+
+    if(taken != NULL)
+    {
+      show_send(opt, taken);
+      return;
+    }
+  }
+
   ast_t* child = ast_child(ast);
 
   while(child != NULL)
@@ -78,6 +94,15 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
 
   ast_t* fun = method_ref->ast;
   ast_t* def = (ast_t*)ast_data(type);
+
+  // A call checked against a trait's `fun tag` sends a message when the type
+  // it runs on implements that method with a behaviour.
+  if(ast_id(fun) == TK_BE)
+  {
+    deferred_reify_free(method_ref);
+    ast_setsend(ast);
+    return FINAL_CAN_SEND;
+  }
 
   AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, can_error,
     body);
@@ -148,6 +173,21 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   if(ast_id(ast) == TK_CALL)
     send |= check_call_send(opt, ast, in_final);
 
+  // An iftype whose condition names no type parameter runs one branch; the
+  // other doesn't run.
+  if(ast_id(ast) == TK_IFTYPE_SET)
+  {
+    ast_t* taken = iftype_decided_branch(opt, ast);
+
+    if(taken != NULL)
+    {
+      if(ast_mightsend(taken))
+        send |= check_expr_send(opt, taken, in_final);
+
+      return send;
+    }
+  }
+
   ast_t* child = ast_child(ast);
 
   while(child != NULL)
@@ -210,9 +250,11 @@ static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
 
         if((r & FINAL_CAN_SEND) != 0 || (r & FINAL_MAY_SEND) != 0)
         {
+          size_t before = errors_get_count(opt->check.errors);
           ast_error(opt->check.errors, child,
             "_final cannot create actors or send messages");
           show_send(opt, c_body);
+          note_provided_errors(entity, child, before, opt);
           ok = false;
         }
       }
@@ -230,9 +272,11 @@ static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
 
   if((r & FINAL_CAN_SEND) != 0 || (r & FINAL_MAY_SEND) != 0)
   {
+    size_t before = errors_get_count(opt->check.errors);
     ast_error(opt->check.errors, ast,
       "_final cannot create actors or send messages");
     show_send(opt, body);
+    note_provided_errors(entity, ast, before, opt);
     return false;
   }
 
