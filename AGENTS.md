@@ -14,21 +14,13 @@ Use [the design guide](design/README.md) when making design decisions. You need 
 
 ## Building
 
-The build uses CMake presets. See [BUILD.md](BUILD.md) for platform-specific instructions and build options. For Nix and NixOS, follow the [Nix contributor build instructions](BUILD.md#contributor-builds).
-
-Build ponyc in debug mode:
-
-```bash
-cmake --build --preset debug
-```
-
-The output goes in `build/debug`. Use `--preset release` for a release build. The vendored LLVM libraries must be built first with `cmake -P lib/build-libs.cmake` — this only needs to run once (or when the LLVM submodule changes).
+See [Build Steps](BUILD.md#build-steps) for the general procedure and the section for your platform for specific commands. For Nix and NixOS, follow the [Nix contributor build instructions](BUILD.md#contributor-builds).
 
 ## Opening PRs
 
 Before opening a PR, verify:
 
-- **Debug build succeeds** (if compiled code was changed): `cmake --build --preset debug` completes without errors.
+- A debug build succeeds if you change compiled code.
 - **Relevant tests pass locally**: Run the tests that cover your change. See [Running tests](CONTRIBUTING.md#running-tests).
 - **pony-lint passes** (if Pony source was changed): Lint any Pony code you touched. For code in `tools/`, see [Linting tool source](tools/AGENTS.md).
 - If you change the parser or `pony.g`, follow the [grammar validation instructions](CONTRIBUTING.md#grammar-changes).
