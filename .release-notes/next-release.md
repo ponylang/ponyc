@@ -1484,3 +1484,15 @@ class C is T
 
 On 64-bit targets, ponyc puts a number wider than 32 bits, such as a `U64`, in a heap-allocated box when it stores the number in a union-typed value. In optimized builds, ponyc moves a box to the stack when no other code keeps a reference to the box. A `match` on the union stopped that move, so the box stayed on the heap. In a tight loop, the allocations took most of the run time. ponyc now moves these boxes to the stack. A loop that matches a `(U64 | None)` no longer allocates on each pass.
 
+## Fix compiler crash on a method chain on a literal number
+
+The compiler crashed with an assertion failure, instead of reporting an error in your code, when a method chain (`.>`) called a method such as `add` or `neg` on a literal number:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let x: U8 = 1.>add(1)
+```
+
+The compiler now reports "can't do method chaining on a literal number" at the chain, the same way it reports "can't do partial application on a literal number" for `1~add(1)`. A chain on a typed number, such as `U8(1).>add(1)`, still compiles.
+
