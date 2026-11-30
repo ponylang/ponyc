@@ -517,6 +517,11 @@ static bool mark_grey(detector_t* d, view_t* view, size_t rc)
     view->deferred = false;
   }
 
+  // A view in a perceived cycle has its rc and color frozen until the cycle
+  // is confirmed or expired.
+  if(view->perceived != NULL)
+    return false;
+
   // if rc > view->rc, this will show as a huge number, which is fine
   // it just means our view is out of date for this actor
   view->rc -= rc;
@@ -610,7 +615,11 @@ static bool mark_white(view_t* view, int* count)
     return false;
   }
 
-  pony_assert(view->perceived == NULL);
+  if(view->perceived != NULL)
+  {
+    *count = *count - scan_black(view, 0);
+    return false;
+  }
 
   view->color = COLOR_WHITE;
   *count = *count + 1;
