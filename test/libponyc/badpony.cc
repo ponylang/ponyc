@@ -4449,6 +4449,215 @@ TEST_F(BadPonyTest, RuntimeOverrideDefaultsTypeParamCallBehindPrivateCallee)
     "functions on primitives");
 }
 
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsChainFollowsIntoCallee)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun get(): U32 => 4\n"
+
+    "primitive P\n"
+    "  fun f(): U32 => Foo.get()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.>f()";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+
+  // The error must come from the `Foo.get()` call in `P.f`. The check
+  // reaches that call only by following the chained call `P.>f()`.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(4u, e->line);
+  EXPECT_EQ(22u, e->pos);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsBeChainInChainedCallee)
+{
+  // The receiver `a` is not a call, so only the check of the chained
+  // behavior call can reject this, and the check reaches it only by
+  // following the chained call `P.>f(None)`.
+  const char* src =
+    "actor A\n"
+    "  be b() => None\n"
+
+    "primitive P\n"
+    "  fun f(x: (A | None)) =>\n"
+    "    match x\n"
+    "    | let a: A => a.>b()\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.>f(None)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(6u, e->line);
+  EXPECT_EQ(20u, e->pos);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsChainInCalleeBody)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun get(): U32 => 4\n"
+
+    "primitive P\n"
+    "  fun f() => Q.>g()\n"
+
+    "primitive Q\n"
+    "  fun g(): U32 => Foo.get()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f()";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(6u, e->line);
+  EXPECT_EQ(22u, e->pos);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsFunChainOnNonPrimitive)
+{
+  // The receiver `foo` is not a call, so only the check of the chained
+  // call itself can reject this.
+  const char* src =
+    "class Foo\n"
+    "  fun get(): U32 => 4\n"
+
+    "primitive P\n"
+    "  fun f(x: (Foo | None)) =>\n"
+    "    match x\n"
+    "    | let foo: Foo => foo.>get()\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f(None)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(6u, e->line);
+  EXPECT_EQ(26u, e->pos);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsBeChainOnActor)
+{
+  // The receiver `a` is not a call, so only the check of the chained
+  // behavior call itself can reject this.
+  const char* src =
+    "actor A\n"
+    "  be b() => None\n"
+
+    "primitive P\n"
+    "  fun f(x: (A | None)) =>\n"
+    "    match x\n"
+    "    | let a: A => a.>b()\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f(None)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(6u, e->line);
+  EXPECT_EQ(20u, e->pos);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsChainsOnPrimitive)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(): U32 => 4\n"
+    "  fun g(): U32 => 5\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.>f().>g()\n"
+    "    U64(1).>add(1)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsGenericChainOnPrimitive)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[B: Any val](b: B): U32 => 4\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.>g[U8](U8(1))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsGenericChainFollowsIntoCallee)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun get(): U32 => 4\n"
+
+    "primitive P\n"
+    "  fun g[B: Any val](b: B): U32 => Foo.get()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.>g[U8](U8(1))";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(4u, e->line);
+  EXPECT_EQ(38u, e->pos);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsSelfRecursiveChain)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() => P.>f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.>f()";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(BadPonyTest, UnresolvedTypeParamInObjectLiteralBody)
 {
   const char* src =

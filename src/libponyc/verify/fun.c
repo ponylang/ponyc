@@ -16,7 +16,8 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
 {
   token_id tk = ast_id(ast);
   if((tk == TK_NEWREF) || (tk == TK_NEWBEREF) ||
-     (tk == TK_FUNREF) || (tk == TK_BEREF))
+     (tk == TK_FUNREF) || (tk == TK_BEREF) ||
+     (tk == TK_FUNCHAIN) || (tk == TK_BECHAIN))
   {
     ast_t* receiver = ast_child(ast);
     ast_t* method = ast_sibling(receiver);
