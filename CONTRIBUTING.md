@@ -115,6 +115,23 @@ cmake --build --preset debug --target tool-tests
 ctest --preset debug -L tools
 ```
 
+### Run one standard library package’s tests
+
+If a package has its own test `Main`, you can compile and run its tests directly. This example runs the `collections` tests on Unix with the `debug` build and OpenSSL 4.x.
+
+Use the flag that CMake prints next to `SSL for stdlib net` when you configure ponyc. The example uses `-Dopenssl_4.0.x`. Other builds use `-Dopenssl_3.0.x` for OpenSSL 3.x, `-Dopenssl_1.1.x` for OpenSSL 1.1.x, or `-Dlibressl` for LibreSSL. If your package links against SSL in a nonstandard location, add the SSL library directory to `PONYPATH` before compiling. CTest sets the flag and library path automatically.
+
+Run both commands from the repository root.
+
+```bash
+./build/debug/ponyc -o build/debug -b collections-tests --checktree -Dopenssl_4.0.x --pic packages/collections
+./build/debug/collections-tests --sequential
+```
+
+For another package, replace `packages/collections` with its path. The name after `-b` is the executable to run in `build/debug`.
+
+Add `-d` to the `ponyc` command for debug code generation or `--thin-lto` for thin LTO.
+
 ## Pull request
 
 While we don't require that your pull request be a single commit, note that we will end up squashing all your commits into a single commit when we merge. While your PR is in review, we may ask for additional changes, please do not squash those commits while the review is underway. We ask that you not squash while a review is underway as it can make it hard to follow what is going on.
