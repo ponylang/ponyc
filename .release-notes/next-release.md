@@ -1416,3 +1416,17 @@ A Pony program could crash with an assertion failure in the garbage collector's 
 
 A debug build of ponyc could abort with `pool_arena check failed: rec->size_class == index` while it printed the AST with `--ast` or `--astmodule`, or while it printed a tree problem found by `--checktree`. The abort happened when the AST held a string whose escaped length was a power of two from 32 bytes through 1 MiB. The escaped length counts each double quote, backslash and NUL byte as two bytes. A docstring in `builtin` has such a length, so `ponyc --ast` aborted for every program. Release builds configured with `-DPONY_ALWAYS_ASSERT=ON` had the same problem. ponyc now prints these strings without the abort.
 
+## Fix compiler crash on an operator in `runtime_override_defaults`
+
+The compiler crashed with a segmentation fault when the `runtime_override_defaults` method of the `Main` actor used an operator on a number, such as `==`, `<`, or `+`. A call to a recursive primitive function, or to a method such as `min` that uses an operator, crashed it the same way. For example, the compiler crashed on this program:
+
+```pony
+actor Main
+  new create(env: Env) => None
+
+  fun @runtime_override_defaults(rto: RuntimeOptions) =>
+    rto.ponynoyield = U32(1) == 1
+```
+
+The program now compiles.
+
