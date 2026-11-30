@@ -1,7 +1,5 @@
 # Net package
 
-The `net` package provides Pony's networking. It reworks the original stdlib `net` package around a different split: the connection logic lives in a plain `class` (`TCPConnection`, `TCPListener`, `UDPSocket`) that the user's `actor` holds and delegates to, rather than being baked into a single actor.
-
 ## Architecture
 
 A client connect subscribes one socket per resolved address at once (Happy Eyeballs). Whichever connects first becomes the connection's own event; the rest are stragglers, and each has to be unsubscribed and its fd closed when its event arrives. That is why every state handles `own_event` and `foreign_event` separately, and what `_UnconnectedClosing` drains.
