@@ -1,5 +1,6 @@
 #include "scope.h"
 #include "../type/assemble.h"
+#include "../type/typeparam.h"
 #include "../pkg/package.h"
 #include "../pkg/use.h"
 #include "../ast/symtab.h"
@@ -287,6 +288,29 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
   return AST_OK;
 }
 
+// A type parameter whose constraint is the parameter itself has no constraint.
+// That constraint is a nominal before name resolution and a type parameter
+// reference after it.
+static bool constraint_is_self(ast_t* constraint, ast_t* def, const char* name)
+{
+  switch(ast_id(constraint))
+  {
+    case TK_NOMINAL:
+      return ast_name(ast_childidx(constraint, 1)) == name;
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* ref_def = (ast_t*)ast_data(constraint);
+      return (ref_def != NULL) &&
+        (typeparam_root(ref_def) == typeparam_root(def));
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
 static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
   ast_t* supertype, ast_t* scope)
 {
@@ -310,10 +334,8 @@ static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
 
   ast_t* current_constraint = ast_childidx(def, 1);
   ast_t* new_constraint = ast_dup(supertype);
-  if((ast_id(current_constraint) != TK_NOMINAL) ||
-    (ast_name(ast_childidx(current_constraint, 1)) != name))
+  if(!constraint_is_self(current_constraint, def, name))
   {
-    // If the constraint is the type parameter itself, there is no constraint.
     // We can't use type_isect to build the new constraint because we don't have
     // full type information yet.
     BUILD(isect, new_constraint,

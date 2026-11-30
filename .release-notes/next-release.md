@@ -828,6 +828,7 @@ Object literals and lambdas written in a trait's default methods crashed the com
 - The literal captures `this`.
 - The literal provides the trait it is written in.
 - Two traits build each other's literals.
+- The literal has an `iftype` on one of the trait's type parameters, and the type that provides the trait passes a concrete type or a type parameter with another name for it, such as `class C is T[U8]` or `class C[B] is T[B]`. Such a program failed with `can't find definition of 'A'`.
 
 These now compile. A program that keeps calling methods whose types grow without limit still gets the compiler's maximum type instantiation depth error.
 
