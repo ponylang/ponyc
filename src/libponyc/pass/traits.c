@@ -1862,8 +1862,19 @@ static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
   return ok;
 }
 
-// Check all method bodies for locals that shadow entity members. Called after
-// provided_methods has populated the entity's symbol table.
+// A method the entity gets from a trait or interface, rather than declaring
+// itself, is checked for shadowing in the trait or interface where it's
+// written, against that trait's or interface's members.
+static bool written_elsewhere(ast_t* method)
+{
+  method_t* info = (method_t*)ast_data(method);
+  pony_assert(info != NULL);
+  return !info->local_define;
+}
+
+// Check the methods the entity declares for parameters and locals that shadow
+// its members. Called after provided_methods has populated the entity's symbol
+// table.
 //
 // set_scope (scope.c) suppresses method-vs-local conflicts during the scope
 // pass and defers them here. Removing this check causes those conflicts to be
@@ -1878,14 +1889,16 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt)
   {
     if(is_method(member))
     {
-      if(!check_shadows_in_subtree(member, entity, opt))
+      if(!written_elsewhere(member) &&
+        !check_shadows_in_subtree(member, entity, opt))
         ok = false;
     }
     else if(ast_id(member) == TK_METHODGROUP)
     {
       for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
       {
-        if(!check_shadows_in_subtree(m, entity, opt))
+        if(!written_elsewhere(m) &&
+          !check_shadows_in_subtree(m, entity, opt))
           ok = false;
       }
     }
