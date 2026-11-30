@@ -95,6 +95,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `_final` rejected for calling a generic method whose sending branch can't run ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix cycle detector crash when actors form overlapping reference cycles ([PR #6796](https://github.com/ponylang/ponyc/pull/6796))
 - Fix a debug ponyc crash when printing a string in the AST ([PR #6809](https://github.com/ponylang/ponyc/pull/6809))
+- Fix compiler crash on an operator in `runtime_override_defaults` ([PR #6808](https://github.com/ponylang/ponyc/pull/6808))
 
 ### Added
 
