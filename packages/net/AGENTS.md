@@ -2,28 +2,6 @@
 
 The `net` package provides Pony's networking. It reworks the original stdlib `net` package around a different split: the connection logic lives in a plain `class` (`TCPConnection`, `TCPListener`, `UDPSocket`) that the user's `actor` holds and delegates to, rather than being baked into a single actor.
 
-<!-- contributor-only -->
-## Contributing with an AI assistant
-
-This is a Pony project. The ponylang org maintains a set of LLM coding skills. Get set up with them before contributing:
-
-- **Not set up yet?** Install them once:
-
-  ```bash
-  git clone https://github.com/ponylang/llm-skills.git
-  cd llm-skills
-  python install.py
-  ```
-
-- **Already set up?** Make sure you're on the latest. If you installed with the script above, `git pull` in the directory where you cloned `llm-skills` and the symlinked skills update automatically — if you set them up another way, refresh them however that setup expects.
-
-See the [llm-skills README](https://github.com/ponylang/llm-skills) for details and other harnesses.
-
-When you start working on this project, load the `pony-skills` skill — it tells your assistant which Pony skill to use for each task.
-
-Read [CONTRIBUTING.md](../../CONTRIBUTING.md).
-<!-- /contributor-only -->
-
 ## Architecture
 
 A client connect subscribes one socket per resolved address at once (Happy Eyeballs). Whichever connects first becomes the connection's own event; the rest are stragglers, and each has to be unsubscribed and its fd closed when its event arrives. That is why every state handles `own_event` and `foreign_event` separately, and what `_UnconnectedClosing` drains.
