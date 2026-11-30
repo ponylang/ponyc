@@ -4341,6 +4341,114 @@ TEST_F(BadPonyTest, RuntimeOverrideDefaultsAnotherMethodOnVisitedPrimitive)
     "functions on primitives");
 }
 
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsPrivateTypeInCalleePackage)
+{
+  const char* pkg =
+    "primitive Pub\n"
+    "  fun g(): U64 => _Priv.f()\n"
+
+    "primitive _Priv\n"
+    "  fun f(): U64 => 0";
+
+  const char* src =
+    "use \"pkg\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Pub.g()";
+
+  add_module("pkg", pkg);
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsPrivateMethodAndConstructorInCalleePackage)
+{
+  const char* pkg =
+    "primitive Pub\n"
+    "  fun g(): U64 => _h() + Make._create().f()\n"
+    "  fun _h(): U64 => 0\n"
+
+    "primitive Make\n"
+    "  new _create() => None\n"
+    "  fun f(): U64 => 0";
+
+  const char* src =
+    "use \"pkg\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Pub.g()";
+
+  add_module("pkg", pkg);
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsNonPrimitiveBehindPrivateCallee)
+{
+  const char* pkg =
+    "primitive Pub\n"
+    "  fun g(): U64 => _h()\n"
+    "  fun _h(): U64 => _Priv.f()\n"
+
+    "primitive _Priv\n"
+    "  fun f(): U64 => _Foo.get()\n"
+
+    "class _Foo\n"
+    "  fun get(): U64 => 0";
+
+  const char* src =
+    "use \"pkg\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Pub.g()";
+
+  add_module("pkg", pkg);
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+
+  // The error must come from the `_Foo.get()` call in `_Priv.f`. The
+  // runtime_override_defaults check reaches that call only by following both
+  // private callees.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(5u, e->line);
+  EXPECT_EQ(23u, e->pos);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsTypeParamCallBehindPrivateCallee)
+{
+  const char* pkg =
+    "primitive Pub\n"
+    "  fun g(): U64 => _Helper.f[_Impl](_Impl)\n"
+
+    "trait val _Get\n"
+    "  fun get(): U64\n"
+
+    "primitive _Impl is _Get\n"
+    "  fun get(): U64 => 0\n"
+
+    "primitive _Helper\n"
+    "  fun f[T: _Get val](x: T): U64 => x.get()";
+
+  const char* src =
+    "use \"pkg\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Pub.g()";
+
+  add_module("pkg", pkg);
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
 TEST_F(BadPonyTest, UnresolvedTypeParamInObjectLiteralBody)
 {
   const char* src =
