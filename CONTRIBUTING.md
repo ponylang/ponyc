@@ -132,6 +132,19 @@ For another package, replace `packages/collections` with its path. The name afte
 
 Add `-d` to the `ponyc` command for debug code generation or `--thin-lto` for thin LTO.
 
+### Mutation testing
+
+To check which changes a test detects, compile the test program with `--mutate`, then run `pony-mutate` on the resulting binary. From the repository root, try this with the mutation runtime test. The scope limits mutations to its `main.pony` file.
+
+```bash
+./build/debug/ponyc --mutate --mutate-scope=main.pony -o build/debug -b mutation-tests test/mutation-runtime
+./build/debug/pony-mutate --workers=2 ./build/debug/mutation-tests
+```
+
+Some mutants survive in this example, so `pony-mutate` exits with status 1. A surviving mutant means the test still passes with that change.
+
+See `./build/debug/ponyc --help` for mutation options. The [mutation category annotations example](examples/testing/mutation_annotations/README.md) shows how to select mutations for individual types and methods.
+
 ## Pull request
 
 While we don't require that your pull request be a single commit, note that we will end up squashing all your commits into a single commit when we merge. While your PR is in review, we may ask for additional changes, please do not squash those commits while the review is underway. We ask that you not squash while a review is underway as it can make it hard to follow what is going on.
