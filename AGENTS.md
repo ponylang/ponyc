@@ -22,6 +22,10 @@ When you start working on this project, load the `pony-skills` skill — it tell
 Read [CONTRIBUTING.md](CONTRIBUTING.md).
 <!-- /contributor-only -->
 
+## Design decisions
+
+Use [the design guide](design/README.md) when making design decisions. You need explicit maintainer permission to add, edit, or remove a document in `design/`. If a principle or an implication is missing, propose it to a maintainer and give the concrete case that prompted it.
+
 ## Building
 
 The build uses CMake presets. See [BUILD.md](BUILD.md) for platform-specific instructions and build options.

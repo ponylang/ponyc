@@ -1,8 +1,10 @@
-#
+# Pony Language Design
 
-## Declarations
+## Language Design Principles
 
-### Order doesn't change meaning
+### Declarations
+
+#### Order doesn't change meaning
 
 The order things are written in doesn't change what a program means. That covers the order of declarations in a file or package, so a type can be used before it is declared. It also covers the order of types in a provides list or any other intersection: `(S1 & S2)` and `(S2 & S1)` are the same type. If reordering changes what a program does or whether it compiles, that's a bug.
 
@@ -47,7 +49,7 @@ trait Foo
   fun name(): String => "foo"
 ```
 
-### `let` and `var` locals differ only in rebinding
+#### `let` and `var` locals differ only in rebinding
 
 A `let` local and a `var` local declared the same way, both with the same written type or both with none, and bound to the same value in their declaration have the same type. The only difference is that a `var` can be assigned again. If a program never assigns such a `var` again, changing it to a `let`, or such a `let` to a `var`, doesn't change whether the program compiles or what it does. (Match captures are always `let`; this is about locals declared with an assignment.)
 
@@ -68,9 +70,9 @@ actor Main
   new create(env: Env) => env.out.print(C.f())
 ```
 
-## Subtyping and method lookup
+### Subtyping and method lookup
 
-### A call is typed by the receiver's static type
+#### A call is typed by the receiver's static type
 
 When you call a method on a value, the call has the signature that the method has on the value's static type. If a class narrows the return type of a trait's method, a call through the class gets the narrower type, and a call through the trait gets the trait's type.
 
@@ -90,7 +92,7 @@ actor Main
     let b = f.get()  // (U64 | String)
 ```
 
-### An override may return a narrower type and accept wider ones
+#### An override may return a narrower type and accept wider ones
 
 A method that implements a trait's method may return a narrower type than the trait declares, and may accept wider parameter types. The reverse is a compile error: a class whose `get()` returns `(U64 | String)` cannot provide a trait whose `get()` returns `U64`. This rule is what makes typing a call by the static type safe. A value used as a `Source` never returns something a `Source` caller can't handle.
 
@@ -107,7 +109,7 @@ class Narrow is Source
   fun put(x: (U64 | String)): String => "wide"
 ```
 
-### Which body runs is decided at runtime, but the types are not
+#### Which body runs is decided at runtime, but the types are not
 
 A call runs the method body of the value's actual type. The call's type still comes from the static type. Calling `get()` on a `Source` that holds a `Narrow` runs `Narrow`'s `get`, and the result is typed `(U64 | String)`. A `match` recovers the `U64`. Using `Source` and `Narrow` from above, this prints "runs Narrow's get: 7":
 
@@ -121,9 +123,9 @@ actor Main
     end
 ```
 
-## Privacy
+### Privacy
 
-### Private types are published through public types
+#### Private types are published through public types
 
 A type is accessible outside its package if it is public or a public type alias of its package names it. You can call any public method on a value whose type is accessible, and any public constructor of the type itself. A package that wants to be the only one to create values of an accessible type gives the type's constructors private names. Private methods can only be called, and private fields only read or assigned, from the package of the type that holds them, whatever type you reach them through. A type holds each private method it provides, including one whose body it takes from a trait in another package (see "A trait's private methods can be provided outside its package" below).
 
@@ -177,7 +179,7 @@ actor Main
 
 The standard library's `http_client` package uses this. It has `type Version is ((HTTP10 | HTTP11) & _Version)`, where `_Version` is a private interface. The alias publishes `_Version`'s methods, `string()` and `==`, on `Version`.
 
-### A trait's private methods can be provided outside its package
+#### A trait's private methods can be provided outside its package
 
 A trait's private methods are part of what it requires of the types that provide it. A type in another package can implement or override them, and the trait's calls to them run that type's method. Privacy limits who can call a private method by name, not who can provide it.
 
@@ -206,9 +208,9 @@ A library can rely on this to require a method that only its own code calls, as 
 
 The type that provides a private method holds it, so code in that type's package can call it by name, even when the type takes the trait's body. If `C` above didn't define `_p`, `main` could still call `C._p()`, and it would run lib's body.
 
-## Traits
+### Traits
 
-### Inherited code means what it means where it's written
+#### Inherited code means what it means where it's written
 
 A trait's code means the same thing in every type that provides the trait as it does in the trait. Inside a default method, `this` has the trait's type. So by the principles above, calls on `this` are typed by the trait's declarations, even in a type that overrides them with narrower ones. Names in the trait's code resolve where the trait is written, and calls in the trait's code are the trait's package's calls, so privacy follows the Privacy principle as the trait's package sees it. At runtime, calls still run the implementing type's method bodies.
 
@@ -269,10 +271,132 @@ actor Main
 
 `Helper` in `Greeter`'s `helper()` is the primitive from `lib`, not `Bar`'s type parameter named `Helper`. `_Secret` is private to `lib`, and the call to it is `lib`'s code, so `Bar` can run it.
 
-## Interfaces
+### Interfaces
 
-- Interfaces should behave exactly like traits except that they use structual typing not nominal and that private methods are not allowed
+#### Interfaces and traits
 
-## Object literals
+Interfaces should behave exactly like traits with two exceptions. Interfaces use structural typing where traits use nominal typing, and interfaces cannot declare private methods.
 
-- Object literals should be swappable with the named equivalent with no change in behavior or performance.
+### Object literals
+
+#### Substitution of a named equivalent
+
+Object literals should be swappable with the named equivalent with no change in behavior or performance.
+
+## Implications
+
+An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
+
+### Object literal identity
+
+#### An object literal written once is one type
+
+An object literal written once in a trait's code is one type in every type that provides the trait. The same holds for a lambda, which is written as an object literal.
+
+This follows from two principles. By the [Traits principle](#inherited-code-means-what-it-means-where-its-written), a trait's code means the same thing in every type that provides the trait as it does in the trait. By the [Object literals principle](#substitution-of-a-named-equivalent), an object literal can be swapped for the named class it stands for, and a named class declared once is one type.
+
+When an object literal in a generic trait's code mentions the trait's type parameter, it is one type for each type argument: every type that provides the trait with the same type argument uses the same type. This follows from the same two principles. By the Object literals principle, the literal can be swapped for the named class it stands for, and that class takes the trait's type parameter as its own. A generic class is one type for each type argument. By the Traits principle, the literal means the same in every type that provides the trait with a given type argument.
+
+`is` checks identity: whether two values are the same object. It doesn't compare types. An object literal that captures nothing has no fields, so it has one object. For it, being one type means `is` is true wherever the code runs. An object literal that captures values makes a new object each time it is evaluated, so `is` is false between two calls even within one type. For it, being one type doesn't show in what the program does.
+
+This prints "true". Both calls evaluate the object literal written once in `T`, so they give the same object:
+
+```pony
+trait T
+  fun m(): T val => object val is T end
+
+class C1 is T
+  new create() => None
+
+class C2 is T
+  new create() => None
+
+actor Main
+  new create(env: Env) =>
+    env.out.print((C1.m() is C2.m()).string())
+```
+
+A lambda works the same way. This prints "true":
+
+```pony
+trait L
+  fun app(f: {(U64): U64} val): {(U64): U64} val => f
+  fun g(): {(U64): U64} val => app({(x) => x + 1})
+
+class D1 is L
+  new create() => None
+
+class D2 is L
+  new create() => None
+
+actor Main
+  new create(env: Env) =>
+    env.out.print((D1.g() is D2.g()).string())
+```
+
+### Literals
+
+#### A literal typed by a trait's type parameter isn't checked against each type argument
+
+A numeric literal in a trait's default method whose type is the trait's type parameter is checked once, in the trait, against the parameter's constraint. A type that provides the trait with a narrower type argument runs the same code, so a literal out of range for that argument isn't an error. Its value wraps, as it does in a generic function called with that type argument.
+
+This follows from the [Traits principle](#inherited-code-means-what-it-means-where-its-written). A trait's code means the same thing in every type that provides the trait as it does in the trait, and if it compiles in the trait, it compiles in every type that provides the trait. In the trait, `A` can be `U64`, so `300` is a valid literal there.
+
+This prints "44 300 44":
+
+```pony
+trait T[A: (Real[A] val & Number)]
+  fun f(): A => 300
+
+class C is T[U8]
+  new create() => None
+
+class D is T[U64]
+  new create() => None
+
+primitive G
+  fun g[A: (Real[A] val & Number)](): A => 300
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(C.f().string() + " " + D.f().string() + " " + G.g[U8]().string())
+```
+
+### Structs
+
+#### A struct can take a trait's default method only if the method uses `this` only to call methods on it or to compare it
+
+A struct that provides a trait can take a default method whose body uses `this` only as the receiver of a call, or compares it with `is`, `isnt`, or `digestof`. The value of a chain on `this`, such as `this.>g()`, counts as `this`. A local bound to `this`, `let` or `var`, holds the struct as a value of the trait's type, so binding `this` to a local is a use the struct can't make. A body that uses `this` any other way can't be taken by a struct: one that returns it, stores it, passes it as an argument, or partially applies a method on it (`this~g()`). The struct has to define that method itself.
+
+This follows from the [Traits principle](#inherited-code-means-what-it-means-where-its-written) and the [`let` and `var` principle](#let-and-var-locals-differ-only-in-rebinding), and a fact about structs. A trait's code means the same thing in every type that provides the trait as it does in the trait, where `this` is a value of the trait's type. A struct is not a subtype of the traits it provides, so a struct value can't be a value of the trait's type. A local bound to `this` is a value of the trait's type: a `var` has to be, since it can be assigned any value of the trait, and by the `let` and `var` principle a `let` has the same type. Calling a method on `this` or comparing its identity doesn't need it to be one. Every other use does.
+
+This compiles and prints "n true":
+
+```pony
+trait T
+  fun n(): String => "n"
+  fun f(): String =>
+    this.n() + " " + (this is this).string()
+
+struct S is T
+  new create() => None
+
+actor Main
+  new create(env: Env) => env.out.print(S.f())
+```
+
+This is rejected with "a struct can't inherit a method that uses 'this' as a value":
+
+```pony
+trait T
+  fun g(): U8 => 7
+  fun ref f(): U8 =>
+    let l = this~g()
+    l()
+
+struct S is T
+  new create() => None
+
+actor Main
+  new create(env: Env) => env.out.print(S.f().string())
+```

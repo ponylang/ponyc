@@ -2579,8 +2579,7 @@ static ast_t* chain_call(ast_t* chain)
 // Code generation converts a value by the type of the expression that holds
 // it, so a wrapper with the trait's type would box or cast as the trait.
 // A local bound to `this` keeps the trait's type: a `var` can be assigned
-// any value of the trait, and a `let` has the type a `var` would
-// (design/PRINCIPLES.md).
+// any value of the trait, and a `let` has the type a `var` would.
 static void retype_holders(ast_t* node)
 {
   for(;;)
