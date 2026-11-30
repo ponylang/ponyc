@@ -11,7 +11,8 @@
 #include "ponyassert.h"
 #include <string.h>
 
-static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast)
+static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
+  astlist_t** visited)
 {
   token_id tk = ast_id(ast);
   if((tk == TK_NEWREF) || (tk == TK_NEWBEREF) ||
@@ -53,10 +54,15 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast)
         "the runtime_override_defaults method of the Main actor can only call functions on primitives");
       return false;
     }
-    else
+    else if(astlist_find(*visited, method_ast) == NULL)
     {
+      // Calls can form a cycle: the body of the builtin `eq` is `this == y`,
+      // which calls `eq`. Walk each method body only once, or the recursion
+      // overflows the stack.
+      *visited = astlist_push(*visited, method_ast);
+
       // recursively check function call tree for other non-primitive method calls
-      if(!verify_calls_runtime_override(opt, method_ast))
+      if(!verify_calls_runtime_override(opt, method_ast, visited))
         return false;
     }
   }
@@ -66,7 +72,7 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast)
   while(child != NULL)
   {
     // recursively check all child nodes for non-primitive method calls
-    if(!verify_calls_runtime_override(opt, child))
+    if(!verify_calls_runtime_override(opt, child, visited))
       return false;
 
     child = ast_sibling(child);
@@ -153,11 +159,15 @@ static bool verify_main_runtime_override_defaults(pass_opt_t* opt, ast_t* ast)
     ok = false;
   }
 
+  astlist_t* visited = NULL;
+
   // check to make sure no function calls on non-primitives
-  if(!verify_calls_runtime_override(opt, body))
+  if(!verify_calls_runtime_override(opt, body, &visited))
   {
     ok = false;
   }
+
+  astlist_free(visited);
 
   return ok;
 }
