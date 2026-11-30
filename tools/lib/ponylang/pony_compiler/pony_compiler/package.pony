@@ -2,9 +2,6 @@
 use @module_init[Bool](opt: _PassOpt)
 use @module_add_paths[None](
   paths: Pointer[U8] tag, opy: _PassOpt)
-use @package_init_lib[Bool](
-  opt: _PassOpt,
-  pony_installation: Pointer[U8] tag)
 use @module_done[None](opt: _PassOpt)
 
 class val Module
