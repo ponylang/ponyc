@@ -1225,14 +1225,17 @@ else()
             -DTEST_SRC=${CMAKE_SOURCE_DIR}/test/mutation-runtime
             -P ${CMAKE_SOURCE_DIR}/cmake/RunMutationSpawnError.cmake)
 
-    set_tests_properties(full-programs inherit-programs midbehavior-gc
+    set_tests_properties(full-programs midbehavior-gc
         full-program-runner-rejects-broken-config
         full-program-runner-checks-expectations
-        stdlib validate-grammar mutation-runtime mutation-monomorphization
+        stdlib validate-grammar
+        PROPERTIES LABELS ci-core)
+    set_tests_properties(inherit-programs
+        mutation-runtime mutation-monomorphization
         mutation-inherited-default mutation-object-literal-providing-its-trait
         mutation-runner mutation-baseline-fail mutation-reports mutation-string
         mutation-scope-check mutation-spawn-error
-        PROPERTIES LABELS ci-core)
+        PROPERTIES LABELS ci-weekly)
     set_tests_properties(tracing-tests
         PROPERTIES LABELS "ci-core;tracing")
     set_tests_properties(stdlib

@@ -92,6 +92,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           export PONY_FULL_PROGRAM_TIMEOUT=120
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
           ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
       - name: Build Release Runtime
         run: |
@@ -102,6 +103,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh ${{ matrix.debugger }})"
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
       - name: Send alert on failure
         if: ${{ failure() }}
@@ -316,6 +318,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           export PONY_FULL_PROGRAM_TIMEOUT=120
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
       - name: Send alert on failure
         if: ${{ failure() }}
@@ -366,6 +369,7 @@ jobs:
       - name: Test with Debug Runtime
         run: |
           ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
           ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_THIN_LTO=1 ctest --preset x86-64-debug -R "^(stdlib|full-programs|midbehavior-gc|inherit-programs)$"
       - name: Build Release Runtime
         run: |
@@ -374,6 +378,7 @@ jobs:
       - name: Test with Release Runtime
         run: |
           ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_THIN_LTO=1 ctest --preset x86-64-release -R "^(stdlib|full-programs|midbehavior-gc|inherit-programs)$"
       - name: Send alert on failure
         if: ${{ failure() }}
