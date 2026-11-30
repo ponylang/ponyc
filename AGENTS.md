@@ -36,18 +36,6 @@ Three environment variables control Pony compilation features at test time:
 
 `PONY_DEBUG` and `PONY_THIN_LTO` apply to stdlib tests, full-program tests, examples, and tool builds. Set them as command-line prefixes (`PONY_DEBUG=1 ctest ...`) or `export` them. CI runs tests in both codegen modes — the first `ctest` pass sets `PONY_DEBUG=1`, the second runs only the Pony-compilation tests (`stdlib`, `full-programs`, `inherit-programs`) without it. PR builds run only debug codegen; release-mode-checks, weekly-checks, tier-3, and rolling-releases run both.
 
-### Mutation testing
-
-The compiler supports mutation testing via `--mutate`. This instruments operators and function returns so each can be replaced at runtime by setting `PONY_MUTANT_ID=<n>`. A `.mutants.json` info file lists every instrumented site. `--mutate-operators` and `--mutate-scope` narrow what gets instrumented; see `ponyc --help`.
-
-Use [mutation category annotations](examples/testing/mutation_annotations/README.md) to control instrumentation on types and methods.
-
-The `pony-mutate` tool (built by a normal `cmake --build --preset debug`) automates running all mutants:
-
-```bash
-cd build/debug && ./pony-mutate ./my-test-binary
-```
-
 ## Opening PRs
 
 Before opening a PR, verify:
