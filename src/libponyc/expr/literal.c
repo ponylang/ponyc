@@ -7,6 +7,7 @@
 #include "../type/alias.h"
 #include "../type/reify.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../ast/token.h"
 #include "../ast/stringtab.h"
 #include "ponyassert.h"
@@ -249,8 +250,7 @@ static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
   BUILD(typeargs, type_param,
     NODE(TK_TYPEARGS,
       NODE(TK_TYPEPARAMREF, DATA(type_param)
-        NICE_ID(ast_name(ast_child(type_param)),
-          ast_nice_name(ast_child(type_param))) NODE(TK_VAL) NONE)));
+        ID(ast_name(ast_child(type_param))) NODE(TK_VAL) NONE)));
 
   ast_t* number = type_builtin(opt, type_param, "Number");
   ast_t* real = type_builtin_args(opt, type_param, "Real", typeargs);
@@ -356,7 +356,8 @@ static int uifset_intersect(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
     }
     else
     {
-      uif_set |= r;
+      // A literal of an intersection is a type every member allows.
+      uif_set &= r;
     }
   }
 
@@ -497,8 +498,7 @@ static bool uif_type(pass_opt_t* opt, ast_t* literal, ast_t* type,
 
     BUILD(uif_type, type,
       NODE(TK_TYPEPARAMREF, DATA(chain_head->formal)
-      NICE_ID(chain_head->name, ast_nice_name(ast_child(chain_head->formal)))
-      NODE(TK_VAL) NONE));
+      ID(chain_head->name) NODE(TK_VAL) NONE));
 
     chain_head->cached_type = uif_type;
     chain_head->valid_for_float = ((r & UIF_INT_MASK) == 0);
@@ -548,9 +548,7 @@ static bool uif_type_from_chain(pass_opt_t* opt, ast_t* literal,
   {
     if(report_errors)
       ast_error(opt->check.errors, literal, "Inferred possibly integer type %s for float literal",
-        (ast_id(chain_head->cached_type) == TK_TYPEPARAMREF) ?
-          ast_nice_name(ast_child(chain_head->cached_type)) :
-          chain_head->name);
+        chain_head->name);
 
     return false;
   }
@@ -851,9 +849,72 @@ bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* opt)
 
   lit_chain_t chain;
   chain_init_head(&chain);
+
   return coerce_literal_to_type(astp, target_type, &chain, opt, true);
 }
 
+
+// Whether every type a type parameter's own constraint allows is a numeric
+// machine word, so a literal typed as the parameter has a numeric type in
+// every instantiation.
+static bool param_only_numeric(ast_t* constraint)
+{
+  switch(ast_id(constraint))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(constraint); c != NULL; c = ast_sibling(c))
+      {
+        if(!param_only_numeric(c))
+          return false;
+      }
+      return true;
+
+    case TK_NOMINAL:
+      return is_machine_word(constraint) && !is_bool(constraint);
+
+    default:
+      return false;
+  }
+}
+
+// A type parameter narrowed by an iftype is narrowed only in that iftype's
+// branch. A literal written outside the branch can keep the narrowing as its
+// type only when every type the parameter allows is numeric, so that the
+// literal has a numeric type in every instantiation. Otherwise replace the
+// narrowing in the type at `astp` with the narrowed constraint.
+static void widen_narrowings(ast_t** astp)
+{
+  ast_t* ast = *astp;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+    ast_t* store = (def != NULL) ? ast_parent(def) : NULL;
+    ast_t* owner = (store != NULL) ? ast_parent(store) : NULL;
+
+    if((owner != NULL) && ((ast_id(owner) == TK_IFTYPE) ||
+      (ast_id(owner) == TK_IFTYPEGUARD)))
+    {
+      if(param_only_numeric(ast_childidx(typeparam_root(def), 1)))
+        return;
+
+      ast_t* constraint = typeparam_constraint(ast);
+
+      if(constraint != NULL)
+      {
+        ast_replace(astp, ast_dup(constraint));
+        return;
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    widen_narrowings(&c);
+    child = c;
+  }
+}
 
 // Unify all the branches of the given AST to the same type
 static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
@@ -875,6 +936,19 @@ static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
     // Type has a non-literal element, coerce literals to that
     lit_chain_t chain;
     chain_init_head(&chain);
+
+    // The non-literal branches of an iftype can have types narrowed by the
+    // iftype, which the literal branches are outside of.
+    if(ast_id(ast) == TK_IFTYPE_SET)
+    {
+      ast_t* widened = ast_dup(non_literal);
+      widen_narrowings(&widened);
+      bool ok = coerce_literal_to_type(&ast, widened, &chain, opt,
+        report_errors);
+      ast_free_unattached(widened);
+      return ok;
+    }
+
     return coerce_literal_to_type(&ast, non_literal, &chain, opt,
       report_errors);
     //return coerce_literals(&ast, non_literal, opt);

@@ -109,9 +109,10 @@ TODO
 
 * Traits pass (AST)
 
-Adds methods inherited by entities from traits and interfaces, including
-handling default bodies. Only changes AST by adding methods to types and bodies
-to previously bodiless methods.
+Adds methods inherited by entities from traits and interfaces. A type gets the
+signature of each method it inherits; the body, which is checked once in the
+trait or interface where it is written, is attached after the expression pass
+(see attach_provided_bodies). Marks those methods with PROVIDED_ANNOTATION.
 
 Uses the data field of various AST nodes:
 * For entities, as a marker to spot dependency loops.
@@ -146,6 +147,13 @@ Also performs some "sugar" replacements that require knowledge of types.
 Mutates the AST extensively.
 
 
+* Attaching provided bodies (program-wide)
+
+After the expression pass, if it reported no errors, each type gets the checked
+body of every method it inherits, with the trait's type arguments substituted
+and `this` given the type's own type.
+
+
 * Completeness pass (AST)
 
 Does fixup of the AST that needs to be done after the expression pass and before
@@ -160,7 +168,12 @@ Perform various checks that are not required for type resolution, and are not
 intrinsically related to the work done in the expression type check pass.
 These checks may or may not require types to be resolved.
 
-Does not mutate the structure of the AST, but may set and use flags.
+Does not mutate the structure of the AST, but may set and use flags. On an
+attached body, it records the flags and runs only the checks that depend on
+the providing type: those on Main's constructor and runtime options, a
+primitive's _init, and _final.
+On a default argument copied into a call, it only records the flags. The rest
+of that code was checked where it is written.
 
 
 * Finaliser pass (AST)
@@ -365,6 +378,10 @@ typedef struct pass_opt_t
   // link while one is pending is an internal error.
   bool defer_link;
   link_job_t* pending_link;
+  // Set while verify records on a provided method's body, or on a default
+  // argument copied into a call, whether each expression can raise an error
+  // or send a message, reporting nothing (see pass_pre_verify).
+  bool verify_flags_only;
 } pass_opt_t;
 
 #define MUTATE_OP_AOR  (1 << 0)

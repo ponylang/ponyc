@@ -17,4 +17,4 @@ A type-level `mutate_only(...)` or `mutate_except(...)` sets a hard limit for it
 
 A method-level `nomutate` suppresses its body, including nested lambdas. With type-level `nomutate`, a method can opt in with `mutate_only(...)`. A method declared inside an anonymous object inherits the enclosing method's category restrictions.
 
-When a trait or interface supplies a default body, the annotation on the supplying method takes precedence over `nomutate` on a receiving bodyless signature. The signature's annotation still applies to its parameter defaults. The command-line filters can narrow the selection further.
+When a trait or interface supplies a default body, the body's mutations, and those of its parameter defaults, follow the annotations where the body is written. Annotations on a type that inherits the body, or on a bodyless signature it also inherits, don't change them. The command-line filters can narrow the selection further.

@@ -1,0 +1,2 @@
+main.pony:9:20: can't lookup private methods from outside the module
+main.pony:10:20: can't lookup private fields from outside the type

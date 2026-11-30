@@ -1,0 +1,4 @@
+main.pony:10:5: function body isn't the result type
+    main.pony:9:28: function return type: Foo[(B2 val | None val)] ref
+    main.pony:10:32: function body type: object literal[B2 val] val^
+    main.pony:10:32: object literal[B2 val] val^ is not a subtype of Foo[(B2 val | None val)] ref: val^ is not a subcap of ref

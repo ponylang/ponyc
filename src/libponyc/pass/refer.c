@@ -1,4 +1,5 @@
 #include "refer.h"
+#include "traits.h"
 #include "../ast/id.h"
 #include "../pass/expr.h"
 #include "../type/typealias.h"
@@ -479,10 +480,12 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
     return true;
   }
 
-  sym_status_t status;
-  ast_t* def = ast_get(ast, name, &status);
+  // A name in a trait's text that means a type, a package or a type parameter
+  // was bound where the trait was written; a copy of that text keeps it.
+  sym_status_t status = SYM_DEFINED;
+  ast_t* def = (ast_t*)ast_data(ast);
   if(def == NULL)
-    def = ast_get_provided_symbol_definition(ast, name, &status);
+    def = ast_get(ast, name, &status);
 
   // If nothing was found, we fail, but also try to suggest an alternate name.
   if(def == NULL)
@@ -614,7 +617,9 @@ static bool refer_moduleref_dot(pass_opt_t* opt, ast_t* ast)
 
   // Must be a type in a module.
   const char* module_name = ast_name(ast_child(left));
-  ast_t* module = ast_get(left, module_name, NULL);
+  ast_t* module = (ast_t*)ast_data(left);
+  if(module == NULL)
+    module = ast_get(left, module_name, NULL);
 
   if(module == NULL)
   {
@@ -2493,6 +2498,10 @@ static bool refer_lambda(pass_opt_t* opt, ast_t* ast)
 ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
+
+  // A provided method's body is checked where it is written.
+  if(is_provided_method(ast, options))
+    return AST_IGNORE;
   bool r = true;
 
   switch(ast_id(ast))

@@ -1760,7 +1760,9 @@ TEST_F(GenMutateCodegenTest, NomutateOnInheritedDefaultSuppressesMutation)
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_RVR;
   DO(test_compile(src, "ir"));
 
-  EXPECT_GT(count_category_at_file("", 10, "aor"), 0u);
+  // Each primitive's default argument is the one in the trait whose body it
+  // takes, so Signature's default (line 10) is used by none of them.
+  EXPECT_EQ(count_category_at_file("", 10, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 14, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 14, "rvr"), 0u);
   EXPECT_GT(count_category_at_file("", 18, "aor"), 0u);
@@ -1768,7 +1770,9 @@ TEST_F(GenMutateCodegenTest, NomutateOnInheritedDefaultSuppressesMutation)
 }
 
 
-TEST_F(GenMutateCodegenTest, NomutateOnAdoptedDefaultSuppressesNestedLambdas)
+// Signature's \nomutate\ marks a declaration with no code. The lambdas are
+// written in Donor, whose annotations alone decide their mutants.
+TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesTraitLambdas)
 {
   const char* src =
     "interface val Inner\n"
@@ -1805,15 +1809,17 @@ TEST_F(GenMutateCodegenTest, NomutateOnAdoptedDefaultSuppressesNestedLambdas)
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_ROR;
   DO(test_compile(src, "ir"));
 
-  EXPECT_EQ(count_category_at_file("", 11, "aor"), 0u);
-  EXPECT_EQ(count_category_at_file("", 11, "ror"), 0u);
-  EXPECT_EQ(count_category_at_file("", 12, "ror"), 0u);
+  EXPECT_GT(count_category_at_file("", 11, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 11, "ror"), 0u);
+  EXPECT_GT(count_category_at_file("", 12, "ror"), 0u);
   EXPECT_GT(count_category_at_file("", 18, "aor"), 0u);
   EXPECT_GT(count_category_at_file("", 18, "ror"), 0u);
 }
 
 
-TEST_F(GenMutateCodegenTest, NomutateOnRecursiveDefaultSuppressesSharedLambda)
+// Marked's \nomutate\ marks a declaration with no code, so the lambda
+// written in Maker keeps its mutants.
+TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesRecursiveLambda)
 {
   const char* src =
     "trait Maker\n"
@@ -1838,7 +1844,7 @@ TEST_F(GenMutateCodegenTest, NomutateOnRecursiveDefaultSuppressesSharedLambda)
   opt.mutate_operators = MUTATE_OP_AOR;
   DO(test_compile(src, "ir"));
 
-  EXPECT_EQ(count_category_at_file("", 4, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
 }
 
 TEST_F(GenMutateCodegenTest, CopiedLiteralDefaultsCombineNestedExclusions)
@@ -6537,24 +6543,31 @@ TEST_F(GenMutateCodegenTest, MonomorphDefaultImplementers)
     opt.mutate = true;
     opt.mutate_operators = MUTATE_OP_AOR;
     DO(test_compile(src.c_str(), "ir"));
+    // The sum is written once, in Sum: one record per replacement, owned by
+    // Sum and selected in both First's and Second's box and val functions.
     auto records = site_records(2, "aor");
-    ASSERT_EQ(records.size(), 4u) << kind;
+    ASSERT_EQ(records.size(), 2u) << kind;
     std::set<ast_t*> owners;
     std::set<int32_t> counters;
     for(auto* r : records)
     {
       owners.insert(r->owner);
       EXPECT_TRUE(counters.insert(r->coverage_counter).second);
-      EXPECT_FALSE(r->shared);
+      EXPECT_TRUE(r->shared);
       check_site_wiring(r);
       auto functions = selecting_methods(r->id);
-      ASSERT_EQ(functions.size(), 2u);
-      const char* owner_name = ast_name(ast_child(r->owner));
-      EXPECT_STREQ(r->type_name, owner_name);
+      ASSERT_EQ(functions.size(), 4u);
+      EXPECT_STREQ(r->type_name, "Sum");
+      bool first = false;
+      bool second = false;
       for(auto& fn : functions)
-        EXPECT_NE(fn.find(owner_name), std::string::npos);
+      {
+        first = first || (fn.find("First") != std::string::npos);
+        second = second || (fn.find("Second") != std::string::npos);
+      }
+      EXPECT_TRUE(first && second);
     }
-    EXPECT_EQ(owners.size(), 2u);
+    EXPECT_EQ(owners.size(), 1u);
     verify_module();
   }
 }
@@ -6576,20 +6589,20 @@ TEST_F(GenMutateCodegenTest, MonomorphGenericDefaultImplementers)
   opt.mutate = true;
   opt.mutate_operators = MUTATE_OP_AOR;
   DO(test_compile(src, "ir"));
+  // One record per replacement, owned by Sum, selected in the box and val
+  // functions of all four instantiations.
   auto records = site_records(2, "aor");
-  ASSERT_EQ(records.size(), 4u);
+  ASSERT_EQ(records.size(), 2u);
   std::set<ast_t*> owners;
   for(auto* r : records)
   {
     owners.insert(r->owner);
     EXPECT_TRUE(r->shared);
+    EXPECT_STREQ(r->type_name, "Sum");
     check_site_wiring(r);
-    auto functions = selecting_methods(r->id);
-    ASSERT_EQ(functions.size(), 4u);
-    for(auto& fn : functions)
-      EXPECT_NE(fn.find(ast_name(ast_child(r->owner))), std::string::npos);
+    EXPECT_EQ(selecting_methods(r->id).size(), 8u);
   }
-  EXPECT_EQ(owners.size(), 2u);
+  EXPECT_EQ(owners.size(), 1u);
   verify_module();
 }
 
@@ -6827,19 +6840,21 @@ TEST_F(GenMutateCodegenTest, MutationSelectorFollowsInheritedBody)
     return names;
   };
 
-  const std::set<std::string> inherited{
-    "Chained", "Direct", "Mixed", "Reversed"};
-  EXPECT_EQ(owners(5, "ror"), inherited);
+  // A trait's code has one set of mutants, decided by the trait's own
+  // annotations, whatever the providing types say about their own code.
+  EXPECT_EQ(owners(5, "ror"), std::set<std::string>{"Donor"});
   EXPECT_TRUE(owners(5, "aor").empty());
   EXPECT_TRUE(owners(5, "uoi").empty());
   EXPECT_EQ(owners(12, "aor"), std::set<std::string>{"Override"});
   EXPECT_TRUE(owners(12, "ror").empty());
   EXPECT_TRUE(owners(12, "uoi").empty());
-  EXPECT_EQ(owners(14, "aor"), std::set<std::string>{"Arithmetic"});
-  EXPECT_EQ(owners(14, "ror"), std::set<std::string>{"Relational"});
+  EXPECT_EQ(owners(14, "aor"), std::set<std::string>{"Narrowable"});
+  EXPECT_EQ(owners(14, "ror"), std::set<std::string>{"Narrowable"});
   EXPECT_TRUE(owners(14, "uoi").empty());
-  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 2, "uoi"), 0u);
+  // Mixed, Reversed and Chained take Donor's default argument (line 4), with
+  // Donor's selector, not Signature's (line 2).
+  EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
   EXPECT_EQ(count_category_at_file("", 4, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 4, "uoi"), 0u);
 }
@@ -7004,12 +7019,16 @@ TEST_F(GenMutateCodegenTest, MutationSelectorKeepsSignatureDefaultsSeparate)
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
   DO(test_compile(src, "ir"));
 
+  // Each primitive's default argument is the one in the trait whose body it
+  // takes, under that trait's selector: SelectedBody's is Selected's (aor
+  // only), BareBody's is Bare's (unselected). Signature's (line 2) is used by
+  // neither.
   EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
   EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 4, "uoi"), 0u);
-  EXPECT_EQ(count_category_at_file("", 6, "aor"), 0u);
-  EXPECT_EQ(count_category_at_file("", 6, "uoi"), 0u);
+  EXPECT_GT(count_category_at_file("", 6, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 6, "uoi"), 0u);
 }
 
 

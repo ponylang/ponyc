@@ -1,0 +1,2 @@
+main.pony:7:7: a primitive _init method must use box as the receiver capability
+    main.pony:11:25: in method '_init' inherited by P from T

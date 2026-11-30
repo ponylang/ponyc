@@ -24,15 +24,19 @@ math(EXPR _last "${_count} - 1")
 set(_default_ids "")
 set(_default_types "")
 foreach(_index RANGE 0 ${_last})
-    foreach(_field id category replacement shared coverage_counter)
+    foreach(_field id file category replacement shared coverage_counter)
         string(JSON _${_field} GET "${_json}" mutants ${_index} ${_field})
     endforeach()
     string(JSON _type GET "${_json}" mutants ${_index} type)
-    if(_shared AND _category STREQUAL "uoi")
+    get_filename_component(_name "${_file}" NAME)
+    if(_name STREQUAL "_sum.pony" AND _shared AND _category STREQUAL "uoi")
         set(_${_replacement}_id "${_id}")
         set(_${_replacement}_counter "${_coverage_counter}")
-    elseif(NOT _shared AND _category STREQUAL "aor"
+    elseif(_name STREQUAL "_default.pony" AND _category STREQUAL "aor"
             AND _replacement STREQUAL "sub")
+        if(NOT _shared)
+            message(FATAL_ERROR "the trait default's mutant must be shared: ${_json}")
+        endif()
         list(APPEND _default_ids "${_id}")
         list(APPEND _default_types "${_type}")
     endif()
@@ -43,28 +47,16 @@ endif()
 if(_neg_counter EQUAL _complement_counter)
     message(FATAL_ERROR "generic replacements share coverage")
 endif()
+
+# _First and _Second both run the sum written once in _Default, so it has one
+# mutant per replacement, owned by _Default.
 list(LENGTH _default_ids _defaults_count)
-if(NOT _defaults_count EQUAL 2)
-    message(FATAL_ERROR "expected two independent default copies: ${_json}")
+if(NOT _defaults_count EQUAL 1)
+    message(FATAL_ERROR "expected one mutant of the trait default: ${_json}")
 endif()
-list(GET _default_types 0 _first_type)
-list(GET _default_types 1 _second_type)
-if(_first_type STREQUAL "" OR _second_type STREQUAL "")
+if(NOT _default_types STREQUAL "_Default")
     message(FATAL_ERROR
-        "default copies must have a type field: ${_first_type}, "
-        "${_second_type}")
-endif()
-if(_first_type STREQUAL _second_type)
-    message(FATAL_ERROR
-        "default copies must have distinct types: "
-        "${_first_type} vs ${_second_type}")
-endif()
-set(_expected_types "_First;_Second")
-list(SORT _default_types)
-list(SORT _expected_types)
-if(NOT _default_types STREQUAL _expected_types)
-    message(FATAL_ERROR
-        "default copy types should be _First and _Second, got: "
+        "the trait default's mutant should belong to _Default, got: "
         "${_default_types}")
 endif()
 
@@ -107,27 +99,7 @@ run_case(float ${_neg_id} "-5")
 run_case(integer ${_neg_id} "-5")
 run_case(integer ${_complement_id} "-6")
 run_case(defaults 0 "5\n5")
-list(GET _default_ids 0 _first_id)
-list(GET _default_ids 1 _second_id)
-execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "PONY_MUTANT_ID=${_first_id}"
-        "${_bin}" --ponynoscale --ponymaxthreads=1 defaults
-    RESULT_VARIABLE _rc
-    OUTPUT_VARIABLE _out
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    TIMEOUT 30
-)
-string(REPLACE "\r\n" "\n" _out "${_out}")
-if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "first default mutant failed: ${_rc}")
-endif()
-if(_out STREQUAL "1\n5")
-    run_case(defaults ${_second_id} "5\n1")
-elseif(_out STREQUAL "5\n1")
-    run_case(defaults ${_second_id} "1\n5")
-else()
-    message(FATAL_ERROR "default mutant changed wrong copies: '${_out}'")
-endif()
+run_case(defaults ${_default_ids} "1\n1")
 message(STATUS
-    "PASS: shared selection, applicable coverage, independent defaults,"
+    "PASS: shared selection, applicable coverage, one trait default,"
     " type-name tracking")

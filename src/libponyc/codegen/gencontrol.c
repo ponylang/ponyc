@@ -6,6 +6,7 @@
 #include "genmutate.h"
 #include "genname.h"
 #include "genreference.h"
+#include "../expr/control.h"
 #include "../pass/expr.h"
 #include "../type/subtype.h"
 #include "../../libponyrt/mem/pool.h"
@@ -199,7 +200,7 @@ LLVMValueRef gen_iftype(compile_t* c, ast_t* ast)
   ast_t* r_sub = deferred_reify(reify, subtype, c->opt);
   ast_t* r_super = deferred_reify(reify, supertype, c->opt);
 
-  bool is_sub = is_subtype_constraint(r_sub, r_super, NULL, c->opt);
+  bool is_sub = iftype_condition_holds(c->opt, r_sub, r_super);
 
   ast_free_unattached(r_sub);
   ast_free_unattached(r_super);

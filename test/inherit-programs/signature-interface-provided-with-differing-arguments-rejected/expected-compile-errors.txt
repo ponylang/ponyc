@@ -1,0 +1,4 @@
+main.pony:9:12: C can't take T's method 'label' under two sets of type arguments, T[U8 val] and T[String val]
+    main.pony:9:13: T[U8 val] comes from here
+    main.pony:9:18: T[String val] comes from here
+    main.pony:4:3: the method is here; giving C its own 'label' resolves this

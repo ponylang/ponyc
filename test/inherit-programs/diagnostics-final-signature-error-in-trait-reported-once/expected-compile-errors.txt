@@ -1,0 +1,1 @@
+main.pony:5:7: a _final method must use box as the receiver capability

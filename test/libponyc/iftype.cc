@@ -3,6 +3,8 @@
 
 #include "util.h"
 
+#include <cstring>
+
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 
@@ -1210,6 +1212,9 @@ TEST_F(IftypeTest, InheritedSpecializationNarrowingWithRenamedParameter)
 
 TEST_F(IftypeTest, InheritedNestedNarrowingRetainsEnclosingConstraint)
 {
+  // An iftype narrowing C nested in one narrowing A, in a default method a
+  // generic primitive takes from its trait: the inner branch still has A
+  // narrowed.
   const char* src =
     "interface val Scored\n"
     "  fun score(): U64\n"
@@ -1235,18 +1240,30 @@ TEST_F(IftypeTest, InheritedNestedNarrowingRetainsEnclosingConstraint)
 
   ast_t* method = lookup_member("Combined", "check");
   ASSERT_ID(TK_FUN, method);
-  ast_t* outer = ast_child(ast_childidx(method, 7));
-  ASSERT_ID(TK_IFTYPE_SET, outer);
-  ast_t* outer_clause = ast_child(outer);
-  ast_t* inner = ast_childlast(ast_childidx(outer_clause, 2));
-  ASSERT_ID(TK_IFTYPE_SET, inner);
+  ast_t* body = ast_childidx(method, 7);
+  ASSERT_ID(TK_SEQ, body);
 
-  ast_t* outer_narrowed = ast_child(ast_childidx(outer_clause, 3));
-  ASSERT_ID(TK_TYPEPARAM, outer_narrowed);
-  const char* name = ast_name(ast_child(outer_narrowed));
-  EXPECT_EQ(outer_narrowed, ast_get(ast_childidx(inner, 1), name, NULL));
-  EXPECT_EQ(lookup_in(lookup_type("Combined"), "B"),
-    ast_get(ast_childidx(outer, 1), name, NULL));
+  // The outer iftype's then branch: `a.score()`, then the inner iftype.
+  ast_t* outer = ast_child(ast_child(body));
+  ASSERT_ID(TK_IFTYPE, outer);
+  ast_t* outer_then = ast_childidx(outer, 2);
+  ASSERT_ID(TK_SEQ, outer_then);
+  ast_t* inner_set = ast_childlast(outer_then);
+  ASSERT_ID(TK_IFTYPE_SET, inner_set);
+  ast_t* inner = ast_child(inner_set);
+  ASSERT_ID(TK_IFTYPE, inner);
+
+  // The inner then branch: `a.score() + c.rank()`. The receiver `a` of
+  // score() still has A narrowed to Scored.
+  ast_t* add = ast_child(ast_childidx(inner, 2));
+  ASSERT_ID(TK_CALL, add);
+  ast_t* score_call = ast_child(ast_child(add));
+  ASSERT_ID(TK_CALL, score_call);
+  ast_t* a = ast_child(ast_child(score_call));
+  ASSERT_ID(TK_PARAMREF, a);
+
+  const char* a_type = ast_print_type(ast_type(a), opt.strtab);
+  ASSERT_NE(nullptr, strstr(a_type, "Scored")) << a_type;
 }
 
 

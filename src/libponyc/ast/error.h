@@ -134,6 +134,28 @@ void errorframe_report(errorframe_t* frame, errors_t* errors);
 /// The frame is left empty.
 void errorframe_discard(errorframe_t* frame);
 
+/// When `accepted`, discard any errors in the given frame, leaving it empty.
+/// Returns `accepted`.
+bool errorframe_discard_if(bool accepted, errorframe_t* frame);
+
+/* The words that make a message the note on an error found in a provided
+ * method because of the type that provides it: "in method 'f' inherited by C
+ * from T". The compiler builds the note from these words and identifies it by
+ * them. The full-program runner recognises it by the same words, in `_is_note`
+ * in test/full-program-runner/_compile_errors.pony, and requires a test's
+ * expected errors to list it. If these words change and those don't, the
+ * runner stops requiring the note.
+ */
+#define PROVIDED_NOTE_START "in method '"
+#define PROVIDED_NOTE_INHERITED "' inherited by "
+
+/** Add the note naming the inherited method and the types it was inherited
+ * through to each error after the first `since` errors that has no such note
+ * yet.
+ */
+void errors_add_provided_note(errors_t* errors, size_t since, source_t* source,
+  size_t line, size_t pos, const char* fmt, ...);
+
 PONY_EXTERN_C_END
 
 #endif

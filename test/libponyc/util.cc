@@ -361,6 +361,11 @@ void PassTest::TearDown()
 }
 
 
+const char* PassTest::default_builtin()
+{
+  return _builtin;
+}
+
 void PassTest::set_builtin(const char* src)
 {
   _builtin_src = src;

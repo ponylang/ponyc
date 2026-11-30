@@ -1,0 +1,2 @@
+main.pony:13:10: can't find a compatible 'string' method on type '(P ref | String ref)'
+main.pony:13:10: can't find a compatible 'string' method on type '(P ref | String ref)'

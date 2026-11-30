@@ -13,6 +13,7 @@
 #include "../expr/control.h"
 #include "../expr/reference.h"
 #include "../pass/expr.h"
+#include "../pass/traits.h"
 #include "../pass/pass.h"
 #include "ponyassert.h"
 
@@ -75,6 +76,17 @@ static bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
     eq_def = ast_child(eq_def);
 
   pony_assert(ast_id(eq_def) == TK_FUN);
+
+  // A provided eq has its body where it is written until the expr pass ends.
+  if(ast_id(ast_childidx(eq_def, 7)) == TK_NONE)
+  {
+    ast_t* source = provided_source(eq_def, opt);
+
+    if(source == NULL)
+      return false;
+
+    eq_def = source;
+  }
 
   ast_t* eq_params = ast_childidx(eq_def, 3);
   pony_assert(ast_id(eq_params) == TK_PARAMS);
@@ -377,88 +389,24 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, cases);
   }
 
-  // If the method definition containing the match site had its body inherited
-  // from a trait, we don't want to check exhaustiveness here -
-  // it should only be checked in the context of the original trait.
-  bool skip_exhaustive = false;
-  ast_t* body_donor = (ast_t*)ast_data(opt->check.frame->method);
-  if ((body_donor != NULL) && (ast_id(body_donor) == TK_TRAIT)
-    && (opt->check.frame->type != body_donor))
+  // analyze exhaustiveness
+  ast_t* exhaustive_at = is_match_exhaustive(opt, expr_type, cases);
+
+  if(exhaustive_at == NULL)
   {
-    skip_exhaustive = true;
-  }
-
-  if(!skip_exhaustive)
-  {
-    // analyze exhaustiveness
-    ast_t* exhaustive_at = is_match_exhaustive(opt, expr_type, cases);
-
-    if(exhaustive_at == NULL)
+    // match might not be exhaustive
+    if ((ast_id(else_clause) == TK_NONE))
     {
-      // match might not be exhaustive
-      if ((ast_id(else_clause) == TK_NONE))
-      {
-        if(ast_has_annotation(ast, "exhaustive", opt->strtab))
-        {
-          ast_error(opt->check.errors, ast,
-            "match marked \\exhaustive\\ is not exhaustive");
-          ast_free_unattached(type);
-          return false;
-        }
-
-        // If we have no else clause, and the match is not found to be exhaustive,
-        // we must generate an implicit else clause that returns None as the value.
-        ast_scope(else_clause);
-        ast_setid(else_clause, TK_SEQ);
-
-        BUILD(ref, else_clause,
-          NODE(TK_TYPEREF,
-            NONE
-            ID("None")
-            NONE));
-        ast_add(else_clause, ref);
-
-        if(!expr_typeref(opt, &ref) || !expr_seq(opt, else_clause))
-        {
-          ast_free_unattached(type);
-          return false;
-        }
-      }
-    }
-    else
-    {
-      // match is exhaustive
-      if(ast_sibling(exhaustive_at) != NULL)
-      {
-        // we have unreachable cases
-        ast_error(opt->check.errors, ast, "match contains unreachable cases");
-        ast_error_continue(opt->check.errors, ast_sibling(exhaustive_at),
-          "first unreachable case expression");
-        ast_free_unattached(type);
-        return false;
-      }
-      else if((ast_id(else_clause) != TK_NONE))
+      if(ast_has_annotation(ast, "exhaustive", opt->strtab))
       {
         ast_error(opt->check.errors, ast,
-          "match is exhaustive, the else clause is unreachable");
-        ast_error_continue(opt->check.errors, else_clause,
-          "unreachable code");
+          "match marked \\exhaustive\\ is not exhaustive");
         ast_free_unattached(type);
         return false;
       }
-    }
-  }
-  else if(ast_id(else_clause) == TK_NONE)
-  {
-    // Exhaustiveness analysis was skipped (body inherited from a trait), but
-    // the match still needs an implicit else clause for codegen when it isn't
-    // exhaustive. The traits pass copies the body before the expr pass runs,
-    // so the class's copy doesn't have the else clause that the trait's own
-    // expr pass would synthesize.
-    ast_t* exhaustive_at = is_match_exhaustive(opt, expr_type, cases);
 
-    if(exhaustive_at == NULL)
-    {
+      // If we have no else clause, and the match is not found to be exhaustive,
+      // we must generate an implicit else clause that returns None as the value.
       ast_scope(else_clause);
       ast_setid(else_clause, TK_SEQ);
 
@@ -474,6 +422,28 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
         ast_free_unattached(type);
         return false;
       }
+    }
+  }
+  else
+  {
+    // match is exhaustive
+    if(ast_sibling(exhaustive_at) != NULL)
+    {
+      // we have unreachable cases
+      ast_error(opt->check.errors, ast, "match contains unreachable cases");
+      ast_error_continue(opt->check.errors, ast_sibling(exhaustive_at),
+        "first unreachable case expression");
+      ast_free_unattached(type);
+      return false;
+    }
+    else if((ast_id(else_clause) != TK_NONE))
+    {
+      ast_error(opt->check.errors, ast,
+        "match is exhaustive, the else clause is unreachable");
+      ast_error_continue(opt->check.errors, else_clause,
+        "unreachable code");
+      ast_free_unattached(type);
+      return false;
     }
   }
 
@@ -979,103 +949,90 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
 
   ast_settype(ast, pattern_type);
 
-   // If the method definition containing the match site had its body inherited
-  // from a trait, we don't want to check it here -
-  // it should only be checked in the context of the original trait.
-  bool skip = false;
-  ast_t* body_donor = (ast_t*)ast_data(opt->check.frame->method);
-  if ((body_donor != NULL) && (ast_id(body_donor) == TK_TRAIT)
-    && (opt->check.frame->type != body_donor))
-  {
-    skip = true;
-  }
-
   bool ok = true;
 
-  if (!skip)
+  errorframe_t info = NULL;
+
+  switch(is_matchtype_with_consumed_pattern(match_type, pattern_type, &info, opt))
   {
-    errorframe_t info = NULL;
+    case MATCHTYPE_ACCEPT:
+      if(!check_capture_soundness(opt, pattern, match_type, match_expr))
+        ok = false;
+      break;
 
-    switch(is_matchtype_with_consumed_pattern(match_type, pattern_type, &info, opt))
+    case MATCHTYPE_REJECT:
     {
-      case MATCHTYPE_ACCEPT:
-        if(!check_capture_soundness(opt, pattern, match_type, match_expr))
-          ok = false;
-        break;
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, pattern, "this pattern can never match");
+      ast_error_frame(&frame, match_type, "match type: %s",
+        ast_print_type(match_type, opt->strtab));
+      // TODO report unaliased type when body is consume !
+      ast_error_frame(&frame, pattern, "pattern type: %s",
+        ast_print_type(pattern_type, opt->strtab));
+      errorframe_append(&frame, &info);
+      errorframe_report(&frame, opt->check.errors);
 
-      case MATCHTYPE_REJECT:
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, pattern, "this pattern can never match");
-        ast_error_frame(&frame, match_type, "match type: %s",
-          ast_print_type(match_type, opt->strtab));
-        // TODO report unaliased type when body is consume !
-        ast_error_frame(&frame, pattern, "pattern type: %s",
-          ast_print_type(pattern_type, opt->strtab));
-        errorframe_append(&frame, &info);
-        errorframe_report(&frame, opt->check.errors);
-
-        ok = false;
-        break;
-      }
-
-      case MATCHTYPE_DENY_CAP:
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, pattern,
-          "this capture violates capabilities, because the match would "
-          "need to differentiate by capability at runtime instead of matching "
-          "on type alone");
-        ast_error_frame(&frame, match_type, "the match type allows for more than "
-          "one possibility with the same type as pattern type, but different "
-          "capabilities. match type: %s",
-          ast_print_type(match_type, opt->strtab));
-        ast_error_frame(&frame, pattern, "pattern type: %s",
-          ast_print_type(pattern_type, opt->strtab));
-        errorframe_append(&frame, &info);
-        ast_error_frame(&frame, match_expr,
-          "the match expression with the inadequate capability is here");
-        errorframe_report(&frame, opt->check.errors);
-
-        ok = false;
-        break;
-      }
-
-      case MATCHTYPE_DENY_NODESC:
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, pattern,
-          "this capture cannot match, since the type %s "
-          "is a struct and lacks a type descriptor",
-          ast_print_type(pattern_type, opt->strtab));
-        ast_error_frame(&frame, match_type,
-          "a struct cannot be part of a union type. match type: %s",
-          ast_print_type(match_type, opt->strtab));
-        ast_error_frame(&frame, pattern, "pattern type: %s",
-          ast_print_type(pattern_type, opt->strtab));
-        errorframe_append(&frame, &info);
-        errorframe_report(&frame, opt->check.errors);
-        ok = false;
-        break;
-      }
+      ok = false;
+      break;
     }
 
-    if(ast_id(guard) != TK_NONE)
+    case MATCHTYPE_DENY_CAP:
     {
-      if(jumps_away_no_value(opt, guard, "a match guard"))
-        return false;
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, pattern,
+        "this capture violates capabilities, because the match would "
+        "need to differentiate by capability at runtime instead of matching "
+        "on type alone");
+      ast_error_frame(&frame, match_type, "the match type allows for more than "
+        "one possibility with the same type as pattern type, but different "
+        "capabilities. match type: %s",
+        ast_print_type(match_type, opt->strtab));
+      ast_error_frame(&frame, pattern, "pattern type: %s",
+        ast_print_type(pattern_type, opt->strtab));
+      errorframe_append(&frame, &info);
+      ast_error_frame(&frame, match_expr,
+        "the match expression with the inadequate capability is here");
+      errorframe_report(&frame, opt->check.errors);
 
-      ast_t* guard_type = ast_type(guard);
+      ok = false;
+      break;
+    }
 
-      if(is_typecheck_error(guard_type))
-      {
-        ok = false;
-      } else if(!is_bool(guard_type)) {
-        ast_error(opt->check.errors, guard,
-          "guard must be a boolean expression");
-      }
+    case MATCHTYPE_DENY_NODESC:
+    {
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, pattern,
+        "this capture cannot match, since the type %s "
+        "is a struct and lacks a type descriptor",
+        ast_print_type(pattern_type, opt->strtab));
+      ast_error_frame(&frame, match_type,
+        "a struct cannot be part of a union type. match type: %s",
+        ast_print_type(match_type, opt->strtab));
+      ast_error_frame(&frame, pattern, "pattern type: %s",
+        ast_print_type(pattern_type, opt->strtab));
+      errorframe_append(&frame, &info);
+      errorframe_report(&frame, opt->check.errors);
+      ok = false;
+      break;
     }
   }
+
+  if(ast_id(guard) != TK_NONE)
+  {
+    if(jumps_away_no_value(opt, guard, "a match guard"))
+      return false;
+
+    ast_t* guard_type = ast_type(guard);
+
+    if(is_typecheck_error(guard_type))
+    {
+      ok = false;
+    } else if(!is_bool(guard_type)) {
+      ast_error(opt->check.errors, guard,
+        "guard must be a boolean expression");
+    }
+  }
+
   return ok;
 }
 

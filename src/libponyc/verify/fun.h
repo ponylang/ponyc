@@ -8,6 +8,11 @@
 PONY_EXTERN_C_BEGIN
 
 bool verify_fun(pass_opt_t* opt, ast_t* ast);
+
+/** The checks of a method that depend on the type holding it: Main's
+ * constructor and runtime options, a primitive's _init, and a _final.
+ */
+bool verify_special_methods(pass_opt_t* opt, ast_t* ast);
 bool verify_methodgroup(pass_opt_t* opt, ast_t* ast);
 bool verify_fields_are_defined_in_constructor(pass_opt_t* opt, ast_t* ast);
 

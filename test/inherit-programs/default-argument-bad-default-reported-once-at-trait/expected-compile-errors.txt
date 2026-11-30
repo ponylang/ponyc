@@ -1,0 +1,1 @@
+main.pony:5:17: default argument is not a subtype of the parameter type

@@ -1,0 +1,2 @@
+main.pony:5:3: a primitive with type parameters cannot have a _final method
+    main.pony:7:19: in method '_final' inherited by P from Foo

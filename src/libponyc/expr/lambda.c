@@ -12,13 +12,25 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/reify.h"
+#include "../type/lookup.h"
 #include "../type/sanitise.h"
+#include "../pass/traits.h"
+#include "../pkg/program.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
 #include "../pkg/package.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <string.h>
+
+// The internal annotation on the object literal a lambda becomes when all the
+// lambda's types are written.
+#define TYPED_LAMBDA_ANNOTATION "ponyint_typed_lambda"
+
+// The internal annotation on an object literal a lambda became.
+#define LAMBDA_OBJECT_ANNOTATION "ponyint_lambda_object"
 
 
 // For a field definition, return the aliased type as seen through `this` in
@@ -355,6 +367,17 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
   AST_GET_CHILDREN(ast, receiver_cap, name, t_params, params, captures,
     ret_type, raises, body, obj_cap);
+
+  // Whether every parameter type and the result type are written, before
+  // inference fills any in from the lambda's context.
+  bool written_types = (ast_id(ret_type) != TK_NONE);
+  for(ast_t* p = ast_child(params); written_types && (p != NULL);
+    p = ast_sibling(p))
+  {
+    if(ast_id(ast_childidx(p, 1)) == TK_NONE)
+      written_types = false;
+  }
+
   ast_t* annotation = ast_consumeannotation(ast);
 
   // Try to find an antecedent type, and find possible lambda interfaces in it.
@@ -561,6 +584,11 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   if(ast_id(name) == TK_ID)
     fn_name = ast_name(name);
 
+  // The body's nodes can refer to each other, such as a reference to a
+  // narrowing that an iftype in the body declares. Copy it so those refer to
+  // the copy's nodes; the lambda and its body are freed below.
+  ast_t* body_copy = ast_dup_closed(body);
+
   // Make the apply function
   BUILD(apply, ast,
     NODE(TK_FUN, AST_SCOPE
@@ -572,7 +600,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       TREE(ret_type)
       NONE
       TREE(raises)
-      TREE(body)
+      TREE(body_copy)
       NONE)); // Doc string
 
   ast_list_append(members, &last_member, apply);
@@ -622,6 +650,12 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     ast_pass_record(bare_annotation, PASS_SYNTAX);
     ast_setannotation(*astp, bare_annotation);
   }
+
+  // A lambda with all its types written takes no types from its context.
+  if(written_types)
+    ast_add_internal_annotation(*astp, TYPED_LAMBDA_ANNOTATION, opt->strtab);
+
+  ast_add_internal_annotation(*astp, LAMBDA_OBJECT_ANNOTATION, opt->strtab);
 
   // Catch up passes
   if(ast_visit(astp, pass_syntax, NULL, opt, PASS_SYNTAX) != AST_OK)
@@ -839,89 +873,428 @@ static void add_field_to_object(pass_opt_t* opt, ast_t* field,
 }
 
 
-static bool catch_up_provides(pass_opt_t* opt, ast_t* provides, ast_t* obj_ast)
+static ast_t* provided_def(ast_t* type, ast_t** unfolded)
 {
-  // Make sure all traits have been through the expr pass before proceeding.
-  // We run into dangling ast_data pointer problems when we inherit methods from
-  // traits that have only been through the refer pass, and not the expr pass.
+  *unfolded = NULL;
+  ast_t* def = (ast_t*)ast_data(type);
 
-  ast_t* child = ast_child(provides);
+  // For type aliases, unfold to get the definition they name. ast_data on a
+  // TK_TYPEALIASREF points to the TK_TYPE, not a trait.
+  if((def != NULL) && (ast_id(type) == TK_TYPEALIASREF))
+  {
+    *unfolded = typealias_unfold(type);
 
-  while(child != NULL)
+    if((*unfolded != NULL) && (ast_id(*unfolded) == TK_NOMINAL))
+      def = (ast_t*)ast_data(*unfolded);
+    else
+      def = NULL;
+  }
+
+  return def;
+}
+
+// Bring each trait or interface a literal provides directly to the expr pass,
+// so the signatures of the methods it provides are typed. Intersections and
+// aliases are flattened; the parents of the provided traits are not walked. A
+// trait whose check is running, such as the one the literal is written in,
+// is not entered again.
+static bool catch_up_provided(pass_opt_t* opt, ast_t* type)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!catch_up_provided(opt, child))
+        return false;
+    }
+
+    return true;
+  }
+
+  ast_t* unfolded = NULL;
+  ast_t* def = provided_def(type, &unfolded);
+  bool ok = true;
+
+  // While a default argument is checked, no trait check is started: a trait
+  // check could need that same default. The trait is brought to the refer
+  // pass, and its check waits for the class's drain.
+  if((unfolded != NULL) && (ast_id(unfolded) == TK_ISECTTYPE))
+    ok = catch_up_provided(opt, unfolded);
+  else if((def != NULL) && !program_trait_check_in_progress(def))
+    ok = ast_passes_type(&def, opt,
+      program_any_default_check(def) ? PASS_REFER : PASS_EXPR);
+
+  if(unfolded != NULL)
+    ast_free_unattached(unfolded);
+
+  return ok;
+}
+
+static bool catch_up_provides(pass_opt_t* opt, ast_t* provides)
+{
+  for(ast_t* child = ast_child(provides); child != NULL;
+    child = ast_sibling(child))
   {
     if(!ast_passes_subtree(&child, opt, PASS_EXPR))
       return false;
 
-    ast_t* def = (ast_t*)ast_data(child);
-
-    // For type aliases, unfold to get the concrete type definition.
-    // ast_data on TK_TYPEALIASREF points to TK_TYPE, not a class/trait.
-    if((def != NULL) && (ast_id(child) == TK_TYPEALIASREF))
-    {
-      ast_t* unfolded = typealias_unfold(child);
-
-      if(unfolded != NULL)
-      {
-        if(ast_id(unfolded) == TK_NOMINAL)
-          def = (ast_t*)ast_data(unfolded);
-        else
-          def = NULL;
-
-        ast_free_unattached(unfolded);
-      }
-      else
-      {
-        def = NULL;
-      }
-    }
-
-    if(def != NULL)
-    {
-      // If the provided type definition is an ancestor of the original object
-      // literal, we are inside the type we're trying to provide (e.g., an
-      // object literal inside a trait method that implements that trait).
-      // Skip catching it up to avoid re-entrant expression pass processing
-      // on nodes that haven't been through name resolution yet.
-      bool is_ancestor = false;
-      for(ast_t* p = obj_ast; p != NULL; p = ast_parent(p))
-      {
-        if(p == def)
-        {
-          is_ancestor = true;
-          break;
-        }
-      }
-
-      if(!is_ancestor && !ast_passes_type(&def, opt, PASS_EXPR))
-        return false;
-    }
-
-    child = ast_sibling(child);
+    if(!catch_up_provided(opt, child))
+      return false;
   }
 
   return true;
 }
 
+bool drain_deferred_classes(pass_opt_t* opt, ast_t* ast)
+{
+  if(program_draining(ast) || program_any_default_check(ast))
+    return true;
+
+  program_set_draining(ast, true);
+  bool ok = true;
+  ast_t* def;
+
+  // Classes made while the queued classes are checked join the queue and are
+  // checked by this loop.
+  while(ok && ((def = program_next_deferred(ast)) != NULL))
+  {
+    if(!catch_up_provides(opt, ast_childidx(def, 3)) ||
+      !ast_passes_type(&def, opt, PASS_EXPR))
+      ok = false;
+  }
+
+  program_set_draining(ast, false);
+  return ok;
+}
+
+// The method a node is written in, or NULL.
+static ast_t* enclosing_method(ast_t* ast)
+{
+  ast_t* method = ast_parent(ast);
+
+  while((method != NULL) && (ast_id(method) != TK_FUN) &&
+    (ast_id(method) != TK_BE) && (ast_id(method) != TK_NEW))
+    method = ast_parent(method);
+
+  return method;
+}
+
+static ast_t* new_literal_typeparam(ast_t* def, ast_t* t_params)
+{
+  ast_t* root = typeparam_root(def);
+
+  for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p))
+  {
+    if(typeparam_root((ast_t*)ast_data(p)) == root)
+      return p;
+  }
+
+  return NULL;
+}
+
+// Point the references in an anonymous type's text to the type parameters it
+// takes from its literal's enclosing type and method at the anonymous type's
+// own parameters, which were made from those (each new parameter's data is
+// the one it was made from). A narrowing that an iftype in that text declares
+// is kept, and is made a narrowing of the new parameter.
+static void remap_literal_typeparams(ast_t* ast, ast_t* literal,
+  ast_t* t_params)
+{
+  if(ast == NULL)
+    return;
+
+  // A reference to a parameter declared outside the literal, as a type or as
+  // a value, and a narrowing declared inside it of such a parameter.
+  token_id id = ast_id(ast);
+  ast_t* def = ((id == TK_TYPEPARAMREF) || (id == TK_TYPEPARAM) ||
+    (id == TK_REFERENCE)) ? (ast_t*)ast_data(ast) : NULL;
+
+  if((id == TK_REFERENCE) && (def != NULL) && (ast_id(def) != TK_TYPEPARAM))
+    def = NULL;
+
+  if((def != NULL) && (def != ast) &&
+    ((id == TK_TYPEPARAM) || !ast_is_within(def, literal)))
+  {
+    ast_t* p = new_literal_typeparam(def, t_params);
+    if(p != NULL)
+      ast_setdata(ast, p);
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    remap_literal_typeparams(child, literal, t_params);
+
+  remap_literal_typeparams(ast_type(ast), literal, t_params);
+}
+
+// The annotation recording the kind of class a literal makes (see
+// ANON_TRAIT_ANNOTATION in traits.h), or NULL for a literal in ordinary code.
+static const char* literal_kind(ast_t* ast, pass_opt_t* opt)
+{
+  ast_t* method = enclosing_method(ast);
+
+  if(method == NULL)
+    return NULL;
+
+  ast_t* entity = method_entity(method);
+
+  if(entity == NULL)
+    return NULL;
+
+  // A literal in such a class's own text is of its class's kind.
+  if(ast_has_annotation(entity, ANON_TRAIT_ANNOTATION, opt->strtab))
+    return ANON_TRAIT_ANNOTATION;
+
+  // A literal written in a trait's methods is checked once, with the trait.
+  if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
+    return ANON_TRAIT_ANNOTATION;
+
+  return NULL;
+}
+
+static bool mark_used_typeparams_in(ast_t* ast, ast_t* t_params, bool* used,
+  ast_t* def, astlist_t** walked)
+{
+  if(ast == NULL)
+    return false;
+
+  bool changed = false;
+  token_id id = ast_id(ast);
+
+  // The anonymous type's own type, such as its constructor's result, passes
+  // its parameters on and doesn't count as mentioning them.
+  if((id == TK_NOMINAL) && ((ast_data(ast) == def) ||
+    (ast_name(ast_childidx(ast, 1)) == ast_name(ast_child(def)))))
+    return false;
+
+  if((id == TK_TYPEPARAMREF) || (id == TK_TYPEPARAM))
+  {
+    ast_t* ref_def = (ast_t*)ast_data(ast);
+    size_t i = 0;
+
+    for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p), i++)
+    {
+      if((p == ref_def) && !used[i])
+      {
+        used[i] = true;
+        changed = true;
+      }
+    }
+
+    // A narrowing an iftype declares has the narrowed constraint, which can
+    // mention other parameters: in `iftype Z <: Array[A]`, a value of the
+    // narrowed Z needs A. The constraint can refer to the narrowing itself,
+    // so each narrowing is walked once.
+    if((id == TK_TYPEPARAMREF) && (ref_def != NULL) &&
+      (ast_id(ref_def) == TK_TYPEPARAM) &&
+      (typeparam_root(ref_def) != ref_def) &&
+      (astlist_find(*walked, ref_def) == NULL))
+    {
+      *walked = astlist_push(*walked, ref_def);
+
+      if(mark_used_typeparams_in(ast_childidx(ref_def, 1), t_params, used,
+        def, walked))
+        changed = true;
+    }
+  } else if((id == TK_REFERENCE) && (ast_data(ast) != NULL) &&
+    (ast_id((ast_t*)ast_data(ast)) == TK_TYPEPARAM)) {
+    // A value use (`A.create()`) bound where it is written to a type
+    // parameter, which a body taken from another trait's method can name by
+    // that method's name for it: matched by the parameter it is bound to.
+    ast_t* root = typeparam_root((ast_t*)ast_data(ast));
+    size_t i = 0;
+
+    for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p), i++)
+    {
+      if((typeparam_root((ast_t*)ast_data(p)) == root) && !used[i])
+      {
+        used[i] = true;
+        changed = true;
+      }
+    }
+  } else if(((id == TK_NOMINAL) && (ast_id(ast_child(ast)) == TK_NONE)) ||
+    (id == TK_REFERENCE)) {
+    // A name in literal text that the names or refer pass has not resolved
+    // yet, as a type or as a value (`A.create()`).
+    const char* name = (id == TK_NOMINAL) ?
+      ast_name(ast_childidx(ast, 1)) : ast_name(ast_child(ast));
+    size_t i = 0;
+
+    for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p), i++)
+    {
+      if((ast_name(ast_child(p)) == name) && !used[i])
+      {
+        used[i] = true;
+        changed = true;
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(mark_used_typeparams_in(child, t_params, used, def, walked))
+      changed = true;
+  }
+
+  if(mark_used_typeparams_in(ast_type(ast), t_params, used, def,
+    walked))
+    changed = true;
+
+  return changed;
+}
+
+static bool mark_used_typeparams(ast_t* ast, ast_t* t_params, bool* used,
+  ast_t* def)
+{
+  astlist_t* walked = NULL;
+  bool changed = mark_used_typeparams_in(ast, t_params, used, def, &walked);
+  astlist_free(walked);
+  return changed;
+}
+
+// Remove the argument at `index` from every reference to the anonymous type
+// itself in its own text, such as a constructor's result.
+static void drop_self_typearg(ast_t* ast, ast_t* def, size_t index)
+{
+  if(ast == NULL)
+    return;
+
+  if((ast_id(ast) == TK_NOMINAL) && ((ast_data(ast) == def) ||
+    (ast_name(ast_childidx(ast, 1)) == ast_name(ast_child(def)))))
+  {
+    ast_t* typeargs = ast_childidx(ast, 2);
+
+    if(ast_id(typeargs) == TK_TYPEARGS)
+    {
+      ast_t* arg = ast_childidx(typeargs, index);
+      if(arg != NULL)
+        ast_remove(arg);
+
+      if(ast_child(typeargs) == NULL)
+        ast_setid(typeargs, TK_NONE);
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    drop_self_typearg(child, def, index);
+
+  drop_self_typearg(ast_type(ast), def, index);
+}
+
+// Keep only the collected type parameters the anonymous type's text mentions,
+// with any parameter their constraints mention, and drop the matching type
+// arguments of the call that makes it.
+static void drop_unused_typeparams(ast_t* def, ast_t* t_params, ast_t* call)
+{
+  size_t count = ast_childcount(t_params);
+  bool* used = (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+  memset(used, 0, count * sizeof(bool));
+
+  mark_used_typeparams(ast_childidx(def, 3), t_params, used, def);
+  mark_used_typeparams(ast_childidx(def, 4), t_params, used, def);
+
+  bool changed = true;
+  while(changed)
+  {
+    changed = false;
+    size_t i = 0;
+
+    for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p), i++)
+    {
+      if(used[i] &&
+        mark_used_typeparams(ast_childidx(p, 1), t_params, used, def))
+        changed = true;
+    }
+  }
+
+  ast_t* qualify = ast_child(ast_child(call));
+  ast_t* typeargs = (ast_id(qualify) == TK_QUALIFY) ?
+    ast_childidx(qualify, 1) : NULL;
+
+  // Remove from the end so the indices of the rest stay put.
+  for(size_t i = count; i > 0; i--)
+  {
+    if(used[i - 1])
+      continue;
+
+    ast_t* p = ast_childidx(t_params, i - 1);
+    ast_remove(p);
+    drop_self_typearg(ast_childidx(def, 4), def, i - 1);
+
+    if(typeargs != NULL)
+      ast_remove(ast_childidx(typeargs, i - 1));
+  }
+
+  ponyint_pool_free_size(count * sizeof(bool), used);
+
+  if(ast_child(t_params) == NULL)
+  {
+    ast_setid(t_params, TK_NONE);
+
+    if(typeargs != NULL)
+    {
+      ast_t* type_ref = ast_child(qualify);
+      ast_replace(&qualify, ast_dup(type_ref));
+    }
+  }
+}
 
 bool expr_object(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
   bool ok = true;
 
+  // A literal written in a trait's methods makes a class marked with
+  // ANON_TRAIT_ANNOTATION.
+  const char* kind = literal_kind(ast, opt);
+
   AST_GET_CHILDREN(ast, cap, provides, members);
+
   ast_clearflag(cap, AST_FLAG_PRESERVE);
   ast_clearflag(provides, AST_FLAG_PRESERVE);
   ast_clearflag(members, AST_FLAG_PRESERVE);
 
   ast_t* annotation = ast_consumeannotation(ast);
-  const char* c_id = module_hygienic_id(&opt->check, opt);
+
+  // The anonymous type goes in the file where the literal is written, so the
+  // names in its text resolve there, and takes its name from that module.
+  ast_t* written_file = ast_nearest(ast, TK_FILE);
+  const char* c_id = module_hygienic_id_in(
+    ast_nearest(written_file, TK_MODULE), opt);
 
   ast_t* t_params;
   ast_t* t_args;
   collect_type_params(ast, &t_params, &t_args, opt);
 
+  // Each type argument refers to the parameter it passes on rather than
+  // naming it, so a name the literal's text declares can't capture it.
+  {
+    ast_t* p = ast_child(t_params);
+    ast_t* arg = ast_child(t_args);
+
+    while((p != NULL) && (arg != NULL))
+    {
+      ast_t* next = ast_sibling(arg);
+      ast_t* orig = (ast_t*)ast_data(p);
+      BUILD(ref, arg,
+        NODE(TK_TYPEPARAMREF,
+          NICE_ID(ast_name(ast_child(orig)), ast_nice_name(ast_child(orig)))
+          NONE
+          NONE));
+      ast_setdata(ref, orig);
+      ast_replace(&arg, ref);
+      arg = next;
+      p = ast_sibling(p);
+    }
+  }
+
   if(opt->check.frame->iftype_body != NULL)
   {
+    // Inside an iftype, a type argument names the narrowing of its parameter
+    // that is in scope here.
+    for(ast_t* arg = ast_child(t_args); arg != NULL; arg = ast_sibling(arg))
+      ast_setdata(arg, typeparam_resolve(arg, ast, opt->strtab));
+
     for(ast_t* tp = ast_child(t_params); tp != NULL; tp = ast_sibling(tp))
     {
       const char* tp_name = ast_name(ast_child(tp));
@@ -956,6 +1329,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       NONE
       NONE));
 
+  if(kind != NULL)
+    ast_add_internal_annotation(def, kind, opt->strtab);
+
   // We will have a create method in the type.
   BUILD(create, members,
     NODE(TK_NEW, AST_SCOPE
@@ -970,7 +1346,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         NODE(TK_TRUE))
       NONE));
 
+  // The anonymous type can be in another module or package than the
+  // expression that creates it, so the reference names its definition
+  // instead of being looked up by name.
   BUILD(type_ref, ast, NODE(TK_REFERENCE, ID(c_id)));
+  ast_setdata(type_ref, def);
 
   if(ast_id(t_args) != TK_NONE)
   {
@@ -1022,7 +1402,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       default:
       {
         has_behaviours = has_behaviours || (ast_id(member) == TK_BE);
-        ast_t* method = ast_append(class_members, member);
+
+        // The literal is freed when it is replaced below. A closed copy keeps
+        // the method's references to its own nodes, such as to a narrowing
+        // that an iftype in its body declares, pointing into the copy.
+        ast_t* method = ast_append(class_members, ast_dup_closed(member));
 
         if(opt->mutate)
         {
@@ -1047,9 +1431,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   // Add the create function at the end.
   ast_append(class_members, create);
 
-  // Add new type to current file and bring it up to date with passes.
-  ast_t* file = ast_nearest(ast, TK_FILE);
-  ast_append(file, def);
+  // Add new type to the written file and bring it up to date with passes.
+  ast_append(written_file, def);
 
   // Turn any free variables into fields.
   ast_t* captures = ast_from(ast, TK_MEMBERS);
@@ -1066,6 +1449,25 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   }
 
   ast_free_unattached(captures);
+
+  // The anonymous type's text, including the fields that hold its captures,
+  // refers to the type parameters it takes from its enclosing type and method
+  // by identity. Point it at the anonymous type's own parameters.
+  if(ast_id(t_params) == TK_TYPEPARAMS)
+  {
+    remap_literal_typeparams(ast_childidx(def, 3), def, t_params);
+    remap_literal_typeparams(ast_childidx(def, 4), def, t_params);
+
+    for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p))
+      remap_literal_typeparams(ast_childidx(p, 1), def, t_params);
+
+    // A literal takes only the type parameters it mentions.
+    drop_unused_typeparams(def, t_params, call);
+  }
+
+  if(ast_id(t_params) == TK_TYPEPARAMS)
+    own_collected_typeparams(t_params);
+
   ast_resetpass(def, PASS_SUGAR);
 
   // Handle capability and whether the anonymous type is a class, primitive or
@@ -1104,17 +1506,18 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     type_for_class(opt, def, result, cap_id, TK_EPHEMERAL, false));
 
   // Catch up provides before catching up the entire type.
-  if(!catch_up_provides(opt, provides, ast))
+  if(!catch_up_provides(opt, provides))
     return false;
 
-  // Replace object..end with $0.create(...) before type-checking the
-  // anonymous type. This must happen first so that if the anonymous type
-  // inherits methods from its provided traits (during PASS_TRAITS), those
-  // methods see the replacement call rather than the raw object literal
-  // (whose children have had PRESERVE cleared and haven't been through
-  // name resolution). Process the call through PASS_REFER so inherited
-  // copies have resolved references; PASS_EXPR is deferred until after
-  // the anonymous type is fully processed.
+  // A class made while a default argument is checked is checked when that
+  // check has finished.
+  bool defer = program_any_default_check(ast);
+  if(defer)
+    program_defer_class(def);
+
+  // Replace object..end with $0.create(...) and bring the call through
+  // PASS_REFER before type-checking the anonymous type; the call's PASS_EXPR
+  // waits until the anonymous type is checked.
   ast_replace(astp, call);
 
   if(ast_visit(astp, pass_syntax, NULL, opt, PASS_SYNTAX) != AST_OK)
@@ -1123,12 +1526,14 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   if(!ast_passes_subtree(astp, opt, PASS_REFER))
     return false;
 
-  // Type check the anonymous type.
-  if(!ast_passes_type(&def, opt, PASS_EXPR))
+  // Type check the anonymous type, or, if it waits for a default argument's
+  // check, bring it to the refer pass so the call to it can be checked now.
+  if(!ast_passes_type(&def, opt, defer ? PASS_REFER : PASS_EXPR))
     return false;
 
-  // Finish processing the replacement call through the expression pass,
-  // now that the anonymous type is fully type-checked.
+  // Finish processing the replacement call through the expression pass, now
+  // that the anonymous type is type-checked, or brought to the refer pass
+  // when its check waits for a default argument's.
   if(!ast_passes_subtree(astp, opt, PASS_EXPR))
     return false;
 

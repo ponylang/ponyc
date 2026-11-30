@@ -83,6 +83,62 @@ const char* program_lib_at(ast_t* program, size_t index);
 
 void program_dump(ast_t* program);
 
+/** The traits and interfaces whose check (the expr pass on the entity) is
+ * running. An anonymous class made from a literal in a trait's text doesn't
+ * start the check of a trait it provides that is running already.
+ */
+void program_trait_check_begin(ast_t* entity);
+void program_trait_check_end(ast_t* entity);
+
+/** Whether the check of this trait or interface has begun and not ended. */
+bool program_trait_check_in_progress(ast_t* entity);
+
+/** Default argument checks, innermost first. `anchor` is any node of the
+ * program.
+ */
+void program_default_check_begin(ast_t* anchor, ast_t* param);
+bool program_default_check_end(ast_t* anchor, ast_t* param);
+bool program_default_check_in_progress(ast_t* anchor, ast_t* param);
+bool program_any_default_check(ast_t* anchor);
+astlist_t* program_default_checks(ast_t* anchor);
+
+/** The queue of anonymous classes made while a default argument was checked,
+ * waiting for that check to finish. program_next_deferred removes and returns
+ * the first class waiting, or NULL when none is. The draining flag is set
+ * while the waiting classes are being checked.
+ */
+void program_defer_class(ast_t* entity);
+ast_t* program_next_deferred(ast_t* ast);
+bool program_draining(ast_t* ast);
+void program_set_draining(ast_t* ast, bool draining);
+
+/** Whether attach_provided_bodies has run on the program, and whether it
+ * succeeded.
+ */
+typedef enum
+{
+  ATTACH_NOT_RUN,
+  ATTACH_SUCCEEDED,
+  ATTACH_FAILED
+} attach_state_t;
+
+attach_state_t program_attach_state(ast_t* ast);
+void program_set_attach_state(ast_t* ast, attach_state_t state);
+
+/** Templates of trait and interface methods: closed copies taken when a
+ * trait's methods are complete and bound where written, before any check.
+ * The methods the traits pass copies into each providing type are made from
+ * them.
+ */
+void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy);
+ast_t* program_template(ast_t* anchor, ast_t* method);
+
+/** The one renamed copy of a method's type parameter: a type parameter of its
+ * own, not in any tree, that the program owns. Made the first time it is
+ * asked for.
+ */
+ast_t* program_alpha_typeparam(ast_t* typeparam);
+
 PONY_EXTERN_C_END
 
 #endif

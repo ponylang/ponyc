@@ -1,0 +1,4 @@
+main.pony:12:12: E can't take U's method 'g' under two sets of type arguments, U[String val] and U[U8 val]
+    main.pony:12:13: U[String val] comes from here
+    main.pony:12:17: U[U8 val] comes from here
+    main.pony:6:3: the method is here; giving E its own 'g' with this guard resolves this

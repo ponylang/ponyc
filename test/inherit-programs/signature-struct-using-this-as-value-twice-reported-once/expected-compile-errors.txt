@@ -1,0 +1,3 @@
+main.pony:4:35: a struct can't inherit a method that uses 'this' as a value
+    main.pony:6:13: in method 'twice' inherited by S from T
+    main.pony:6:8: giving S its own 'twice' resolves this

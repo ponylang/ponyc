@@ -1,0 +1,3 @@
+main.pony:13:18: clashing definitions for method 'f' provided, local disambiguation required
+    main.pony:13:18: provided here, type: fun
+    main.pony:13:13: and here, type: fun

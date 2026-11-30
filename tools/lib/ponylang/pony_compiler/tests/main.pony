@@ -18,7 +18,11 @@ actor \nodoc\ Main is TestList
     test(_EqHashTest)
     test(_ParallelCompilerTest)
     test(_ASTSourceFile)
-    test(_ASTEndPosRenamedTypeParam)
+    test(_ASTEndPosInheritedTypeParam)
+    test(_ASTVisitSkipsInheritedCode)
+    test(_ASTInheritedKinds)
+    test(_CompileSessionAttachesProvidedBodies)
+    test(_CompileSessionKeepsAttachFailure)
 
 class \nodoc\ iso _CompileSimple is UnitTest
   fun name(): String => "compile/simple"

@@ -423,3 +423,56 @@ void errorframe_discard(errorframe_t* frame)
   error_free(*frame);
   *frame = NULL;
 }
+
+bool errorframe_discard_if(bool accepted, errorframe_t* frame)
+{
+  if(accepted)
+    errorframe_discard(frame);
+
+  return accepted;
+}
+
+
+static bool is_provided_note(errormsg_t* e)
+{
+  return (e->msg != NULL) &&
+    (strncmp(e->msg, PROVIDED_NOTE_START,
+      strlen(PROVIDED_NOTE_START)) == 0) &&
+    (strstr(e->msg, PROVIDED_NOTE_INHERITED) != NULL);
+}
+
+void errors_add_provided_note(errors_t* errors, size_t since, source_t* source,
+  size_t line, size_t pos, const char* fmt, ...)
+{
+  errormsg_t* e = errors->head;
+  for(size_t index = 0; (index < since) && (e != NULL); index++)
+    e = e->next;
+
+  for(; e != NULL; e = e->next)
+  {
+    // An error gets one note, after its other notes.
+    errormsg_t* prev = e;
+    errormsg_t* f = e->frame;
+    bool noted = false;
+
+    while(f != NULL)
+    {
+      if(is_provided_note(f))
+        noted = true;
+
+      prev = f;
+      f = f->frame;
+    }
+
+    if(noted)
+      continue;
+
+    va_list ap;
+    va_start(ap, fmt);
+    errormsg_t* note = make_errorv(source, line, pos, fmt, ap);
+    va_end(ap);
+
+    note->frame = prev->frame;
+    prev->frame = note;
+  }
+}

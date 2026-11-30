@@ -1,0 +1,3 @@
+main.pony:9:3: _final cannot create actors or send messages
+    main.pony:11:9: a message might be sent here
+    main.pony:13:12: in method '_final' inherited by C from Foo
