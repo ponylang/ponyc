@@ -10,31 +10,9 @@ A client connect subscribes one socket per resolved address at once (Happy Eyeba
 
 `_Open.close()` starts graceful shutdown. Queued writes must drain before the connection can send FIN. `_ClientConnecting.close()` enters `_UnconnectedClosing` to clean up outstanding attempts before reporting connection failure.
 
-### UDP lifecycle
-
-`UDPSocket` uses the same state-object pattern with three states.
-
-```
-_UDPNone    → _UDPOpen   (bind succeeded)
-            → _UDPClosed (bind failed, or dispose/init race)
-_UDPOpen    → _UDPClosed (close or error)
-```
-
-The dispose/init race: `_finish_initialization` is a self→self behavior. If `dispose()` arrives first, `_UDPNone.close()` transitions to `_UDPClosed`, and `_finish_initialization` checks for that and skips the bind.
-
-### Connected UDP lifecycle
-
-`ConnectedUDPSocket` uses the same state-object pattern. Initialization has three outcomes: bind failure, connect failure, or success.
-
-```
-_ConnectedUDPNone    → _ConnectedUDPOpen   (bind and connect succeeded)
-                     → _ConnectedUDPClosed (bind failed, connect failed, or dispose/init race)
-_ConnectedUDPOpen    → _ConnectedUDPClosed (close or error)
-```
-
-The dispose/init race works the same way as `UDPSocket`. The peer is fixed at creation — there is no disconnect or reconnect.
-
 ## Traps
+
+- If the actor that owns a `UDPSocket` or `ConnectedUDPSocket` handles `dispose()` before `_finish_initialization()`, the socket must stay closed and skip the bind.
 
 - **One read loop; keep `_on_received` out of `_ssl_poll()`.** An earlier design had `_ssl_poll()` deliver application data from a second loop of its own, so mute and the liveness check had to be written twice. Both shipped as bugs before the second copy existed.
 
