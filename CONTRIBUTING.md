@@ -8,6 +8,7 @@ There are a number of ways to contribute to Pony. As this document is a little l
 * [Feature request](#feature-request)
 * [Bug report](#bug-report)
 * [How to contribute](#how-to-contribute)
+* [Running tests](#running-tests)
 * [Pull request](#pull-request)
 
 Additional notes regarding formatting:
@@ -84,6 +85,35 @@ You can get help using GitHub via [the official documentation](https://help.gith
 * [Fork A Repo](https://help.github.com/articles/fork-a-repo/)
 * [Creating a pull request](https://help.github.com/articles/creating-a-pull-request/)
 * [Syncing a fork](https://help.github.com/articles/syncing-a-fork/)
+
+## Running tests
+
+Configure and build ponyc for your platform as described in [BUILD.md](BUILD.md). The examples below use the `debug` preset. Substitute the preset you used for your build.
+
+List the tests available in your build.
+
+```bash
+ctest --preset debug -N
+```
+
+Use `-R` to select tests by name. This example runs just the standard library test suite.
+
+```bash
+ctest --preset debug -R "^stdlib$"
+```
+
+Use `-L` to select tests by label. This example runs the core tests.
+
+```bash
+ctest --preset debug -L ci-core
+```
+
+To run the tool tests, first build their test binaries.
+
+```bash
+cmake --build --preset debug --target tool-tests
+ctest --preset debug -L tools
+```
 
 ## Pull request
 
