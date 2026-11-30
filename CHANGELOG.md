@@ -99,6 +99,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash when `runtime_override_defaults` calls a primitive function that uses private code ([PR #6821](https://github.com/ponylang/ponyc/pull/6821))
 - Fix `runtime_override_defaults` accepting calls to non-primitives through method chains ([PR #6829](https://github.com/ponylang/ponyc/pull/6829))
 - Fix `can't reuse name` for a trait method's parameter or local named like a provider's method ([PR #6831](https://github.com/ponylang/ponyc/pull/6831))
+- Move a boxed number to the stack when a match tests it ([PR #6832](https://github.com/ponylang/ponyc/pull/6832))
 
 ### Added
 
