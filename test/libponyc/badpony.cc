@@ -4193,6 +4193,154 @@ TEST_F(BadPonyTest, RuntimeOverrideDefaultsDefaultedTypeParamsOnPrimitive)
   TEST_COMPILE(src);
 }
 
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsOperatorOnNumber)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    U64(1) == 1\n"
+    "    U64(1) < 2\n"
+    "    U64(1) + 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsSelfRecursivePrimitiveFunction)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(n: U64): U64 => f(n)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f(3)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsMutuallyRecursivePrimitiveFunctions)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: U64): U64 => Q.g(x)\n"
+
+    "primitive Q\n"
+    "  fun g(x: U64): U64 => P.f(x)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f(0)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsNonPrimitiveCallAfterCycle)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: U64): U64 =>\n"
+    "    f(x)\n"
+    "    Foo.get()\n"
+
+    "class Foo\n"
+    "  fun get(): U64 => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f(0)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsNonPrimitiveReceiverOfRevisitedCall)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: U64): U64 => f(x)\n"
+
+    "class Foo\n"
+    "  fun get_p(): P => P\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f(0)\n"
+    "    Foo.get_p().f(0)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsNonPrimitiveArgumentOfRevisitedCall)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: U64): U64 => f(x)\n"
+
+    "class Foo\n"
+    "  fun get(): U64 => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f(0)\n"
+    "    P.f(Foo.get())";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsSameNameOnAnotherPrimitive)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(): U64 => Q.f()\n"
+
+    "primitive Q\n"
+    "  fun f(): U64 => Foo.get()\n"
+
+    "class Foo\n"
+    "  fun get(): U64 => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.f()";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
+TEST_F(BadPonyTest, RuntimeOverrideDefaultsAnotherMethodOnVisitedPrimitive)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun ok(x: U64): U64 => ok(x)\n"
+    "  fun bad(): U64 => Foo.get()\n"
+
+    "class Foo\n"
+    "  fun get(): U64 => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    P.ok(0)\n"
+    "    P.bad()";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
 TEST_F(BadPonyTest, UnresolvedTypeParamInObjectLiteralBody)
 {
   const char* src =
