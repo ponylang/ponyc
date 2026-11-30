@@ -163,6 +163,16 @@ Some mutants survive in this example, so `pony-mutate` exits with status 1. A su
 
 See `./build/debug/ponyc --help` for mutation options. The [mutation category annotations example](examples/testing/mutation_annotations/README.md) shows how to select mutations for individual types and methods.
 
+### Run CI manually on a branch
+
+Only project contributors with write access to `ponylang/ponyc` can start CI workflows manually in that repository. Sign in to the GitHub CLI (`gh`) with an account that has write access. To run the Tier 2 tests, replace both occurrences of `my-branch` with the name of a branch in `ponylang/ponyc`.
+
+```bash
+gh workflow run ponyc-tier2.yml -R ponylang/ponyc --ref my-branch -f ref=my-branch
+```
+
+`--ref` selects the branch containing the workflow definition. The Tier 2 workflow also takes a `ref` input that defaults to `main`. Pass `-f ref=my-branch` so it checks out your branch for testing.
+
 ## Pull request
 
 While we don't require that your pull request be a single commit, note that we will end up squashing all your commits into a single commit when we merge. While your PR is in review, we may ask for additional changes, please do not squash those commits while the review is underway. We ask that you not squash while a review is underway as it can make it hard to follow what is going on.
