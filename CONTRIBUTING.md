@@ -115,6 +115,24 @@ cmake --build --preset debug --target tool-tests
 ctest --preset debug -L tools
 ```
 
+### Test environment variables
+
+Use these variables to change how ponyc compiles Pony code during a test or tool build. Set a variable to `1` to enable it. Unset it to use the default for that test or build.
+
+* `PONY_DEBUG=1` enables debug code generation (`-d`).
+* `PONY_THIN_LTO=1` enables thin link-time optimization (`--thin-lto`).
+* `PONY_CHECKTREE=1` adds `--checktree` when compiling the `full-programs` tests. The `inherit-programs` tests always use `--checktree`.
+
+Both `PONY_DEBUG` and `PONY_THIN_LTO` apply when CTest compiles the `stdlib`, `full-programs`, `inherit-programs`, and `examples` suites or the `mutation-reports` fixture. The `midbehavior-gc` test also uses `PONY_THIN_LTO`. It compiles its test program with both debug and release code generation.
+
+For tools and their test binaries, set `PONY_DEBUG` and `PONY_THIN_LTO` as needed on the build command. Changing these variables alone does not trigger a rebuild. To change the flags for an up-to-date binary, remove that binary and rebuild it.
+
+For example, run this command from the repository root in a Unix shell to compile the mutation report fixture with debug code generation and run its tests.
+
+```bash
+PONY_DEBUG=1 ctest --preset debug -R '^mutation-reports$'
+```
+
 ### Run one standard library package’s tests
 
 If a package has its own test `Main`, you can compile and run its tests directly. This example runs the `collections` tests on Unix with the `debug` build and OpenSSL 4.x.

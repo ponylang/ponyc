@@ -24,18 +24,6 @@ cmake --build --preset debug
 
 The output goes in `build/debug`. Use `--preset release` for a release build. The vendored LLVM libraries must be built first with `cmake -P lib/build-libs.cmake` — this only needs to run once (or when the LLVM submodule changes).
 
-## Testing
-
-### Test environment variables
-
-Three environment variables control Pony compilation features at test time:
-
-- `PONY_DEBUG=1` — compile Pony sources with `-d` (debug codegen)
-- `PONY_THIN_LTO=1` — compile Pony sources with `--thin-lto`
-- `PONY_CHECKTREE=1` — compile each full-program test with `--checktree` (inherit-programs always uses it)
-
-`PONY_DEBUG` and `PONY_THIN_LTO` apply to stdlib tests, full-program tests, examples, and tool builds. Set them as command-line prefixes (`PONY_DEBUG=1 ctest ...`) or `export` them. CI runs tests in both codegen modes — the first `ctest` pass sets `PONY_DEBUG=1`, the second runs only the Pony-compilation tests (`stdlib`, `full-programs`, `inherit-programs`) without it. PR builds run only debug codegen; release-mode-checks, weekly-checks, tier-3, and rolling-releases run both.
-
 ## Opening PRs
 
 Before opening a PR, verify:
