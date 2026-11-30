@@ -31,7 +31,7 @@ Before opening a PR, verify:
 - **Debug build succeeds** (if compiled code was changed): `cmake --build --preset debug` completes without errors.
 - **Relevant tests pass locally**: Run the tests that cover your change. See [Running tests](CONTRIBUTING.md#running-tests).
 - **pony-lint passes** (if Pony source was changed): Lint any Pony code you touched. For code in `tools/`, see [Linting tool source](tools/AGENTS.md).
-- **Grammar validation passes** (if the parser or `pony.g` was changed): `ctest --preset debug -R validate-grammar`.
+- If you change the parser or `pony.g`, follow the [grammar validation instructions](CONTRIBUTING.md#grammar-changes).
 - **Release notes updated** (if the change is user-facing): Load the `pony-release-notes` skill for what needs updating and how.
 
 ## Adding threads or locks
