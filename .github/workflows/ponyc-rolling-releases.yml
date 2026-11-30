@@ -65,6 +65,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset debug -L ci-core
+          PONY_DEBUG=1 ctest --preset debug -L ci-weekly
           ctest --preset debug -R "^(stdlib|full-programs|inherit-programs)$"
       - name: Build Release Runtime
         run: |
@@ -75,6 +76,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset release -L ci-core
+          PONY_DEBUG=1 ctest --preset release -L ci-weekly
           ctest --preset release -R "^(stdlib|full-programs|inherit-programs)$"
       - name: Send alert on failure
         if: ${{ failure() }}
@@ -142,6 +144,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset debug -L ci-core
+          PONY_DEBUG=1 ctest --preset debug -L ci-weekly
           ctest --preset debug -R "^(stdlib|full-programs|inherit-programs)$"
       - name: Build Release Runtime
         run: |
@@ -152,6 +155,7 @@ jobs:
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset release -L ci-core
+          PONY_DEBUG=1 ctest --preset release -L ci-weekly
           ctest --preset release -R "^(stdlib|full-programs|inherit-programs)$"
       - name: Send alert on failure
         if: ${{ failure() }}

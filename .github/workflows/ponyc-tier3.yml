@@ -81,7 +81,9 @@ jobs:
           cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime (debug codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+        run: |
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
       - name: Test with Debug Runtime (release codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
@@ -92,7 +94,9 @@ jobs:
           cmake --build --preset x86-64-release
       - name: Test with Release Runtime (debug codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+        run: |
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
       - name: Test with Release Runtime (release codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
@@ -335,6 +339,7 @@ jobs:
           set -e
           cd /build/ponyc
           PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset debug -L ci-core -E "^stdlib$"
+          PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset debug -L ci-weekly
           EOF
       - name: Per-package stdlib (debug codegen)
         if: ${{ !cancelled() && steps.build-debug.outcome == 'success' }}
@@ -381,6 +386,7 @@ jobs:
           set -e
           cd /build/ponyc
           PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset release -L ci-core -E "^stdlib$"
+          PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset release -L ci-weekly
           EOF
       - name: Per-package stdlib (release runtime, debug codegen)
         if: ${{ !cancelled() && steps.build-release.outcome == 'success' }}
@@ -626,6 +632,7 @@ jobs:
           file /home/freebsd/static-smoke/static-smoke | grep -q 'statically linked'
           /home/freebsd/static-smoke/static-smoke
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
           ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
           ctest --preset x86-64-debug -R pony-doc-tests
           ctest --preset x86-64-debug -R pony-lint-tests
@@ -634,6 +641,7 @@ jobs:
           cmake --preset x86-64-release
           cmake --build --preset x86-64-release
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
           # native sanitizer link smoke test — see the script for details.
           sh .ci-scripts/freebsd-sanitizer-smoke.sh
@@ -774,6 +782,7 @@ jobs:
           ! readelf -d /build/static-smoke/static-smoke | grep -q '(NEEDED)'
           /build/static-smoke/static-smoke | grep -q 'static ok'
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
           ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
           ctest --preset x86-64-debug -R pony-doc-tests
           ctest --preset x86-64-debug -R pony-lint-tests
@@ -782,6 +791,7 @@ jobs:
           cmake --preset x86-64-release
           cmake --build --preset x86-64-release
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
           EOF
       - name: Shutdown VM
@@ -901,6 +911,7 @@ jobs:
           file /build/static-smoke/static-smoke | grep -q 'statically linked'
           /build/static-smoke/static-smoke
           PONY_DEBUG=1 PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
           PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
           ctest --preset x86-64-debug -R pony-doc-tests
           ctest --preset x86-64-debug -R pony-lint-tests
@@ -909,6 +920,7 @@ jobs:
           cmake --preset x86-64-release -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
           cmake --build --preset x86-64-release
           PONY_DEBUG=1 PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
           # gcc use=coverage smoke test — see the script for details. It does a
           # clean + reconfigure of the debug build with use=coverage, so it runs
