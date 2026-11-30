@@ -794,6 +794,7 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
     }
 
     case TK_TILDE:
+    case TK_CHAIN:
     case TK_DOT:
     {
       // Get real receiver
