@@ -28,13 +28,7 @@ A client connect subscribes one socket per resolved address at once (Happy Eyeba
 
 - **`_set_unwriteable()` before `_asio.resubscribe_write()`.** The ponyc epoll backend's `pony_asio_event_resubscribe()` only includes `EPOLLOUT` when `!ev->writeable`. After `_dispatch_io_event()` sets writeable, the flag stays true, so a later resubscribe is a no-op for the write side. Clear the flag first.
 
-- **A stale foreign event is dropped once, in `_event_notify`, not in each state.** The check used to sit in each `foreign_event` instead. Three of those copies were removed because the suite still passed on Linux, where the second message does not arrive, and that shipped as a bug reachable only where kqueue is the backend. Do not push the check back down into the states.
-
-## Platform differences
-
-POSIX and Windows share one readiness-based I/O path: one-shot readiness events (epoll/kqueue; `ProcessSocketNotifications` on Windows), resubscribe, then a synchronous `RuntimeBackend.receive`/`sendv`. Windows uses this path because ponyc removed IOCP; the floor is Windows 11 / Windows Server 2022.
-
-How many messages one subscription delivers is platform-specific too. kqueue arms read and write as separate one-shot filters and sends a message from each (ponyc's `kqueue.c`), so a single subscribed socket can deliver two readiness messages; epoll and Windows combine both directions into one (`epoll.c`, `sock_notify.c`). Code written on the assumption of one message per subscription is wrong wherever kqueue is the backend — macOS is the one CI covers, but the BSDs use it too.
+- **Drop stale foreign readiness messages in `_event_notify` before dispatching to a connection state.** kqueue can deliver separate read and write notifications for one socket. By the time the second message arrives, the connection may already have unsubscribed the event and closed its socket. Repeating cleanup can close a file descriptor the OS has reassigned. See the [`net/StaleForeignEventDropped` regression test](_test_stale_foreign_event.pony).
 
 ## Conventions
 
