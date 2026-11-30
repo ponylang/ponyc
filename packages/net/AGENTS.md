@@ -6,27 +6,9 @@ A client connect subscribes one socket per resolved address at once (Happy Eyeba
 
 ### Connection lifecycle
 
-`TCPConnection` tracks its lifecycle with explicit state objects — the `_ConnectionState` trait and its implementers in `_connection_state.pony` — rather than boolean flags.
+`TCPConnection` uses separate states for connecting, TLS negotiation, ordinary I/O, and shutdown. See the [connection state implementations](_connection_state.pony) for the transitions.
 
-```
-_ConnectionNone     → _ClientConnecting
-                    → _Open              (server, plaintext)
-                    → _SSLHandshaking    (server, SSL)
-                    → _Closed            (SSL session creation failed)
-_ClientConnecting   → _Open              (connected, plaintext)
-                    → _SSLHandshaking    (connected, SSL)
-                    → _UnconnectedClosing (close, drain stragglers)
-                    → _Closed            (hard_close / all attempts failed)
-_SSLHandshaking     → _Open              (ssl_handshake_complete)
-                    → _Closed            (hard_close / SSL error)
-_Open               → _Closing           (close)
-                    → _TLSUpgrading      (start_tls)
-                    → _Closed            (hard_close)
-_TLSUpgrading       → _Open              (ssl_handshake_complete)
-                    → _Closed            (hard_close / TLS error)
-_Closing            → _Closed            (drained, or hard_close)
-_UnconnectedClosing → _Closed            (drained, or hard_close)
-```
+`_Open.close()` starts graceful shutdown. Queued writes must drain before the connection can send FIN. `_ClientConnecting.close()` enters `_UnconnectedClosing` to clean up outstanding attempts before reporting connection failure.
 
 ### UDP lifecycle
 
