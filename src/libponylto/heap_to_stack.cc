@@ -239,11 +239,39 @@ bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
   return true;
 }
 
+// A comparison reads the address but doesn't let it escape. Its result stays
+// the same after the move for equality with null or a global, and for an
+// ordered comparison with null on a 64-bit target. An allocation is never null
+// and never a global, on the stack or on the heap. An ordered comparison with
+// null gives the same result for any two non-null addresses with the same top
+// bit. The top bit is clear for both stack and heap addresses only on a 64-bit
+// target. An ordered comparison with a global depends on where the stack and
+// the heap sit relative to the globals. A comparison with another object's
+// address could see a stack slot that a later loop iteration reuses.
+static bool isLocationIndependentComparison(ICmpInst *cmp, Value *value)
+{
+  Value *other = cmp->getOperand(0) == value ?
+    cmp->getOperand(1) : cmp->getOperand(0);
+
+  if(isa<ConstantPointerNull>(other))
+  {
+    if(cmp->isEquality())
+      return true;
+
+    const DataLayout &dl = cmp->getModule()->getDataLayout();
+    return dl.getPointerSizeInBits() == 64;
+  }
+
+  return cmp->isEquality() && isa<GlobalValue>(other);
+}
+
 bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
   SmallVector<CallInst*, 4> &tail, SmallVector<Instruction*, 4> &new_calls)
 {
   SmallVector<Use*, 16> work;
   SmallSet<Use*, 16> visited;
+  Instruction *comparison = nullptr;
+  bool slot_load = false;
 
   for(auto iter = alloc->use_begin(), end = alloc->use_end();
     iter != end; ++iter)
@@ -316,6 +344,19 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
       case Instruction::Load:
         break;
 
+      case Instruction::ICmp:
+      {
+        if(!isLocationIndependentComparison(cast<ICmpInst>(inst), value))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (comparison)");
+          return false;
+        }
+
+        comparison = inst;
+        break;
+      }
+
       case Instruction::Store:
       {
         if(value == inst->getOperand(0))
@@ -378,6 +419,8 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
                 if(canBeReused(li, alloc, dt))
                   return false;
 
+                slot_load = true;
+
                 for(auto lui = li->use_begin(), lue = li->use_end();
                   lui != lue; ++lui)
                 {
@@ -436,6 +479,19 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
         return false;
       }
     }
+  }
+
+  // canBeReused accepts a load from a stack slot when the load comes after
+  // the allocation, but the load can return the object an earlier loop
+  // iteration stored there (#6825). An allocation that reaches both a slot
+  // load and a comparison stays on the heap, so that accepting comparisons
+  // doesn't move more of the allocations that #6825 affects. TODO: remove
+  // this check once #6825 is fixed.
+  if((comparison != nullptr) && slot_load)
+  {
+    printTransform(alloc, "captured allocation");
+    printTransform(comparison, "captured here (comparison with a slot load)");
+    return false;
   }
 
   return true;

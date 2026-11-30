@@ -2,6 +2,8 @@
 #include <platform.h>
 
 #include <algorithm>
+#include <set>
+#include <string>
 #include <vector>
 
 #include <codegen/genopt.h>
@@ -18,6 +20,8 @@
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
+#include <llvm/AsmParser/Parser.h>
+#include <llvm/Support/SourceMgr.h>
 
 #include "llvm_config_end.h"
 
@@ -65,15 +69,22 @@ protected:
     ASSERT_TRUE(pony_specific_opt(compile));
   }
 
-  // Run pony_specific_opt followed by HeapToStack via its own CGSCC pipeline.
-  // In a real build HeapToStack runs during LTO; this exercises it on the
-  // single in-memory module the test fixture produces.
   void optimise_with_heap_to_stack()
   {
     optimise();
+    run_heap_to_stack();
+  }
 
-    auto module = llvm::unwrap(compile->module);
+  // Run HeapToStack via its own CGSCC pipeline. In a real build HeapToStack
+  // runs during LTO; this exercises it on the single in-memory module the
+  // test fixture produces.
+  void run_heap_to_stack()
+  {
+    run_heap_to_stack_on(*llvm::unwrap(compile->module));
+  }
 
+  static void run_heap_to_stack_on(llvm::Module& module)
+  {
     llvm::PassBuilder PB;
     llvm::LoopAnalysisManager LAM;
     llvm::FunctionAnalysisManager FAM;
@@ -94,7 +105,7 @@ protected:
     llvm::ModulePassManager MPM;
     MPM.addPass(
       llvm::createModuleToPostOrderCGSCCPassAdaptor(std::move(CGPM)));
-    MPM.run(*module, MAM);
+    MPM.run(module, MAM);
   }
 
   // Defined functions whose names contain part and end in suffix. Collecting
@@ -266,6 +277,41 @@ protected:
 
     return count;
   }
+
+  // Calls to pony_alloc_small whose result gets the descriptor named desc.
+  size_t count_heap_allocs_of(const char* desc)
+  {
+    auto module = llvm::unwrap(compile->module);
+
+    size_t count = 0;
+    for(auto& function : *module)
+    {
+      for(auto& block : function)
+      {
+        for(auto& inst : block)
+        {
+          auto call = llvm::dyn_cast<llvm::CallBase>(&inst);
+          if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+            (call->getCalledFunction()->getName() != "pony_alloc_small"))
+            continue;
+
+          for(auto user : call->users())
+          {
+            auto store = llvm::dyn_cast<llvm::StoreInst>(user);
+            if((store != nullptr) &&
+              (store->getPointerOperand() == call) &&
+              (store->getValueOperand()->getName() == desc))
+            {
+              count++;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    return count;
+  }
 };
 
 
@@ -414,6 +460,261 @@ TEST_F(CodegenOptimisationTest, HeapToStackStoreToEscapingNotPromoted)
 
   ASSERT_GE(after, before);
 }
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackMatchedUnionBox)
+{
+  // A U64 returned in a union is boxed. On a 64-bit target, when the program
+  // has a type that fits in a tagged pointer (Bool here), a match on the
+  // union compares the box pointer with null before it reads the value. The
+  // box doesn't escape, so it should be promoted.
+  const char* src =
+    "primitive Src\n"
+    "  fun v(n: U64, none: Bool): (U64 | None) =>\n"
+    "    if none then None else n end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(1, false)\n"
+    "  be run(n: U64, none: Bool) =>\n"
+    "    let x = match Src.v(n, none)\n"
+    "    | let y: U64 => y\n"
+    "    else 0\n"
+    "    end";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("U64_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("U64_Desc");
+
+  ASSERT_LT(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest,
+  HeapToStackComparedWithPreviousIterationNotPromoted)
+{
+  // Each iteration compares its new object with the previous iteration's,
+  // which arrives through a phi. On the stack both would share one slot and
+  // compare equal, so the object must stay on the heap. canBeReused rejects
+  // the phi, so the object stays on the heap even if the comparison is
+  // accepted.
+  const char* src =
+    "class Foo\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(10)\n"
+    "  be run(n: U64) =>\n"
+    "    var prev: (Foo | None) = None\n"
+    "    var same: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      let f: Foo ref = Foo\n"
+    "      if f is prev then same = same + 1 end\n"
+    "      prev = f\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    done(same)\n"
+    "  be done(same: U64) => None";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("Foo_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("Foo_Desc");
+
+  ASSERT_GT(before, (size_t)0);
+  ASSERT_EQ(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest,
+  HeapToStackComparedWithStoredPreviousIterationNotPromoted)
+{
+  // Each iteration compares its new Foo with the one the previous iteration
+  // stored in a Holder. The Holder can move to the stack. On the stack, every
+  // Foo would share one slot and compare equal to the stored one, so Foo
+  // must stay on the heap.
+  const char* src =
+    "class Foo\n"
+    "class Holder\n"
+    "  var prev: (Foo | None) = None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(10)\n"
+    "  be run(n: U64) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    var same: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      let f: Foo ref = Foo\n"
+    "      if f is h.prev then same = same + 1 end\n"
+    "      h.prev = f\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    done(same)\n"
+    "  be done(same: U64) => None";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("Foo_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("Foo_Desc");
+
+  ASSERT_GT(before, (size_t)0);
+  ASSERT_EQ(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest,
+  HeapToStackMatchedAfterSlotLoadNotPromoted)
+{
+  // Each iteration matches on the Foo the previous iteration stored in a
+  // Holder, then reads it. The Holder can move to the stack. On the stack,
+  // every Foo would share one slot and the read would see the new one, so
+  // Foo must stay on the heap.
+  const char* src =
+    "class Foo\n"
+    "  var x: U64 = 0\n"
+    "class Holder\n"
+    "  var prev: (Foo | None) = None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(10)\n"
+    "  be run(n: U64) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    var sum: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      let f: Foo ref = Foo\n"
+    "      f.x = i\n"
+    "      match h.prev\n"
+    "      | let p: Foo => sum = sum + p.x\n"
+    "      end\n"
+    "      h.prev = f\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    done(sum)\n"
+    "  be done(sum: U64) => None";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("Foo_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("Foo_Desc");
+
+  ASSERT_GT(before, (size_t)0);
+  ASSERT_EQ(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackComparisons)
+{
+  // Each function compares a new allocation in one way. The result of an
+  // equality comparison with null or a global doesn't depend on where the
+  // object lives, so those allocations move to the stack. A signed
+  // comparison with null tests the top bit, which is the same for stack and
+  // heap addresses only with 64-bit pointers. An ordered comparison with a
+  // global, or a comparison with another pointer, keeps the allocation on the
+  // heap.
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "@g = global i8 0\n"
+    "define i1 @eq_null() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %r = icmp eq ptr %p, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @eq_global() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %r = icmp eq ptr %p, @g\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @slt_null() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %r = icmp slt ptr %p, null\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @ult_global() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %r = icmp ult ptr %p, @g\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @global_eq() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %r = icmp eq ptr @g, %p\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @null_sgt() {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %r = icmp sgt ptr null, %p\n"
+    "  ret i1 %r\n"
+    "}\n"
+    "define i1 @eq_other(ptr %q) {\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %r = icmp eq ptr %p, %q\n"
+    "  ret i1 %r\n"
+    "}\n";
+
+  auto promoted = [&](const char* layout) {
+    llvm::LLVMContext context;
+    llvm::SMDiagnostic err;
+    std::string src = std::string("target datalayout = \"") + layout +
+      "\"\n" + ir;
+    auto module = llvm::parseAssemblyString(src, err, context);
+    EXPECT_NE(nullptr, module.get()) << err.getMessage().str();
+
+    std::set<std::string> names;
+    if(module == nullptr)
+      return names;
+
+    run_heap_to_stack_on(*module);
+
+    for(auto& function : *module)
+    {
+      bool heap = false;
+      for(auto& block : function)
+        for(auto& inst : block)
+          if(auto call = llvm::dyn_cast<llvm::CallBase>(&inst))
+            if((call->getCalledFunction() != nullptr) &&
+              (call->getCalledFunction()->getName() == "pony_alloc_small"))
+              heap = true;
+
+      if(!function.isDeclaration() && !heap)
+        names.insert(function.getName().str());
+    }
+
+    return names;
+  };
+
+  std::set<std::string> on_64 =
+    {"eq_null", "eq_global", "slt_null", "global_eq", "null_sgt"};
+  ASSERT_EQ(on_64, promoted("e-p:64:64"));
+
+  std::set<std::string> on_32 = {"eq_null", "eq_global", "global_eq"};
+  ASSERT_EQ(on_32, promoted("e-p:32:32"));
+}
+
 
 TEST_F(CodegenOptimisationTest, NativeCallbackAndStructReferenceStore)
 {
