@@ -1,0 +1,3 @@
+## Fix a debug ponyc crash when printing a string in the AST
+
+A debug build of ponyc could abort with `pool_arena check failed: rec->size_class == index` while it printed the AST with `--ast` or `--astmodule`, or while it printed a tree problem found by `--checktree`. The abort happened when the AST held a string whose escaped length was a power of two from 32 bytes through 1 MiB. The escaped length counts each double quote, backslash and NUL byte as two bytes. A docstring in `builtin` has such a length, so `ponyc --ast` aborted for every program. Release builds configured with `-DPONY_ALWAYS_ASSERT=ON` had the same problem. ponyc now prints these strings without the abort.

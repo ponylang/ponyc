@@ -253,6 +253,14 @@ char* token_print_escaped(token_t* token)
 }
 
 
+void token_free_escaped(char* str)
+{
+  // token_print_escaped writes each NUL in the token as \0, so the
+  // terminator is the only NUL in str.
+  ponyint_pool_free_size(strlen(str) + 1, str);
+}
+
+
 const char* token_id_desc(token_id id)
 {
   switch(id)
