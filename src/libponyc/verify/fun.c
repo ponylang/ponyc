@@ -24,9 +24,12 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
     if(ast_id(receiver) == ast_id(ast))
       AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
 
-    // Look up the original method definition for this method call.
-    deferred_reification_t* method_def = lookup(opt, ast, ast_type(receiver),
-      ast_name(method));
+    // Allow private access. The privacy check compares against Main's
+    // package, but this walk follows calls into other packages' bodies, and
+    // each body already passed the privacy check in its own package during
+    // type checking.
+    deferred_reification_t* method_def = lookup_try(opt, ast,
+      ast_type(receiver), ast_name(method), true);
 
     if(method_def == NULL)
     {
