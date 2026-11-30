@@ -36,15 +36,6 @@ Three environment variables control Pony compilation features at test time:
 
 `PONY_DEBUG` and `PONY_THIN_LTO` apply to stdlib tests, full-program tests, examples, and tool builds. Set them as command-line prefixes (`PONY_DEBUG=1 ctest ...`) or `export` them. CI runs tests in both codegen modes — the first `ctest` pass sets `PONY_DEBUG=1`, the second runs only the Pony-compilation tests (`stdlib`, `full-programs`, `inherit-programs`) without it. PR builds run only debug codegen; release-mode-checks, weekly-checks, tier-3, and rolling-releases run both.
 
-### Mutation report schema
-
-Validate reports against the pinned Stryker schema after running `mutation-reports`:
-
-```bash
-python3 -m pip install --target build/mutation-schema jsonschema==4.26.0
-PYTHONPATH=build/mutation-schema python3 test/mutation-reports/check_reports.py --schema --fixture build/debug/mutation-reports/report-fixture --runner build/debug/pony-mutate
-```
-
 ### Per-module stdlib tests
 
 A single module's tests can be compiled and run without rebuilding the full stdlib suite:
