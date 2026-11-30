@@ -824,8 +824,10 @@ TEST_F(TraitsTest, LocalShadowsInheritedMethod)
   TEST_ERROR(src);
 }
 
-TEST_F(TraitsTest, InheritedBodyLocalShadowsMethod)
+TEST_F(TraitsTest, ProvidedBodyLocalNamedLikeProviderMethod)
 {
+  // The default body is written in the interface, where `name` is only a
+  // local.
   const char* src =
     "interface ShadowWarrior\n"
     "  fun boo(): String =>\n"
@@ -834,6 +836,79 @@ TEST_F(TraitsTest, InheritedBodyLocalShadowsMethod)
 
     "class X is ShadowWarrior\n"
     "  fun name(): String => \"X\"";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, ProvidedDefaultParamNamedLikeProviderMethod)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(y: U8): U8 => y\n"
+
+    "class C is T\n"
+    "  fun y(): U8 => 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, ProvidedAbstractParamNamedLikeSubtraitMethod)
+{
+  // The parameter is written in T, where nothing else is named `y`.
+  const char* src =
+    "trait T\n"
+    "  fun f(y: U8): U8\n"
+
+    "trait S is T\n"
+    "  fun y(): U8 => 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, ProvidedBodyLocalDiffersByCaseFromProviderMethod)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): U8 =>\n"
+    "    let fOo: U8 = 1\n"
+    "    fOo\n"
+
+    "class C is T\n"
+    "  fun foo(): U8 => 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, OwnMemberOfMixedMethodGroupShadowsMethod)
+{
+  // The class declares its own `f` next to the specialization it gets from
+  // G, so its own body is still checked.
+  const char* src =
+    "trait G[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U32 val => 7\n"
+
+    "class D[A: Any val] is G[A]\n"
+    "  fun f(): U8 =>\n"
+    "    let g: U8 = 1\n"
+    "    g\n"
+    "  fun g(): U8 => 9";
+
+  TEST_ERROR(src);
+}
+
+TEST_F(TraitsTest, SubtraitBodyLocalShadowsParentMethod)
+{
+  // A body written in the subtrait is checked against the methods the
+  // subtrait gets from its parent.
+  const char* src =
+    "trait T\n"
+    "  fun f(): String => \"t\"\n"
+
+    "trait S is T\n"
+    "  fun g(): String =>\n"
+    "    let f = \"x\"\n"
+    "    f";
 
   TEST_ERROR(src);
 }
