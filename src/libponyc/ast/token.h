@@ -342,10 +342,13 @@ lexint_t* token_int(token_t* token);
  */
 const char* token_print(token_t* token);
 
-/** Return a string for printing the given token (escaping ", \, and NULL).
- * The returned string should be deleted when the caller is done with it.
+/** Return a string for printing the given token (escaping ", \, and NUL bytes).
+ * Free the returned string with token_free_escaped when done with it.
  */
 char* token_print_escaped(token_t* token);
+
+/// Free a string returned by token_print_escaped.
+void token_free_escaped(char* str);
 
 /** Return a string to describe the given token id.
 * The returned string must not be deleted and is valid indefinitely.
