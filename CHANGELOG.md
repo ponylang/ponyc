@@ -93,6 +93,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix numeric literals typed by an intersection with one machine word type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix compiler crash on a call through a type parameter whose constraint has a wider result type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix `_final` rejected for calling a generic method whose sending branch can't run ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Fix cycle detector crash when actors form overlapping reference cycles ([PR #6796](https://github.com/ponylang/ponyc/pull/6796))
 
 ### Added
 
