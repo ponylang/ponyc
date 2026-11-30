@@ -36,16 +36,6 @@ Three environment variables control Pony compilation features at test time:
 
 `PONY_DEBUG` and `PONY_THIN_LTO` apply to stdlib tests, full-program tests, examples, and tool builds. Set them as command-line prefixes (`PONY_DEBUG=1 ctest ...`) or `export` them. CI runs tests in both codegen modes — the first `ctest` pass sets `PONY_DEBUG=1`, the second runs only the Pony-compilation tests (`stdlib`, `full-programs`, `inherit-programs`) without it. PR builds run only debug codegen; release-mode-checks, weekly-checks, tier-3, and rolling-releases run both.
 
-### Linting tool source
-
-Run the `pony-lint` binary (built by a normal `cmake --build --preset debug`) against a tool's directory:
-
-```bash
-cd build/debug && PONYPATH=../../tools/lib/ponylang/pony_compiler ./pony-lint ../../tools/pony-lint/
-```
-
-The same works for `../../tools/pony-lsp/`, `../../tools/pony-doc/`, `../../tools/pony-dep/`, `../../tools/pony-agent-server/`, and `../../tools/pony-mutate/`.
-
 ### Mutation testing
 
 The compiler supports mutation testing via `--mutate`. This instruments operators and function returns so each can be replaced at runtime by setting `PONY_MUTANT_ID=<n>`. A `.mutants.json` info file lists every instrumented site. `--mutate-operators` and `--mutate-scope` narrow what gets instrumented; see `ponyc --help`.
@@ -64,7 +54,7 @@ Before opening a PR, verify:
 
 - **Debug build succeeds** (if compiled code was changed): `cmake --build --preset debug` completes without errors.
 - **Relevant tests pass locally**: Run the tests that cover your change. See [Running tests](CONTRIBUTING.md#running-tests).
-- **pony-lint passes** (if Pony source was changed): Lint any Pony code you touched. See "Linting tool source" above for the command.
+- **pony-lint passes** (if Pony source was changed): Lint any Pony code you touched. For code in `tools/`, see [Linting tool source](tools/AGENTS.md).
 - **Grammar validation passes** (if the parser or `pony.g` was changed): `ctest --preset debug -R validate-grammar`.
 - **Release notes updated** (if the change is user-facing): Load the `pony-release-notes` skill for what needs updating and how.
 
