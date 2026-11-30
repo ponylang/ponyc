@@ -122,3 +122,170 @@ TEST_F(ChainTest, Chain_UniqueEphNoRecoverCall)
     "right side must be a subtype of left side",
     "right side must be a subtype of left side");
 }
+
+TEST_F(ChainTest, Chain_OnLiteralUnused)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    1.>add(1)";
+
+  TEST_ERRORS_2(src,
+    "can't do method chaining on a literal number",
+    "Cannot infer type of unused literal");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)3, e->line);
+  EXPECT_EQ((size_t)6, e->pos);
+}
+
+TEST_F(ChainTest, Chain_OnLiteralWithExpectedType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: U8 = 1.>add(1)";
+
+  TEST_ERRORS_1(src, "can't do method chaining on a literal number");
+}
+
+TEST_F(ChainTest, Chain_OnFloatLiteral)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: F64 = 1.5.>add(1)";
+
+  TEST_ERRORS_1(src, "can't do method chaining on a literal number");
+}
+
+TEST_F(ChainTest, Chain_OnLiteralUnaryOperator)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: I64 = 1.>neg()";
+
+  TEST_ERRORS_1(src, "can't do method chaining on a literal number");
+}
+
+TEST_F(ChainTest, Chain_OnLiteralComparisonOperator)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: U8 = 1.>eq(1)";
+
+  TEST_ERRORS_2(src,
+    "can't do method chaining on a literal number",
+    "Cannot infer operand type");
+}
+
+TEST_F(ChainTest, Chain_OnLiteralTypedArgument)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    1.>add(U8(1))";
+
+  TEST_ERRORS_1(src, "can't do method chaining on a literal number");
+}
+
+TEST_F(ChainTest, Chain_OnLiteralInArgument)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    U8(1).>add(1.>add(1))";
+
+  TEST_ERRORS_1(src, "can't do method chaining on a literal number");
+
+  // The error must be on the inner chain, not the outer `U8(1).>` chain.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)3, e->line);
+  EXPECT_EQ((size_t)17, e->pos);
+}
+
+TEST_F(ChainTest, Chain_OnLiteralControlBlock)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(b: Bool) =>\n"
+    "    let x: U8 = (if b then 1 else 2 end).>add(1)";
+
+  TEST_ERRORS_1(src, "can't do method chaining on a literal number");
+}
+
+TEST_F(ChainTest, Chain_OnLiteralTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    (1, 2).>add(1)";
+
+  TEST_ERRORS_2(src,
+    "can't do method chaining on a literal number",
+    "Cannot infer type of unused literal");
+}
+
+TEST_F(ChainTest, Chain_OnLiteralChained)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: U8 = 1.>add(1).>add(2)";
+
+  TEST_ERRORS_2(src,
+    "can't do method chaining on a literal number",
+    "can't do method chaining on a literal number");
+
+  // One error for each chain, not two for the same chain.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->next);
+  EXPECT_EQ((size_t)18, e->pos);
+  EXPECT_EQ((size_t)26, e->next->pos);
+}
+
+TEST_F(ChainTest, Chain_OnTypedNumber)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: U8 = U8(1).>add(1)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_DotOnLiteral)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let y: U8 = U8(1).>add(1.add(1))\n"
+    "    let z: U8 = 1.add(1)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_OnLiteralNonOperator)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    1.>string()";
+
+  TEST_ERRORS_1(src, "Cannot look up member string on a literal");
+}
+
+TEST_F(ChainTest, Chain_OnLiteralExpression)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: U8 = (1 + 2).>add(1)";
+
+  TEST_ERRORS_1(src, "can't do method chaining on a literal number");
+}

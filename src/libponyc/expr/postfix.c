@@ -617,6 +617,14 @@ bool expr_chain(pass_opt_t* opt, ast_t** astp)
 
   ast_t* ast = *astp;
 
+  if(ast_id(ast) == TK_CHAIN && ast_type(ast) != NULL &&
+    ast_id(ast_type(ast)) == TK_OPERATORLITERAL)
+  {
+    ast_error(opt->check.errors, ast,
+      "can't do method chaining on a literal number");
+    return false;
+  }
+
   switch(ast_id(ast))
   {
     case TK_BEREF:
