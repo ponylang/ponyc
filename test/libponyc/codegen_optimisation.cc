@@ -863,6 +863,206 @@ TEST_F(CodegenOptimisationTest, HeapToStackSlotLoadsInLoops)
 }
 
 
+TEST_F(CodegenOptimisationTest, HeapToStackFieldResetEachIteration)
+{
+  // Each iteration resets the Holder's field to another Foo before it
+  // allocates its own Foo, stores the new Foo on some iterations only, then
+  // reads the field. The Holder can move to the stack. The read sees either the
+  // reset value or this iteration's Foo, so the new Foo can move to the stack.
+  const char* src =
+    "class Foo\n"
+    "  var x: U64 = 0\n"
+    "class Holder\n"
+    "  var cur: Foo\n"
+    "  new create(f: Foo) => cur = f\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(10, Foo)\n"
+    "  be run(n: U64, d: Foo iso) =>\n"
+    "    let dflt: Foo ref = consume d\n"
+    "    let h: Holder ref = Holder(dflt)\n"
+    "    var sum: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      h.cur = dflt\n"
+    "      let c: Foo ref = Foo\n"
+    "      c.x = i\n"
+    "      if (i % 2) == 0 then h.cur = c end\n"
+    "      sum = sum + h.cur.x\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    done(sum)\n"
+    "  be done(sum: U64) => None";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("Foo_Desc");
+  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("Foo_Desc");
+
+  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_LT(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackSlotOverwrittenEachIteration)
+{
+  // Each iteration stores another value in the slot, stores the new
+  // allocation on some iterations only, then reads the slot. In @overwritten
+  // the other value goes in before the allocation, and in @overwritten_after
+  // just after it. Either way the read can't see an earlier iteration's
+  // allocation, so the allocation moves to the stack. In @not_overwritten,
+  // which has no such store, in @partly_overwritten, where the store writes
+  // only 4 of the pointer's 8 bytes, and in @other_field_overwritten, where it
+  // writes another field, the slot can still hold all or part of an earlier
+  // iteration's address. In @overwritten_with_earlier, the other value is the
+  // previous iteration's allocation, read from a second slot. In those four,
+  // the allocation stays on the heap.
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @use(i64)\n"
+    "define void @overwritten(ptr %init, i1 %c) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  store ptr %init, ptr %slot\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  br i1 %c, label %put, label %read\n"
+    "put:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %read\n"
+    "read:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  br label %loop\n"
+    "}\n"
+    "define void @overwritten_after(ptr %init, i1 %c) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store ptr %init, ptr %slot\n"
+    "  br i1 %c, label %put, label %read\n"
+    "put:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %read\n"
+    "read:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  br label %loop\n"
+    "}\n"
+    "define void @partly_overwritten(ptr %init, i1 %c) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr %init, ptr %slot\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  store i32 0, ptr %slot\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  br i1 %c, label %put, label %read\n"
+    "put:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %read\n"
+    "read:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  br label %loop\n"
+    "}\n"
+    "define void @other_field_overwritten(ptr %init, i1 %c) {\n"
+    "entry:\n"
+    "  %slot = alloca { ptr, ptr }\n"
+    "  store ptr %init, ptr %slot\n"
+    "  %f1 = getelementptr { ptr, ptr }, ptr %slot, i32 0, i32 1\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  store ptr %init, ptr %f1\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  br i1 %c, label %put, label %read\n"
+    "put:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %read\n"
+    "read:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  br label %loop\n"
+    "}\n"
+    "define void @overwritten_with_earlier(ptr %init, i1 %c) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  %keep = alloca ptr\n"
+    "  store ptr %init, ptr %keep\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %prev = load ptr, ptr %keep\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  store ptr %p, ptr %keep\n"
+    "  store ptr %prev, ptr %slot\n"
+    "  br i1 %c, label %put, label %read\n"
+    "put:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %read\n"
+    "read:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  br label %loop\n"
+    "}\n"
+    "define void @not_overwritten(ptr %init, i1 %c) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr %init, ptr %slot\n"
+    "  %ctx = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %p = call ptr @pony_alloc_small(ptr %ctx, i32 0)\n"
+    "  br i1 %c, label %put, label %read\n"
+    "put:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %read\n"
+    "read:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  br label %loop\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  ASSERT_EQ((size_t)0, count_alloc_calls(*module->getFunction("overwritten")));
+  ASSERT_EQ((size_t)0,
+    count_alloc_calls(*module->getFunction("overwritten_after")));
+  ASSERT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("not_overwritten")));
+  ASSERT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("partly_overwritten")));
+  ASSERT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("other_field_overwritten")));
+  ASSERT_EQ((size_t)1,
+    count_alloc_calls(*module->getFunction("overwritten_with_earlier")));
+}
+
+
 TEST_F(CodegenOptimisationTest, HeapToStackInvokeAllocation)
 {
   // An invoke allocates in a loop, and the loop stores the new address in a

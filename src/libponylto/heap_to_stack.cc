@@ -241,10 +241,10 @@ bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
 }
 
 // Returns true when some CFG path that starts just after `from` reaches `to`
-// without passing `stop` or returning to `from`. A null `stop` excludes
-// nothing. The walk has no limit on path length.
+// without passing an instruction in `stops` or returning to `from`. The walk
+// has no limit on path length.
 static bool reachesAvoiding(Instruction *from, Instruction *to,
-  Instruction *stop)
+  const SmallPtrSetImpl<Instruction*> &stops)
 {
   SmallVector<Instruction*, 16> work;
   SmallPtrSet<BasicBlock*, 16> visited;
@@ -273,7 +273,7 @@ static bool reachesAvoiding(Instruction *from, Instruction *to,
       if(inst == to)
         return true;
 
-      if((inst == stop) || (inst == from))
+      if(stops.count(inst) || (inst == from))
       {
         stopped = true;
         break;
@@ -291,6 +291,47 @@ static bool reachesAvoiding(Instruction *from, Instruction *to,
   }
 
   return false;
+}
+
+// Adds to `overwrites` every store into `slot` that writes at least `size`
+// bytes starting at constant offset `offset`. The store can go through GEPs
+// and bitcasts of `slot`.
+static void collectOverwrites(AllocaInst *slot, const APInt &offset,
+  TypeSize size, const DataLayout &dl,
+  SmallPtrSetImpl<Instruction*> &overwrites)
+{
+  SmallVector<Value*, 8> ptrs;
+  SmallPtrSet<Value*, 8> seen;
+  ptrs.push_back(slot);
+  seen.insert(slot);
+
+  while(!ptrs.empty())
+  {
+    Value *ptr = ptrs.pop_back_val();
+
+    for(User *u : ptr->users())
+    {
+      if(isa<GetElementPtrInst>(u) || isa<BitCastInst>(u))
+      {
+        if(seen.insert(u).second)
+          ptrs.push_back(u);
+      }
+      else if(auto *si = dyn_cast<StoreInst>(u))
+      {
+        if(si->getPointerOperand() != ptr)
+          continue;
+
+        APInt si_offset(64, 0);
+        Value *base = si->getPointerOperand()->
+          stripAndAccumulateConstantOffsets(dl, si_offset, true);
+
+        if((base == slot) && (si_offset == offset) &&
+          TypeSize::isKnownGE(
+            dl.getTypeStoreSize(si->getValueOperand()->getType()), size))
+          overwrites.insert(si);
+      }
+    }
+  }
 }
 
 // A comparison reads the address but doesn't let it escape. Its result stays
@@ -436,6 +477,17 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
           slot_ptrs.push_back(slot);
           slot_seen.insert(slot);
 
+          // `overwrites` includes this store. After any store in
+          // `overwrites` runs, the bytes this store writes no longer hold an
+          // address that an earlier run of this store wrote. A store in
+          // `overwrites` can write an address from an earlier run of the
+          // allocation. That address is a use of the allocation, and the walk
+          // checks it separately.
+          SmallPtrSet<Instruction*, 8> overwrites;
+          collectOverwrites(slot, store_offset,
+            dl.getTypeStoreSize(inst->getOperand(0)->getType()), dl,
+            overwrites);
+
           while(!slot_ptrs.empty())
           {
             Value *ptr = slot_ptrs.pop_back_val();
@@ -474,16 +526,18 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
 
                 // After the move, every run of the allocation uses the same
                 // stack address. The load can return an address from an
-                // earlier run of the allocation when the store can run before
-                // the allocation runs again and a path from the allocation
-                // reaches the load without passing the store.
+                // earlier run of the allocation when two paths pass no store
+                // in `overwrites`: one from this store to the allocation, and
+                // one from the allocation to the load.
                 if(!store_reach_checked)
                 {
-                  store_reaches_alloc = reachesAvoiding(inst, alloc, nullptr);
+                  store_reaches_alloc =
+                    reachesAvoiding(inst, alloc, overwrites);
                   store_reach_checked = true;
                 }
 
-                if(store_reaches_alloc && reachesAvoiding(alloc, li, inst))
+                if(store_reaches_alloc &&
+                  reachesAvoiding(alloc, li, overwrites))
                 {
                   printTransform(alloc, "captured allocation");
                   printTransform(li, "captured here (load of earlier store)");
