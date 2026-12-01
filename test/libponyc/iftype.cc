@@ -119,6 +119,167 @@ TEST_F(IftypeTest, Cond_InvalidType)
 }
 
 
+TEST_F(IftypeTest, Cond_PackageQualifiedSubtype)
+{
+  // `p.A` names the package's interface, not the type parameter `A`.
+  add_module("pkg", "interface A\n  fun foo(): U8");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+
+    "class G[A: p.A #read]\n"
+    "  fun f(a: A): USize =>\n"
+    "    iftype p.A <: Stringable #read then a.string().size() else 0 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+
+TEST_F(IftypeTest, TupleCond_PackageQualifiedSubtype)
+{
+  add_module("pkg", "interface A\n  fun foo(): U8");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+
+    "class G[B: Any val, A: p.A #read]\n"
+    "  fun f(b: B, a: A): USize =>\n"
+    "    iftype (B, p.A) <: (Stringable val, Stringable #read) then\n"
+    "      a.string().size()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+
+TEST_F(IftypeTest, TupleGuard_PackageQualifiedSubtype)
+{
+  // The guard narrows `B` before the compiler reports the error on `p.A`; a
+  // later iftype on `B` must not read a freed node (#6789).
+  add_module("pkg", "interface A\n  fun foo(): U8");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+
+    "class G[B: Any val, A: Any val]\n"
+    "  fun check(b: B, a: A): U64 iftype (B, p.A) <: (Stringable val,\n"
+    "    Stringable val) =>\n"
+    "    iftype B <: Stringable val then 1 else 2 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+
+TEST_F(IftypeTest, Guard_PackageQualifiedSubtype)
+{
+  add_module("pkg", "interface A\n  fun foo(): U8");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+
+    "class G[A: Any val]\n"
+    "  fun check(a: A): U64 => 0\n"
+    "  fun check(a: A): U64 iftype p.A <: Stringable val => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+
+TEST_F(IftypeTest, AndGuard_PackageQualifiedSubtype)
+{
+  add_module("pkg", "interface A\n  fun foo(): U8");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+
+    "class G[A: Any val]\n"
+    "  fun check(a: A): U64 => 0\n"
+    "  fun check(a: A): U64 iftype A <: Stringable val and\n"
+    "    p.A <: Stringable val => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+
+TEST_F(IftypeTest, TupleGuard_UndefinedSubtype)
+{
+  // The guard narrows `A` before it fails on `Q`; a later iftype on `A` must
+  // not read a freed node (#6789).
+  const char* src =
+    "trait Foo\n"
+    "trait Bar\n"
+
+    "class G[A: Any val, B: Any val]\n"
+    "  fun check(a: A, b: B): U64 iftype (A, Q) <: (Foo val, Bar val) =>\n"
+    "    iftype A <: Foo val then 1 else 2 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "can't find definition of 'Q'");
+}
+
+
+TEST_F(IftypeTest, OrGuard_PackageQualifiedFirstBranch)
+{
+  add_module("pkg", "interface A\n  fun foo(): U8");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+
+    "class G[A: Any val]\n"
+    "  fun check(a: A): U64 iftype p.A <: Stringable val or\n"
+    "    A <: Stringable val => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+
+TEST_F(IftypeTest, OrGuard_PackageQualifiedLaterBranch)
+{
+  add_module("pkg", "interface A\n  fun foo(): U8");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+
+    "class G[A: Any val]\n"
+    "  fun check(a: A): U64 iftype A <: Stringable val or\n"
+    "    p.A <: Stringable val => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+
 TEST_F(IftypeTest, TupleCond_Valid)
 {
   const char* src =

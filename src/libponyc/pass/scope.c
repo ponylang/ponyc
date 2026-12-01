@@ -289,14 +289,17 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
 }
 
 // A type parameter whose constraint is the parameter itself has no constraint.
-// That constraint is a nominal before name resolution and a type parameter
-// reference after it.
+// Before name resolution that constraint is a nominal with no package; after
+// it, a type parameter reference.
 static bool constraint_is_self(ast_t* constraint, ast_t* def, const char* name)
 {
   switch(ast_id(constraint))
   {
     case TK_NOMINAL:
-      return ast_name(ast_childidx(constraint, 1)) == name;
+    {
+      AST_GET_CHILDREN(constraint, package, id);
+      return (ast_id(package) == TK_NONE) && (ast_name(id) == name);
+    }
 
     case TK_TYPEPARAMREF:
     {
@@ -311,10 +314,24 @@ static bool constraint_is_self(ast_t* constraint, ast_t* def, const char* name)
   return false;
 }
 
+// A package-qualified type is never a type parameter.
+static bool names_package(ast_t* nominal)
+{
+  pony_assert(ast_id(nominal) == TK_NOMINAL);
+  return ast_id(ast_child(nominal)) != TK_NONE;
+}
+
 static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
   ast_t* supertype, ast_t* scope)
 {
   pony_assert(ast_id(subtype) == TK_NOMINAL);
+
+  if(names_package(subtype))
+  {
+    ast_error(opt->check.errors, subtype, "the subtype in an iftype condition "
+      "must be a type parameter or a tuple of type parameters");
+    return NULL;
+  }
 
   const char* name = ast_name(ast_childidx(subtype, 1));
   ast_t* def = ast_get(scope, name, NULL);
@@ -439,6 +456,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
 
       if(!set_scope(opt, ast, ast_child(typeparam), typeparam, true))
       {
+        ast_free_unattached(typeparam);
         ast_free_unattached(typeparams);
         return AST_ERROR;
       }
@@ -564,6 +582,15 @@ bool scope_written_iftype(pass_opt_t* opt, ast_t* ast)
   return scope_iftype(opt, ast) != AST_ERROR;
 }
 
+// The method's symbol table already maps each narrowed name to its node, so the
+// guard keeps those nodes even when it fails; freeing them would leave the
+// table pointing at freed nodes.
+static void store_guard_typeparams(ast_t* typeparam_store, ast_t* typeparams)
+{
+  ast_swap(typeparam_store, typeparams);
+  ast_free_unattached(typeparam_store);
+}
+
 static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_IFTYPEGUARD);
@@ -608,6 +635,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
 
       if(!set_scope_guard(opt, method, typeparam))
       {
+        ast_free_unattached(typeparam);
         ast_free_unattached(typeparams);
         return AST_ERROR;
       }
@@ -642,13 +670,14 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
           method);
         if(typeparam == NULL)
         {
-          ast_free_unattached(typeparams);
+          store_guard_typeparams(typeparam_store, typeparams);
           return AST_ERROR;
         }
 
         if(!set_scope_guard(opt, method, typeparam))
         {
-          ast_free_unattached(typeparams);
+          ast_free_unattached(typeparam);
+          store_guard_typeparams(typeparam_store, typeparams);
           return AST_ERROR;
         }
 
@@ -667,9 +696,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
       return AST_ERROR;
   }
 
-  ast_swap(typeparam_store, typeparams);
-  ast_free_unattached(typeparam_store);
-
+  store_guard_typeparams(typeparam_store, typeparams);
   return AST_OK;
 }
 
@@ -701,7 +728,7 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
     return AST_OK;
   }
 
-  if(ast_id(first_sub) != TK_NOMINAL)
+  if((ast_id(first_sub) != TK_NOMINAL) || names_package(first_sub))
   {
     ast_error(opt->check.errors, first_sub,
       "the subtype in an iftype guard must be a type parameter "
@@ -737,7 +764,7 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
     ast_t* o_sub = ast_child(other);
     ast_t* o_super = ast_childidx(other, 1);
 
-    if(ast_id(o_sub) != TK_NOMINAL)
+    if((ast_id(o_sub) != TK_NOMINAL) || names_package(o_sub))
     {
       ast_error(opt->check.errors, o_sub,
         "the subtype in an iftype guard must be a type parameter "
