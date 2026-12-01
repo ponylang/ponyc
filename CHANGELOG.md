@@ -114,6 +114,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check `\noalloc\` methods in default release builds ([PR #6861](https://github.com/ponylang/ponyc/pull/6861))
 - Reject intersections of incompatible capabilities regardless of member order ([PR #6894](https://github.com/ponylang/ponyc/pull/6894))
 - Fix child processes inheriting the program's open files and sockets ([PR #6870](https://github.com/ponylang/ponyc/pull/6870))
+- Fix misleading errors and a crash when type arguments can't be inferred ([PR #6905](https://github.com/ponylang/ponyc/pull/6905))
 
 ### Added
 
