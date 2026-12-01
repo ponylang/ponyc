@@ -4,8 +4,18 @@
 # to the test file's mutations only), then runs pony-mutate against the
 # compiled binary.  Checks exit code and basic output structure.
 #
+# Then checks that pony-mutate doesn't filter mutants with a coverage file
+# that the baseline didn't write: a directory at the coverage file's name, and
+# (POSIX, not as root) an old coverage file in a read-only directory. In both,
+# pony-mutate must warn and run every mutant. The read-only case changes the
+# output directory's permissions, so the cleanup below first makes it
+# writable again in case an earlier run stopped before restoring them.
+#
 # Args (passed with -D): COMPILER, RUNNER, OUTPUT, TEST_SRC.
 
+if(NOT WIN32 AND EXISTS "${OUTPUT}")
+    execute_process(COMMAND chmod u+w "${OUTPUT}")
+endif()
 file(REMOVE_RECURSE "${OUTPUT}")
 file(MAKE_DIRECTORY "${OUTPUT}")
 
@@ -108,6 +118,82 @@ if(NOT CMAKE_MATCH_1 GREATER 0)
     message(FATAL_ERROR
         "aor run killed 0 mutants — test is vacuous"
         "\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
+endif()
+
+# A directory at the coverage file's name: pony-mutate's removal doesn't
+# recurse, so the directory and its contents stay, and pony-mutate runs every
+# mutant instead of trusting what is at the name.
+set(_coverage "${_bin}.coverage")
+file(REMOVE "${_coverage}")
+file(MAKE_DIRECTORY "${_coverage}")
+file(WRITE "${_coverage}/keep" "keep")
+execute_process(
+    COMMAND "${RUNNER}" "${_bin}" --workers=2 --operators=aor
+    RESULT_VARIABLE _rc
+    OUTPUT_VARIABLE _stdout
+    ERROR_VARIABLE _stderr
+    TIMEOUT 120
+)
+string(FIND "${_stderr}" "cannot remove old coverage file" _warn_pos)
+if(_warn_pos EQUAL -1)
+    message(FATAL_ERROR
+        "expected a warning about the directory at the coverage file's name"
+        "\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
+endif()
+if(NOT EXISTS "${_coverage}/keep")
+    message(FATAL_ERROR
+        "pony-mutate removed the contents of a directory at ${_coverage}")
+endif()
+string(REGEX MATCH "Killed: +([0-9]+)" _killed_match "${_stdout}")
+if(NOT CMAKE_MATCH_1 GREATER 0)
+    message(FATAL_ERROR
+        "no mutants ran with a directory at the coverage file's name"
+        "\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
+endif()
+file(REMOVE_RECURSE "${_coverage}")
+
+# An old coverage file in a directory pony-mutate can't write: it can't
+# remove the file, so it must not filter with it. The file has no counters,
+# so filtering with it would skip every mutant. Root ignores the directory's
+# permissions, so the case can't run as root.
+if(NOT WIN32)
+    execute_process(COMMAND id -u OUTPUT_VARIABLE _uid
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+endif()
+if(NOT WIN32 AND NOT _uid STREQUAL "0")
+    execute_process(
+        COMMAND sh -c "printf '\\000\\000\\000\\000' > \"$0\""
+            "${_coverage}"
+        RESULT_VARIABLE _setup_rc)
+    if(NOT _setup_rc EQUAL 0)
+        message(FATAL_ERROR "couldn't write the old coverage file")
+    endif()
+    execute_process(COMMAND chmod a-w "${OUTPUT}"
+        RESULT_VARIABLE _setup_rc)
+    if(NOT _setup_rc EQUAL 0)
+        message(FATAL_ERROR "couldn't make ${OUTPUT} read-only")
+    endif()
+    execute_process(
+        COMMAND "${RUNNER}" "${_bin}" --workers=2 --operators=aor
+        RESULT_VARIABLE _rc
+        OUTPUT_VARIABLE _stdout
+        ERROR_VARIABLE _stderr
+        TIMEOUT 120
+    )
+    execute_process(COMMAND chmod u+w "${OUTPUT}")
+
+    string(FIND "${_stderr}" "cannot remove old coverage file" _warn_pos)
+    if(_warn_pos EQUAL -1)
+        message(FATAL_ERROR
+            "expected a warning about the old coverage file"
+            "\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
+    endif()
+    string(REGEX MATCH "Killed: +([0-9]+)" _killed_match "${_stdout}")
+    if(NOT CMAKE_MATCH_1 GREATER 0)
+        message(FATAL_ERROR
+            "no mutants ran: pony-mutate filtered with the old coverage file"
+            "\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
+    endif()
 endif()
 
 message(STATUS "PASS: pony-mutate runner works end-to-end")

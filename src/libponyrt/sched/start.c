@@ -93,7 +93,9 @@ PONY_API void pony_coverage_write(const char* binary_path)
 
   snprintf(path, path_len, "%s.coverage", binary_path);
 
-  FILE* f = ponyint_create_file(path, 0666, PONY_CREATE_BINARY);
+  // Only the user who runs the program may write it: pony-mutate rejects a
+  // coverage file that others can write.
+  FILE* f = ponyint_create_file(path, 0644, PONY_CREATE_BINARY);
 
   if(f == NULL)
   {
