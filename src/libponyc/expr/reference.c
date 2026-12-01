@@ -357,12 +357,7 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
 
             if(ast_id(def_typeparams) == TK_TYPEPARAMS)
             {
-              BUILD(probe_args, ast, NODE(TK_NONE));
-              bool has_defaults =
-                reify_defaults(def_typeparams, probe_args, false, opt);
-              ast_free_unattached(probe_args);
-
-              if(!has_defaults)
+              if(!defaults_supply_all_typeargs(def_typeparams, opt))
               {
                 ast_error(opt->check.errors, ast,
                   "not enough type arguments");

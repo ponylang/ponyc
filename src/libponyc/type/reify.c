@@ -193,6 +193,14 @@ ast_t* reify_default(ast_t* typeparam, ast_t* typeparams,
   return reify(defarg, typeparams, typeargs_so_far, opt, true);
 }
 
+bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt)
+{
+  ast_t* typeargs = ast_from(typeparams, TK_NONE);
+  bool ok = reify_defaults(typeparams, typeargs, false, opt);
+  ast_free_unattached(typeargs);
+  return ok;
+}
+
 bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
   pass_opt_t* opt)
 {

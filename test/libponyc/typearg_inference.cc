@@ -1330,3 +1330,634 @@ TEST_F(TypeArgInferenceTest, InheritedMethod_LambdaCaptureErrorUsesSourceName)
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_HintNamesType)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo(s)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Foo' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Foo[T](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_NamedConstructorHint)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new make(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo.make(s)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Foo' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Foo[T].make(...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_PartialApplicationHint)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new make(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo~make(s)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Foo' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Foo[T]~make(...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_ActorHint)
+{
+  const char* src =
+    "actor Act[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Act(s)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Act' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Act[T](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_PackageQualifiedHint)
+{
+  add_module("lib",
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    l.Foo(s)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'l.Foo' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'l.Foo[T](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_WrittenMethodTypeArgsKept)
+{
+  // The call writes the constructor's type arguments. The constructor's type
+  // parameter can't be inferred, so a hint without them wouldn't compile.
+  const char* src =
+    "class Baz[A: Any val]\n"
+    "  new make[B: Any val](a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Baz.make[U8](s)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Baz' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Baz[T].make[...](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_WrittenMethodTypeArgsKeptTilde)
+{
+  const char* src =
+    "class Baz[A: Any val]\n"
+    "  new make[B: Any val](a: Array[A] val, b: Array[B] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String, a: Array[U8] val) =>\n"
+    "    Baz~make[U8](s, a)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Baz' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Baz[T]~make[...](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_NoMethodTypeArgsWritten)
+{
+  const char* src =
+    "class Baz[A: Any val]\n"
+    "  new make[B: Any val](a: Array[A] val, b: Array[B] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String, a: Array[U8] val) =>\n"
+    "    Baz.make(s, a)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Baz' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Baz[T].make(...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_ParameterFrameNamesConstructor)
+{
+  // The hint names Foo, which has the type parameters. The frame names
+  // create, which has the parameters.
+  const char* src =
+    "class Foo[A: Any val, B: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[U8] val) =>\n"
+    "    Foo(a)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Foo' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'B' could not be determined",
+    "'B' is not mentioned by the type of any parameter of 'create'",
+    "no argument can determine 'B'",
+    "write the type arguments explicitly, as in 'Foo[T](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorConflict_HintNamesType)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: A, b: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo(U8(1), \"x\")\n";
+
+  const char* errs[] = {
+    "the arguments give conflicting types for type parameter 'A'", NULL};
+  const char* frame0[] = {
+    "this argument gives U8 val^ for 'A'",
+    "this argument gives String val for 'A'",
+    "the types must be the same",
+    "when one is a subtype of the other",
+    "write the type argument to choose between them, as in 'Foo[T](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorConstraintFailure_OneError)
+{
+  const char* src =
+    "class Foo[A: Unsigned val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[String] val) =>\n"
+    "    Foo(a)\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorBadNamedArgument_OneError)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[U8] val) =>\n"
+    "    Foo(where b = a)\n";
+
+  const char* errs[] = {"not a parameter name", NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorArgumentError_OneError)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo(s.nope())\n";
+
+  const char* errs[] = {"couldn't find 'nope' in 'String'", NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedTypeParam_LaterErrorsKept)
+{
+  // When inference fails, the compiler uses the type's default type arguments
+  // and still reports the errors that they cause.
+  const char* src =
+    "trait T\n"
+    "primitive X is T\n"
+    "primitive Y is T\n"
+    "primitive Q\n"
+    "class Foo[A: T val = Q]\n"
+    "  new create(a: A, b: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo(X, Y)\n";
+
+  const char* errs[] = {
+    "the arguments give conflicting types for type parameter 'A'",
+    "type argument is outside its constraint",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedPrivateType_LaterErrorsKept)
+{
+  add_module("lib",
+    "class _Foo[A: Any val = U8]\n"
+    "  new create(a: A, b: A) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    l._Foo(U8(1), \"x\")\n";
+
+  const char* errs[] = {
+    "the arguments give conflicting types for type parameter 'A'",
+    "can't access a private type from another module",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorJumpAwayArgument)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo(return)\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorJumpAwayArgumentError)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    try Foo(error) end\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorJumpAwayArgumentBreak)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    while true do Foo(break) end\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorJumpAwayArguments_FirstReported)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: Array[A] val, b: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo(return, return)\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodJumpAwayArgument)
+{
+  const char* src =
+    "primitive Bar\n"
+    "  fun make[B: Any val](b: Array[B] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Bar.make(return)\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodJumpAwayArgumentError)
+{
+  const char* src =
+    "primitive Bar\n"
+    "  fun make[B: Any val](b: Array[B] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    try Bar.make(error) end\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, NestedJumpAwayArgument)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive Bar\n"
+    "  fun make[B: Any val](b: Array[B] val): U8 => 0\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo(Bar.make(return))\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodUnbound_HintNamesMethod)
+{
+  // Bar has no type parameters, so its constructor's own type parameter is
+  // inferred as for a method.
+  const char* src =
+    "primitive Bar\n"
+    "  new make[B: Any val](b: Array[B] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Bar.make(s)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'make' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'B' could not be determined",
+    "'B' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'make[T](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorUnbound_TwoArgsWrittenMethodTypeArgs)
+{
+  const char* src =
+    "class Baz[A: Any val]\n"
+    "  new make[B: Any val](a: Array[A] val, b: Array[B] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String, a: Array[U8] val) =>\n"
+    "    Baz.make[U8](s, a)\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Baz' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument",
+    "write the type arguments explicitly, as in 'Baz[T].make[...](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorConflict_ConstructorWithoutTypeParams)
+{
+  // The call writes type arguments for a constructor that has no type
+  // parameters, so the hint doesn't keep a place for them.
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: A, b: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo.create[U8](U8(1), \"x\")\n";
+
+  const char* errs[] = {
+    "the arguments give conflicting types for type parameter 'A'", NULL};
+  const char* frame0[] = {
+    "this argument gives U8 val^ for 'A'",
+    "this argument gives String val for 'A'",
+    "the types must be the same",
+    "when one is a subtype of the other",
+    "write the type argument to choose between them, as in "
+      "'Foo[T].create(...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorNotBindable_FrameNamesConstructor)
+{
+  const char* src =
+    "class Foo[A: Any val, B: Any val]\n"
+    "  new create(a: ((A | None), Array[B] val)) => None\n"
+
+    "primitive P\n"
+    "  fun apply(x: Array[U8] val) =>\n"
+    "    Foo((None, x))\n";
+
+  const char* errs[] = {
+    "could not infer the type arguments of 'Foo' from this call's arguments",
+    NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' is mentioned by the type of a parameter of 'create', but only where "
+      "no argument can determine it",
+    "write the type arguments explicitly, as in 'Foo[T](...)'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedBadNamedArg_LaterErrorsKept)
+{
+  const char* src =
+    "class Foo[A: Any val = U8]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[U8] val) =>\n"
+    "    Foo(where b = a)\n";
+
+  const char* errs[] = {"not a parameter name", "not enough arguments", NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorJumpAwayArgument_NotFirst)
+{
+  const char* src =
+    "class Foo[A: Any val, B: Any val]\n"
+    "  new create(a: Array[A] val, b: Array[B] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[U8] val) =>\n"
+    "    Foo(a, return)\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodJumpAwayArgument_NotFirst)
+{
+  const char* src =
+    "primitive Bar\n"
+    "  fun make[A: Any val, B: Any val](a: Array[A] val, b: Array[B] val) =>\n"
+    "    None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[U8] val) =>\n"
+    "    Bar.make(a, return)\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, JumpAwayArgument_InferenceSucceeds_ReportedOnce)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(x: U8, a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[U8] val) =>\n"
+    "    Foo(return, a)\n";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}

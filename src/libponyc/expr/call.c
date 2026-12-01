@@ -173,9 +173,10 @@ static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp,
   ast_t* method_name = ast_childidx(lhs, 1);
   const char* callee_name = (method_name != NULL && ast_id(method_name) == TK_ID)
     ? ast_name(method_name) : "apply";
+  infer_names_t names = {.method = callee_name, .owner = callee_name};
 
   ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    ast_parent(lhs), callee_name);
+    ast_parent(lhs), &names);
 
   if(typeargs == NULL)
     return false;
@@ -1453,61 +1454,56 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static ast_t* constructor_path_typeref(ast_t* lhs, const char** member_name)
+// Return the TYPEREF that a constructor call is rooted at, or NULL. Set the
+// method, separator and method_typeargs fields of names.
+static ast_t* constructor_path_typeref(ast_t* lhs, infer_names_t* names)
 {
+  names->method = "create";
+  names->separator = NULL;
+  names->method_typeargs = false;
+
+  if(ast_id(lhs) == TK_TYPEREF)
+    return lhs;
+
+  if(ast_id(lhs) == TK_QUALIFY)
+  {
+    names->method_typeargs = true;
+    lhs = ast_child(lhs);
+  }
+
   token_id lid = ast_id(lhs);
 
-  if(lid == TK_TYPEREF)
-  {
-    *member_name = "create";
-    return lhs;
-  }
+  if(lid != TK_DOT && lid != TK_TILDE)
+    return NULL;
 
-  if(lid == TK_DOT || lid == TK_TILDE)
-  {
-    ast_t* receiver = ast_child(lhs);
+  ast_t* receiver = ast_child(lhs);
 
-    if(ast_id(receiver) == TK_TYPEREF)
-    {
-      ast_t* name_node = ast_sibling(receiver);
+  if(ast_id(receiver) != TK_TYPEREF)
+    return NULL;
 
-      if(name_node != NULL && ast_id(name_node) == TK_ID)
-        *member_name = ast_name(name_node);
-      else
-        *member_name = "create";
+  ast_t* name_node = ast_sibling(receiver);
 
-      return receiver;
-    }
-  }
+  if(name_node != NULL && ast_id(name_node) == TK_ID)
+    names->method = ast_name(name_node);
 
-  if(lid == TK_QUALIFY)
-  {
-    ast_t* inner = ast_child(lhs);
-    token_id iid = ast_id(inner);
+  names->separator = (lid == TK_DOT) ? "." : "~";
+  return receiver;
+}
 
-    if(iid == TK_DOT || iid == TK_TILDE)
-    {
-      ast_t* receiver = ast_child(inner);
+// Call after an error for a constructor call is reported. When default type
+// arguments can't supply every type parameter, give the TYPEREF the error
+// type, so that expr_typeref doesn't also report "not enough type arguments".
+static ast_result_t constructor_path_failed(pass_opt_t* opt, ast_t* typeref,
+  ast_t* typeparams)
+{
+  if(!defaults_supply_all_typeargs(typeparams, opt))
+    ast_settype(typeref, ast_from(typeref, TK_ERRORTYPE));
 
-      if(ast_id(receiver) == TK_TYPEREF)
-      {
-        ast_t* name_node = ast_sibling(receiver);
-
-        if(name_node != NULL && ast_id(name_node) == TK_ID)
-          *member_name = ast_name(name_node);
-        else
-          *member_name = "create";
-
-        return receiver;
-      }
-    }
-  }
-
-  return NULL;
+  return AST_ERROR;
 }
 
 static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
-  ast_t* typeref, const char* member_name)
+  ast_t* typeref, infer_names_t* names)
 {
   ast_t* typeargs = ast_childidx(typeref, 2);
 
@@ -1536,7 +1532,7 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   if(ast_id(class_typeparams) != TK_TYPEPARAMS)
     return AST_OK;
 
-  ast_t* member = ast_get(def, stringtab(opt->strtab, member_name), NULL);
+  ast_t* member = ast_get(def, stringtab(opt->strtab, names->method), NULL);
 
   if((member != NULL) && (ast_id(member) == TK_METHODGROUP))
     member = ast_child(member);
@@ -1571,7 +1567,7 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   ast_t* namedargs = ast_childidx(ast, 2);
 
   if(!normalise_args(opt, params, positional, namedargs))
-    return AST_ERROR;
+    return constructor_path_failed(opt, typeref, class_typeparams);
 
   // Visit arguments early. Skip arguments that contain dependent
   // expressions without explicit types (untyped lambdas, untyped arrays)
@@ -1613,21 +1609,27 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
 
   ast_t* other_tp = (ast_id(method_typeparams) == TK_TYPEPARAMS)
     ? method_typeparams : NULL;
+  names->method_typeargs = names->method_typeargs && (other_tp != NULL);
+
+  AST_GET_CHILDREN(typeref, package, owner);
+  names->package =
+    (ast_id(package) != TK_NONE) ? ast_name(ast_child(package)) : NULL;
+  names->owner = ast_name(owner);
 
   ast_t* inferred = infer_typeargs(opt, class_typeparams, other_tp, params,
-    positional, typeref, member_name);
+    positional, typeref, names);
 
   if(inferred == NULL)
   {
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
-    return AST_ERROR;
+    return constructor_path_failed(opt, typeref, class_typeparams);
   }
 
   if(!check_constraints(typeref, class_typeparams, inferred, true, opt))
   {
     ast_free_unattached(inferred);
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
-    return AST_ERROR;
+    return constructor_path_failed(opt, typeref, class_typeparams);
   }
 
   ast_replace(&typeargs, inferred);
@@ -1650,12 +1652,12 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
   ast_t* lhs = ast_child(ast);
 
   // Constructor-path shapes: the LHS is rooted at an unqualified TYPEREF.
-  const char* member_name = NULL;
-  ast_t* typeref = constructor_path_typeref(lhs, &member_name);
+  infer_names_t ctor_names = {0};
+  ast_t* typeref = constructor_path_typeref(lhs, &ctor_names);
 
   if(typeref != NULL)
   {
-    ast_result_t cr = constructor_path_infer(opt, ast, typeref, member_name);
+    ast_result_t cr = constructor_path_infer(opt, ast, typeref, &ctor_names);
 
     if(cr != AST_OK)
       return cr;
@@ -1753,9 +1755,10 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
   const char* callee_name =
     (method_name != NULL && ast_id(method_name) == TK_ID)
     ? ast_name(method_name) : "apply";
+  infer_names_t names = {.method = callee_name, .owner = callee_name};
 
   ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    ast_parent(lhs), callee_name);
+    ast_parent(lhs), &names);
 
   if(typeargs == NULL)
   {

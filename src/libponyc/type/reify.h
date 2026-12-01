@@ -26,6 +26,10 @@ const char* find_dangling_default_ref(ast_t* ast, ast_t* typeparams,
 bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
   pass_opt_t* opt);
 
+// Whether default type arguments supply every type parameter when no type
+// arguments are written. Reports no errors.
+bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt);
+
 ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate);
 

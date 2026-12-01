@@ -7,18 +7,43 @@
 
 PONY_EXTERN_C_BEGIN
 
+// How a generic call is written. infer_typeargs uses it to name the callee in
+// its errors, and to show the type arguments in the same form as the call.
+typedef struct infer_names_t
+{
+  // The method whose parameters the arguments are matched against.
+  const char* method;
+
+  // The package written before the owner, or NULL.
+  const char* package;
+
+  // The name that the inferred type parameters belong to: the type, when a
+  // constructor call infers the type's type arguments, and otherwise the
+  // method.
+  const char* owner;
+
+  // "." or "~" before the method in the hint, or NULL when the hint shows no
+  // method: when owner is the method, or for a constructor call written as
+  // `Foo(...)`.
+  const char* separator;
+
+  // Whether the call writes type arguments for a method that has its own type
+  // parameters.
+  bool method_typeargs;
+} infer_names_t;
+
 // Infer type arguments for a generic call from its positional arguments.
 // typeparams: the type parameters being inferred (TK_TYPEPARAMS).
 // other_typeparams: the callee's OTHER still-open type parameters, or NULL.
 // params: the callee's parameter list (TK_PARAMS).
 // positional: the positional arguments after normalisation (TK_POSITIONALARGS).
 // error_at: the node that anchors error messages (the call or TYPEREF).
-// callee_name: the callee as written (for messages).
-// Returns a TK_TYPEARGS node on success, NULL on failure (one error reported,
-// or silent when an argument has no type).
+// names: how the call is written (for messages).
+// Returns a TK_TYPEARGS node on success. Returns NULL on failure, and then at
+// least one error has been reported.
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
-  ast_t* error_at, const char* callee_name);
+  ast_t* error_at, const infer_names_t* names);
 
 // True when a parameter at this position is bindable: the type mentions at
 // least one type parameter from the given list in a direct or nested position.
