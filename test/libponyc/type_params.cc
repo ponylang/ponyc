@@ -830,3 +830,194 @@ TEST_F(TypeParamsTest, RefDoesNotSatisfyValConstraint)
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
+
+// From issue #6732. Inside `C`'s own `f[A]`, the `x` of `C[A].f[U8]` has type
+// `A`, not `U8`, so `2` isn't accepted for it.
+TEST_F(TypeParamsTest, MethodTypeParamAsOwnClassTypeArgRejectsWrongArgument)
+{
+  const char* src =
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X, depth: U64): X =>\n"
+    "    if depth > 0 then\n"
+    "      C[A].f[U8](1, 2, depth - 1)\n"
+    "    end\n"
+    "    x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].f[String](\"a\", \"ok\", 1)";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+// From issue #6732: passing `a`, whose type is `A`, as `x` of `C[A]`.
+TEST_F(TypeParamsTest, MethodTypeParamAsOwnClassTypeArgAcceptsRightArgument)
+{
+  const char* src =
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X, depth: U64): X =>\n"
+    "    if depth > 0 then\n"
+    "      let r: A = C[A].f[U8](1, a, depth - 1)\n"
+    "    end\n"
+    "    x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].f[U32](1, \"ok\", 1)";
+
+  TEST_COMPILE(src);
+}
+
+// From issue #6732: `C[A]` is a subtype of `I[A]` inside `C`'s own `f[A]`.
+TEST_F(TypeParamsTest, MethodTypeParamAsOwnClassTypeArgSubtype)
+{
+  const char* src =
+    "interface I[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X): U8\n"
+
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X): U8 =>\n"
+    "    let i: I[A] = C[A]\n"
+    "    1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I[U8] = C[U8]\n"
+    "    i.f[U32](1, 2)";
+
+  TEST_COMPILE(src);
+}
+
+// A variant of issue #6732, with the method's type parameter inside a union
+// type argument in the subtype check, `C[(A | None)]`.
+TEST_F(TypeParamsTest, MethodTypeParamInNestedOwnClassTypeArgSubtype)
+{
+  const char* src =
+    "interface I[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X): U8\n"
+
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X): U8 =>\n"
+    "    let i: I[(A | None)] = C[(A | None)]\n"
+    "    1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I[U8] = C[U8]\n"
+    "    i.f[U32](1, 2)";
+
+  TEST_COMPILE(src);
+}
+
+// A variant of issue #6732, with the method's type parameter inside a union
+// type argument of its class, `C[(A | None)]`.
+TEST_F(TypeParamsTest, MethodTypeParamInNestedOwnClassTypeArg)
+{
+  const char* src =
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X, depth: U64) =>\n"
+    "    if depth > 0 then\n"
+    "      let n: (A | None) = None\n"
+    "      C[(A | None)].f[U8](1, n, depth - 1)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].f[U32](1, \"x\", 1)";
+
+  TEST_COMPILE(src);
+}
+
+// A variant of issue #6732, where the class's type argument is the method's
+// second type parameter, and the method's own type arguments put its first
+// type parameter in the second position.
+TEST_F(TypeParamsTest, MethodTypeParamsPermutedAsOwnClassTypeArgs)
+{
+  const char* src =
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B, x: X, depth: U64) =>\n"
+    "    if depth > 0 then\n"
+    "      C[B].f[U8, A](1, a, b, depth - 1)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].f[U32, I64](7, -3, \"ok\", 1)";
+
+  TEST_COMPILE(src);
+}
+
+// A variant of issue #6732. Inside `C`'s own `f[A]`, `C[A]`'s `f` takes an `x`
+// of type `A`, and `I2`'s `f` takes an `x` of its own type parameter `B`, so
+// `C[A]` isn't a subtype of `I2`.
+TEST_F(TypeParamsTest, MethodTypeParamAsOwnClassTypeArgRejectsWrongSubtype)
+{
+  const char* src =
+    "interface I2\n"
+    "  fun f[B: Any val](a: B, x: B): U8\n"
+
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val](a: A, x: X): U8 =>\n"
+    "    let i: I2 = C[A]\n"
+    "    1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].f[String](\"a\", \"ok\")";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+// A variant of issue #6732, through a generic constructor: the `x` of
+// `C[A].create[U8]` has type `A`.
+TEST_F(TypeParamsTest, CtorTypeParamAsOwnClassTypeArgAcceptsRightArgument)
+{
+  const char* src =
+    "class C[X: Any val]\n"
+    "  new create[A: Any val](a: A, x: X, depth: U64) =>\n"
+    "    if depth > 0 then\n"
+    "      C[A].create[U8](1, a, depth - 1)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].create[U32](1, \"ok\", 1)";
+
+  TEST_COMPILE(src);
+}
+
+// A variant of issue #6732, through a generic constructor: `2` isn't
+// accepted for an `x` of type `A`.
+TEST_F(TypeParamsTest, CtorTypeParamAsOwnClassTypeArgRejectsWrongArgument)
+{
+  const char* src =
+    "class C[X: Any val]\n"
+    "  new create[A: Any val](a: A, x: X, depth: U64) =>\n"
+    "    if depth > 0 then\n"
+    "      C[A].create[U8](1, 2, depth - 1)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].create[String](\"a\", \"ok\", 1)";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+// A variant of issue #6732, with permuted method type parameters: the `x` of
+// `C[B].f[U8, A]` has type `B`, so `a` isn't accepted for it.
+TEST_F(TypeParamsTest, MethodTypeParamsPermutedAsOwnClassTypeArgsRejectsWrong)
+{
+  const char* src =
+    "class C[X: Any val]\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B, x: X, depth: U64) =>\n"
+    "    if depth > 0 then\n"
+    "      C[B].f[U8, A](1, a, a, depth - 1)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[String].f[U32, I64](7, -3, \"ok\", 1)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
