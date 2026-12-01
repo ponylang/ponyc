@@ -4948,3 +4948,151 @@ TEST_F(BadPonyTest, ReturnLocalOfIncompatibleIntersection)
   TEST_ERRORS_2(src, "returned value isn't the return type",
     "this pattern can never match");
 }
+
+TEST_F(BadPonyTest, IncompatibleThirdIsectMemberIsRejected)
+{
+  // From issue #6880.
+  const char* src =
+    "trait TQ\n"
+    "  fun ref set(n: U64)\n"
+    "trait TO\n"
+    "trait TM\n"
+    "  fun val get(): U64\n"
+    "class C is (TQ & TO & TM)\n"
+    "  var _n: U64 = 0\n"
+    "  fun ref set(n: U64) => _n = n\n"
+    "  fun val get(): U64 => _n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    g(recover C end)\n"
+    "  fun g(x: (TQ ref & TO ref & TM val)) =>\n"
+    "    let v: TM val = x\n"
+    "    let r: TQ ref = x\n"
+    "    r.set(42)\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMemberIsRejected)
+{
+  // From issue #6880.
+  const char* src =
+    "trait TQ\n"
+    "  fun ref set(n: U64)\n"
+    "trait TO\n"
+    "trait TM\n"
+    "  fun val get(): U64\n"
+    "class C is (TQ & TO & TM)\n"
+    "  var _n: U64 = 0\n"
+    "  fun ref set(n: U64) => _n = n\n"
+    "  fun val get(): U64 => _n\n"
+    "type QV is (TQ ref & TM val)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    g(recover C end)\n"
+    "  fun g(x: (QV & TO box)) =>\n"
+    "    let v: TM val = x\n"
+    "    let r: TQ ref = x\n"
+    "    r.set(42)\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(BadPonyTest, IncompatibleThirdIsectMemberTypeArgIsRejected)
+{
+  // From issue #6880.
+  const char* src =
+    "class A\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[(A ref & A box & A val)] =\n"
+    "      Array[(A ref & A box & A val)]\n"
+    "    a.push(recover A end)\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(BadPonyTest, IncompatibleThirdIsectMemberLambdaParamIsRejected)
+{
+  // From issue #6880.
+  const char* src =
+    "class A\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {(a: (A ref & A box & A val)) => None}\n"
+    "    f(recover A end)\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(BadPonyTest, IncompatibleThirdIsectMemberMatchPatternIsRejected)
+{
+  // From issue #6880.
+  const char* src =
+    "trait TQ\n"
+    "  fun ref set(n: U64)\n"
+    "trait TO\n"
+    "trait TM\n"
+    "  fun val get(): U64\n"
+    "class C is (TQ & TO & TM)\n"
+    "  var _n: U64 = 0\n"
+    "  fun ref set(n: U64) => _n = n\n"
+    "  fun val get(): U64 => _n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var a: Any iso = recover iso C end\n"
+    "    match (consume a)\n"
+    "    | let y: (TQ ref & TO ref & TM val) =>\n"
+    "      let r: TQ ref = y\n"
+    "      r.set(42)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMatchPatternIsRejected)
+{
+  // From issue #6880.
+  const char* src =
+    "trait TQ\n"
+    "  fun ref set(n: U64)\n"
+    "trait TO\n"
+    "trait TM\n"
+    "  fun val get(): U64\n"
+    "class C is (TQ & TO & TM)\n"
+    "  var _n: U64 = 0\n"
+    "  fun ref set(n: U64) => _n = n\n"
+    "  fun val get(): U64 => _n\n"
+    "type QV is (TQ ref & TM val)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var a: Any iso = recover iso C end\n"
+    "    match (consume a)\n"
+    "    | let y: (TO box & QV) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(BadPonyTest, IncompatibleThirdIsectMemberMatchNonIsoOperand)
+{
+  // From issue #6880.
+  const char* src =
+    "trait TQ\n"
+    "trait TO\n"
+    "trait TM\n"
+    "class C is (TQ & TO & TM)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Any ref = C\n"
+    "    match a\n"
+    "    | let y: (TQ ref & TO ref & TM val) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
