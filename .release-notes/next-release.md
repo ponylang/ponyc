@@ -1561,3 +1561,9 @@ Subtype checks of `C[A]` inside that method went wrong the same way, and so did 
 
 When a package has `\c_api\` types, ponyc writes a C header for it. If writing that header failed, for example because the disk was full, ponyc didn't notice. The build carried on with a partial header, and any error came later with a message that didn't point at the header. Now the build stops with an error that names the header and, when the system reports one, the reason. ponyc also removes the partial header.
 
+## Fix ponyc deleting files outside the output directory on macOS
+
+On macOS, when you build without `--strip`, ponyc removes the `<program>.dSYM` and `<program>.lto_objects` directories next to the program that it builds. If one of those names was a symlink to a directory, ponyc deleted the contents of the directory that the symlink points to. Another local user who can write to your output directory could put such a symlink there and make your build delete your files. If that user created one of those directories before your build, they could also put a symlink in place of a directory inside it while ponyc removed it, with the same result.
+
+Now ponyc removes such a symlink as a link and leaves the directory that it points to alone. If a symlink appears while ponyc removes the directory, ponyc doesn't follow it.
+
