@@ -88,6 +88,8 @@ You can get help using GitHub via [the official documentation](https://help.gith
 
 ## Running tests
 
+Prefer to test your change locally. If you need a different environment, try a virtual machine or a container. For example, if your change could break the build with musl, try building it in a local Alpine Linux container.
+
 Configure and build ponyc for your platform as described in [BUILD.md](BUILD.md). The examples below use the `debug` preset. Substitute the preset you used for your build.
 
 List the tests available in your build.
@@ -165,7 +167,7 @@ See `./build/debug/ponyc --help` for mutation options. The [mutation category an
 
 ### Run CI manually on a branch
 
-Use the automatic pull request checks for routine CI. Run Release-Mode Checks, Tier 2, or Tier 3 manually only when you have a specific reason to think your change could cause a failure in that tier. For example, if your change could break the build with musl, run Tier 2 to check the Alpine Linux builds.
+Use the automatic pull request checks for routine CI. Run Release-Mode Checks, Tier 2, or Tier 3 manually only when you have a specific reason to think your change could cause a failure in that tier. For example, Tier 2 tests Alpine Linux on both x86-64 and arm64. Use it if you suspect a build failure on one of those architectures and can't test it locally.
 
 Only project contributors with write access to `ponylang/ponyc` can start CI workflows manually in that repository. Sign in to the GitHub CLI (`gh`) with an account that has write access. To run the Tier 2 tests, replace both occurrences of `my-branch` with the name of a branch in `ponylang/ponyc`.
 
