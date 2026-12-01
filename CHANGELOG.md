@@ -101,6 +101,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `can't reuse name` for a trait method's parameter or local named like a provider's method ([PR #6831](https://github.com/ponylang/ponyc/pull/6831))
 - Move a boxed number to the stack when a match tests it ([PR #6832](https://github.com/ponylang/ponyc/pull/6832))
 - Fix compiler crash on a method chain on a literal number ([PR #6833](https://github.com/ponylang/ponyc/pull/6833))
+- Fix `FilePath.mkdtemp` hanging when it can't create the directory ([PR #6843](https://github.com/ponylang/ponyc/pull/6843))
 
 ### Added
 
