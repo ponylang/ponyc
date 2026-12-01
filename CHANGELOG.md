@@ -113,6 +113,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix type argument inference errors that described the wrong cause ([PR #6891](https://github.com/ponylang/ponyc/pull/6891))
 - Check `\noalloc\` methods in default release builds ([PR #6861](https://github.com/ponylang/ponyc/pull/6861))
 - Reject intersections of incompatible capabilities regardless of member order ([PR #6894](https://github.com/ponylang/ponyc/pull/6894))
+- Fix child processes inheriting the program's open files and sockets ([PR #6870](https://github.com/ponylang/ponyc/pull/6870))
 
 ### Added
 
@@ -150,6 +151,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - `__loc` default arguments filled in by calls in a trait's default method name the trait ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Tools show each trait default method once ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Numeric literals typed by a trait's type parameter are no longer range-checked for each type argument ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Child processes no longer get descriptors your program passes on ([PR #6870](https://github.com/ponylang/ponyc/pull/6870))
 
 ## [0.78.2] - 2026-11-12
 

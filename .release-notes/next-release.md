@@ -1658,3 +1658,10 @@ The compiler now checks every pair of members. It also checks the members of a m
 
 A program that compiled before can now behave differently at run time: a generic match pattern such as `(T & U & V)` no longer matches when its type arguments have incompatible capabilities, such as `TQ ref`, `TO ref` and `TM val`. A two-member pattern such as `(T & U)` already didn't match in that case.
 
+## Fix child processes inheriting the program's open files and sockets
+
+A child process that you started with `StartProcess` got more than its stdin, stdout and stderr. It also got a copy of the files and sockets that your program had open at that moment, and of the pipes of other child processes that were starting at the same time. The child kept those files and sockets open until it exited. On Windows, your program then couldn't remove such a file or its directory while the child ran, even after the program closed the file.
+
+## Child processes no longer get descriptors your program passes on
+
+A child process that you start with `StartProcess` now gets only its stdin, stdout and stderr. It no longer gets a file or socket that your program opened through FFI and handed to the child by number, or one that your program itself inherited. For example, when your program runs under GNU make and make passes its jobserver to your program as inherited pipe descriptors (make before 4.4, or `--jobserver-style=pipe`), a sub-make that your program starts no longer gets them and runs one job at a time. A program path or working directory given as `/dev/fd/N` no longer works either, because the child closes descriptor N first. The process package has no way yet to pass other descriptors to a child. [#6869](https://github.com/ponylang/ponyc/issues/6869) tracks adding one.
