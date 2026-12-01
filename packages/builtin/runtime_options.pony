@@ -12,7 +12,7 @@ struct RuntimeOptions
   and then overriding the fields of `rto` (the `RuntimeOptions` instance) as
   needed.
 
-  NOTE: Command line arguments still any values set via
+  NOTE: Command line arguments still override any values set via
         `@runtime_override_defaults`.
 
 
