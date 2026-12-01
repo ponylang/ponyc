@@ -1502,3 +1502,7 @@ The compiler now reports "can't do method chaining on a literal number" at the c
 
 `mkdtemp` now retries with a new name only when the name already exists. For any other failure, it raises an error.
 
+## Fix a compiler optimization bug that could make a loop read the wrong object
+
+In an optimized build, a loop that keeps an earlier iteration's object in a field could read the wrong object. The bug is now fixed.
+
