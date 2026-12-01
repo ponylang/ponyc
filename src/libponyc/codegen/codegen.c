@@ -1738,7 +1738,7 @@ void codegen_finishfun(compile_t* c)
   pop_frame(c);
 }
 
-void codegen_pushscope(compile_t* c, ast_t* ast)
+static void push_scope(compile_t* c, ast_t* ast, LLVMMetadataRef file)
 {
   compile_frame_t* frame = push_frame(c);
 
@@ -1751,7 +1751,7 @@ void codegen_pushscope(compile_t* c, ast_t* ast)
   frame->break_novalue_target = frame->prev->break_novalue_target;
   frame->continue_target = frame->prev->continue_target;
   frame->error_target = frame->prev->error_target;
-  frame->di_file = frame->prev->di_file;
+  frame->di_file = file;
 
   if(frame->prev->di_scope != NULL)
   {
@@ -1759,6 +1759,21 @@ void codegen_pushscope(compile_t* c, ast_t* ast)
       frame->prev->di_scope, frame->di_file,
       (unsigned)ast_line(ast), (unsigned)ast_pos(ast));
   }
+}
+
+void codegen_pushscope(compile_t* c, ast_t* ast)
+{
+  push_scope(c, ast, c->frame->di_file);
+}
+
+void codegen_pushscope_in_source(compile_t* c, ast_t* ast)
+{
+  LLVMMetadataRef file = c->frame->di_file;
+
+  if(c->frame->di_scope != NULL)
+    file = codegen_difile_of(c, ast_source(ast));
+
+  push_scope(c, ast, file);
 }
 
 void codegen_popscope(compile_t* c)
@@ -1838,6 +1853,15 @@ void codegen_scope_lifetime_end(compile_t* c)
 LLVMMetadataRef codegen_difile(compile_t* c)
 {
   return c->frame->di_file;
+}
+
+LLVMMetadataRef codegen_difile_of(compile_t* c, source_t* source)
+{
+  const char* file = source->file;
+  if(file == NULL)
+    file = "";
+
+  return LLVMDIBuilderCreateFile(c->di, file, strlen(file), "", 0);
 }
 
 LLVMMetadataRef codegen_discope(compile_t* c)

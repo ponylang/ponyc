@@ -1206,7 +1206,18 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     gc_argument_t first = {arg, c->gc_arguments};
     if(i == 1)
       c->gc_arguments = &first;
+
+    // A default argument is written where the method is declared, which can
+    // be in a different file from the call.
+    bool other_source = ast_source(arg) != ast_source(ast);
+    if(other_source)
+      codegen_pushscope_in_source(c, arg);
+
     LLVMValueRef value = gen_expr(c, arg);
+
+    if(other_source)
+      codegen_popscope(c);
+
     c->gc_arguments = first.previous;
 
     if(value == NULL)
