@@ -359,6 +359,7 @@ LLVMValueRef gen_assign_cast(compile_t* c, LLVMTypeRef l_type,
     case LLVMDoubleTypeKind:
       pony_assert(LLVMGetTypeKind(r_type) == LLVMPointerTypeKind);
       r_value = gen_unbox(c, type, r_value);
+      pony_assert(LLVMGetTypeKind(LLVMTypeOf(r_value)) != LLVMPointerTypeKind);
       // The value could be needed in either its value representation type or
       // its memory representation type. Cast the unboxed value to ensure the
       // final type is correct.
