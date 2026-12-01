@@ -1,6 +1,6 @@
 // With U8 for both B and C, (B | C) is a union of U8 with itself, which must
-// be the plain U8. Matching a local of that type and iterating an array of it
-// must both compile and run, and print B and 121.
+// be the plain U8. Matching a local of type (B | C) and iterating an
+// Array[(B | C)] must both compile and run, and print B and 121.
 primitive P
   fun matched[B: Any val, C: Any val](b: B, c: C): String =>
     let x: (B | C) = b
