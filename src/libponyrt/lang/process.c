@@ -215,18 +215,17 @@ static bool close_listed_fds(int keep)
 // Closes every descriptor from 3 up except keep.
 static void close_fds_except(int keep, int32_t fd_limit)
 {
-  // The first descriptor above keep that needs closing.
-  const int above = (keep >= 3) ? (keep + 1) : 3;
-
 #if defined(PLATFORM_IS_BSD)
   (void)fd_limit;
 
   for(int fd = 3; fd < keep; fd++)
     close(fd);
 
-  closefrom(above);
+  closefrom((keep >= 3) ? (keep + 1) : 3);
 #else
 #  if defined(PLATFORM_IS_LINUX) && defined(SYS_close_range)
+  // The first descriptor above keep that needs closing.
+  const int above = (keep >= 3) ? (keep + 1) : 3;
   bool closed_low = (keep <= 3) ||
     (syscall(SYS_close_range, 3U, (unsigned int)(keep - 1), 0) == 0);
 
