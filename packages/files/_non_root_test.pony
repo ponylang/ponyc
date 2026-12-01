@@ -46,6 +46,9 @@ actor \nodoc\ Main is TestList
     test(_TestFileWritev)
     test(_TestFileWritevLarge)
     test(_TestMkdtemp)
+    test(_TestMkdtempMissingMkdirCap)
+    test(_TestMkdtempNameTooLong)
+    test(_TestMkdtempNestedPrefix)
     test(_TestPathAbs)
     test(_TestPathBase)
     test(_TestPathClean)
@@ -71,6 +74,7 @@ actor \nodoc\ Main is TestList
       test(_TestFileCreateDirNotWriteable)
       test(_TestFileOpenInDirNotWriteable)
       test(_TestFileOpenPermissionDenied)
+      test(_TestMkdtempDirNotWriteable)
       test(_TestPathRoot)
       test(_TestSymlink)
     end
@@ -138,8 +142,82 @@ class \nodoc\ iso _TestMkdtemp is UnitTest
     let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestMkdtemp.")?
     try
       h.assert_true(FileInfo(tmp)?.directory)
+    else
+      h.fail("couldn't get FileInfo for the new directory")
     then
       h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestMkdtempMissingMkdirCap is UnitTest
+  fun name(): String => "files/FilePath.mkdtemp-missing-mkdir-cap"
+
+  fun apply(h: TestHelper) ? =>
+    let base =
+      FilePath.mkdtemp(
+        FileAuth(h.env.root),
+        "tmp.TestMkdtempMissingMkdirCap.")?
+    try
+      let caps = recover val FileCaps .> all() .> unset(FileMkdir) end
+      let no_mkdir = FilePath.from(base, "", caps)?
+      h.assert_error({()? => FilePath.mkdtemp(no_mkdir, "pre.")? })
+    else
+      h.fail("couldn't make a FilePath without FileMkdir")
+    then
+      h.assert_true(base.remove())
+    end
+
+class \nodoc\ iso _TestMkdtempNameTooLong is UnitTest
+  fun name(): String => "files/FilePath.mkdtemp-name-too-long"
+
+  fun apply(h: TestHelper) ? =>
+    let base =
+      FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestMkdtempNameTooLong.")?
+    try
+      // The new directory's name is longer than the 255-byte name limit of
+      // common file systems.
+      h.assert_error({()? => FilePath.mkdtemp(base, "x" * 300)? })
+    then
+      h.assert_true(base.remove())
+    end
+
+class \nodoc\ iso _TestMkdtempNestedPrefix is UnitTest
+  fun name(): String => "files/FilePath.mkdtemp-nested-prefix"
+
+  fun apply(h: TestHelper) ? =>
+    let base =
+      FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestMkdtempNestedPrefix.")?
+    try
+      let tmp =
+        FilePath.mkdtemp(base, Path.join("a", Path.join("b", "pre.")))?
+      h.assert_true(FileInfo(tmp)?.directory)
+      h.assert_eq[String](
+        Path.join(base.path, Path.join("a", "b")),
+        Path.dir(tmp.path))
+      h.assert_true(Path.base(tmp.path).at("pre."))
+    else
+      h.fail("couldn't create or inspect the nested directory")
+    then
+      h.assert_true(base.remove())
+    end
+
+class \nodoc\ iso _TestMkdtempDirNotWriteable is _NonRootTest
+  fun name(): String => "files/FilePath.mkdtemp-dir-not-writeable"
+
+  fun apply_as_non_root(h: TestHelper) ? =>
+    let base =
+      FilePath.mkdtemp(
+        FileAuth(h.env.root),
+        "tmp.TestMkdtempDirNotWriteable.")?
+    let mode: FileMode ref = FileMode .> private()
+    try
+      mode.owner_write = false
+      mode.owner_exec = true
+      h.assert_true(base.chmod(mode))
+      h.assert_error({()? => FilePath.mkdtemp(base, "pre.")? })
+    then
+      mode.owner_write = true
+      h.assert_true(base.chmod(mode))
+      h.assert_true(base.remove())
     end
 
 class \nodoc\ iso _TestWalk is UnitTest
@@ -343,6 +421,8 @@ class \nodoc\ iso _TestDirectoryOpen is UnitTest
         h.assert_true(file.errno() is FileError)
         h.assert_false(file.valid())
       end
+    else
+      h.fail("couldn't get FileInfo for the new directory")
     then
       h.assert_true(tmp.remove())
     end
@@ -969,6 +1049,8 @@ class \nodoc\ iso _TestFileCreateDirNotWriteable is _NonRootTest
           h.assert_false(file.valid())
           h.assert_true(file.writeable)
           h.assert_is[FileErrNo](file.errno(), FilePermissionDenied)
+        else
+          h.fail("couldn't make a path for the new file")
         then
           mode.owner_write = true
           mode.owner_exec = true
