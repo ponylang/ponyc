@@ -2444,10 +2444,13 @@ class \nodoc\ iso _RegressionDbHashInNameTest is UnitTest
   A literal `#` in a property name must not collide with indexed
   filenames for another property.
   """
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/hash_in_name_no_collision"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let dir = _TempDir(h.env)?
+    _dir = dir
     let c_x: Array[_Choice val] val = [_IntChoice(1, 0, 10, 0)]
     let c_x2: Array[_Choice val] val = [_IntChoice(2, 0, 10, 0)]
     let c_xhash2: Array[_Choice val] val = [_IntChoice(99, 0, 100, 0)]
@@ -2483,14 +2486,20 @@ class \nodoc\ iso _RegressionDbHashInNameTest is UnitTest
       2,
       "clearing x#2 must not affect x's regressions")
 
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
+
 class \nodoc\ iso _RegressionDbCaseDistinctTest is UnitTest
   """
   Property names differing only in case must produce separate files.
   """
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/case_distinct"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let dir = _TempDir(h.env)?
+    _dir = dir
     let c_upper: Array[_Choice val] val = [_IntChoice(1, 0, 10, 0)]
     let c_lower: Array[_Choice val] val = [_IntChoice(2, 0, 10, 0)]
 
@@ -2526,15 +2535,21 @@ class \nodoc\ iso _RegressionDbCaseDistinctTest is UnitTest
       1,
       "clearing Foo must not affect foo")
 
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
+
 class \nodoc\ iso _RegressionDbTildeInNameTest is UnitTest
   """
   A property name containing `~` (the index separator) must not
   collide with indexed filenames for another property.
   """
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/tilde_in_name_no_collision"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let dir = _TempDir(h.env)?
+    _dir = dir
     let c_x: Array[_Choice val] val = [_IntChoice(1, 0, 10, 0)]
     let c_x2: Array[_Choice val] val = [_IntChoice(2, 0, 10, 0)]
     let c_xtilde: Array[_Choice val] val = [_IntChoice(77, 0, 100, 0)]
@@ -2570,11 +2585,17 @@ class \nodoc\ iso _RegressionDbTildeInNameTest is UnitTest
       2,
       "clearing x~2 must not affect x's regressions")
 
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
+
 class \nodoc\ iso _RegressionDbSaveLoadClearTest is UnitTest
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/save_load_clear"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let dir = _TempDir(h.env)?
+    _dir = dir
     let choices: Array[_Choice val] val =
       [_IntChoice(42, 0, 100, 0)]
     _RegressionDb.save(dir, "test_prop", choices, h)
@@ -2591,19 +2612,31 @@ class \nodoc\ iso _RegressionDbSaveLoadClearTest is UnitTest
     let after_clear = _RegressionDb.load(dir, "test_prop", h)
     h.assert_eq[USize](after_clear.size(), 0)
 
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
+
 class \nodoc\ iso _RegressionDbLoadMissingTest is UnitTest
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/load_missing"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let dir = _TempDir(h.env)?
+    _dir = dir
     let loaded = _RegressionDb.load(dir, "nonexistent", h)
     h.assert_eq[USize](loaded.size(), 0)
 
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
+
 class \nodoc\ iso _RegressionDbCorruptDeletesTest is UnitTest
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/corrupt_deletes"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let dir = _TempDir(h.env)?
+    _dir = dir
     let file_path = dir.join("nonexistent.choices")?
     let file = CreateFile(file_path) as File
     file.print("CORRUPT_DATA")
@@ -2612,16 +2645,25 @@ class \nodoc\ iso _RegressionDbCorruptDeletesTest is UnitTest
     h.assert_eq[USize](loaded.size(), 0)
     h.assert_false(file_path.exists(), "corrupt file should be deleted")
 
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
+
 class \nodoc\ iso _RegressionDbCreatesDirTest is UnitTest
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/creates_dir"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let parent = _TempDir(h.env)?
+    _dir = parent
     let sub = parent.join("sub")?
     let choices: Array[_Choice val] val =
       [_IntChoice(1, 0, 10, 0)]
     _RegressionDb.save(sub, "test", choices, h)
     h.assert_true(sub.exists(), "db should create its directory")
+
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
 
 primitive \nodoc\ _TempDir
   fun apply(env: Env): FilePath ? =>
@@ -5037,10 +5079,13 @@ class \nodoc\ iso _PropertyParamsClampingTest is UnitTest
     h.assert_eq[USize](p5.max_distinct_failures, 5)
 
 class \nodoc\ iso _RegressionDbMultiSaveLoadClearTest is UnitTest
+  var _dir: (FilePath | None) = None
+
   fun name(): String => "regression_db/multi_save_load_clear"
 
-  fun apply(h: TestHelper) ? =>
+  fun ref apply(h: TestHelper) ? =>
     let dir = _TempDir(h.env)?
+    _dir = dir
     let c1: Array[_Choice val] val = [_IntChoice(1, 0, 10, 0)]
     let c2: Array[_Choice val] val = [_IntChoice(2, 0, 10, 0)]
     let c3: Array[_Choice val] val = [_IntChoice(3, 0, 10, 0)]
@@ -5052,6 +5097,9 @@ class \nodoc\ iso _RegressionDbMultiSaveLoadClearTest is UnitTest
     _RegressionDb.clear(dir, "multi_prop", h)
     let after = _RegressionDb.load(dir, "multi_prop", h)
     h.assert_eq[USize](after.size(), 0)
+
+  fun ref tear_down(h: TestHelper) =>
+    try (_dir as FilePath).remove() end
 
 class \nodoc\ iso _AsyncMultiFailureProperty is Property[U8]
   fun name(): String => "meta/async_multi_failure/property"
