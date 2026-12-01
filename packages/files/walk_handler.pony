@@ -152,6 +152,9 @@ class val FilePath
 
     The resulting `FilePath` will have capabilities that are the intersection
     of the supplied capabilities and the capabilities on the base.
+
+    Raises an error if the directory can't be created, for example because the
+    parent directory isn't writable or the name is too long.
     """
     (let dir, let pre) = Path.split(prefix)
     let parent: FilePath =
@@ -166,7 +169,15 @@ class val FilePath
 
     var temp = FilePath.from(parent, pre + Path.random())?
 
-    while not temp.mkdir(true) do
+    // `parent.mkdir()` succeeded, so the parent exists and `temp` has
+    // `FileMkdir`. `pre` has no separator, so `temp` is a direct child of the
+    // parent, and one `mkdir` call creates it. Of the `mkdir` failures, only
+    // `EEXIST` goes away with a different name.
+    while _Mkdir(temp.path) != 0 do
+      if @pony_os_errno() != @pony_os_eexist() then
+        error
+      end
+
       temp = FilePath.from(parent, pre + Path.random())?
     end
 
@@ -256,14 +267,7 @@ class val FilePath
         end
 
       if element.size() > 0 then
-        let r =
-          ifdef windows then
-            @_mkdir(element.cstring())
-          else
-            @mkdir(element.cstring(), U32(0x1FF))
-          end
-
-        if r != 0 then
+        if _Mkdir(element) != 0 then
           if @pony_os_errno() != @pony_os_eexist() then
             return false
           end
@@ -472,3 +476,15 @@ struct ref _TokenPrivileges
 struct ref _LuidAndAttributes
   var luid: U64 = 0
   var attributes: U32 = 0
+
+primitive _Mkdir
+  fun apply(path: String): I32 =>
+    """
+    Creates one directory. On POSIX, its mode is 0777 before the umask.
+    Returns 0 on success. On failure, returns a nonzero value and sets `errno`.
+    """
+    ifdef windows then
+      @_mkdir(path.cstring())
+    else
+      @mkdir(path.cstring(), U32(0x1FF))
+    end
