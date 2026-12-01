@@ -25,7 +25,6 @@
 #include "../../common/link_options.h"
 #include "../../common/paths.h"
 #include "../../common/ponylink_job.h"
-#include "../../common/remove_tree.h"
 #include "../../common/run_command.h"
 #include "../ponyc.h"
 #include "ponyassert.h"
