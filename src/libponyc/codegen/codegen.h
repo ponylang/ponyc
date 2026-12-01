@@ -323,6 +323,11 @@ void codegen_finishfun(compile_t* c);
 
 void codegen_pushscope(compile_t* c, ast_t* ast);
 
+/** Push a scope whose debug info names the file that ast was written in,
+ * which can differ from the file of the function being generated.
+ */
+void codegen_pushscope_in_source(compile_t* c, ast_t* ast);
+
 void codegen_popscope(compile_t* c);
 
 void codegen_local_lifetime_start(compile_t* c, const char* name);
@@ -332,6 +337,11 @@ void codegen_local_lifetime_end(compile_t* c, const char* name);
 void codegen_scope_lifetime_end(compile_t* c);
 
 LLVMMetadataRef codegen_difile(compile_t* c);
+
+/** The debug info file for source. If source has no file name, as when it is
+ * read from a string, the file has an empty name.
+ */
+LLVMMetadataRef codegen_difile_of(compile_t* c, source_t* source);
 
 LLVMMetadataRef codegen_discope(compile_t* c);
 

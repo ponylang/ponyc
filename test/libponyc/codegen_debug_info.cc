@@ -9,15 +9,15 @@
 #include <string.h>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "util.h"
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 
-// Debug info for methods: a method whose body a trait supplied names the file
-// and line of that trait's method, even when another trait supplied its
-// signature.
+// Debug info names the file and line where code is written, which can differ
+// from the file of the type or function that contains the code.
 class CodegenDebugInfoTest : public PassTest
 {
 protected:
@@ -44,6 +44,75 @@ protected:
     unsigned len = 0;
     const char* name = LLVMDIFileGetFilename(LLVMDIScopeGetFile(scope), &len);
     return std::string(name, len);
+  }
+
+  // For each instruction in fun and each debug record attached to it, such as
+  // a local variable's declaration, the file and line of its debug location.
+  std::vector<std::pair<std::string, unsigned>> body_locations(
+    LLVMValueRef fun)
+  {
+    std::vector<std::pair<std::string, unsigned>> locations;
+
+    for(LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(fun); b != NULL;
+      b = LLVMGetNextBasicBlock(b))
+    {
+      for(LLVMValueRef i = LLVMGetFirstInstruction(b); i != NULL;
+        i = LLVMGetNextInstruction(i))
+      {
+        LLVMMetadataRef loc = LLVMInstructionGetDebugLoc(i);
+        if(loc != NULL)
+          locations.push_back(std::make_pair(
+            file_of(LLVMDILocationGetScope(loc)), LLVMDILocationGetLine(loc)));
+
+        for(LLVMDbgRecordRef r = LLVMGetFirstDbgRecord(i); r != NULL;
+          r = LLVMGetNextDbgRecord(r))
+        {
+          LLVMMetadataRef rloc = LLVMDbgRecordGetDebugLoc(r);
+          if(rloc != NULL)
+            locations.push_back(std::make_pair(
+              file_of(LLVMDILocationGetScope(rloc)),
+              LLVMDILocationGetLine(rloc)));
+        }
+      }
+    }
+
+    return locations;
+  }
+
+  // The file name of the local variable named name, declared at line, as the
+  // printed module shows it. The C API can't reach a variable's file.
+  std::string local_variable_file(LLVMModuleRef module, const char* name,
+    unsigned line)
+  {
+    char* text = LLVMPrintModuleToString(module);
+    std::string ir(text);
+    LLVMDisposeMessage(text);
+
+    std::string var = std::string("!DILocalVariable(name: \"") + name + "\"";
+    std::string at_line = ", line: " + std::to_string(line) + ",";
+    size_t pos = 0;
+
+    while((pos = ir.find(var, pos)) != std::string::npos)
+    {
+      size_t end = ir.find('\n', pos);
+      std::string entry = ir.substr(pos, end - pos);
+      pos = end;
+
+      size_t f = entry.find("file: !");
+      if((entry.find(at_line) == std::string::npos) || (f == std::string::npos))
+        continue;
+
+      std::string id = entry.substr(f + 6, entry.find_first_of(",)", f) -
+        (f + 6));
+      size_t def = ir.find("\n" + id + " = !DIFile(filename: \"");
+      if(def == std::string::npos)
+        return "";
+
+      size_t start = ir.find('"', def) + 1;
+      return ir.substr(start, ir.find('"', start) - start);
+    }
+
+    return "";
   }
 
   // The lines of the debug locations of the instructions in a function.
@@ -242,4 +311,92 @@ TEST_F(CodegenDebugInfoTest, LiteralMethodNamesTheLiteralsFile)
   ASSERT_TRUE(sp != NULL);
   ASSERT_TRUE(ends_with(file_of(sp), "getter.pony")) << file_of(sp);
   ASSERT_EQ(20u, LLVMDISubprogramGetLine(sp));
+}
+
+TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
+{
+  // P's defaults are at lines 22 and 23 of p.pony; the one at line 23
+  // declares a local y. Main.create, in a file of seven lines, runs them when
+  // it calls f and g with no arguments, and when it calls h, a partial
+  // application of f, with no arguments.
+  add_module_path("p", FIXTURE("p"));
+
+  const char* src =
+    "use d = \"p\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    d.P.f()\n"
+    "    d.P.g()\n"
+    "    let h = d.P~f()\n"
+    "    h()";
+
+  TEST_COMPILE(src);
+
+  // The calling function is the one whose own debug info names a file other
+  // than p.pony but which runs code from p.pony. With per-package modules it
+  // can be in any of them.
+  std::vector<LLVMModuleRef> modules;
+  modules.push_back(compile->module);
+  for(size_t i = 0; i < compile->per_module_count; i++)
+    if(compile->per_module_states[i].module != compile->module)
+      modules.push_back(compile->per_module_states[i].module);
+
+  LLVMValueRef fun = NULL;
+  size_t matches = 0;
+  std::string seen;
+  for(LLVMModuleRef module : modules)
+  {
+    for(LLVMValueRef f = LLVMGetFirstFunction(module); f != NULL;
+      f = LLVMGetNextFunction(f))
+    {
+      size_t len = 0;
+      std::string name(LLVMGetValueName2(f, &len), len);
+      if(name.find("Main") != std::string::npos)
+        seen += name + " ";
+
+      LLVMMetadataRef sp = LLVMGetSubprogram(f);
+      if((LLVMGetFirstBasicBlock(f) == NULL) || (sp == NULL) ||
+        ends_with(file_of(sp), "/p.pony"))
+        continue;
+
+      for(auto& loc : body_locations(f))
+      {
+        if(ends_with(loc.first, "/p.pony"))
+        {
+          fun = f;
+          matches++;
+          break;
+        }
+      }
+    }
+  }
+  ASSERT_EQ(1u, matches) << "functions named Main: " << seen;
+
+  std::vector<std::pair<std::string, unsigned>> locations =
+    body_locations(fun);
+
+  size_t at_22 = 0;
+  size_t at_23 = 0;
+  for(auto& loc : locations)
+  {
+    if(ends_with(loc.first, "/p.pony"))
+    {
+      if(loc.second == 22)
+        at_22++;
+      else if(loc.second == 23)
+        at_23++;
+      else
+        FAIL() << loc.first << ":" << loc.second;
+    } else {
+      ASSERT_LE(loc.second, 7u) << loc.first << ":" << loc.second;
+    }
+  }
+
+  ASSERT_GT(at_22, 0u);
+  ASSERT_GT(at_23, 0u);
+
+  // The local y, declared in the default at line 23, names p.pony.
+  LLVMModuleRef module = LLVMGetGlobalParent(fun);
+  ASSERT_TRUE(ends_with(local_variable_file(module, "y", 23), "/p.pony"))
+    << local_variable_file(module, "y", 23);
 }

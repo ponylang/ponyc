@@ -237,11 +237,7 @@ static void make_function_debug(compile_t* c, reach_type_t* t,
 
   if(body_method != NULL)
   {
-    const char* file = ast_source(body_method)->file;
-    if(file == NULL)
-      file = "";
-
-    c_m->di_file = LLVMDIBuilderCreateFile(c->di, file, strlen(file), "", 0);
+    c_m->di_file = codegen_difile_of(c, ast_source(body_method));
     line = (unsigned)ast_line(body_method);
   } else {
     c_m->di_file = c_t->di_file;

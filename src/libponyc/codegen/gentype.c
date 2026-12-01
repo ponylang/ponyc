@@ -246,12 +246,8 @@ static void make_debug_info(compile_t* c, reach_type_t* t)
   else
     source = ast_source(t->ast);
 
-  const char* file = source->file;
-  if(file == NULL)
-    file = "";
-
   compile_type_t* c_t = (compile_type_t*)t->c_type;
-  c_t->di_file = LLVMDIBuilderCreateFile(c->di, file, strlen(file), "", 0);
+  c_t->di_file = codegen_difile_of(c, source);
 
   switch(t->underlying)
   {
