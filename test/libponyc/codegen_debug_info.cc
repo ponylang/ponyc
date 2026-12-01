@@ -81,9 +81,10 @@ protected:
 
   // The file name of the local variable named name, declared at line, as the
   // printed module shows it. The C API can't reach a variable's file.
-  std::string local_variable_file(const char* name, unsigned line)
+  std::string local_variable_file(LLVMModuleRef module, const char* name,
+    unsigned line)
   {
-    char* text = LLVMPrintModuleToString(compile->module);
+    char* text = LLVMPrintModuleToString(module);
     std::string ir(text);
     LLVMDisposeMessage(text);
 
@@ -331,19 +332,29 @@ TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
 
   TEST_COMPILE(src);
 
+  // With per-package modules, Main.create is in one of them.
+  std::vector<LLVMModuleRef> modules;
+  for(size_t i = 0; i < compile->per_module_count; i++)
+    modules.push_back(compile->per_module_states[i].module);
+  if(modules.empty())
+    modules.push_back(compile->module);
+
   LLVMValueRef fun = NULL;
   size_t matches = 0;
-  for(LLVMValueRef f = LLVMGetFirstFunction(compile->module); f != NULL;
-    f = LLVMGetNextFunction(f))
+  for(LLVMModuleRef module : modules)
   {
-    size_t len = 0;
-    std::string name(LLVMGetValueName2(f, &len), len);
-    if((name.compare(0, 15, "Main_tag_create") == 0) &&
-      (name.find("__send") == std::string::npos) &&
-      (LLVMGetFirstBasicBlock(f) != NULL))
+    for(LLVMValueRef f = LLVMGetFirstFunction(module); f != NULL;
+      f = LLVMGetNextFunction(f))
     {
-      fun = f;
-      matches++;
+      size_t len = 0;
+      std::string name(LLVMGetValueName2(f, &len), len);
+      if((name.compare(0, 15, "Main_tag_create") == 0) &&
+        (name.find("__send") == std::string::npos) &&
+        (LLVMGetFirstBasicBlock(f) != NULL))
+      {
+        fun = f;
+        matches++;
+      }
     }
   }
   ASSERT_EQ(1u, matches);
@@ -372,6 +383,7 @@ TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
   ASSERT_GT(at_23, 0u);
 
   // The local y, declared in the default at line 23, names p.pony.
-  ASSERT_TRUE(ends_with(local_variable_file("y", 23), "/p.pony"))
-    << local_variable_file("y", 23);
+  LLVMModuleRef module = LLVMGetGlobalParent(fun);
+  ASSERT_TRUE(ends_with(local_variable_file(module, "y", 23), "/p.pony"))
+    << local_variable_file(module, "y", 23);
 }
