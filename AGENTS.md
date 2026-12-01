@@ -21,7 +21,7 @@ See [Build Steps](BUILD.md#build-steps) for the general procedure and the sectio
 Before opening a PR, verify:
 
 - A debug build succeeds if you change compiled code.
-- **Relevant tests pass locally**: Run the tests that cover your change. See [Running tests](CONTRIBUTING.md#running-tests).
+- **Relevant tests pass locally**: Run the tests that cover your change. See [Running tests](CONTRIBUTING.md#running-tests). [Run an extra CI tier manually](CONTRIBUTING.md#run-ci-manually-on-a-branch) only for a specific risk that tier covers.
 - **pony-lint passes** (if Pony source was changed): Lint any Pony code you touched. For code in `tools/`, see [Linting tool source](tools/AGENTS.md).
 - If you change the parser or `pony.g`, follow the [grammar validation instructions](CONTRIBUTING.md#grammar-changes).
 - **Release notes updated** (if the change is user-facing): Load the `pony-release-notes` skill for what needs updating and how.
