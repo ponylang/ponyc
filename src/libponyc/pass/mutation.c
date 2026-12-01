@@ -76,12 +76,10 @@ static bool selector_location(ast_t* declaration)
     case TK_CLASS:
     case TK_PRIMITIVE:
     case TK_STRUCT:
-      return true;
-
     case TK_FUN:
     case TK_BE:
     case TK_NEW:
-      return ast_id(ast_childidx(declaration, 7)) != TK_NONE;
+      return true;
 
     default:
       return false;
@@ -96,7 +94,7 @@ bool mutation_check_selector(pass_opt_t* opt, ast_t* annotation)
   if(!selector_location(ast_parent(annotations)))
   {
     ast_error(opt->check.errors, annotation,
-      "'%s' can only appear on a concrete type or a method with a body", name);
+      "'%s' can only appear on a concrete type or a method", name);
     return false;
   }
 
