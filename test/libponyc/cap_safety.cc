@@ -4,6 +4,10 @@
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
 
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
 //
 // A list of test cases for fundamental cap safety requirements.
 // Each test here should be as simple as possible.
@@ -454,4 +458,298 @@ TEST_F(CapSafetyTest, ViewpointHintAbsentForNonThisReturnType)
   const char** frames[] = { frame0, NULL };
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, NoSameIsoParamTwiceInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso): (String iso^, String iso^) =>\n"
+    "    (x, x)\n";
+
+  const char* errs[] = { "function body isn't the result type", NULL };
+  const char* frame0[] = {
+    "function return type: (String iso^, String iso^)",
+    "function body type: (String iso, String iso)",
+    "String iso is not a subtype of String iso^",
+    "Perhaps you meant to consume this variable",
+    "String iso is not a subtype of String iso^",
+    "Perhaps you meant to consume this variable",
+    "(String iso, String iso) is not a pairwise subtype of "
+      "(String iso^, String iso^)",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, NoSameTrnParamTwiceInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String trn): (String trn^, String trn^) =>\n"
+    "    (x, x)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoSameIsoLetTwiceInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso): (String iso^, String iso^) =>\n"
+    "    let y: String iso = consume x\n"
+    "    (y, y)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoSameIsoVarTwiceInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso): (String iso^, String iso^) =>\n"
+    "    var y: String iso = consume x\n"
+    "    (y, y)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoSameTypeParamTwiceInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup[A](x: A): (A^, A^) =>\n"
+    "    (x, x)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoIsoParamInResultTupleAndConsumed)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso): (String iso^, String iso^) =>\n"
+    "    (x, consume x)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoIsoVarInResultTupleAndAssigned)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso): (String iso^, String iso^) =>\n"
+    "    var y: String iso = consume x\n"
+    "    (y, y = recover String end)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoIsoVarInResultTupleAndAssignedInTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso, z: String iso):\n"
+    "    (String iso^, (String iso^, String iso^))\n"
+    "  =>\n"
+    "    var y: String iso = consume x\n"
+    "    var w: String iso = consume z\n"
+    "    (y, (y, w) = (recover String end, recover String end))\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoSameIsoParamTwiceInNestedResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso):\n"
+    "    ((String iso^, None), (String iso^, None))\n"
+    "  =>\n"
+    "    ((x, None), (x, None))\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoSameIsoParamTwiceInResultTupleThroughIf)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso, c: Bool): (String iso^, String iso^) =>\n"
+    "    (if c then x else recover String end end, x)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoSameIsoParamTwiceInResultTupleInIf)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso, c: Bool): (String iso^, String iso^) =>\n"
+    "    if c then\n"
+    "      (x, x)\n"
+    "    else\n"
+    "      (recover String end, recover String end)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, DistinctIsoParamsInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun two(x: String iso, y: String iso): (String iso^, String iso^) =>\n"
+    "    (x, y)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoParamInResultTupleWithOtherElement)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun one(x: String iso): (String iso^, None) =>\n"
+    "    (x, None)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoParamInResultTupleAndReceiver)
+{
+  const char* src =
+    "class C\n"
+    "  fun size(): USize => 0\n"
+    "primitive P\n"
+    "  fun before(x: C iso): (C iso^, USize) =>\n"
+    "    (x, x.size())\n"
+    "  fun after(x: C iso): (USize, C iso^) =>\n"
+    "    (x.size(), x)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoParamInSeparateResultTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun swap(x: String iso, y: String iso, c: Bool):\n"
+    "    (String iso^, String iso^)\n"
+    "  =>\n"
+    "    if c then (x, y) else (y, x) end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, SameRefAndValParamTwiceInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun refs(x: String ref): (String ref, String ref) =>\n"
+    "    (x, x)\n"
+    "  fun vals(x: String val): (String val, String val) =>\n"
+    "    (x, x)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, SameUniqueParamTwiceAsAliasesInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun isos(x: String iso): (String tag, String tag) =>\n"
+    "    (x, x)\n"
+    "  fun trns(x: String trn): (String box, String box) =>\n"
+    "    (x, x)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoParamAliasedAndConsumedInResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: String iso): (String tag, String iso^) =>\n"
+    "    (x, consume x)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoSameIsoParamThreeTimesInNestedResultTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso): (String iso^, (String iso^, String iso^)) =>\n"
+    "    (x, (x, x))\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, NoSameIsoParamTwiceInResultTupleThroughRecover)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun dup(x: String iso): (String iso^, String iso^) =>\n"
+    "    (x, recover x end)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSafetyTest, IsoParamInResultTupleAndAssignedFrom)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: String iso): (String iso^, String tag) =>\n"
+    "    var z: String tag = recover String end\n"
+    "    (x, z = x)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoParamInResultTupleAndReturnedEarly)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: String iso, c: Bool):\n"
+    "    ((String iso^, String iso^) | String iso^)\n"
+    "  =>\n"
+    "    (if c then return x else recover String end end, x)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoParamInBranchesOfOneResultTupleElement)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: String iso, c: Bool): (String iso^, None) =>\n"
+    "    (if c then x else x end, None)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoParamInSeparateNestedResultTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun swap(x: String iso, y: String iso, c: Bool):\n"
+    "    ((String iso^, String iso^), None)\n"
+    "  =>\n"
+    "    (if c then (x, y) else (y, x) end, None)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoIsoParamInResultTupleAndConsumedIntoCall)
+{
+  const char* src =
+    "actor Sink\n"
+    "  be sink(s: String iso) => None\n"
+    "primitive P\n"
+    "  fun dup(x: String iso, s: Sink): (String iso^, None) =>\n"
+    "    (x, s.sink(consume x))\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }

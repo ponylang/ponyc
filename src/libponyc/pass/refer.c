@@ -217,7 +217,7 @@ static bool is_matching_assign_lhs(pass_opt_t *opt, ast_t* a, ast_t* b)
   return false;
 }
 
-static bool is_assigned_to(pass_opt_t *opt, ast_t* ast, bool check_result_needed)
+bool is_assigned_to(pass_opt_t *opt, ast_t* ast, bool check_result_needed)
 {
   while(true)
   {

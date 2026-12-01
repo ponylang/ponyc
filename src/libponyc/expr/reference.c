@@ -561,14 +561,75 @@ bool expr_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Returns true if `tree` holds a reference to `def` that is the method's
+// result, consumed, or assigned to.
+static bool has_ephemeral_reference(pass_opt_t* opt, ast_t* tree, ast_t* def)
+{
+  switch(ast_id(tree))
+  {
+    case TK_PARAMREF:
+    case TK_LETREF:
+    case TK_VARREF:
+      if((ast_data(tree) == def) &&
+        ((ast_id(ast_parent(tree)) == TK_CONSUME) ||
+          is_assigned_to(opt, tree, false) ||
+          is_method_result(&opt->check, tree)))
+        return true;
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(tree); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(has_ephemeral_reference(opt, child, def))
+      return true;
+  }
+
+  return false;
+}
+
+// Returns true if a reference that is the method's result can be consumed
+// automatically. All elements of a tuple are evaluated, and each element of a
+// result tuple is the method's result. So if another element of a tuple that
+// holds the reference has a reference to the same local or parameter that is
+// also the method's result, consumed, or assigned to, the method could return
+// its value and also give it out elsewhere as an ephemeral reference.
+static bool can_consume_result(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* def = (ast_t*)ast_data(ast);
+  ast_t* child = ast;
+
+  for(ast_t* p = ast_parent(ast);
+    (p != NULL) && (p != opt->check.frame->method_body);
+    p = ast_parent(p))
+  {
+    if(ast_id(p) == TK_TUPLE)
+    {
+      for(ast_t* elem = ast_child(p); elem != NULL; elem = ast_sibling(elem))
+      {
+        if((elem != child) && has_ephemeral_reference(opt, elem, def))
+          return false;
+      }
+    }
+
+    child = p;
+  }
+
+  return true;
+}
+
 // Sets the type of a reference to a local or parameter. A reference that is
-// the method's result is consumed automatically. `declared` is the type of
-// the local or parameter as written, and `type` is the type at this
-// reference, after any iftype narrowing or recover adjustment.
+// the method's result is consumed automatically, unless another reference in
+// the same result tuple refers to the same local or parameter and is also the
+// method's result, consumed, or assigned to. `declared` is the type of the
+// local or parameter as written, and `type` is the type at this reference,
+// after any iftype narrowing or recover adjustment.
 static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
   ast_t* type)
 {
-  if(is_method_return(&opt->check, ast))
+  if(is_method_return(&opt->check, ast) && can_consume_result(opt, ast))
   {
     ast_t* r_type = consume_type(type, TK_NONE, false, opt);
 
