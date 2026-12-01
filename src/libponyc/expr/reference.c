@@ -561,6 +561,47 @@ bool expr_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Sets the type of a reference to a local or parameter. A reference that is
+// the method's result is consumed automatically. `declared` is the type of
+// the local or parameter as written, and `type` is the type at this
+// reference, after any iftype narrowing or recover adjustment.
+static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
+  ast_t* type)
+{
+  if(is_method_return(&opt->check, ast))
+  {
+    ast_t* r_type = consume_type(type, TK_NONE, false, opt);
+
+    if(r_type == NULL)
+    {
+      // `consume_type` returns NULL for a type that can't be consumed, such
+      // as an intersection of incompatible capabilities or an `iso^` type.
+      // When the declared type can't be consumed either, the compiler rejects
+      // the local's declaration or the assignment to it, and verify rejects
+      // the parameter. Keep the unconsumed type so that one of those errors
+      // is reported.
+      ast_t* d_type = consume_type(declared, TK_NONE, false, opt);
+
+      if(d_type == NULL)
+      {
+        ast_settype(ast, type);
+        return true;
+      }
+
+      ast_free_unattached(d_type);
+      ast_error(opt->check.errors, ast,
+        "can't return this value: its type %s can't be consumed",
+        ast_print_type(type, opt->strtab));
+      return false;
+    }
+
+    type = r_type;
+  }
+
+  ast_settype(ast, type);
+  return true;
+}
+
 bool expr_localref(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_VARREF) || (ast_id(ast) == TK_LETREF));
@@ -619,13 +660,7 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
   }
 
   // Get the type of the local and attach it to our reference.
-  // Automatically consume a local if the function is done.
-  ast_t* r_type = type;
-  if(is_method_return(&opt->check, ast))
-    r_type = consume_type(type, TK_NONE, false, opt);
-
-  ast_settype(ast, r_type);
-  return true;
+  return set_reference_type(opt, ast, ast_type(def), type);
 }
 
 bool expr_paramref(pass_opt_t* opt, ast_t* ast)
@@ -650,13 +685,7 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
   }
 
   // Get the type of the parameter and attach it to our reference.
-  // Automatically consume a parameter if the function is done.
-  ast_t* r_type = type;
-  if(is_method_return(&opt->check, ast))
-    r_type = consume_type(type, TK_NONE, false, opt);
-
-  ast_settype(ast, r_type);
-  return true;
+  return set_reference_type(opt, ast, ast_type(def), type);
 }
 
 bool expr_addressof(pass_opt_t* opt, ast_t* ast)
