@@ -1557,3 +1557,7 @@ actor Main
 
 Subtype checks of `C[A]` inside that method went wrong the same way, and so did generic constructors called through `C[A]`. The compiler rejected correct code with this shape, such as passing `a` as `x` in the inner call (`argument not assignable to parameter`), or `let i: I[A] = C[A]` for an interface `I[X]` that has the same `f` as `C[X]` (`right side must be a subtype of left side`). It also accepted some subtype checks that are wrong. The compiler now gives `x` the type `A` in these cases, accepts the correct code, and rejects the program above.
 
+## Fix ponyc not reporting a failed write of a C export header
+
+When a package has `\c_api\` types, ponyc writes a C header for it. If writing that header failed, for example because the disk was full, ponyc didn't notice. The build carried on with a partial header, and any error came later with a message that didn't point at the header. Now the build stops with an error that names the header and, when the system reports one, the reason. ponyc also removes the partial header.
+
