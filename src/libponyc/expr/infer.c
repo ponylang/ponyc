@@ -902,9 +902,26 @@ static void collect_evidence(infer_record_t* records, ast_t* typeparams,
   }
 }
 
+// Report a continuation message that shows how to write the type arguments,
+// in the form the call is written.
+static void report_typeargs_hint(pass_opt_t* opt, ast_t* error_at,
+  const char* what, const infer_names_t* names)
+{
+  bool show_method = names->separator != NULL;
+
+  ast_error_continue(opt->check.errors, error_at,
+    "%s, as in '%s%s%s[T]%s%s%s(...)'", what,
+    (names->package != NULL) ? names->package : "",
+    (names->package != NULL) ? "." : "",
+    names->owner,
+    show_method ? names->separator : "",
+    show_method ? names->method : "",
+    (show_method && names->method_typeargs) ? "[...]" : "");
+}
+
 // Report a continuation message for one unbound type parameter.
 static void report_unbound(pass_opt_t* opt, ast_t* error_at,
-  const char* callee_name, infer_record_t* rec)
+  const infer_names_t* names, infer_record_t* rec)
 {
   ast_t* tp = rec->typeparam;
   const char* tp_name = ast_name(ast_child(tp));
@@ -917,7 +934,7 @@ static void report_unbound(pass_opt_t* opt, ast_t* error_at,
     case REASON_NO_POSITION:
       ast_error_continue(opt->check.errors, tp,
         "'%s' is not mentioned by the type of any parameter of '%s'",
-        tp_name, callee_name);
+        tp_name, names->method);
       ast_error_continue(opt->check.errors, tp,
         "no argument can determine '%s'", tp_name);
       break;
@@ -925,7 +942,7 @@ static void report_unbound(pass_opt_t* opt, ast_t* error_at,
     case REASON_NOT_BINDABLE:
       ast_error_continue(opt->check.errors, tp,
         "'%s' is mentioned by the type of a parameter of '%s', but only where "
-        "no argument can determine it", tp_name, callee_name);
+        "no argument can determine it", tp_name, names->method);
       break;
 
     case REASON_NO_ARGUMENT:
@@ -972,7 +989,7 @@ static void report_unbound(pass_opt_t* opt, ast_t* error_at,
 
 // Report the error for conflicting type evidence.
 static void report_conflict(pass_opt_t* opt, ast_t* error_at,
-  const char* callee_name, infer_record_t* rec)
+  const infer_names_t* names, infer_record_t* rec)
 {
   const char* tp_name = ast_name(ast_child(rec->typeparam));
 
@@ -1015,9 +1032,8 @@ static void report_conflict(pass_opt_t* opt, ast_t* error_at,
       "when one is a subtype of the other, the supertype is used");
   }
 
-  ast_error_continue(opt->check.errors, error_at,
-    "write the type argument to choose between them, as in '%s[T](...)'",
-    callee_name);
+  report_typeargs_hint(opt, error_at,
+    "write the type argument to choose between them", names);
 }
 
 static void free_records(infer_record_t* records, size_t count,
@@ -1036,7 +1052,7 @@ static void free_records(infer_record_t* records, size_t count,
 
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
-  ast_t* error_at, const char* callee_name)
+  ast_t* error_at, const infer_names_t* names)
 {
   pony_assert(ast_id(typeparams) == TK_TYPEPARAMS);
 
@@ -1227,7 +1243,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
     if(rec->state == REC_CONFLICT)
     {
-      report_conflict(opt, error_at, callee_name, rec);
+      report_conflict(opt, error_at, names, rec);
       ok = false;
       break;
     }
@@ -1394,10 +1410,22 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 report_unbound_label:
     if(resolved == NULL && rec->state == REC_UNBOUND)
     {
-      // An argument with no type already reported its own error; exit
-      // silently so the inference message doesn't pile on.
+      // The compiler has already reported an error for an argument with no
+      // type, unless the argument jumps away with no value. Report the first
+      // argument that jumps away with no value, with the message a call to a
+      // method with no type parameters gives. Add no inference message.
       if(has_untyped)
       {
+        ast_t* untyped = ast_child(positional);
+
+        while(untyped != NULL)
+        {
+          if(jumps_away_no_value(opt, untyped, "an argument"))
+            break;
+
+          untyped = ast_sibling(untyped);
+        }
+
         ast_free_unattached(typeargs);
         free_records(records, tp_count, alloc_size);
         if(dep_cache != NULL)
@@ -1406,14 +1434,15 @@ report_unbound_label:
       }
 
       ast_error(opt->check.errors, error_at,
-        "could not infer the type arguments of '%s' from this call's "
-        "arguments", callee_name);
+        "could not infer the type arguments of '%s%s%s' from this call's "
+        "arguments",
+        (names->package != NULL) ? names->package : "",
+        (names->package != NULL) ? "." : "",
+        names->owner);
 
-      report_unbound(opt, error_at, callee_name, rec);
-
-      ast_error_continue(opt->check.errors, error_at,
-        "write the type arguments explicitly, as in '%s[T](...)'",
-        callee_name);
+      report_unbound(opt, error_at, names, rec);
+      report_typeargs_hint(opt, error_at, "write the type arguments explicitly",
+        names);
 
       ok = false;
       break;
