@@ -332,15 +332,18 @@ TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
 
   TEST_COMPILE(src);
 
-  // With per-package modules, Main.create is in one of them.
+  // The calling function is the one whose own debug info names a file other
+  // than p.pony but which runs code from p.pony. With per-package modules it
+  // can be in any of them.
   std::vector<LLVMModuleRef> modules;
+  modules.push_back(compile->module);
   for(size_t i = 0; i < compile->per_module_count; i++)
-    modules.push_back(compile->per_module_states[i].module);
-  if(modules.empty())
-    modules.push_back(compile->module);
+    if(compile->per_module_states[i].module != compile->module)
+      modules.push_back(compile->per_module_states[i].module);
 
   LLVMValueRef fun = NULL;
   size_t matches = 0;
+  std::string seen;
   for(LLVMModuleRef module : modules)
   {
     for(LLVMValueRef f = LLVMGetFirstFunction(module); f != NULL;
@@ -348,16 +351,26 @@ TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
     {
       size_t len = 0;
       std::string name(LLVMGetValueName2(f, &len), len);
-      if((name.compare(0, 15, "Main_tag_create") == 0) &&
-        (name.find("__send") == std::string::npos) &&
-        (LLVMGetFirstBasicBlock(f) != NULL))
+      if(name.find("Main") != std::string::npos)
+        seen += name + " ";
+
+      LLVMMetadataRef sp = LLVMGetSubprogram(f);
+      if((LLVMGetFirstBasicBlock(f) == NULL) || (sp == NULL) ||
+        ends_with(file_of(sp), "/p.pony"))
+        continue;
+
+      for(auto& loc : body_locations(f))
       {
-        fun = f;
-        matches++;
+        if(ends_with(loc.first, "/p.pony"))
+        {
+          fun = f;
+          matches++;
+          break;
+        }
       }
     }
   }
-  ASSERT_EQ(1u, matches);
+  ASSERT_EQ(1u, matches) << "functions named Main: " << seen;
 
   std::vector<std::pair<std::string, unsigned>> locations =
     body_locations(fun);
