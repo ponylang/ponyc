@@ -2,6 +2,12 @@
 
 ## Language Design Principles
 
+### Platforms
+
+#### Type checking is platform-independent
+
+If a Pony program type checks on one supported platform, it must type check on every supported platform.
+
 ### Declarations
 
 #### Order doesn't change meaning
