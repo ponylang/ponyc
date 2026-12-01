@@ -295,7 +295,9 @@ typedef struct link_job_t link_job_t;
  * the Pony tools reach these options over FFI. Adding, removing, or reordering
  * a field -- even a bool that lands in existing padding -- shifts every offset
  * below it, and the tools then read garbage. Add a new field at the end, where
- * it moves nothing above it.
+ * it moves nothing above it. typecheck_t (frame.h) is embedded here as
+ * `check`, so its fields, which _Typecheck (errors.pony) mirrors, are part of
+ * this layout too: a field added to it shifts every field after `check`.
  */
 typedef struct pass_opt_t
 {

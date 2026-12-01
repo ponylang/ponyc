@@ -1,0 +1,3 @@
+main.pony:7:28: this pattern can never match
+    main.pony:7:28: pattern type: Array[U8 val] ref
+    main.pony:7:28: U16 val^ cannot match Array[U8 val] ref^: Array[U8 val] isn't a subtype of U16

@@ -226,3 +226,23 @@ TEST_F(ObjectTest, ObjectInMethodWithUnionConstraintAndIftype)
   TEST_COMPILE(src);
 }
 
+TEST_F(ObjectTest, ErrorInLiteralStopsOnlyItsOwnProgram)
+{
+  // An error inside an object literal stops the first program's expr pass.
+  // The second program, built with the same pass options, must still be
+  // checked and report its own error.
+  const char* stops =
+    "class C\n"
+    "  fun f(): Any =>\n"
+    "    object fun g(): U8 => None end";
+
+  const char* other =
+    "class D\n"
+    "  fun g(): U8 => None";
+
+  DO(test_error(stops, "expr"));
+  ASSERT_EQ(1U, errors_get_count(opt.check.errors));
+
+  DO(test_error(other, "expr"));
+  ASSERT_EQ(2U, errors_get_count(opt.check.errors));
+}

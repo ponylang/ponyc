@@ -153,11 +153,14 @@ struct _Errors
 
 struct _Typecheck
   """
-  Typecheck state.
+  Typecheck state. Mirrors typecheck_t (src/libponyc/ast/frame.h) field for
+  field. If the two differ, the tools read the wrong fields of this struct and
+  of every _PassOpt field after `check`.
   """
   var frame: NullablePointer[_TypecheckFrame] ref
   embed stats: _TypecheckStats
   var errors: NullablePointer[_Errors]
+  var expr_fatal: Bool
 
   new create() =>
     """
@@ -166,3 +169,4 @@ struct _Typecheck
     frame = NullablePointer[_TypecheckFrame].none()
     stats = _TypecheckStats.create()
     errors = NullablePointer[_Errors].none()
+    expr_fatal = false

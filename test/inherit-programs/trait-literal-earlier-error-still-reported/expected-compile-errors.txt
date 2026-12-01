@@ -1,0 +1,7 @@
+main.pony:4:18: function body isn't the result type
+    main.pony:4:12: function return type: U8 val
+    main.pony:4:18: function body type: String val
+    main.pony:4:18: String val is not a subtype of U8 val
+main.pony:11:28: this pattern can never match
+    main.pony:11:28: pattern type: Array[U8 val] ref
+    main.pony:11:28: U16 val^ cannot match Array[U8 val] ref^: Array[U8 val] isn't a subtype of U16
