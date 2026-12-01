@@ -9,6 +9,7 @@
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LazyCallGraph.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/Statistic.h>
 #include <llvm/Support/Debug.h>
@@ -239,6 +240,59 @@ bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
   return true;
 }
 
+// Returns true when some CFG path that starts just after `from` reaches `to`
+// without passing `stop` or returning to `from`. A null `stop` excludes
+// nothing. The walk has no limit on path length.
+static bool reachesAvoiding(Instruction *from, Instruction *to,
+  Instruction *stop)
+{
+  SmallVector<Instruction*, 16> work;
+  SmallPtrSet<BasicBlock*, 16> visited;
+
+  if(from->isTerminator())
+  {
+    for(BasicBlock *succ : successors(from->getParent()))
+    {
+      if(visited.insert(succ).second)
+        work.push_back(&succ->front());
+    }
+  }
+  else
+  {
+    work.push_back(from->getNextNode());
+  }
+
+  while(!work.empty())
+  {
+    Instruction *inst = work.pop_back_val();
+    BasicBlock *bb = inst->getParent();
+    bool stopped = false;
+
+    for(; inst != nullptr; inst = inst->getNextNode())
+    {
+      if(inst == to)
+        return true;
+
+      if((inst == stop) || (inst == from))
+      {
+        stopped = true;
+        break;
+      }
+    }
+
+    if(stopped)
+      continue;
+
+    for(BasicBlock *succ : successors(bb))
+    {
+      if(visited.insert(succ).second)
+        work.push_back(&succ->front());
+    }
+  }
+
+  return false;
+}
+
 // A comparison reads the address but doesn't let it escape. Its result stays
 // the same after the move for equality with null or a global, and for an
 // ordered comparison with null on a 64-bit target. An allocation is never null
@@ -270,8 +324,6 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
 {
   SmallVector<Use*, 16> work;
   SmallSet<Use*, 16> visited;
-  Instruction *comparison = nullptr;
-  bool slot_load = false;
 
   for(auto iter = alloc->use_begin(), end = alloc->use_end();
     iter != end; ++iter)
@@ -353,7 +405,6 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
           return false;
         }
 
-        comparison = inst;
         break;
       }
 
@@ -378,6 +429,8 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
           }
 
           AllocaInst *slot = cast<AllocaInst>(store_base);
+          bool store_reach_checked = false;
+          bool store_reaches_alloc = false;
           SmallVector<Value*, 8> slot_ptrs;
           SmallSet<Value*, 8> slot_seen;
           slot_ptrs.push_back(slot);
@@ -419,7 +472,23 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
                 if(canBeReused(li, alloc, dt))
                   return false;
 
-                slot_load = true;
+                // After the move, every run of the allocation uses the same
+                // stack address. The load can return an address from an
+                // earlier run of the allocation when the store can run before
+                // the allocation runs again and a path from the allocation
+                // reaches the load without passing the store.
+                if(!store_reach_checked)
+                {
+                  store_reaches_alloc = reachesAvoiding(inst, alloc, nullptr);
+                  store_reach_checked = true;
+                }
+
+                if(store_reaches_alloc && reachesAvoiding(alloc, li, inst))
+                {
+                  printTransform(alloc, "captured allocation");
+                  printTransform(li, "captured here (load of earlier store)");
+                  return false;
+                }
 
                 for(auto lui = li->use_begin(), lue = li->use_end();
                   lui != lue; ++lui)
@@ -479,19 +548,6 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
         return false;
       }
     }
-  }
-
-  // canBeReused accepts a load from a stack slot when the load comes after
-  // the allocation, but the load can return the object an earlier loop
-  // iteration stored there (#6825). An allocation that reaches both a slot
-  // load and a comparison stays on the heap, so that accepting comparisons
-  // doesn't move more of the allocations that #6825 affects. TODO: remove
-  // this check once #6825 is fixed.
-  if((comparison != nullptr) && slot_load)
-  {
-    printTransform(alloc, "captured allocation");
-    printTransform(comparison, "captured here (comparison with a slot load)");
-    return false;
   }
 
   return true;

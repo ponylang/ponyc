@@ -278,6 +278,20 @@ protected:
     return count;
   }
 
+  // Calls to pony_alloc_small in function.
+  static size_t count_alloc_calls(llvm::Function& function)
+  {
+    size_t count = 0;
+    for(auto& block : function)
+      for(auto& inst : block)
+        if(auto call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if((call->getCalledFunction() != nullptr) &&
+            (call->getCalledFunction()->getName() == "pony_alloc_small"))
+            count++;
+
+    return count;
+  }
+
   // Calls to pony_alloc_small whose result gets the descriptor named desc.
   size_t count_heap_allocs_of(const char* desc)
   {
@@ -580,8 +594,8 @@ TEST_F(CodegenOptimisationTest,
 {
   // Each iteration matches on the Foo the previous iteration stored in a
   // Holder, then reads it. The Holder can move to the stack. On the stack,
-  // every Foo would share one slot and the read would see the new one, so
-  // Foo must stay on the heap.
+  // every Foo would use the same stack memory and the read would see the new
+  // one, so Foo must stay on the heap.
   const char* src =
     "class Foo\n"
     "  var x: U64 = 0\n"
@@ -612,11 +626,302 @@ TEST_F(CodegenOptimisationTest,
   DO(optimise());
 
   size_t before = count_heap_allocs_of("Foo_Desc");
+  size_t holders_before = count_heap_allocs_of("Holder_Desc");
   DO(run_heap_to_stack());
   size_t after = count_heap_allocs_of("Foo_Desc");
 
+  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
   ASSERT_GT(before, (size_t)0);
   ASSERT_EQ(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackReadAfterSlotLoadNotPromoted)
+{
+  // Each iteration allocates its Foo, reads the Foo that the previous
+  // iteration stored in a Holder, then stores its own. The Holder can move to
+  // the stack. On the stack, every Foo would use the same stack memory and
+  // the read would see the new one, so Foo must stay on the heap.
+  const char* src =
+    "class Foo\n"
+    "  var x: U64 = 0\n"
+    "class Holder\n"
+    "  var prev: Foo\n"
+    "  new create(f: Foo) => prev = f\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(10, Foo)\n"
+    "  be run(n: U64, first: Foo iso) =>\n"
+    "    let h: Holder ref = Holder(consume first)\n"
+    "    var sum: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      let f: Foo ref = Foo\n"
+    "      f.x = i\n"
+    "      sum = sum + h.prev.x\n"
+    "      h.prev = f\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    done(sum)\n"
+    "  be done(sum: U64) => None";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("Foo_Desc");
+  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("Foo_Desc");
+
+  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_GT(before, (size_t)0);
+  ASSERT_EQ(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest,
+  HeapToStackReadBeforeConditionalStoreNotPromoted)
+{
+  // Each iteration first reads the Foo in a Holder, then stores its own Foo
+  // there on some iterations only. The Holder can move to the stack. On the
+  // stack, every Foo would use the same stack memory, so after an iteration
+  // that skips the store the next read would see that iteration's Foo instead
+  // of the stored one. Foo must stay on the heap.
+  const char* src =
+    "class Foo\n"
+    "  var x: U64 = 0\n"
+    "class Holder\n"
+    "  var prev: Foo\n"
+    "  new create(f: Foo) => prev = f\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(10, Foo)\n"
+    "  be run(n: U64, first: Foo iso) =>\n"
+    "    let h: Holder ref = Holder(consume first)\n"
+    "    var sum: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      sum = sum + h.prev.x\n"
+    "      let f: Foo ref = Foo\n"
+    "      f.x = i\n"
+    "      if (i % 2) == 0 then h.prev = f end\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    done(sum)\n"
+    "  be done(sum: U64) => None";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("Foo_Desc");
+  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("Foo_Desc");
+
+  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_GT(before, (size_t)0);
+  ASSERT_EQ(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackReadBeforeStoreInLoop)
+{
+  // Each iteration reads the Foo in a Holder, then allocates its own Foo and
+  // always stores it. The read sees the previous iteration's Foo before the
+  // allocation reuses its stack memory, so Foo can move to the stack.
+  const char* src =
+    "class Foo\n"
+    "  var x: U64 = 0\n"
+    "class Holder\n"
+    "  var prev: Foo\n"
+    "  new create(f: Foo) => prev = f\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(10, Foo)\n"
+    "  be run(n: U64, first: Foo iso) =>\n"
+    "    let h: Holder ref = Holder(consume first)\n"
+    "    var sum: U64 = 0\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      sum = sum + h.prev.x\n"
+    "      let f: Foo ref = Foo\n"
+    "      f.x = i\n"
+    "      h.prev = f\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    done(sum)\n"
+    "  be done(sum: U64) => None";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  size_t before = count_heap_allocs_of("Foo_Desc");
+  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  DO(run_heap_to_stack());
+  size_t after = count_heap_allocs_of("Foo_Desc");
+
+  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_LT(after, before);
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackSlotLoadWithoutLoop)
+{
+  // The function has no loop. The load of the slot comes between the
+  // allocation and the store, so it can only return the address the slot
+  // held before the allocation. The allocation moves to the stack.
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @use(i64)\n"
+    "define void @f(ptr %init) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr %init, ptr %slot\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  ret void\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  ASSERT_EQ((size_t)0, count_alloc_calls(*module->getFunction("f")));
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackSlotLoadsInLoops)
+{
+  // In @compared, each iteration reads the slot before it allocates, compares
+  // the new allocation with null, and always stores it. The read sees the
+  // previous iteration's address before the store overwrites the slot, and the
+  // comparison has the same result on the stack, so the allocation moves to
+  // the stack. In @self_loop, the loop is one block: after the back edge, the
+  // load can return the address the previous iteration stored, so the
+  // allocation stays on the heap.
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @use(i64)\n"
+    "declare void @flag(i1)\n"
+    "define void @compared(ptr %init) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr %init, ptr %slot\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %n = icmp eq ptr %p, null\n"
+    "  call void @flag(i1 %n)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %loop\n"
+    "}\n"
+    "define void @self_loop(ptr %init, i1 %go) {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  store ptr %init, ptr %slot\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br i1 %go, label %loop, label %exit\n"
+    "exit:\n"
+    "  ret void\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  ASSERT_EQ((size_t)0, count_alloc_calls(*module->getFunction("compared")));
+  ASSERT_EQ((size_t)1, count_alloc_calls(*module->getFunction("self_loop")));
+}
+
+
+TEST_F(CodegenOptimisationTest, HeapToStackInvokeAllocation)
+{
+  // An invoke allocates in a loop, and the loop stores the new address in a
+  // slot. In @load_after, the load of the slot after the invoke can return
+  // the address the previous iteration stored, so the allocation stays on the
+  // heap. In @load_before, every load comes before the invoke and sees the
+  // previous iteration's address before the store overwrites the slot, so
+  // the allocation moves to the stack.
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare i32 @personality(...)\n"
+    "declare void @use(i64)\n"
+    "define void @load_after() personality ptr @personality {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %p = invoke ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "    to label %cont unwind label %lp\n"
+    "cont:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %loop\n"
+    "lp:\n"
+    "  %e = landingpad { ptr, i32 } cleanup\n"
+    "  resume { ptr, i32 } %e\n"
+    "}\n"
+    "define void @load_before() personality ptr @personality {\n"
+    "entry:\n"
+    "  %slot = alloca ptr\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  br label %loop\n"
+    "loop:\n"
+    "  %old = load ptr, ptr %slot\n"
+    "  %x = load i64, ptr %old\n"
+    "  call void @use(i64 %x)\n"
+    "  %p = invoke ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "    to label %cont unwind label %lp\n"
+    "cont:\n"
+    "  store ptr %p, ptr %slot\n"
+    "  br label %loop\n"
+    "lp:\n"
+    "  %e = landingpad { ptr, i32 } cleanup\n"
+    "  resume { ptr, i32 } %e\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  ASSERT_EQ((size_t)1, count_alloc_calls(*module->getFunction("load_after")));
+  ASSERT_EQ((size_t)0, count_alloc_calls(*module->getFunction("load_before")));
 }
 
 
@@ -692,15 +997,7 @@ TEST_F(CodegenOptimisationTest, HeapToStackComparisons)
 
     for(auto& function : *module)
     {
-      bool heap = false;
-      for(auto& block : function)
-        for(auto& inst : block)
-          if(auto call = llvm::dyn_cast<llvm::CallBase>(&inst))
-            if((call->getCalledFunction() != nullptr) &&
-              (call->getCalledFunction()->getName() == "pony_alloc_small"))
-              heap = true;
-
-      if(!function.isDeclaration() && !heap)
+      if(!function.isDeclaration() && (count_alloc_calls(function) == 0))
         names.insert(function.getName().str());
     }
 
