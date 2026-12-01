@@ -4815,3 +4815,136 @@ TEST_F(BadPonyTest, PartialApplicationLookupShowsAnonymousType)
     "it has a method named 'apply'");
 }
 
+TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersection)
+{
+  // From issue #6848
+  const char* src =
+    "trait Other\n"
+    "trait M\n"
+
+    "primitive P\n"
+    "  fun g(x: (Other val & M ref)): M ref => x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "illegal type for parameter");
+}
+
+TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersectionFromLambda)
+{
+  // A variant of issue #6848.
+  const char* src =
+    "trait Other\n"
+    "trait M\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {(x: (Other val & M ref)): M ref => x}";
+
+  TEST_ERRORS_1(src, "illegal type for parameter");
+}
+
+TEST_F(BadPonyTest, ReturnParamOfIncompatibleThreeMemberIntersection)
+{
+  // A variant of issue #6848.
+  const char* src =
+    "trait Q\n"
+    "trait Other\n"
+    "trait M\n"
+
+    "primitive P\n"
+    "  fun g(x: (Q ref & M val & Other ref)): M val => x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "illegal type for parameter");
+}
+
+TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersectionAsIso)
+{
+  // A variant of issue #6848. The unconsumed parameter type isn't a subtype
+  // of `M iso`, so the expr pass reports the mismatch and verify doesn't run.
+  const char* src =
+    "trait Other\n"
+    "trait M\n"
+
+    "primitive P\n"
+    "  fun g(x: (Other val & M ref)): M iso => x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(BadPonyTest, ExplicitReturnParamOfIncompatibleIntersection)
+{
+  // A variant of issue #6848.
+  const char* src =
+    "trait Other\n"
+    "trait M\n"
+
+    "primitive P\n"
+    "  fun g(x: (Other val & M ref), y: M ref, b: Bool): M ref =>\n"
+    "    if b then return x end\n"
+    "    y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "illegal type for parameter");
+}
+
+TEST_F(BadPonyTest, ReturnEphemeralIsoParam)
+{
+  // A variant of issue #6848.
+  const char* src =
+    "primitive P\n"
+    "  fun g(x: String iso^): String iso^ => x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "illegal type for parameter");
+}
+
+TEST_F(BadPonyTest, ReturnNarrowedParamThatCantBeConsumed)
+{
+  // A variant of issue #6848. The declared type `A^` can be consumed, but
+  // the iftype narrows it to `A iso^`, which can't.
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any #any](x: A^): A^ =>\n"
+    "    iftype A <: Any iso then\n"
+    "      return x\n"
+    "    end\n"
+    "    x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "can't return this value: its type A iso ^ can't be "
+    "consumed");
+}
+
+TEST_F(BadPonyTest, ReturnLocalOfIncompatibleIntersection)
+{
+  // A variant of issue #6848, through a local instead of a parameter.
+  const char* src =
+    "trait Other\n"
+    "trait M\n"
+
+    "primitive P\n"
+    "  fun g(y: Any val): M val ? =>\n"
+    "    match y\n"
+    "    | let x: (Other val & M ref) => return x\n"
+    "    else error end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_2(src, "returned value isn't the return type",
+    "this pattern can never match");
+}
