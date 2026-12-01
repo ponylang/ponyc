@@ -9,6 +9,7 @@ add_executable(libponyrt.tests
     ds/list.cc
     gc/gc.cc
     gc/marklocal.cc
+    lang/process.cc
     lang/socket.cc
     mem/alloc.cc
     mem/heap.cc
