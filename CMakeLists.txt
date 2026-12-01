@@ -1098,6 +1098,14 @@ else()
                 -P ${CMAKE_SOURCE_DIR}/cmake/RunLinkHandoff.cmake)
         set_tests_properties(link-handoff PROPERTIES LABELS ci-core)
 
+        add_test(NAME export-header-write-error
+            COMMAND ${CMAKE_COMMAND}
+                -DPONYC=$<TARGET_FILE:ponyc>
+                -DWORKDIR=${PONY_OUTPUT_DIR}
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunExportHeaderWriteError.cmake)
+        set_tests_properties(export-header-write-error PROPERTIES
+            LABELS ci-core)
+
         add_test(NAME ponyc-driver
             COMMAND ${CMAKE_COMMAND}
                 -DPONYC=$<TARGET_FILE:ponyc>
