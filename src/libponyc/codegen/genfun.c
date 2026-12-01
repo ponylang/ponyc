@@ -35,7 +35,7 @@ static void name_param(compile_t* c, reach_type_t* t, reach_method_t* m,
   LLVMValueRef alloc = LLVMBuildAlloca(c->builder, c_t->mem_type, name);
   value = gen_assign_cast(c, c_t->mem_type, value, t->ast_cap);
   LLVMBuildStore(c->builder, value, alloc);
-  codegen_setlocal(c, name, alloc);
+  codegen_setlocal(c, name, alloc, NULL);
 
   LLVMMetadataRef info;
 
