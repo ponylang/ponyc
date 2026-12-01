@@ -257,7 +257,7 @@ int mutate_write_info(mutate_state_t* state, const char* output_dir,
 int mutate_write_info_to(mutate_state_t* state, const char* path,
   const char* bin_name)
 {
-  FILE* f = pony_create_file(path, 0666, PONY_CREATE_TEXT);
+  FILE* f = ponyint_create_file(path, 0666, PONY_CREATE_TEXT);
 
   if(f == NULL)
     return (errno != 0) ? errno : -1;

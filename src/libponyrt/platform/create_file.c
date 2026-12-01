@@ -1,4 +1,4 @@
-#include "../../common/create_file.h"
+#include "create_file.h"
 #include <errno.h>
 
 #ifdef PLATFORM_IS_WINDOWS
@@ -46,7 +46,7 @@ static int errno_from_win32(DWORD err)
 }
 #endif
 
-int pony_create_file_fd(const char* path, int perm, pony_create_mode_t mode)
+int ponyint_create_file_fd(const char* path, int perm, pony_create_mode_t mode)
 {
 #ifdef PLATFORM_IS_WINDOWS
   (void)perm;
@@ -103,9 +103,9 @@ int pony_create_file_fd(const char* path, int perm, pony_create_mode_t mode)
 #endif
 }
 
-FILE* pony_create_file(const char* path, int perm, pony_create_mode_t mode)
+FILE* ponyint_create_file(const char* path, int perm, pony_create_mode_t mode)
 {
-  int fd = pony_create_file_fd(path, perm, mode);
+  int fd = ponyint_create_file_fd(path, perm, mode);
 
   if(fd == -1)
     return NULL;

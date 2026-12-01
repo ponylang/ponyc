@@ -13,6 +13,8 @@
 #include "../options/options.h"
 #include "../tracing/tracing.h"
 #include "ponyassert.h"
+#include "create_file.h"
+#include <errno.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -91,11 +93,12 @@ PONY_API void pony_coverage_write(const char* binary_path)
 
   snprintf(path, path_len, "%s.coverage", binary_path);
 
-  FILE* f = fopen(path, "wb");
+  FILE* f = ponyint_create_file(path, 0666, PONY_CREATE_BINARY);
 
   if(f == NULL)
   {
-    fprintf(stderr, "warning: cannot write coverage file %s\n", path);
+    fprintf(stderr, "warning: cannot write coverage file %s: %s\n", path,
+      strerror(errno));
   }
   else
   {

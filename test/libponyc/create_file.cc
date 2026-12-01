@@ -31,7 +31,7 @@ protected:
       testing::UnitTest::GetInstance()->current_test_info();
 
     dir = fs::path(testing::TempDir()) /
-      (std::string("pony_create_file_") + info->name());
+      (std::string("ponyint_create_file_") + info->name());
 
     std::error_code ec;
     fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
@@ -74,7 +74,8 @@ protected:
   // be a regular file, not a link, that holds "NEW".
   static void create_and_check(const fs::path& name)
   {
-    FILE* f = pony_create_file(name.string().c_str(), 0666, PONY_CREATE_BINARY);
+    FILE* f = ponyint_create_file(name.string().c_str(), 0666,
+      PONY_CREATE_BINARY);
     ASSERT_NE(nullptr, f) << strerror(errno);
     fputs("NEW", f);
     ASSERT_EQ(0, fclose(f));
@@ -139,7 +140,7 @@ TEST_F(CreateFileTest, FailsOnADirectory)
   fs::path name = dir / "out";
   ASSERT_TRUE(fs::create_directory(name));
 
-  int fd = pony_create_file_fd(name.string().c_str(), 0666,
+  int fd = ponyint_create_file_fd(name.string().c_str(), 0666,
     PONY_CREATE_BINARY);
   int err = errno;
 
@@ -160,7 +161,7 @@ TEST_F(CreateFileTest, UsesTheGivenPermissions)
   mode_t mask = umask(0);
   umask(mask);
 
-  int fd = pony_create_file_fd(name.string().c_str(), 0600,
+  int fd = ponyint_create_file_fd(name.string().c_str(), 0600,
     PONY_CREATE_BINARY);
   ASSERT_NE(-1, fd) << strerror(errno);
   close(fd);
@@ -187,7 +188,7 @@ TEST_F(CreateFileTest, RefusesASymlinkItCannotRemove)
   fs::create_symlink(victim, name);
   ASSERT_EQ(0, chmod(sub.string().c_str(), 0555));
 
-  int fd = pony_create_file_fd(name.string().c_str(), 0666,
+  int fd = ponyint_create_file_fd(name.string().c_str(), 0666,
     PONY_CREATE_BINARY);
   int err = errno;
 

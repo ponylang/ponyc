@@ -40,6 +40,7 @@ set(_c_src
     mem/pool_arena.c
     mem/pool_memalign.c
     options/options.c
+    platform/create_file.c
     platform/ponyassert.c
     platform/threads.c
     sched/cpu.c

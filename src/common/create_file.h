@@ -26,11 +26,11 @@ typedef enum
  * Returns a file descriptor, or -1 with errno set. When the removal failed and
  * the name still exists, errno is the removal's error.
  */
-int pony_create_file_fd(const char* path, int perm, pony_create_mode_t mode);
+int ponyint_create_file_fd(const char* path, int perm, pony_create_mode_t mode);
 
-/** As pony_create_file_fd, but returns a stream, or NULL with errno set.
+/** As ponyint_create_file_fd, but returns a stream, or NULL with errno set.
  */
-FILE* pony_create_file(const char* path, int perm, pony_create_mode_t mode);
+FILE* ponyint_create_file(const char* path, int perm, pony_create_mode_t mode);
 
 PONY_EXTERN_C_END
 

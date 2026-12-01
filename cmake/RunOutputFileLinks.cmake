@@ -1,11 +1,12 @@
-# ctest wrapper: check that ponyc doesn't write through a link that someone
-# else put at one of its predictable output file names.
+# ctest wrapper: check that ponyc, and a program built with --mutate, don't
+# write through a link that someone else put at one of their predictable
+# output file names.
 #
 # For each output name, the test puts a link to a victim file that holds
-# ORIGINAL at the name, runs ponyc, and checks that the victim still holds
-# ORIGINAL and that the name is no longer a link. It uses hard links on every
-# platform, because an unprivileged Windows user can create one, and symlinks
-# too except on Windows.
+# ORIGINAL at the name, runs ponyc or the program, and checks that the victim
+# still holds ORIGINAL and that the name is no longer a link. It uses hard
+# links on every platform, because an unprivileged Windows user can create
+# one, and symlinks too except on Windows.
 #
 # Args (passed with -D): PONYC (the ponyc driver), WORKDIR (a scratch dir the
 # fixture is generated under).
@@ -78,7 +79,7 @@ function(check_victims _case _out)
         file(READ "${_out}.victims/${_name}" _contents)
 
         if(NOT _contents STREQUAL "ORIGINAL")
-            fail("${_case}" "ponyc wrote through the link at ${_name}")
+            fail("${_case}" "the victim of the link at ${_name} changed")
             set(_failures "${_failures}" PARENT_SCOPE)
         endif()
 
@@ -89,9 +90,9 @@ function(check_victims _case _out)
     endforeach()
 endfunction()
 
-# Check that each name is a file that ponyc wrote: not a directory, not
-# missing, and not the victim's contents, which a hard link left in place would
-# still show.
+# Check that ponyc or the program wrote a new file at each name: not a
+# directory, not missing, and not the victim's contents, which a hard link left
+# in place would still show.
 function(check_files _case _out)
     foreach(_name IN LISTS ARGN)
         set(_path "${_out}/${_name}")
@@ -189,16 +190,22 @@ foreach(_kind IN LISTS _kinds)
         fail("${_case}" "${_names} was left behind")
     endif()
 
-    # The mutation info. Except on Windows, ponyc writes it to a temporary
-    # file that ponylink renames after the link.
+    # The mutation info, and the coverage file that the program writes when
+    # it exits. Except on Windows, ponyc writes the mutation info to a
+    # temporary file that ponylink renames after the link. The program names
+    # the coverage file after argv[0], so the test runs it by its full path.
     set(_case "mutate-${_kind}")
     set(_out "${_fixture}/out-${_case}")
     if(WIN32)
         set(_names prog.mutants.json)
+        set(_exe "${_out}/prog.exe")
+        set(_coverage prog.exe.coverage)
     else()
         set(_names prog.mutants.json.tmp)
+        set(_exe "${_out}/prog")
+        set(_coverage prog.coverage)
     endif()
-    plant("${_out}" ${_kind} ${_names})
+    plant("${_out}" ${_kind} ${_names} ${_coverage})
     run_ponyc(prog --mutate -o "${_out}" -b prog .)
     if(NOT _rc EQUAL 0)
         fail("${_case}" "ponyc exited ${_rc}\n${_text}")
@@ -208,14 +215,22 @@ foreach(_kind IN LISTS _kinds)
     if(EXISTS "${_out}/prog.mutants.json.tmp")
         fail("${_case}" "prog.mutants.json.tmp was left behind")
     endif()
+
+    execute_process(COMMAND "${_exe}" RESULT_VARIABLE _rc
+        OUTPUT_VARIABLE _stdout ERROR_VARIABLE _stderr)
+    if(NOT _rc EQUAL 0)
+        fail("${_case}" "the program exited ${_rc}\n${_stdout}${_stderr}")
+    endif()
+    check_victims("${_case}" "${_out}" ${_coverage})
+    check_files("${_case}" "${_out}" ${_coverage})
 endforeach()
 
 if(NOT WIN32)
     # A symlink that ponyc can't remove, because its directory is read-only:
     # the build fails, the error gives the reason, and the victim is
     # untouched. Each case's name is the first file ponyc writes in that
-    # directory. Root ignores the directory's permissions, so these cases
-    # can't run as root.
+    # directory. Root ignores the directory's permissions, so these cases can't
+    # run as root.
     execute_process(COMMAND id -u OUTPUT_VARIABLE _uid
         OUTPUT_STRIP_TRAILING_WHITESPACE)
 
@@ -238,7 +253,7 @@ if(NOT WIN32)
 
         file(READ "${_dir}.victims/${_name}" _contents)
         if(NOT _contents STREQUAL "ORIGINAL")
-            fail("${_case}" "ponyc wrote through the link at ${_name}")
+            fail("${_case}" "the victim of the link at ${_name} changed")
         endif()
 
         set(_failures "${_failures}" PARENT_SCOPE)
@@ -265,6 +280,35 @@ if(NOT WIN32)
             "cannot write pass-timings JSON file"
             prog --pass=ir "--pass-timings-json=${_out}/timings.json"
             -o "${_fixture}/out-unremovable-timings-build" -b prog .)
+
+        # The program can't replace the link at its coverage file. It warns
+        # with the reason, writes no coverage, and exits as usual.
+        set(_case "unremovable-coverage")
+        set(_out "${_fixture}/out-${_case}")
+        plant("${_out}" symlink prog.coverage)
+        run_ponyc(prog --mutate -o "${_out}" -b prog .)
+        if(NOT _rc EQUAL 0)
+            fail("${_case}" "ponyc exited ${_rc}\n${_text}")
+        endif()
+        file(CHMOD "${_out}" PERMISSIONS OWNER_READ OWNER_EXECUTE
+            GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+        execute_process(COMMAND "${_out}/prog" RESULT_VARIABLE _rc
+            OUTPUT_VARIABLE _stdout ERROR_VARIABLE _stderr)
+        file(CHMOD "${_out}" PERMISSIONS OWNER_READ OWNER_WRITE
+            OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+        set(_text "${_stdout}${_stderr}")
+
+        if(NOT _rc EQUAL 0)
+            fail("${_case}" "the program exited ${_rc}\n${_text}")
+        endif()
+        set(_warning "cannot write coverage file [^\n]*: Permission denied")
+        if(NOT _text MATCHES "${_warning}")
+            fail("${_case}" "no reason in the warning\n${_text}")
+        endif()
+        file(READ "${_out}.victims/prog.coverage" _contents)
+        if(NOT _contents STREQUAL "ORIGINAL")
+            fail("${_case}" "the victim of the link at prog.coverage changed")
+        endif()
     endif()
 endif()
 

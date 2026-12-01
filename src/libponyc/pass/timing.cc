@@ -124,7 +124,8 @@ bool pass_timers_set_json(pass_timers_t* t, const char* path)
   // Prove the path is writable now, so a typo costs nothing instead of a whole
   // build, then close and remove the probe: holding it open until the report
   // would leave it behind if the build were interrupted.
-  FILE* probe = pony_create_file(t->json_tmp.c_str(), 0666, PONY_CREATE_TEXT);
+  FILE* probe = ponyint_create_file(t->json_tmp.c_str(), 0666,
+    PONY_CREATE_TEXT);
 
   if(probe == nullptr)
   {
@@ -363,7 +364,7 @@ static bool write_json(pass_timers_t* t)
 {
   // Built beside the target and renamed over it at the end, so a reader never
   // sees a half-written file and a failure here leaves the previous one intact.
-  FILE* f = pony_create_file(t->json_tmp.c_str(), 0666, PONY_CREATE_TEXT);
+  FILE* f = ponyint_create_file(t->json_tmp.c_str(), 0666, PONY_CREATE_TEXT);
 
   if(f == nullptr)
   {

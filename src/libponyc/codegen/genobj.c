@@ -19,7 +19,7 @@ static bool write_ir(compile_t* c, LLVMModuleRef module, const char* file_o)
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Writing %s\n", file_o);
 
-  int fd = pony_create_file_fd(file_o, 0666, PONY_CREATE_TEXT);
+  int fd = ponyint_create_file_fd(file_o, 0666, PONY_CREATE_TEXT);
 
   if(fd == -1)
   {
