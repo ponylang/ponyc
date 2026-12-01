@@ -1,9 +1,12 @@
+cmake_minimum_required(VERSION 3.25)
+
 # ctest wrapper: compile every example under examples/ with the freshly built
 # ponyc. Each example directory holding .pony files is compiled with
 # `-s --checktree -o <dir> <dir>` plus any flags from the PONY_DEBUG and
-# PONY_THIN_LTO environment variables. Directories whose path contains "ffi-"
-# are skipped: those examples link against C the stock toolchain may not have,
-# so they are excluded from the build check.
+# PONY_THIN_LTO environment variables. Directories whose path below examples/
+# contains "ffi-" are skipped: those examples link against C the stock
+# toolchain may not have, so they are excluded from the build check. Every
+# other example must have a .gitignore entry for its binary.
 #
 # Args (passed with -D): PONYC, EXAMPLES (the examples directory), WORKDIR (the
 # output directory to run ponyc from), PONY_SSL_FLAG (the SSL -D flag for the
@@ -42,8 +45,22 @@ foreach(_d ${_dirs})
     if(_d STREQUAL "${EXAMPLES}")
         continue()
     endif()
-    if(_d MATCHES "ffi-")
+    file(RELATIVE_PATH _rel "${EXAMPLES}" "${_d}")
+    if(_rel MATCHES "ffi-")
         continue()
+    endif()
+    # ponyc writes the binary into the example's directory (-o below).
+    get_filename_component(_name "${_d}" NAME)
+    set(_ignored FALSE)
+    if(EXISTS "${_d}/.gitignore")
+        file(STRINGS "${_d}/.gitignore" _lines)
+        if("${_name}" IN_LIST _lines OR "/${_name}" IN_LIST _lines)
+            set(_ignored TRUE)
+        endif()
+    endif()
+    if(NOT _ignored)
+        message(FATAL_ERROR
+            "example ${_d}: .gitignore needs a line '${_name}' or '/${_name}'")
     endif()
     set(_example_args -s --checktree -o "${_d}" "${PONY_SSL_FLAG}")
     if(DEFINED ENV{PONY_DEBUG} AND "$ENV{PONY_DEBUG}" STREQUAL "1")
