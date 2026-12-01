@@ -48,6 +48,7 @@ add_executable(libponyc.tests
     recover.cc
     recursive_type_alias.cc
     refer.cc
+    remove_tree.cc
     scope.cc
     source.cc
     stable_type.cc
