@@ -35,6 +35,30 @@ static bool is_alloc_function(StringRef name)
   return false;
 }
 
+// Runtime functions that never allocate on the Pony heap. Without runtime
+// bitcode they are declarations, which would otherwise count as FFI calls.
+// ponyint_gc_native_store and ponyint_gc_native_alias can set an actor flag,
+// and ponyint_assert_fail runs only when a runtime assertion fails, before the
+// program aborts. can_allocate in gc_calls.cc keeps a shorter list because its
+// rule also counts memory writes, such as the flag.
+static const char* const non_alloc_runtime_names[] = {
+  "pony_ctx",
+  "ponyint_assert_fail",
+  "ponyint_gc_native_store",
+  "ponyint_gc_native_alias",
+};
+
+static bool is_non_alloc_runtime_function(StringRef name)
+{
+  for(const char* runtime_name : non_alloc_runtime_names)
+  {
+    if(name == runtime_name)
+      return true;
+  }
+
+  return false;
+}
+
 static const char* user_facing_name(StringRef name)
 {
   if(name == "pony_alloc_msg")
@@ -109,6 +133,9 @@ static bool check_function(Function &F,
         cache[&F] = {CacheEntry::Allocates, CB, found.description};
         return true;
       }
+
+      if(is_non_alloc_runtime_function(callee->getName()))
+        continue;
 
       if(callee->isDeclaration())
       {

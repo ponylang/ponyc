@@ -69,6 +69,20 @@ public:
   }
 };
 
+// The passes that run last in both LTO modes. lld's full-LTO pipeline doesn't
+// call optimizer-last callbacks and its ThinLTO pipeline doesn't call
+// full-LTO-last callbacks, so the callbacks for both extension points add this
+// sequence. NoAllocCheck matches allocation calls by name, so it runs before
+// InlineRemainingAllocPass inlines them.
+static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
+{
+  PM.addPass(OptimizeGcCalls());
+  PM.addPass(NoAllocCheck());
+  PM.addPass(InlineRemainingAllocPass());
+  if(lower_gc_maps)
+    PM.addPass(LowerGcMaps());
+}
+
 } // namespace pony
 
 ::llvm::PassPluginLibraryInfo getPonyLTOPluginInfo()
@@ -105,10 +119,7 @@ public:
         [](ModulePassManager &PM, OptimizationLevel Level)
         {
           if(Level != OptimizationLevel::O0)
-          {
-            PM.addPass(pony::OptimizeGcCalls());
-            PM.addPass(pony::LowerGcMaps());
-          }
+            pony::add_late_passes(PM, true);
         });
 
       PB.registerOptimizerLastEPCallback(
@@ -116,13 +127,8 @@ public:
            ThinOrFullLTOPhase phase)
         {
           if(Level != OptimizationLevel::O0)
-          {
-            PM.addPass(pony::OptimizeGcCalls());
-            PM.addPass(pony::NoAllocCheck());
-            PM.addPass(pony::InlineRemainingAllocPass());
-            if(phase == ThinOrFullLTOPhase::ThinLTOPostLink)
-              PM.addPass(pony::LowerGcMaps());
-          }
+            pony::add_late_passes(PM,
+              phase == ThinOrFullLTOPhase::ThinLTOPostLink);
         });
     }
   };

@@ -61,6 +61,9 @@ static bool can_allocate(Function* root, bool early,
         Function* callee = call->getCalledFunction();
         if(callee == nullptr)
           return true;
+        // ponyint_gc_native_store and ponyint_gc_native_alias can write an
+        // actor flag, so they count here. NoAllocCheck (noalloc_check.cc)
+        // skips them because they don't allocate.
         if(callee->getName() == "ponyint_assert_fail" ||
           callee->getName() == "pony_ctx")
           continue;

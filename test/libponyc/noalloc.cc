@@ -11,11 +11,16 @@
 
 #include <llvm/IR/Module.h>
 #include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/IR/DiagnosticPrinter.h>
+#include <llvm/Support/raw_ostream.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 
 #include "llvm_config_end.h"
+
+#include <string>
+#include <vector>
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 #define TEST_ERRORS_1(src, err1) \
@@ -314,15 +319,23 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocBeInterfaceError)
 
 static void noalloc_diag_handler(const llvm::DiagnosticInfo *DI, void *context)
 {
-  if(DI->getSeverity() == llvm::DS_Error)
-    (*static_cast<size_t*>(context))++;
+  if(DI->getSeverity() != llvm::DS_Error)
+    return;
+
+  std::string message;
+  llvm::raw_string_ostream stream(message);
+  llvm::DiagnosticPrinterRawOStream printer(stream);
+  DI->print(printer);
+  stream.flush();
+  static_cast<std::vector<std::string>*>(context)->push_back(message);
 }
 
 class NoAllocLTOTest : public PassTest
 {
 protected:
-  // Number of allocation violations the last run_noalloc_check diagnosed.
-  size_t error_count = 0;
+  // The messages of the allocation violations the last run_noalloc_check
+  // diagnosed.
+  std::vector<std::string> errors;
 
   // Run NoAllocCheck on the in-memory module. Returns true if any allocation
   // violation was diagnosed (i.e., the pass emitted a DS_Error).
@@ -336,9 +349,9 @@ protected:
         function.setLinkage(llvm::GlobalValue::ExternalLinkage);
     }
 
-    error_count = 0;
+    errors.clear();
     auto &ctx = module->getContext();
-    ctx.setDiagnosticHandlerCallBack(noalloc_diag_handler, &error_count);
+    ctx.setDiagnosticHandlerCallBack(noalloc_diag_handler, &errors);
 
     EXPECT_TRUE(pony_specific_opt(compile));
 
@@ -367,7 +380,38 @@ protected:
 
     ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
 
-    return error_count > 0;
+    return !errors.empty();
+  }
+
+  bool runtime_function_is_declaration(const char* name)
+  {
+    auto function = llvm::unwrap(compile->module)->getFunction(name);
+    return (function != nullptr) && function->isDeclaration();
+  }
+
+  std::string errors_text()
+  {
+    std::string text;
+    for(auto &message : errors)
+      text += message + "\n";
+    return text;
+  }
+
+  // True when at least one violation was diagnosed and every message ends
+  // with "performs <description>".
+  bool all_errors_report(const char* description)
+  {
+    std::string suffix = std::string("performs ") + description;
+
+    for(auto &message : errors)
+    {
+      if((message.size() < suffix.size()) ||
+        (message.compare(message.size() - suffix.size(), suffix.size(),
+          suffix) != 0))
+        return false;
+    }
+
+    return !errors.empty();
   }
 };
 
@@ -384,7 +428,7 @@ TEST_F(NoAllocLTOTest, NoAllocPureArithmeticPasses)
 
   opt.release = true;
   TEST_COMPILE(src);
-  ASSERT_FALSE(run_noalloc_check());
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocWithAllocationFails)
@@ -401,6 +445,7 @@ TEST_F(NoAllocLTOTest, NoAllocWithAllocationFails)
   opt.release = true;
   TEST_COMPILE(src);
   ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocMatchingUnannotatedBodyFails)
@@ -428,6 +473,7 @@ TEST_F(NoAllocLTOTest, NoAllocMatchingUnannotatedBodyFails)
   opt.release = true;
   TEST_COMPILE(src);
   ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocCallingAllocatingNoAllocReportsCalleeOnly)
@@ -449,7 +495,8 @@ TEST_F(NoAllocLTOTest, NoAllocCallingAllocatingNoAllocReportsCalleeOnly)
   opt.release = true;
   TEST_COMPILE(src);
   ASSERT_TRUE(run_noalloc_check());
-  ASSERT_EQ(1u, error_count);
+  ASSERT_EQ(1u, errors.size());
+  ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocTransitiveAllocationFails)
@@ -469,6 +516,7 @@ TEST_F(NoAllocLTOTest, NoAllocTransitiveAllocationFails)
   opt.release = true;
   TEST_COMPILE(src);
   ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocCallingNoAllocPasses)
@@ -487,7 +535,7 @@ TEST_F(NoAllocLTOTest, NoAllocCallingNoAllocPasses)
 
   opt.release = true;
   TEST_COMPILE(src);
-  ASSERT_FALSE(run_noalloc_check());
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocBePureBodyPasses)
@@ -504,7 +552,7 @@ TEST_F(NoAllocLTOTest, NoAllocBePureBodyPasses)
 
   opt.release = true;
   TEST_COMPILE(src);
-  ASSERT_FALSE(run_noalloc_check());
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocTransitiveFFICallFails)
@@ -527,6 +575,7 @@ TEST_F(NoAllocLTOTest, NoAllocTransitiveFFICallFails)
   opt.release = true;
   TEST_COMPILE(src);
   ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("an FFI call")) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocTransitiveBareLambdaCallFails)
@@ -547,4 +596,111 @@ TEST_F(NoAllocLTOTest, NoAllocTransitiveBareLambdaCallFails)
   opt.release = true;
   TEST_COMPILE(src);
   ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("an indirect call (bare lambda)"))
+    << errors_text();
+}
+
+// Runtime calls that never allocate. In these tests runtime functions are
+// declarations, as in builds without runtime bitcode. Each test asserts that.
+
+TEST_F(NoAllocLTOTest, NoAllocStackPromotedAllocationPasses)
+{
+  // HeapToStack moves the Pair to the stack, which leaves the pony_ctx call
+  // that the allocation needed.
+  const char* src =
+    "class Pair\n"
+    "  let a: U64\n"
+    "  let b: U64\n"
+    "  new create(a': U64, b': U64) =>\n"
+    "    a = a'\n"
+    "    b = b'\n"
+    "  fun sum(): U64 => a + b\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(x: U64): U64 =>\n"
+    "    Pair(x, 1).sum()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go(2)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(runtime_function_is_declaration("pony_ctx"));
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocPointerFieldStorePasses)
+{
+  // Storing a pointer in a struct field calls ponyint_gc_native_alias.
+  const char* src =
+    "struct S\n"
+    "  var p: Pointer[U8] tag = Pointer[U8]\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ set(s: S, p: Pointer[U8] tag): U32 =>\n"
+    "    s.p = p\n"
+    "    0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.set(S, Pointer[U8])";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_alias"));
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocNativeStoreCallPasses)
+{
+  // Codegen calls ponyint_gc_native_store only inside builtin, so this test
+  // calls it by name.
+  const char* src =
+    "use @ponyint_gc_native_store[None](address: Pointer[U8] tag)\n"
+    "\n"
+    "class Helper\n"
+    "  fun store(p: Pointer[U8] tag): U32 =>\n"
+    "    @ponyint_gc_native_store(p)\n"
+    "    0\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(h: Helper, p: Pointer[U8] tag): U32 =>\n"
+    "    h.store(p)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go(Helper, Pointer[U8])";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_store"));
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocAssertFailCallPasses)
+{
+  // The runtime calls ponyint_assert_fail only from its own code, so this test
+  // calls it by name.
+  const char* src =
+    "use @ponyint_assert_fail[None](expr: Pointer[U8] tag,\n"
+    "  file: Pointer[U8] tag, line: USize, func: Pointer[U8] tag)\n"
+    "\n"
+    "class Helper\n"
+    "  fun fail(p: Pointer[U8] tag): U32 =>\n"
+    "    @ponyint_assert_fail(p, p, 0, p)\n"
+    "    0\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(h: Helper, p: Pointer[U8] tag): U32 =>\n"
+    "    h.fail(p)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go(Helper, Pointer[U8])";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(runtime_function_is_declaration("ponyint_assert_fail"));
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }

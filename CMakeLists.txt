@@ -1071,6 +1071,13 @@ else()
             -P ${CMAKE_SOURCE_DIR}/cmake/RunOutputFileLinks.cmake)
     set_tests_properties(output-file-links PROPERTIES LABELS ci-core)
 
+    add_test(NAME noalloc-link
+        COMMAND ${CMAKE_COMMAND}
+            -DCOMPILER=$<TARGET_FILE:ponyc>
+            -DOUTPUT=${PONY_OUTPUT_DIR}/noalloc-link
+            -DTEST_SRC=${CMAKE_SOURCE_DIR}/test/noalloc-link
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunNoAllocLink.cmake)
+
     add_test(NAME full-program-runner-rejects-broken-config
         COMMAND ${CMAKE_COMMAND}
             -DRUNNER=${_full_program_runner}
@@ -1240,7 +1247,7 @@ else()
             -DTEST_SRC=${CMAKE_SOURCE_DIR}/test/mutation-runtime
             -P ${CMAKE_SOURCE_DIR}/cmake/RunMutationSpawnError.cmake)
 
-    set_tests_properties(full-programs midbehavior-gc
+    set_tests_properties(full-programs midbehavior-gc noalloc-link
         full-program-runner-rejects-broken-config
         full-program-runner-checks-expectations
         stdlib validate-grammar
