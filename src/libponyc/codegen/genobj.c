@@ -1,5 +1,16 @@
 #include "genobj.h"
 #include "../pkg/package.h"
+#include "../../common/create_file.h"
+#include <errno.h>
+#include <string.h>
+
+#ifdef PLATFORM_IS_WINDOWS
+#  include <io.h>
+#  define unlink_file _unlink
+#else
+#  include <unistd.h>
+#  define unlink_file unlink
+#endif
 
 static bool write_ir(compile_t* c, LLVMModuleRef module, const char* file_o)
 {
@@ -8,12 +19,22 @@ static bool write_ir(compile_t* c, LLVMModuleRef module, const char* file_o)
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Writing %s\n", file_o);
 
-  char* err;
+  int fd = pony_create_file_fd(file_o, 0666, PONY_CREATE_TEXT);
 
-  if(LLVMPrintModuleToFile(module, file_o, &err) != 0)
+  if(fd == -1)
   {
-    errorf(errors, NULL, "couldn't write IR to %s: %s", file_o, err);
-    LLVMDisposeMessage(err);
+    errorf(errors, NULL, "couldn't write IR to %s: %s", file_o,
+      strerror(errno));
+    return false;
+  }
+
+  int err = LLVMPrintModuleToFd(module, fd);
+
+  if(err != 0)
+  {
+    errorf(errors, NULL, "couldn't write IR to %s: %s", file_o,
+      strerror(err));
+    unlink_file(file_o);
     return false;
   }
 

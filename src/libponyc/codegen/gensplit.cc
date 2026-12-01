@@ -16,7 +16,9 @@
 #include "llvm_config_end.h"
 
 #include "../../libponyrt/mem/pool.h"
+#include "../../common/create_file.h"
 
+#include <errno.h>
 #include <string.h>
 
 #ifdef PLATFORM_IS_WINDOWS
@@ -35,15 +37,16 @@ static bool write_module_bitcode(compile_t* c, Module& mod,
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Writing %s\n", file_bc);
 
-  std::error_code ec;
-  raw_fd_ostream out(file_bc, ec);
+  int fd = pony_create_file_fd(file_bc, 0666, PONY_CREATE_BINARY);
 
-  if(ec)
+  if(fd == -1)
   {
     errorf(errors, NULL, "couldn't write bitcode to %s: %s",
-      file_bc, ec.message().c_str());
+      file_bc, strerror(errno));
     return false;
   }
+
+  raw_fd_ostream out(fd, /*shouldClose=*/true);
 
   if(c->opt->fat_lto)
   {
@@ -65,12 +68,16 @@ static bool write_module_bitcode(compile_t* c, Module& mod,
       /*GenerateHash=*/true);
   }
 
-  out.flush();
+  // Close before clearing the error. A failed close is then reported, and the
+  // destructor has no error left to treat as fatal.
+  out.close();
 
   if(out.has_error())
   {
+    std::string reason = out.error().message();
     out.clear_error();
-    errorf(errors, NULL, "error writing bitcode to %s", file_bc);
+    errorf(errors, NULL, "error writing bitcode to %s: %s", file_bc,
+      reason.c_str());
     unlink_file(file_bc);
     return false;
   }

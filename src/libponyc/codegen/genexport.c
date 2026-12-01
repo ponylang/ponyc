@@ -8,6 +8,8 @@
 #include "../type/typeparam.h"
 #include "paths.h"
 #include "ponyassert.h"
+#include "../../common/create_file.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -361,12 +363,12 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
     return false;
   }
 
-  FILE* fp = fopen(header_path, "wt");
+  FILE* fp = pony_create_file(header_path, 0666, PONY_CREATE_TEXT);
 
   if(fp == NULL)
   {
-    errorf(opt->check.errors, NULL, "couldn't write export header to %s",
-      header_path);
+    errorf(opt->check.errors, NULL, "couldn't write export header to %s: %s",
+      header_path, strerror(errno));
     return false;
   }
 

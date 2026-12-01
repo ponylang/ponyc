@@ -35,14 +35,14 @@ int32_t mutate_find_or_record(mutate_state_t* state, ast_t* owner, bool shared,
 
 // Writes the mutation info for bin_name to
 // <output_dir>/<bin_name>.mutants.json (a backslash separator on Windows).
-// Returns false if the file can't be written completely.
-bool mutate_write_info(mutate_state_t* state, const char* output_dir,
+// Returns as mutate_write_info_to does.
+int mutate_write_info(mutate_state_t* state, const char* output_dir,
   const char* bin_name);
 
-// Writes the mutation info for bin_name to path. On POSIX hosts, a file or
-// symlink at path is removed first and the file is created fresh.
-// Returns false if the file can't be written completely.
-bool mutate_write_info_to(mutate_state_t* state, const char* path,
+// Writes the mutation info for bin_name to a new file at path, replacing
+// whatever is at path. Returns 0, an errno value when the open or the close
+// failed, or -1 when only a write failed.
+int mutate_write_info_to(mutate_state_t* state, const char* path,
   const char* bin_name);
 
 // Formats the path <output_dir>/<bin_name>.mutants.json (a backslash separator

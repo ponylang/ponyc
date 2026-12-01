@@ -22,6 +22,7 @@
 #include "../type/lookup.h"
 #include "../type/subtype.h"
 #include "../../libponyrt/mem/pool.h"
+#include "../../common/create_file.h"
 #include "../../common/link_options.h"
 #include "../../common/paths.h"
 #include "../../common/ponylink_job.h"
@@ -36,10 +37,10 @@
 #include <llvm-c/Linker.h>
 #include <vector>
 #include <string>
+#include <errno.h>
 
 #ifdef PLATFORM_IS_POSIX_BASED
 #  include <unistd.h>
-#  include <errno.h>
 #  include <fcntl.h>
 #  include <sys/stat.h>
 #  include <sys/wait.h>
@@ -1101,30 +1102,24 @@ static const char* resolve_sysroot(compile_t* c, const char* sys_triple,
   return find_cross_toolchain_sysroot(c->opt, errors);
 }
 
-// Write one entry per line to a file the compiler creates fresh: an existing
-// file or symlink at the path is removed first, and the open fails rather than
-// following a symlink that appears in between.
-static bool write_lines(const std::string& path,
+// Write one entry per line to a new file at path. Returns 0, an errno value
+// when the open or the close failed, or -1 when only a write failed.
+static int write_lines(const std::string& path,
   const std::vector<std::string>& lines)
 {
-  unlink(path.c_str());
-
-  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-  if(fd == -1)
-    return false;
-
-  FILE* f = fdopen(fd, "w");
+  FILE* f = pony_create_file(path.c_str(), 0600, PONY_CREATE_TEXT);
   if(f == NULL)
-  {
-    close(fd);
-    return false;
-  }
+    return (errno != 0) ? errno : -1;
 
   for(const std::string& line : lines)
     fprintf(f, "%s\n", line.c_str());
 
-  bool ok = (ferror(f) == 0);
-  return (fclose(f) == 0) && ok;
+  bool write_failed = (ferror(f) != 0);
+
+  if(fclose(f) != 0)
+    return (errno != 0) ? errno : -1;
+
+  return write_failed ? -1 : 0;
 }
 
 // Run ponylink for the link and wait for it or, when opt->defer_link is set,
@@ -1170,10 +1165,17 @@ static bool run_link(compile_t* c, const char* file_exe,
 
   std::string args_path = std::string(file_exe) + ".lldargs";
 
-  if(!write_lines(args_path, arg_lines))
+  int err = write_lines(args_path, arg_lines);
+
+  if(err != 0)
   {
-    errorf(errors, NULL, "failed to write linker args file: %s",
-      args_path.c_str());
+    if(err > 0)
+      errorf(errors, NULL, "failed to write linker args file: %s: %s",
+        args_path.c_str(), strerror(err));
+    else
+      errorf(errors, NULL, "failed to write linker args file: %s",
+        args_path.c_str());
+
     unlink(args_path.c_str());
     delete job;
     return false;
@@ -2348,22 +2350,35 @@ static bool spawn_ponylink(compile_t* c, const char* file_exe,
   }
 
   std::string args_path = std::string(file_exe) + ".lldargs";
-  FILE* args_file = fopen(args_path.c_str(), "w");
+  FILE* args_file = pony_create_file(args_path.c_str(), 0600,
+    PONY_CREATE_TEXT);
   if(args_file == NULL)
   {
-    errorf(errors, NULL, "unable to create linker args file: %s",
-      args_path.c_str());
+    errorf(errors, NULL, "unable to create linker args file: %s: %s",
+      args_path.c_str(), strerror(errno));
     return false;
   }
 
   for(size_t i = 0; i < args.size(); i++)
     fprintf(args_file, "%s\n", args[i]);
 
-  bool write_ok = (ferror(args_file) == 0) && (fclose(args_file) == 0);
-  if(!write_ok)
+  bool write_failed = (ferror(args_file) != 0);
+  int err = 0;
+
+  if(fclose(args_file) != 0)
+    err = (errno != 0) ? errno : -1;
+  else if(write_failed)
+    err = -1;
+
+  if(err != 0)
   {
-    errorf(errors, NULL, "failed to write linker args file: %s",
-      args_path.c_str());
+    if(err > 0)
+      errorf(errors, NULL, "failed to write linker args file: %s: %s",
+        args_path.c_str(), strerror(err));
+    else
+      errorf(errors, NULL, "failed to write linker args file: %s",
+        args_path.c_str());
+
     _unlink(args_path.c_str());
     return false;
   }
@@ -3375,10 +3390,18 @@ bool genexe(compile_t* c, ast_t* program)
     mutate_final.resize(len);
     mutate_tmp = mutate_final + ".tmp";
 
-    if(!mutate_write_info_to(&c->mutate, mutate_tmp.c_str(), c->filename))
+    int err = mutate_write_info_to(&c->mutate, mutate_tmp.c_str(),
+      c->filename);
+
+    if(err != 0)
     {
-      errorf(errors, NULL, "couldn't write mutation info file %s",
-        mutate_tmp.c_str());
+      if(err > 0)
+        errorf(errors, NULL, "couldn't write mutation info file %s: %s",
+          mutate_tmp.c_str(), strerror(err));
+      else
+        errorf(errors, NULL, "couldn't write mutation info file %s",
+          mutate_tmp.c_str());
+
       unlink(mutate_tmp.c_str());
       cleanup_bc_files(bc_files, bc_count);
       return false;
@@ -3412,9 +3435,15 @@ bool genexe(compile_t* c, ast_t* program)
 
   if(c->opt->mutate)
   {
-    if(!mutate_write_info(&c->mutate, c->opt->output, c->filename))
+    int err = mutate_write_info(&c->mutate, c->opt->output, c->filename);
+
+    if(err != 0)
     {
-      errorf(errors, NULL, "couldn't write mutation info file");
+      if(err > 0)
+        errorf(errors, NULL, "couldn't write mutation info file: %s",
+          strerror(err));
+      else
+        errorf(errors, NULL, "couldn't write mutation info file");
       return false;
     }
   }

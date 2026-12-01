@@ -26,6 +26,9 @@ void LLVMSetIsExact(LLVMValueRef inst);
 LLVMValueRef LLVMConstNaN(LLVMTypeRef type);
 LLVMValueRef LLVMConstInf(LLVMTypeRef type, bool negative);
 LLVMModuleRef LLVMParseIRFileInContext(LLVMContextRef ctx, const char* file);
+// Print module as IR text to fd and close fd. Returns 0, or an errno value
+// when the write or the close fails.
+int LLVMPrintModuleToFd(LLVMModuleRef module, int fd);
 bool LLVMHasMetadataStr(LLVMValueRef val, const char* str);
 void LLVMSetMetadataStr(LLVMValueRef val, const char* str, LLVMValueRef node);
 void LLVMMDNodeReplaceOperand(LLVMValueRef parent, unsigned i,
