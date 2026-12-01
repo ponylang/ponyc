@@ -103,6 +103,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash on a method chain on a literal number ([PR #6833](https://github.com/ponylang/ponyc/pull/6833))
 - Fix `FilePath.mkdtemp` hanging when it can't create the directory ([PR #6843](https://github.com/ponylang/ponyc/pull/6843))
 - Fix a compiler optimization bug that could make a loop read the wrong object ([PR #6835](https://github.com/ponylang/ponyc/pull/6835))
+- Fix debug info for a default argument declared in another file ([PR #6845](https://github.com/ponylang/ponyc/pull/6845))
 
 ### Added
 
