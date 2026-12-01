@@ -6,6 +6,7 @@
 #include "util.h"
 
 #include <chrono>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -350,6 +351,45 @@ TEST_F(TimingTest, UnbalancedStopIsIgnoredAndCreatesNoRow)
   EXPECT_EQ(std::string::npos, json.find("never_started"));
   // The array is empty, not merely missing the phantom row.
   EXPECT_EQ(std::string::npos, json.find("\"module\":"));
+}
+
+
+// The report is written to <path>.tmp and renamed over path. A link that
+// appears at <path>.tmp after pass_timers_set_json must be replaced, not
+// written through.
+TEST_F(TimingTest, ReportDoesNotWriteThroughALinkAtTheTempName)
+{
+  std::string path = temp_path("link");
+  std::string tmp = path + ".tmp";
+  std::string victim = temp_path("victim");
+
+  FILE* v = fopen(victim.c_str(), "wb");
+  ASSERT_NE((FILE*)NULL, v);
+  fputs("ORIGINAL", v);
+  ASSERT_EQ(0, fclose(v));
+
+  pass_timers_t* t = pass_timers_create();
+  ASSERT_TRUE(pass_timers_set_json(t, path.c_str()));
+
+  // A symlink where the platform allows one, else a hard link, which an
+  // unprivileged Windows user can create.
+  std::error_code ec;
+  std::filesystem::remove(tmp, ec);
+  std::filesystem::create_symlink(victim, tmp, ec);
+  if(ec)
+    std::filesystem::create_hard_link(victim, tmp);
+
+  EXPECT_TRUE(pass_timers_report(t));
+  pass_timers_free(t);
+
+  std::string json = slurp(path.c_str());
+  std::string kept = slurp(victim.c_str());
+  remove(path.c_str());
+  remove(tmp.c_str());
+  remove(victim.c_str());
+
+  EXPECT_EQ("ORIGINAL", kept);
+  EXPECT_TRUE(is_valid_json(json)) << json;
 }
 
 

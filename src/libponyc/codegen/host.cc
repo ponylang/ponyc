@@ -11,6 +11,7 @@
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/SourceMgr.h>
+#include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/RISCVTargetParser.h>
 #include <llvm/TargetParser/X86TargetParser.h>
@@ -170,6 +171,19 @@ LLVMModuleRef LLVMParseIRFileInContext(LLVMContextRef ctx, const char* file)
   SMDiagnostic diag;
 
   return wrap(parseIRFile(file, diag, *unwrap(ctx)).release());
+}
+
+int LLVMPrintModuleToFd(LLVMModuleRef module, int fd)
+{
+  raw_fd_ostream out(fd, /*shouldClose=*/true);
+  unwrap(module)->print(out, nullptr);
+
+  // Close before clearing the error. A failed close is then reported, and the
+  // destructor has no error left to treat as fatal.
+  out.close();
+  int err = out.has_error() ? out.error().value() : 0;
+  out.clear_error();
+  return err;
 }
 
 // From LLVM internals.

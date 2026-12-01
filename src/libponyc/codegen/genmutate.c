@@ -16,14 +16,11 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
+#include "../../common/create_file.h"
 #include <platform.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
-
-#ifdef PLATFORM_IS_POSIX_BASED
-#  include <fcntl.h>
-#  include <unistd.h>
-#endif
 
 #define INITIAL_ALLOC 64
 
@@ -246,35 +243,24 @@ size_t mutate_info_path(char* buf, size_t size, const char* output_dir,
   return (n < 0) ? 0 : (size_t)n;
 }
 
-bool mutate_write_info(mutate_state_t* state, const char* output_dir,
+int mutate_write_info(mutate_state_t* state, const char* output_dir,
   const char* bin_name)
 {
   size_t path_len = mutate_info_path(NULL, 0, output_dir, bin_name);
   char* path = (char*)ponyint_pool_alloc_size(path_len + 1);
   mutate_info_path(path, path_len + 1, output_dir, bin_name);
-  bool ok = mutate_write_info_to(state, path, bin_name);
+  int err = mutate_write_info_to(state, path, bin_name);
   ponyint_pool_free_size(path_len + 1, path);
-  return ok;
+  return err;
 }
 
-bool mutate_write_info_to(mutate_state_t* state, const char* path,
+int mutate_write_info_to(mutate_state_t* state, const char* path,
   const char* bin_name)
 {
-#ifdef PLATFORM_IS_POSIX_BASED
-  // O_EXCL|O_NOFOLLOW makes the open fail rather than follow a symlink
-  // created after the unlink.
-  unlink(path);
-  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
-  FILE* f = (fd == -1) ? NULL : fdopen(fd, "w");
-
-  if((f == NULL) && (fd != -1))
-    close(fd);
-#else
-  FILE* f = fopen(path, "w");
-#endif
+  FILE* f = pony_create_file(path, 0666, PONY_CREATE_TEXT);
 
   if(f == NULL)
-    return false;
+    return (errno != 0) ? errno : -1;
 
   fprintf(f, "{\n");
   fprintf(f, "  \"version\": 1,\n");
@@ -325,8 +311,12 @@ bool mutate_write_info_to(mutate_state_t* state, const char* path,
     fprintf(f, "\n  ");
   fprintf(f, "]\n}\n");
 
-  bool ok = (ferror(f) == 0);
-  return (fclose(f) == 0) && ok;
+  bool write_failed = (ferror(f) != 0);
+
+  if(fclose(f) != 0)
+    return (errno != 0) ? errno : -1;
+
+  return write_failed ? -1 : 0;
 }
 
 static bool scope_file_matches(const char* scope_file, size_t scope_len,

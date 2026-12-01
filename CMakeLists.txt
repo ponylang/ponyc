@@ -1064,6 +1064,13 @@ else()
             -DTEST_SRC=${CMAKE_SOURCE_DIR}/test/midbehavior-gc
             -P ${CMAKE_SOURCE_DIR}/cmake/RunMidbehaviorGC.cmake)
 
+    add_test(NAME output-file-links
+        COMMAND ${CMAKE_COMMAND}
+            -DPONYC=$<TARGET_FILE:ponyc>
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunOutputFileLinks.cmake)
+    set_tests_properties(output-file-links PROPERTIES LABELS ci-core)
+
     add_test(NAME full-program-runner-rejects-broken-config
         COMMAND ${CMAKE_COMMAND}
             -DRUNNER=${_full_program_runner}

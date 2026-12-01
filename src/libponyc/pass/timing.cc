@@ -1,5 +1,6 @@
 #include "timing.h"
 #include "pony_version.h"
+#include "../../common/create_file.h"
 
 #include "llvm_config_begin.h"
 
@@ -8,9 +9,11 @@
 
 #include "llvm_config_end.h"
 
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -121,11 +124,13 @@ bool pass_timers_set_json(pass_timers_t* t, const char* path)
   // Prove the path is writable now, so a typo costs nothing instead of a whole
   // build, then close and remove the probe: holding it open until the report
   // would leave it behind if the build were interrupted.
-  FILE* probe = fopen(t->json_tmp.c_str(), "w");
+  FILE* probe = pony_create_file(t->json_tmp.c_str(), 0666, PONY_CREATE_TEXT);
 
   if(probe == nullptr)
   {
-    fprintf(stderr, "ponyc: cannot write pass-timings JSON file '%s'\n", path);
+    fprintf(stderr,
+      "ponyc: cannot write pass-timings JSON file '%s': can't create '%s': "
+      "%s\n", path, t->json_tmp.c_str(), strerror(errno));
     return false;
   }
 
@@ -358,12 +363,13 @@ static bool write_json(pass_timers_t* t)
 {
   // Built beside the target and renamed over it at the end, so a reader never
   // sees a half-written file and a failure here leaves the previous one intact.
-  FILE* f = fopen(t->json_tmp.c_str(), "w");
+  FILE* f = pony_create_file(t->json_tmp.c_str(), 0666, PONY_CREATE_TEXT);
 
   if(f == nullptr)
   {
-    fprintf(stderr, "ponyc: cannot write pass-timings JSON file '%s'\n",
-      t->json_path.c_str());
+    fprintf(stderr,
+      "ponyc: cannot write pass-timings JSON file '%s': can't create '%s': "
+      "%s\n", t->json_path.c_str(), t->json_tmp.c_str(), strerror(errno));
     return false;
   }
 
@@ -428,18 +434,30 @@ static bool write_json(pass_timers_t* t)
   fprintf(f, "\n  ]\n}\n");
 
   // A write can fail after a successful open (full disk, quota, I/O error).
+  // Later calls can overwrite a failed fprintf's errno, so only fclose's is
+  // reported.
   bool failed = (ferror(f) != 0);
+  int close_errno = 0;
 
   if(fclose(f) != 0)
+  {
     failed = true;
+    close_errno = errno;
+  }
 
   if(!failed && !replace_file(t->json_tmp.c_str(), t->json_path.c_str()))
     failed = true;
 
   if(failed)
   {
-    fprintf(stderr, "ponyc: failed to write pass-timings JSON file '%s'\n",
-      t->json_path.c_str());
+    if(close_errno != 0)
+      fprintf(stderr,
+        "ponyc: failed to write pass-timings JSON file '%s': %s\n",
+        t->json_path.c_str(), strerror(close_errno));
+    else
+      fprintf(stderr, "ponyc: failed to write pass-timings JSON file '%s'\n",
+        t->json_path.c_str());
+
     remove(t->json_tmp.c_str());
     return false;
   }

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <cerrno>
 #include <platform.h>
 
 #include <codegen/codegen.h>
@@ -165,7 +166,7 @@ TEST_F(GenMutateTest, WriteInfoEmptyMutants)
   std::string tmpdir = make_temp_dir();
   ASSERT_FALSE(tmpdir.empty());
 
-  EXPECT_TRUE(mutate_write_info(&state, tmpdir.c_str(), "testbin"));
+  EXPECT_EQ(0, mutate_write_info(&state, tmpdir.c_str(), "testbin"));
 
   std::string path = make_path(tmpdir, "testbin.mutants.json");
   std::ifstream f(path);
@@ -186,6 +187,23 @@ TEST_F(GenMutateTest, WriteInfoEmptyMutants)
 }
 
 
+// A failed open must come back as its errno value, so the caller can say why.
+TEST_F(GenMutateTest, WriteInfoReportsWhyTheOpenFailed)
+{
+  mutate_init(&state);
+
+  std::string tmpdir = make_temp_dir();
+  ASSERT_FALSE(tmpdir.empty());
+
+  std::string missing = make_path(tmpdir, "missing");
+  std::string path = make_path(missing, "testbin.mutants.json");
+
+  EXPECT_EQ(ENOENT, mutate_write_info_to(&state, path.c_str(), "testbin"));
+
+  remove_temp_dir(tmpdir);
+}
+
+
 TEST_F(GenMutateTest, WriteInfoEscapesSpecialChars)
 {
   mutate_init(&state);
@@ -197,7 +215,7 @@ TEST_F(GenMutateTest, WriteInfoEscapesSpecialChars)
   std::string tmpdir = make_temp_dir();
   ASSERT_FALSE(tmpdir.empty());
 
-  EXPECT_TRUE(mutate_write_info(&state, tmpdir.c_str(), "test"));
+  EXPECT_EQ(0, mutate_write_info(&state, tmpdir.c_str(), "test"));
 
   std::string path = make_path(tmpdir, "test.mutants.json");
   std::ifstream f(path);
@@ -235,7 +253,7 @@ TEST_F(GenMutateTest, WriteInfoWithMutantRecords)
   std::string tmpdir = make_temp_dir();
   ASSERT_FALSE(tmpdir.empty());
 
-  EXPECT_TRUE(mutate_write_info(&state, tmpdir.c_str(), "mybin"));
+  EXPECT_EQ(0, mutate_write_info(&state, tmpdir.c_str(), "mybin"));
 
   std::string path = make_path(tmpdir, "mybin.mutants.json");
   std::ifstream f(path);
@@ -273,7 +291,7 @@ TEST_F(GenMutateTest, WriteInfoHandlesLongStrings)
   std::string tmpdir = make_temp_dir();
   ASSERT_FALSE(tmpdir.empty());
 
-  EXPECT_TRUE(mutate_write_info(&state, tmpdir.c_str(), "test"));
+  EXPECT_EQ(0, mutate_write_info(&state, tmpdir.c_str(), "test"));
 
   std::string path = make_path(tmpdir, "test.mutants.json");
   std::ifstream f(path);
@@ -6337,7 +6355,7 @@ TEST_F(GenMutateTest, MonomorphSharedJson)
   mutate_find_or_record(&state, nullptr, false,
     "concrete.pony", 8, 4, 5, "uoi", "result", "neg", nullptr);
   std::string tmpdir = make_temp_dir();
-  ASSERT_TRUE(mutate_write_info(&state, tmpdir.c_str(), "test"));
+  ASSERT_EQ(0, mutate_write_info(&state, tmpdir.c_str(), "test"));
   std::string path = make_path(tmpdir, "test.mutants.json");
   std::ifstream f(path);
   std::string line;
