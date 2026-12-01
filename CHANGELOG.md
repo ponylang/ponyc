@@ -102,6 +102,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Move a boxed number to the stack when a match tests it ([PR #6832](https://github.com/ponylang/ponyc/pull/6832))
 - Fix compiler crash on a method chain on a literal number ([PR #6833](https://github.com/ponylang/ponyc/pull/6833))
 - Fix `FilePath.mkdtemp` hanging when it can't create the directory ([PR #6843](https://github.com/ponylang/ponyc/pull/6843))
+- Fix a compiler optimization bug that could make a loop read the wrong object ([PR #6835](https://github.com/ponylang/ponyc/pull/6835))
 
 ### Added
 
