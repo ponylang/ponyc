@@ -1,4 +1,4 @@
-FROM fedora:44
+FROM fedora:45
 
 LABEL org.opencontainers.image.source="https://github.com/ponylang/ponyc"
 
