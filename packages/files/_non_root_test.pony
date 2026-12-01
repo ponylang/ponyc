@@ -142,6 +142,8 @@ class \nodoc\ iso _TestMkdtemp is UnitTest
     let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestMkdtemp.")?
     try
       h.assert_true(FileInfo(tmp)?.directory)
+    else
+      h.fail("couldn't get FileInfo for the new directory")
     then
       h.assert_true(tmp.remove())
     end
@@ -419,6 +421,8 @@ class \nodoc\ iso _TestDirectoryOpen is UnitTest
         h.assert_true(file.errno() is FileError)
         h.assert_false(file.valid())
       end
+    else
+      h.fail("couldn't get FileInfo for the new directory")
     then
       h.assert_true(tmp.remove())
     end
@@ -1045,6 +1049,8 @@ class \nodoc\ iso _TestFileCreateDirNotWriteable is _NonRootTest
           h.assert_false(file.valid())
           h.assert_true(file.writeable)
           h.assert_is[FileErrNo](file.errno(), FilePermissionDenied)
+        else
+          h.fail("couldn't make a path for the new file")
         then
           mode.owner_write = true
           mode.owner_exec = true
