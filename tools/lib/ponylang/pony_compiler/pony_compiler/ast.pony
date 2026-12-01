@@ -1,7 +1,7 @@
 // use "debug"
 use "collections"
 
-use @ast_blank[_AST](id: TokenId)
+use @ast_blank[Pointer[_AST] val](id: TokenId)
 
 // allocate a new
 use @ast_new[Pointer[_AST] val](t: _Token, id: TokenId)
@@ -25,7 +25,7 @@ use @ast_nice_name[Pointer[U8] val](ast: Pointer[_AST] box)
 use @ast_type[Pointer[_AST] val](ast: Pointer[_AST] box)
 use @ast_print_type[Pointer[U8] val](
   ast: Pointer[_AST] box, strtab: Pointer[_StrTable] tag)
-use @ast_print[Pointer[U8] val](ast: Pointer[_AST] box, width: USize)
+use @ast_print[None](ast: Pointer[_AST] box, width: USize)
 // mark the given AST as having its own scope
 // use @ast_scope[None](ast: _AST ref)
 use @ast_get[Pointer[_AST] val](

@@ -12,7 +12,7 @@ use @token_int[NullablePointer[_LexIntT]](token: _Token)
 // token
 use @token_source[NullablePointer[_Source]](token: _Token)
 use @token_print[Pointer[U8] ref](token: _Token)
-use @token_id_desc[Pointer[U8] ref](token: _Token)
+use @token_id_desc[Pointer[U8] ref](id: TokenId)
 use @token_line_number[USize](token: _Token)
 use @token_line_position[USize](token: _Token)
 

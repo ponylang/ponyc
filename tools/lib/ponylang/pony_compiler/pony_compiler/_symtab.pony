@@ -6,7 +6,7 @@ use @symtab_add[Bool](
   symtab: Pointer[_Symtab] ref,
   name: Pointer[U8] tag,
   def: Pointer[_AST] box,
-  status: NullablePointer[SymStatus],
+  status: I32,
   strtab: Pointer[_StrTable] tag)
 use @symtab_find[Pointer[_AST] val](
   symtab: Pointer[_Symtab] box,
@@ -26,7 +26,7 @@ use @symtab_put[NullablePointer[_Symbol]](
   symtab: Pointer[_Symtab] ref,
   entry: NullablePointer[_Symbol])
 use @symtab_putindex[None](
-  symtab: Pointer[_Symbol] ref,
+  symtab: Pointer[_Symtab] ref,
   entry: NullablePointer[_Symbol],
   index: USize)
 use @symtab_size[USize](
@@ -49,7 +49,7 @@ struct _Symbol
   """
   let name: Pointer[U8] val = name.create()
   let def: Pointer[_AST] val = def.create()
-  let status: SymStatus = status.create()
+  embed status: SymStatus = SymStatus
   let branch_count: USize = 0
 
 struct _Symtab
@@ -86,12 +86,12 @@ primitive SymStati
   """
   fun none(): I32 => 0
   fun nocase(): I32 => 1
-  fun defined(): I32 => 3
-  fun undefined(): I32 => 4
-  fun consumed(): I32 => 5
-  fun consumed_same_expr(): I32 => 6
-  fun ffidecl(): I32 => 7
-  fun err(): I32 => 8
+  fun defined(): I32 => 2
+  fun undefined(): I32 => 3
+  fun consumed(): I32 => 4
+  fun consumed_same_expr(): I32 => 5
+  fun ffidecl(): I32 => 6
+  fun err(): I32 => 7
 
 class ref SymbolTable
   """
