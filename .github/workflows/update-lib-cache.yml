@@ -111,7 +111,7 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - image: ghcr.io/ponylang/ponyc-ci-x86-64-unknown-linux-fedora44-builder:20261016
+          - image: ghcr.io/ponylang/ponyc-ci-x86-64-unknown-linux-fedora45-builder:20261201
           - image: ghcr.io/ponylang/ponyc-ci-cross-riscv64:20260913
 
     name: ${{ matrix.image }}

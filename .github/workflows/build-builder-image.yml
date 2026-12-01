@@ -18,7 +18,7 @@ on:
           - ubuntu26.04-builder-with-openssl-1.1.1w
           - ubuntu26.04-builder-with-openssl-3.6.5
           - ubuntu26.04-builder-with-openssl-4.0.3
-          - x86-64-unknown-linux-fedora44-builder
+          - x86-64-unknown-linux-fedora45-builder
           - x86-64-unknown-linux-ubuntu24.04-builder
       ref:
         description: "Git ref to check out (default: triggering ref)"
@@ -295,11 +295,11 @@ jobs:
       - name: Build and push
         run: bash .ci-dockerfiles/ubuntu26.04-builder-with-openssl-4.0.3/build-and-push.bash
 
-  x86-64-unknown-linux-fedora44-builder:
-    if: ${{ github.event.inputs.builder-name == 'x86-64-unknown-linux-fedora44-builder' }}
+  x86-64-unknown-linux-fedora45-builder:
+    if: ${{ github.event.inputs.builder-name == 'x86-64-unknown-linux-fedora45-builder' }}
     runs-on: ubuntu-latest
 
-    name: x86-64-unknown-linux-fedora44-builder
+    name: x86-64-unknown-linux-fedora45-builder
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
@@ -319,7 +319,7 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push
-        run: bash .ci-dockerfiles/x86-64-unknown-linux-fedora44-builder/build-and-push.bash
+        run: bash .ci-dockerfiles/x86-64-unknown-linux-fedora45-builder/build-and-push.bash
 
   x86-64-unknown-linux-ubuntu24_04-builder:
     if: ${{ github.event.inputs.builder-name == 'x86-64-unknown-linux-ubuntu24.04-builder' }}
