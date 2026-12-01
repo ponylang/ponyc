@@ -7032,6 +7032,152 @@ TEST_F(GenMutateCodegenTest, MutationSelectorKeepsSignatureDefaultsSeparate)
 }
 
 
+// A mutation annotation on a method without a body applies to that
+// signature's own default argument, which a call through the trait or
+// interface type uses. Line 8 is the unannotated control.
+TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureDefaults)
+{
+  const char* src =
+    "trait OnlyT\n"
+    "  fun \\mutate_only(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "trait ExceptT\n"
+    "  fun \\mutate_except(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "trait NoneT\n"
+    "  fun \\nomutate\\ f(x: U64 = U64(5) + 1): U64\n"
+    "trait PlainT\n"
+    "  fun f(x: U64 = U64(5) + 1): U64\n"
+    "interface OnlyI\n"
+    "  fun \\mutate_only(uoi)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "primitive Impl is (OnlyT & ExceptT & NoneT & PlainT)\n"
+    "  fun f(x: U64 = U64(7) + 2): U64 =>\n"
+    "    x + 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: OnlyT val = Impl; a.f()\n"
+    "    let b: ExceptT val = Impl; b.f()\n"
+    "    let c: NoneT val = Impl; c.f()\n"
+    "    let d: PlainT val = Impl; d.f()\n"
+    "    let e: OnlyI val = Impl; e.f()\n"
+    "    Impl.f()\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
+  EXPECT_EQ(count_category_at_file("", 4, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "uoi"), 0u);
+  EXPECT_EQ(count_category_at_file("", 6, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 6, "uoi"), 0u);
+  EXPECT_GT(count_category_at_file("", 8, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 8, "uoi"), 0u);
+  EXPECT_EQ(count_category_at_file("", 10, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 10, "uoi"), 0u);
+  // Impl's own default and body.
+  EXPECT_GT(count_category_at_file("", 12, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 12, "uoi"), 0u);
+  EXPECT_GT(count_category_at_file("", 13, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 13, "uoi"), 0u);
+}
+
+
+TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessBehaviorDefault)
+{
+  const char* src =
+    "interface tag Recv\n"
+    "  be \\mutate_only(aor)\\ go(x: U64 = U64(5) + 1)\n"
+    "interface tag Plain\n"
+    "  be go(x: U64 = U64(5) + 1)\n"
+    "actor Impl\n"
+    "  be go(x: U64 = 0) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Recv = Impl; r.go()\n"
+    "    let p: Plain = Impl; p.go()\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "uoi"), 0u);
+}
+
+
+// A selector on a signature without a body applies only to that signature's
+// default, which a call through Sig uses. The body and default that Body
+// supplies keep both aor and ror mutants. Each order of Sig and Body in the
+// `is` list gets its own program, so a count from one order can't satisfy an
+// assertion for the other.
+static std::string bodiless_selector_order_src(const char* provides)
+{
+  return std::string(
+    "trait Sig\n"
+    "  fun \\mutate_only(ror)\\ f(x: Bool = (U64(5) + 1) > 2): Bool\n"
+    "trait Body\n"
+    "  fun f(x: Bool = (U64(5) + 1) > 2): Bool =>\n"
+    "    x and ((U64(1) + 2) > 1)\n"
+    "primitive P is ") + provides + "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()\n"
+    "    let s: Sig val = P; s.f()\n";
+}
+
+TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureSigFirst)
+{
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_ROR;
+  DO(test_compile(bodiless_selector_order_src("(Sig & Body)").c_str(), "ir"));
+
+  EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 2, "ror"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "ror"), 0u);
+  EXPECT_GT(count_category_at_file("", 5, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 5, "ror"), 0u);
+}
+
+TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureBodyFirst)
+{
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_ROR;
+  DO(test_compile(bodiless_selector_order_src("(Body & Sig)").c_str(), "ir"));
+
+  EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 2, "ror"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "ror"), 0u);
+  EXPECT_GT(count_category_at_file("", 5, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 5, "ror"), 0u);
+}
+
+// A trait that provides Sig without redeclaring f keeps Sig's selector on
+// Sig's default, for a call through that trait.
+TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureThroughSubtrait)
+{
+  const char* src =
+    "trait Sig\n"
+    "  fun \\mutate_only(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "trait Sub is Sig\n"
+    "primitive Impl is Sub\n"
+    "  fun f(x: U64 = 0): U64 => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Sub val = Impl; s.f()\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_UOI;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
+}
+
+
 TEST_F(GenMutateCodegenTest, MutationSelectorCategoryListsAreSets)
 {
   const char* src =

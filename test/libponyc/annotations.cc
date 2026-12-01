@@ -320,7 +320,16 @@ TEST_F(AnnotationsTest, MutationSelectorPlacements)
     "interface I\n"
     "  fun \\mutate_only(aor)\\ defaulted() => None\n"
     "struct \\nomutate, nomutate\\ S\n"
-    "struct \\mutate_except(vcr)\\ Selected\n";
+    "struct \\mutate_except(vcr)\\ Selected\n"
+    "trait Bodiless\n"
+    "  fun \\mutate_only(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "  be \\mutate_except(cr)\\ b(x: U64 = U64(5) + 1)\n"
+    "  new \\mutate_only(aor, uoi)\\ create(x: U64 = U64(5) + 1)\n"
+    "  fun \\nomutate\\ g(x: U64 = U64(5) + 1): U64\n"
+    "interface IBodiless\n"
+    "  fun \\mutate_except(aor)\\ f(x: U64 = U64(5) + 1): U64\n"
+    "  be \\mutate_only(uoi)\\ b(x: U64 = U64(5) + 1)\n"
+    "  new \\mutate_except(aor)\\ create(x: U64 = U64(5) + 1)\n";
 
   TEST_COMPILE(src, "traits");
 
@@ -343,7 +352,10 @@ TEST_F(AnnotationsTest, MutationSelectorArgumentAndPlacementErrors)
     "  fun \\inline(aor)\\ inline_id() => None\n"
     "trait \\mutate_only(aor)\\ T\n"
     "  fun \\mutate_except(aor)\\ signature()\n"
-    "  fun invalid() => if \\mutate_only(aor)\\ true then None end\n";
+    "  fun invalid() => if \\mutate_only(aor)\\ true then None end\n"
+    "interface \\mutate_except(aor)\\ I\n"
+    "primitive P\n"
+    "  fun obj(): Any => object \\mutate_only(aor)\\ end\n";
 
   const char* errs[] = {
     "'mutate_only' requires a list of mutation categories",
@@ -355,14 +367,64 @@ TEST_F(AnnotationsTest, MutationSelectorArgumentAndPlacementErrors)
     "'mutate_only' cannot appear with another mutation annotation",
     "annotation 'custom' does not accept an argument",
     "'inline' annotation argument must be an integer",
-    "'mutate_only' can only appear on a concrete type or a method with a body",
-    "'mutate_except' can only appear on a concrete type or a method with a "
-      "body",
-    "'mutate_only' can only appear on a concrete type or a method with a body",
+    "'mutate_only' can only appear on a concrete type or a method",
+    "'mutate_only' can only appear on a concrete type or a method",
+    "'mutate_except' can only appear on a concrete type or a method",
+    "'mutate_only' can only appear on a concrete type or a method",
     NULL
   };
 
   DO(test_expected_errors(src, "syntax", errs));
+}
+
+TEST_F(AnnotationsTest, MutationSelectorValidatesBodilessSignatures)
+{
+  const char* src =
+    "trait T\n"
+    "  fun \\mutate_only\\ a()\n"
+    "  fun \\mutate_except(aor, unknown)\\ b()\n"
+    "  be \\mutate_only(aor), nomutate\\ c()\n"
+    "interface I\n"
+    "  new \\nomutate, mutate_except(cr)\\ d()\n";
+
+  const char* errs[] = {
+    "'mutate_only' requires a list of mutation categories",
+    "unknown mutation category 'unknown'",
+    "'mutate_only' cannot appear with another mutation annotation",
+    "'mutate_except' cannot appear with another mutation annotation",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+TEST_F(AnnotationsTest, MutationSelectorOnConcreteMethodWithoutBody)
+{
+  const char* src =
+    "class C\n"
+    "  fun \\mutate_only(aor)\\ f(): None\n";
+
+  const char* errs[] = {"class function must specify body", NULL};
+
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+// A type's mutation limit doesn't apply to a selector on a signature without
+// a body that the type inherits. The (Sig & Donor) order is left out: it
+// reports a false limit error, tracked in
+// https://github.com/ponylang/ponyc/discussions/6763.
+TEST_F(AnnotationsTest, MutationSelectorOnBodilessSignatureIgnoresTypeLimit)
+{
+  const char* src =
+    "trait Sig\n"
+    "  fun \\mutate_only(aor)\\ check(x: U64 = U64(5) + 1): Bool\n"
+    "trait Donor\n"
+    "  fun check(x: U64 = U64(5) + 1): Bool => (x + 1) > 5\n"
+    "primitive \\mutate_only(ror)\\ DonorFirst is (Donor & Sig)\n"
+    "primitive \\mutate_only(ror)\\ Local is Sig\n"
+    "  fun check(x: U64 = U64(5) + 1): Bool => (x + 1) > 5\n";
+
+  TEST_COMPILE(src, "traits");
 }
 
 TEST_F(AnnotationsTest, MutationSelectorRejectsEmptyList)
