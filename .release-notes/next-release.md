@@ -1510,3 +1510,7 @@ In an optimized build, a loop that keeps an earlier iteration's object in a fiel
 
 The debug info for a default argument gave the caller's file with the default argument's line number. When the default was declared in a different file from the call, debuggers showed a line that doesn't exist or an unrelated line, and you couldn't set a breakpoint on the default where it's written. Debuggers now show the file and line where the default argument is written, and a breakpoint there stops in the default argument's code.
 
+## Fix a default argument overwriting a caller's local of the same name
+
+When a default argument declared a local with the same name as a local in the calling method, the default argument's code wrote to the calling method's local. That local held the wrong value after the call, or the program could crash when the two locals had different types. The default argument's local is now separate from the calling method's local. The same fix covers a `then` clause on a `try` that declared a local with the same name as one in the `try` body or `else` clause, which could crash the program.
+
