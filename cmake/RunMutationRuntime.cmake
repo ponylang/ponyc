@@ -2,7 +2,9 @@
 #
 # Compiles a Pony program with --mutate, runs it without PONY_MUTANT_ID
 # (expecting exit 0), finds the add->sub mutant from the test source in the
-# JSON, and runs again with that ID set (expecting exit 1).
+# JSON, and runs again with that ID set (expecting exit 1). On POSIX, it also
+# runs the program under umask 002 and checks that other users can't write the
+# coverage file.
 #
 # Args (passed with -D): COMPILER, OUTPUT, TEST_SRC.
 
@@ -50,6 +52,34 @@ if(_cov_size LESS 12)
     message(FATAL_ERROR ".coverage file too small (${_cov_size} bytes)")
 endif()
 message(STATUS "coverage file exists (${_cov_size} bytes)")
+
+# Under a umask that lets the group write, the runtime still creates the
+# coverage file writable only by its owner, because pony-mutate rejects a
+# coverage file that other users can write.
+if(NOT WIN32)
+    file(REMOVE "${_cov}")
+    execute_process(
+        COMMAND sh -c "umask 002; exec \"$0\" --ponynoscale --ponymaxthreads=1"
+            "${_bin}"
+        RESULT_VARIABLE _rc
+        TIMEOUT 30
+    )
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "umask 002 run exited ${_rc}, expected 0")
+    endif()
+    if(NOT EXISTS "${_cov}")
+        message(FATAL_ERROR "no .coverage file after the umask 002 run")
+    endif()
+    execute_process(
+        COMMAND find "${_cov}" ( -perm -020 -o -perm -002 )
+        OUTPUT_VARIABLE _writable
+        RESULT_VARIABLE _rc
+    )
+    if(NOT _rc EQUAL 0 OR NOT _writable STREQUAL "")
+        message(FATAL_ERROR
+            "coverage file can be written by other users: ${_writable}")
+    endif()
+endif()
 
 # Find the add->sub mutant from the test file using grep.
 execute_process(

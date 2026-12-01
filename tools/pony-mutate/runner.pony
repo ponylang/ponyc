@@ -4,11 +4,14 @@ use "files"
 use "process"
 use "time"
 
+use @_unlink[I32](path: Pointer[U8] tag) if windows
+use @unlink[I32](path: Pointer[U8] tag) if not windows
+
 actor Runner
   """
   Runs mutation tests: baseline first, then mutants in parallel with
-  configurable concurrency. When a coverage file exists, mutants whose
-  coverage counter was zero during the baseline are skipped.
+  configurable concurrency. When the baseline writes a coverage file, mutants
+  whose coverage counter was zero during the baseline are skipped.
   """
   let _env: Env
   let _binary_path: FilePath
@@ -29,6 +32,7 @@ actor Runner
   var _completed: USize = 0
   var _active: USize = 0
   var _baseline_ns: U64 = 0
+  var _old_coverage_left: Bool = false
   var _workers: Array[_Worker tag]
 
   new create(
@@ -72,8 +76,21 @@ actor Runner
     end
 
   fun ref _run_baseline() =>
-    // Remove any stale coverage file so only data from this baseline is used.
-    FilePath(FileAuth(_env.root), _binary_path.path + ".coverage").remove()
+    // Remove any old coverage file, so only data from this baseline is used.
+    // Use unlink, not FilePath.remove, which empties a directory at the name.
+    let cov_path: String val = _binary_path.path + ".coverage"
+    ifdef windows then
+      @_unlink(cov_path.cstring())
+    else
+      @unlink(cov_path.cstring())
+    end
+    _old_coverage_left =
+      try
+        FileInfo(FilePath(FileAuth(_env.root), cov_path))?
+        true
+      else
+        false
+      end
 
     let notifier = _BaselineNotify(this, Time.nanos())
     let vars = _strip_mutant_id(_base_vars)
@@ -112,12 +129,18 @@ actor Runner
       "Baseline passed (" + _format_duration(duration_ns) + ")")
 
     let cov_path: String val = _binary_path.path + ".coverage"
-    let auth = FileAuth(_env.root)
-    match \exhaustive\ CoverageFile.read(cov_path, auth)
-    | (let counters: Array[U64] val, CoverageOk) =>
-      _filter_by_coverage(counters)
-    | (let msg: String val, CoverageError) =>
-      _env.err.print("warning: " + msg + " (running all mutants)")
+
+    if _old_coverage_left then
+      _env.err.print("warning: cannot remove old coverage file " + cov_path +
+        " (running all mutants)")
+    else
+      let auth = FileAuth(_env.root)
+      match \exhaustive\ CoverageFile.read(cov_path, auth)
+      | (let counters: Array[U64] val, CoverageOk) =>
+        _filter_by_coverage(counters)
+      | (let msg: String val, CoverageError) =>
+        _env.err.print("warning: " + msg + " (running all mutants)")
+      end
     end
 
     _start_mutants()

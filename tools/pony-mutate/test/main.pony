@@ -20,6 +20,14 @@ actor \nodoc\ Main is TestList
     test(_TestMutantOutcomeEq)
     test(_TestMutantOutcomeNotEq)
 
+    // CoverageFile.read
+    test(_TestCoverageFileReadsRegularFile)
+    test(_TestCoverageFileRejectsMissingFile)
+    test(_TestCoverageFileRejectsSymlink)
+    test(_TestCoverageFileRejectsHardLink)
+    test(_TestCoverageFileRejectsFifo)
+    test(_TestCoverageFileRejectsWritableByOthers)
+
     // InfoFile.filter
     test(_TestInfoFileFilterNoFilters)
     test(_TestInfoFileFilterByOperator)
