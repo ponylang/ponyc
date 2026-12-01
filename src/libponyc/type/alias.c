@@ -327,6 +327,40 @@ ast_t* alias(ast_t* type, pass_opt_t* opt)
   return NULL;
 }
 
+// Whether an intersection's members have compatible capabilities: every
+// pair of members must be compatible, and so must the members of each
+// member that is a type alias of an intersection. `is_compat_type` on an
+// aliased intersection compares each of its members with the other
+// argument, not those members with each other.
+static bool isect_compatible(ast_t* isect, pass_opt_t* opt)
+{
+  for(ast_t* a = ast_child(isect); a != NULL; a = ast_sibling(a))
+  {
+    if(ast_id(a) == TK_TYPEALIASREF)
+    {
+      ast_t* unfolded = typealias_unfold(a);
+
+      if(unfolded != NULL)
+      {
+        bool ok = (ast_id(unfolded) != TK_ISECTTYPE) ||
+          isect_compatible(unfolded, opt);
+        ast_free_unattached(unfolded);
+
+        if(!ok)
+          return false;
+      }
+    }
+
+    for(ast_t* b = ast_sibling(a); b != NULL; b = ast_sibling(b))
+    {
+      if(!is_compat_type(a, b, opt))
+        return false;
+    }
+  }
+
+  return true;
+}
+
 ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
   pass_opt_t* opt)
 {
@@ -363,12 +397,8 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
       // for intersection-only:
       // check compatibility, since we can't have a variable
       // which consists of incompatible caps
-      ast_t* first = ast_child(type);
-      ast_t* second = ast_sibling(first);
-      if (!is_compat_type(first, second, opt))
-      {
+      if(!isect_compatible(type, opt))
         return NULL;
-      }
     }
     // fall-through
     case TK_UNIONTYPE:
