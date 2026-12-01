@@ -498,7 +498,32 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
     "}\n"
     "#endif\n");
 
-  fclose(fp);
+  // Later calls can overwrite the errno of a failed write, so only fclose's is
+  // reported.
+  bool write_failed = (ferror(fp) != 0);
+  int close_errno = 0;
+
+  if(fclose(fp) != 0)
+  {
+    write_failed = true;
+    close_errno = errno;
+  }
+
+  if(close_errno != 0)
+  {
+    errorf(opt->check.errors, NULL, "couldn't write export header to %s: %s",
+      header_path, strerror(close_errno));
+    remove(header_path);
+    return false;
+  }
+
+  if(write_failed)
+  {
+    errorf(opt->check.errors, NULL, "couldn't write export header to %s",
+      header_path);
+    remove(header_path);
+    return false;
+  }
 
   if(opt->verbosity >= VERBOSITY_INFO)
     fprintf(stderr, " Export header: %s\n", header_path);
