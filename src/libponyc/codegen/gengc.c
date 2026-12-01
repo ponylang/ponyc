@@ -149,7 +149,8 @@ static bool contains_local_in_scope(compile_t* c, ast_t* ast)
     case TK_LET:
     case TK_VAR:
     case TK_MATCH_CAPTURE:
-      return c == NULL || codegen_getlocal(c, ast_name(ast_child(ast))) != NULL;
+      return c == NULL ||
+        codegen_getlocal_declared(c, ast_name(ast_child(ast)), ast) != NULL;
     default: {}
   }
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
@@ -424,14 +425,14 @@ static LLVMValueRef entry_alloca(compile_t* c, LLVMTypeRef type,
 }
 
 static bool add_root(compile_t* c, root_site_t position, const char* name,
-  ast_t* type, stack_root_t** roots)
+  ast_t* decl, ast_t* type, stack_root_t** roots)
 {
   root_need_t need = root_need(c, type);
   bool eligible = need != ROOT_UNTRACEABLE;
   if(need == ROOT_NEEDED)
   {
     gc_use_t* use = get_use(position.liveness, name);
-    LLVMValueRef slot = codegen_getlocal(c, name);
+    LLVMValueRef slot = codegen_getlocal_declared(c, name, decl);
     eligible = slot != NULL &&
       (use == NULL || use->first_consume > position.statement);
     if(eligible && use != NULL && use->last_mention >= position.statement)
@@ -452,9 +453,9 @@ static bool add_decl(compile_t* c, root_site_t position, ast_t* decl,
   stack_root_t** roots)
 {
   ast_t* id = ast_child(decl);
-  ast_t* type = ast_id(decl) == TK_PARAM ? ast_childidx(decl, 1) :
-    ast_type(id);
-  return add_root(c, position, ast_name(id),
+  bool param = ast_id(decl) == TK_PARAM;
+  ast_t* type = param ? ast_childidx(decl, 1) : ast_type(id);
+  return add_root(c, position, ast_name(id), param ? NULL : decl,
     deferred_reify(c->frame->reify, type, c->opt), roots);
 }
 
@@ -524,7 +525,8 @@ static bool collect_roots(compile_t* c, ast_t* site, bool loop_poll,
   gc_liveness_t* live = method_liveness(c, f);
   root_site_t position = {live, get_statement(live, through)->index};
   if(f->gc_receiver != NULL &&
-    !add_root(c, position, c->str_this, ast_dup(f->gc_receiver), roots))
+    !add_root(c, position, c->str_this, NULL, ast_dup(f->gc_receiver),
+      roots))
     return false;
   ast_t* params = ast_childidx(method, 3);
   for(ast_t* param = ast_child(params); param != NULL;

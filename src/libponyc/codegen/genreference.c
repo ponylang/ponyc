@@ -253,7 +253,7 @@ LLVMValueRef gen_localdecl(compile_t* c, ast_t* ast)
   // If this local has already been generated, don't create another copy. This
   // can happen when the same ast node is generated more than once, such as
   // the condition block of a while expression.
-  LLVMValueRef value = codegen_getlocal(c, name);
+  LLVMValueRef value = codegen_getlocal_declared(c, name, ast);
 
   if(value != NULL)
     return GEN_NOVALUE;
@@ -276,7 +276,7 @@ LLVMValueRef gen_localdecl(compile_t* c, ast_t* ast)
   LLVMValueRef alloc = LLVMBuildAlloca(c->builder, c_t->mem_type, name);
 
   // Store the alloca to use when we reference this local.
-  codegen_setlocal(c, name, alloc);
+  codegen_setlocal(c, name, alloc, ast);
 
   LLVMMetadataRef file = codegen_difile(c);
   LLVMMetadataRef scope = codegen_discope(c);

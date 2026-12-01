@@ -348,7 +348,19 @@ void codegen_debugloc(compile_t* c, ast_t* ast);
 
 LLVMValueRef codegen_getlocal(compile_t* c, const char* name);
 
-void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca);
+/** The alloca for the visible local named name that decl declared, or NULL if
+ * there is none. A same-named local from another declaration, such as the
+ * caller's local when decl is in a default argument, does not match. A NULL
+ * decl finds a parameter or the receiver.
+ */
+LLVMValueRef codegen_getlocal_declared(compile_t* c, const char* name,
+  ast_t* decl);
+
+/** Record alloca as the local named name in the current scope. decl is the
+ * declaration that made it, or NULL for a parameter or the receiver.
+ */
+void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca,
+  ast_t* decl);
 
 LLVMValueRef codegen_ctx(compile_t* c);
 

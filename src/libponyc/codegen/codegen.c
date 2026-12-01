@@ -33,6 +33,7 @@ struct compile_local_t
 {
   const char* name;
   LLVMValueRef alloca;
+  ast_t* decl;
   bool alive;
 };
 
@@ -1766,7 +1767,10 @@ void codegen_popscope(compile_t* c)
   pop_frame(c);
 }
 
-void codegen_local_lifetime_start(compile_t* c, const char* name)
+// The visible local named name. With match_decl, only one that decl declared;
+// otherwise the nearest.
+static compile_local_t* find_local(compile_t* c, const char* name,
+  bool match_decl, ast_t* decl)
 {
   compile_frame_t* frame = c->frame;
 
@@ -1778,43 +1782,37 @@ void codegen_local_lifetime_start(compile_t* c, const char* name)
   {
     compile_local_t* p = compile_locals_get(&frame->locals, &k, &index);
 
-    if(p != NULL && !p->alive)
-    {
-      gencall_lifetime_start(c, p->alloca);
-      p->alive = true;
-      return;
-    }
+    if((p != NULL) && (!match_decl || (p->decl == decl)))
+      return p;
 
     if(frame->is_function)
-      return;
+      return NULL;
 
     frame = frame->prev;
+  }
+
+  return NULL;
+}
+
+void codegen_local_lifetime_start(compile_t* c, const char* name)
+{
+  compile_local_t* p = find_local(c, name, false, NULL);
+
+  if((p != NULL) && !p->alive)
+  {
+    gencall_lifetime_start(c, p->alloca);
+    p->alive = true;
   }
 }
 
 void codegen_local_lifetime_end(compile_t* c, const char* name)
 {
-  compile_frame_t* frame = c->frame;
+  compile_local_t* p = find_local(c, name, false, NULL);
 
-  compile_local_t k;
-  k.name = name;
-  size_t index = HASHMAP_UNKNOWN;
-
-  while(frame != NULL)
+  if((p != NULL) && p->alive)
   {
-    compile_local_t* p = compile_locals_get(&frame->locals, &k, &index);
-
-    if(p != NULL && p->alive)
-    {
-      gencall_lifetime_end(c, p->alloca);
-      p->alive = false;
-      return;
-    }
-
-    if(frame->is_function)
-      return;
-
-    frame = frame->prev;
+    gencall_lifetime_end(c, p->alloca);
+    p->alive = false;
   }
 }
 
@@ -1905,33 +1903,37 @@ void codegen_debugloc(compile_t* c, ast_t* ast)
 
 LLVMValueRef codegen_getlocal(compile_t* c, const char* name)
 {
-  compile_frame_t* frame = c->frame;
+  compile_local_t* p = find_local(c, name, false, NULL);
 
+  if(p == NULL)
+    return NULL;
+
+  return p->alloca;
+}
+
+LLVMValueRef codegen_getlocal_declared(compile_t* c, const char* name,
+  ast_t* decl)
+{
+  compile_local_t* p = find_local(c, name, true, decl);
+
+  if(p == NULL)
+    return NULL;
+
+  return p->alloca;
+}
+
+void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca,
+  ast_t* decl)
+{
   compile_local_t k;
   k.name = name;
   size_t index = HASHMAP_UNKNOWN;
+  pony_assert(compile_locals_get(&c->frame->locals, &k, &index) == NULL);
 
-  while(frame != NULL)
-  {
-    compile_local_t* p = compile_locals_get(&frame->locals, &k, &index);
-
-    if(p != NULL)
-      return p->alloca;
-
-    if(frame->is_function)
-      return NULL;
-
-    frame = frame->prev;
-  }
-
-  return NULL;
-}
-
-void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca)
-{
   compile_local_t* p = POOL_ALLOC(compile_local_t);
   p->name = name;
   p->alloca = alloca;
+  p->decl = decl;
   p->alive = false;
 
   compile_locals_put(&c->frame->locals, p);
