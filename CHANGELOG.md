@@ -108,6 +108,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix ponyc writing through a link at some of its output file names ([PR #6876](https://github.com/ponylang/ponyc/pull/6876))
 - Fix compiler crash when a function returns a parameter whose type can't be consumed ([PR #6879](https://github.com/ponylang/ponyc/pull/6879))
 - Fix a generic method's own type parameter used as its class's type argument ([PR #6886](https://github.com/ponylang/ponyc/pull/6886))
+- Fix ponyc not reporting a failed write of a C export header ([PR #6887](https://github.com/ponylang/ponyc/pull/6887))
 
 ### Added
 
