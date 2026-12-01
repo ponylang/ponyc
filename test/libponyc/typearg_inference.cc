@@ -513,13 +513,50 @@ TEST_F(TypeArgInferenceTest, M1_NoArgument)
     "  new create(env: Env) =>\n"
     "    Bar.foo(where b = U8(1))\n";
 
-  TEST_ERRORS_1(src, "could not infer the type arguments");
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "no argument was given for any parameter whose type could determine "
+      "'A'",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
 TEST_F(TypeArgInferenceTest, M1_Dependent)
 {
-  // The only argument mentioning A is a lambda — antecedent-dependent,
-  // so inference has no evidence for A.
+  // The only argument for a parameter that mentions A is an array literal,
+  // whose type is inferred from the parameter, so it can't determine A.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val](a: Array[A] val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo([U8(1); U8(2)])\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "this argument cannot determine 'A'",
+    "its type is inferred from the parameter",
+    "with the type argument written, this argument's type comes from the "
+      "parameter",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_NoEvidence_Lambda)
+{
+  // From issue #6730. The lambda's type is an anonymous class that doesn't
+  // provide the parameter's lambda type, so it has no type to take A from.
   const char* src =
     "primitive Bar\n"
     "  fun foo[A: Any val](f: {(A): A} val) => None\n"
@@ -528,7 +565,240 @@ TEST_F(TypeArgInferenceTest, M1_Dependent)
     "  new create(env: Env) =>\n"
     "    Bar.foo({(x: U8): U8 => x})\n";
 
-  TEST_ERRORS_1(src, "could not infer the type arguments");
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument, "
+      "{(U8): U8} val^",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+
+  // The second frame points at the argument, not at the call.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  errormsg_t* arg_frame = e->frame->frame;
+  ASSERT_NE((void*)NULL, arg_frame);
+  EXPECT_EQ((size_t)5, arg_frame->line);
+  EXPECT_EQ((size_t)13, arg_frame->pos);
+}
+
+TEST_F(TypeArgInferenceTest, M1_NoEvidence_StructuralInterface)
+{
+  // From issue #6730. MyBox has Box[U8]'s methods but doesn't provide Box,
+  // so its type has no Box[...] to take A from.
+  const char* src =
+    "interface Box[A: Any val]\n"
+    "  fun get(): A\n"
+
+    "class val MyBox\n"
+    "  fun get(): U8 => 1\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any val](b: Box[A] val): A => b.get()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(MyBox)\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument, MyBox iso^",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_NoEvidence_UnrelatedType)
+{
+  // From issue #6730.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val](a: Array[A] val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String = \"hi\"\n"
+    "    Bar.foo(s)\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument, String val",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_NoEvidence_ThenNonBindableParam)
+{
+  // A later parameter that mentions A only where no argument can determine
+  // it doesn't replace the reason from the argument that gave no evidence.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val](a: Array[A] val, b: (A | None) = None) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String = \"hi\"\n"
+    "    Bar.foo(s)\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument, String val",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_NoEvidence_ThenBindableParamWithoutArgument)
+{
+  // A later parameter that could determine A, but has no argument, doesn't
+  // replace the reason from the argument that gave no evidence.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val](a: Array[A] val,\n"
+    "    b: Array[A] val = recover val Array[A] end) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String = \"hi\"\n"
+    "    Bar.foo(s)\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could not be determined from the type of this argument, String val",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_Literal_ThenNoEvidence)
+{
+  // A literal argument for A before an argument that gave no evidence is
+  // still reported as the only argument that could have determined A.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val](b: A, a: Array[A] val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String = \"hi\"\n"
+    "    Bar.foo(1, s)\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could only be determined by this argument",
+    "a literal has no type of its own until the parameter type is known",
+    "give the literal a type, as in 'U8(1)'",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_NoEvidence_ThenLiteral)
+{
+  // A literal argument for A after an argument that gave no evidence is
+  // reported as the only argument that could have determined A.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val](a: Array[A] val, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String = \"hi\"\n"
+    "    Bar.foo(s, 1)\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' could only be determined by this argument",
+    "a literal has no type of its own until the parameter type is known",
+    "give the literal a type, as in 'U8(1)'",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_NotBindable)
+{
+  // A is mentioned by a parameter's type only inside a union, where no
+  // argument can determine it.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val, B: Any val](a: ((A | None), Array[B] val)) =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Array[U8] val = recover val Array[U8] end\n"
+    "    Bar.foo((None, x))\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "'A' is mentioned by the type of a parameter of 'foo', but only where no "
+      "argument can determine it",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, M1_NotBindable_ThenBindableWithoutArgument)
+{
+  // A is first mentioned only where no argument can determine it; a later
+  // parameter that could determine A has no argument, so the reason is a
+  // missing argument. The argument for `c` determines only B, so it must not
+  // be blamed for A.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any val, B: Any val](a: (A | None),\n"
+    "    b: Array[A] val = recover val Array[A] end, c: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(None where c = U8(1))\n";
+
+  const char* errs[] = {"could not infer the type arguments of 'foo'", NULL};
+  const char* frame0[] = {
+    "type parameter 'A' could not be determined",
+    "no argument was given for any parameter whose type could determine "
+      "'A'",
+    "write the type arguments explicitly",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
 TEST_F(TypeArgInferenceTest, M1_DefaultUndecided)

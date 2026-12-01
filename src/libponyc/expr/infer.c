@@ -15,7 +15,9 @@
 typedef enum
 {
   REASON_NO_POSITION,
+  REASON_NOT_BINDABLE,
   REASON_NO_ARGUMENT,
+  REASON_NO_EVIDENCE,
   REASON_LITERAL_ONLY,
   REASON_UNTYPED_ARG,
   REASON_DEPENDENT,
@@ -920,10 +922,22 @@ static void report_unbound(pass_opt_t* opt, ast_t* error_at,
         "no argument can determine '%s'", tp_name);
       break;
 
+    case REASON_NOT_BINDABLE:
+      ast_error_continue(opt->check.errors, tp,
+        "'%s' is mentioned by the type of a parameter of '%s', but only where "
+        "no argument can determine it", tp_name, callee_name);
+      break;
+
     case REASON_NO_ARGUMENT:
       ast_error_continue(opt->check.errors, error_at,
-        "no argument was given for any parameter whose type mentions '%s'",
-        tp_name);
+        "no argument was given for any parameter whose type could determine "
+        "'%s'", tp_name);
+      break;
+
+    case REASON_NO_EVIDENCE:
+      ast_error_continue(opt->check.errors, rec->unbound.anchor,
+        "'%s' could not be determined from the type of this argument, %s",
+        tp_name, ast_print_type(ast_type(rec->unbound.anchor), opt->strtab));
       break;
 
     case REASON_LITERAL_ONLY:
@@ -1064,12 +1078,18 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
       if(bindable_position_one(p_type, tp_node))
       {
-        if(records[i].unbound.reason == REASON_NO_POSITION)
+        if((records[i].unbound.reason == REASON_NO_POSITION) ||
+          (records[i].unbound.reason == REASON_NOT_BINDABLE))
         {
           // Upgrade to at least NO_ARGUMENT.
           if(type_mentions_one_typeparam(p_type, tp_node))
             records[i].unbound.reason = REASON_NO_ARGUMENT;
         }
+      }
+      else if((records[i].unbound.reason == REASON_NO_POSITION) &&
+        type_mentions_one_typeparam(p_type, tp_node))
+      {
+        records[i].unbound.reason = REASON_NOT_BINDABLE;
       }
 
       tp_node = ast_sibling(tp_node);
@@ -1158,6 +1178,22 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     }
 
     collect_evidence(records, typeparams, other_typeparams, p_type, arg, opt);
+
+    // When this argument's parameter type has a type parameter at a bindable
+    // position, but the argument's type gave no evidence for it, the argument
+    // is the reason the type parameter is undetermined, not a missing one.
+    tp_node = ast_child(typeparams);
+    for(size_t i = 0; i < tp_count; i++)
+    {
+      if((records[i].state == REC_UNBOUND) &&
+        (records[i].unbound.reason == REASON_NO_ARGUMENT) &&
+        bindable_position_one(p_type, tp_node))
+      {
+        records[i].unbound.reason = REASON_NO_EVIDENCE;
+        records[i].unbound.anchor = arg;
+      }
+      tp_node = ast_sibling(tp_node);
+    }
 
     param = ast_sibling(param);
     arg = ast_sibling(arg);
