@@ -1107,7 +1107,7 @@ static const char* resolve_sysroot(compile_t* c, const char* sys_triple,
 static int write_lines(const std::string& path,
   const std::vector<std::string>& lines)
 {
-  FILE* f = pony_create_file(path.c_str(), 0600, PONY_CREATE_TEXT);
+  FILE* f = ponyint_create_file(path.c_str(), 0600, PONY_CREATE_TEXT);
   if(f == NULL)
     return (errno != 0) ? errno : -1;
 
@@ -2350,7 +2350,7 @@ static bool spawn_ponylink(compile_t* c, const char* file_exe,
   }
 
   std::string args_path = std::string(file_exe) + ".lldargs";
-  FILE* args_file = pony_create_file(args_path.c_str(), 0600,
+  FILE* args_file = ponyint_create_file(args_path.c_str(), 0600,
     PONY_CREATE_TEXT);
   if(args_file == NULL)
   {

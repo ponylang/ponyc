@@ -37,7 +37,7 @@ static bool write_module_bitcode(compile_t* c, Module& mod,
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Writing %s\n", file_bc);
 
-  int fd = pony_create_file_fd(file_bc, 0666, PONY_CREATE_BINARY);
+  int fd = ponyint_create_file_fd(file_bc, 0666, PONY_CREATE_BINARY);
 
   if(fd == -1)
   {

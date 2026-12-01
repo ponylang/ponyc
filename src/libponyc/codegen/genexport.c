@@ -363,7 +363,7 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
     return false;
   }
 
-  FILE* fp = pony_create_file(header_path, 0666, PONY_CREATE_TEXT);
+  FILE* fp = ponyint_create_file(header_path, 0666, PONY_CREATE_TEXT);
 
   if(fp == NULL)
   {
