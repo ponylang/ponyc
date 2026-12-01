@@ -112,6 +112,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix ponyc deleting files outside the output directory on macOS ([PR #6854](https://github.com/ponylang/ponyc/pull/6854))
 - Fix type argument inference errors that described the wrong cause ([PR #6891](https://github.com/ponylang/ponyc/pull/6891))
 - Check `\noalloc\` methods in default release builds ([PR #6861](https://github.com/ponylang/ponyc/pull/6861))
+- Reject intersections of incompatible capabilities regardless of member order ([PR #6894](https://github.com/ponylang/ponyc/pull/6894))
 
 ### Added
 
