@@ -22,6 +22,10 @@ PONY_API int32_t ponyint_win_process_kill(size_t hProcess);
 
 PONY_API int32_t ponyint_wnohang();
 
+PONY_API int32_t ponyint_child_fd_limit();
+
+PONY_API int32_t ponyint_child_close_fds(uint32_t err_fd, int32_t fd_limit);
+
 #ifdef PLATFORM_IS_LINUX
 
 PONY_API int32_t ponyint_pidfd_open(int32_t pid);

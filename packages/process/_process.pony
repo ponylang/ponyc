@@ -3,6 +3,8 @@ use "files"
 use @pony_os_errno[I32]()
 use @ponyint_wnohang[I32]() if posix
 use @ponyint_pidfd_open[I32](pid: I32) if linux
+use @ponyint_child_fd_limit[I32]()
+use @ponyint_child_close_fds[I32](err_fd: U32, fd_limit: I32)
 use @ponyint_win_process_create[USize](appname: Pointer[U8] tag,
   cmdline: Pointer[U8] tag, environ: Pointer[U8] tag, wdir: Pointer[U8] tag,
   stdin_fd: U32, stdout_fd: U32, stderr_fd: U32,
@@ -209,10 +211,12 @@ class _ProcessPosix is _Process
     stdout_far_fd: U32,
     stderr_far_fd: U32) ?
   =>
-    // Prepare argp and envp ahead of fork() as it's not safe to allocate in
-    // the child after fork() is called.
+    // Prepare argp, envp and fd_limit ahead of fork(): after fork() the child
+    // may only make async-signal-safe calls, so it can't allocate or call
+    // getrlimit.
     let argp = _make_argv(args)
     let envp = _make_argv(vars)
+    let fd_limit = @ponyint_child_fd_limit()
     // Fork the child process, handling errors and the child fork case.
     pid = @fork()
     match pid
@@ -226,7 +230,8 @@ class _ProcessPosix is _Process
         err_far_fd,
         stdin_far_fd,
         stdout_far_fd,
-        stderr_far_fd)
+        stderr_far_fd,
+        fd_limit)
     end
 
     // Parent. Open the child's exit source. On Linux that is a pidfd; a
@@ -271,19 +276,23 @@ class _ProcessPosix is _Process
     err_far_fd: U32,
     stdin_far_fd: U32,
     stdout_far_fd: U32,
-    stderr_far_fd: U32)
+    stderr_far_fd: U32,
+    fd_limit: I32)
   =>
     """
     We are now in the child process. We redirect STDIN, STDOUT and STDERR
     to their pipes and execute the command. The command is executed via
     execve which does not return on success, and the text, data, bss, and
     stack of the calling process are overwritten by that of the program
-    loaded. We've set the FD_CLOEXEC flag on all file descriptors to ensure
-    that they are all closed automatically once @execve gets called.
+    loaded. The program inherits only STDIN, STDOUT and STDERR.
     """
     _dup2(stdin_far_fd, _STDINFILENO())   // redirect stdin
     _dup2(stdout_far_fd, _STDOUTFILENO()) // redirect stdout
     _dup2(stderr_far_fd, _STDERRFILENO()) // redirect stderr
+
+    if @ponyint_child_close_fds(err_far_fd, fd_limit) < 0 then
+      @_exit(I32(-1))
+    end
 
     var step: U8 = _StepChdir()
 

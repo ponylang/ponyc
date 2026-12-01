@@ -12,6 +12,12 @@ The child's exit is detected from a native per-platform event, not from its
 output pipes closing, so a child that leaves another process holding its
 stdout or stderr open is still reported as exited promptly.
 
+The child gets only its STDIN, STDOUT and STDERR. It doesn't inherit the
+files, sockets or other handles that your program has open, including ones
+that your program inherited itself. On a system where the runtime can neither
+close descriptors by range nor list them, a descriptor numbered at or above
+the soft limit on open files can still reach the child.
+
 ## Example program
 
 The following program will spawn an external program and write to its

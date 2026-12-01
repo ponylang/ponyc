@@ -5,18 +5,279 @@ PONY_EXTERN_C_BEGIN
 
 #ifdef PLATFORM_IS_POSIX_BASED
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
+#include <unistd.h>
+
+#ifdef PLATFORM_IS_MACOSX
+#  include <libproc.h>
+#endif
+
+#ifdef PLATFORM_IS_LINUX
+#  include <linux/magic.h>
+#  include <sys/syscall.h>
+#  include <sys/vfs.h>
+// Like SYS_pidfd_open below: older glibc headers don't map the kernel's
+// __NR_close_range to SYS_close_range.
+#  if !defined(SYS_close_range) && defined(__NR_close_range)
+#    define SYS_close_range __NR_close_range
+#  endif
+#endif
 
 PONY_API int32_t ponyint_wnohang() {
   return WNOHANG;
 }
+
+/**
+ * Returns fd_limit, the bound to pass to ponyint_child_close_fds. fd_limit is
+ * the soft limit on open descriptors (RLIMIT_NOFILE), capped as below. Call it
+ * before fork, because getrlimit is not async-signal-safe.
+ *
+ * Where ponyint_child_close_fds has to close descriptors one by one, its cost
+ * grows with fd_limit, and descriptors at or above fd_limit stay open. Outside
+ * macOS, fd_limit is capped at 2^20, because a soft limit near 2^30 would make
+ * each spawn take minutes. On macOS the function returns a finite soft limit
+ * uncapped, because the kernel already bounds it by kern.maxfilesperproc, and
+ * returns OPEN_MAX for an unlimited one.
+ */
+PONY_API int32_t ponyint_child_fd_limit()
+{
+#ifdef PLATFORM_IS_MACOSX
+  const rlim_t cap = OPEN_MAX;
+  const bool cap_finite_limits = false;
+#else
+  const rlim_t cap = 1 << 20;
+  const bool cap_finite_limits = true;
+#endif
+  struct rlimit rl;
+
+  if(getrlimit(RLIMIT_NOFILE, &rl) != 0)
+    return (int32_t)cap;
+
+  if((rl.rlim_cur == RLIM_INFINITY) || (rl.rlim_cur > INT32_MAX))
+    return (int32_t)cap;
+
+  if(cap_finite_limits && (rl.rlim_cur > cap))
+    return (int32_t)cap;
+
+  return (int32_t)rl.rlim_cur;
+}
+
+// close_listed_fds stops after this many passes over the list, so a list that
+// keeps showing descriptors to close can't make it run forever.
+#define CLOSE_LISTED_MAX_PASSES 64
+
+#ifdef PLATFORM_IS_LINUX
+struct pony_linux_dirent64
+{
+  uint64_t d_ino;
+  int64_t d_off;
+  unsigned short d_reclen;
+  unsigned char d_type;
+  char d_name[];
+};
+
+// Closes each open descriptor from 3 up except keep, as listed in
+// /proc/self/fd. After a pass over the list that closed a descriptor, it reads
+// the list again from the start, in case closing during the read made it skip
+// an entry. It stops after a pass that closes nothing. A descriptor whose
+// close() fails with EBADF stays open and doesn't count as closed. Returns
+// false if it can't read the list, if /proc isn't procfs, or if pass
+// CLOSE_LISTED_MAX_PASSES still closed a descriptor.
+static bool close_listed_fds(int keep)
+{
+  int dir_fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+  if(dir_fd < 0)
+    return false;
+
+  struct statfs fs;
+
+  if((fstatfs(dir_fd, &fs) != 0) || (fs.f_type != PROC_SUPER_MAGIC))
+  {
+    close(dir_fd);
+    return false;
+  }
+
+  uint64_t buf[256];
+
+  for(int pass = 0; pass < CLOSE_LISTED_MAX_PASSES; pass++)
+  {
+    bool closed = false;
+
+    if(lseek(dir_fd, 0, SEEK_SET) != 0)
+    {
+      close(dir_fd);
+      return false;
+    }
+
+    while(true)
+    {
+      long n = syscall(SYS_getdents64, dir_fd, buf, sizeof(buf));
+
+      if(n < 0)
+      {
+        close(dir_fd);
+        return false;
+      }
+
+      if(n == 0)
+        break;
+
+      long offset = 0;
+
+      while(offset < n)
+      {
+        struct pony_linux_dirent64* entry =
+          (struct pony_linux_dirent64*)((char*)buf + offset);
+        offset += entry->d_reclen;
+
+        int fd = 0;
+        const char* c = entry->d_name;
+
+        if(*c == '\0')
+          continue;
+
+        while((*c >= '0') && (*c <= '9'))
+        {
+          fd = (fd * 10) + (*c - '0');
+          c++;
+        }
+
+        if((*c != '\0') || (fd < 3) || (fd == keep) || (fd == dir_fd))
+          continue;
+
+        // On Linux close() releases the descriptor unless it fails with
+        // EBADF.
+        if((close(fd) == 0) || (errno != EBADF))
+          closed = true;
+      }
+    }
+
+    if(!closed)
+    {
+      close(dir_fd);
+      return true;
+    }
+  }
+
+  close(dir_fd);
+  return false;
+}
+#endif
+
+#ifdef PLATFORM_IS_MACOSX
+// Closes each open descriptor from 3 up except keep, as listed by
+// proc_pidinfo. Apple doesn't document proc_pidinfo as async-signal-safe. It
+// wraps the proc_info system call and doesn't allocate. Each pass lists the
+// descriptors that are still open, so a list too long for the buffer shrinks
+// with each pass. A descriptor whose close() fails with EBADF stays open and
+// doesn't count as closed. It stops after a pass that closes nothing. Returns
+// false if it can't list the descriptors, or if pass CLOSE_LISTED_MAX_PASSES
+// still closed a descriptor.
+static bool close_listed_fds(int keep)
+{
+  struct proc_fdinfo fds[512];
+  pid_t pid = getpid();
+
+  for(int pass = 0; pass < CLOSE_LISTED_MAX_PASSES; pass++)
+  {
+    int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, sizeof(fds));
+
+    if(bytes <= 0)
+      return false;
+
+    int count = bytes / (int)PROC_PIDLISTFD_SIZE;
+    bool closed = false;
+
+    for(int i = 0; i < count; i++)
+    {
+      int fd = fds[i].proc_fd;
+
+      if((fd < 3) || (fd == keep))
+        continue;
+
+      if((close(fd) == 0) || (errno != EBADF))
+        closed = true;
+    }
+
+    if(!closed)
+      return true;
+  }
+
+  return false;
+}
+#endif
+
+// Closes every descriptor from 3 up except keep.
+static void close_fds_except(int keep, int32_t fd_limit)
+{
+  // The first descriptor above keep that needs closing.
+  const int above = (keep >= 3) ? (keep + 1) : 3;
+
+#if defined(PLATFORM_IS_BSD)
+  (void)fd_limit;
+
+  for(int fd = 3; fd < keep; fd++)
+    close(fd);
+
+  closefrom(above);
+#else
+#  if defined(PLATFORM_IS_LINUX) && defined(SYS_close_range)
+  bool closed_low = (keep <= 3) ||
+    (syscall(SYS_close_range, 3U, (unsigned int)(keep - 1), 0) == 0);
+
+  if(closed_low &&
+    (syscall(SYS_close_range, (unsigned int)above, ~0U, 0) == 0))
+    return;
+#  endif
+
+#  if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_MACOSX)
+  if(close_listed_fds(keep))
+    return;
+#  endif
+
+  for(int fd = 3; fd < fd_limit; fd++)
+  {
+    if(fd != keep)
+      close(fd);
+  }
+#endif
+}
+
+/**
+ * Runs in the child between fork and execve, so it makes only system calls
+ * and doesn't allocate or take locks. On macOS it also calls proc_pidinfo,
+ * which Apple doesn't document as async-signal-safe (see close_listed_fds). It
+ * sets close-on-exec on the error pipe err_fd whether or not the caller set
+ * it, and closes every other descriptor from 3 up. Where it has to close descriptors one by one, it stops
+ * at fd_limit (see ponyint_child_fd_limit). The program that execve starts
+ * then inherits only stdin, stdout and stderr. Returns 0, or -1 if it can't
+ * set close-on-exec on err_fd.
+ *
+ * Don't move the error pipe to a fixed number. Until execve, the child runs
+ * the runtime's signal handlers, and they can write to descriptors that the
+ * parent opened. On Linux, signal_handler in asio/epoll.c writes to an
+ * eventfd. If the error pipe got that eventfd's number, a signal would write
+ * into the error pipe, and the parent would report a chdir or execve failure
+ * that didn't happen.
+ */
+PONY_API int32_t ponyint_child_close_fds(uint32_t err_fd, int32_t fd_limit)
+{
+  const int keep = (int)err_fd;
+
+  if(fcntl(keep, F_SETFD, FD_CLOEXEC) < 0)
+    return -1;
+
+  close_fds_except(keep, fd_limit);
+  return 0;
+}
 #endif
 
 #ifdef PLATFORM_IS_LINUX
-
-#include <errno.h>
-#include <unistd.h>
-#include <sys/syscall.h>
 
 // glibc < 2.30 does not map __NR_pidfd_open to SYS_pidfd_open in
 // <bits/syscall.h>, even when the kernel headers define the __NR_ number.
@@ -36,6 +297,8 @@ PONY_API int32_t ponyint_pidfd_open(int32_t pid) {
 #endif
 
 #ifdef PLATFORM_IS_WINDOWS
+
+#include "../mem/pool.h"
 
 
 
@@ -103,28 +366,62 @@ PONY_API size_t ponyint_win_process_create(
     uint32_t* error_code,
     char** error_message)
 {
-    STARTUPINFO si;
+    STARTUPINFOEXA si;
     ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    si.hStdInput = (HANDLE) _get_osfhandle(stdin_fd);
-    si.hStdOutput = (HANDLE) _get_osfhandle(stdout_fd);
-    si.hStdError = (HANDLE) _get_osfhandle(stderr_fd);
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = (HANDLE) _get_osfhandle(stdin_fd);
+    si.StartupInfo.hStdOutput = (HANDLE) _get_osfhandle(stdout_fd);
+    si.StartupInfo.hStdError = (HANDLE) _get_osfhandle(stderr_fd);
+
+    // The child inherits only these three handles. Without
+    // PROC_THREAD_ATTRIBUTE_HANDLE_LIST, it inherits every inheritable handle
+    // the program has open.
+    HANDLE inherit[3] = {
+        si.StartupInfo.hStdInput,
+        si.StartupInfo.hStdOutput,
+        si.StartupInfo.hStdError
+    };
+
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    const SIZE_T attr_alloc_size = attr_size;
+    si.lpAttributeList =
+        (LPPROC_THREAD_ATTRIBUTE_LIST)ponyint_pool_alloc_size(attr_alloc_size);
+
+    BOOL success =
+        InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size);
+    bool initialized = success;
+
+    if (success) {
+        success = UpdateProcThreadAttribute(si.lpAttributeList, 0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof(inherit), NULL,
+            NULL);
+    }
 
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
 
-    BOOL success = CreateProcess(
-        appname,
-        cmdline,     // command line
-        NULL,        // process security attributes
-        NULL,        // primary thread security attributes
-        TRUE,        // handles are inherited
-        0,           // creation flags
-        envp,        // environment to use
-        wdir,        // current directory of the process
-        &si,         // STARTUPINFO pointer
-        &pi);        // receives PROCESS_INFORMATION
+    if (success) {
+        success = CreateProcessA(
+            appname,
+            cmdline,     // command line
+            NULL,        // process security attributes
+            NULL,        // primary thread security attributes
+            TRUE,        // inherit the handles in the attribute list
+            EXTENDED_STARTUPINFO_PRESENT, // creation flags
+            envp,        // environment to use
+            wdir,        // current directory of the process
+            &si.StartupInfo, // STARTUPINFOEXA pointer
+            &pi);        // receives PROCESS_INFORMATION
+    }
+
+    DWORD last_error = success ? 0 : GetLastError();
+
+    if (initialized)
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+
+    ponyint_pool_free_size(attr_alloc_size, si.lpAttributeList);
 
     if (success) {
         // Close the thread handle now as we don't need access to it
@@ -132,7 +429,7 @@ PONY_API size_t ponyint_win_process_create(
         *error_code = 0;
         return (size_t) pi.hProcess;
     } else {
-        *error_code = GetLastError();
+        *error_code = last_error;
         FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER
             | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
             NULL, *error_code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),

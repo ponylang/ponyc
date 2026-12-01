@@ -30,6 +30,10 @@ actor \nodoc\ Main is TestList
     test(_TestLongRunningChild)
     test(_TestKillLongRunningChild)
     test(_TestWaitingOnClosedProcessTwice)
+    // the child inherits only its std handles
+    test(_TestChildDoesNotInheritOpenDescriptor)
+    test(_TestChildHasOnlyStdDescriptors)
+    test(_TestWindowsFileRemovableWhileChildRuns)
     // exit detected independent of the child's pipes
     test(_TestGrandchildDoesNotBlockExit)
     test(_TestWindowsGrandchildDoesNotBlockExit)
@@ -213,6 +217,293 @@ class \nodoc\ iso _TestStdinStdout is UnitTest
       h.long_test(30_000_000_000)
     else
       h.fail("Could not create FilePath!")
+    end
+
+class \nodoc\ iso _TestChildDoesNotInheritOpenDescriptor is UnitTest
+  """
+  #6760 on POSIX. The test makes a pipe without close-on-exec, and a second
+  copy of its write end at descriptor 200 or above, so that one copy is below
+  the process package's own pipes and one is above them. It starts a shell
+  while both copies are open. Then it closes its own copies of the write end
+  and writes a line to the shell's stdin. The shell reads that line and prints
+  "ready", so the test reads from the pipe's read end only after it closed its
+  own copies. The read returns end-of-file only if the shell doesn't hold a
+  copy of the write end.
+  """
+  var _read_fd: I32 = -1
+
+  fun name(): String => "process/child-does-not-inherit-open-descriptor"
+  fun exclusion_group(): String => "process-monitor"
+
+  fun ref apply(h: TestHelper) ? =>
+    ifdef posix then
+      let file_auth = FileAuth(h.env.root)
+      let sleep = _SleepPath(_PathResolver(h.env.vars, file_auth))?
+      var fds: (U32, U32) = (0, 0)
+      if @pipe(addressof fds) < 0 then
+        h.fail("couldn't make a pipe")
+        return
+      end
+      (let read_fd, let write_fd) = fds
+      _read_fd = read_fd.i32()
+      if @fcntl(read_fd, _FSETFL(), _ONONBLOCK()) < 0 then
+        @close(write_fd)
+        h.fail("couldn't make the read end non-blocking")
+        return
+      end
+      let high_write_fd = @fcntl(write_fd, _FDUPFD(), I32(200))
+      if high_write_fd < 0 then
+        @close(write_fd)
+        h.fail("couldn't copy the write end to a high descriptor")
+        return
+      end
+
+      let notifier =
+        object iso is ProcessNotify
+          var _checked: Bool = false
+
+          fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+            if not _checked then
+              _checked = true
+              ifdef posix then
+                var byte: U8 = 0
+                let n = @read(read_fd, addressof byte, USize(1))
+                h.assert_eq[ISize](
+                  0,
+                  n,
+                  "the child holds a copy of the pipe's write end")
+              end
+              process.dispose()
+            end
+
+          fun ref failed(process: ProcessMonitor ref, err: ProcessError) =>
+            h.fail("failed: " + err.string())
+            h.complete(false)
+
+          fun ref dispose(process: ProcessMonitor ref,
+            child_exit_status: ProcessExitStatus)
+          =>
+            // process.dispose() above sends SIGTERM. Any other exit means
+            // the shell or sleep ended early, so the read could have seen
+            // end-of-file even with a leaked copy.
+            match child_exit_status
+            | Signaled(Sig.term()) => h.complete(true)
+            else
+              h.fail("expected Signaled(SIGTERM), got " +
+                child_exit_status.string())
+              h.complete(false)
+            end
+        end
+
+      let process_auth = StartProcessAuth(h.env.root)
+      let backpressure_auth = ApplyReleaseBackpressureAuth(h.env.root)
+      let path = FilePath(file_auth, "/bin/sh")
+      let args: Array[String] val =
+        ["sh"; "-c"; "read line; echo ready; exec \"$1\" 10"; "sh"; sleep]
+      let vars: Array[String] val = ["HOME=/"; "PATH=/bin"]
+
+      match \exhaustive\ StartProcess(
+        process_auth,
+        backpressure_auth,
+        consume notifier,
+        path,
+        args,
+        vars)
+      | let pm: ProcessMonitor =>
+        @close(write_fd)
+        @close(high_write_fd.u32())
+        pm.write("go\n")
+        pm.done_writing()
+        h.dispose_when_done(pm)
+      | let err: ProcessError =>
+        @close(write_fd)
+        @close(high_write_fd.u32())
+        h.fail("StartProcess failed: " + err.string())
+        h.complete(false)
+      end
+      h.long_test(10_000_000_000)
+    else
+      // posix-only.
+      h.complete(true)
+    end
+
+  fun ref tear_down(h: TestHelper) =>
+    if _read_fd >= 0 then
+      @close(_read_fd.u32())
+      _read_fd = -1
+    end
+
+class \nodoc\ iso _TestChildHasOnlyStdDescriptors is UnitTest
+  """
+  #6760 on Linux and macOS. The test first copies stderr to a descriptor at
+  100 or above without close-on-exec, so the program has a descriptor that
+  could leak. Up to execve, the child also keeps the error pipe that reports a
+  failed chdir or execve, with close-on-exec set. The shell that the child
+  execs must have no open descriptor other than 0, 1, 2 and the descriptor 9
+  that it opens itself. The shell exits 2 if its listing of
+  /dev/fd doesn't include descriptor 9, so a /dev/fd that lists nothing can't
+  make the test pass. On the BSDs, /dev/fd can list fixed entries whether or
+  not they are open, so the test checks nothing there.
+  """
+  var _fd: I32 = -1
+
+  fun name(): String => "process/child-has-only-std-descriptors"
+  fun exclusion_group(): String => "process-monitor"
+
+  fun ref apply(h: TestHelper) =>
+    ifdef linux or osx then
+      _fd = @fcntl(U32(2), _FDUPFD(), I32(100))
+      if _fd < 0 then
+        h.fail("couldn't copy stderr to a high descriptor")
+        return
+      end
+
+      let notifier =
+        object iso is ProcessNotify
+          var _output: String = ""
+
+          fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+            _output = _output + String.from_array(consume data)
+
+          fun ref failed(process: ProcessMonitor ref, err: ProcessError) =>
+            h.fail("failed: " + err.string())
+            h.complete(false)
+
+          fun ref dispose(process: ProcessMonitor ref,
+            child_exit_status: ProcessExitStatus)
+          =>
+            match child_exit_status
+            | Exited(0) => h.complete(true)
+            | Exited(2) =>
+              h.fail("/dev/fd doesn't list the shell's open descriptors")
+              h.complete(false)
+            | Exited(3) =>
+              h.fail("the shell has descriptor " + _output +
+                ", other than 0, 1, 2 and 9")
+              h.complete(false)
+            else
+              h.fail("unexpected " + child_exit_status.string())
+              h.complete(false)
+            end
+        end
+
+      let process_auth = StartProcessAuth(h.env.root)
+      let backpressure_auth = ApplyReleaseBackpressureAuth(h.env.root)
+      let path = FilePath(FileAuth(h.env.root), "/bin/sh")
+      // Listing /dev/fd/* opens a descriptor for the listing itself. That
+      // descriptor is closed again before the loop runs, so `test -e` is
+      // false for it.
+      let script =
+        "exec 9</dev/null; seen=no; " +
+          "for f in /dev/fd/*; do n=\"${f##*/}\"; case \"$n\" in " +
+          "0|1|2) ;; 9) seen=yes ;; " +
+          "*) if test -e \"$f\"; then printf %s \"$n\"; exit 3; fi ;; " +
+          "esac; done; test \"$seen\" = yes || exit 2; exit 0"
+      let args: Array[String] val = ["sh"; "-c"; script]
+      let vars: Array[String] val = ["HOME=/"; "PATH=/bin"]
+
+      match \exhaustive\ StartProcess(
+        process_auth,
+        backpressure_auth,
+        consume notifier,
+        path,
+        args,
+        vars)
+      | let pm: ProcessMonitor =>
+        pm.done_writing()
+        h.dispose_when_done(pm)
+      | let err: ProcessError =>
+        h.fail("StartProcess failed: " + err.string())
+        h.complete(false)
+      end
+      h.long_test(10_000_000_000)
+    else
+      // See the docstring for the BSDs. Windows has no /dev/fd.
+      h.complete(true)
+    end
+
+  fun ref tear_down(h: TestHelper) =>
+    if _fd >= 0 then
+      @close(_fd.u32())
+      _fd = -1
+    end
+
+class \nodoc\ iso _TestWindowsFileRemovableWhileChildRuns is UnitTest
+  """
+  #6760 on Windows. The test starts a child while it has a file open, then
+  closes the file and removes its directory while the child still runs. The
+  removal must succeed: the child doesn't hold a copy of the file's handle.
+  """
+  var _tmp: (FilePath | None) = None
+
+  fun name(): String => "process/windows-file-removable-while-child-runs"
+  fun exclusion_group(): String => "process-monitor"
+
+  fun ref apply(h: TestHelper) ? =>
+    ifdef windows then
+      let file_auth = FileAuth(h.env.root)
+      let tmp = FilePath.mkdtemp(file_auth, "tmp.process-inherit.")?
+      _tmp = tmp
+
+      let notifier =
+        object iso is ProcessNotify
+          fun ref failed(process: ProcessMonitor ref, err: ProcessError) =>
+            h.fail("failed: " + err.string())
+            h.complete(false)
+
+          fun ref dispose(process: ProcessMonitor ref,
+            child_exit_status: ProcessExitStatus)
+          =>
+            match child_exit_status
+            | Exited(0) => h.complete(true)
+            else
+              h.fail("expected Exited(0), got " + child_exit_status.string())
+              h.complete(false)
+            end
+        end
+
+      let process_auth = StartProcessAuth(h.env.root)
+      let backpressure_auth = ApplyReleaseBackpressureAuth(h.env.root)
+      let path_resolver = _PathResolver(h.env.vars, file_auth)
+      let path = FilePath(file_auth, _SleepPath(path_resolver)?)
+      // The child runs for about five seconds, well past the removal below.
+      let args = _SleepArgs(6)
+      let vars: Array[String] val =
+        ["SystemRoot=C:\\Windows"; "PATH=C:\\Windows\\System32"]
+
+      with file = File(tmp.join("open-during-start")?) do
+        if not h.assert_is[FileErrNo](FileOK, file.errno(), "file opened") then
+          h.complete(false)
+          return
+        end
+        file.print("x")
+        match \exhaustive\ StartProcess(
+          process_auth,
+          backpressure_auth,
+          consume notifier,
+          path,
+          args,
+          vars)
+        | let pm: ProcessMonitor =>
+          pm.done_writing()
+          h.dispose_when_done(pm)
+        | let err: ProcessError =>
+          h.fail("StartProcess failed: " + err.string())
+          h.complete(false)
+          return
+        end
+      end
+
+      h.assert_true(tmp.remove(), "remove while the child runs")
+      h.long_test(30_000_000_000)
+    else
+      // Windows-only.
+      h.complete(true)
+    end
+
+  fun ref tear_down(h: TestHelper) =>
+    match _tmp
+    | let tmp: FilePath => tmp.remove()
     end
 
 class \nodoc\ iso _TestLongRunningChild is UnitTest
@@ -1116,6 +1407,9 @@ primitive \nodoc\ _PwdArgs
     else
       ["pwd"]
     end
+
+primitive \nodoc\ _FDUPFD
+  fun apply(): I32 => 0
 
 primitive \nodoc\ _SleepPath
   fun apply(path_resolver: _PathResolver): String ? =>
