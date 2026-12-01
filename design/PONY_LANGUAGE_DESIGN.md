@@ -8,6 +8,12 @@
 
 If a Pony program type checks on one supported platform, it must type check on every supported platform.
 
+### Foreign function interface (FFI)
+
+#### Using the FFI can violate Pony's safety guarantees
+
+A program that uses the FFI can violate any of Pony's safety guarantees. Make the FFI as safe to use as possible. Every use of the FFI in the standard library should be free of safety bugs. It should also behave as users expect Pony code to behave.
+
 ### Declarations
 
 #### Order doesn't change meaning
