@@ -1052,9 +1052,9 @@ def lldb_exit_code(output):
     """The engine's real exit code parsed from lldb --batch output ("Process N
     exited with status = M"), or None if it did not exit cleanly -- i.e. it
     crashed, lldb ran the on-crash backtrace and quit 1, and there is no
-    exit-status line (the backtrace is in `output`). Matches the lldb exit-code
-    extraction used when running tests under a debugger."""
-    match = re.search(r"Process \d+ exited with status = (\d+)", output)
+    exit-status line (the backtrace is in `output`). Windows lldb prints a
+    negative exit code as a negative number."""
+    match = re.search(r"Process \d+ exited with status = (-?\d+)", output)
     return int(match.group(1)) if match is not None else None
 
 

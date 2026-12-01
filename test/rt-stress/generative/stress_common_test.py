@@ -665,6 +665,9 @@ def test_lldb_exit_code():
     check("lldb_exit_code: conservation exit 1",
           common.lldb_exit_code(
               "Process 7 exited with status = 1 (0x00000001)") == 1)
+    check("lldb_exit_code: negative exit (Windows)",
+          common.lldb_exit_code(
+              "Process 1952 exited with status = -1 (0xffffffff)") == -1)
     # A crash leaves no exit-status line -> None; the caller treats None as a
     # crash (the backtrace is elsewhere in the captured output).
     check("lldb_exit_code: crash (no exit line) -> None",

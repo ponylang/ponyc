@@ -11,6 +11,8 @@
 # Run-time knob from the environment (default: none, run the binary directly):
 #   PONY_TEST_DEBUGGER  a debugger command, e.g. "lldb --batch ... --"
 
+include(${CMAKE_CURRENT_LIST_DIR}/LldbExitStatus.cmake)
+
 set(_run "${BIN}")
 if(ARGS)
     list(APPEND _run ${ARGS})
@@ -29,18 +31,14 @@ endif()
 # A debugger is instrumentation for a backtrace; it must not decide pass/fail.
 # The pinned Windows lldb (.ci-scripts/windows-install-deps.ps1) can crash on
 # its own exit with 0xc0000374 after the test binary exited cleanly, so its exit
-# code is unreliable. Under a debugger, capture the output and read the binary's
-# own status from the "Process N exited with status = N" line; if it is absent
-# the binary never ran, so keep the debugger's exit code. Without a debugger,
-# stream the output live and use the binary's real exit code.
+# code is unreliable. Under a debugger, capture the output and take the
+# binary's status from it. Without a debugger, stream the output live and use
+# the binary's real exit code.
 if(_debugger)
     execute_process(COMMAND ${_run} WORKING_DIRECTORY "${WORKDIR}"
         OUTPUT_VARIABLE _out ERROR_VARIABLE _errout
         ECHO_OUTPUT_VARIABLE ECHO_ERROR_VARIABLE RESULT_VARIABLE _rc)
-    if("${_out}${_errout}"
-       MATCHES "Process [0-9]+ exited with status = ([0-9]+)")
-        set(_rc "${CMAKE_MATCH_1}")
-    endif()
+    pony_lldb_exit_status("${_out}${_errout}" _rc)
 else()
     execute_process(COMMAND ${_run} WORKING_DIRECTORY "${WORKDIR}"
         RESULT_VARIABLE _rc)
