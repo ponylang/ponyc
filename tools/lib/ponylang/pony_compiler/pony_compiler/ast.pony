@@ -199,11 +199,11 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     @ast_has_annotation(raw, name.cstring(), strtab)
 
-  fun box _body_written_in_trait(): Bool =>
+  fun box _method_written_in_trait(): Bool =>
     """
-    Whether this node is a method a type inherited from a trait or interface:
-    its body was written in that trait or interface, not in the type that
-    holds it.
+    Whether this node is a method a type inherited from a trait or interface,
+    written there and not in the type that holds it: its body, or, for an
+    abstract method that a trait or interface takes, its signature.
     """
     match id()
     | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() =>
@@ -232,17 +232,20 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun box is_inherited_code(): Bool =>
     """
     Returns true if this node is a method a type gets from a trait or interface
-    it provides. Its body is the one written in the trait or interface, checked
-    there. The method gets that body only when compiling goes past the expr
-    pass, to `PassCompleteness` or later, and the passes before it reported no
-    errors. With a limit of `PassExpr`, the method has no body in a class,
-    actor, primitive or struct, and an unchecked copy of the body in a trait or
-    interface; with an earlier limit, it may have no body or an unchecked one.
+    it provides, and that is written there: its body, or, for an abstract
+    method that a trait or interface takes, its signature. It is checked in
+    the trait or interface where it is written. The method gets the checked
+    body or signature only when compiling goes past the expr pass, to
+    `PassCompleteness` or later, and the passes before it reported no errors.
+    With a limit of `PassExpr`, the method has no body in a class, actor,
+    primitive or struct, and an unchecked copy of its signature and any body
+    in a trait or interface; with an earlier limit, it may have no body or an
+    unchecked one.
     The nodes below it return false. `AST.visit` and `PositionIndex` skip such a
     node and everything below it; its text is visited in the trait or interface
     where it is written.
     """
-    has_annotation("ponyint_provided") or _body_written_in_trait()
+    has_annotation("ponyint_provided") or _method_written_in_trait()
 
   fun box get_print(): String val =>
     """

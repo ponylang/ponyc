@@ -34,6 +34,11 @@ trait G[A: Any val]
 class D is G[U8]
   new create() => None
 
+trait A0
+  fun a(x: U8 = 1): U8
+
+trait A1 is A0
+
 actor Main
   new create(env: Env) =>
     env.out.print(C.mk()().string())

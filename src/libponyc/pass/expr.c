@@ -662,7 +662,7 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
   if(options->check.expr_fatal)
     return AST_FATAL;
 
-  // A provided method's body is checked where it is written.
+  // A provided method is checked where it is written.
   if(is_provided_method(ast, options))
     return AST_IGNORE;
 

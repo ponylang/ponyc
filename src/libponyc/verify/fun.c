@@ -328,7 +328,7 @@ static bool verify_any_final(pass_opt_t* opt, ast_t* ast)
 
   // A provided _final has the signature written in its trait, and that
   // signature is checked in the trait.
-  if(body_written_in_trait(opt->check.frame->type, ast))
+  if(method_written_in_trait(opt->check.frame->type, ast))
     return ok;
 
   if(ast_id(ast) != TK_FUN)
@@ -1033,8 +1033,8 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
       // Specializations that only shadow one another once a type inherits
       // them are checked only by the providing trait's check.
       if(guard_shadows(e_guard, l_guard, opt) &&
-        !(body_written_in_trait(opt->check.frame->type, earlier) &&
-          body_written_in_trait(opt->check.frame->type, later)))
+        !(method_written_in_trait(opt->check.frame->type, earlier) &&
+          method_written_in_trait(opt->check.frame->type, later)))
       {
         ast_error(opt->check.errors, l_guard,
           "specialization is unreachable because a previous guard "

@@ -161,7 +161,7 @@ static int32_t record_site(compile_t* c,
     // A provided method runs the body written in its trait, which is one
     // piece of code: its sites are the trait's, shared by every type that
     // provides it.
-    if((reify->ast != NULL) && body_written_in_trait(owner, reify->ast))
+    if((reify->ast != NULL) && method_written_in_trait(owner, reify->ast))
     {
       owner = (ast_t*)ast_data(reify->ast);
       shared = true;
