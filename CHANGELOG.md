@@ -122,6 +122,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject unconsumable union and intersection types ([PR #6947](https://github.com/ponylang/ponyc/pull/6947))
 - Fix duplicate scope errors in lambdas and object literals ([PR #6952](https://github.com/ponylang/ponyc/pull/6952))
 - Fix array literal element type inference with unconsumable candidates ([PR #6954](https://github.com/ponylang/ponyc/pull/6954))
+- Fix crash when capturing parameters or fields in default arguments or bare methods ([PR #6957](https://github.com/ponylang/ponyc/pull/6957))
 
 ### Added
 
