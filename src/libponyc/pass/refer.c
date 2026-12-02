@@ -1146,6 +1146,9 @@ static bool ast_get_child(pass_opt_t *opt, ast_t* ast, const char* name)
   return false;
 }
 
+// Pairs a consume only with its nearest enclosing TK_ASSIGN.
+// pass/verify.c (verify_consume_field_not_referenced) relies on this and stops
+// at nested TK_ASSIGN nodes; pairing with an outer TK_ASSIGN would bypass it.
 static bool check_assigned_same_expression(pass_opt_t *opt, ast_t* ast, const char* name,
   ast_t** ret_assign_ast)
 {
