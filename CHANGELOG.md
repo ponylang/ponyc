@@ -116,6 +116,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix child processes inheriting the program's open files and sockets ([PR #6870](https://github.com/ponylang/ponyc/pull/6870))
 - Fix misleading errors and a crash when type arguments can't be inferred ([PR #6905](https://github.com/ponylang/ponyc/pull/6905))
 - Fix a compiler crash when an object literal provides a trait that has an error ([PR #6916](https://github.com/ponylang/ponyc/pull/6916))
+- Fix `or` `iftype` guards on a method's own type parameter ([PR #6934](https://github.com/ponylang/ponyc/pull/6934))
 
 ### Added
 
