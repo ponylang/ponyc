@@ -117,6 +117,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix misleading errors and a crash when type arguments can't be inferred ([PR #6905](https://github.com/ponylang/ponyc/pull/6905))
 - Fix a compiler crash when an object literal provides a trait that has an error ([PR #6916](https://github.com/ponylang/ponyc/pull/6916))
 - Fix `or` `iftype` guards on a method's own type parameter ([PR #6934](https://github.com/ponylang/ponyc/pull/6934))
+- Fix partial application of type alias constructors through package aliases ([PR #6938](https://github.com/ponylang/ponyc/pull/6938))
 
 ### Added
 
