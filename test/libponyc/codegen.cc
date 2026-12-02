@@ -990,6 +990,38 @@ TEST_F(CodegenTest, DynamicTupleMatchCaptureLifetimeStartInBothBranches)
   EXPECT_FALSE(nc_audit.end_while_dead);
 }
 
+TEST_F(CodegenTest, ReemitUninitializedVarDecl)
+{
+  // From issue #6974.
+  const char* src =
+    "class Holder\n"
+    "  var v: U32 = 0\n"
+    "class val Tag\n"
+    "  let n: U32\n"
+    "  new val create(n': U32) => n = n'\n"
+    "  fun eq(that: box->Tag): Bool => n == that.n\n"
+    "actor Main\n"
+    "  fun mk(b: Bool): ((U32, U32) | (U32, I32)) =>\n"
+    "    if b then (U32(1), U32(2)) else (U32(3), I32(4)) end\n"
+    "  new create(env: Env) =>\n"
+    "    var flag = true\n"
+    "    while var w: U32; w = 1; false do None end\n"
+    "    while flag and (var wa: U32; wa = 1; false) do None end\n"
+    "    let h: Holder ref = Holder\n"
+    "    var y: (U32 | I32) = U32(0)\n"
+    "    ((var r: Holder; r = h; r).v, y) = mk(flag)\n"
+    "    let tn: ((U32, U32) | (I32, U32) | None) = (U32(1), U32(2))\n"
+    "    match tn\n"
+    "    | (U32((var mn: U32; mn = 1; mn)), U32(2)) => None\n"
+    "    end\n"
+    "    let tc: ((Tag, U32) | (I32, U32) | None) = (Tag(1), U32(2))\n"
+    "    match tc\n"
+    "    | (Tag((var mc: U32; mc = 1; mc)), U32(2)) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
 // codegen_pass_init marks an explicitly provided triple as user_triple so libc
 // detection treats it as authoritative (see target_libc_is_musl); a defaulted
 // triple leaves it clear.
