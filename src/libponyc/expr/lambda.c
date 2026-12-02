@@ -84,6 +84,18 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def)
     default:
     {
       ast_t* type = ast_type(def);
+
+      if((type != NULL) && (ast_id(type) == TK_INFERTYPE))
+      {
+        ast_error(opt->check.errors, capture, "cannot infer type of %s",
+          ast_nice_name(ast_child(def)));
+        ast_settype(def, ast_from(def, TK_ERRORTYPE));
+        return NULL;
+      }
+
+      if(is_typecheck_error(type))
+        return NULL;
+
       type = typeparam_embed_narrowing(opt, type, capture);
       return alias(type, opt);
     }
@@ -1444,7 +1456,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_t* last_capture = NULL;
 
   if(!capture_from_type(opt, *astp, &def, captures, &last_capture))
-    ok = false;
+  {
+    ast_free_unattached(captures);
+    ast_free_unattached(call);
+    return false;
+  }
 
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
   {
