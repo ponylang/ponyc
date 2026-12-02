@@ -164,12 +164,25 @@ PONY_API int ponyint_o_cloexec()
   return O_CLOEXEC;
 }
 
-#if !defined(PLATFORM_IS_MACOSX)
+PONY_API int ponyint_o_nofollow()
+{
+  return O_NOFOLLOW;
+}
+
+PONY_API int ponyint_o_nonblock()
+{
+  return O_NONBLOCK;
+}
+
+PONY_API int ponyint_at_fdcwd()
+{
+  return AT_FDCWD;
+}
+
 PONY_API int ponyint_at_removedir()
 {
   return AT_REMOVEDIR;
 }
-#endif
 
 PONY_API const char* ponyint_unix_readdir(DIR* dir)
 {

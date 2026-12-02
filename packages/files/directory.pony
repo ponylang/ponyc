@@ -6,9 +6,12 @@ use @ponyint_o_creat[I32]()
 use @ponyint_o_trunc[I32]()
 use @ponyint_o_directory[I32]()
 use @ponyint_o_cloexec[I32]()
+use @ponyint_o_nofollow[I32]() if posix
+use @ponyint_o_nonblock[I32]() if posix
+use @ponyint_at_fdcwd[I32]() if posix
 use @ponyint_at_removedir[I32]()
 use @openat[I32](fd: I32, path: Pointer[U8] tag, flags: I32, ...)
-  if linux or bsd
+  if posix
 use @unlinkat[I32](fd: I32, target: Pointer[U8] tag, flags: I32)
 use @ponyint_futimes[I32](fd: I32, atime_sec: I64, atime_usec: I64,
   mtime_sec: I64, mtime_usec: I64) if not windows
@@ -49,10 +52,9 @@ class Directory
   """
   Operations on a directory.
 
-  The directory-relative functions (open, etc) use the *at interface on FreeBSD
-  and Linux. This isn't available on OS X prior to 10.10, so it is not used. On
-  FreeBSD, this allows the directory-relative functions to take advantage of
-  Capsicum.
+  The directory-relative functions (open, etc) use the *at interface on Linux
+  and the BSDs, and `remove` uses it on every POSIX platform. On FreeBSD, this
+  allows the directory-relative functions to take advantage of Capsicum.
   """
   let path: FilePath
     """
@@ -473,6 +475,16 @@ class Directory
     """
     Remove the file or directory. The directory contents will be removed as
     well, recursively. Symlinks will be removed but not traversed.
+
+    On POSIX, `remove` never follows a symlink at the last component of
+    `target` or anywhere below it, even one put in place of a directory while
+    the removal runs. A symlink in an earlier component of `target` is
+    followed. A target that names this directory itself, such as `"."`,
+    returns false and removes nothing. A directory 128 or more levels below
+    `target` isn't removed, and `remove` returns false.
+
+    When `remove` returns false, it may already have removed some of the
+    tree.
     """
     if
       not path.caps(FileLookup) or
@@ -485,22 +497,16 @@ class Directory
     try
       let path' = FilePath.from(path, target, path.caps)?
 
-      ifdef linux or bsd then
-        let fi = FileInfo(path')?
+      ifdef posix then
+        // Use the cleaned path, not target: a trailing "/" or "/." would make
+        // the open follow a symlink at the last component.
+        let name = Path.rel(path.path, path'.path)?
 
-        if fi.directory and not fi.symlink then
-          let directory = open(target)?
-
-          for entry in directory.entries()?.values() do
-            if not directory.remove(entry) then
-              return false
-            end
-          end
-
-          0 == @unlinkat(_fd, target.cstring(), @ponyint_at_removedir())
-        else
-          0 == @unlinkat(_fd, target.cstring(), 0)
+        if (name.size() == 0) or (name == ".") then
+          return false
         end
+
+        _RemoveTree.at(_fd, name, path.caps)
       else
         path'.remove()
       end

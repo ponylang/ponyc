@@ -1,3 +1,39 @@
+## Fix FilePath.remove and Directory.remove following a symlink put in place of a directory
+
+On Linux, the BSDs and macOS, `FilePath.remove` and `Directory.remove` checked each name in a directory tree and then opened it again by name to remove its contents. If another user who can write to that tree replaced a directory with a symlink between those two steps, the removal followed the symlink and deleted the contents of the directory it pointed to, with your program's permissions. Now the removal never follows a symlink at a name it removes. Windows is unchanged.
+
+## Directory.remove resolves its target by the text of the path
+
+On Linux and the BSDs, `Directory.remove` now resolves `..`, a trailing `/` and a trailing `/.` in its target by the text of the path, as macOS already did. A target that names the directory itself now returns false and removes nothing on Linux, the BSDs and macOS.
+
+```pony
+// d holds a file; link is a symlink to another directory; x is a directory.
+let dir = Directory(d)?
+
+dir.remove(".")
+// Before: Linux and the BSDs emptied d and returned false; macOS removed d.
+// Now: returns false and removes nothing.
+
+dir.remove("link/")
+// Before, on Linux and the BSDs: returned false and kept the link.
+// Now: removes the link and returns true.
+
+dir.remove("x/.")
+// Before, on Linux and the BSDs: emptied x and returned false.
+// Now: removes x and returns true.
+```
+
+## FilePath.remove and Directory.remove stop 128 levels down
+
+On Linux, the BSDs and macOS, `FilePath.remove` and `Directory.remove` now stop at a directory 128 or more levels below the path they remove. They return false, and the parts of the tree they already removed stay removed. Before, the only limit was the system's maximum path length, which on Linux allowed about 2,000 levels of one-character names. To remove a deeper tree, remove its lower parts first.
+
+```pony
+// tree holds a chain of 130 nested directories.
+tree.remove()
+// Before: removed the whole chain and returned true.
+// Now: returns false; the directories 128 or more levels down stay.
+```
+
 ## Fix Count and VariableSize silently truncating lengths above 65535
 
 `Count` and `VariableSize` in `binary_codec` hard-coded `U16` as the wire type for their length and count fields. Encoding an array longer than 65535 elements or a body larger than 65535 bytes silently truncated the value via `.u16()`, producing a valid-looking message with the wrong count or size on the wire.

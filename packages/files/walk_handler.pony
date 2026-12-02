@@ -3,9 +3,7 @@ use "time"
 use @_mkdir[I32](dir: Pointer[U8] tag) if windows
 use @mkdir[I32](path: Pointer[U8] tag, mode: U32) if not windows
 use @_rmdir[I32](path: Pointer[U8] tag) if windows
-use @rmdir[I32](path: Pointer[U8] tag) if not windows
 use @_unlink[I32](path: Pointer [U8] tag) if windows
-use @unlink[I32](path: Pointer [U8] tag) if not windows
 use @rename[I32](old_path: Pointer[U8] tag, new_path: Pointer[U8] tag)
 use @pony_os_eexist[I32]()
 use @CreateSymbolicLinkA[U8](src_name: Pointer[U8] tag,
@@ -289,25 +287,34 @@ class val FilePath
     """
     Remove the file or directory. The directory contents will be removed as
     well, recursively. Symlinks will be removed but not traversed.
+
+    On POSIX, `remove` never follows a symlink at the last component of the
+    path or anywhere below it, even one put in place of a directory while the
+    removal runs. A symlink in an earlier component of the path is followed.
+    A directory 128 or more levels below the path isn't removed, and `remove`
+    returns false.
+
+    When `remove` returns false, it may already have removed some of the
+    tree.
     """
-    if not caps(FileRemove) then
+    if not caps(FileRemove) or not caps(FileStat) then
       return false
     end
 
-    try
-      let info = FileInfo(this)?
+    ifdef windows then
+      try
+        let info = FileInfo(this)?
 
-      if info.directory and not info.symlink then
-        let directory = Directory(this)?
+        if info.directory and not info.symlink then
+          let directory = Directory(this)?
 
-        for entry in directory.entries()?.values() do
-          if not join(entry)?.remove() then
-            return false
+          for entry in directory.entries()?.values() do
+            if not join(entry)?.remove() then
+              return false
+            end
           end
         end
-      end
 
-      ifdef windows then
         // _unlink() on Windows can't remove readonly files
         // so we change mode to _S_IWRITE just in case
         @_chmod(path.cstring(), U32(0x0080))
@@ -317,14 +324,10 @@ class val FilePath
           0 == @_unlink(path.cstring())
         end
       else
-        if info.directory and not info.symlink then
-          0 == @rmdir(path.cstring())
-        else
-          0 == @unlink(path.cstring())
-        end
+        false
       end
     else
-      false
+      _RemoveTree.path(path, caps)
     end
 
   fun rename(new_path: FilePath): Bool =>

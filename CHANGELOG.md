@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix FilePath.remove and Directory.remove following a symlink put in place of a directory ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - Fix Count and VariableSize silently truncating lengths above 65535 ([PR #6632](https://github.com/ponylang/ponyc/pull/6632))
 - Fix PonyTest regression database collisions between properties ([PR #6530](https://github.com/ponylang/ponyc/pull/6530))
 - Fix MultipartFormData header injection via CR/LF in names and content types ([PR #6523](https://github.com/ponylang/ponyc/pull/6523))
@@ -141,6 +142,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Directory.remove resolves its target by the text of the path ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
+- FilePath.remove and Directory.remove stop 128 levels down ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - Generalize Count and VariableSize length type parameter ([PR #6632](https://github.com/ponylang/ponyc/pull/6632))
 - PonyTest regression database encoding has changed ([PR #6530](https://github.com/ponylang/ponyc/pull/6530))
 - MultipartFormData uses WHATWG percent-encoding; file() is now partial ([PR #6523](https://github.com/ponylang/ponyc/pull/6523))
