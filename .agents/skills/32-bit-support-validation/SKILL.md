@@ -47,10 +47,10 @@ limitations — they need to be fixed.
 - **Detach long builds.** Write a bash script to the machine, run it with `nohup`,
   and poll the log file. Don't use `tee` over SSH — it keeps the connection alive
   and the SSH session will time out. Redirect to a file instead.
-- **OpenSSL version matters for per-package tests.** cmake auto-detects the SSL
-  library for ctest, but per-package compilation (steps 4c/5c) needs the flag
-  passed explicitly. The scripts read it from CMakeCache.txt (set during cmake
-  configure).
+- **OpenSSL version matters for per-package tests.** Configure the preset
+  before running `.ci-scripts/i386-stdlib-perpkg.sh` (steps 4c and 5c): that
+  script reads `PONY_SSL_FLAG` from `CMakeCache.txt` and exits if it is missing.
+  Pass the same flag explicitly if you compile a single stdlib package by hand.
 - **LLVM build parallelism.** LLVM is memory-hungry. On machines with limited RAM,
   use `-DJOBS=2` (or lower) to avoid OOM during the LLVM build.
 
@@ -174,35 +174,32 @@ read the log above the exit code line for the error.
 
 ## Test matrix
 
-Two runtime builds (debug and release), each running the tests twice: once with
-`PONY_DEBUG=1` (debug codegen) and once without (release codegen). The env var
-controls whether ponyc compiles Pony sources with `-d`.
+Run the test matrix on both runtime builds (`debug` and `release`). `PONY_DEBUG=1`
+selects debug code generation (`-d`) for suites that read it; leaving it unset
+selects release code generation.
 
-Each runtime build runs these tests in both codegen modes:
+- **stdlib per-package** (both codegen modes): runs `.ci-scripts/i386-stdlib-perpkg.sh`,
+  which compiles and runs each testable package registered in
+  `packages/stdlib/_test.pony` individually to stay within the ILP32 address
+  space limit.
+- **`ci-core` (minus `stdlib`) plus `inherit-programs`**: runs all `ci-core`
+  tests except `stdlib` plus `inherit-programs` (labeled `ci-weekly` in
+  `CMakeLists.txt`) under `PONY_DEBUG=1`, then re-runs `full-programs` and
+  `inherit-programs` in release codegen. (`midbehavior-gc` and `noalloc-link`
+  run both codegen modes internally.) After configuring a preset (step 4a),
+  list the exact `ci-core` set with:
 
-**ci-core minus stdlib** (run via ctest, excludes the monolithic stdlib test):
+  ```bash
+  ctest --preset debug -N -L ci-core -E "^stdlib$"
+  ```
 
-- **check-version** — ponyc `--version` exits successfully
-- **libponyc.tests** — compiler C/C++ unit tests (GTest)
-- **libponyrt.tests** — runtime C/C++ unit tests (GTest)
-- **full-programs** — compile-and-run integration tests
-- **inherit-programs** — compile-and-run programs about methods inherited from traits and interfaces
-- **full-program-runner-rejects-broken-config** — verifies the test runner rejects bad config
-- **validate-grammar** — `pony.g` validated against the compiler
+- **tools** (release codegen, once per runtime build): builds the `tool-tests`
+  target and runs `ctest -L tools`. After configuring a preset, list the exact
+  tool suites with:
 
-**stdlib per-package** (run via ponyc directly, one package at a time):
-
-Each stdlib package is compiled and tested individually to stay within the
-ILP32 address space limit. The full list of testable packages is derived from
-`packages/stdlib/_test.pony`.
-
-**tools** (all 5 tool test suites):
-
-- **pony-compiler-tests** — self-hosted compiler tool tests
-- **pony-dep-tests** — dependency tool tests
-- **pony-doc-tests** — documentation tool tests
-- **pony-lint-tests** — linter tool tests
-- **pony-lsp-tests** — language server tool tests
+  ```bash
+  ctest --preset debug -N -L tools
+  ```
 
 ## Step 4 — build and test with debug runtime
 
@@ -249,109 +246,37 @@ Wait for `DEBUG_BUILD_EXIT_CODE=0`. Then verify all binaries built:
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cd /home/pi/code/ponylang/ponyc/build/debug
-for bin in ponyc pony-compiler pony-dep pony-doc pony-lint pony-lsp; do
+for bin in ponyc ponyc-compiler ponylink pony-agent-server pony-dep pony-doc pony-lint pony-lsp pony-mutate; do
   test -x "$bin" && echo "$bin: OK" || echo "$bin: MISSING"
 done
 ENDSSH
 ```
 
-All six must show OK.
+All nine must show OK.
 
 ### 4c. Run stdlib tests per-package (debug runtime)
 
-Detect the SSL flag, then compile and run each testable package individually
-in both codegen modes. Run detached — this iterates over ~30 packages.
+Compile and run each testable stdlib package individually in both codegen modes
+using `.ci-scripts/i386-stdlib-perpkg.sh` (which reads `PONY_SSL_FLAG` from
+`build/build_debug/CMakeCache.txt`). Run detached.
 
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cat > /home/pi/run-debug-stdlib-perpkg.sh << 'SCRIPT'
 #!/bin/bash
-set -u
 cd /home/pi/code/ponylang/ponyc
-
-PONYC=./build/debug/ponyc
-OUTDIR=./build/debug
-PKGDIR=./packages
-
-# Read the SSL -D flag from CMakeCache.txt (set during cmake configure).
-SSL_FLAG=$(sed -n 's/^PONY_SSL_FLAG:[A-Z]*=//p' ./build/build_debug/CMakeCache.txt 2>/dev/null)
-if [ -z "$SSL_FLAG" ]; then
-  echo "ERROR: no PONY_SSL_FLAG in CMakeCache.txt; run cmake --preset debug first" >&2
-  exit 1
-fi
-echo "SSL flag from CMake: $SSL_FLAG"
-
-# Packages with tests, from packages/stdlib/_test.pony
-PACKAGES=(
-  actor_pinning
-  encode/base64
-  buffered
-  builtin_test
-  bureaucracy
-  cli
-  collections
-  collections/persistent
-  constrained_types
-  crypto
-  files
-  format
-  http_client
-  ini
-  iregex
-  itertools
-  json
-  math
-  net
-  pony_test
-  process
-  promises
-  random
-  runtime_info
-  signals
-  strings
-  term
-  time
-  uri
-)
-
 LOGFILE=/home/pi/debug-stdlib-perpkg.log
-> "$LOGFILE"
-overall_rc=0
 
-for codegen in debug release; do
-  echo "=== $codegen codegen ===" >> "$LOGFILE"
-  for pkg in "${PACKAGES[@]}"; do
-    name=$(echo "$pkg" | tr '/' '_')
-    debug_flag=""
-    if [ "$codegen" = "debug" ]; then
-      debug_flag="-d"
-    fi
+PONY_DEBUG=1 sh ./.ci-scripts/i386-stdlib-perpkg.sh debug > "$LOGFILE" 2>&1
+rc1=$?
+sh ./.ci-scripts/i386-stdlib-perpkg.sh debug >> "$LOGFILE" 2>&1
+rc2=$?
 
-    echo -n "  $pkg ($codegen): " >> "$LOGFILE"
-
-    # Compile
-    $PONYC $debug_flag -b stdlib_test --checktree $SSL_FLAG --pic \
-      "$PKGDIR/$pkg" -o "$OUTDIR" >> "$LOGFILE" 2>&1
-    if [ $? -ne 0 ]; then
-      echo "COMPILE FAILED" >> "$LOGFILE"
-      overall_rc=1
-      continue
-    fi
-
-    # Run
-    "$OUTDIR/stdlib_test" --sequential >> "$LOGFILE" 2>&1
-    if [ $? -ne 0 ]; then
-      echo "TEST FAILED" >> "$LOGFILE"
-      overall_rc=1
-      continue
-    fi
-
-    echo "PASS" >> "$LOGFILE"
-    rm -f "$OUTDIR/stdlib_test"
-  done
-done
-
-echo "DEBUG_STDLIB_PERPKG_EXIT_CODE=$overall_rc" >> "$LOGFILE"
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
+  echo "DEBUG_STDLIB_PERPKG_EXIT_CODE=0" >> "$LOGFILE"
+else
+  echo "DEBUG_STDLIB_PERPKG_EXIT_CODE=1 (debug_codegen=$rc1 release_codegen=$rc2)" >> "$LOGFILE"
+fi
 SCRIPT
 chmod +x /home/pi/run-debug-stdlib-perpkg.sh
 nohup /home/pi/run-debug-stdlib-perpkg.sh > /dev/null 2>&1 &
@@ -367,26 +292,31 @@ ssh pi@pony-rpi4-32 bash -c '"tail -5 /home/pi/debug-stdlib-perpkg.log"'
 
 Wait for `DEBUG_STDLIB_PERPKG_EXIT_CODE=0`.
 
-### 4d. Run ci-core tests minus stdlib (debug runtime)
+### 4d. Run ci-core tests (minus stdlib) plus inherit-programs (debug runtime)
 
-Run the ci-core tests excluding the monolithic stdlib, in both codegen modes.
+Run the `ci-core` tests (excluding the monolithic `stdlib` test) and
+`inherit-programs` under debug codegen, then re-run `full-programs` and
+`inherit-programs` under release codegen.
 
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cat > /home/pi/run-debug-ci-core.sh << 'SCRIPT'
 #!/bin/bash
 cd /home/pi/code/ponylang/ponyc
-echo "=== debug codegen ===" > /home/pi/debug-ci-core.log
+echo "=== debug codegen (ci-core minus stdlib) ===" > /home/pi/debug-ci-core.log
 PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset debug -L ci-core -E "^stdlib$" >> /home/pi/debug-ci-core.log 2>&1
 rc1=$?
-echo "=== release codegen ===" >> /home/pi/debug-ci-core.log
-PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset debug -R "^(full-programs|inherit-programs)$" >> /home/pi/debug-ci-core.log 2>&1
+echo "=== debug codegen (inherit-programs) ===" >> /home/pi/debug-ci-core.log
+PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset debug -R "^inherit-programs$" >> /home/pi/debug-ci-core.log 2>&1
 rc2=$?
+echo "=== release codegen (full-programs and inherit-programs) ===" >> /home/pi/debug-ci-core.log
+PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset debug -R "^(full-programs|inherit-programs)$" >> /home/pi/debug-ci-core.log 2>&1
+rc3=$?
 
-if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 0 ]; then
   echo "DEBUG_CI_CORE_EXIT_CODE=0" >> /home/pi/debug-ci-core.log
 else
-  echo "DEBUG_CI_CORE_EXIT_CODE=1 (debug_codegen=$rc1 release_codegen=$rc2)" >> /home/pi/debug-ci-core.log
+  echo "DEBUG_CI_CORE_EXIT_CODE=1 (ci_core_debug=$rc1 inherit_debug=$rc2 release_codegen=$rc3)" >> /home/pi/debug-ci-core.log
 fi
 SCRIPT
 chmod +x /home/pi/run-debug-ci-core.sh
@@ -428,8 +358,7 @@ ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cat > /home/pi/run-debug-tools.sh << 'SCRIPT'
 #!/bin/bash
 cd /home/pi/code/ponylang/ponyc
-rc=0
-ctest --preset debug -L tools >> /home/pi/debug-tools.log 2>&1
+ctest --preset debug -L tools > /home/pi/debug-tools.log 2>&1
 rc=$?
 echo "DEBUG_TOOLS_EXIT_CODE=$rc" >> /home/pi/debug-tools.log
 SCRIPT
@@ -488,95 +417,25 @@ Poll and wait for `RELEASE_BUILD_EXIT_CODE=0`. Verify binaries as in 4b
 
 ### 5c. Run stdlib tests per-package (release runtime)
 
-Same as step 4c but using the release ponyc.
+Same as step 4c but using the release preset.
 
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cat > /home/pi/run-release-stdlib-perpkg.sh << 'SCRIPT'
 #!/bin/bash
-set -u
 cd /home/pi/code/ponylang/ponyc
-
-PONYC=./build/release/ponyc
-OUTDIR=./build/release
-PKGDIR=./packages
-
-# Read the SSL -D flag from CMakeCache.txt (set during cmake configure).
-SSL_FLAG=$(sed -n 's/^PONY_SSL_FLAG:[A-Z]*=//p' ./build/build_release/CMakeCache.txt 2>/dev/null)
-if [ -z "$SSL_FLAG" ]; then
-  echo "ERROR: no PONY_SSL_FLAG in CMakeCache.txt; run cmake --preset release first" >&2
-  exit 1
-fi
-echo "SSL flag from CMake: $SSL_FLAG"
-
-PACKAGES=(
-  actor_pinning
-  encode/base64
-  buffered
-  builtin_test
-  bureaucracy
-  cli
-  collections
-  collections/persistent
-  constrained_types
-  crypto
-  files
-  format
-  http_client
-  ini
-  iregex
-  itertools
-  json
-  math
-  net
-  pony_test
-  process
-  promises
-  random
-  runtime_info
-  signals
-  strings
-  term
-  time
-  uri
-)
-
 LOGFILE=/home/pi/release-stdlib-perpkg.log
-> "$LOGFILE"
-overall_rc=0
 
-for codegen in debug release; do
-  echo "=== $codegen codegen ===" >> "$LOGFILE"
-  for pkg in "${PACKAGES[@]}"; do
-    name=$(echo "$pkg" | tr '/' '_')
-    debug_flag=""
-    if [ "$codegen" = "debug" ]; then
-      debug_flag="-d"
-    fi
+PONY_DEBUG=1 sh ./.ci-scripts/i386-stdlib-perpkg.sh release > "$LOGFILE" 2>&1
+rc1=$?
+sh ./.ci-scripts/i386-stdlib-perpkg.sh release >> "$LOGFILE" 2>&1
+rc2=$?
 
-    echo -n "  $pkg ($codegen): " >> "$LOGFILE"
-
-    $PONYC $debug_flag -b stdlib_test --checktree $SSL_FLAG --pic \
-      "$PKGDIR/$pkg" -o "$OUTDIR" >> "$LOGFILE" 2>&1
-    if [ $? -ne 0 ]; then
-      echo "COMPILE FAILED" >> "$LOGFILE"
-      overall_rc=1
-      continue
-    fi
-
-    "$OUTDIR/stdlib_test" --sequential >> "$LOGFILE" 2>&1
-    if [ $? -ne 0 ]; then
-      echo "TEST FAILED" >> "$LOGFILE"
-      overall_rc=1
-      continue
-    fi
-
-    echo "PASS" >> "$LOGFILE"
-    rm -f "$OUTDIR/stdlib_test"
-  done
-done
-
-echo "RELEASE_STDLIB_PERPKG_EXIT_CODE=$overall_rc" >> "$LOGFILE"
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
+  echo "RELEASE_STDLIB_PERPKG_EXIT_CODE=0" >> "$LOGFILE"
+else
+  echo "RELEASE_STDLIB_PERPKG_EXIT_CODE=1 (debug_codegen=$rc1 release_codegen=$rc2)" >> "$LOGFILE"
+fi
 SCRIPT
 chmod +x /home/pi/run-release-stdlib-perpkg.sh
 nohup /home/pi/run-release-stdlib-perpkg.sh > /dev/null 2>&1 &
@@ -586,7 +445,7 @@ ENDSSH
 
 Poll and wait for `RELEASE_STDLIB_PERPKG_EXIT_CODE=0`.
 
-### 5d. Run ci-core tests minus stdlib (release runtime)
+### 5d. Run ci-core tests (minus stdlib) plus inherit-programs (release runtime)
 
 Same as step 4d but using the release preset.
 
@@ -595,17 +454,20 @@ ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cat > /home/pi/run-release-ci-core.sh << 'SCRIPT'
 #!/bin/bash
 cd /home/pi/code/ponylang/ponyc
-echo "=== debug codegen ===" > /home/pi/release-ci-core.log
+echo "=== debug codegen (ci-core minus stdlib) ===" > /home/pi/release-ci-core.log
 PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset release -L ci-core -E "^stdlib$" >> /home/pi/release-ci-core.log 2>&1
 rc1=$?
-echo "=== release codegen ===" >> /home/pi/release-ci-core.log
-PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset release -R "^(full-programs|inherit-programs)$" >> /home/pi/release-ci-core.log 2>&1
+echo "=== debug codegen (inherit-programs) ===" >> /home/pi/release-ci-core.log
+PONY_FULL_PROGRAM_PARALLEL=1 PONY_DEBUG=1 ctest --preset release -R "^inherit-programs$" >> /home/pi/release-ci-core.log 2>&1
 rc2=$?
+echo "=== release codegen (full-programs and inherit-programs) ===" >> /home/pi/release-ci-core.log
+PONY_FULL_PROGRAM_PARALLEL=1 ctest --preset release -R "^(full-programs|inherit-programs)$" >> /home/pi/release-ci-core.log 2>&1
+rc3=$?
 
-if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
+if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 0 ]; then
   echo "RELEASE_CI_CORE_EXIT_CODE=0" >> /home/pi/release-ci-core.log
 else
-  echo "RELEASE_CI_CORE_EXIT_CODE=1 (debug_codegen=$rc1 release_codegen=$rc2)" >> /home/pi/release-ci-core.log
+  echo "RELEASE_CI_CORE_EXIT_CODE=1 (ci_core_debug=$rc1 inherit_debug=$rc2 release_codegen=$rc3)" >> /home/pi/release-ci-core.log
 fi
 SCRIPT
 chmod +x /home/pi/run-release-ci-core.sh
@@ -658,16 +520,15 @@ Poll and wait for `RELEASE_TOOLS_EXIT_CODE=0`.
 Summarize which steps passed and which failed. Report each result individually:
 
 - LLVM version and whether it needed rebuilding
-- Debug runtime build: pass/fail (ponyc, pony-compiler, pony-dep, pony-doc,
-  pony-lint, pony-lsp built)
-- Debug runtime — ci-core minus stdlib (debug codegen): pass/fail
-- Debug runtime — ci-core minus stdlib (release codegen): pass/fail
+- Debug runtime build: pass/fail (all nine binaries from step 4b built)
+- Debug runtime — ci-core (minus stdlib) plus inherit-programs (debug codegen): pass/fail
+- Debug runtime — full-programs and inherit-programs (release codegen): pass/fail
 - Debug runtime — stdlib per-package (debug codegen): pass/fail per package
 - Debug runtime — stdlib per-package (release codegen): pass/fail per package
 - Debug runtime — tool tests: pass/fail
-- Release runtime build: pass/fail
-- Release runtime — ci-core minus stdlib (debug codegen): pass/fail
-- Release runtime — ci-core minus stdlib (release codegen): pass/fail
+- Release runtime build: pass/fail (all nine binaries from step 4b built)
+- Release runtime — ci-core (minus stdlib) plus inherit-programs (debug codegen): pass/fail
+- Release runtime — full-programs and inherit-programs (release codegen): pass/fail
 - Release runtime — stdlib per-package (debug codegen): pass/fail per package
 - Release runtime — stdlib per-package (release codegen): pass/fail per package
 - Release runtime — tool tests: pass/fail
