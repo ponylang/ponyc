@@ -121,6 +121,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix consumed-field check missing methods on union receivers ([PR #6940](https://github.com/ponylang/ponyc/pull/6940))
 - Reject unconsumable union and intersection types ([PR #6947](https://github.com/ponylang/ponyc/pull/6947))
 - Fix duplicate scope errors in lambdas and object literals ([PR #6952](https://github.com/ponylang/ponyc/pull/6952))
+- Fix array literal element type inference with unconsumable candidates ([PR #6954](https://github.com/ponylang/ponyc/pull/6954))
 
 ### Added
 
