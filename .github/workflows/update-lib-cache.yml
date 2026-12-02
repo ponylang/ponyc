@@ -517,7 +517,7 @@ jobs:
           pkill -f qemu-system-x86 || true
       - name: Upload VM diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: dragonfly-warmer-vm-diagnostics
           path: |
