@@ -124,6 +124,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix array literal element type inference with unconsumable candidates ([PR #6954](https://github.com/ponylang/ponyc/pull/6954))
 - Fix crash when capturing parameters or fields in default arguments or bare methods ([PR #6957](https://github.com/ponylang/ponyc/pull/6957))
 - Fix tuple assignment duplicating iso references and double-evaluating receivers ([PR #6943](https://github.com/ponylang/ponyc/pull/6943))
+- Reject don't-care local declarations in value position ([PR #6961](https://github.com/ponylang/ponyc/pull/6961))
 
 ### Added
 
