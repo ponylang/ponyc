@@ -13,7 +13,6 @@
 #ifdef PLATFORM_IS_LINUX
 #include <llvm-c/Core.h>
 #include <string>
-#include <vector>
 #include <cstdio>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -24,7 +23,9 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
@@ -34,6 +35,10 @@
 #include <memory>
 
 #include "llvm_config_end.h"
+
+#include <set>
+#include <utility>
+#include <vector>
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 #define TEST_ERROR(src) DO(test_error(src, "ir"))
@@ -400,6 +405,589 @@ TEST_F(CodegenTest, LifetimeIntrinsicsHaveSinglePointerArgument)
   // Guard against a vacuous pass: the program above must actually emit
   // lifetime markers, or the per-call assertion never runs.
   ASSERT_GT(lifetime_calls, 0u);
+}
+
+namespace
+{
+  llvm::Function* find_defined_function_with_prefix(llvm::Module& module,
+    llvm::StringRef prefix)
+  {
+    for(auto& fn : module)
+    {
+      if(fn.isDeclaration())
+        continue;
+
+      llvm::StringRef name = fn.getName();
+      if(name.starts_with(prefix) && !name.ends_with("__send"))
+        return &fn;
+    }
+
+    return nullptr;
+  }
+
+  const llvm::AllocaInst* find_entry_alloca(const llvm::Function& fn,
+    llvm::StringRef name)
+  {
+    for(const auto& inst : fn.getEntryBlock())
+    {
+      if(const auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(&inst))
+      {
+        if(alloca->getName() == name)
+          return alloca;
+      }
+    }
+
+    return nullptr;
+  }
+
+  struct AllocaLifetimeAudit
+  {
+    size_t start_count = 0;
+    size_t end_count = 0;
+    bool access_while_dead = false;
+    bool start_while_alive = false;
+    bool end_while_dead = false;
+  };
+
+  AllocaLifetimeAudit audit_alloca_lifetime(const llvm::Function& fn,
+    const llvm::AllocaInst* alloca)
+  {
+    AllocaLifetimeAudit audit;
+
+    for(const auto& bb : fn)
+    {
+      for(const auto& inst : bb)
+      {
+        const auto* intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&inst);
+        if((intrinsic == nullptr) || (intrinsic->arg_size() < 1) ||
+          (intrinsic->getArgOperand(0) != alloca))
+          continue;
+
+        if(intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_start)
+          audit.start_count++;
+        else if(intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_end)
+          audit.end_count++;
+      }
+    }
+
+    std::set<std::pair<const llvm::BasicBlock*, bool>> visited;
+    std::vector<std::pair<const llvm::BasicBlock*, bool>> worklist;
+    worklist.push_back({&fn.getEntryBlock(), false});
+    visited.insert({&fn.getEntryBlock(), false});
+
+    while(!worklist.empty())
+    {
+      auto [bb, alive] = worklist.back();
+      worklist.pop_back();
+
+      for(const auto& inst : *bb)
+      {
+        if(const auto* intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&inst))
+        {
+          if((intrinsic->arg_size() >= 1) &&
+            (intrinsic->getArgOperand(0) == alloca))
+          {
+            if(intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_start)
+            {
+              if(alive)
+                audit.start_while_alive = true;
+              alive = true;
+            }
+            else if(intrinsic->getIntrinsicID() ==
+              llvm::Intrinsic::lifetime_end)
+            {
+              if(!alive)
+                audit.end_while_dead = true;
+              alive = false;
+            }
+          }
+        }
+        else if(const auto* load = llvm::dyn_cast<llvm::LoadInst>(&inst))
+        {
+          if((load->getPointerOperand() == alloca) && !alive)
+            audit.access_while_dead = true;
+        }
+        else if(const auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        {
+          if((store->getPointerOperand() == alloca) && !alive)
+            audit.access_while_dead = true;
+        }
+      }
+
+      for(const llvm::BasicBlock* succ : llvm::successors(bb))
+      {
+        auto key = std::make_pair(succ, alive);
+        if(visited.insert(key).second)
+          worklist.push_back(key);
+      }
+    }
+
+    return audit;
+  }
+
+  size_t count_intrinsic_in_block(const llvm::BasicBlock& bb,
+    const llvm::AllocaInst* alloca, llvm::Intrinsic::ID id)
+  {
+    size_t count = 0;
+
+    for(const auto& inst : bb)
+    {
+      const auto* intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&inst);
+      if((intrinsic != nullptr) && (intrinsic->getIntrinsicID() == id) &&
+        (intrinsic->arg_size() >= 1) && (intrinsic->getArgOperand(0) == alloca))
+        count++;
+    }
+
+    return count;
+  }
+}
+
+TEST_F(CodegenTest, UnionTupleDestructureLifetimeStartInEveryVariant)
+{
+  // From issue #6944.
+  const char* src =
+    "actor Main\n"
+    "  fun mk(n: U8): ((U32, U32) | (I32, I32) | (U64, U64)) =>\n"
+    "    match n\n"
+    "    | 0 => (U32(1), U32(2))\n"
+    "    | 1 => (I32(3), I32(4))\n"
+    "    else\n"
+    "      (U64(5), U64(6))\n"
+    "    end\n"
+    "  new create(env: Env) =>\n"
+    "    var n: U8 = 0\n"
+    "    (let la, var lb) = mk(n)\n"
+    "    la\n"
+    "    lb";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_tag_create");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* la = find_entry_alloca(*fn, "la");
+  const auto* lb = find_entry_alloca(*fn, "lb");
+  ASSERT_NE(la, nullptr);
+  ASSERT_NE(lb, nullptr);
+
+  size_t variant_blocks = 0;
+  for(const auto& bb : *fn)
+  {
+    if(!bb.getName().starts_with("destructure_variant"))
+      continue;
+
+    variant_blocks++;
+    EXPECT_EQ(count_intrinsic_in_block(bb, la,
+      llvm::Intrinsic::lifetime_start), 1u);
+    EXPECT_EQ(count_intrinsic_in_block(bb, lb,
+      llvm::Intrinsic::lifetime_start), 1u);
+  }
+  ASSERT_EQ(variant_blocks, 3u);
+
+  auto la_audit = audit_alloca_lifetime(*fn, la);
+  EXPECT_EQ(la_audit.start_count, 3u);
+  EXPECT_EQ(la_audit.end_count, 1u);
+  EXPECT_FALSE(la_audit.access_while_dead);
+  EXPECT_FALSE(la_audit.start_while_alive);
+  EXPECT_FALSE(la_audit.end_while_dead);
+
+  auto lb_audit = audit_alloca_lifetime(*fn, lb);
+  EXPECT_EQ(lb_audit.start_count, 3u);
+  EXPECT_EQ(lb_audit.end_count, 1u);
+  EXPECT_FALSE(lb_audit.access_while_dead);
+  EXPECT_FALSE(lb_audit.start_while_alive);
+  EXPECT_FALSE(lb_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, UnionTupleDestructurePreviouslyConsumedVarLifetimeStart)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun mk(b: Bool): ((U32, U32, U32) | (I32, I32, I32)) =>\n"
+    "    if b then (U32(1), U32(2), U32(3)) else (I32(4), I32(5), I32(6)) end\n"
+    "  new create(env: Env) =>\n"
+    "    var flag = true\n"
+    "    var a: (U32 | I32) = U32(0)\n"
+    "    var live: (U32 | I32) = U32(7)\n"
+    "    let consumed = consume a\n"
+    "    consumed\n"
+    "    (a, live, let b) = mk(flag)\n"
+    "    a\n"
+    "    live\n"
+    "    b";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_tag_create");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* a = find_entry_alloca(*fn, "a");
+  const auto* live = find_entry_alloca(*fn, "live");
+  const auto* b = find_entry_alloca(*fn, "b");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(live, nullptr);
+  ASSERT_NE(b, nullptr);
+
+  size_t variant_blocks = 0;
+  for(const auto& bb : *fn)
+  {
+    if(!bb.getName().starts_with("destructure_variant"))
+      continue;
+
+    variant_blocks++;
+    EXPECT_EQ(count_intrinsic_in_block(bb, a,
+      llvm::Intrinsic::lifetime_start), 1u);
+    EXPECT_EQ(count_intrinsic_in_block(bb, live,
+      llvm::Intrinsic::lifetime_start), 0u);
+    EXPECT_EQ(count_intrinsic_in_block(bb, b,
+      llvm::Intrinsic::lifetime_start), 1u);
+  }
+  ASSERT_EQ(variant_blocks, 2u);
+
+  auto a_audit = audit_alloca_lifetime(*fn, a);
+  EXPECT_EQ(a_audit.start_count, 3u);
+  EXPECT_EQ(a_audit.end_count, 2u);
+  EXPECT_FALSE(a_audit.access_while_dead);
+  EXPECT_FALSE(a_audit.start_while_alive);
+  EXPECT_FALSE(a_audit.end_while_dead);
+
+  auto live_audit = audit_alloca_lifetime(*fn, live);
+  EXPECT_EQ(live_audit.start_count, 1u);
+  EXPECT_EQ(live_audit.end_count, 1u);
+  EXPECT_FALSE(live_audit.access_while_dead);
+  EXPECT_FALSE(live_audit.start_while_alive);
+  EXPECT_FALSE(live_audit.end_while_dead);
+
+  auto b_audit = audit_alloca_lifetime(*fn, b);
+  EXPECT_EQ(b_audit.start_count, 2u);
+  EXPECT_EQ(b_audit.end_count, 1u);
+  EXPECT_FALSE(b_audit.access_while_dead);
+  EXPECT_FALSE(b_audit.start_while_alive);
+  EXPECT_FALSE(b_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest,
+  UnionTupleDestructureRepeatedTargetAndReceiverConsumeLifetime)
+{
+  // A second lifetime.start for a in one variant invalidates the first store.
+  const char* src =
+    "class Token\n"
+    "class Holder\n"
+    "  var f: (U32 | I32) = U32(0)\n"
+    "actor Main\n"
+    "  let _h: Holder = Holder\n"
+    "  fun mk(b: Bool): ((U32, U32) | (I32, I32)) =>\n"
+    "    if b then (U32(1), U32(2)) else (I32(3), I32(4)) end\n"
+    "  fun ref steal(t: Token iso): Holder ref =>\n"
+    "    t\n"
+    "    _h\n"
+    "  fun ref repeated(b: Bool): (U32 | I32) =>\n"
+    "    var a: (U32 | I32) = U32(0)\n"
+    "    consume a\n"
+    "    (a, a) = mk(b)\n"
+    "    a\n"
+    "  fun ref recv_consume(b: Bool): (U32 | I32) =>\n"
+    "    let y: Token iso = recover Token end\n"
+    "    (steal(consume y).f, let la) = mk(b)\n"
+    "    la\n"
+    "  new create(env: Env) =>\n"
+    "    var flag = true\n"
+    "    repeated(flag)\n"
+    "    recv_consume(flag)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto* repeated_fn = find_defined_function_with_prefix(*module,
+    "Main_ref_repeated");
+  ASSERT_NE(repeated_fn, nullptr);
+  const auto* a = find_entry_alloca(*repeated_fn, "a");
+  ASSERT_NE(a, nullptr);
+
+  size_t repeated_variants = 0;
+  for(const auto& bb : *repeated_fn)
+  {
+    if(!bb.getName().starts_with("destructure_variant"))
+      continue;
+
+    repeated_variants++;
+    EXPECT_EQ(count_intrinsic_in_block(bb, a,
+      llvm::Intrinsic::lifetime_start), 1u);
+  }
+  ASSERT_EQ(repeated_variants, 2u);
+
+  auto a_audit = audit_alloca_lifetime(*repeated_fn, a);
+  EXPECT_EQ(a_audit.start_count, 3u);
+  EXPECT_EQ(a_audit.end_count, 2u);
+  EXPECT_FALSE(a_audit.access_while_dead);
+  EXPECT_FALSE(a_audit.start_while_alive);
+  EXPECT_FALSE(a_audit.end_while_dead);
+
+  auto* recv_fn = find_defined_function_with_prefix(*module,
+    "Main_ref_recv_consume");
+  ASSERT_NE(recv_fn, nullptr);
+  const auto* y = find_entry_alloca(*recv_fn, "y");
+  const auto* la = find_entry_alloca(*recv_fn, "la");
+  ASSERT_NE(y, nullptr);
+  ASSERT_NE(la, nullptr);
+
+  size_t recv_variants = 0;
+  for(const auto& bb : *recv_fn)
+  {
+    if(!bb.getName().starts_with("destructure_variant"))
+      continue;
+
+    recv_variants++;
+    EXPECT_EQ(count_intrinsic_in_block(bb, y,
+      llvm::Intrinsic::lifetime_end), 1u);
+    EXPECT_EQ(count_intrinsic_in_block(bb, la,
+      llvm::Intrinsic::lifetime_start), 1u);
+  }
+  ASSERT_EQ(recv_variants, 2u);
+
+  auto y_audit = audit_alloca_lifetime(*recv_fn, y);
+  EXPECT_EQ(y_audit.start_count, 1u);
+  EXPECT_EQ(y_audit.end_count, 2u);
+  EXPECT_FALSE(y_audit.access_while_dead);
+  EXPECT_FALSE(y_audit.start_while_alive);
+  EXPECT_FALSE(y_audit.end_while_dead);
+
+  auto la_audit = audit_alloca_lifetime(*recv_fn, la);
+  EXPECT_EQ(la_audit.start_count, 2u);
+  EXPECT_EQ(la_audit.end_count, 1u);
+  EXPECT_FALSE(la_audit.access_while_dead);
+  EXPECT_FALSE(la_audit.start_while_alive);
+  EXPECT_FALSE(la_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, UnionTupleDestructureNestedLifetimeStart)
+{
+  const char* src =
+    "type Inner is ((U32, U32) | (I32, I32))\n"
+    "type Outer is ((U32, Inner) | (I32, Inner))\n"
+    "actor Main\n"
+    "  fun mk_inner(b: Bool): Inner =>\n"
+    "    if b then (U32(1), U32(2)) else (I32(3), I32(4)) end\n"
+    "  fun mk_outer(b: Bool): Outer =>\n"
+    "    if b then (U32(10), mk_inner(b)) else (I32(20), mk_inner(b)) end\n"
+    "  new create(env: Env) =>\n"
+    "    var flag = true\n"
+    "    (let la, (let lb, let lc)) = mk_outer(flag)\n"
+    "    la\n"
+    "    lb\n"
+    "    lc";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_tag_create");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* la = find_entry_alloca(*fn, "la");
+  const auto* lb = find_entry_alloca(*fn, "lb");
+  const auto* lc = find_entry_alloca(*fn, "lc");
+  ASSERT_NE(la, nullptr);
+  ASSERT_NE(lb, nullptr);
+  ASSERT_NE(lc, nullptr);
+
+  auto la_audit = audit_alloca_lifetime(*fn, la);
+  EXPECT_EQ(la_audit.start_count, 2u);
+  EXPECT_EQ(la_audit.end_count, 1u);
+  EXPECT_FALSE(la_audit.access_while_dead);
+  EXPECT_FALSE(la_audit.start_while_alive);
+  EXPECT_FALSE(la_audit.end_while_dead);
+
+  auto lb_audit = audit_alloca_lifetime(*fn, lb);
+  EXPECT_EQ(lb_audit.start_count, 4u);
+  EXPECT_EQ(lb_audit.end_count, 1u);
+  EXPECT_FALSE(lb_audit.access_while_dead);
+  EXPECT_FALSE(lb_audit.start_while_alive);
+  EXPECT_FALSE(lb_audit.end_while_dead);
+
+  auto lc_audit = audit_alloca_lifetime(*fn, lc);
+  EXPECT_EQ(lc_audit.start_count, 4u);
+  EXPECT_EQ(lc_audit.end_count, 1u);
+  EXPECT_FALSE(lc_audit.access_while_dead);
+  EXPECT_FALSE(lc_audit.start_while_alive);
+  EXPECT_FALSE(lc_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, UnionTupleDestructureNestedScopeOuterLocalsLifetime)
+{
+  const char* src =
+    "class Token\n"
+    "class Holder\n"
+    "  var f: (U32 | I32) = U32(0)\n"
+    "actor Main\n"
+    "  let _h: Holder = Holder\n"
+    "  fun mk(b: Bool): ((U32, U32, U32) | (I32, I32, I32)) =>\n"
+    "    if b then (U32(1), U32(2), U32(3)) else (I32(4), I32(5), I32(6)) end\n"
+    "  fun ref steal(t: Token iso): Holder ref =>\n"
+    "    t\n"
+    "    _h\n"
+    "  fun ref run(b: Bool): (U32 | I32) =>\n"
+    "    var outer_consumed: (U32 | I32) = U32(0)\n"
+    "    var outer_live: (U32 | I32) = U32(7)\n"
+    "    let outer_untouched: U32 = 9\n"
+    "    let outer_tok: Token iso = recover Token end\n"
+    "    consume outer_consumed\n"
+    "    if true then\n"
+    "      (outer_consumed, outer_live, steal(consume outer_tok).f) = mk(b)\n"
+    "      outer_consumed\n"
+    "      outer_live\n"
+    "    else\n"
+    "      return outer_untouched\n"
+    "    end\n"
+    "    outer_untouched\n"
+    "  new create(env: Env) =>\n"
+    "    var flag = true\n"
+    "    run(flag)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_ref_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* outer_consumed = find_entry_alloca(*fn, "outer_consumed");
+  const auto* outer_live = find_entry_alloca(*fn, "outer_live");
+  const auto* outer_untouched = find_entry_alloca(*fn, "outer_untouched");
+  const auto* outer_tok = find_entry_alloca(*fn, "outer_tok");
+  ASSERT_NE(outer_consumed, nullptr);
+  ASSERT_NE(outer_live, nullptr);
+  ASSERT_NE(outer_untouched, nullptr);
+  ASSERT_NE(outer_tok, nullptr);
+
+  size_t variant_blocks = 0;
+  for(const auto& bb : *fn)
+  {
+    if(!bb.getName().starts_with("destructure_variant"))
+      continue;
+
+    variant_blocks++;
+    EXPECT_EQ(count_intrinsic_in_block(bb, outer_consumed,
+      llvm::Intrinsic::lifetime_start), 1u);
+    EXPECT_EQ(count_intrinsic_in_block(bb, outer_live,
+      llvm::Intrinsic::lifetime_start), 0u);
+    EXPECT_EQ(count_intrinsic_in_block(bb, outer_tok,
+      llvm::Intrinsic::lifetime_end), 1u);
+  }
+  ASSERT_EQ(variant_blocks, 2u);
+
+  auto consumed_audit = audit_alloca_lifetime(*fn, outer_consumed);
+  EXPECT_EQ(consumed_audit.start_count, 3u);
+  EXPECT_EQ(consumed_audit.end_count, 2u);
+  EXPECT_FALSE(consumed_audit.access_while_dead);
+  EXPECT_FALSE(consumed_audit.start_while_alive);
+  EXPECT_FALSE(consumed_audit.end_while_dead);
+
+  auto live_audit = audit_alloca_lifetime(*fn, outer_live);
+  EXPECT_EQ(live_audit.start_count, 1u);
+  EXPECT_EQ(live_audit.end_count, 1u);
+  EXPECT_FALSE(live_audit.access_while_dead);
+  EXPECT_FALSE(live_audit.start_while_alive);
+  EXPECT_FALSE(live_audit.end_while_dead);
+
+  auto untouched_audit = audit_alloca_lifetime(*fn, outer_untouched);
+  EXPECT_EQ(untouched_audit.start_count, 1u);
+  EXPECT_EQ(untouched_audit.end_count, 1u);
+  EXPECT_FALSE(untouched_audit.access_while_dead);
+  EXPECT_FALSE(untouched_audit.start_while_alive);
+  EXPECT_FALSE(untouched_audit.end_while_dead);
+
+  auto tok_audit = audit_alloca_lifetime(*fn, outer_tok);
+  EXPECT_EQ(tok_audit.start_count, 1u);
+  EXPECT_EQ(tok_audit.end_count, 2u);
+  EXPECT_FALSE(tok_audit.access_while_dead);
+  EXPECT_FALSE(tok_audit.start_while_alive);
+  EXPECT_FALSE(tok_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, DynamicTupleMatchCaptureLifetimeStartInBothBranches)
+{
+  // Dynamic tuple matching emits boxed and inline paths per element.
+  const char* src =
+    "actor Main\n"
+    "  fun flat(v: ((U32, U32) | (I32, I32) | None)): U32 =>\n"
+    "    match v\n"
+    "    | (let a: U32, let b: U32) =>\n"
+    "      b\n"
+    "      a\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun nested(v: (((U32, U32), U32) | ((I32, I32), I32) | None)): U32 =>\n"
+    "    match v\n"
+    "    | ((let na: U32, let nb: U32), let nc: U32) =>\n"
+    "      nb\n"
+    "      nc\n"
+    "      na\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  new create(env: Env) =>\n"
+    "    var flag = true\n"
+    "    flat(if flag then (U32(1), U32(2)) else None end)\n"
+    "    nested(if flag then ((U32(1), U32(2)), U32(3)) else None end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto* flat_fn = find_defined_function_with_prefix(*module, "Main_box_flat");
+  ASSERT_NE(flat_fn, nullptr);
+  const auto* a = find_entry_alloca(*flat_fn, "a");
+  const auto* b = find_entry_alloca(*flat_fn, "b");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+
+  auto a_audit = audit_alloca_lifetime(*flat_fn, a);
+  EXPECT_EQ(a_audit.start_count, 2u);
+  EXPECT_EQ(a_audit.end_count, 1u);
+  EXPECT_FALSE(a_audit.access_while_dead);
+  EXPECT_FALSE(a_audit.start_while_alive);
+  EXPECT_FALSE(a_audit.end_while_dead);
+
+  auto b_audit = audit_alloca_lifetime(*flat_fn, b);
+  EXPECT_EQ(b_audit.start_count, 2u);
+  EXPECT_EQ(b_audit.end_count, 1u);
+  EXPECT_FALSE(b_audit.access_while_dead);
+  EXPECT_FALSE(b_audit.start_while_alive);
+  EXPECT_FALSE(b_audit.end_while_dead);
+
+  auto* nested_fn = find_defined_function_with_prefix(*module,
+    "Main_box_nested");
+  ASSERT_NE(nested_fn, nullptr);
+  const auto* na = find_entry_alloca(*nested_fn, "na");
+  const auto* nb = find_entry_alloca(*nested_fn, "nb");
+  const auto* nc = find_entry_alloca(*nested_fn, "nc");
+  ASSERT_NE(na, nullptr);
+  ASSERT_NE(nb, nullptr);
+  ASSERT_NE(nc, nullptr);
+
+  auto na_audit = audit_alloca_lifetime(*nested_fn, na);
+  EXPECT_EQ(na_audit.start_count, 4u);
+  EXPECT_EQ(na_audit.end_count, 1u);
+  EXPECT_FALSE(na_audit.access_while_dead);
+  EXPECT_FALSE(na_audit.start_while_alive);
+  EXPECT_FALSE(na_audit.end_while_dead);
+
+  auto nb_audit = audit_alloca_lifetime(*nested_fn, nb);
+  EXPECT_EQ(nb_audit.start_count, 4u);
+  EXPECT_EQ(nb_audit.end_count, 1u);
+  EXPECT_FALSE(nb_audit.access_while_dead);
+  EXPECT_FALSE(nb_audit.start_while_alive);
+  EXPECT_FALSE(nb_audit.end_while_dead);
+
+  auto nc_audit = audit_alloca_lifetime(*nested_fn, nc);
+  EXPECT_EQ(nc_audit.start_count, 2u);
+  EXPECT_EQ(nc_audit.end_count, 1u);
+  EXPECT_FALSE(nc_audit.access_while_dead);
+  EXPECT_FALSE(nc_audit.start_while_alive);
+  EXPECT_FALSE(nc_audit.end_while_dead);
 }
 
 // codegen_pass_init marks an explicitly provided triple as user_triple so libc

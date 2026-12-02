@@ -339,6 +339,26 @@ void codegen_local_lifetime_end(compile_t* c, const char* name);
 
 void codegen_scope_lifetime_end(compile_t* c);
 
+typedef struct codegen_local_lifetime_state_t
+{
+  compile_local_t** alive;
+  size_t count;
+} codegen_local_lifetime_state_t;
+
+/** Save and restore local lifetime flags across mutually exclusive branches
+ * where codegen emits the same AST. codegen_local_lifetime_restore marks locals
+ * declared after save as not alive. Do not pop any frame active at save until
+ * after the final restore. Call codegen_local_lifetime_free on every exit path
+ * after save.
+ */
+void codegen_local_lifetime_save(compile_t* c,
+  codegen_local_lifetime_state_t* state);
+
+void codegen_local_lifetime_restore(compile_t* c,
+  const codegen_local_lifetime_state_t* state);
+
+void codegen_local_lifetime_free(codegen_local_lifetime_state_t* state);
+
 LLVMMetadataRef codegen_difile(compile_t* c);
 
 /** The debug info file for source. If source has no file name, as when it is

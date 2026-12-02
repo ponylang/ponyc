@@ -1848,6 +1848,96 @@ void codegen_scope_lifetime_end(compile_t* c)
   }
 }
 
+void codegen_local_lifetime_save(compile_t* c,
+  codegen_local_lifetime_state_t* state)
+{
+  state->alive = NULL;
+  state->count = 0;
+
+  size_t count = 0;
+  compile_frame_t* frame = c->frame;
+
+  while(frame != NULL)
+  {
+    size_t i = HASHMAP_BEGIN;
+    compile_local_t* p;
+
+    while((p = compile_locals_next(&frame->locals, &i)) != NULL)
+    {
+      if(p->alive)
+        count++;
+    }
+
+    if(frame->is_function)
+      break;
+
+    frame = frame->prev;
+  }
+
+  if(count == 0)
+    return;
+
+  state->alive = (compile_local_t**)ponyint_pool_alloc_size(
+    count * sizeof(compile_local_t*));
+  state->count = count;
+
+  size_t idx = 0;
+  frame = c->frame;
+
+  while(frame != NULL)
+  {
+    size_t i = HASHMAP_BEGIN;
+    compile_local_t* p;
+
+    while((p = compile_locals_next(&frame->locals, &i)) != NULL)
+    {
+      if(p->alive)
+        state->alive[idx++] = p;
+    }
+
+    if(frame->is_function)
+      break;
+
+    frame = frame->prev;
+  }
+
+  pony_assert(idx == count);
+}
+
+void codegen_local_lifetime_restore(compile_t* c,
+  const codegen_local_lifetime_state_t* state)
+{
+  compile_frame_t* frame = c->frame;
+
+  while(frame != NULL)
+  {
+    size_t i = HASHMAP_BEGIN;
+    compile_local_t* p;
+
+    while((p = compile_locals_next(&frame->locals, &i)) != NULL)
+      p->alive = false;
+
+    if(frame->is_function)
+      break;
+
+    frame = frame->prev;
+  }
+
+  for(size_t i = 0; i < state->count; i++)
+    state->alive[i]->alive = true;
+}
+
+void codegen_local_lifetime_free(codegen_local_lifetime_state_t* state)
+{
+  if(state->alive != NULL)
+  {
+    ponyint_pool_free_size(state->count * sizeof(compile_local_t*),
+      state->alive);
+    state->alive = NULL;
+    state->count = 0;
+  }
+}
+
 LLVMMetadataRef codegen_difile(compile_t* c)
 {
   return c->frame->di_file;

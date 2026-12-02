@@ -375,6 +375,9 @@ static bool dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef test = LLVMBuildIsNull(c->builder, field_desc, "");
   LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
 
+  codegen_local_lifetime_state_t lifetime_state;
+  codegen_local_lifetime_save(c, &lifetime_state);
+
   // Load the object, load its descriptor, and continue from there.
   LLVMPositionBuilderAtEnd(c->builder, null_block);
   LLVMValueRef object_ptr = field_ptr;
@@ -384,11 +387,17 @@ static bool dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
     "dte");
 
   if(!dynamic_match_object(c, object, object_desc, pattern, next_block))
+  {
+    codegen_local_lifetime_free(&lifetime_state);
     return false;
+  }
 
   LLVMBuildBr(c->builder, continue_block);
 
   // Continue with the pointer and descriptor.
+  codegen_local_lifetime_restore(c, &lifetime_state);
+  codegen_local_lifetime_free(&lifetime_state);
+
   LLVMMoveBasicBlockAfter(nonnull_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
 

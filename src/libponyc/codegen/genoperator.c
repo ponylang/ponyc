@@ -818,6 +818,10 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
           phi = LLVMBuildPhi(c->builder, result_type, "");
         }
 
+        codegen_local_lifetime_state_t lifetime_state;
+        codegen_local_lifetime_save(c, &lifetime_state);
+        bool first_variant = true;
+
         reach_type_t* sub;
         size_t si = HASHMAP_BEGIN;
 
@@ -825,6 +829,11 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
         {
           if(sub->underlying != TK_TUPLETYPE)
             continue;
+
+          if(!first_variant)
+            codegen_local_lifetime_restore(c, &lifetime_state);
+
+          first_variant = false;
 
           LLVMBasicBlockRef sub_block =
             codegen_block(c, "destructure_variant");
@@ -838,6 +847,8 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
           if(sub_result == NULL)
           {
+            codegen_local_lifetime_free(&lifetime_state);
+
             if(unfolded_r != NULL)
               ast_free_unattached(unfolded_r);
 
@@ -857,6 +868,8 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
             LLVMAddIncoming(phi, &sub_result, &exit_block, 1);
           }
         }
+
+        codegen_local_lifetime_free(&lifetime_state);
 
         LLVMMoveBasicBlockAfter(unreachable_block,
           LLVMGetInsertBlock(c->builder));
