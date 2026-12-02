@@ -15,6 +15,8 @@ bool is_sub_cap_and_ephemeral(ast_t* sub, ast_t* super);
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
+bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 

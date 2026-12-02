@@ -13,7 +13,7 @@ PONY_EXTERN_C_BEGIN
  *
  * The exponential cost in is_x_sub_x is call count: along
  * is_eq_typeargs's bidirectional fork, the same
- * (sub, super, check_cap) triple is computed many times. This cache
+ * (sub, super, mode) triple is computed many times. This cache
  * collapses repeated work to a single computation per distinct triple
  * within one top-level subtype call.
  *
@@ -80,7 +80,7 @@ typedef struct
 void subtype_cache_clear(void);
 
 /**
- * Look up a cached result for (sub, super, check_cap).
+ * Look up a cached result for (sub, super, mode).
  *
  * Returns true on hit, with the cached value written to *out. Returns
  * false on miss; *out is unmodified.
@@ -91,16 +91,16 @@ void subtype_cache_clear(void);
  * caller checks this explicitly because it has the assumption-stack
  * depth on hand at the call site (see is_x_sub_x).
  *
- * 'check_cap' is uint8_t rather than the file-local check_cap_t enum
- * in subtype.c so the cache module can stay decoupled from
- * subtype.c's internal types. The caller casts at the boundary.
+ * 'mode' is an opaque caller-defined uint8_t included in the cache
+ * key so the cache module stays decoupled from subtype.c's internal
+ * types.
  */
-bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t check_cap,
+bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t mode,
   subtype_cache_value_t* out);
 
 /**
  * Insert a result into the cache, replacing any prior entry for the
- * same (sub, super, check_cap).
+ * same (sub, super, mode).
  *
  * Calling pattern:
  *
@@ -112,7 +112,7 @@ bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t check_cap,
  *     depend on an intermediate assumption that has no clean
  *     invalidation rule).
  */
-void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t check_cap,
+void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
   bool result, subtype_cache_kind_t kind);
 
 /**

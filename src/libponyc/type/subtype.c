@@ -1246,6 +1246,9 @@ static bool is_single_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
 static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
+  if(contains_dontcare(sub))
+    return false;
+
   if(is_top_type(super, true, opt))
   {
     if(check_cap != CHECK_CAP_IGNORE)
@@ -2513,6 +2516,8 @@ static bool is_arrow_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt);
 
+static __pony_thread_local bool dontcare_exact = false;
+
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2574,6 +2579,9 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(my_depth == 0)
     subtype_cache_clear();
 
+  pony_assert((uint8_t)check_cap < 0x80);
+  uint8_t cache_mode = (uint8_t)check_cap | (dontcare_exact ? 0x80 : 0);
+
   // Skip the cache when the caller is collecting diagnostics. Two
   // reasons gate this together:
   //   (1) Correctness: a cache hit would short-circuit the recursion
@@ -2594,7 +2602,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(cache_lookup_allowed)
   {
     subtype_cache_value_t hit;
-    if(subtype_cache_lookup(sub, super, (uint8_t)check_cap, &hit) &&
+    if(subtype_cache_lookup(sub, super, cache_mode, &hit) &&
       (hit.kind == CACHE_UNCONDITIONAL || my_depth > 0))
     {
       // Propagate the cached entry's dependence so the caller's
@@ -2734,12 +2742,12 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   {
     if((my_min == INT_MAX) || (my_min >= (int)my_depth))
     {
-      subtype_cache_insert(sub, super, (uint8_t)check_cap, result,
+      subtype_cache_insert(sub, super, cache_mode, result,
         CACHE_UNCONDITIONAL);
     }
     else if(my_min == 0)
     {
-      subtype_cache_insert(sub, super, (uint8_t)check_cap, result,
+      subtype_cache_insert(sub, super, cache_mode, result,
         CACHE_DEPENDS_ON_TOP_LEVEL);
     }
   }
@@ -2757,8 +2765,14 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
-  if((ast_id(super) == TK_DONTCARETYPE) || (ast_id(sub) == TK_DONTCARETYPE))
-    return true;
+  if(ast_id(super) == TK_DONTCARETYPE)
+  {
+    if(!dontcare_exact || (ast_id(sub) == TK_DONTCARETYPE))
+      return true;
+
+    if((ast_id(sub) != TK_UNIONTYPE) && (ast_id(sub) != TK_ISECTTYPE))
+      return false;
+  }
 
   // Bool singleton types: only the identical singleton matches as super.
   if(ast_id(super) == TK_BOOL_TRUE || ast_id(super) == TK_BOOL_FALSE)
@@ -2811,6 +2825,15 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
       return false;
     }
 
+    case TK_DONTCARETYPE:
+    {
+      if(ast_id(super) == TK_UNIONTYPE)
+        return is_x_sub_union(sub, super, check_cap, errorf, opt);
+      if(ast_id(super) == TK_ISECTTYPE)
+        return is_x_sub_isect(sub, super, check_cap, errorf, opt);
+      return false;
+    }
+
     default: {}
   }
 
@@ -2822,6 +2845,15 @@ bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
   return is_x_sub_x(sub, super, CHECK_CAP_SUB, errorf, opt);
+}
+
+bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  bool saved = dontcare_exact;
+  dontcare_exact = true;
+  bool result = is_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
+  dontcare_exact = saved;
+  return result;
 }
 
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
@@ -3416,6 +3448,8 @@ bool contains_dontcare(ast_t* ast)
       return true;
 
     case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
     {
       ast_t* child = ast_child(ast);
 

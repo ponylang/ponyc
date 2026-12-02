@@ -626,12 +626,12 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
 
     while(next != NULL)
     {
-      if(is_subtype(next, child, NULL, opt))
+      if(is_subtype_exact_dontcare(next, child, opt))
       {
         ast_t* tmp = next;
         next = ast_sibling(next);
         ast_remove(tmp);
-      } else if(is_subtype(child, next, NULL, opt)) {
+      } else if(is_subtype_exact_dontcare(child, next, opt)) {
         remove = true;
         break;
       } else {
