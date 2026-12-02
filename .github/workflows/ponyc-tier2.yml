@@ -398,6 +398,7 @@ jobs:
       - name: Build Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cmake --build --preset windows-arm64-debug
           cmake --build --preset windows-arm64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
       - name: Test with Debug Runtime
