@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Download a file with curl retries and verify its SHA-256 digest before placing
-# it at the destination path.
+# Download a file with curl retries and verify its SHA-256 or SHA-512 digest
+# before placing it at the destination path.
 #
-# Usage: bash download-verified.bash <url> <dest> <expected-sha256>
+# Usage: bash download-verified.bash [--sha512] <url> <dest> <expected-digest>
 #
 # Optional environment variables:
 #   CURL_RETRY            Number of curl retries on error (default: 5).
@@ -13,14 +13,20 @@
 #   CURL_SPEED_TIME       Seconds below CURL_SPEED_LIMIT before aborting (default: 60).
 set -euo pipefail
 
+hash_bits=256
+if [ "$#" -gt 0 ] && [ "$1" = "--sha512" ]; then
+  hash_bits=512
+  shift
+fi
+
 if [ "$#" -ne 3 ]; then
-  echo "Usage: $0 <url> <dest> <expected-sha256>" >&2
+  echo "Usage: $0 [--sha512] <url> <dest> <expected-digest>" >&2
   exit 1
 fi
 
 url="$1"
 dest="$2"
-expected_sha256="$3"
+expected_digest="$3"
 
 if [ -z "$url" ] || [ -z "$dest" ]; then
   echo "URL and destination path must be non-empty" >&2
@@ -32,8 +38,25 @@ if [ -d "$dest" ] || [[ "$dest" == */ ]]; then
   exit 1
 fi
 
-if ! (LC_ALL=C; [[ "$expected_sha256" =~ ^[[:xdigit:]]{64}$ ]]); then
-  echo "Invalid SHA-256 digest: $expected_sha256" >&2
+if [[ "$dest" == *$'\n'* ]]; then
+  echo "Destination path must not contain a newline" >&2
+  exit 1
+fi
+
+hex_len=$((hash_bits / 4))
+digest_re="^[[:xdigit:]]{${hex_len}}$"
+if ! (LC_ALL=C; [[ "$expected_digest" =~ $digest_re ]]); then
+  echo "Invalid SHA-${hash_bits} digest: $expected_digest" >&2
+  exit 1
+fi
+
+sum_cmd="sha${hash_bits}sum"
+if command -v "$sum_cmd" >/dev/null 2>&1; then
+  verify_cmd=("$sum_cmd" -c -)
+elif command -v shasum >/dev/null 2>&1; then
+  verify_cmd=(shasum -a "$hash_bits" -c -)
+else
+  echo "Neither ${sum_cmd} nor shasum is available to verify SHA-${hash_bits}" >&2
   exit 1
 fi
 
@@ -56,6 +79,6 @@ curl -fsSL \
   --retry-all-errors \
   -o "$tmp" \
   -- "$url"
-printf '%s  %s\n' "$expected_sha256" "$tmp" | sha256sum -c -
+printf '%s  %s\n' "$expected_digest" "$tmp" | "${verify_cmd[@]}"
 mv -f -- "$tmp" "$dest"
 tmp=""

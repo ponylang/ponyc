@@ -11,6 +11,7 @@ import hashlib
 import http.server
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,9 +37,12 @@ FREEBSD_WORKFLOWS = (
 
 PAYLOAD = b"verified-image-payload\n"
 PAYLOAD_SHA256 = hashlib.sha256(PAYLOAD).hexdigest()
+PAYLOAD_SHA512 = hashlib.sha512(PAYLOAD).hexdigest()
 WRONG_SHA256 = "0" * 64
+WRONG_SHA512 = "0" * 128
 ERROR_404_BODY = b"not found error body\n"
 ERROR_404_SHA256 = hashlib.sha256(ERROR_404_BODY).hexdigest()
+ERROR_404_SHA512 = hashlib.sha512(ERROR_404_BODY).hexdigest()
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 PROXY_VARS = (
@@ -185,6 +189,7 @@ def run_helper(args, retry=0, retry_delay=1, extra_env=None, timeout=15):
     for var in PROXY_VARS + CURL_OVERRIDE_VARS:
         env.pop(var, None)
     env["NO_PROXY"] = "127.0.0.1"
+    env["POSIXLY_CORRECT"] = "1"
     if retry is not None:
         env["CURL_RETRY"] = str(retry)
     if retry_delay is not None:
@@ -415,12 +420,14 @@ def test_invalid_arguments_fail_before_network():
             existing_dir = os.path.join(tmp, "subdir")
             os.mkdir(existing_dir)
             cases = [
+                ("no args", [], "Usage:"),
                 ("too few args", [srv.url("/ok"), dest], "Usage:"),
                 ("too many args", [srv.url("/ok"), dest, PAYLOAD_SHA256, "x"], "Usage:"),
                 ("empty url", ["", dest, PAYLOAD_SHA256], "non-empty"),
                 ("empty dest", [srv.url("/ok"), "", PAYLOAD_SHA256], "non-empty"),
                 ("existing dir dest", [srv.url("/ok"), existing_dir, PAYLOAD_SHA256], "not a directory"),
                 ("trailing slash dest", [srv.url("/ok"), existing_dir + "/", PAYLOAD_SHA256], "not a directory"),
+                ("newline in dest", [srv.url("/ok"), dest + "\nevil", PAYLOAD_SHA256], "newline"),
                 ("empty sha256", [srv.url("/ok"), dest, ""], "Invalid SHA-256"),
                 ("short sha256 (63)", [srv.url("/ok"), dest, "a" * 63], "Invalid SHA-256"),
                 ("long sha256 (65)", [srv.url("/ok"), dest, "a" * 65], "Invalid SHA-256"),
@@ -536,6 +543,214 @@ def test_provisioning_scripts_wiring_and_workflow_parity():
             )
 
 
+def make_restricted_bin(tmp_dir, omit_tools):
+    """Create a bin directory with symlinks to required tools minus omit_tools."""
+    bin_dir = os.path.join(tmp_dir, "bin")
+    os.mkdir(bin_dir)
+    needed = (
+        "bash",
+        "curl",
+        "mktemp",
+        "mv",
+        "rm",
+        "sha256sum",
+        "sha512sum",
+        "shasum",
+    )
+    for tool in needed:
+        if tool in omit_tools:
+            continue
+        found = shutil.which(tool)
+        if found:
+            os.symlink(found, os.path.join(bin_dir, tool))
+    return bin_dir
+
+
+def test_sha512_mode_valid_mismatch_404_and_invalid_args():
+    with StubServer() as srv:
+        for label, digest in (
+            ("sha512 lowercase", PAYLOAD_SHA512.lower()),
+            ("sha512 uppercase", PAYLOAD_SHA512.upper()),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "image.bin")
+                proc = run_helper(["--sha512", srv.url("/ok"), dest, digest])
+                check(f"{label} exit", proc.returncode, 0)
+                check(f"{label} dest exists", os.path.exists(dest), True)
+                if os.path.exists(dest):
+                    with open(dest, "rb") as f:
+                        check(f"{label} content", f.read(), PAYLOAD)
+                check(f"{label} dir entries", os.listdir(tmp), ["image.bin"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "image.bin")
+            proc = run_helper(["--sha512", srv.url("/ok"), dest, WRONG_SHA512])
+            check("sha512 mismatch exit nonzero", proc.returncode != 0, True)
+            check("sha512 mismatch dest absent", os.path.exists(dest), False)
+            check("sha512 mismatch no temp files", os.listdir(tmp), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "existing.bin")
+            original = b"preserve-sha512\n"
+            with open(dest, "wb") as f:
+                f.write(original)
+            proc = run_helper(["--sha512", srv.url("/ok"), dest, WRONG_SHA512])
+            check("sha512 mismatch existing exit nonzero", proc.returncode != 0, True)
+            check("sha512 mismatch existing dest exists", os.path.exists(dest), True)
+            if os.path.exists(dest):
+                with open(dest, "rb") as f:
+                    check("sha512 mismatch existing preserved", f.read(), original)
+            check("sha512 mismatch existing dir entries", os.listdir(tmp), ["existing.bin"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "missing.bin")
+            proc = run_helper(
+                ["--sha512", srv.url("/notfound"), dest, ERROR_404_SHA512],
+                retry=0,
+                retry_delay=1,
+            )
+            check("sha512 404 exit nonzero", proc.returncode != 0, True)
+            check("sha512 404 dest absent", os.path.exists(dest), False)
+            check("sha512 404 no temp files", os.listdir(tmp), [])
+
+    with StubServer() as srv:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "out.bin")
+            cases = [
+                ("sha512 flag only", ["--sha512"], "Usage:"),
+                ("sha512 too few args", ["--sha512", srv.url("/ok"), dest], "Usage:"),
+                (
+                    "sha512 too many args",
+                    ["--sha512", srv.url("/ok"), dest, PAYLOAD_SHA512, "x"],
+                    "Usage:",
+                ),
+                ("sha512 empty digest", ["--sha512", srv.url("/ok"), dest, ""], "Invalid SHA-512"),
+                (
+                    "sha512 64-char digest",
+                    ["--sha512", srv.url("/ok"), dest, PAYLOAD_SHA256],
+                    "Invalid SHA-512",
+                ),
+                (
+                    "sha512 short (127)",
+                    ["--sha512", srv.url("/ok"), dest, "a" * 127],
+                    "Invalid SHA-512",
+                ),
+                (
+                    "sha512 long (129)",
+                    ["--sha512", srv.url("/ok"), dest, "a" * 129],
+                    "Invalid SHA-512",
+                ),
+                (
+                    "sha512 non-hex",
+                    ["--sha512", srv.url("/ok"), dest, "g" * 128],
+                    "Invalid SHA-512",
+                ),
+                (
+                    "sha512 utf8 non-ascii",
+                    ["--sha512", srv.url("/ok"), dest, "\u00e9" + "a" * 127],
+                    "Invalid SHA-512",
+                ),
+            ]
+            for label, args, err_substr in cases:
+                proc = run_helper(args)
+                check(f"{label} exit nonzero", proc.returncode != 0, True)
+                check(
+                    f"{label} stderr mentions {err_substr!r}",
+                    err_substr in proc.stderr,
+                    True,
+                )
+            check("sha512 invalid args no files", os.listdir(tmp), [])
+        check("sha512 invalid args zero requests", srv.total_count(), 0)
+
+
+def test_shasum_fallback_and_missing_verifier():
+    with StubServer() as srv:
+        for mode, extra_args, bits, digest in (
+            ("sha256", [], "256", PAYLOAD_SHA256),
+            ("sha512", ["--sha512"], "512", PAYLOAD_SHA512),
+        ):
+            omit = {f"sha{bits}sum", "shasum"}
+            with tempfile.TemporaryDirectory() as tmp:
+                bin_dir = make_restricted_bin(tmp, omit)
+                log_file = os.path.join(tmp, "shasum.log")
+                shasum_stub = os.path.join(bin_dir, "shasum")
+                with open(shasum_stub, "w", encoding="utf-8") as f:
+                    f.write(
+                        "#!/bin/sh\n"
+                        "for arg in \"$@\"; do\n"
+                        "  printf 'ARG:%s\\n' \"$arg\" >> \"$SHASUM_LOG\"\n"
+                        "done\n"
+                        "while IFS= read -r line; do\n"
+                        "  printf 'STDIN:%s\\n' \"$line\" >> \"$SHASUM_LOG\"\n"
+                        "done\n"
+                        "exit \"${SHASUM_EXIT:-0}\"\n"
+                    )
+                os.chmod(shasum_stub, 0o755)
+                out_dir = os.path.join(tmp, "out")
+                os.mkdir(out_dir)
+                dest = os.path.join(out_dir, "image.bin")
+                proc = run_helper(
+                    [*extra_args, srv.url("/ok"), dest, digest],
+                    extra_env={"PATH": bin_dir, "SHASUM_LOG": log_file},
+                )
+                check(f"{mode} shasum fallback exit", proc.returncode, 0)
+                check(f"{mode} shasum dest exists", os.path.exists(dest), True)
+                if os.path.exists(dest):
+                    with open(dest, "rb") as f:
+                        check(f"{mode} shasum content", f.read(), PAYLOAD)
+                check(f"{mode} shasum out_dir entries", os.listdir(out_dir), ["image.bin"])
+                if os.path.exists(log_file):
+                    with open(log_file, encoding="utf-8") as f:
+                        lines = f.read().splitlines()
+                    check(
+                        f"{mode} shasum argv",
+                        lines[:4],
+                        ["ARG:-a", f"ARG:{bits}", "ARG:-c", "ARG:-"],
+                    )
+                    check(
+                        f"{mode} shasum stdin prefix",
+                        len(lines) >= 5 and lines[4].startswith(f"STDIN:{digest}  {dest}."),
+                        True,
+                    )
+                else:
+                    FAILURES.append(f"{mode} shasum stub was not invoked")
+
+                fail_dir = os.path.join(tmp, "fail_out")
+                os.mkdir(fail_dir)
+                fail_dest = os.path.join(fail_dir, "image.bin")
+                fail_log = os.path.join(tmp, "shasum_fail.log")
+                proc = run_helper(
+                    [*extra_args, srv.url("/ok"), fail_dest, digest],
+                    extra_env={"PATH": bin_dir, "SHASUM_LOG": fail_log, "SHASUM_EXIT": "1"},
+                )
+                check(f"{mode} shasum failure exit nonzero", proc.returncode != 0, True)
+                check(f"{mode} shasum failure dest absent", os.path.exists(fail_dest), False)
+                check(f"{mode} shasum failure no temp files", os.listdir(fail_dir), [])
+
+    with StubServer() as srv:
+        for mode, extra_args, bits, digest, err_substr in (
+            ("sha256", [], "256", PAYLOAD_SHA256, "Neither sha256sum nor shasum"),
+            ("sha512", ["--sha512"], "512", PAYLOAD_SHA512, "Neither sha512sum nor shasum"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                bin_dir = make_restricted_bin(tmp, {f"sha{bits}sum", "shasum"})
+                out_dir = os.path.join(tmp, "out")
+                os.mkdir(out_dir)
+                dest = os.path.join(out_dir, "image.bin")
+                proc = run_helper(
+                    [*extra_args, srv.url("/ok"), dest, digest],
+                    extra_env={"PATH": bin_dir},
+                )
+                check(f"{mode} missing verifier exit nonzero", proc.returncode != 0, True)
+                check(
+                    f"{mode} missing verifier stderr",
+                    err_substr in proc.stderr,
+                    True,
+                )
+                check(f"{mode} missing verifier no files", os.listdir(out_dir), [])
+        check("missing verifier zero requests", srv.total_count(), 0)
+
+
 def main():
     test_valid_download_lowercase_and_uppercase_sha256()
     test_valid_download_overwrites_existing_dest()
@@ -548,6 +763,8 @@ def main():
     test_http_404_fails_even_when_error_body_hash_matches()
     test_redirect_followed()
     test_invalid_arguments_fail_before_network()
+    test_sha512_mode_valid_mismatch_404_and_invalid_args()
+    test_shasum_fallback_and_missing_verifier()
     test_freebsd_unknown_version_fails_fast()
     test_provisioning_scripts_wiring_and_workflow_parity()
 

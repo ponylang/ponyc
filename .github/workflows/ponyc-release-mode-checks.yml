@@ -187,11 +187,12 @@ jobs:
         run: docker pull ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
       - name: Build libs
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBS_TAG: ${{ hashFiles('lib/CMakePresets.json', 'CMakeLists.txt', 'lib/CMakeLists.txt', 'lib/build-libs.cmake', 'lib/llvm/patches/*') }}
         run: |
           docker run --rm \
             --user pony \
-            -e GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
+            -e GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
             -e GITHUB_ACTOR \
             -v ${{ github.workspace }}:/home/pony/project \
@@ -250,11 +251,12 @@ jobs:
         run: docker pull ghcr.io/ponylang/ponyc-ci-alpine3.23-builder:20261016
       - name: Build libs
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBS_TAG: ${{ hashFiles('lib/CMakePresets.json', 'CMakeLists.txt', 'lib/CMakeLists.txt', 'lib/build-libs.cmake', 'lib/llvm/patches/*') }}
         run: |
           docker run --rm \
             --user pony \
-            -e GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
+            -e GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
             -e GITHUB_ACTOR \
             -v ${{ github.workspace }}:/home/pony/project \
@@ -313,11 +315,12 @@ jobs:
         run: docker pull ghcr.io/ponylang/ponyc-ci-alpine3.24-builder:20261016
       - name: Build libs
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBS_TAG: ${{ hashFiles('lib/CMakePresets.json', 'CMakeLists.txt', 'lib/CMakeLists.txt', 'lib/build-libs.cmake', 'lib/llvm/patches/*') }}
         run: |
           docker run --rm \
             --user pony \
-            -e GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
+            -e GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
             -e GITHUB_ACTOR \
             -v ${{ github.workspace }}:/home/pony/project \

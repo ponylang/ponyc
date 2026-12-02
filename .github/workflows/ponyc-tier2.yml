@@ -269,6 +269,7 @@ jobs:
         run: docker pull ${{ matrix.image }}
       - name: Restore libs
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBS_TAG: ${{ hashFiles('lib/CMakePresets.json', 'CMakeLists.txt', 'lib/CMakeLists.txt', 'lib/build-libs.cmake', 'lib/llvm/patches/*') }}
           # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
           # and push what we build. On main (a scheduled run, or a dispatch left on
@@ -278,7 +279,7 @@ jobs:
         run: |
           docker run --rm \
             --user pony \
-            -e GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
+            -e GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
             -e GITHUB_ACTOR \
             -e LIBS_IMAGE="${{ matrix.image }}" \

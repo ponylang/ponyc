@@ -235,11 +235,12 @@ jobs:
         run: docker pull ${{ matrix.image }}
       - name: Build and push libs
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBS_TAG: ${{ hashFiles('lib/CMakePresets.json', 'CMakeLists.txt', 'lib/CMakeLists.txt', 'lib/build-libs.cmake', 'lib/llvm/patches/*') }}
         run: |
           docker run --rm \
             --user pony \
-            -e GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
+            -e GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
             -e GITHUB_ACTOR \
             -e LIBS_IMAGE="${{ matrix.image }}" \
