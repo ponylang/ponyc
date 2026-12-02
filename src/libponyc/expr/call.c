@@ -1490,12 +1490,15 @@ static ast_t* constructor_path_typeref(ast_t* lhs, infer_names_t* names)
   return receiver;
 }
 
-// Call after an error for a constructor call is reported. When default type
-// arguments can't supply every type parameter, give the TYPEREF the error
-// type, so that expr_typeref doesn't also report "not enough type arguments".
-static ast_result_t constructor_path_failed(pass_opt_t* opt, ast_t* typeref,
-  ast_t* typeparams)
+// Call after an error for a constructor call is reported. Give the call the
+// error type, so that expr_call doesn't check its arguments again. When default
+// type arguments can't supply every type parameter, also give the TYPEREF the
+// error type, so that expr_typeref doesn't report "not enough type arguments".
+static ast_result_t constructor_path_failed(pass_opt_t* opt, ast_t* ast,
+  ast_t* typeref, ast_t* typeparams)
 {
+  ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+
   if(!defaults_supply_all_typeargs(typeparams, opt))
     ast_settype(typeref, ast_from(typeref, TK_ERRORTYPE));
 
@@ -1567,7 +1570,7 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   ast_t* namedargs = ast_childidx(ast, 2);
 
   if(!normalise_args(opt, params, positional, namedargs))
-    return constructor_path_failed(opt, typeref, class_typeparams);
+    return constructor_path_failed(opt, ast, typeref, class_typeparams);
 
   // Visit arguments early. Skip arguments that contain dependent
   // expressions without explicit types (untyped lambdas, untyped arrays)
@@ -1620,16 +1623,12 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
     positional, typeref, names);
 
   if(inferred == NULL)
-  {
-    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
-    return constructor_path_failed(opt, typeref, class_typeparams);
-  }
+    return constructor_path_failed(opt, ast, typeref, class_typeparams);
 
   if(!check_constraints(typeref, class_typeparams, inferred, true, opt))
   {
     ast_free_unattached(inferred);
-    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
-    return constructor_path_failed(opt, typeref, class_typeparams);
+    return constructor_path_failed(opt, ast, typeref, class_typeparams);
   }
 
   ast_replace(&typeargs, inferred);
@@ -1709,7 +1708,10 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
   ast_t* namedargs = ast_childidx(ast, 2);
 
   if(!normalise_args(opt, params, positional, namedargs))
+  {
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
     return AST_ERROR;
+  }
 
   // Visit arguments early. Skip arguments that contain dependent
   // expressions without explicit types (untyped lambdas, untyped arrays)

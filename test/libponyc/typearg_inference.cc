@@ -1895,7 +1895,7 @@ TEST_F(TypeArgInferenceTest, ConstructorNotBindable_FrameNamesConstructor)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
-TEST_F(TypeArgInferenceTest, ConstructorDefaultedBadNamedArg_LaterErrorsKept)
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedBadNamedArg_OneError)
 {
   const char* src =
     "class Foo[A: Any val = U8]\n"
@@ -1905,7 +1905,7 @@ TEST_F(TypeArgInferenceTest, ConstructorDefaultedBadNamedArg_LaterErrorsKept)
     "  fun apply(a: Array[U8] val) =>\n"
     "    Foo(where b = a)\n";
 
-  const char* errs[] = {"not a parameter name", "not enough arguments", NULL};
+  const char* errs[] = {"not a parameter name", NULL};
 
   DO(test_expected_errors(src, "expr", errs));
 }
@@ -1957,6 +1957,181 @@ TEST_F(TypeArgInferenceTest, JumpAwayArgument_InferenceSucceeds_ReportedOnce)
 
   const char* errs[] = {
     "an argument can't be an expression that jumps away with no value",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodTooManyArguments_OneError)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m[B: Any val](b: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    M.m(U8(1), U8(1))\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodPartialTooManyArguments_OneError)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m[B: Any val](b: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    M~m(U8(1), U8(1))\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedTooManyArguments_OneError)
+{
+  const char* src =
+    "class Foo[A: Any val = U8]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo(U8(1), U8(1))\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodBadNamedArg_OneError)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m[B: Any val](b: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    M.m(where c = U8(1))\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodUpdateSugarWithoutValue_OneError)
+{
+  const char* src =
+    "class U\n"
+    "  fun update[B: Any val](i: B, v: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply(u: U) =>\n"
+    "    u(U8(1)) = U8(2)\n";
+
+  const char* errs[] = {
+    "cannot use sugar, update() has no parameter named \"value\"",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodDuplicateNamedArg_OneError)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m2[B: Any val](a: B, b: B, c: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    M.m2(U8(1) where c = U8(2), c = U8(3))\n";
+
+  const char* errs[] = {
+    "named argument is already supplied",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodTooManyArguments_OtherArgumentErrorKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m[B: Any val](b: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    M.m(U8(1), s.nope())\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodBadNamedArg_MismatchNotReported)
+{
+  // A call to a method with no type parameters also reports only the bad named
+  // argument here, and not that "x" doesn't match U8.
+  const char* src =
+    "primitive M\n"
+    "  fun m3[B: Any val](a: B, b: U8, c: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    M.m3(U8(1), \"x\", U8(2) where d = U8(1))\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedTooManyArgs_OtherArgErrorKept)
+{
+  const char* src =
+    "class Foo[A: Any val = U8]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo(U8(1), s.nope())\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodBadNamedArg_OtherArgumentErrorKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m3[B: Any val](a: B, b: U8, c: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    M.m3(U8(1), s.nope(), U8(2) where d = U8(1))\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    "couldn't find 'nope' in 'String'",
     NULL};
 
   DO(test_expected_errors(src, "expr", errs));
