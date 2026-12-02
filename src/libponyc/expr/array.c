@@ -288,6 +288,96 @@ static void find_possible_iterator_element_types(pass_opt_t* opt, ast_t* ast,
   }
 }
 
+// Fold any TK_UNIONTYPE nodes in a candidate element type without mutating the
+// input AST. When the returned node differs from `type`, it is a freshly
+// allocated unattached tree.
+static ast_t* fold_candidate_unions(pass_opt_t* opt, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      ast_t* folded = NULL;
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        ast_t* fc = fold_candidate_unions(opt, c);
+        ast_t* prev = folded;
+        folded = type_union(opt, prev, fc);
+
+        if((folded != prev) && (prev != NULL))
+          ast_free_unattached(prev);
+        if((folded != fc) && (fc != c))
+          ast_free_unattached(fc);
+      }
+
+      if((folded != NULL) && (ast_parent(folded) != NULL))
+        folded = ast_dup(folded);
+
+      return folded;
+    }
+
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      bool changed = false;
+      ast_t* copy = ast_from(type, ast_id(type));
+
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        ast_t* fc = fold_candidate_unions(opt, c);
+
+        if(fc != c)
+          changed = true;
+
+        ast_append(copy, (fc == c) ? ast_dup(c) : fc);
+      }
+
+      if(!changed)
+      {
+        ast_free_unattached(copy);
+        return type;
+      }
+
+      return copy;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      ast_t* fr = fold_candidate_unions(opt, right);
+
+      if(fr == right)
+        return type;
+
+      ast_t* copy = ast_from(type, TK_ARROW);
+      ast_append(copy, ast_dup(left));
+      ast_append(copy, fr);
+      return copy;
+    }
+
+    default:
+      return type;
+  }
+}
+
+// Consume a candidate element type as expr_array will after pass_expr has
+// folded any unions in type_spec.
+static ast_t* consume_candidate_type(pass_opt_t* opt, ast_t* candidate)
+{
+  ast_t* folded = fold_candidate_unions(opt, candidate);
+
+  if(folded == NULL)
+    return NULL;
+
+  ast_t* consumed = consume_type(folded, TK_NONE, false, opt);
+
+  if((folded != candidate) && (consumed != folded))
+    ast_free_unattached(folded);
+
+  return consumed;
+}
+
 static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   ast_t** type_spec_p, ast_t* antecedent_type)
 {
@@ -312,6 +402,8 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
     }
   }
 
+  bool has_elements = (ast_child(ast_childidx(ast, 1)) != NULL);
+
   // If there's more than one possible element type, remove equivalent types.
   if(astlist_length(possible_element_types) > 1)
   {
@@ -333,6 +425,33 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
 
       if(!eqtype_of_any_remaining)
         new_list = astlist_push(new_list, astlist_data(left_cursor));
+    }
+
+    astlist_free(possible_element_types);
+    possible_element_types = new_list;
+  }
+
+  // For a non-empty array literal with multiple candidates, drop any candidate
+  // that cannot be consumed (expr_array rejects it for every element). Run
+  // this before supertype elimination so an unconsumable subtype cannot
+  // eliminate a valid supertype.
+  if((astlist_length(possible_element_types) > 1) && has_elements)
+  {
+    astlist_t* new_list = NULL;
+
+    astlist_t* cursor = possible_element_types;
+    for(; cursor != NULL; cursor = astlist_next(cursor))
+    {
+      ast_t* candidate = astlist_data(cursor);
+      ast_t* cursor_type = consume_candidate_type(opt, candidate);
+
+      if(cursor_type != NULL)
+      {
+        if(cursor_type != candidate)
+          ast_free_unattached(cursor_type);
+
+        new_list = astlist_push(new_list, candidate);
+      }
     }
 
     astlist_free(possible_element_types);
@@ -368,15 +487,18 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
 
   // If there's still more than one possible type, test against the elements,
   // creating a new list containing only the possibilities that are supertypes.
-  if(astlist_length(possible_element_types) > 1)
+  if((astlist_length(possible_element_types) > 1) && has_elements)
   {
     astlist_t* new_list = NULL;
 
     astlist_t* cursor = possible_element_types;
     for(; cursor != NULL; cursor = astlist_next(cursor))
     {
-      ast_t* cursor_type = consume_type(astlist_data(cursor), TK_NONE, false,
-        opt);
+      ast_t* candidate = astlist_data(cursor);
+      ast_t* cursor_type = consume_candidate_type(opt, candidate);
+
+      if(cursor_type == NULL)
+        continue;
 
       bool supertype_of_all = true;
       ast_t* elem = ast_child(ast_childidx(ast, 1));
@@ -385,6 +507,10 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
         // Catch up the elem to the expr pass, so we can get its type.
         if(ast_visit(&elem, pass_pre_expr, pass_expr, opt, PASS_EXPR) != AST_OK)
         {
+          if(cursor_type != candidate)
+            ast_free_unattached(cursor_type);
+          astlist_free(new_list);
+          astlist_free(possible_element_types);
           if(dot_owner != NULL)
             ast_free_unattached(dot_owner);
           return false;
@@ -393,16 +519,16 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
         ast_t* elem_type = ast_type(elem);
         if(is_typecheck_error(elem_type) || ast_id(elem_type) == TK_LITERAL)
           break;
-        // defensive-only NULL test, no cursor type should be ephemeral
-        if(cursor_type != NULL && !is_subtype(elem_type, cursor_type, NULL, opt))
-          supertype_of_all = false;
 
+        if(!is_subtype(elem_type, cursor_type, NULL, opt))
+          supertype_of_all = false;
       }
 
       if(supertype_of_all)
-        new_list = astlist_push(new_list, astlist_data(cursor));
+        new_list = astlist_push(new_list, candidate);
 
-      ast_free_unattached(cursor_type);
+      if(cursor_type != candidate)
+        ast_free_unattached(cursor_type);
     }
 
     astlist_free(possible_element_types);
@@ -412,6 +538,8 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   // If there's exactly one possible element type remaining, use it.
   if(astlist_length(possible_element_types) == 1)
     ast_replace(type_spec_p, astlist_data(possible_element_types));
+
+  astlist_free(possible_element_types);
 
   if(dot_owner != NULL)
     ast_free_unattached(dot_owner);

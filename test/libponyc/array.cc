@@ -447,3 +447,194 @@ TEST_F(ArrayTest, AutoRecoverExplainsLoweredCapability)
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+
+TEST_F(ArrayTest, InferElementTypeDropsUnconsumableCandidate)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[(A | B)] | Array[String iso^]) = [A; B]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeDropsUnconsumableUnionCandidate)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[(A | B)] | Array[(String iso^ | None)]) = [A; B]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeDropsUnconsumableBeforeSupertypeElimination)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[String ref] | Array[String iso^]) =\n"
+    "      [recover iso String end]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWithLiteralElementsAutoRecover)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[U8] val | Array[String iso^]) = [1; 2]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWithMultipleRemaining)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[(A | B)] | Array[U8] | Array[String iso^]) = [A; B]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeDropsUnconsumableWhenRemainingDoesNotMatch)
+{
+  const char* src =
+    "class A\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[U8] | Array[String iso^]) = [A]";
+
+  TEST_ERRORS_1(src, "array element not a subtype of specified array type");
+}
+
+
+TEST_F(ArrayTest, InferElementTypeAllCandidatesUnconsumable)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[A iso^] | Array[(A iso^ | B iso^)]) = [A]";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(ArrayTest, InferElementTypeEmptyArrayWithUnconsumableCandidateRemainsAmbiguous)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[U8] | Array[String iso^]) = []";
+
+  TEST_ERRORS_1(src,
+    "an empty array literal must specify the element type or it must be "
+    "inferable from context");
+}
+
+
+TEST_F(ArrayTest, InferElementTypeSingleUnconsumableCandidateReportsInvalid)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[String iso^] = [recover iso String end]";
+
+  TEST_ERRORS_1(src, "invalid specified array element type");
+}
+
+
+TEST_F(ArrayTest, InferElementTypeDuplicateUnconsumableCandidatesReportInvalid)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[String iso^] | Array[String iso^]) =\n"
+    "      [recover iso String end]";
+
+  TEST_ERRORS_1(src, "invalid specified array element type");
+}
+
+
+TEST_F(ArrayTest, InferElementTypeEmptyArraySingleUnconsumableCompiles)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[String iso^] = []";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInForwardTypeAlias)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Arr | Array[U8]) = [recover iso String end]\n"
+
+    "type Arr is Array[(String iso | String iso^)]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericApplyInterface)
+{
+  const char* src =
+    "interface I[T]\n"
+    "  fun apply(i: USize): this->(String iso | T) ?\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (I[String iso^] | Array[U8]) = [recover iso String end]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInGenericValuesInterface)
+{
+  const char* src =
+    "interface V[T]\n"
+    "  fun values(): Iterator[this->(String iso | T)]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (V[String iso^] | Array[U8]) = [recover iso String end]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ArrayTest, InferElementTypeUndefinedElementInMultiCandidateLoop)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (Array[U8] | Array[U32]) = [undefined]";
+
+  TEST_ERRORS_1(src, "can't find declaration of 'undefined'");
+}
