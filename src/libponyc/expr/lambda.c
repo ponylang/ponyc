@@ -673,6 +673,11 @@ static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
   if(is_name_dontcare(name))
     return true;
 
+  // A pre-bound definition may not be in local scope.
+  ast_t* bound = (ast_t*)ast_data(ast);
+  if((bound != NULL) && is_written_binding(bound))
+    return true;
+
   ast_t* refdef = ast_get(ast, name, NULL);
 
   if(refdef != NULL)
@@ -1113,7 +1118,7 @@ static bool mark_used_typeparams_in(ast_t* ast, ast_t* t_params, bool* used,
       }
     }
   } else if(((id == TK_NOMINAL) && (ast_id(ast_child(ast)) == TK_NONE)) ||
-    (id == TK_REFERENCE)) {
+    ((id == TK_REFERENCE) && (ast_data(ast) == NULL))) {
     // A name in literal text that the names or refer pass has not resolved
     // yet, as a type or as a value (`A.create()`).
     const char* name = (id == TK_NOMINAL) ?

@@ -839,3 +839,100 @@ TEST_F(LambdaTest, ObjectImplicitCaptureFieldInTagMethod)
     "can't read a field through Foo tag",
     "can't find declaration of '_data'");
 }
+
+TEST_F(LambdaTest, PartialConstructorPackageAliasIR)
+{
+  const char* other =
+    "class Ng\n"
+    "  let _x: U8\n"
+    "  new create(x: U8) => _x = x\n"
+    "  fun get(): U8 => _x\n"
+
+    "type NgA is Ng\n"
+
+    "primitive P\n"
+    "  new create() => None\n"
+
+    "class Foo[A: Any val]\n"
+    "  let _a: A\n"
+    "  new make(a: A) => _a = a\n"
+    "  fun get(): A => _a\n"
+
+    "type GenA[B: Any val] is Foo[B]";
+
+  const char* pkg =
+    "use l = \"other\"\n"
+
+    "trait Maker\n"
+    "  fun make_ng(): U8 =>\n"
+    "    let f = l.Ng~create(1)\n"
+    "    f().get()";
+
+  const char* src =
+    "use l = \"other\"\n"
+    "use p = \"pkg\"\n"
+
+    "actor Main is p.Maker\n"
+    "  new create(env: Env) =>\n"
+    "    let f1 = l.Ng~create(1)\n"
+    "    let f2 = l.Ng~create()\n"
+    "    let f3 = l.P~create()\n"
+    "    let f4 = l.Foo[U8]~make(1)\n"
+    "    let f5 = l.Foo~make(U8(1))\n"
+    "    let f6 = l.NgA~create(1)\n"
+    "    let f7 = l.GenA[U8]~make(1)\n"
+    "    f1().get()\n"
+    "    f2(U8(2)).get()\n"
+    "    f3()\n"
+    "    f4().get()\n"
+    "    f5().get()\n"
+    "    f6().get()\n"
+    "    f7().get()\n"
+    "    make_ng()";
+
+  add_module("other", other);
+  add_module("pkg", pkg);
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, PartialConstructorPackageAliasTypeParamNameCollision)
+{
+  const char* pkg =
+    "primitive Ng\n"
+    "  new create() => None";
+
+  const char* src =
+    "use l = \"pkg\"\n"
+
+    "class Holder[Ng: Any val]\n"
+    "  fun make_ctor(): {(): l.Ng} val =>\n"
+    "    l.Ng~create()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Holder[U8].make_ctor()\n"
+    "    let b = Holder[String].make_ctor()\n"
+    "    a()\n"
+    "    b()";
+
+  add_module("pkg", pkg);
+  DO(test_compile(src, "verify"));
+
+  ast_t* anon = NULL;
+  for(ast_t* file = ast_child(module); (file != NULL) && (anon == NULL);
+    file = ast_sibling(file))
+  {
+    for(ast_t* entity = ast_child(file); entity != NULL;
+      entity = ast_sibling(entity))
+    {
+      if(((ast_id(entity) == TK_CLASS) || (ast_id(entity) == TK_PRIMITIVE)) &&
+        (ast_name(ast_child(entity))[0] == '$'))
+      {
+        anon = entity;
+        break;
+      }
+    }
+  }
+  ASSERT_NE((void*)NULL, anon);
+  ASSERT_ID(TK_NONE, ast_childidx(anon, 1));
+}

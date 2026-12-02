@@ -74,6 +74,12 @@ ast_t* provided_source(ast_t* method, pass_opt_t* opt);
  */
 bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt);
 
+/** Whether `def` is a definition bound where a name is written: a type, a
+ * type alias, a package, or a type parameter (rather than a local, a
+ * parameter, a field, or a method).
+ */
+bool is_written_binding(ast_t* def);
+
 PONY_EXTERN_C_END
 
 #endif
