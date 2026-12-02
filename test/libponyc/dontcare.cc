@@ -188,3 +188,214 @@ TEST_F(DontcareTest, CannotUseDontcareInCaseExpression)
     "    end";
   TEST_ERRORS_1(src, "can't have a case with `_` only, use an else clause");
 }
+
+
+TEST_F(DontcareTest, CannotReadTypedLetDontcareAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: (U32 | None) = (let _: (U32 | None) = U32(1))";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReadUntypedLetDontcareAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: U32 = (let _ = U32(1))";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReadTypedVarDontcareAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: U32 = (var _: U32 = U32(1))";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReturnTypedLetDontcareAssign)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    let _: U32 = U32(1)";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReadTypedLetDontcareInTupleAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: U32 = 0\n"
+    "    let p: (U32, U32) = ((let _: U32, x) = (U32(1), U32(2)))";
+
+  TEST_ERRORS_1(src, "left side must be something that can be assigned to");
+}
+
+
+TEST_F(DontcareTest, CannotReadStandaloneTypedVarDontcare)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: U32 = (var _: String)";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReadStandaloneUntypedLetDontcare)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: U32 = (let _)";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReadStandaloneUntypedVarDontcare)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: U32 = (var _)";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotUseTypedVarDontcareInMatchTuplePattern)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    match (U32(1), U32(2))\n"
+    "    | ((None; var _: U32), 2) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotUseDontcareTupleInMultiStatementMatchPattern)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    match ((U32(1), U32(2)), U32(3))\n"
+    "    | ((None; (_, U32(2))), 3) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotUseParenthesizedDontcareAsCasePattern)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: (I32 | None)) =>\n"
+    "    match x\n"
+    "    | (_) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CanUseDontcareInStatementAndParenthesizedPositions)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let _: (U32 | None) = U32(1)\n"
+    "    var _: U32 = U32(2)\n"
+    "    (let _: U32) = U32(1)\n"
+    "    ((let _: U32)) = U32(1)\n"
+    "    (_) = U32(1)\n"
+    "    (let _: U32, let x: U32) = (U32(1), U32(2))\n"
+    "    var _: U32\n"
+    "    match (U32(1), U32(2))\n"
+    "    | ((_), 2) => None\n"
+    "    end\n"
+    "    let t: ((U32, U32) | None) = (U32(1), U32(2))\n"
+    "    match t\n"
+    "    | ((_), 2) => None\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+
+TEST_F(DontcareTest, TypedDontcareStillChecksSubtypeOnAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let _: None = U32(1)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(DontcareTest, CannotUseDontcareRefInMultiStatementMatchTuplePattern)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    match (U32(1), U32(2))\n"
+    "    | ((None; _), 2) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReadTypedLetDontcareInArrayNonFinalElement)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = [let _: (U32 | None) = U32(1); U32(2)]";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CannotReadStandaloneTypedVarDontcareInArrayNonFinalElement)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = [var _: U32; U32(2)]";
+
+  TEST_ERRORS_1(src, "can't read from '_'");
+}
+
+
+TEST_F(DontcareTest, CanUseDontcareInTryThenInValuePosition)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U32 = try error else U32(2) then let _: U32 = U32(3) end\n"
+    "    let y: U32 = try error else U32(2) then var _: U32 end\n"
+    "    let z: U32 = try error else U32(2) then _ = U32(3) end";
+
+  DO(test_compile(src, "ir"));
+}

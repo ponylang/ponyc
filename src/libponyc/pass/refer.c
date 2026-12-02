@@ -963,8 +963,6 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
   switch(ast_id(ast))
   {
     case TK_DONTCARE:
-      return LVALUE;
-
     case TK_DONTCAREREF:
       // Can only assign to it if we don't need the value.
       return need_value ? NOT_LVALUE : LVALUE;
@@ -1090,7 +1088,7 @@ static bool refer_assign(pass_opt_t* opt, ast_t* ast)
   switch(is_lvalue(opt, left, is_result_needed(ast, opt)))
   {
     case NOT_LVALUE:
-      if(ast_id(left) == TK_DONTCAREREF)
+      if((ast_id(left) == TK_DONTCARE) || (ast_id(left) == TK_DONTCAREREF))
       {
         ast_error(opt->check.errors, left,
           "can't read from '_'");
