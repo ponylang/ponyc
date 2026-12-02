@@ -295,6 +295,74 @@ pony_static_assert(REGION_ARENAS == 32,
 
 static PONY_ATOMIC(region_t*) regions_head;
 
+/// One bit per REGION_SIZE of address space below REGION_MAP_LIMIT, set for
+/// each region when it is created and never cleared: regions are never
+/// unmapped, so an address's region can be found without walking the region
+/// list. A region at or above the limit is found by the walk. Only the pages
+/// holding set bits are ever written.
+#ifdef PLATFORM_IS_ILP32
+#  define REGION_MAP_LIMIT ((uint64_t)1 << 32)
+pony_static_assert(sizeof(uintptr_t) == 4,
+  "an ILP32 region map covers only 32-bit addresses");
+#else
+#  define REGION_MAP_LIMIT ((uint64_t)1 << 48)
+#endif
+#define REGION_MAP_WORD_BITS (sizeof(uintptr_t) * 8)
+#define REGION_MAP_WORDS (REGION_MAP_LIMIT / REGION_SIZE / REGION_MAP_WORD_BITS)
+
+static PONY_ATOMIC(uintptr_t) region_map[REGION_MAP_WORDS];
+
+/// Whether the region map covers addr. On a 32-bit target it covers every
+/// address; the gate avoids the comparison, which is always true there and
+/// which GCC rejects with -Wtype-limits.
+static bool region_map_covers(uintptr_t addr)
+{
+#ifdef PLATFORM_IS_ILP32
+  (void)addr;
+  return true;
+#else
+  return (uint64_t)addr < REGION_MAP_LIMIT;
+#endif
+}
+
+static void region_map_add(region_t* region)
+{
+  uintptr_t addr = (uintptr_t)region;
+
+  if(!region_map_covers(addr))
+    return;
+
+  size_t index = addr / REGION_SIZE;
+  PONY_ATOMIC(uintptr_t)* word = &region_map[index / REGION_MAP_WORD_BITS];
+  uintptr_t bit = (uintptr_t)1 << (index % REGION_MAP_WORD_BITS);
+  uintptr_t old = atomic_load_explicit(word, memory_order_relaxed);
+
+  while(!atomic_compare_exchange_weak_explicit(word, &old, old | bit,
+    memory_order_release, memory_order_relaxed))
+    ;
+}
+
+/// Whether region is the start of a region this pool created.
+static bool region_known(region_t* region)
+{
+  uintptr_t addr = (uintptr_t)region;
+
+  if(region_map_covers(addr))
+  {
+    size_t index = addr / REGION_SIZE;
+    uintptr_t word = atomic_load_explicit(
+      &region_map[index / REGION_MAP_WORD_BITS], memory_order_acquire);
+    return (word & ((uintptr_t)1 << (index % REGION_MAP_WORD_BITS))) != 0;
+  }
+
+  region_t* r = atomic_load_explicit(&regions_head, memory_order_acquire);
+
+  while((r != NULL) && (r != region))
+    r = r->next;
+
+  return r != NULL;
+}
+
 /// The header at the start of every arena. Only the owner writes any of it.
 /// The first cache line holds only the fields every foreign free reads and
 /// nothing the owner writes after creation, so owner writes at slab cadence
@@ -572,6 +640,57 @@ static char* unit_base(arena_t* arena, arena_unit_t* rec)
 {
   size_t index = (size_t)(rec - arena->units);
   return (char*)arena + (index << UNIT_BITS);
+}
+
+void* ponyint_pool_base(void* p)
+{
+  // Arena metadata is read only after the address is found in a known region.
+  // Regions are never unmapped, so a region's header stays readable; a
+  // released arena's pages can be decommitted (on Windows, unreadable), which
+  // is why p must point into a live allocation.
+  uintptr_t addr = (uintptr_t)p;
+  region_t* region = (region_t*)(addr & ~(uintptr_t)REGION_MASK);
+
+  if(!region_known(region))
+    return NULL;
+
+  size_t slot = (addr & REGION_MASK) / ARENA_SIZE;
+  uint32_t slots = atomic_load_explicit(&region->slots, memory_order_acquire);
+
+  if((slot == 0) || ((slots & ((uint32_t)1 << slot)) == 0))
+    return NULL;
+
+  // A unit of a live slab keeps its state, span and size class until the
+  // slab is released, so another thread can read them while the owner
+  // allocates from the slab.
+  arena_t* arena = arena_of(p);
+  size_t index = unit_index(arena, p);
+
+  if((arena->kind != MAPPING_ARENA) || (index < arena_header_units()))
+    return NULL;
+
+  arena_unit_t* rec = &arena->units[index];
+
+  if(rec->state == UNIT_STATE_CONT)
+    rec -= rec->head_offset;
+
+  if(rec->state != UNIT_STATE_HEAD)
+    return NULL;
+
+  char* base = unit_base(arena, rec);
+
+  if(rec->size_class == SLAB_CLASS_BLOCK)
+    return base;
+
+  // A slab starts on a unit boundary and holds objects of one power-of-two
+  // size, so an object starts at a multiple of that size. A slab of a size
+  // class at least as large as a unit holds one object.
+  size_t size = class_size(rec->size_class);
+
+  if(size >= UNIT_SIZE)
+    return base;
+
+  return base + ((addr - (uintptr_t)base) & ~(uintptr_t)(size - 1));
 }
 
 static void bitmap_set(arena_t* arena, size_t from, size_t count)
@@ -862,6 +981,7 @@ static arena_t* region_create()
   region->kind = MAPPING_REGION;
   atomic_store_explicit(&region->slots, (uint32_t)0x3,
     memory_order_relaxed);
+  region_map_add(region);
 
   region_t* head = atomic_load_explicit(&regions_head,
     memory_order_relaxed);
@@ -1936,6 +2056,14 @@ static void oversized_free(void* p)
   }
 
   ponyint_virt_free(over, over->reserved);
+}
+
+bool ponyint_pool_size_in_arena(size_t size)
+{
+  if(ponyint_pool_index(size) < POOL_COUNT)
+    return true;
+
+  return ponyint_pool_adjust_size(size) <= arena_capacity();
 }
 
 void* ponyint_pool_alloc_size(size_t size)

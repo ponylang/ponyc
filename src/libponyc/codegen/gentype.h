@@ -32,9 +32,27 @@ typedef struct compile_type_t
   LLVMMetadataRef di_file;
   LLVMMetadataRef di_type;
   LLVMMetadataRef di_type_embed;
+
+  // PONY_EMBED_* flags, set before any trace is generated.
+  uint8_t embed_flags;
 } compile_type_t;
 
 bool gentypes(compile_t* c);
+
+// The index in t's LLVM structure of t's field at index: every type but a
+// struct has its descriptor first, and an actor also has a pad. A boxed tuple's
+// structure is its descriptor and then the unboxed tuple (c_t->primitive), so
+// for a tuple, index 0 gives the unboxed tuple.
+uint32_t gentype_field_index(reach_type_t* t, uint32_t index);
+
+// The address of an embedded field of t in object. A field with no size has
+// the address of the object that holds it.
+LLVMValueRef gentype_embed_ptr(compile_t* c, reach_type_t* t,
+  LLVMValueRef object, uint32_t index);
+
+// For a struct that starts with an embedded field with a non-zero size, the
+// type of that field, which shares the struct's address. NULL otherwise.
+reach_type_t* gentype_first_embed(compile_t* c, reach_type_t* t);
 
 PONY_EXTERN_C_END
 

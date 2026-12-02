@@ -29,8 +29,9 @@ STATISTIC(NumStackAlloc, "Number of allocations promoted to stack");
 static constexpr unsigned HEAP_MINBITS = 5;
 
 // The alloca's alignment must match the runtime's heap guarantee. The
-// `align` attribute on pony_alloc/pony_alloc_small carries that value;
-// it is set in init_runtime_decls (codegen.c).
+// `align` attribute on pony_alloc, pony_alloc_small and
+// pony_alloc_small_shared_start carries that value; it is set in
+// set_runtime_attrs (codegen.c).
 
 static void printTransform(Instruction *i, const char *s)
 {
@@ -162,8 +163,11 @@ bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
   if(fun->getName().compare("pony_alloc") == 0)
   {
   }
-  else if(fun->getName().compare("pony_alloc_small") == 0)
+  else if((fun->getName().compare("pony_alloc_small") == 0) ||
+    (fun->getName().compare("pony_alloc_small_shared_start") == 0))
   {
+    // Memory on the stack has no heap chunk, so a struct that starts with an
+    // embedded field and is allocated on the stack needs no shared-start bit.
     small = true;
   }
   else

@@ -13,6 +13,8 @@ add_executable(libponyc.tests
     cap_safety.cc
     chain.cc
     codegen.cc
+    codegen_sections.cc
+    codegen_embed.cc
     codegen_ffi.cc
     codegen_debug_info.cc
     codegen_match_narrow.cc

@@ -4,19 +4,33 @@
 #include "../mem/pagemap.h"
 #include "../mem/pool.h"
 #include "../tracing/tracing.h"
+#include "sections.h"
+#include "embedflags.h"
 #include "ponyassert.h"
 #include <string.h>
 #ifdef USE_SYSTEMATIC_TESTING
 #include <stdlib.h>
 #endif
 
+// The send, receive and remote mark functions below take routed: whether the
+// type can share an address with an object of another type
+// (PONY_EMBED_ROUTED). Pass it as a constant: inlining each call drops the
+// checks that the constant rules out, so the plain and routed dispatchers each
+// get their own version.
+
 #define GC_IMMUT_HEAP_EQUIV 1024
 
 DEFINE_STACK(ponyint_gcstack, gcstack_t, void);
 
-static bool might_reference_actor(pony_type_t* t)
+// Whether every holder of an object of this type traces the object's fields
+// itself, so it is never an immutable root. An owner traces an immutable root
+// as the type its object map records, and for an address shared by a struct
+// and the field at its start, that can be the field's type from an earlier
+// epoch.
+static bool traced_by_holders(pony_type_t* t)
 {
-  return t != NULL && t->might_reference_actor;
+  return (t != NULL) && (t->might_reference_actor ||
+    ((t->embed_flags & PONY_EMBED_ROUTED) != 0));
 }
 
 static void acquire_actor(pony_ctx_t* ctx, pony_actor_t* actor)
@@ -34,6 +48,98 @@ static void acquire_object(pony_ctx_t* ctx, pony_actor_t* actor,
 
   obj->rc += GC_INC_MORE;
   obj->immutable = source->immutable;
+}
+
+#define GC_VISITS_MIN 64
+
+static size_t visit_slot(gc_visitset_t* set, void* p, pony_type_t* t)
+{
+  size_t mask = set->capacity - 1;
+  size_t i = (ponyint_hash_ptr(p) ^ ponyint_hash_ptr(t)) & mask;
+
+  while((set->slots[i].address != NULL) &&
+    ((set->slots[i].address != p) || (set->slots[i].type != t)))
+    i = (i + 1) & mask;
+
+  return i;
+}
+
+static void visits_resize(gc_visitset_t* set, size_t capacity)
+{
+  gc_visit_t* old = set->slots;
+  size_t old_capacity = set->capacity;
+
+  set->slots =
+    (gc_visit_t*)ponyint_pool_alloc_size(capacity * sizeof(gc_visit_t));
+  memset(set->slots, 0, capacity * sizeof(gc_visit_t));
+  set->capacity = capacity;
+
+  for(size_t i = 0; i < old_capacity; i++)
+  {
+    if(old[i].address != NULL)
+      set->slots[visit_slot(set, old[i].address, old[i].type)] = old[i];
+  }
+
+  if(old != NULL)
+    ponyint_pool_free_size(old_capacity * sizeof(gc_visit_t), old);
+}
+
+// Records that this mark visited p as t. True on the first visit.
+static bool first_visit(pony_ctx_t* ctx, void* p, pony_type_t* t)
+{
+  gc_visitset_t* set = &ctx->visits;
+  pony_assert(p != NULL);
+
+  if((set->count + 1) * 2 > set->capacity)
+    visits_resize(set,
+      (set->capacity == 0) ? GC_VISITS_MIN : set->capacity * 2);
+
+  size_t i = visit_slot(set, p, t);
+  if(set->slots[i].address != NULL)
+    return false;
+
+  set->slots[i].address = p;
+  set->slots[i].type = t;
+  set->count++;
+  return true;
+}
+
+void ponyint_gc_free_visits(pony_ctx_t* ctx)
+{
+  gc_visitset_t* set = &ctx->visits;
+
+  if(set->slots != NULL)
+    ponyint_pool_free_size(set->capacity * sizeof(gc_visit_t), set->slots);
+
+  memset(set, 0, sizeof(*set));
+}
+
+void ponyint_gc_end_visits(pony_ctx_t* ctx)
+{
+  gc_visitset_t* set = &ctx->visits;
+
+  if((set->capacity > GC_VISITS_MIN) && (set->count * 8 < set->capacity))
+  {
+    ponyint_gc_free_visits(ctx);
+    return;
+  }
+
+  if(set->count != 0)
+  {
+    memset(set->slots, 0, set->capacity * sizeof(gc_visit_t));
+    set->count = 0;
+  }
+}
+
+// The amount added to this actor's heap use, to provoke a collection, for an
+// object another actor owns: the size of its heap chunk, or the type's size
+// when the object is inside an actor's own allocation and has no chunk.
+static size_t foreign_size(chunk_t* chunk, pony_type_t* t)
+{
+  if(chunk != NULL)
+    return ponyint_heap_size(chunk);
+
+  return t->size;
 }
 
 static void recurse(pony_ctx_t* ctx, void* p, void* f)
@@ -114,6 +220,65 @@ static bool acquire_immutable(pony_ctx_t* ctx, pony_actor_t* actor,
 
   obj->rc += GC_INC_MORE;
   acquire_object(ctx, actor, obj);
+  return true;
+}
+
+// True when u is embedded at the start of t, directly or through other
+// embedded objects, so the two share an address and t's trace covers u. t must
+// be routed: only classes and structs are, and their instance slots hold a
+// type or NULL, where a primitive's holds its own instance.
+static bool embeds_at_start(pony_type_t* t, pony_type_t* u)
+{
+  pony_assert((t->embed_flags & PONY_EMBED_ROUTED) != 0);
+
+  for(pony_type_t* x = (pony_type_t*)t->instance; x != NULL;
+    x = (pony_type_t*)x->instance)
+  {
+    if(x == u)
+      return true;
+  }
+
+  return false;
+}
+
+// A struct that starts with an embedded field with a non-zero size shares its
+// address and its object-map entry with that field. Within one trace epoch, a
+// visit as a type that encloses the type already traced there traces the
+// object again as the enclosing type, and records that type as the one traced
+// there. The receiver's visits are a subset of the sender's (a sender that held
+// an object mutably and sends it as val traces its fields; the receiver
+// doesn't), and both decide by this rule, so every enclosing type the receiver
+// traces again, the sender traced too.
+static bool retrace_enclosing(object_t* obj, pony_type_t* t, int mutability)
+{
+  if((mutability == PONY_TRACE_OPAQUE) || (obj->type == t) ||
+    (obj->type == NULL) || !embeds_at_start(t, obj->type))
+    return false;
+
+  obj->type = t;
+  return true;
+}
+
+// Records the type a non-opaque visit traces with in this epoch.
+static void note_traced_type(object_t* obj, pony_type_t* t, int mutability)
+{
+  if(mutability != PONY_TRACE_OPAQUE)
+    obj->type = t;
+}
+
+// Whether a visit goes on after begin_visit. visit says whether this epoch has
+// already counted the object's references, and it stays VISIT_SKIP when a
+// routed visit traces the object again as an enclosing type, so a caller that
+// counts by visit doesn't count twice; the result says only whether to trace.
+static PONY_FORCEINLINE bool continue_visit(object_t* obj, pony_type_t* t,
+  int mutability, visit_t visit, bool routed)
+{
+  if(visit == VISIT_SKIP)
+    return routed && retrace_enclosing(obj, t, mutability);
+
+  if(routed)
+    note_traced_type(obj, t, mutability);
+
   return true;
 }
 
@@ -200,14 +365,14 @@ static void mark_remote_actor(pony_ctx_t* ctx, gc_t* gc, actorref_t* aref)
   }
 }
 
-static void send_local_object(pony_ctx_t* ctx, void* p, pony_type_t* t,
-  int mutability)
+static PONY_FORCEINLINE void send_local_object(pony_ctx_t* ctx, void* p,
+  pony_type_t* t, int mutability, bool routed)
 {
   gc_t* gc = ponyint_actor_gc(ctx->current);
   object_t* obj = ponyint_objectmap_getorput(&gc->local, p, t);
   visit_t visit = begin_visit(gc, obj, mutability);
 
-  if(visit == VISIT_SKIP)
+  if(!continue_visit(obj, t, mutability, visit, routed))
     return;
 
   if(visit == VISIT_FIRST)
@@ -223,12 +388,12 @@ static void send_local_object(pony_ctx_t* ctx, void* p, pony_type_t* t,
   if(mutability == PONY_TRACE_IMMUTABLE)
     obj->immutable = true;
 
-  if(!obj->immutable || might_reference_actor(t))
+  if(!obj->immutable || traced_by_holders(t))
     recurse(ctx, p, t->trace);
 }
 
-static void recv_local_object(pony_ctx_t* ctx, void* p, pony_type_t* t,
-  int mutability)
+static PONY_FORCEINLINE void recv_local_object(pony_ctx_t* ctx, void* p,
+  pony_type_t* t, int mutability, bool routed)
 {
   // get the object
   size_t index = HASHMAP_UNKNOWN;
@@ -239,7 +404,7 @@ static void recv_local_object(pony_ctx_t* ctx, void* p, pony_type_t* t,
     obj->type = t;
   visit_t visit = begin_visit(gc, obj, mutability);
 
-  if(visit == VISIT_SKIP)
+  if(!continue_visit(obj, t, mutability, visit, routed))
     return;
 
   if(visit == VISIT_FIRST)
@@ -255,7 +420,17 @@ static void recv_local_object(pony_ctx_t* ctx, void* p, pony_type_t* t,
   if(mutability == PONY_TRACE_IMMUTABLE)
     obj->immutable = true;
 
-  if(!obj->immutable || might_reference_actor(t))
+  if(!obj->immutable || traced_by_holders(t))
+    recurse(ctx, p, t->trace);
+}
+
+// A visit the allocation's mark and shallow mark can't record
+// (HEAP_MARK_SHARED_START or HEAP_MARK_INTERIOR). The visit is recorded by
+// address and type.
+static PONY_NOINLINE void mark_local_visit(pony_ctx_t* ctx, void* p,
+  pony_type_t* t)
+{
+  if((t->trace != NULL) && first_visit(ctx, p, t))
     recurse(ctx, p, t->trace);
 }
 
@@ -264,9 +439,29 @@ static void mark_local_object(pony_ctx_t* ctx, chunk_t* chunk, void* p,
 {
   if(mutability != PONY_TRACE_OPAQUE)
   {
-    // Mark in our heap and recurse if it wasn't already marked.
-    if(!ponyint_heap_mark(chunk, p))
-      recurse(ctx, p, t->trace);
+    switch(ponyint_heap_mark_plain(chunk, p))
+    {
+      case HEAP_MARK_NEW:
+      case HEAP_MARK_INTERIOR_FIRST:
+        recurse(ctx, p, t->trace);
+        return;
+
+      case HEAP_MARK_INTERIOR:
+        // A repeat visit inside an unmarked allocation, as through an object
+        // embedded in it, is recorded so a cycle through embedded objects
+        // ends.
+        mark_local_visit(ctx, p, t);
+        return;
+
+      case HEAP_MARK_MARKED:
+      case HEAP_MARK_COVERED:
+        return;
+
+      case HEAP_MARK_SHARED_START_FIRST:
+      case HEAP_MARK_SHARED_START:
+        pony_assert(0);
+        return;
+    }
   } else {
     // Do a shallow mark. If the same address is later marked as something that
     // is not opaque, it will recurse.
@@ -274,8 +469,59 @@ static void mark_local_object(pony_ctx_t* ctx, chunk_t* chunk, void* p,
   }
 }
 
-static void send_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
-  void* p, pony_type_t* t, int mutability)
+// A visit to a type that can share an address with an object of another type,
+// in this actor's own heap or its own allocation (no chunk). Kept out of line:
+// inlined into the routed mark, it makes each routed visit slower.
+static PONY_NOINLINE void mark_local_object_routed(pony_ctx_t* ctx,
+  chunk_t* chunk, void* p, pony_type_t* t, int mutability)
+{
+  // Every mark of this actor runs the actor's own trace, which traces its
+  // embedded fields in place.
+  if(chunk == NULL)
+    return;
+
+  if(mutability == PONY_TRACE_OPAQUE)
+  {
+    // Do a shallow mark. If the same address is later marked as something that
+    // is not opaque, it will recurse.
+    ponyint_heap_mark_shallow(chunk, p);
+    return;
+  }
+
+  // Only a type embedded at the start of a struct, or a field with no size,
+  // can be at the start of an allocation of another type, and a field with no
+  // size is always traced opaque. So a visit as any other type is a visit to
+  // the allocation's own type, and its trace covers what is embedded in it.
+  switch(ponyint_heap_mark_routed(chunk, p,
+    (t->embed_flags & PONY_EMBED_AT_START) != 0))
+  {
+    case HEAP_MARK_NEW:
+      recurse(ctx, p, t->trace);
+      return;
+
+    case HEAP_MARK_SHARED_START_FIRST:
+    case HEAP_MARK_INTERIOR_FIRST:
+      // This call set the allocation's shallow mark, so it is the first such
+      // visit in this mark. A repeat finds the shallow mark set and goes to
+      // the visit set, keyed by type, so each type at an address is traced at
+      // most twice in a mark.
+      recurse(ctx, p, t->trace);
+      return;
+
+    case HEAP_MARK_MARKED:
+    case HEAP_MARK_COVERED:
+      return;
+
+    case HEAP_MARK_SHARED_START:
+    case HEAP_MARK_INTERIOR:
+      break;
+  }
+
+  mark_local_visit(ctx, p, t);
+}
+
+static PONY_FORCEINLINE void send_remote_object(pony_ctx_t* ctx,
+  pony_actor_t* actor, void* p, pony_type_t* t, int mutability, bool routed)
 {
   gc_t* gc = ponyint_actor_gc(ctx->current);
   actorref_t* aref = ponyint_actormap_getorput(&gc->foreign, actor);
@@ -297,7 +543,7 @@ static void send_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
 
   visit_t visit = begin_visit(gc, obj, mutability);
 
-  if(visit == VISIT_SKIP)
+  if(!continue_visit(obj, t, mutability, visit, routed))
     return;
 
   if(visit == VISIT_FIRST)
@@ -330,7 +576,8 @@ static void send_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
     } else {
       obj->rc--;
     }
-  } else if((mutability == PONY_TRACE_IMMUTABLE) && !obj->immutable) {
+  } else if((visit != VISIT_SKIP) && (mutability == PONY_TRACE_IMMUTABLE) &&
+    !obj->immutable) {
     if(acquire_immutable(ctx, actor, obj, visit))
       mutability = PONY_TRACE_MUTABLE;
   }
@@ -338,12 +585,13 @@ static void send_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
   if(mutability == PONY_TRACE_OPAQUE)
     return;
 
-  if(mutability == PONY_TRACE_MUTABLE || might_reference_actor(t))
+  if(mutability == PONY_TRACE_MUTABLE || traced_by_holders(t))
     recurse(ctx, p, t->trace);
 }
 
-static void recv_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
-  void* p, pony_type_t* t, int mutability, chunk_t* chunk)
+static PONY_FORCEINLINE void recv_remote_object(pony_ctx_t* ctx,
+  pony_actor_t* actor, void* p, pony_type_t* t, int mutability, chunk_t* chunk,
+  bool routed)
 {
   gc_t* gc = ponyint_actor_gc(ctx->current);
   actorref_t* aref = ponyint_actormap_getorput(&gc->foreign, actor);
@@ -380,7 +628,7 @@ static void recv_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
 
   visit_t visit = begin_visit(gc, obj, mutability);
 
-  if(visit == VISIT_SKIP)
+  if(!continue_visit(obj, t, mutability, visit, routed))
     return;
 
   if(visit == VISIT_FIRST)
@@ -392,16 +640,16 @@ static void recv_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
     {
       // Increase apparent used memory to provoke GC.
       ponyint_heap_used(ponyint_actor_heap(ctx->current),
-        ponyint_heap_size(chunk));
+        foreign_size(chunk, t));
 
-      if(mutability == PONY_TRACE_IMMUTABLE && !might_reference_actor(t))
+      if(mutability == PONY_TRACE_IMMUTABLE && !traced_by_holders(t))
         ponyint_heap_used(ponyint_actor_heap(ctx->current),
           GC_IMMUT_HEAP_EQUIV);
     }
 
     obj->rc++;
-  } else if((obj->rc == 1) && (mutability == PONY_TRACE_IMMUTABLE) &&
-    !might_reference_actor(t)) {
+  } else if((visit != VISIT_SKIP) && (obj->rc == 1) &&
+    (mutability == PONY_TRACE_IMMUTABLE) && !traced_by_holders(t)) {
     // The earlier tag visit supplied this actor's only reference. Account
     // for the memory reachable through fields this actor won't trace.
     ponyint_heap_used(ponyint_actor_heap(ctx->current), GC_IMMUT_HEAP_EQUIV);
@@ -413,12 +661,13 @@ static void recv_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
   if(mutability == PONY_TRACE_IMMUTABLE)
     obj->immutable = true;
 
-  if(!obj->immutable || might_reference_actor(t))
+  if(!obj->immutable || traced_by_holders(t))
     recurse(ctx, p, t->trace);
 }
 
-static void mark_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
-  void* p, pony_type_t* t, int mutability, chunk_t* chunk)
+static PONY_FORCEINLINE void mark_remote_object(pony_ctx_t* ctx,
+  pony_actor_t* actor, void* p, pony_type_t* t, int mutability, chunk_t* chunk,
+  bool routed)
 {
   gc_t* gc = ponyint_actor_gc(ctx->current);
   actorref_t* aref = ponyint_actormap_getorput(&gc->foreign, actor);
@@ -440,14 +689,14 @@ static void mark_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
 
   visit_t visit = begin_visit(gc, obj, mutability);
 
-  if(visit == VISIT_SKIP)
+  if(!continue_visit(obj, t, mutability, visit, routed))
     return;
 
   if(visit == VISIT_FIRST)
   {
     // Increase apparent used memory to provoke GC.
     ponyint_heap_used(ponyint_actor_heap(ctx->current),
-      ponyint_heap_size(chunk));
+      foreign_size(chunk, t));
 
     // Implicitly mark the owner.
     mark_remote_actor(ctx, gc, aref);
@@ -455,11 +704,14 @@ static void mark_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
 
   // Charge for fields traced by the owner even when the first immutable
   // acquire also requires this actor to trace them.
-  if(mutability == PONY_TRACE_IMMUTABLE && !might_reference_actor(t))
+  if(mutability == PONY_TRACE_IMMUTABLE && !traced_by_holders(t))
     ponyint_heap_used(ponyint_actor_heap(ctx->current), GC_IMMUT_HEAP_EQUIV);
 
-  if((mutability == PONY_TRACE_IMMUTABLE) && !obj->immutable && (obj->rc > 0))
+  if(visit == VISIT_SKIP)
   {
+    // Already counted in this epoch.
+  } else if((mutability == PONY_TRACE_IMMUTABLE) && !obj->immutable &&
+    (obj->rc > 0)) {
     if(acquire_immutable(ctx, actor, obj, visit))
       mutability = PONY_TRACE_MUTABLE;
   } else if(obj->rc == 0) {
@@ -480,48 +732,140 @@ static void mark_remote_object(pony_ctx_t* ctx, pony_actor_t* actor,
   if(mutability == PONY_TRACE_OPAQUE)
     return;
 
-  if(mutability == PONY_TRACE_MUTABLE || might_reference_actor(t))
+  if(mutability == PONY_TRACE_MUTABLE || traced_by_holders(t))
     recurse(ctx, p, t->trace);
+}
+
+// The actor whose allocation holds p, for an object with no heap chunk; NULL
+// if t lacks PONY_EMBED_IN_ACTOR or no actor holds p. pagemap_actor is the
+// actor the pagemap gave for p, if any.
+static pony_actor_t* embedded_field_owner(pony_ctx_t* ctx, void* p,
+  pony_type_t* t, pony_actor_t* pagemap_actor)
+{
+  if((t->embed_flags & PONY_EMBED_IN_ACTOR) == 0)
+    return NULL;
+
+  if(pagemap_actor != NULL)
+    return pagemap_actor;
+
+  pony_actor_t* current = ctx->current;
+
+  if((current != NULL) &&
+    (((uintptr_t)p - (uintptr_t)current) < current->type->size))
+    return current;
+
+  return ponyint_actor_in_pool(p);
+}
+
+// The actor that owns an object with no heap chunk, or NULL for a raw trace
+// (pony_trace, with no type), a constant, or memory no actor owns. An unowned
+// object isn't collected, so a non-opaque visit to one traces what it
+// references here, unless it is in the constant section. pagemap_actor is the
+// actor the pagemap gave for p, if any.
+static PONY_FORCEINLINE pony_actor_t* chunkless_owner_or_trace(pony_ctx_t* ctx,
+  void* p, pony_type_t* t, int mutability, pony_actor_t* pagemap_actor)
+{
+  if((t == NULL) || ponyint_in_const_section(p))
+    return NULL;
+
+  pony_actor_t* actor = embedded_field_owner(ctx, p, t, pagemap_actor);
+
+  if((actor == NULL) && (mutability != PONY_TRACE_OPAQUE))
+    recurse(ctx, p, t->trace);
+
+  return actor;
+}
+
+// Finds the actor that owns an object, and the heap chunk the object is in, if
+// any. False when the memory has no heap chunk and chunkless_owner_or_trace
+// finds no owner for it, after tracing an unowned object as that function
+// does.
+static PONY_FORCEINLINE bool object_owner_or_trace(pony_ctx_t* ctx, void* p,
+  pony_type_t* t, int mutability, pony_actor_t** actor, chunk_t** chunk)
+{
+  *actor = NULL;
+  *chunk = ponyint_pagemap_get(p, actor);
+
+  if(*chunk != NULL)
+    return true;
+
+  *actor = chunkless_owner_or_trace(ctx, p, t, mutability, *actor);
+  return *actor != NULL;
 }
 
 void ponyint_gc_sendobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
   int mutability)
 {
-  pony_actor_t* actor = NULL;
-  chunk_t* chunk = ponyint_pagemap_get(p, &actor);
+  pony_actor_t* actor;
+  chunk_t* chunk;
 
-  // Don't gc memory that wasn't pony_allocated, but do recurse.
-  if(chunk == NULL)
-  {
-    if(mutability != PONY_TRACE_OPAQUE)
-      recurse(ctx, p, t->trace);
+  if(!object_owner_or_trace(ctx, p, t, mutability, &actor, &chunk))
     return;
-  }
 
   if(actor == ctx->current)
-    send_local_object(ctx, p, t, mutability);
+    send_local_object(ctx, p, t, mutability, false);
   else
-    send_remote_object(ctx, actor, p, t, mutability);
+    send_remote_object(ctx, actor, p, t, mutability, false);
+}
+
+void ponyint_gc_sendrouted(pony_ctx_t* ctx, void* p, pony_type_t* t,
+  int mutability)
+{
+  pony_actor_t* actor;
+  chunk_t* chunk;
+
+  if(!object_owner_or_trace(ctx, p, t, mutability, &actor, &chunk))
+    return;
+
+  if(actor == ctx->current)
+    send_local_object(ctx, p, t, mutability, true);
+  else
+    send_remote_object(ctx, actor, p, t, mutability, true);
 }
 
 void ponyint_gc_recvobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
   int mutability)
 {
-  pony_actor_t* actor = NULL;
-  chunk_t* chunk = ponyint_pagemap_get(p, &actor);
+  pony_actor_t* actor;
+  chunk_t* chunk;
 
-  // Don't gc memory that wasn't pony_allocated, but do recurse.
-  if(chunk == NULL)
-  {
-    if(mutability != PONY_TRACE_OPAQUE)
-      recurse(ctx, p, t->trace);
+  if(!object_owner_or_trace(ctx, p, t, mutability, &actor, &chunk))
     return;
-  }
 
   if(actor == ctx->current)
-    recv_local_object(ctx, p, t, mutability);
+    recv_local_object(ctx, p, t, mutability, false);
   else
-    recv_remote_object(ctx, actor, p, t, mutability, chunk);
+    recv_remote_object(ctx, actor, p, t, mutability, chunk, false);
+}
+
+void ponyint_gc_recvrouted(pony_ctx_t* ctx, void* p, pony_type_t* t,
+  int mutability)
+{
+  pony_actor_t* actor;
+  chunk_t* chunk;
+
+  if(!object_owner_or_trace(ctx, p, t, mutability, &actor, &chunk))
+    return;
+
+  if(actor == ctx->current)
+    recv_local_object(ctx, p, t, mutability, true);
+  else
+    recv_remote_object(ctx, actor, p, t, mutability, chunk, true);
+}
+
+// Marks an object in memory with no heap chunk. It is kept out of line so
+// that it adds no register pressure to the heap-object path of
+// ponyint_gc_markobject, which every mark of a heap object takes.
+static PONY_NOINLINE void markobject_chunkless(pony_ctx_t* ctx, void* p,
+  pony_type_t* t, int mutability, pony_actor_t* pagemap_actor)
+{
+  pony_actor_t* actor = chunkless_owner_or_trace(ctx, p, t, mutability,
+    pagemap_actor);
+
+  // Every mark of this actor runs the actor's own trace, which traces its
+  // embedded fields in place.
+  if((actor != NULL) && (actor != ctx->current))
+    mark_remote_object(ctx, actor, p, t, mutability, NULL, false);
 }
 
 void ponyint_gc_markobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
@@ -530,18 +874,35 @@ void ponyint_gc_markobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
   pony_actor_t* actor = NULL;
   chunk_t* chunk = ponyint_pagemap_get(p, &actor);
 
-  // Don't gc memory that wasn't pony_allocated, but do recurse.
+  // markobject tests for a missing chunk itself instead of calling
+  // object_owner_or_trace. mark_local_object needs a chunk, and the test here
+  // keeps a second NULL-chunk test out of the plain local mark of a heap
+  // object.
   if(chunk == NULL)
   {
-    if(mutability != PONY_TRACE_OPAQUE)
-      recurse(ctx, p, t->trace);
+    markobject_chunkless(ctx, p, t, mutability, actor);
     return;
   }
 
   if(actor == ctx->current)
     mark_local_object(ctx, chunk, p, t, mutability);
   else
-    mark_remote_object(ctx, actor, p, t, mutability, chunk);
+    mark_remote_object(ctx, actor, p, t, mutability, chunk, false);
+}
+
+void ponyint_gc_markrouted(pony_ctx_t* ctx, void* p, pony_type_t* t,
+  int mutability)
+{
+  pony_actor_t* actor;
+  chunk_t* chunk;
+
+  if(!object_owner_or_trace(ctx, p, t, mutability, &actor, &chunk))
+    return;
+
+  if(actor == ctx->current)
+    mark_local_object_routed(ctx, chunk, p, t, mutability);
+  else
+    mark_remote_object(ctx, actor, p, t, mutability, chunk, true);
 }
 
 void ponyint_gc_sendactor(pony_ctx_t* ctx, pony_actor_t* actor)
@@ -599,7 +960,7 @@ object_t* ponyint_gc_next_immutable_root(gc_t* gc, size_t* i)
   object_t* obj;
   while((obj = ponyint_objectmap_next(&gc->local, i)) != NULL)
   {
-    if(obj->immutable && (obj->rc > 0) && !might_reference_actor(obj->type))
+    if(obj->immutable && (obj->rc > 0) && !traced_by_holders(obj->type))
     {
       pony_assert(obj->type != NULL);
       return obj;
@@ -615,6 +976,12 @@ void ponyint_gc_markimmutable(pony_ctx_t* ctx, gc_t* gc)
   while((obj = ponyint_gc_next_immutable_root(gc, &i)) != NULL)
   {
     chunk_t* chunk = ponyint_pagemap_get_chunk(obj->address);
+
+    // An object embedded in this actor has no heap chunk, and every mark of
+    // the actor runs its own trace, which traces the object in place.
+    if(chunk == NULL)
+      continue;
+
     mark_local_object(ctx, chunk, obj->address, obj->type,
       PONY_TRACE_IMMUTABLE);
   }

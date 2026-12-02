@@ -9,7 +9,8 @@
 # info into place. At -V3, the compiler prints its process ID and its parent's
 # and, for each link, whether it runs the link or hands it off; ponylink prints
 # its process ID and its parent's. A handed-off link's ponylink has the
-# compiler's parent (the driver) as its parent.
+# compiler's parent (the driver) as its parent. On ELF, the test also checks
+# how a link handles ponyc's linker script.
 #
 # Args (passed with -D): PONYC (the driver), PONYC_COMPILER (the compiler
 # binary), PONYLINK (the ponylink binary), LAUNCHER
@@ -95,7 +96,7 @@ endfunction()
 # finished, successful or not.
 function(check_no_temporaries _name _dir _text)
     file(GLOB _left
-        "${_dir}/*.bc" "${_dir}/*.lldargs"
+        "${_dir}/*.bc" "${_dir}/*.lldargs" "${_dir}/*.ponyc.ld"
         "${_dir}/*.tmp" "${_dir}/*.lto_objects")
     if(_left)
         fail("${_name}: left behind ${_left}" "${_text}")
@@ -170,10 +171,19 @@ function(check_compiler_link _name _text)
     endif()
 endfunction()
 
-# One package.
+# One package. A linker script of the user's own, named after the program,
+# is left as it was.
+file(WRITE "${_fixture}/out-single/a.ld" "/* the user's */\n")
 run_ponyc(single "${_fixture}" -V3 -o out-single a)
 if(NOT single_rc EQUAL 0)
     fail("single: ponyc exited ${single_rc}" "${single_text}")
+endif()
+if(NOT EXISTS "${_fixture}/out-single/a.ld")
+    fail("single: the link removed out-single/a.ld" "${single_text}")
+endif()
+file(READ "${_fixture}/out-single/a.ld" _user_script)
+if(NOT _user_script STREQUAL "/* the user's */\n")
+    fail("single: the link changed out-single/a.ld" "${single_text}")
 endif()
 check_last_link("single" "${single_text}")
 check_runs("single" "${_fixture}/out-single/a" "a" "${single_text}")
@@ -487,6 +497,70 @@ endif()
 file(GLOB _left "${_fixture}/out-argsfail/*.bc" "${_fixture}/out-argsfail/*.tmp")
 if(_left OR EXISTS "${_fixture}/out-argsfail/b")
     fail("argsfail: left ${_left} or linked anyway" "${argsfail_text}")
+endif()
+
+# The linker script can't be written (a non-empty directory sits at its path,
+# on the ELF platforms that use one): ponyc reports it and fails, no program is
+# left, and the link's temporary files are removed.
+if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    file(MAKE_DIRECTORY "${_fixture}/out-scriptfail/b.ponyc.ld/blocker")
+    run_ponyc(scriptfail "${_fixture}" -o out-scriptfail b)
+    if(NOT scriptfail_rc EQUAL 255)
+        fail("scriptfail: ponyc exited ${scriptfail_rc}, not 255"
+            "${scriptfail_text}")
+    endif()
+    if(NOT scriptfail_text MATCHES
+            "failed to write linker script [^\n]*b\\.ponyc\\.ld: [^\n]+")
+        fail("scriptfail: no message with the script's path and the reason"
+            "${scriptfail_text}")
+    endif()
+    file(GLOB _left "${_fixture}/out-scriptfail/*.bc"
+        "${_fixture}/out-scriptfail/*.lldargs"
+        "${_fixture}/out-scriptfail/*.tmp")
+    if(_left OR EXISTS "${_fixture}/out-scriptfail/b")
+        fail("scriptfail: left ${_left} or linked anyway" "${scriptfail_text}")
+    endif()
+
+    # A program linked without the linker script, as when someone links the
+    # compiler's objects by hand, links and runs with the script's section
+    # symbols undefined. The program has a Holder (an actor with an embedded
+    # field), so the runtime must find an actor from its field without the
+    # descriptor section; the case checks only that the program runs.
+    file(MAKE_DIRECTORY "${_fixture}/noscript/src")
+    file(WRITE "${_fixture}/noscript/src/main.pony"
+        "class C\n  var n: U64 = 7\n"
+        "actor Keeper\n  var _c: (C tag | None) = None\n"
+        "  be take(c: C tag) => _c = c\n"
+        "actor Holder\n  embed c: C = C\n"
+        "  new create(k: Keeper) => k.take(c)\n"
+        "actor Main\n  new create(env: Env) =>\n"
+        "    let k = Keeper\n    var i: USize = 0\n"
+        "    while i < 100 do Holder(k); i = i + 1 end\n")
+    run_launched(noscript_build "${_fixture}/noscript" --handoff-pipe
+        -- "${PONYC_COMPILER}" -o out src)
+    if(NOT noscript_build_text MATCHES "(^|\n)exited 0\n")
+        fail("noscript: the compile failed" "${noscript_build_text}")
+    endif()
+    file(READ "${_fixture}/noscript/out/src.lldargs" _args)
+    string(REGEX REPLACE "(^|\n)-T\n[^\n]*\n" "\\1" _text "${_args}")
+    if(_text STREQUAL _args)
+        fail("noscript: the link has no linker script to leave out"
+            "${noscript_build_text}")
+    endif()
+    file(WRITE "${_fixture}/noscript/noscript.lldargs" "${_text}")
+    execute_process(
+        COMMAND "${PONYLINK}" --ponyc-job
+            --args "${_fixture}/noscript/noscript.lldargs"
+        WORKING_DIRECTORY "${_fixture}/noscript"
+        RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+    if(NOT _rc EQUAL 0)
+        fail("noscript: ponylink exited ${_rc}" "${_out}")
+    endif()
+    execute_process(COMMAND "${_fixture}/noscript/out/src"
+        RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
+    if(NOT _rc EQUAL 0)
+        fail("noscript: the program exited ${_rc}" "${_out}")
+    endif()
 endif()
 
 # An option ponylink doesn't know: a usage error, and ponylink removes nothing.

@@ -196,6 +196,15 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
 
 gc_t* ponyint_actor_gc(pony_actor_t* actor);
 
+// The actor whose pool allocation contains p, if its type has an embedded
+// field; otherwise NULL. Returns NULL for an actor that pony_create recorded in
+// the pagemap; ponyint_pagemap_get finds those. p must point into a live
+// allocation or outside the pool. A pool block that isn't an actor can be
+// returned only if its first word is an address with a whole descriptor's
+// bytes in the descriptor section, and those bytes, read as a descriptor, have
+// a dispatch function, PONY_EMBED_ACTOR_LOOKUP and a size that reaches p.
+pony_actor_t* ponyint_actor_in_pool(void* p);
+
 heap_t* ponyint_actor_heap(pony_actor_t* actor);
 
 bool ponyint_actor_is_pinned(pony_actor_t* actor);

@@ -65,6 +65,7 @@ set(_rejected_methods
     "__make_|a heap allocation"
     "__one_|a heap allocation"
     "__escape_|a heap allocation"
+    "__shared_|a heap allocation"
     "Holder_[a-z]+_create_|a heap allocation"
     "__ffi_|an FFI call")
 

@@ -251,6 +251,30 @@ static void set_runtime_attrs(compile_t* c)
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_heap_attr);
   }
 
+  fn = LLVMGetNamedFunction(c->module, "pony_alloc_small_shared_start");
+  if(fn != NULL)
+  {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+      inacc_or_arg_mem_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
+      deref_alloc_small_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_heap_attr);
+  }
+
+  fn = LLVMGetNamedFunction(c->module, "pony_alloc_large_shared_start");
+  if(fn != NULL)
+  {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+      inacc_or_arg_mem_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
+      deref_alloc_large_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_heap_attr);
+  }
+
   fn = LLVMGetNamedFunction(c->module, "pony_realloc");
   if(fn != NULL)
   {
@@ -324,7 +348,25 @@ static void set_runtime_attrs(compile_t* c)
     LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
   }
 
+  fn = LLVMGetNamedFunction(c->module, "pony_traceknown_routed");
+  if(fn != NULL)
+  {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+      inacc_or_arg_mem_attr);
+    LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
+  }
+
   fn = LLVMGetNamedFunction(c->module, "pony_traceunknown");
+  if(fn != NULL)
+  {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+      inacc_or_arg_mem_attr);
+    LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
+  }
+
+  fn = LLVMGetNamedFunction(c->module, "pony_traceunknown_routed");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
@@ -474,6 +516,18 @@ static void init_runtime_decls(compile_t* c)
   type = LLVMFunctionType(c->ptr, params, 2, false);
   value = LLVMAddFunction(c->module, "pony_alloc_large", type);
 
+  // i8* pony_alloc_small_shared_start(i8*, i32)
+  params[0] = c->ptr;
+  params[1] = c->i32;
+  type = LLVMFunctionType(c->ptr, params, 2, false);
+  value = LLVMAddFunction(c->module, "pony_alloc_small_shared_start", type);
+
+  // i8* pony_alloc_large_shared_start(i8*, intptr)
+  params[0] = c->ptr;
+  params[1] = c->intptr;
+  type = LLVMFunctionType(c->ptr, params, 2, false);
+  value = LLVMAddFunction(c->module, "pony_alloc_large_shared_start", type);
+
   // i8* pony_realloc(i8*, i8*, intptr, intptr)
   params[0] = c->ptr;
   params[1] = c->ptr;
@@ -520,12 +574,18 @@ static void init_runtime_decls(compile_t* c)
   type = LLVMFunctionType(c->void_type, params, 4, false);
   value = LLVMAddFunction(c->module, "pony_traceknown", type);
 
+  // void pony_traceknown_routed(i8*, __object*, __Desc*, i32)
+  value = LLVMAddFunction(c->module, "pony_traceknown_routed", type);
+
   // void pony_traceunknown(i8*, __object*, i32)
   params[0] = c->ptr;
   params[1] = c->ptr;
   params[2] = c->i32;
   type = LLVMFunctionType(c->void_type, params, 3, false);
   value = LLVMAddFunction(c->module, "pony_traceunknown", type);
+
+  // void pony_traceunknown_routed(i8*, __object*, i32)
+  value = LLVMAddFunction(c->module, "pony_traceunknown_routed", type);
 
   // void pony_gc_send(i8*, __actor*)
   params[0] = c->ptr;
@@ -1598,6 +1658,38 @@ static void stamp_module_target_attrs(compile_t* c, LLVMModuleRef module)
     LLVMAddModuleFlag(module, LLVMModuleFlagBehaviorError,
       "target-abi", 10, abi_md);
   }
+}
+
+void codegen_place_in_constant_section(compile_t* c, LLVMValueRef global)
+{
+  const char* section = target_constant_section(c->opt->triple);
+
+  if(section == NULL)
+    return;
+
+  LLVMSetSection(global, section);
+
+  LLVMLinkage linkage = LLVMGetLinkage(global);
+
+  if((linkage == LLVMPrivateLinkage) || (linkage == LLVMInternalLinkage))
+  {
+    char name[64];
+    snprintf(name, sizeof(name), "ponyc.const.%zu", c->constant_object_count++);
+    LLVMSetValueName2(global, name, strlen(name));
+    LLVMSetLinkage(global, LLVMExternalLinkage);
+    LLVMSetVisibility(global, LLVMHiddenVisibility);
+  }
+}
+
+void codegen_place_in_descriptor_section(compile_t* c, LLVMValueRef global)
+{
+  const char* section = target_descriptor_section(c->opt->triple);
+
+  if(section == NULL)
+    return;
+
+  pony_assert(LLVMGetLinkage(global) == LLVMExternalLinkage);
+  LLVMSetSection(global, section);
 }
 
 void codegen_stamp_target_attrs(compile_t* c)

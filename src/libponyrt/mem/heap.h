@@ -78,6 +78,23 @@ void* ponyint_heap_alloc_large(pony_actor_t* actor, heap_t* heap, size_t size,
   uint32_t track_finalisers_mask)
   );
 
+/**
+ * Allocate a struct that starts with an embedded field with a non-zero size,
+ * and record that its start is shared, so an object traced at that address may
+ * be only that field. ponyint_heap_mark_routed marks such an allocation only
+ * for a visit of its own type. The struct must not have a finaliser.
+ */
+__pony_spec_malloc__(
+void* ponyint_heap_alloc_small_shared_start(pony_actor_t* actor, heap_t* heap,
+  uint32_t sizeclass)
+  );
+
+/// As ponyint_heap_alloc_small_shared_start, for a struct larger than HEAP_MAX.
+__pony_spec_malloc__(
+void* ponyint_heap_alloc_large_shared_start(pony_actor_t* actor, heap_t* heap,
+  size_t size)
+  );
+
 void* ponyint_heap_realloc(pony_actor_t* actor, heap_t* heap, void* p,
   size_t size, size_t copy);
 
@@ -94,19 +111,62 @@ void ponyint_heap_startgc(heap_t* heap
   );
 #endif
 
+typedef enum
+{
+  // p starts its allocation, which this call marked.
+  HEAP_MARK_NEW,
+  // p starts its allocation, which was already marked.
+  HEAP_MARK_MARKED,
+  // p starts an unmarked allocation whose start is shared, and the object
+  // traced there may be only the field at the start. The allocation's shallow
+  // mark, which keeps it, was already set.
+  HEAP_MARK_SHARED_START,
+  // p starts an unmarked allocation whose start is shared, and the object
+  // traced there may be only the field at the start. This call set the
+  // allocation's shallow mark, which keeps it.
+  HEAP_MARK_SHARED_START_FIRST,
+  // p is inside an unmarked allocation whose shallow mark, which keeps it, was
+  // already set, by an earlier visit or an opaque one.
+  HEAP_MARK_INTERIOR,
+  // p is inside an unmarked allocation, and this call set the allocation's
+  // shallow mark, which keeps it.
+  HEAP_MARK_INTERIOR_FIRST,
+  // p is inside its allocation, which is already marked.
+  HEAP_MARK_COVERED
+} heap_mark_t;
+
 /**
- * Mark an address in a chunk. Returns true if it was already marked, or false
- * if you have just marked it.
+ * Mark the allocation that p is in, if p starts it, and report what was found,
+ * for an object whose type can share an address with an object of another
+ * type. A pointer inside the allocation keeps it with a shallow mark.
+ * may_be_start_field is true when the object traced at p may be the field
+ * embedded at the start of a struct; at a shared start, the allocation then
+ * isn't marked. False means the object at p is of the allocation's own type, so
+ * a visit to the allocation's start marks it.
  */
-bool ponyint_heap_mark(chunk_t* chunk, void* p);
+heap_mark_t ponyint_heap_mark_routed(chunk_t* chunk, void* p,
+  bool may_be_start_field);
+
+/**
+ * The same as ponyint_heap_mark_routed with may_be_start_field false. It treats
+ * the object at p as of the allocation's own type, so a visit to the start
+ * marks the allocation, whether or not its start is shared. Never returns
+ * HEAP_MARK_SHARED_START or HEAP_MARK_SHARED_START_FIRST.
+ */
+heap_mark_t ponyint_heap_mark_plain(chunk_t* chunk, void* p);
 
 uint32_t ponyint_heap_base_slot(chunk_t* chunk, void* p);
 uint32_t* ponyint_heap_local_index(chunk_t* chunk);
 void ponyint_heap_mark_slots(chunk_t* chunk, uint32_t slots, bool shallow);
 
 /**
- * Marks an address, but does not affect the return value of ponyint_heap_mark()
- * for the same address, nor does it indicate previous mark status.
+ * Sets the shallow mark of the allocation that holds p, without marking the
+ * allocation. For the rest of the current mark: a visit to the allocation's
+ * start, before the allocation is marked, marks it and returns HEAP_MARK_NEW,
+ * except ponyint_heap_mark_routed() with may_be_start_field true at a shared
+ * start, which returns HEAP_MARK_SHARED_START and leaves it unmarked; a visit
+ * inside the allocation, before it is marked, returns HEAP_MARK_INTERIOR; and
+ * no visit returns a _FIRST result.
  */
 void ponyint_heap_mark_shallow(chunk_t* chunk, void* p);
 

@@ -4,6 +4,7 @@
 #include "genexport.h"
 #include "gencall.h"
 #include "genfun.h"
+#include "gentrace.h"
 #include "genname.h"
 #include "genobj.h"
 #include "genopt.h"
@@ -17,6 +18,7 @@
 #include "../ast/stringtab.h"
 #include "../pkg/package.h"
 #include "../pkg/program.h"
+#include "pony_sections_ld.h"
 #include "../plugin/plugin.h"
 #include "../type/assemble.h"
 #include "../type/lookup.h"
@@ -29,6 +31,7 @@
 #include "../../common/run_command.h"
 #include "../ponyc.h"
 #include "ponyassert.h"
+#include <errno.h>
 #include <string.h>
 #if defined(__GLIBC__)
 #  include <malloc.h>
@@ -212,11 +215,7 @@ LLVMValueRef gen_main(compile_t* c, reach_type_t* t_main, reach_type_t* t_env)
   args[1] = LLVMConstNull(c->ptr);
   gencall_runtime(c, "pony_gc_send", args, 2, "");
 
-  args[0] = ctx;
-  args[1] = env;
-  args[2] = codegen_resolve_global(c, ((compile_type_t*)t_env->c_type)->desc);
-  args[3] = LLVMConstInt(c->i32, PONY_TRACE_IMMUTABLE, false);
-  gencall_runtime(c, "pony_traceknown", args, 4, "");
+  gentrace_known(c, ctx, env, t_env, PONY_TRACE_IMMUTABLE);
 
   args[0] = ctx;
   gencall_runtime(c, "pony_send_done", args, 1, "");
@@ -306,6 +305,9 @@ struct link_inputs_t
   // otherwise.
   const char* mutate_tmp = NULL;
   const char* mutate_final = NULL;
+  // A linker script the compiler wrote for this link, removed once the link
+  // finishes. NULL if there is none.
+  const char* linker_script = NULL;
 };
 
 // A link ponylink will run with `--ponyc-job`, either now as the compiler's
@@ -1102,17 +1104,15 @@ static const char* resolve_sysroot(compile_t* c, const char* sys_triple,
   return find_cross_toolchain_sysroot(c->opt, errors);
 }
 
-// Write one entry per line to a new file at path. Returns 0, an errno value
-// when the open or the close failed, or -1 when only a write failed.
-static int write_lines(const std::string& path,
-  const std::vector<std::string>& lines)
+// Write text to a new file at path. Returns 0, an errno value when the open or
+// the close failed, or -1 when only a write failed.
+static int write_text(const std::string& path, const char* text)
 {
   FILE* f = ponyint_create_file(path.c_str(), 0600, PONY_CREATE_TEXT);
   if(f == NULL)
     return (errno != 0) ? errno : -1;
 
-  for(const std::string& line : lines)
-    fprintf(f, "%s\n", line.c_str());
+  fputs(text, f);
 
   bool write_failed = (ferror(f) != 0);
 
@@ -1120,6 +1120,22 @@ static int write_lines(const std::string& path,
     return (errno != 0) ? errno : -1;
 
   return write_failed ? -1 : 0;
+}
+
+// Write one entry per line to a new file at path. Returns what write_text
+// returns.
+static int write_lines(const std::string& path,
+  const std::vector<std::string>& lines)
+{
+  std::string text;
+
+  for(const std::string& line : lines)
+  {
+    text += line;
+    text += '\n';
+  }
+
+  return write_text(path, text.c_str());
 }
 
 // Run ponylink for the link and wait for it or, when opt->defer_link is set,
@@ -1188,6 +1204,9 @@ static bool run_link(compile_t* c, const char* file_exe,
     job->options.remove.push_back(inputs->bc_files[i]);
 
   job->options.remove.push_back(args_path);
+
+  if(inputs->linker_script != NULL)
+    job->options.remove.push_back(inputs->linker_script);
 
   if(lto_objects != NULL)
     job->options.remove_tree.push_back(lto_objects);
@@ -2012,6 +2031,33 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
     args.push_back(stringtab(c->opt->strtab, buf));
   }
 
+  // The linker script (src/libponyrt/gc/pony_sections.ld) places the compiler's
+  // type descriptors and its other constants where the runtime can find their
+  // bounds.
+  std::string script_path = std::string(file_exe) + ".ponyc.ld";
+
+  int err = write_text(script_path, PONY_SECTIONS_LINKER_SCRIPT);
+
+  if(err != 0)
+  {
+    if(err > 0)
+      errorf(c->opt->check.errors, NULL,
+        "failed to write linker script %s: %s", script_path.c_str(),
+        strerror(err));
+    else
+      errorf(c->opt->check.errors, NULL, "failed to write linker script %s",
+        script_path.c_str());
+
+    unlink(script_path.c_str());
+    return false;
+  }
+
+  link_inputs_t script_inputs = *inputs;
+  script_inputs.linker_script = script_path.c_str();
+
+  args.push_back("-T");
+  args.push_back(script_path.c_str());
+
   args.push_back("-o");
   args.push_back(file_exe);
 
@@ -2027,7 +2073,13 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
     fprintf(stderr, "%s\n", cmd.c_str());
   }
 
-  return run_link(c, file_exe, args, inputs, NULL, false);
+  // The link job removes the script, but run_link can fail before the job lists
+  // the script for removal, so remove it after any failure.
+  bool linked = run_link(c, file_exe, args, &script_inputs, NULL, false);
+  if(!linked)
+    unlink(script_path.c_str());
+
+  return linked;
 }
 
 static bool is_macos_sdk_root(const char* root)

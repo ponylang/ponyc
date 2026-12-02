@@ -1,5 +1,7 @@
 #include <actor/actor.h>
 #include <gc/frames.h>
+#include <gc/embedflags.h>
+#include <gc/sections.h>
 #include <mem/heap.h>
 #include <mem/pagemap.h>
 #include <sched/scheduler.h>
@@ -7,6 +9,9 @@
 #include <cerrno>
 #include <functional>
 #include <gtest/gtest.h>
+
+#include "test_type.h"
+#include "test_sections.h"
 #ifdef PLATFORM_IS_WINDOWS
 #  include <windows.h>
 #endif
@@ -35,6 +40,23 @@ void trace_frame(pony_ctx_t* ctx, void* p)
   pony_trace(ctx, p);
   pony_traceunknown(ctx, p, PONY_TRACE_MUTABLE);
 }
+
+size_t visit_count = 0;
+
+void count_visit(pony_ctx_t* ctx, void* p)
+{
+  (void)ctx;
+  (void)p;
+  visit_count++;
+}
+
+const _pony_type_t counted_type =
+  test_type(sizeof(Node), count_visit, nullptr, 0);
+const _pony_type_t counted_routed_type =
+  test_type(sizeof(Node), count_visit, nullptr, PONY_EMBED_ROUTED);
+PONY_CONSTANT_SECTION const Node constant_node = {&counted_type, nullptr};
+Node writable_node = {&counted_type, nullptr};
+Node writable_routed_node = {&counted_routed_type, nullptr};
 
 class LocalGc : public testing::Test
 {
@@ -427,6 +449,43 @@ TEST_F(LocalGc, IndexedUnwindRefusesThenCollectsThroughSupportedSite)
 }
 #endif
 
+// A mark inside a behaviour doesn't trace an object in the constant section,
+// and does trace a writable object outside every heap.
+TEST_F(LocalGc, ConstantsAreNotTraced)
+{
+  SKIP_WITHOUT_SECTIONS();
+  ponyint_section_bounds_init();
+  ASSERT_TRUE(ponyint_in_const_section(&constant_node));
+  ASSERT_FALSE(ponyint_in_const_section(&writable_node));
+  node();
+  visit_count = 0;
+
+  actor.heap.next_gc = 0;
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  ASSERT_NE(nullptr, marking);
+  pony_traceknown(marking, const_cast<Node*>(&constant_node), &counted_type,
+    PONY_TRACE_MUTABLE);
+  pony_traceknown(marking, &writable_node, &counted_type, PONY_TRACE_MUTABLE);
+  ASSERT_TRUE(ponyint_gc_finish(marking));
+  EXPECT_EQ(1u, visit_count);
+}
+
+// A mark inside a behaviour takes routed traces too: a writable routed object
+// outside every heap is traced.
+TEST_F(LocalGc, RoutedObjectOutsideHeapsIsTraced)
+{
+  node();
+  visit_count = 0;
+
+  actor.heap.next_gc = 0;
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  ASSERT_NE(nullptr, marking);
+  pony_traceknown_routed(marking, &writable_routed_node, &counted_routed_type,
+    PONY_TRACE_MUTABLE);
+  ASSERT_TRUE(ponyint_gc_finish(marking));
+  EXPECT_EQ(1u, visit_count);
+}
+
 TEST_F(LocalGc, ShallowAndReadableNeighboursHaveIndependentChildren)
 {
   Node* opaque = node();
@@ -728,8 +787,8 @@ TEST_P(FinaliserBoundary, MarkKeepsOnlyReadableFinalisersEligible)
       );
     if(readable)
     {
-      ponyint_heap_mark(chunk_of(resource), resource);
-      ponyint_heap_mark(chunk_of(resource->child), resource->child);
+      ponyint_heap_mark_plain(chunk_of(resource), resource);
+      ponyint_heap_mark_plain(chunk_of(resource->child), resource->child);
     } else {
       mark_held_elsewhere(resource);
     }
@@ -756,8 +815,8 @@ TEST_P(FinaliserBoundary, DeepMarkMakesAnUnreportedFinaliserEligible)
     , &actor
 #endif
     );
-  ponyint_heap_mark(chunk_of(resource), resource);
-  ponyint_heap_mark(chunk_of(resource->child), resource->child);
+  ponyint_heap_mark_plain(chunk_of(resource), resource);
+  ponyint_heap_mark_plain(chunk_of(resource->child), resource->child);
   ponyint_heap_endgc(&actor.heap, 0
 #ifdef USE_RUNTIMESTATS
     , &actor
@@ -821,7 +880,7 @@ TEST_P(FinaliserBoundary, InteriorMarkLeavesAFinaliserUntraceable)
     , &actor
 #endif
     );
-  ponyint_heap_mark(chunk_of(resource), &resource->child);
+  ponyint_heap_mark_plain(chunk_of(resource), &resource->child);
   ponyint_heap_mark_shallow(chunk_of(resource->child), resource->child);
   ponyint_heap_endgc(&actor.heap, 0
 #ifdef USE_RUNTIMESTATS

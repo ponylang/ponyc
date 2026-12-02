@@ -4029,3 +4029,106 @@ TEST(PoolArenaDeath, RegionReservationExhaustion)
 #endif
 
 #endif
+
+#ifdef POOL_USE_ARENA
+// Any address inside a live allocation in an arena leads back to the start of
+// that allocation, for every kind of slab: several objects per unit, one
+// object spanning several units, and a block span. An allocation too large
+// for an arena has a mapping of its own, which isn't looked up.
+TEST(Pool, BaseFromInteriorAddress)
+{
+  ASSERT_TRUE(ponyint_pool_size_in_arena(POOL_MAX + 1));
+
+  // Sizes that are and aren't a size class's own size, so a block can be
+  // larger than the request.
+  for(size_t size : {(size_t)32, (size_t)33, (size_t)48, (size_t)100,
+    (size_t)384, (size_t)512, (size_t)1024, (size_t)3000, (size_t)16384,
+    (size_t)65536, (size_t)70000, (size_t)POOL_MAX + 1, (size_t)POOL_MAX * 2})
+  {
+    SCOPED_TRACE(size);
+    size_t used = ponyint_pool_used_size(size);
+    // Several objects, so that most don't start their slab.
+    char* p[4];
+    for(size_t i = 0; i < 4; i++)
+      p[i] = static_cast<char*>(ponyint_pool_alloc_size(size));
+    for(size_t i = 0; i < 4; i++)
+    {
+      char* base = ponyint_pool_size_in_arena(size) ? p[i] : nullptr;
+      EXPECT_EQ(base, ponyint_pool_base(p[i]));
+      EXPECT_EQ(base, ponyint_pool_base(p[i] + 1));
+      EXPECT_EQ(base, ponyint_pool_base(p[i] + (size / 2)));
+      EXPECT_EQ(base, ponyint_pool_base(p[i] + size - 1));
+      EXPECT_EQ(base, ponyint_pool_base(p[i] + used - 1));
+    }
+    for(size_t i = 0; i < 4; i++)
+      ponyint_pool_free_size(size, p[i]);
+  }
+}
+
+static char pool_base_static_object[64];
+
+TEST(Pool, BaseOfMemoryOutsideThePool)
+{
+  char on_stack[64];
+  void* from_c = malloc(64);
+  EXPECT_EQ(nullptr, ponyint_pool_base(on_stack));
+  EXPECT_EQ(nullptr, ponyint_pool_base(pool_base_static_object));
+  EXPECT_EQ(nullptr, ponyint_pool_base(from_c));
+  free(from_c);
+
+#ifndef PLATFORM_IS_ILP32
+  // An address above the range the region bitmap covers isn't taken for a pool
+  // region. The second is far enough above that a lookup in the bitmap would
+  // read memory nothing maps.
+  EXPECT_EQ(nullptr,
+    ponyint_pool_base(reinterpret_cast<void*>(((uintptr_t)1 << 48) + 4096)));
+  EXPECT_EQ(nullptr,
+    ponyint_pool_base(reinterpret_cast<void*>((uintptr_t)1 << 62)));
+#endif
+
+  // An allocation too large for an arena has a mapping of its own.
+  size_t huge = (size_t)16 * 1024 * 1024;
+  char* oversized = static_cast<char*>(ponyint_pool_alloc_size(huge));
+  EXPECT_EQ(nullptr, ponyint_pool_base(oversized + 64));
+  ponyint_pool_free_size(huge, oversized);
+}
+
+// An address in an arena's own header isn't in any allocation.
+TEST(Pool, BaseOfAnArenaHeader)
+{
+  void* p = ponyint_pool_alloc_size(1024);
+  char* arena = reinterpret_cast<char*>(
+    (uintptr_t)p & ~(uintptr_t)(TEST_ARENA_SIZE - 1));
+  EXPECT_EQ(nullptr, ponyint_pool_base(arena));
+  EXPECT_EQ(nullptr, ponyint_pool_base(arena + 64));
+  ponyint_pool_free_size(1024, p);
+}
+
+// ponyint_pool_size_in_arena returns true for exactly the sizes whose start
+// ponyint_pool_base finds, on both sides of the largest size an arena holds.
+TEST(Pool, SizeInArenaMatchesBase)
+{
+  std::vector<size_t> sizes = {32, 1024, 65536, (size_t)POOL_MAX * 2,
+    (size_t)16 * 1024 * 1024};
+
+  for(size_t k = 0; k < 4; k++)
+    sizes.push_back(TEST_ARENA_SIZE - (k * TEST_UNIT_SIZE));
+
+  bool saw_in = false;
+  bool saw_out = false;
+
+  for(size_t size : sizes)
+  {
+    SCOPED_TRACE(size);
+    char* p = static_cast<char*>(ponyint_pool_alloc_size(size));
+    bool in_arena = ponyint_pool_size_in_arena(size);
+    EXPECT_EQ(in_arena, ponyint_pool_base(p) != nullptr);
+    saw_in |= in_arena;
+    saw_out |= !in_arena;
+    ponyint_pool_free_size(size, p);
+  }
+
+  EXPECT_TRUE(saw_in);
+  EXPECT_TRUE(saw_out);
+}
+#endif

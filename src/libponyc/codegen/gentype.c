@@ -14,6 +14,7 @@
 #include "../type/cap.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
+#include "../../libponyrt/gc/embedflags.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdlib.h>
@@ -320,6 +321,7 @@ static void make_global_instance(compile_t* c, reach_type_t* t)
   LLVMSetInitializer(c_t->instance, value);
   LLVMSetGlobalConstant(c_t->instance, true);
   LLVMSetLinkage(c_t->instance, LLVMExternalLinkage);
+  codegen_place_in_constant_section(c, c_t->instance);
 }
 
 static void make_get_behavior_name(compile_t* c, reach_type_t* t)
@@ -392,7 +394,6 @@ static bool make_struct(compile_t* c, reach_type_t* t)
 {
   compile_type_t* c_t = (compile_type_t*)t->c_type;
   LLVMTypeRef type;
-  int extra = 0;
   bool packed = false;
 
   if(t->bare_method != NULL)
@@ -434,17 +435,11 @@ static bool make_struct(compile_t* c, reach_type_t* t)
         return true;
       }
 
-      extra = 1;
       type = c_t->structure;
       break;
 
     case TK_CLASS:
-      extra = 1;
-      type = c_t->structure;
-      break;
-
     case TK_ACTOR:
-      extra = 2;
       type = c_t->structure;
       break;
 
@@ -453,6 +448,9 @@ static bool make_struct(compile_t* c, reach_type_t* t)
       return false;
   }
 
+  // A tuple's fields are the elements of its unboxed type (c_t->primitive).
+  uint32_t extra =
+    (t->underlying == TK_TUPLETYPE) ? 0 : gentype_field_index(t, 0);
   size_t buf_size = (t->field_count + extra) * sizeof(LLVMTypeRef);
   LLVMTypeRef* elements = (LLVMTypeRef*)ponyint_pool_alloc_size(buf_size);
 
@@ -485,6 +483,15 @@ static bool make_struct(compile_t* c, reach_type_t* t)
   return true;
 }
 
+static bool embed_has_no_size(compile_t* c, reach_type_t* t, uint32_t i)
+{
+  if(!t->fields[i].embed)
+    return false;
+
+  compile_type_t* f_c_t = (compile_type_t*)t->fields[i].type->c_type;
+  return LLVMABISizeOfType(c->target_data, f_c_t->structure) == 0;
+}
+
 static LLVMMetadataRef make_debug_field(compile_t* c, reach_type_t* t,
   uint32_t i)
 {
@@ -505,15 +512,8 @@ static LLVMMetadataRef make_debug_field(compile_t* c, reach_type_t* t,
     if(is_name_private(name))
       flags = (LLVMDIFlags)(flags | LLVMDIFlagPrivate);
 
-    uint32_t extra = 0;
-
-    if(t->underlying != TK_STRUCT)
-      extra++;
-
-    if(t->underlying == TK_ACTOR)
-      extra++;
-
-    offset = LLVMOffsetOfElement(c->target_data, c_t->structure, i + extra);
+    offset = LLVMOffsetOfElement(c->target_data, c_t->structure,
+      gentype_field_index(t, i));
   } else {
     snprintf(buf, 32, "_%d", i + 1);
     name = buf;
@@ -536,6 +536,9 @@ static LLVMMetadataRef make_debug_field(compile_t* c, reach_type_t* t,
 
   uint64_t size = LLVMABISizeOfType(c->target_data, type);
   uint64_t align = LLVMABIAlignmentOfType(c->target_data, type);
+
+  if(embed_has_no_size(c, t, i))
+    offset = 0;
 
   return LLVMDIBuilderCreateMemberType(c->di, c->di_unit, name, strlen(name),
     c_t->di_file, (unsigned)ast_line(ast), 8 * size, (uint32_t)(8 * align),
@@ -679,38 +682,27 @@ static bool make_trace(compile_t* c, reach_type_t* t)
   LLVMValueRef ctx = LLVMGetParam(c_t->trace_fn, 0);
   LLVMValueRef object = LLVMGetParam(c_t->trace_fn, 1);
 
-  int extra = 0;
-
   LLVMTypeRef structure = c_t->structure;
-  switch(t->underlying)
+  bool boxed_tuple = t->underlying == TK_TUPLETYPE;
+
+  if(boxed_tuple)
   {
-    case TK_CLASS:
-      extra = 1; // Type descriptor.
-      break;
-
-    case TK_ACTOR:
-      extra = 2; // Type descriptor and pad.
-      break;
-
-    case TK_TUPLETYPE:
-      // Skip over the box's descriptor now. It avoids multi-level GEPs later.
-      object = LLVMBuildStructGEP2(c->builder, c_t->structure, object, 1, "");
-      structure = c_t->primitive;
-      break;
-
-    default: {}
+    // Skip over the box's descriptor now. It avoids multi-level GEPs later.
+    object = LLVMBuildStructGEP2(c->builder, c_t->structure, object, 1, "");
+    structure = c_t->primitive;
   }
 
   for(uint32_t i = 0; i < t->field_count; i++)
   {
     reach_field_t* f = &t->fields[i];
     compile_type_t* f_c_t = (compile_type_t*)f->type->c_type;
-    LLVMValueRef field = LLVMBuildStructGEP2(c->builder, structure, object,
-      i + extra, "");
 
     if(!f->embed)
     {
       // Call the trace function indirectly depending on rcaps.
+      uint32_t index = boxed_tuple ? i : gentype_field_index(t, i);
+      LLVMValueRef field = LLVMBuildStructGEP2(c->builder, structure, object,
+        index, "");
       field = LLVMBuildLoad2(c->builder, f_c_t->mem_type, field, "");
       ast_t* field_type = f->ast;
       field = gen_assign_cast(c, f_c_t->use_type, field, field_type);
@@ -725,7 +717,7 @@ static bool make_trace(compile_t* c, reach_type_t* t)
         LLVMTypeRef trace_fn_type = LLVMGlobalGetValueType(trace_fn);
         LLVMValueRef args[2];
         args[0] = ctx;
-        args[1] = field;
+        args[1] = gentype_embed_ptr(c, t, object, i);
 
         LLVMBuildCall2(c->builder, trace_fn_type, trace_fn, args, 2, "");
       }
@@ -735,6 +727,120 @@ static bool make_trace(compile_t* c, reach_type_t* t)
   genfun_build_ret_void(c);
   codegen_finishfun(c);
   return true;
+}
+
+// Sets a flag on every type embedded in t, directly or through other embedded
+// objects.
+static void flag_embedded(reach_type_t* t, uint8_t flag)
+{
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(!t->fields[i].embed)
+      continue;
+
+    compile_type_t* f_c_t = (compile_type_t*)t->fields[i].type->c_type;
+
+    if((f_c_t->embed_flags & flag) == 0)
+    {
+      f_c_t->embed_flags |= flag;
+      flag_embedded(t->fields[i].type, flag);
+    }
+  }
+}
+
+LLVMValueRef gentype_embed_ptr(compile_t* c, reach_type_t* t,
+  LLVMValueRef object, uint32_t index)
+{
+  pony_assert(t->fields[index].embed);
+
+  // A field with no size stores nothing, and its position can be the end of
+  // the object, which is the address of whatever is allocated after it, so it
+  // takes the object's address.
+  if(embed_has_no_size(c, t, index))
+    return object;
+
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+  return LLVMBuildStructGEP2(c->builder, c_t->structure, object,
+    gentype_field_index(t, index), "");
+}
+
+uint32_t gentype_field_index(reach_type_t* t, uint32_t index)
+{
+  if(t->underlying != TK_STRUCT)
+    index++;
+
+  if(t->underlying == TK_ACTOR)
+    index++;
+
+  return index;
+}
+
+reach_type_t* gentype_first_embed(compile_t* c, reach_type_t* t)
+{
+  if(t->underlying != TK_STRUCT)
+    return NULL;
+
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+  // A struct has no header, so an embedded field at offset 0 shares the
+  // struct's address. Fields with no size can also sit at offset 0; the one
+  // with a non-zero size is the object that starts the struct.
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(LLVMOffsetOfElement(c->target_data, c_t->structure, i) != 0)
+      return NULL;
+
+    if(t->fields[i].embed && !embed_has_no_size(c, t, i))
+      return t->fields[i].type;
+  }
+
+  return NULL;
+}
+
+// Records the PONY_EMBED_* flags (gc/embedflags.h) of each type.
+static void compute_embed_flags(compile_t* c)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+    for(uint32_t f = 0; f < t->field_count; f++)
+    {
+      if(!t->fields[f].embed)
+        continue;
+
+      compile_type_t* f_c_t = (compile_type_t*)t->fields[f].type->c_type;
+
+      if(t->underlying == TK_ACTOR)
+        c_t->embed_flags |= PONY_EMBED_ACTOR_LOOKUP;
+
+      if(embed_has_no_size(c, t, f))
+      {
+        // A field with no size has the address of the object that holds it
+        // (see gentype_embed_ptr), so the two share an address.
+        f_c_t->embed_flags |= PONY_EMBED_ROUTED;
+
+        if(t->underlying != TK_ACTOR)
+          c_t->embed_flags |= PONY_EMBED_ROUTED;
+      }
+    }
+
+    if(t->underlying == TK_ACTOR)
+      flag_embedded(t, PONY_EMBED_IN_ACTOR);
+
+    reach_type_t* first = gentype_first_embed(c, t);
+
+    if(first != NULL)
+    {
+      // The struct and its first embedded field share an address.
+      c_t->embed_flags |= PONY_EMBED_ROUTED;
+      ((compile_type_t*)first->c_type)->embed_flags |=
+        PONY_EMBED_ROUTED | PONY_EMBED_AT_START;
+    }
+  }
 }
 
 static void switch_to_type_module(compile_t* c, reach_type_t* t)
@@ -832,6 +938,9 @@ bool gentypes(compile_t* c)
     if(!genfun_method_sigs(c, t))
       return false;
   }
+
+  // Before any trace is generated, and after sizes are known.
+  compute_embed_flags(c);
 
   if(c->opt->verbosity >= VERBOSITY_INFO)
     fprintf(stderr, " Functions\n");

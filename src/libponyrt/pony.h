@@ -108,6 +108,10 @@ typedef const struct _pony_type_t
   uint32_t size;
   uint32_t field_count;
   uint32_t field_offset;
+  // For a primitive other than a machine word, its instance (for a bare
+  // lambda, its function). For a struct, the type of the embedded field with a
+  // non-zero size at the struct's start, if there is one: the two objects share
+  // an address. Otherwise NULL.
   void* instance;
   char* name;
   pony_behavior_name_fn get_behavior_name;
@@ -116,6 +120,8 @@ typedef const struct _pony_type_t
   pony_final_fn final;
   uint32_t event_notify;
   bool might_reference_actor;
+  // Flags that only the compiler and the runtime use.
+  uint8_t embed_flags;
   uintptr_t** traits;
   void* fields;
   void* vtable;
@@ -196,6 +202,20 @@ PONY_API ATTRIBUTE_MALLOC void* pony_alloc_small(pony_ctx_t* ctx, uint32_t sizec
 
 /// Allocate when we know it's larger than HEAP_MAX.
 PONY_API ATTRIBUTE_MALLOC void* pony_alloc_large(pony_ctx_t* ctx, size_t size);
+
+/** Allocate a struct that starts with an embedded field with a non-zero size.
+ *
+ * Use pony_alloc_small_shared_start in place of pony_alloc_small for such a
+ * struct, and pony_alloc_large_shared_start in place of pony_alloc_large. The
+ * struct must not need a finaliser. A struct allocated any other way can have
+ * its other fields freed while still reachable.
+ */
+PONY_API ATTRIBUTE_MALLOC void* pony_alloc_small_shared_start(pony_ctx_t* ctx,
+  uint32_t sizeclass);
+
+/// As pony_alloc_small_shared_start, when the struct is larger than HEAP_MAX.
+PONY_API ATTRIBUTE_MALLOC void* pony_alloc_large_shared_start(pony_ctx_t* ctx,
+  size_t size);
 
 /** Reallocate memory on the current actor's heap.
  *
@@ -283,13 +303,23 @@ enum
 /** Trace memory
  *
  * Call this on allocated blocks of memory that do not have object headers.
+ * Call it also for a pointer that can point at an object of any type, such as
+ * a Pony Pointer, which has no trace function of its own. The memory is traced
+ * as opaque and with no type.
  */
 PONY_API void pony_trace(pony_ctx_t* ctx, void* p);
 
-/** Trace an object.
+/** Trace an object of a type that isn't routed.
  *
- * This should be called for every pointer field in an object when the object's
- * trace function is invoked.
+ * A routed type is one whose objects can share an address with an object of
+ * another type: a type embedded at the start of a struct, a struct that starts
+ * with an embedded field, a type with no size that is embedded somewhere (such
+ * a field has its holder's address), or a class or struct that embeds a field
+ * with no size. Whether a type is routed depends on the whole program it is
+ * compiled into, so C code that traces a Pony object should call
+ * pony_traceknown_routed, which takes any type. An actor's type is never
+ * routed, so C code can trace an actor with this. Called with a routed type,
+ * this can let the GC free a struct's fields while they are still reachable.
  *
  * @param ctx The current context.
  * @param p The pointer being traced.
@@ -298,15 +328,49 @@ PONY_API void pony_trace(pony_ctx_t* ctx, void* p);
  */
 PONY_API void pony_traceknown(pony_ctx_t* ctx, void* p, pony_type_t* t, int m);
 
-/** Trace unknown.
+/** Trace an object of a routed type (see pony_traceknown).
  *
- * This should be called for fields in an object with an unknown type.
+ * Use this in place of pony_traceknown when t is routed. It also takes any
+ * other type, at the cost of reading t's embed_flags, so C code that can't know
+ * whether t is routed calls this. An object of a routed type with no size has
+ * the address of the object that holds it, and is traced as opaque whatever m
+ * is.
+ *
+ * @param ctx The current context.
+ * @param p The pointer being traced.
+ * @param t The pony_type_t for the object pointed to.
+ * @param m Logical mutability of the object pointed to.
+ */
+PONY_API void pony_traceknown_routed(pony_ctx_t* ctx, void* p,
+  pony_type_t* t, int m);
+
+/** Trace a field of unknown type that can't hold a routed type (see
+ * pony_traceknown).
+ *
+ * Whether a type is routed depends on the whole program, so C code should call
+ * pony_traceunknown_routed, which takes any type. An actor's type is never
+ * routed, so C code can trace an actor with this. Called where a routed type
+ * can be traced, this can let the GC free a struct's fields while they are
+ * still reachable.
  *
  * @param ctx The current context.
  * @param p The pointer being traced.
  * @param m Logical mutability of the object pointed to.
  */
 PONY_API void pony_traceunknown(pony_ctx_t* ctx, void* p, int m);
+
+/** Trace a field of unknown type that can hold a routed type (see
+ * pony_traceknown).
+ *
+ * Use this in place of pony_traceunknown when one of the types the field can
+ * hold is routed. It also takes an object of any other type, so C code that
+ * can't know whether a type is routed calls this.
+ *
+ * @param ctx The current context.
+ * @param p The pointer being traced.
+ * @param m Logical mutability of the object pointed to.
+ */
+PONY_API void pony_traceunknown_routed(pony_ctx_t* ctx, void* p, int m);
 
 /** Initialize the runtime.
  *

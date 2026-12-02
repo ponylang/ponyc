@@ -256,6 +256,11 @@ typedef struct compile_t
   size_t per_module_count;
   size_t current_module_index;
 
+  // The number of constant objects codegen_place_in_constant_section has
+  // renamed, used to give each a name unique across every module of the
+  // program.
+  size_t constant_object_count;
+
   bool runtime_bitcode_merged;
 
   mutate_state_t mutate;
@@ -298,6 +303,16 @@ void codegen_cleanup(compile_t* c);
 void codegen_dispose_modules(compile_t* c);
 
 void codegen_stamp_target_attrs(compile_t* c);
+
+// Places a global the compiler emits as a constant object in the target's
+// constant section (see target_constant_section). A private or internal global
+// becomes a hidden global with a unique name: ThinLTO won't import a function
+// that refers to a local global with a section.
+void codegen_place_in_constant_section(compile_t* c, LLVMValueRef global);
+
+// Places a type descriptor, which has external linkage, in the target's
+// descriptor section (see target_descriptor_section).
+void codegen_place_in_descriptor_section(compile_t* c, LLVMValueRef global);
 
 void codegen_switch_module(compile_t* c, size_t index);
 

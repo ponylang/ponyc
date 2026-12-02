@@ -10,6 +10,8 @@
 #include "llvm_config_begin.h"
 
 #include <llvm/IR/Module.h>
+#include <llvm/AsmParser/Parser.h>
+#include <llvm/Support/SourceMgr.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/Support/raw_ostream.h>
@@ -703,4 +705,39 @@ TEST_F(NoAllocLTOTest, NoAllocAssertFailCallPasses)
   TEST_COMPILE(src);
   ASSERT_TRUE(runtime_function_is_declaration("ponyint_assert_fail"));
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+// A call to either allocator for a struct that starts with an embedded field
+// is reported as a heap allocation, not as a call into unknown code.
+TEST_F(NoAllocLTOTest, SharedStartAllocatorIsAHeapAllocation)
+{
+  struct allocator_t { const char* name; const char* size_type; };
+
+  for(const allocator_t& allocator :
+    {allocator_t{"pony_alloc_small_shared_start", "i32"},
+      allocator_t{"pony_alloc_large_shared_start", "i64"}})
+  {
+    SCOPED_TRACE(allocator.name);
+    std::string name = allocator.name;
+    std::string size = allocator.size_type;
+    llvm::LLVMContext ctx;
+    llvm::SMDiagnostic error;
+    std::string ir = "declare ptr @" + name + "(ptr, " + size + ")\n"
+      "define ptr @make(ptr %ctx) #0 {\n"
+      "  %p = call ptr @" + name + "(ptr %ctx, " + size + " 0)\n"
+      "  ret ptr %p\n"
+      "}\n"
+      "attributes #0 = { \"pony.noalloc\" }\n";
+    auto module = llvm::parseAssemblyString(ir, error, ctx);
+    ASSERT_NE(nullptr, module) << error.getMessage().str();
+
+    errors.clear();
+    ctx.setDiagnosticHandlerCallBack(noalloc_diag_handler, &errors);
+    llvm::ModuleAnalysisManager analyses;
+    pony::NoAllocCheck().run(*module, analyses);
+    ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
+
+    EXPECT_EQ(1u, errors.size());
+    EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+  }
 }

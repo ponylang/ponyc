@@ -190,6 +190,23 @@ foreach(_kind IN LISTS _kinds)
         fail("${_case}" "${_names} was left behind")
     endif()
 
+    # The linker script, which ponyc writes for an ELF link and ponylink
+    # removes after the link.
+    if(NOT WIN32 AND NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+        set(_case "script-${_kind}")
+        set(_out "${_fixture}/out-${_case}")
+        set(_names prog.ponyc.ld)
+        plant("${_out}" ${_kind} ${_names})
+        run_ponyc(prog -o "${_out}" -b prog .)
+        if(NOT _rc EQUAL 0)
+            fail("${_case}" "ponyc exited ${_rc}\n${_text}")
+        endif()
+        check_victims("${_case}" "${_out}" ${_names})
+        if(EXISTS "${_out}/${_names}")
+            fail("${_case}" "${_names} was left behind")
+        endif()
+    endif()
+
     # The mutation info, and the coverage file that the program writes when
     # it exits. Except on Windows, ponyc writes the mutation info to a
     # temporary file that ponylink renames after the link. The program names

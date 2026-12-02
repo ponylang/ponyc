@@ -1,4 +1,5 @@
 #include "genopt.h"
+#include "pony_section_names.h"
 
 #include <string.h>
 
@@ -776,6 +777,46 @@ bool target_is_windows(char* t)
   Triple triple = Triple(t);
 
   return triple.isOSWindows();
+}
+
+const char* target_constant_section(char* t)
+{
+  Triple triple = Triple(t);
+
+  switch(triple.getObjectFormat())
+  {
+    case Triple::ELF:
+      return PONY_ELF_CONST_SECTION;
+
+    case Triple::MachO:
+      return PONY_MACHO_SEGMENT "," PONY_MACHO_CONST_SECTION;
+
+    case Triple::COFF:
+      return PONY_COFF_CONST_SECTION;
+
+    default:
+      return NULL;
+  }
+}
+
+const char* target_descriptor_section(char* t)
+{
+  Triple triple = Triple(t);
+
+  switch(triple.getObjectFormat())
+  {
+    case Triple::ELF:
+      return PONY_ELF_DESC_SECTION;
+
+    case Triple::MachO:
+      return PONY_MACHO_SEGMENT "," PONY_MACHO_DESC_SECTION;
+
+    case Triple::COFF:
+      return PONY_COFF_DESC_SECTION;
+
+    default:
+      return NULL;
+  }
 }
 
 bool target_is_posix(char* t)
