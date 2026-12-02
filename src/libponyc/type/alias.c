@@ -545,6 +545,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap,
     case TK_FUNTYPE:
     case TK_INFERTYPE:
     case TK_ERRORTYPE:
+    case TK_DONTCARETYPE:
       return type;
 
     default: {}
