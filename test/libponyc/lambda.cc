@@ -1189,3 +1189,170 @@ TEST_F(LambdaTest, ActorObjectLiteralDuplicateLetReportsSingleError)
 
   TEST_ERRORS_1(src, "can't reuse name 'a'");
 }
+
+TEST_F(LambdaTest, LambdaImplicitCaptureSelfParamInDefaultArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: U8 = ({() => a })()) => None";
+
+  TEST_ERRORS_1(src, "can't reference a parameter in a default argument");
+}
+
+TEST_F(LambdaTest, LambdaExplicitCaptureSelfParamInDefaultArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: U8 = ({()(a) => a })()) => None";
+
+  TEST_ERRORS_1(src, "can't reference a parameter in a default argument");
+}
+
+TEST_F(LambdaTest, ObjectLiteralImplicitCaptureSelfParamInDefaultArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: U8 = (object fun apply(): U8 => a end)()) => None";
+
+  TEST_ERRORS_1(src, "can't reference a parameter in a default argument");
+}
+
+TEST_F(LambdaTest, LambdaImplicitCaptureLaterParamInDefaultArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: U8 = ({() => b })(), b: U8 = 1) => None";
+
+  TEST_ERRORS_1(src, "can't reference a parameter in a default argument");
+}
+
+TEST_F(LambdaTest, LambdaImplicitCaptureFieldInForwardClassDefaultArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f()\n"
+    "class C\n"
+    "  let _x: U8 = 1\n"
+    "  fun f(a: U8 = ({() => _x })()) => None";
+
+  TEST_ERRORS_1(src, "can't reference 'this' in a default argument");
+}
+
+TEST_F(LambdaTest, LambdaExplicitCaptureFieldInForwardClassDefaultArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f()\n"
+    "class C\n"
+    "  let _x: U8 = 1\n"
+    "  fun f(a: U8 = ({()(_x) => _x })()) => None";
+
+  TEST_ERRORS_1(src, "can't reference 'this' in a default argument");
+}
+
+TEST_F(LambdaTest, ObjectLiteralImplicitCaptureFieldInForwardClassDefaultArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f()\n"
+    "class C\n"
+    "  let _x: U8 = 1\n"
+    "  fun f(a: U8 = (object fun apply(): U8 => _x end)()) => None";
+
+  TEST_ERRORS_1(src, "can't reference 'this' in a default argument");
+}
+
+TEST_F(LambdaTest, LambdaImplicitCaptureFieldInBareMethod)
+{
+  const char* src =
+    "class C\n"
+    "  let _x: U8 = 1\n"
+    "  fun @bare() =>\n"
+    "    let l = {() => _x }";
+
+  TEST_ERRORS_1(src, "can't reference 'this' in a bare method");
+}
+
+TEST_F(LambdaTest, LambdaExplicitCaptureFieldInBareMethod)
+{
+  const char* src =
+    "class C\n"
+    "  let _x: U8 = 1\n"
+    "  fun @bare() =>\n"
+    "    let l = {()(_x) => _x }";
+
+  TEST_ERRORS_1(src, "can't reference 'this' in a bare method");
+}
+
+TEST_F(LambdaTest, ObjectLiteralImplicitCaptureFieldInBareMethod)
+{
+  const char* src =
+    "class C\n"
+    "  let _x: U8 = 1\n"
+    "  fun @bare() =>\n"
+    "    let o = object fun apply(): U8 => _x end";
+
+  TEST_ERRORS_1(src, "can't reference 'this' in a bare method");
+}
+
+TEST_F(LambdaTest, LambdaCaptureLaterNonCapturableMethodReportsCannotCapture)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    let l = {()(m) => None }\n"
+    "  fun m() => None";
+
+  TEST_ERRORS_1(src,
+    "cannot capture \"m\", can only capture fields, parameters and "
+    "local variables");
+}
+
+TEST_F(LambdaTest, ObjectLiteralInFieldInitCapturingLaterFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let _o: Any = object fun apply(): U8 => _x end\n"
+    "  let _x: U8 = 1";
+
+  TEST_ERRORS_1(src, "declaration of '_x' appears after use");
+}
+
+TEST_F(LambdaTest, LambdaCaptureLocalInsideDefaultArgCompiles)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: U8 = (let x: U8 = 1; ({(): U8 => x })())) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, NestedLambdaCaptureOwnParamInsideDefaultArgCompiles)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(a: U8 = ({(p: U8): U8 => ({(): U8 => p })() })(1)) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaCaptureParamAndLocalInBareMethodCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun @bare(p: U8): U8 =>\n"
+    "    let x: U8 = 1\n"
+    "    let l = {(): U8 => p + x }\n"
+    "    l()";
+
+  TEST_COMPILE(src);
+}

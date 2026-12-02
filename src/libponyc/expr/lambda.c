@@ -103,6 +103,71 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def)
 }
 
 
+// Reports capture-rule errors at `err_ast`. Checks declaration order and
+// reports forward-reference errors at `use_ast`.
+static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
+  ast_t* use_ast, ast_t* def, const char* name, sym_status_t status)
+{
+  switch(ast_id(def))
+  {
+    case TK_PARAM:
+      if(opt->check.frame->def_arg != NULL)
+      {
+        ast_error(opt->check.errors, err_ast,
+          "can't reference a parameter in a default argument");
+        return false;
+      }
+
+      // After trait body adoption, the parameter definition and the body
+      // reference can originate from different traits, so their line numbers
+      // are not comparable.
+      if((opt->check.frame->method != NULL) &&
+        (ast_data(opt->check.frame->method) == opt->check.frame->type))
+      {
+        if(!def_before_use(opt, def, use_ast, name))
+          return false;
+      }
+      return true;
+
+    case TK_VAR:
+    case TK_LET:
+    case TK_MATCH_CAPTURE:
+      return def_before_use(opt, def, use_ast, name);
+
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      if(opt->check.frame->def_arg != NULL)
+      {
+        ast_error(opt->check.errors, err_ast,
+          "can't reference 'this' in a default argument");
+        return false;
+      }
+
+      if((opt->check.frame->method != NULL) &&
+        (ast_id(ast_child(opt->check.frame->method)) == TK_AT))
+      {
+        ast_error(opt->check.errors, err_ast,
+          "can't reference 'this' in a bare method");
+        return false;
+      }
+
+      if(status == SYM_UNDEFINED)
+      {
+        ast_error(opt->check.errors, err_ast,
+          "can't capture field \"%s\" before it's initialized", name);
+        return false;
+      }
+      return def_before_use(opt, def, use_ast, name);
+
+    default:
+      ast_error(opt->check.errors, err_ast, "cannot capture \"%s\", can only "
+        "capture fields, parameters and local variables", name);
+      return false;
+  }
+}
+
+
 // Process the given capture and create the AST for the corresponding field.
 // Returns the create field AST in out_field, which must be freed by the caller,
 // or NULL if there is no field to create.
@@ -150,48 +215,15 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
       return false;
     }
 
-    // lambda captures used before their declaration with their type
-    // not defined are not legal
-    //
-    // After trait body adoption, the parameter definition and the body
-    // reference can originate from different traits, so their line numbers
-    // are not comparable.
-    if(ast_id(def) != TK_PARAM ||
-      ((opt->check.frame->method != NULL) &&
-       (ast_data(opt->check.frame->method) == opt->check.frame->type)))
-    {
-      if(!def_before_use(opt, def, capture, name))
-        return false;
-    }
-
-    switch(ast_id(def))
-    {
-      case TK_VAR:
-      case TK_LET:
-      case TK_PARAM:
-      case TK_MATCH_CAPTURE:
-        break;
-
-      case TK_FVAR:
-      case TK_FLET:
-      case TK_EMBED:
-        if(status == SYM_UNDEFINED)
-        {
-          ast_error(opt->check.errors, id_node,
-            "can't capture field \"%s\" before it's initialized", name);
-          return false;
-        }
-        break;
-
-      default:
-        ast_error(opt->check.errors, id_node, "cannot capture \"%s\", can only "
-          "capture fields, parameters and local variables", name);
-        return false;
-    }
-
-    BUILD(capture_rhs, id_node, NODE(TK_REFERENCE, ID(name)));
+    if(!validate_capture_def(opt, id_node, capture, def, name, status))
+      return false;
 
     type = capture_type(opt, capture, def);
+
+    if(is_typecheck_error(type))
+      return false;
+
+    BUILD(capture_rhs, id_node, NODE(TK_REFERENCE, ID(name)));
     value = capture_rhs;
   } else if(ast_id(type) == TK_NONE) {
     // No type specified, use type of the captured expression
@@ -705,41 +737,8 @@ static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
     return false;
   }
 
-  // After trait body adoption, the parameter definition and the body
-  // reference can originate from different traits, so their line numbers
-  // are not comparable.
-  if(ast_id(refdef) != TK_PARAM ||
-    ((opt->check.frame->method != NULL) &&
-     (ast_data(opt->check.frame->method) == opt->check.frame->type)))
-  {
-    if(!def_before_use(opt, refdef, ctx, name))
-      return false;
-  }
-
-  switch(ast_id(refdef))
-  {
-    case TK_VAR:
-    case TK_LET:
-    case TK_PARAM:
-    case TK_MATCH_CAPTURE:
-      break;
-
-    case TK_FVAR:
-    case TK_FLET:
-    case TK_EMBED:
-      if(status == SYM_UNDEFINED)
-      {
-        ast_error(opt->check.errors, ast,
-          "can't capture field \"%s\" before it's initialized", name);
-        return false;
-      }
-      break;
-
-    default:
-      ast_error(opt->check.errors, ast, "cannot capture \"%s\", can only "
-        "capture fields, parameters and local variables", name);
-      return false;
-  }
+  if(!validate_capture_def(opt, ast, ctx, refdef, name, status))
+    return false;
 
   // Check if we've already captured it
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
