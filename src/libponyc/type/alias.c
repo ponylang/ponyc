@@ -182,7 +182,7 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
   return type;
 }
 
-static ast_t* consume_single(ast_t* type, token_id ccap, bool keep_double_ephemeral)
+static ast_t* consume_single(ast_t* type, token_id ccap, bool allow_ephemeral)
 {
   type = ast_dup(type);
   ast_t* cap = cap_fetch(type);
@@ -208,7 +208,7 @@ static ast_t* consume_single(ast_t* type, token_id ccap, bool keep_double_epheme
       {
         case TK_ISO:
         case TK_TRN:
-          if (!keep_double_ephemeral)
+          if(!allow_ephemeral)
           {
             ast_free_unattached(type);
             return NULL;
@@ -332,7 +332,8 @@ ast_t* alias(ast_t* type, pass_opt_t* opt)
 // member that is a type alias of an intersection. `is_compat_type` on an
 // aliased intersection compares each of its members with the other
 // argument, not those members with each other.
-static bool isect_compatible(ast_t* isect, pass_opt_t* opt)
+static bool isect_compatible(ast_t* isect, bool allow_ephemeral,
+  pass_opt_t* opt)
 {
   for(ast_t* a = ast_child(isect); a != NULL; a = ast_sibling(a))
   {
@@ -343,7 +344,7 @@ static bool isect_compatible(ast_t* isect, pass_opt_t* opt)
       if(unfolded != NULL)
       {
         bool ok = (ast_id(unfolded) != TK_ISECTTYPE) ||
-          isect_compatible(unfolded, opt);
+          isect_compatible(unfolded, allow_ephemeral, opt);
         ast_free_unattached(unfolded);
 
         if(!ok)
@@ -353,7 +354,7 @@ static bool isect_compatible(ast_t* isect, pass_opt_t* opt)
 
     for(ast_t* b = ast_sibling(a); b != NULL; b = ast_sibling(b))
     {
-      if(!is_compat_type(a, b, opt))
+      if(!is_compat_type(a, b, allow_ephemeral, opt))
         return false;
     }
   }
@@ -361,7 +362,7 @@ static bool isect_compatible(ast_t* isect, pass_opt_t* opt)
   return true;
 }
 
-ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
+ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   pass_opt_t* opt)
 {
   switch(ast_id(type))
@@ -371,7 +372,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
 
     case TK_ISECTTYPE:
     {
-      if(!isect_compatible(type, opt))
+      if(!isect_compatible(type, allow_ephemeral, opt))
         return NULL;
     }
     // fall-through
@@ -384,7 +385,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
 
       while(child != NULL)
       {
-        ast_t* r_right = consume_type(child, cap, keep_double_ephemeral, opt);
+        ast_t* r_right = consume_type(child, cap, allow_ephemeral, opt);
 
         if(r_right == NULL)
         {
@@ -401,7 +402,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return consume_single(type, cap, keep_double_ephemeral);
+      return consume_single(type, cap, allow_ephemeral);
 
     case TK_TYPEALIASREF:
     {
@@ -410,7 +411,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = consume_type(unfolded, cap, keep_double_ephemeral, opt);
+      ast_t* result = consume_type(unfolded, cap, allow_ephemeral, opt);
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -424,7 +425,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
       // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
 
-      ast_t* r_right = consume_type(right, cap, keep_double_ephemeral, opt);
+      ast_t* r_right = consume_type(right, cap, allow_ephemeral, opt);
       if (r_right == NULL)
       {
         return NULL;

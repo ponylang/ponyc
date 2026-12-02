@@ -294,7 +294,12 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
 
   // No result: left side could be a tag.
   if(!cap_view_upper(l_cap, l_eph, &r_cap, &r_eph))
+  {
+    if(r_right != right)
+      ast_free_unattached(r_right);
+
     return NULL;
+  }
 
   ast_t* rr_right = set_cap_and_ephemeral(r_right, r_cap, r_eph);
 
@@ -409,7 +414,12 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
 
   // No result: left side could be a tag.
   if(!cap_view_lower(l_cap, l_eph, &r_cap, &r_eph))
+  {
+    if(r_right != right)
+      ast_free_unattached(r_right);
+
     return NULL;
+  }
 
   ast_t* rr_right = set_cap_and_ephemeral(r_right, r_cap, r_eph);
 
@@ -446,38 +456,48 @@ static void replace_type(ast_t** astp, ast_t* target, ast_t* with, pass_opt_t* o
 
       case TK_TYPEPARAMREF:
       {
-        // Replace a typeparamref with a reification.
+        // Match by capability constraint and typeparam_root (lambda-copied
+        // defs, #2820) so concretized occurrences (e.g. T val) stay unchanged.
         ast_t* target_def = (ast_t*)ast_data(target);
         ast_t* left_def = (ast_t*)ast_data(ast);
+        AST_GET_CHILDREN(ast, id, cap, eph);
 
-        if(target_def == left_def)
+        if(ast_id(cap) == ast_id(ast_childidx(target, 1)))
         {
-          AST_GET_CHILDREN(ast, id, cap, eph);
-          ast_t* a_with = with;
+          ast_t* left_root = typeparam_root(left_def);
 
-          switch(ast_id(eph))
+          if(typeparam_root(target_def) == left_root)
           {
-            case TK_EPHEMERAL:
+            ast_t* a_with = with;
+
+            switch(ast_id(eph))
             {
-              ast_t* c_with = consume_type(with, TK_NONE, true, opt);
-              if (c_with != NULL)
+              case TK_EPHEMERAL:
               {
-                a_with = c_with;
+                ast_t* c_with = consume_type(with, TK_NONE, true, opt);
+                if (c_with != NULL)
+                {
+                  a_with = c_with;
+                }
+                break;
               }
-              break;
+
+              case TK_ALIASED:
+                a_with = alias(with, opt);
+                break;
+
+              default: {}
             }
 
-            case TK_ALIASED:
-              a_with = alias(with, opt);
-              break;
+            if(a_with == with)
+              a_with = ast_dup(with);
 
-            default: {}
+            if((ast_id(a_with) == TK_TYPEPARAMREF) &&
+              (typeparam_root((ast_t*)ast_data(a_with)) == left_root))
+              ast_setdata(a_with, left_def);
+
+            ast_replace(astp, a_with);
           }
-
-          if(a_with == with)
-            a_with = ast_dup(with);
-
-          ast_replace(astp, a_with);
         }
         break;
       }
@@ -493,7 +513,8 @@ static void replace_type(ast_t** astp, ast_t* target, ast_t* with, pass_opt_t* o
   }
 }
 
-ast_t* viewpoint_replace(ast_t* ast, ast_t* target, ast_t* with, bool duplicate, pass_opt_t* opt)
+static ast_t* viewpoint_replace(ast_t* ast, ast_t* target, ast_t* with,
+  bool duplicate, pass_opt_t* opt)
 {
   // Target is thistype or a typeparamref. With is a type (when replacing
   // `this` in a reified method signature) or a single capability (when
@@ -521,53 +542,20 @@ ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate, pass_opt_t
   return r_ast;
 }
 
-static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref, pass_opt_t* opt,
-  token_id cap, token_id eph)
+static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref,
+  pass_opt_t* opt, token_id cap)
 {
-  ast_t* r_tp = set_cap_and_ephemeral(typeparamref, cap, eph);
+  // Pass TK_NONE because replace_type applies each occurrence's ^/! modifier.
+  ast_t* r_tp = set_cap_and_ephemeral(typeparamref, cap, TK_NONE);
   ast_t* r_type = viewpoint_replace(type, typeparamref, r_tp, true, opt);
+  ast_free_unattached(r_tp);
   ast_append(tuple, r_type);
-}
-
-// Find the first typeparamref in ast that refers to the same type parameter
-// definition as target. Returns NULL if not found.
-static ast_t* find_typeparamref_in(ast_t* ast, ast_t* target)
-{
-  if(ast_id(ast) == TK_TYPEPARAMREF)
-  {
-    if(typeparam_root((ast_t*)ast_data(ast)) ==
-      typeparam_root((ast_t*)ast_data(target)))
-      return ast;
-    return NULL;
-  }
-
-  ast_t* child = ast_child(ast);
-  while(child != NULL)
-  {
-    ast_t* found = find_typeparamref_in(child, target);
-    if(found != NULL)
-      return found;
-    child = ast_sibling(child);
-  }
-  return NULL;
 }
 
 ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-
-  // When type contains the same type parameter, use the version found in
-  // type to get the correct ephemeral marker. The typeparamref argument may
-  // come from a different context (e.g., the other side of a subtype check)
-  // and carry a different ephemeral marker, which would produce an incorrect
-  // reification. Only override when the cap constraint matches to avoid
-  // changing the expansion basis. See #1798.
-  ast_t* local_tp = find_typeparamref_in(type, typeparamref);
-  if((local_tp != NULL) &&
-    (ast_id(ast_childidx(local_tp, 1)) == ast_id(ast_childidx(typeparamref, 1))))
-    typeparamref = local_tp;
-
-  AST_GET_CHILDREN(typeparamref, id, cap, eph);
+  ast_t* cap = ast_childidx(typeparamref, 1);
 
   switch(ast_id(cap))
   {
@@ -582,48 +570,48 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
     case TK_CAP_SEND:
     {
       ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_ISO, ast_id(eph));
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG, TK_NONE);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_ISO);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
       return tuple;
     }
 
     case TK_CAP_SHARE:
     {
       ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG, TK_NONE);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
       return tuple;
     }
 
     case TK_CAP_READ:
     {
       ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_REF, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX, TK_NONE);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX);
       return tuple;
     }
 
     case TK_CAP_ALIAS:
     {
       ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_REF, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG, TK_NONE);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
       return tuple;
     }
 
     case TK_CAP_ANY:
     {
       ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_ISO, ast_id(eph));
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TRN, ast_id(eph));
-      replace_typeparam(tuple, type, typeparamref, opt, TK_REF, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX, TK_NONE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG, TK_NONE);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_ISO);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_TRN);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_BOX);
+      replace_typeparam(tuple, type, typeparamref, opt, TK_TAG);
       return tuple;
     }
 
@@ -634,7 +622,7 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
   return NULL;
 }
 
-ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
+static ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
 {
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
 
@@ -653,87 +641,76 @@ ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
   return tuple;
 }
 
-bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b, pass_opt_t* opt)
+static bool reify_arrow_impl(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
+  pass_opt_t* opt)
 {
   pony_assert(ast_id(a) == TK_ARROW);
-  pony_assert(ast_id(b) == TK_ARROW);
+  pony_assert((b == NULL) == (r_b == NULL));
 
-  // Walk both arrows in parallel to find the first element that needs
-  // reification. Each side must use its own typeparamref so the correct
-  // ephemeral marker is used for each reification. Using a's typeparamref
-  // for b would apply a's alias/ephemeral semantics to b's expansion,
-  // which is unsound when the markers differ (see #1798).
-  ast_t* test_a = a;
-  ast_t* test_b = b;
+  ast_t* test = a;
 
-  while(ast_id(test_a) == TK_ARROW)
+  while(ast_id(test) == TK_ARROW)
   {
-    AST_GET_CHILDREN(test_a, left_a, right_a);
+    AST_GET_CHILDREN(test, left, right);
 
-    switch(ast_id(left_a))
+    switch(ast_id(left))
     {
       case TK_THISTYPE:
       {
-        // Reify on both sides.
         *r_a = viewpoint_reifythis(a, opt);
-        *r_b = viewpoint_reifythis(b, opt);
+        if(r_b != NULL)
+          *r_b = viewpoint_reifythis(b, opt);
         return true;
       }
 
       case TK_TYPEPARAMREF:
       {
-        // If we can reify a, we can reify b.
-        ast_t* r = viewpoint_reifytypeparam(a, left_a, opt);
+        ast_t* r = viewpoint_reifytypeparam(a, left, opt);
 
         if(r == NULL)
           break;
 
         *r_a = r;
-
-        // Use b's own typeparamref at the corresponding position if it
-        // refers to the same type parameter.
-        ast_t* left_b = left_a;
-        if(ast_id(test_b) == TK_ARROW)
-        {
-          ast_t* candidate = ast_child(test_b);
-          if((ast_id(candidate) == TK_TYPEPARAMREF) &&
-            (typeparam_root((ast_t*)ast_data(candidate)) ==
-              typeparam_root((ast_t*)ast_data(left_a))))
-            left_b = candidate;
-        }
-
-        *r_b = viewpoint_reifytypeparam(b, left_b, opt);
+        if(r_b != NULL)
+          *r_b = viewpoint_reifytypeparam(b, left, opt);
         return true;
       }
 
       default: {}
     }
 
-    test_a = right_a;
-    if(ast_id(test_b) == TK_ARROW)
-      test_b = ast_childidx(test_b, 1);
+    test = right;
   }
 
-  if(ast_id(test_a) == TK_TYPEPARAMREF)
+  if(ast_id(test) == TK_TYPEPARAMREF)
   {
-    ast_t* r = viewpoint_reifytypeparam(a, test_a, opt);
+    ast_t* r = viewpoint_reifytypeparam(a, test, opt);
 
     if(r == NULL)
       return false;
 
     *r_a = r;
-
-    // Use b's own typeparamref at the corresponding position if it
-    // refers to the same type parameter.
-    ast_t* tp_b = test_a;
-    if((ast_id(test_b) == TK_TYPEPARAMREF) &&
-      (typeparam_root((ast_t*)ast_data(test_b)) ==
-        typeparam_root((ast_t*)ast_data(test_a))))
-      tp_b = test_b;
-
-    *r_b = viewpoint_reifytypeparam(b, tp_b, opt);
+    if(r_b != NULL)
+      *r_b = viewpoint_reifytypeparam(b, test, opt);
     return true;
   }
 
   return false;
+}
+
+ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* r_a = NULL;
+
+  if(!reify_arrow_impl(type, NULL, &r_a, NULL, opt))
+    return NULL;
+
+  return r_a;
+}
+
+bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
+  pass_opt_t* opt)
+{
+  pony_assert(ast_id(b) == TK_ARROW);
+  return reify_arrow_impl(a, b, r_a, r_b, opt);
 }

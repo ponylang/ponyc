@@ -394,11 +394,15 @@ bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
 }
 
 bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
-  token_id right_cap, token_id right_eph)
+  token_id right_cap, token_id right_eph, bool allow_ephemeral)
 {
   // Transform the cap based on the aliasing info.
   cap_aliasing(&left_cap, &left_eph);
   cap_aliasing(&right_cap, &right_eph);
+
+  if(!allow_ephemeral &&
+    ((left_eph == TK_EPHEMERAL) || (right_eph == TK_EPHEMERAL)))
+    return false;
 
   if((left_cap == TK_TAG) || (right_cap == TK_TAG))
     return true;
@@ -414,7 +418,7 @@ bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
       switch(right_cap)
       {
         case TK_CAP_ANY:
-          return left_eph == TK_NONE && right_eph == TK_NONE;
+          return true;
 
         case TK_CAP_ALIAS:
           return true; // same source, and any cap is compatible with its own alias
@@ -427,7 +431,7 @@ bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
       switch(right_cap)
       {
         case TK_ISO:
-          return left_eph == TK_NONE && right_eph == TK_NONE;
+          return true;
 
         default: {}
       }
@@ -437,7 +441,6 @@ bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
       switch(right_cap)
       {
         case TK_TRN:
-          return left_eph == TK_NONE && right_eph == TK_NONE;
         case TK_BOX:
           return true;
 

@@ -1094,3 +1094,948 @@ TEST_F(StableTypeTest, ConsumeUnionToCapPreservesAllMembers)
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
+
+TEST_F(StableTypeTest, EphemeralReceiverFieldAssignMultiEphemeralIsectShouldCompile)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "trait D\n"
+    "class ABD is (A & B & D)\n"
+    "type ABRef is (A ref & B ref)\n"
+    "class C1\n"
+    "  var f: (A ref & B ref) = ABD\n"
+    "class C2\n"
+    "  var f: (A iso & B iso) = recover ABD end\n"
+    "class C3\n"
+    "  var f: (U8 | (A ref & B ref)) = 0\n"
+    "class CTrn\n"
+    "  var f: (A trn & B trn) = recover ABD end\n"
+    "class CAlias\n"
+    "  var f: ABRef = ABD\n"
+    "class C3Way\n"
+    "  var f: (A ref & B ref & D ref) = ABD\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun assign_c1_iso(c: C1 iso, x: ABD iso): (A iso^ & B iso^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun assign_c1_trn(c: C1 trn, x: ABD iso): (A trn^ & B trn^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun assign_c2_iso(c: C2 iso, x: ABD iso): (A iso^ & B iso^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun assign_c2_trn(c: C2 trn, x: ABD iso): (A iso^ & B iso^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun assign_ctrn_iso(c: CTrn iso, x: ABD iso): (A iso^ & B iso^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun assign_ctrn_trn(c: CTrn trn, x: ABD iso): (A trn^ & B trn^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun assign_c3_iso_stmt(c: C3 iso) =>\n"
+    "    (consume c).f = U8(1)\n"
+    "  fun assign_c3_iso_a(c: C3 iso): (U8 | A iso^) =>\n"
+    "    (consume c).f = U8(1)\n"
+    "  fun assign_c3_iso_b(c: C3 iso): (U8 | B iso^) =>\n"
+    "    (consume c).f = U8(1)\n"
+    "  fun assign_c3_trn_stmt(c: C3 trn) =>\n"
+    "    (consume c).f = U8(1)\n"
+    "  fun assign_c3_trn_a(c: C3 trn): (U8 | A trn^) =>\n"
+    "    (consume c).f = U8(1)\n"
+    "  fun assign_c3_trn_b(c: C3 trn): (U8 | B trn^) =>\n"
+    "    (consume c).f = U8(1)\n"
+    "  fun assign_alias_iso(c: CAlias iso, x: ABD iso): (A iso^ & B iso^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun assign_3way_iso(c: C3Way iso, x: ABD iso): (A iso^ & B iso^ & D iso^) =>\n"
+    "    (consume c).f = consume x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(StableTypeTest, ReifyMixedEphemeralIsectShouldCompile)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "trait D\n"
+    "type EphAB is (A iso^ & B iso^)\n"
+    "primitive P\n"
+    "  fun make[T: Any #any](): T^ ? =>\n"
+    "    error\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try\n"
+    "      let x: (A iso & B iso) = P.make[(A iso^ & B iso)]()?\n"
+    "      let xr: (A iso & B iso) = P.make[(A iso & B iso^)]()?\n"
+    "      let v: (A val & B val) = P.make[(A iso^ & B iso)]()?\n"
+    "      let t: (A trn & B trn) = P.make[(A trn^ & B trn)]()?\n"
+    "      let tr: (A trn & B trn) = P.make[(A trn & B trn^)]()?\n"
+    "      let tv: (A val & B val) = P.make[(A trn^ & B trn)]()?\n"
+    "      let a1: (A val & B val & D val) = P.make[(EphAB & D iso)]()?\n"
+    "      let a2: (A val & B val & D val) = P.make[(D iso & EphAB)]()?\n"
+    "      None\n"
+    "    end\n"
+    "  fun reify_arrow_tp[T: A iso, U: B iso]() =>\n"
+    "    try\n"
+    "      let r1: (A val & B val) = P.make[(T^ & ref->U)]()?\n"
+    "      let r2: (A val & B val) = P.make[(ref->U & T^)]()?\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(StableTypeTest, EphemeralReceiverFieldAssignNonNominalIsectShouldCompile)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "trait D\n"
+    "class ABD is (A & B & D)\n"
+    "type ABRef is (A ref & B ref)\n"
+    "class CGAny[T: Any #any]\n"
+    "  var f: (None | (T & T)) = None\n"
+    "class CGIso[T: A iso, U: B iso]\n"
+    "  var f: (None | (T & U)) = None\n"
+    "class CGTag[T: B #any]\n"
+    "  var f: (None | (A tag & T)) = None\n"
+    "class CGIsoNom[T: B iso]\n"
+    "  var f: (None | (A iso & T)) = None\n"
+    "class CUnionIsect\n"
+    "  var f: ((A ref | B ref) & D ref) = ABD\n"
+    "class CUnionIsectRev\n"
+    "  var f: (D ref & (A ref | B ref)) = ABD\n"
+    "class CNestedIsect\n"
+    "  var f: (ABRef & D ref) = ABD\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f_any_iso[T: Any #any](c: CGAny[T] iso) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_any_trn[T: Any #any](c: CGAny[T] trn) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_iso_iso[T: A iso, U: B iso](c: CGIso[T, U] iso) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_iso_trn[T: A iso, U: B iso](c: CGIso[T, U] trn) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_tag_iso[T: B #any](c: CGTag[T] iso) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_tag_trn[T: B #any](c: CGTag[T] trn) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_isonom_iso[T: B iso](c: CGIsoNom[T] iso) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_isonom_trn[T: B iso](c: CGIsoNom[T] trn) =>\n"
+    "    (consume c).f = None\n"
+    "  fun f_union_iso(c: CUnionIsect iso, x: ABD iso): ((A iso^ | B iso^) & D iso^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun f_union_trn(c: CUnionIsect trn, x: ABD iso): ((A trn^ | B trn^) & D trn^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun f_union_rev_iso(c: CUnionIsectRev iso, x: ABD iso): (D iso^ & (A iso^ | B iso^)) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun f_nested_iso(c: CNestedIsect iso, x: ABD iso): (A iso^ & B iso^ & D iso^) =>\n"
+    "    (consume c).f = consume x\n"
+    "  fun f_nested_trn(c: CNestedIsect trn, x: ABD iso): (A trn^ & B trn^ & D trn^) =>\n"
+    "    (consume c).f = consume x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignIncompatibleRefBoxIsect)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "class C\n"
+    "  var f: (A ref & B box) = AB\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun test(c: C trn, ab: AB iso) =>\n"
+    "    (consume c).f = consume ab\n";
+
+  const char* errs[] = {"Invalid result type for assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignIncompatibleTrnBoxIsect)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "class C\n"
+    "  var f: (A trn & B box) = recover AB end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun test(c: C iso, ab: AB iso) =>\n"
+    "    (consume c).f = consume ab\n";
+
+  const char* errs[] = {"Invalid result type for assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignIncompatibleTrnBoxIsect)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "class C\n"
+    "  var f: (A trn & B box) = recover AB end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun test(c: C trn, ab: AB iso) =>\n"
+    "    (consume c).f = consume ab\n";
+
+  const char* errs[] = {"Invalid result type for assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignUnionIsectPreservesMember)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "class C\n"
+    "  var f: (U8 | (A ref & B ref)) = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    let bad: U8 = ((consume c).f = U8(1))\n"
+    "    None\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignUnionIsectPreservesMember)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "class C\n"
+    "  var f: (U8 | (A ref & B ref)) = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C trn = recover trn C end\n"
+    "    let bad: U8 = ((consume c).f = U8(1))\n"
+    "    None\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad(x: (A iso^ & B iso^)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoMixedIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad(x: (A iso^ & B iso)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad(x: (A trn^ & B trn^)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnMixedIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad(x: (A trn^ & B trn)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralAnyIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (T^ & T^)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralAnyMixedIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (T^ & T)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowAnyIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (ref->T^ & ref->T^)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowAnyMixedIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (T^ & ref->T)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowSendIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #send](x: (ref->T^ & ref->T^)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowSendMixedIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #send](x: (T^ & ref->T)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowLhsTypeParamIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[U: Any iso, T: Any #any](x: (U^->T & U^->T)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowSendIsectLetRejected)
+{
+  const char* src =
+    "class A\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun boom[T: A #send](y: (ref->T & ref->T)) =>\n"
+    "    let x: (ref->T^ & ref->T^) = consume y\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralAnyTagIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (T^ & A tag)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralSendTagIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #send](x: (T^ & A tag)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralAnyAliasedIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (T^ & T!)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowAnyReversedMixedIsectParamRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (ref->T & T^)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoIsectLetRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (A iso^ & B iso^) = recover AB end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoMixedIsectLetRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (A iso^ & B iso) = recover AB end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnIsectLetRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (A trn^ & B trn^) = recover AB end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnMixedIsectLetRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class AB is (A & B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (A trn^ & B trn) = recover AB end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, CompatibleArrowIsectShouldCompile)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C1[T: B #read]\n"
+    "  fun test(x: (A box & trn->T)) => None\n"
+    "class C2[T: B #any]\n"
+    "  fun test(x: (A tag & trn->T)) => None\n"
+    "class C3[T: B #read]\n"
+    "  fun test(x: (trn->T & trn->T)) => None\n"
+    "class C4\n"
+    "  fun box test(x: (B box & this->A trn)) => None\n"
+    "class C5[T: Any #read]\n"
+    "  fun test(x: (B box & T->A trn)) => None\n"
+    "class C6[U: Any trn, T: B #read]\n"
+    "  fun test(x: (A box & U->T)) => None\n"
+    "class C7[T: Any #read]\n"
+    "  fun test(x: (B box & trn->T->A trn)) => None\n"
+    "class C8[U: A box, T: B #read]\n"
+    "  fun test(x: (trn->U & trn->T)) => None\n"
+    "class C9[U: A tag, T: B #any]\n"
+    "  fun test(x: (trn->U & trn->T)) => None\n"
+    "class C10[T: B #read]\n"
+    "  fun test(x: (trn->T & A box)) => None\n"
+    "class C11[U: A box, T: B #read]\n"
+    "  fun test(x: (trn->T & U)) => None\n"
+    "class CSendBox[Dummy: Any #send, T: Any #send]\n"
+    "  fun box check(v: (A tag & this->T)) => None\n"
+    "class C12[T: Any #send]\n"
+    "  fun test(c: CSendBox[T^, T] trn, x: (A tag & T)) =>\n"
+    "    c.check(consume x)\n"
+    "class C13\n"
+    "  fun box test(x: (this->A trn & this->B box)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(StableTypeTest, ConcretizedTypeParamArrowIsectShouldCompile)
+{
+  const char* src =
+    "trait B\n"
+    "trait I[T: I[T] #read]\n"
+    "  fun box get(): (this->T & this->B box)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun test[T: I[T] #read](maker: {(): T} val) =>\n"
+    "    let cv = recover val maker() end\n"
+    "    let x = cv.get()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowConcreteLhsTypeParamReadIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: Any trn, T: B #read]\n"
+    "  fun bad(x: (A trn & U->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleNestedArrowTrnReadIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[T: B #read]\n"
+    "  fun bad(x: (A trn & trn->trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// Instantiating Dummy with T! places T! ahead of T in C[T!, T]; reification
+// must apply each occurrence's own modifier, not apply ! to the unaliased T.
+TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignAliasedTypeArgIsectRejected)
+{
+  const char* src =
+    "class C[Dummy: Any #any, T: Any #any]\n"
+    "  var f: (None | (T! & T)) = None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](c: C[T!, T] iso) =>\n"
+    "    (consume c).f = None\n";
+
+  const char* errs[] = {"Invalid result type for assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignAliasedTypeArgIsectRejected)
+{
+  const char* src =
+    "class C[Dummy: Any #any, T: Any #any]\n"
+    "  var f: (None | (T! & T)) = None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](c: C[T!, T] trn) =>\n"
+    "    (consume c).f = None\n";
+
+  const char* errs[] = {"Invalid result type for assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowTrnReadIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[T: B #read]\n"
+    "  fun test(x: (A trn & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowTrnAliasIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[T: B #alias]\n"
+    "  fun test(x: (A trn & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowIsoAnyIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[T: B #any]\n"
+    "  fun test(x: (A iso & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowTypeParamTrnReadIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: A trn, T: B #read]\n"
+    "  fun test(x: (U & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowTypeParamIsoAnyIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: A iso, T: B #any]\n"
+    "  fun test(x: (U & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowArrowTrnReadIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: A trn, T: B #read]\n"
+    "  fun test(x: (trn->U & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowArrowReversedTrnReadIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: A trn, T: B #read]\n"
+    "  fun test(x: (trn->T & trn->U)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowArrowIsoAnyIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: A iso, T: B #any]\n"
+    "  fun test(x: (trn->U & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowThisTrnIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C\n"
+    "  fun box bad(x: (B trn & this->A trn)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowLhsTypeParamReadIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[T: Any #read]\n"
+    "  fun bad(x: (B val & T->A ref)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowSendLhsIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: Any #send]\n"
+    "  fun bad(x: (A tag & U->B ref)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleNestedArrowTagLhsIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: Any tag, T: B #read]\n"
+    "  fun bad(x: (A tag & U->trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowArrowSendLhsIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[V: A tag, U: Any #send]\n"
+    "  fun bad(x: (trn->V & U->B ref)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowArrowReversedSendLhsIsectRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[V: A tag, U: Any #send]\n"
+    "  fun bad(x: (U->B ref & trn->V)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowArrowTagLhsFirstRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C[U: Any tag, T: B #read]\n"
+    "  fun bad(x: (U->A ref & trn->T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, IncompatibleArrowArrowThisRefValRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "class C\n"
+    "  fun box bad(x: (this->A ref & this->B val)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignUnionInIsectIncompatibleBranchRejected)
+{
+  const char* src =
+    "trait D\n"
+    "class A is D\n"
+    "class BD is D\n"
+    "class C\n"
+    "  var f: ((A ref | BD box) & D ref) = BD\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad(c: C iso) =>\n"
+    "    (consume c).f = recover BD end\n";
+
+  const char* errs[] = {"Invalid result type for assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignUnionInIsectIncompatibleBranchRejected)
+{
+  const char* src =
+    "trait D\n"
+    "class A is D\n"
+    "class BD is D\n"
+    "class C\n"
+    "  var f: ((A ref | BD box) & D ref) = BD\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad(c: C trn) =>\n"
+    "    (consume c).f = recover BD end\n";
+
+  const char* errs[] = {"Invalid result type for assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, UnionInIsectIncompatibleBranchLetRejected)
+{
+  const char* src =
+    "trait D\n"
+    "class A is D\n"
+    "class BD is D\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: ((A iso | BD val) & D iso) = recover BD end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralAnyUnionInIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: ((T^ | A ref) & B tag)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralSendUnionInIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #send](x: ((T^ | A ref) & B tag)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralAnyAliasedUnionInIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: ((T^ | A box) & T!)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowUnionInIsectParamRejected)
+{
+  const char* src =
+    "trait B\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[U: Any iso, T: Any #any](x: ((U^->T | U8) & B tag)) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, UnionInIsectReversedNominalIncompatibleBranchLetRejected)
+{
+  const char* src =
+    "trait D\n"
+    "class A is D\n"
+    "class BD is D\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (D iso & (A iso | BD val)) = recover BD end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralAnyAliasedReversedUnionInIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (T! & (T^ | A box))) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, EphemeralArrowReversedUnionInIsectParamRejected)
+{
+  const char* src =
+    "trait A\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun bad[T: Any #any](x: (ref->T & (A ref | T^))) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}

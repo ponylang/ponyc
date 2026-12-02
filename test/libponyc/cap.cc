@@ -109,7 +109,7 @@ protected:
 
   bool is_compat(token_id left, token_id right)
   {
-    return is_cap_compat_cap(left, none, right, none);
+    return is_cap_compat_cap(left, none, right, none, false);
   }
 
   token_id lower_viewpoint(token_id left, token_id right)
@@ -656,6 +656,100 @@ TEST_F(CapTest, Compat)
   EXPECT_FALSE(is_compat(any, share));
   EXPECT_TRUE(is_compat(any, alias));
   EXPECT_TRUE(is_compat(any, any));
+}
+
+TEST_F(CapTest, CompatEphemeral)
+{
+  const token_id aliased = TK_ALIASED;
+  const token_id all_caps[] = {
+    iso, trn, ref, val, box, tag, read, send, share, alias, any
+  };
+  const token_id all_ephs[] = { none, hat, aliased };
+
+  auto is_unique_ephemeral = [](token_id cap, token_id eph) -> bool
+  {
+    return (eph == hat) &&
+      ((cap == iso) || (cap == trn) || (cap == send) || (cap == any));
+  };
+
+  auto normalize_cap = [](token_id cap, token_id eph) -> token_id
+  {
+    if(eph != TK_ALIASED)
+      return cap;
+
+    switch(cap)
+    {
+      case TK_ISO: return TK_TAG;
+      case TK_TRN: return TK_BOX;
+      case TK_CAP_SEND: return TK_CAP_SHARE;
+      case TK_CAP_ANY: return TK_CAP_ALIAS;
+      default: return cap;
+    }
+  };
+
+  for(token_id l_cap : all_caps)
+  {
+    for(token_id l_eph : all_ephs)
+    {
+      token_id l_norm = normalize_cap(l_cap, l_eph);
+
+      for(token_id r_cap : all_caps)
+      {
+        for(token_id r_eph : all_ephs)
+        {
+          token_id r_norm = normalize_cap(r_cap, r_eph);
+          bool base = is_cap_compat_cap(l_norm, none, r_norm, none, false);
+
+          for(bool allow_ephemeral : { false, true })
+          {
+            bool lr = is_cap_compat_cap(
+              l_cap, l_eph, r_cap, r_eph, allow_ephemeral);
+            bool rl = is_cap_compat_cap(
+              r_cap, r_eph, l_cap, l_eph, allow_ephemeral);
+            EXPECT_EQ(lr, rl)
+              << "asymmetric for (" << token_id_desc(l_cap) << " "
+              << token_id_desc(l_eph) << ", " << token_id_desc(r_cap) << " "
+              << token_id_desc(r_eph) << ") allow_ephemeral="
+              << allow_ephemeral;
+          }
+
+          bool with_eph = is_cap_compat_cap(l_cap, l_eph, r_cap, r_eph, true);
+          EXPECT_EQ(with_eph, base)
+            << "allow_ephemeral=true mismatch for (" << token_id_desc(l_cap)
+            << " " << token_id_desc(l_eph) << ", " << token_id_desc(r_cap)
+            << " " << token_id_desc(r_eph) << ")";
+
+          bool without_eph = is_cap_compat_cap(
+            l_cap, l_eph, r_cap, r_eph, false);
+          bool expected_without =
+            (is_unique_ephemeral(l_cap, l_eph) ||
+             is_unique_ephemeral(r_cap, r_eph))
+              ? false
+              : base;
+          EXPECT_EQ(without_eph, expected_without)
+            << "allow_ephemeral=false mismatch for (" << token_id_desc(l_cap)
+            << " " << token_id_desc(l_eph) << ", " << token_id_desc(r_cap)
+            << " " << token_id_desc(r_eph) << ")";
+        }
+      }
+    }
+  }
+
+  EXPECT_TRUE(is_cap_compat_cap(iso, hat, iso, hat, true));
+  EXPECT_TRUE(is_cap_compat_cap(iso, hat, iso, none, true));
+  EXPECT_TRUE(is_cap_compat_cap(trn, hat, trn, hat, true));
+  EXPECT_TRUE(is_cap_compat_cap(trn, hat, trn, none, true));
+  EXPECT_TRUE(is_cap_compat_cap(any, hat, any, hat, true));
+  EXPECT_FALSE(is_cap_compat_cap(iso, hat, val, none, true));
+  EXPECT_FALSE(is_cap_compat_cap(trn, hat, val, none, true));
+
+  EXPECT_FALSE(is_cap_compat_cap(iso, hat, iso, hat, false));
+  EXPECT_FALSE(is_cap_compat_cap(iso, hat, iso, none, false));
+  EXPECT_FALSE(is_cap_compat_cap(trn, hat, trn, hat, false));
+  EXPECT_FALSE(is_cap_compat_cap(trn, hat, trn, none, false));
+  EXPECT_FALSE(is_cap_compat_cap(any, hat, any, hat, false));
+  EXPECT_FALSE(is_cap_compat_cap(any, hat, any, none, false));
+  EXPECT_FALSE(is_cap_compat_cap(send, hat, tag, none, false));
 }
 TEST_F(CapTest, ViewpointLower)
 {

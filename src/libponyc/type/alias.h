@@ -11,7 +11,15 @@ PONY_EXTERN_C_BEGIN
 // Alias a type in expression handling.
 ast_t* alias(ast_t* type, pass_opt_t* opt);
 
-ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
+/**
+ * Consume a type, optionally changing its capability to cap.
+ *
+ * Returns NULL if an intersection has incompatible members or if a capability
+ * cannot convert to cap. When allow_ephemeral is false, returns NULL for iso^,
+ * trn^, or an intersection containing iso^, trn^, #send^, or #any^. When
+ * allow_ephemeral is true, preserves already-ephemeral capabilities.
+ */
+ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   pass_opt_t* opt);
 
 ast_t* recover_type(ast_t* type, token_id cap, pass_opt_t* opt);

@@ -78,15 +78,7 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     case TK_EPHEMERAL:
     {
       ast_t* new_typearg = consume_type(typearg, TK_NONE, true, opt);
-      // Will be NULL when instantiation produces double ephemerals A^^
-      // or equivalent.
-      //
-      // This might result from perfectly sound code,
-      // but probably implies a signature is too weak
-      // (e.g. returning T instead of T^).
-      //
-      // It could be avoided if we require a constraint on the parameter
-      // for this case.
+      // NULL only for incompatible intersections or invalid type aliases.
       if (new_typearg != NULL)
       {
         typearg = new_typearg;
