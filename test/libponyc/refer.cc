@@ -902,19 +902,15 @@ TEST_F(ReferTest, ConsumeInvalidExpression)
       "new create(env: Env) =>\n"
         "env.out.print(\"nothing to see here\")\n";
 
-  TEST_ERRORS_4(src,
+  TEST_ERRORS_2(src,
         "You can't consume an expression that isn't local. More specifically,"
         " you can only consume a local variable (a single lowercase"
         " identifier, with no dots) or a field of this (this followed by a dot"
         " and a single lowercase identifier).",
-        "consuming a field is only allowed if it is reassigned in the same"
-        " expression",
         "You can't consume an expression that isn't local. More specifically,"
         " you can only consume a local variable (a single lowercase"
         " identifier, with no dots) or a field of this (this followed by a dot"
-        " and a single lowercase identifier).",
-        "consuming a field is only allowed if it is reassigned in the same"
-        " expression");
+        " and a single lowercase identifier).");
 }
 
 TEST_F(ReferTest, MemberAccessWithConsumeLhs)
@@ -1416,4 +1412,439 @@ TEST_F(ReferTest, ConsumeAfterRepeatWithErrorInTryElse)
         "end";
 
   TEST_COMPILE(src);
+}
+
+
+TEST_F(ReferTest, AssignMultiDotTypeRef)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "OtherHolder.sub.c = 42";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(ReferTest, AssignMultiDotQualifiedTypeRef)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder[A]\n"
+      "var sub: Sub = Sub\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "OtherHolder[U32].sub.c = 42";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(ReferTest, AssignMultiDotModuleRefType)
+{
+  const char* pkg =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use pkg = \"pkg\"\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "pkg.OtherHolder.sub.c = 42";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(ReferTest, AssignMultiDotModuleRefUnknownType)
+{
+  const char* pkg =
+    "class Existing";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use pkg = \"pkg\"\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "pkg.NoSuchType.sub.c = 42";
+
+  TEST_ERRORS_1(src,
+    "can't find type 'NoSuchType' in module 'pkg'");
+}
+
+
+TEST_F(ReferTest, AssignMultiDotLoc)
+{
+  const char* src =
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "__loc.a.b = 42";
+
+  TEST_COMPILE(src);
+
+  const char* errs[] = {
+    "couldn't find 'a' in anonymous type",
+    "left side must be something that can be assigned to",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(ReferTest, ReferMultiDotTypeRefInConsumeExpr)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub\n"
+
+    "class Holder\n"
+      "var c: U32 = 0\n"
+      "fun id2(a: U32, b: U32): U32 => a\n"
+      "fun ref test() =>\n"
+        "c = id2(consume c, OtherHolder.sub.c)\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(ReferTest, ReferMultiDotLocInConsumeExpr)
+{
+  const char* src =
+    "class Holder\n"
+      "var c: U32 = 0\n"
+      "fun id2(a: U32, b: U32): U32 => a\n"
+      "fun ref test() =>\n"
+        "c = id2(consume c, __loc.a.b)\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+
+  const char* errs[] = {
+    "couldn't find 'a' in anonymous type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotTypeRefSingleError)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "consume OtherHolder.sub.c";
+
+  TEST_ERRORS_1(src,
+    "You can't consume an expression that isn't local. More specifically,"
+    " you can only consume a local variable (a single lowercase"
+    " identifier, with no dots) or a field of this (this followed by a dot"
+    " and a single lowercase identifier).");
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotQualifiedTypeRefSameLhs)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder[A]\n"
+      "var sub: Sub = Sub\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "OtherHolder[U32].sub.c = consume OtherHolder[U32].sub.c";
+
+  TEST_ERRORS_1(src,
+    "You can't consume an expression that isn't local. More specifically,"
+    " you can only consume a local variable (a single lowercase"
+    " identifier, with no dots) or a field of this (this followed by a dot"
+    " and a single lowercase identifier).");
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotLocSingleError)
+{
+  const char* src =
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "consume __loc.a.b";
+
+  TEST_ERRORS_1(src,
+    "You can't consume an expression that isn't local. More specifically,"
+    " you can only consume a local variable (a single lowercase"
+    " identifier, with no dots) or a field of this (this followed by a dot"
+    " and a single lowercase identifier).");
+}
+
+
+TEST_F(ReferTest, ConsumeFieldWithLocMultiDotLhs)
+{
+  const char* src =
+    "class Holder\n"
+      "var c: U32 = 0\n"
+      "fun ref test() =>\n"
+        "__loc.a.b = consume c\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+
+TEST_F(ReferTest, UndefinedFieldRhsWithLocMultiDotLhs)
+{
+  const char* src =
+    "class Holder\n"
+      "var c: U32\n"
+      "new create() =>\n"
+        "__loc.a.b = c\n"
+        "c = 0\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
+}
+
+
+TEST_F(ReferTest, ConsumeThisNonexistentField)
+{
+  const char* src =
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "consume this.nonexistent";
+
+  TEST_ERRORS_1(src,
+    "can't find declaration of 'nonexistent'");
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotCallRoot)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub\n"
+
+    "class Holder\n"
+      "fun get_holder(): OtherHolder => OtherHolder\n"
+      "fun ref test() =>\n"
+        "consume get_holder().sub.c\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "cannot consume an unknown field type");
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotUnknownRoot)
+{
+  const char* src =
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "consume unknown.c";
+
+  TEST_ERRORS_2(src,
+    "can't find declaration of 'unknown'",
+    "cannot consume an unknown field type");
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotThisUnknownField)
+{
+  const char* src =
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "consume this.nonexistent.c";
+
+  TEST_ERRORS_2(src,
+    "can't find declaration of 'nonexistent'",
+    "cannot consume an unknown field type");
+}
+
+
+TEST_F(ReferTest, AssignMultiDotCallRootStillCompiles)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub\n"
+
+    "class Holder\n"
+      "fun get_holder(): OtherHolder => OtherHolder\n"
+      "fun ref test() =>\n"
+        "get_holder().sub.c = 42\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotModuleRefTypeSingleError)
+{
+  const char* pkg =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use pkg = \"pkg\"\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "consume pkg.OtherHolder.sub.c";
+
+  TEST_ERRORS_1(src,
+    "You can't consume an expression that isn't local. More specifically,"
+    " you can only consume a local variable (a single lowercase"
+    " identifier, with no dots) or a field of this (this followed by a dot"
+    " and a single lowercase identifier).");
+}
+
+
+TEST_F(ReferTest, ConsumeMultiDotModuleRefUnknownType)
+{
+  const char* pkg =
+    "class Existing";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use pkg = \"pkg\"\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "consume pkg.NoSuchType.sub.c";
+
+  TEST_ERRORS_2(src,
+    "can't find type 'NoSuchType' in module 'pkg'",
+    "You can't consume an expression that isn't local. More specifically,"
+    " you can only consume a local variable (a single lowercase"
+    " identifier, with no dots) or a field of this (this followed by a dot"
+    " and a single lowercase identifier).");
+}
+
+
+TEST_F(ReferTest, ConsumeFieldWithTypeMultiDotSameFieldNameLhs)
+{
+  const char* src =
+    "class Sub\n"
+      "var c: U32 = 0\n"
+
+    "class OtherHolder\n"
+      "var sub: Sub = Sub\n"
+
+    "class Holder\n"
+      "var c: U32 = 0\n"
+      "fun ref test() =>\n"
+        "OtherHolder.sub.c = consume c\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+
+TEST_F(ReferTest, ConsumeFieldWithLocMultiDotSameFieldNameLhs)
+{
+  const char* src =
+    "class Holder\n"
+      "var c: U32 = 0\n"
+      "fun ref test() =>\n"
+        "__loc.a.c = consume c\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+
+TEST_F(ReferTest, ConsumeFieldWithOtherLocalSameFieldNameLhs)
+{
+  const char* src =
+    "class Other\n"
+      "var c: U32 = 0\n"
+
+    "class Holder\n"
+      "var c: U32 = 0\n"
+      "fun ref test(o: Other) =>\n"
+        "o.c = consume c\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+
+TEST_F(ReferTest, ConsumeFieldAfterConsumeThis)
+{
+  const char* src =
+    "class Holder\n"
+      "var c: U32 = 0\n"
+      "fun iso test() =>\n"
+        "let x = consume this\n"
+        "consume c\n"
+
+    "actor Main\n"
+      "new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed 'this' in an expression");
 }
