@@ -394,4 +394,253 @@ TEST(ProcessChildCloseFds, LoopsWithoutCloseRangeOrListing)
 }
 #endif
 
+static const int dup_failed = 30;
+static const int dup_succeeded = 31;
+static const int err_pipe_below_3 = 32;
+static const int std_fd_cloexec = 33;
+static const int err_pipe_not_cloexec = 34;
+static const int wrong_stdin = 35;
+static const int wrong_stdout = 36;
+static const int wrong_stderr = 37;
+static const int wrong_err_pipe = 38;
+
+// Where the child puts the far end of each pipe before it calls
+// ponyint_child_dup_std_fds. The numbers must differ and be below 40.
+struct DupSpec
+{
+  int in_far;
+  int out_far;
+  int err_far;
+  int err_pipe;
+  // Lower the descriptor limit and fill every free number below it, so a
+  // descriptor can't move.
+  bool at_limit = false;
+  // Close in_far before the call, so dup2 fails.
+  bool close_in_far = false;
+  bool expect_failure = false;
+};
+
+// The near ends of the stdin, stdout, stderr and error pipes.
+static const int in_near = 40;
+static const int out_near = 41;
+static const int err_near = 42;
+static const int err_pipe_near = 43;
+
+// Creates a pipe and puts its read end on read_at and its write end on
+// write_at. Both ends get close-on-exec, as the process package's pipes do.
+// The read end is also non-blocking, so a read in carries can't hang.
+static bool place_pipe(int read_at, int write_at)
+{
+  int fds[2];
+
+  if(pipe(fds) != 0)
+    return false;
+
+  // Move both ends out of the way first, so placing one can't close the
+  // other.
+  int r = fcntl(fds[0], F_DUPFD, 100);
+  int w = fcntl(fds[1], F_DUPFD, 100);
+  close(fds[0]);
+  close(fds[1]);
+
+  if((r < 0) || (w < 0) || (dup2(r, read_at) < 0) || (dup2(w, write_at) < 0))
+    return false;
+
+  close(r);
+  close(w);
+
+  return (fcntl(read_at, F_SETFD, FD_CLOEXEC) == 0) &&
+    (fcntl(write_at, F_SETFD, FD_CLOEXEC) == 0) &&
+    (fcntl(read_at, F_SETFL, O_NONBLOCK) == 0);
+}
+
+// Returns true if a byte written to from can be read from to.
+static bool carries(int from, int to)
+{
+  char out = 'x';
+  char in = 0;
+
+  return (write(from, &out, 1) == 1) && (read(to, &in, 1) == 1) && (in == out);
+}
+
+// Forks a child that closes every descriptor, puts the pipes where spec says,
+// and calls ponyint_child_dup_std_fds. Afterwards stdin, stdout and stderr
+// must carry data to and from their pipes' near ends and have close-on-exec
+// clear, and the returned error pipe must be 3 or more, carry data to its near
+// end, and have close-on-exec set. Returns the child's exit code, or -1 if it
+// didn't exit normally.
+static int run_dup_child(const DupSpec& spec)
+{
+  pid_t pid = fork();
+
+  if(pid < 0)
+    return -1;
+
+  if(pid == 0)
+  {
+    alarm(30);
+
+    for(int fd = 0; fd < top_fd(); fd++)
+      close(fd);
+
+    if(!place_pipe(spec.in_far, in_near) ||
+      !place_pipe(out_near, spec.out_far) ||
+      !place_pipe(err_near, spec.err_far) ||
+      !place_pipe(err_pipe_near, spec.err_pipe))
+      _exit(setup_failed);
+
+    if(spec.close_in_far)
+      close(spec.in_far);
+
+    if(spec.at_limit)
+    {
+      struct rlimit rl;
+
+      if(getrlimit(RLIMIT_NOFILE, &rl) != 0)
+        _exit(setup_failed);
+
+      rl.rlim_cur = 64;
+
+      if(setrlimit(RLIMIT_NOFILE, &rl) != 0)
+        _exit(setup_failed);
+
+      while(open("/dev/null", O_RDONLY) >= 0)
+        ;
+    }
+
+    int err_pipe = ponyint_child_dup_std_fds(spec.in_far, spec.out_far,
+      spec.err_far, spec.err_pipe);
+
+    if(spec.expect_failure)
+      _exit((err_pipe == -1) ? ok : dup_succeeded);
+
+    if(err_pipe < 0)
+      _exit(dup_failed);
+
+    if(err_pipe < 3)
+      _exit(err_pipe_below_3);
+
+    for(int fd = 0; fd < 3; fd++)
+    {
+      if(fcntl(fd, F_GETFD) != 0)
+        _exit(std_fd_cloexec);
+    }
+
+    if((fcntl(err_pipe, F_GETFD) & FD_CLOEXEC) == 0)
+      _exit(err_pipe_not_cloexec);
+
+    if(!carries(in_near, 0))
+      _exit(wrong_stdin);
+
+    if(!carries(1, out_near))
+      _exit(wrong_stdout);
+
+    if(!carries(2, err_near))
+      _exit(wrong_stderr);
+
+    if(!carries(err_pipe, err_pipe_near))
+      _exit(wrong_err_pipe);
+
+    _exit(ok);
+  }
+
+  int status = 0;
+
+  while(waitpid(pid, &status, 0) < 0)
+  {
+    if(errno != EINTR)
+      return -1;
+  }
+
+  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// A program that closed its own stdin gives the child a stdin far end that is
+// already on 0, with close-on-exec set.
+TEST(ProcessChildDupStdFds, StdinFarEndOnZero)
+{
+  DupSpec spec{0, 10, 11, 12};
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+TEST(ProcessChildDupStdFds, AllFarEndsOnTheirOwnNumbers)
+{
+  DupSpec spec{0, 1, 2, 12};
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+// The stderr far end is on 0, which the dup2 for stdin overwrites before the
+// stderr far end is copied.
+TEST(ProcessChildDupStdFds, FarEndsReversed)
+{
+  DupSpec spec{2, 1, 0, 12};
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+TEST(ProcessChildDupStdFds, ErrorPipeOnZero)
+{
+  DupSpec spec{10, 11, 12, 0};
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+TEST(ProcessChildDupStdFds, ErrorPipeOnOne)
+{
+  DupSpec spec{10, 11, 12, 1};
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+TEST(ProcessChildDupStdFds, ErrorPipeOnTwo)
+{
+  DupSpec spec{10, 11, 12, 2};
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+TEST(ProcessChildDupStdFds, NothingBelowThree)
+{
+  DupSpec spec{10, 11, 12, 13};
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+// No descriptor has to move, so a full descriptor table doesn't matter.
+TEST(ProcessChildDupStdFds, StdinFarEndOnZeroAtTheLimit)
+{
+  DupSpec spec{0, 10, 11, 12};
+  spec.at_limit = true;
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+// The stdin far end sits on stdout's number. After stdin is copied to 0 it
+// must not move, so a full descriptor table doesn't matter here either.
+TEST(ProcessChildDupStdFds, StdinFarEndOnOneAtTheLimit)
+{
+  DupSpec spec{1, 10, 11, 12};
+  spec.at_limit = true;
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+// The error pipe has to move off 1, and no number from 3 up is free.
+TEST(ProcessChildDupStdFds, FailsWhenAMoveFindsNoFreeNumber)
+{
+  DupSpec spec{10, 11, 12, 1};
+  spec.at_limit = true;
+  spec.expect_failure = true;
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+TEST(ProcessChildDupStdFds, FailsWhenAFarEndIsntOpen)
+{
+  DupSpec spec{20, 10, 11, 12};
+  spec.close_in_far = true;
+  spec.expect_failure = true;
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+TEST(ProcessChildDupStdFds, FailsWhenAFarEndOnItsOwnNumberIsntOpen)
+{
+  DupSpec spec{0, 10, 11, 12};
+  spec.close_in_far = true;
+  spec.expect_failure = true;
+  ASSERT_EQ(ok, run_dup_child(spec));
+}
+
 #endif
