@@ -11,6 +11,17 @@ set -euo pipefail
 
 : "${FREEBSD_VERSION:?set FREEBSD_VERSION, e.g. 15.1}"
 
+case "$FREEBSD_VERSION" in
+  15.1)
+    # From releases/VM-IMAGES/15.1-RELEASE/amd64/Latest/CHECKSUM.SHA256.
+    FREEBSD_SHA256="e4ca4db889f8559c9b9dfcacc70405c038476f4b6d41649b152d3809a2ed9e1f"
+    ;;
+  *)
+    echo "No pinned SHA-256 for FreeBSD ${FREEBSD_VERSION}; look up CHECKSUM.SHA256 at https://download.freebsd.org/releases/VM-IMAGES/${FREEBSD_VERSION}-RELEASE/amd64/Latest/CHECKSUM.SHA256 and update this script." >&2
+    exit 1
+    ;;
+esac
+
 # VM disk images and other scratch artifacts go here, outside the checkout. The
 # "Copy source to VM" rsync below copies all of "$GITHUB_WORKSPACE/" into the
 # guest, so anything left in the checkout gets copied in too; keeping the big
@@ -33,8 +44,10 @@ sudo chmod 666 /dev/kvm
 echo "::endgroup::"
 
 echo "::group::Download FreeBSD image"
-curl -L -o "$VM_ARTIFACTS/freebsd.qcow2.xz" \
-  "https://download.freebsd.org/releases/VM-IMAGES/${FREEBSD_VERSION}-RELEASE/amd64/Latest/FreeBSD-${FREEBSD_VERSION}-RELEASE-amd64-BASIC-CLOUDINIT-ufs.qcow2.xz"
+bash "$(dirname "$0")/../download-verified.bash" \
+  "https://download.freebsd.org/releases/VM-IMAGES/${FREEBSD_VERSION}-RELEASE/amd64/Latest/FreeBSD-${FREEBSD_VERSION}-RELEASE-amd64-BASIC-CLOUDINIT-ufs.qcow2.xz" \
+  "$VM_ARTIFACTS/freebsd.qcow2.xz" \
+  "$FREEBSD_SHA256"
 xz -d "$VM_ARTIFACTS/freebsd.qcow2.xz"
 qemu-img resize "$VM_ARTIFACTS/freebsd.qcow2" 60G
 echo "::endgroup::"

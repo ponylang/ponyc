@@ -39,8 +39,10 @@ sudo chmod 666 /dev/kvm
 echo "::endgroup::"
 
 echo "::group::Download Alpine netboot"
-curl -fsSL -o "$VM_ARTIFACTS/$NETBOOT" "$NETBOOT_URL"
-echo "${NETBOOT_SHA256}  $VM_ARTIFACTS/$NETBOOT" | sha256sum -c -
+bash "$(dirname "$0")/../download-verified.bash" \
+  "$NETBOOT_URL" \
+  "$VM_ARTIFACTS/$NETBOOT" \
+  "$NETBOOT_SHA256"
 mkdir -p "$VM_ARTIFACTS/netboot"
 tar -xzf "$VM_ARTIFACTS/$NETBOOT" -C "$VM_ARTIFACTS/netboot"
 echo "::endgroup::"

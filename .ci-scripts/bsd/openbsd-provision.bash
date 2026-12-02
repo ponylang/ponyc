@@ -29,9 +29,14 @@ sudo apt-get install -y -q qemu-utils qemu-system-x86 genisoimage
 sudo chmod 666 /dev/kvm
 echo "::endgroup::"
 
+# From openbsd-generic.qcow2.sha256 on release v7.9_2026-06-03-20-46.
+OPENBSD_SHA256="0c2ec0d95cc5fb530d94e6abd7539fee659ec877dc603a01e17301246e16464f"
+
 echo "::group::Download OpenBSD image"
-curl -L -o "$VM_ARTIFACTS/openbsd.qcow2" \
-  "https://github.com/hcartiaux/openbsd-cloud-image/releases/download/v7.9_2026-06-03-20-46/openbsd-generic.qcow2"
+bash "$(dirname "$0")/../download-verified.bash" \
+  "https://github.com/hcartiaux/openbsd-cloud-image/releases/download/v7.9_2026-06-03-20-46/openbsd-generic.qcow2" \
+  "$VM_ARTIFACTS/openbsd.qcow2" \
+  "$OPENBSD_SHA256"
 # Build-workspace disk. OpenBSD's default disklabel confines the
 # build to /home (~10.8G), which the LLVM 22 build overflows, so
 # build on a dedicated disk instead, mirroring the DragonFly job.
