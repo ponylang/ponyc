@@ -695,7 +695,7 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
     for(ast_t* tp = ast_child(first_store); tp != NULL;
       tp = ast_sibling(tp))
     {
-      if(!set_scope(opt, method, ast_child(tp), tp, true))
+      if(!set_scope_guard(opt, method, tp))
         return AST_ERROR;
     }
     return AST_OK;
@@ -773,8 +773,11 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
   if(typeparam == NULL)
     return AST_ERROR;
 
-  if(!set_scope(opt, method, ast_child(typeparam), typeparam, true))
+  if(!set_scope_guard(opt, method, typeparam))
+  {
+    ast_free_unattached(typeparam);
     return AST_ERROR;
+  }
 
   // Store the narrowed typeparam on the first child's typeparam_store.
   ast_t* typeparams = ast_from(first, TK_TYPEPARAMS);

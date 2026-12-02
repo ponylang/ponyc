@@ -1645,3 +1645,122 @@ TEST_F(IftypeTest, InheritedDefaultBodyUpdatesExplicitLocalType)
 
   TEST_COMPILE(src);
 }
+
+
+TEST_F(IftypeTest, DisjunctionGuardOnMethodParameter)
+{
+  const char* src =
+    "interface val Left\n"
+    "  fun score(): U64\n"
+    "  fun left()\n"
+
+    "interface val Right\n"
+    "  fun score(): U64\n"
+    "  fun right()\n"
+
+    "primitive LeftVal\n"
+    "  fun score(): U64 => 1\n"
+    "  fun left() => None\n"
+
+    "primitive RightVal\n"
+    "  fun score(): U64 => 2\n"
+    "  fun right() => None\n"
+
+    "primitive Checker\n"
+    "  fun check[A: Any val](a: A): U64 => 0\n"
+    "  fun check[A: Any val](a: A): U64"
+    " iftype A <: Left or A <: Right => a.score()\n"
+    "  fun renamed[A: Any val](a: A): U64 => 0\n"
+    "  fun renamed[B: Any val](a: B): U64"
+    " iftype B <: Left or B <: Right => a.score()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Checker.check[LeftVal](LeftVal)\n"
+    "    Checker.check[RightVal](RightVal)\n"
+    "    Checker.check[None](None)\n"
+    "    Checker.renamed[LeftVal](LeftVal)\n"
+    "    Checker.renamed[RightVal](RightVal)\n"
+    "    Checker.renamed[None](None)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, DisjunctionGuardOnMethodParameterInObjectLiteral)
+{
+  const char* src =
+    "interface val Left\n"
+    "  fun score(): U64\n"
+    "  fun left()\n"
+
+    "interface val Right\n"
+    "  fun score(): U64\n"
+    "  fun right()\n"
+
+    "primitive LeftVal\n"
+    "  fun score(): U64 => 1\n"
+    "  fun left() => None\n"
+
+    "primitive RightVal\n"
+    "  fun score(): U64 => 2\n"
+    "  fun right() => None\n"
+
+    "trait Group\n"
+    "  fun check[A: Any val](a: A): U64 => 0\n"
+    "  fun check[A: Any val](a: A): U64"
+    " iftype A <: Left or A <: Right => 99\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o1 = object\n"
+    "      fun check[A: Any val](a: A): U64 => 0\n"
+    "      fun check[A: Any val](a: A): U64"
+    " iftype A <: Left or A <: Right => a.score()\n"
+    "    end\n"
+    "    let o2 = object is Group\n"
+    "      fun check[A: Any val](a: A): U64"
+    " iftype A <: Left or A <: Right => a.score()\n"
+    "    end\n"
+    "    o2.check[LeftVal](LeftVal)\n"
+    "    o2.check[RightVal](RightVal)\n"
+    "    o2.check[None](None)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, InheritedDisjunctionOnMethodParameter)
+{
+  const char* src =
+    "interface val Left\n"
+    "  fun score(): U64\n"
+    "  fun left()\n"
+
+    "interface val Right\n"
+    "  fun score(): U64\n"
+    "  fun right()\n"
+
+    "primitive LeftVal\n"
+    "  fun score(): U64 => 1\n"
+    "  fun left() => None\n"
+
+    "primitive RightVal\n"
+    "  fun score(): U64 => 2\n"
+    "  fun right() => None\n"
+
+    "trait Group\n"
+    "  fun check[A: Any val](a: A): U64 => 0\n"
+    "  fun check[A: Any val](a: A): U64"
+    " iftype A <: Left or A <: Right => a.score()\n"
+
+    "primitive Combined is Group\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Combined.check[LeftVal](LeftVal)\n"
+    "    Combined.check[RightVal](RightVal)\n"
+    "    Combined.check[None](None)\n";
+
+  TEST_COMPILE(src);
+}
