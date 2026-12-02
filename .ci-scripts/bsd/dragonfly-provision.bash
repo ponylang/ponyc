@@ -40,9 +40,18 @@ done
 sudo chmod 666 /dev/kvm
 echo "::endgroup::"
 
+# DragonFly publishes only md5.txt on mirror-master.dragonflybsd.org/iso-images.
+# Each 6.4.2_REL SHA-256 digest matches the archive verified against md5.txt
+# (img.bz2: d321c363be7653525049c501ecf16e37,
+# iso.bz2: 906095312c4a4ac0577fb91d5eb87033).
+DFLY_IMG_SHA256="f1c1fb4c2aff3537b4fd03dc47cc2173966cbabf7c37ec4af0f9ab7f3b9a91eb"
+DFLY_ISO_SHA256="373150a21eeb7ce0f20c7faf1b8129145bf3bf0463a45d0dc18aad274f7ed661"
+
 echo "::group::Download DragonFly BSD image"
-curl -L -o "$VM_ARTIFACTS/dfly.img.bz2" \
-  "https://mirror-master.dragonflybsd.org/iso-images/dfly-x86_64-6.4.2_REL.img.bz2"
+bash "$(dirname "$0")/../download-verified.bash" \
+  "https://mirror-master.dragonflybsd.org/iso-images/dfly-x86_64-6.4.2_REL.img.bz2" \
+  "$VM_ARTIFACTS/dfly.img.bz2" \
+  "$DFLY_IMG_SHA256"
 bunzip2 "$VM_ARTIFACTS/dfly.img.bz2"
 qemu-img convert -f raw -O qcow2 \
   "$VM_ARTIFACTS/dfly.img" "$VM_ARTIFACTS/dfly.qcow2"
@@ -57,8 +66,10 @@ echo "::endgroup::"
 echo "::group::Download DragonFly BSD ISO"
 # The raw image lacks /usr/include (system headers). Extract
 # them from the ISO which contains the full base system.
-curl -L -o "$VM_ARTIFACTS/dfly.iso.bz2" \
-  "https://mirror-master.dragonflybsd.org/iso-images/dfly-x86_64-6.4.2_REL.iso.bz2"
+bash "$(dirname "$0")/../download-verified.bash" \
+  "https://mirror-master.dragonflybsd.org/iso-images/dfly-x86_64-6.4.2_REL.iso.bz2" \
+  "$VM_ARTIFACTS/dfly.iso.bz2" \
+  "$DFLY_ISO_SHA256"
 bunzip2 "$VM_ARTIFACTS/dfly.iso.bz2"
 mkdir -p "$VM_ARTIFACTS/dfly-iso"
 sudo mount -o loop,ro "$VM_ARTIFACTS/dfly.iso" "$VM_ARTIFACTS/dfly-iso"
