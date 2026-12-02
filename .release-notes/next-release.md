@@ -1714,3 +1714,20 @@ After a failed inference on a constructor call, the compiler no longer reports "
 
 This fix also corrects the error for a call to a generic method when an argument jumps away with no value. For example, `Bar.make(return)`, where `Bar.make` is `fun make[B: Any val](b: Array[B] val)`. Since type argument inference was added in 0.70.0, these calls went wrong. With `return`, ponyc printed only `Error: internal failure not reported`, with no location. With `error`, `break`, or `continue`, ponyc crashed. A generic constructor call such as `Foo(return)` printed only the misleading "not enough type arguments" error. These calls now get the same error message as a call to a non-generic method: "an argument can't be an expression that jumps away with no value".
 
+## Fix a compiler crash when an object literal provides a trait that has an error
+
+ponyc could crash with an assertion failure when an object literal provided a trait that had an error and ponyc checked the literal before the trait. This could happen when the literal was in a default argument, for example one that a call uses, or in an array literal whose type is `iso`, `trn`, or `val`, or a union of array types. For example, ponyc crashed on this program instead of reporting the error in `T`:
+
+```pony
+trait U
+  fun m(): Array[Any val] iso^ => [object val is T end]
+
+trait T
+  fun t(): U8 => U16(1) as Array[U8]
+
+actor Main
+  new create(env: Env) => None
+```
+
+ponyc now reports the error in `T`. In those same places, ponyc now also stops at the first error inside an object literal, a lambda, or an `as` expression. It used to go on and report later errors in the same build. It now reports them after you fix the first one.
+
