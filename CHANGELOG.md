@@ -119,6 +119,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `or` `iftype` guards on a method's own type parameter ([PR #6934](https://github.com/ponylang/ponyc/pull/6934))
 - Fix partial application of type alias constructors through package aliases ([PR #6938](https://github.com/ponylang/ponyc/pull/6938))
 - Fix consumed-field check missing methods on union receivers ([PR #6940](https://github.com/ponylang/ponyc/pull/6940))
+- Reject unconsumable union and intersection types ([PR #6947](https://github.com/ponylang/ponyc/pull/6947))
 
 ### Added
 
