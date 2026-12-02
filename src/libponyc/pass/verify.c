@@ -523,33 +523,7 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
 
     if(fname == consumed_field_name)
     {
-      ast_t* child_ref = ast_child(ast);
-      ast_t* ref_type = NULL;
-
-      switch(ast_id(child_ref))
-      {
-        case TK_FVARREF:
-        case TK_FLETREF:
-        case TK_EMBEDREF:
-        {
-          ref_type = ast_type(ast_sibling(ast_child(child_ref)));
-          break;
-        }
-
-        case TK_VARREF:
-        case TK_LETREF:
-        case TK_THIS:
-        {
-          ref_type = ast_type(child_ref);
-          break;
-        }
-
-        default:
-        {
-          pony_assert(0);
-          return false;
-        }
-      }
+      ast_t* ref_type = ast_type(ast_child(ast));
 
       const char* consumed_type_name = nominal_type_name(consumed_type);
       const char* ref_type_name = nominal_type_name(ref_type);

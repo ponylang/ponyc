@@ -7693,3 +7693,303 @@ TEST_F(VerifyTest, ConsumeVarFieldActorConstructorSafe)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, ConsumeVarFieldParamReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Reader\n"
+    "  fun ref read_param(m: Main ref, c: C iso): C iso^ =>\n"
+    "    m.c\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    c = r.read_param(this, consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCallReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Reader\n"
+    "  fun ref get_main(m: Main ref): Main ref => m\n"
+    "  fun ref read_call(m: Main ref, c: C iso): C iso^ =>\n"
+    "    get_main(m).c\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    c = r.read_call(this, consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTupleElemReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Reader\n"
+    "  fun ref read_tuple(t: (Main ref, U8), c: C iso): C iso^ =>\n"
+    "    t._1.c\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    c = r.read_tuple((this, 1), consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldControlExprReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Reader\n"
+    "  fun ref read_if(b: Bool, m: Main ref, c: C iso): C iso^ =>\n"
+    "    (if b then m else m end).c\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    c = r.read_if(true, this, consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldParamReceiverUnrelatedType)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Other\n"
+    "  var c: U32 = 0\n"
+
+    "class Reader\n"
+    "  fun ref read_other(o: Other ref, c: C iso): C iso^ =>\n"
+    "    o.c\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    let o: Other ref = Other\n"
+    "    c = r.read_other(o, consume c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCallReceiverUnrelatedType)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Other\n"
+    "  var c: U32 = 0\n"
+
+    "class Reader\n"
+    "  fun ref get_other(o: Other ref): Other ref => o\n"
+    "  fun ref read_other(o: Other ref, c: C iso): C iso^ =>\n"
+    "    get_other(o).c\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    let o: Other ref = Other\n"
+    "    c = r.read_other(o, consume c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCallReceiverUnrelatedTypeUnsafeCall)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Other\n"
+    "  var c: U32 = 0\n"
+
+    "class Reader\n"
+    "  fun ref get_other(m: Main ref): Other ref =>\n"
+    "    m.read_c()\n"
+    "    Other\n"
+    "  fun ref read_other(m: Main ref, c: C iso): C iso^ =>\n"
+    "    get_other(m).c\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  fun ref read_c() => c\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    c = r.read_other(this, consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldNestedArrowReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Holder\n"
+    "  var h: Main ref\n"
+    "  new create(m: Main ref) => h = m\n"
+    "  fun box read_nested(z: C iso): C iso^ =>\n"
+    "    this.h.c\n"
+    "    consume z\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let holder: Holder box = Holder(this)\n"
+    "    c = holder.read_nested(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldNestedArrowReceiverUnrelatedType)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Other\n"
+    "  var c: U32 = 0\n"
+
+    "class Holder\n"
+    "  var o: Other ref\n"
+    "  new create(o': Other ref) => o = o'\n"
+    "  fun box read_nested(z: C iso): C iso^ =>\n"
+    "    this.o.c\n"
+    "    consume z\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let holder: Holder box = Holder(Other)\n"
+    "    c = holder.read_nested(consume c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeParamParamReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    dostuff[Main ref](this)\n"
+    "  fun ref do1[H: Main ref](h: H, z: C iso): C iso^ =>\n"
+    "    h.c\n"
+    "    consume z\n"
+    "  fun ref dostuff[H: Main ref](h: H) =>\n"
+    "    c = do1[H](h, consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeAliasParamReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "type M is Main\n"
+
+    "class Reader\n"
+    "  fun ref read_alias(m: M ref, z: C iso): C iso^ =>\n"
+    "    m.c\n"
+    "    consume z\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Reader ref = Reader\n"
+    "    c = r.read_alias(this, consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldSameExprParamReceiverRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  fun ref pass(z: C iso, ignored: C tag): C iso^ => consume z\n"
+    "  fun ref dostuff(m: Main ref) =>\n"
+    "    c = pass(consume c, m.c)\n"
+    "  new create(env: Env) =>\n"
+    "    dostuff(this)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldSameExprParamReceiverUnrelatedType)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Other\n"
+    "  var c: U32 = 0\n"
+
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  fun ref pass(z: C iso, ignored: U32): C iso^ => consume z\n"
+    "  fun ref dostuff(o: Other ref) =>\n"
+    "    c = pass(consume c, o.c)\n"
+    "  new create(env: Env) =>\n"
+    "    dostuff(Other)";
+
+  TEST_COMPILE(src);
+}
