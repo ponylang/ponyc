@@ -131,6 +131,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash on uninitialized var in while conditions, tuple destructuring, and tuple matches ([PR #6978](https://github.com/ponylang/ponyc/pull/6978))
 - Fix unreachable specialization check for `iftype` guards ([PR #6985](https://github.com/ponylang/ponyc/pull/6985))
 - Fix ephemeral intersection compatibility and viewpoint-adapted generic checks ([PR #7009](https://github.com/ponylang/ponyc/pull/7009))
+- Fix compiler abort when accessing nested fields on a type, package, or `__loc` ([PR #7010](https://github.com/ponylang/ponyc/pull/7010))
 
 ### Added
 
