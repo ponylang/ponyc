@@ -1936,3 +1936,9 @@ After:
 let x: (C ref & T ref) = C
 ```
 
+## Fix compiler abort when accessing nested fields on a type, package, or `__loc`
+
+Previously, the compiler aborted when compiling an assignment to a nested field on a type, package alias, or `__loc` (`MyType.sub.c = 42`, `MyType[U32].sub.c = 42`, `pkg.MyType.sub.c = 42`, `pkg.NoSuchType.sub.c = 42`, or `__loc.a.b = 42`). It also aborted when compiling a read of such a field while reassigning a consumed field (such as `c = f(consume c, MyType.sub.c)`), or when compiling `consume` on an undeclared field of `this` (`consume this.nonexistent`) or on a field after `consume this`. When compiling `consume` on a field of a type, package alias, or `__loc` (`consume MyType.field`, `consume MyType.sub.c`, `consume pkg.MyType.sub.c`, or `consume __loc.a.b`), the compiler reported a spurious `consuming a field is only allowed if it is reassigned in the same expression` error after the non-local `consume` error. In addition, assigning a consumed field of `this` to a same-named field on another receiver (such as `other.c = consume c`) could pass the reassignment check without reassigning the field on `this`.
+
+Valid nested field accesses on types, including package-qualified types, now compile. The compiler now reports compilation errors instead of aborting for invalid nested field accesses on types, package aliases, or `__loc`, and for `consume` on an undeclared field of `this` or after `consume this`. For `consume` on a field of a type, package alias, or `__loc`, the compiler no longer reports the spurious `consuming a field is only allowed if it is reassigned in the same expression` error. Assigning a consumed field of `this` to a same-named field on another receiver now fails with `consuming a field is only allowed if it is reassigned in the same expression`.
+
