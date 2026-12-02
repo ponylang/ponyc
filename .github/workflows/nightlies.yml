@@ -107,11 +107,12 @@ jobs:
         run: docker pull ${{ matrix.image }}
       - name: Build libs
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBS_TAG: ${{ hashFiles('lib/CMakePresets.json', 'CMakeLists.txt', 'lib/CMakeLists.txt', 'lib/build-libs.cmake', 'lib/llvm/patches/*') }}
         run: |
           docker run --rm \
             --user pony \
-            -e GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
+            -e GITHUB_TOKEN \
             -e GITHUB_REPOSITORY \
             -e GITHUB_ACTOR \
             -e LIBS_IMAGE="${{ matrix.image }}" \
@@ -121,13 +122,16 @@ jobs:
             ${{ matrix.image }} \
             sh -c 'python3 .ci-scripts/libs-cache/resolve_libs_cache.py --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake'
       - name: Nightly
+        env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           docker run --rm \
           --user pony \
           -v ${{ github.workspace }}:/home/pony/project \
           -w /home/pony/project \
-          -e CLOUDSMITH_API_KEY=${{ secrets.CLOUDSMITH_API_KEY }} \
-          -e GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }} \
+          -e CLOUDSMITH_API_KEY \
+          -e GITHUB_TOKEN \
           -e GITHUB_ACTOR=${{ github.actor }} \
           -e GITHUB_REPOSITORY=${{ github.repository }} \
           -e TRIPLE_OS=${{ matrix.triple-os }} \
@@ -224,10 +228,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
       - name: Install cloudsmith-uploader
-        run: |
-          Invoke-WebRequest https://github.com/ponylang/cloudsmith-uploader/releases/latest/download/cloudsmith-uploader-x86-64-pc-windows-msvc.zip -OutFile C:\cloudsmith-uploader.zip
-          Expand-Archive -Path C:\cloudsmith-uploader.zip -DestinationPath C:\cloudsmith-uploader
-          echo "C:\cloudsmith-uploader\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        run: .\.ci-scripts\windows-install-cloudsmith-uploader.ps1
       - name: Install LibreSSL
         run: .\.ci-scripts\windows-install-libressl.ps1
       - name: Build libs
@@ -246,7 +247,7 @@ jobs:
       - name: Upload
         run: |
           $version = (Get-Date).ToUniversalTime().ToString("yyyyMMdd")
-          cloudsmith-uploader --version $version --api-key ${{ secrets.CLOUDSMITH_API_KEY }} --summary "Pony compiler" --description "https://github.com/ponylang/ponyc" ponylang/nightlies build\ponyc-x86-64-pc-windows-msvc.zip
+          cloudsmith-uploader --version $version --api-key $env:CLOUDSMITH_API_KEY --summary "Pony compiler" --description "https://github.com/ponylang/ponyc" ponylang/nightlies build\ponyc-x86-64-pc-windows-msvc.zip
           # Fail the step here if Cloudsmith (the primary) failed, rather than
           # letting a successful GHCR push below mask it in the step exit code.
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -254,6 +255,7 @@ jobs:
           # get the same date.
           python .ci-scripts\release\ghcr_nightly.py push ponyc x86-64-pc-windows-msvc $version build\ponyc-x86-64-pc-windows-msvc.zip
         env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Send alert on failure
         if: ${{ failure() }}
@@ -278,10 +280,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
       - name: Install cloudsmith-uploader
-        run: |
-          Invoke-WebRequest https://github.com/ponylang/cloudsmith-uploader/releases/latest/download/cloudsmith-uploader-arm64-pc-windows-msvc.zip -OutFile C:\cloudsmith-uploader.zip
-          Expand-Archive -Path C:\cloudsmith-uploader.zip -DestinationPath C:\cloudsmith-uploader
-          echo "C:\cloudsmith-uploader\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        run: .\.ci-scripts\windows-install-cloudsmith-uploader.ps1
       - name: Install LibreSSL
         run: .\.ci-scripts\windows-install-libressl.ps1
       - name: Build libs
@@ -300,7 +299,7 @@ jobs:
       - name: Upload
         run: |
           $version = (Get-Date).ToUniversalTime().ToString("yyyyMMdd")
-          cloudsmith-uploader --version $version --api-key ${{ secrets.CLOUDSMITH_API_KEY }} --summary "Pony compiler" --description "https://github.com/ponylang/ponyc" ponylang/nightlies build\ponyc-arm64-pc-windows-msvc.zip
+          cloudsmith-uploader --version $version --api-key $env:CLOUDSMITH_API_KEY --summary "Pony compiler" --description "https://github.com/ponylang/ponyc" ponylang/nightlies build\ponyc-arm64-pc-windows-msvc.zip
           # Fail the step here if Cloudsmith (the primary) failed, rather than
           # letting a successful GHCR push below mask it in the step exit code.
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -308,6 +307,7 @@ jobs:
           # get the same date.
           python .ci-scripts\release\ghcr_nightly.py push ponyc arm64-pc-windows-msvc $version build\ponyc-arm64-pc-windows-msvc.zip
         env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Send alert on failure
         if: ${{ failure() }}
