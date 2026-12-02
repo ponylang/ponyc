@@ -57,7 +57,7 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
       // An expression that jumps away with no value legitimately has a NULL
       // type — that's not a typecheck error. Skip it without flagging,
       // otherwise we set ok=false and return false without registering an
-      // error, tripping the "errors must be > 0" assertion in pass_expr.
+      // error, tripping the "errors must be > 0" assertion in expr_node.
       if(ast_checkflag(p, AST_FLAG_JUMPS_AWAY))
         continue;
       ok = false;

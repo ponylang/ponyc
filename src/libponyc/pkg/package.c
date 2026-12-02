@@ -1051,6 +1051,7 @@ ast_t* program_load(const char* path, pass_opt_t* opt)
   ast_scope(program);
 
   opt->program_pass = PASS_PARSE;
+  opt->check.expr_fatal = false;
 
   // Always load builtin module first, then the specified one.
   if(module_load(program, stringtab(opt->strtab, "builtin"), opt) == NULL ||

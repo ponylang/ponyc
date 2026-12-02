@@ -643,6 +643,9 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
 
+  if(options->check.expr_fatal)
+    return AST_FATAL;
+
   // A provided method's body is checked where it is written.
   if(is_provided_method(ast, options))
     return AST_IGNORE;
@@ -682,7 +685,7 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
   return AST_OK;
 }
 
-ast_result_t pass_expr(ast_t** astp, pass_opt_t* options)
+static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
   bool r = true;
@@ -844,4 +847,20 @@ ast_result_t pass_expr(ast_t** astp, pass_opt_t* options)
     return AST_ERROR;
 
   return AST_OK;
+}
+
+ast_result_t pass_expr(ast_t** astp, pass_opt_t* options)
+{
+  if(options->check.expr_fatal)
+    return AST_FATAL;
+
+  ast_result_t r = expr_node(astp, options);
+
+  if(r == AST_FATAL)
+  {
+    pony_assert(errors_get_count(options->check.errors) > 0);
+    options->check.expr_fatal = true;
+  }
+
+  return r;
 }

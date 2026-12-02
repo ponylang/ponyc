@@ -44,11 +44,18 @@ typedef struct typecheck_stats_t
   size_t default_caps_count;
 } typecheck_stats_t;
 
+// _Typecheck (tools/lib/ponylang/pony_compiler/pony_compiler/errors.pony)
+// mirrors this struct field for field. If the two differ, the Pony tools read
+// the wrong fields of typecheck_t and of every pass_opt_t field after `check`.
 typedef struct typecheck_t
 {
   typecheck_frame_t* frame;
   typecheck_stats_t stats;
   errors_t* errors;
+  // Set when the expr pass returns AST_FATAL, even if the code that ran a
+  // nested check then turned that result into AST_ERROR or false. The expr
+  // pass stops on every later node of the same program.
+  bool expr_fatal;
 } typecheck_t;
 
 bool frame_push(typecheck_t* t, ast_t* ast);

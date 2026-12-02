@@ -21,7 +21,7 @@ bool is_typecheck_error(ast_t* type);
 // condition", "an argument"). Call this BEFORE is_typecheck_error at such
 // positions: a jump-away expression has a NULL type, which is_typecheck_error
 // reports as an error even though none was raised, so bailing on it without
-// this check trips the "errors must be > 0" assertion in pass_expr.
+// this check trips the "errors must be > 0" assertion in expr_node.
 // Only use this at value-operand positions. Do not call it on branch or tail
 // positions (an `if`/`match` branch, a loop body, the last expression of a
 // sequence) where jumping away is legal — those skip a jump-away child instead.
