@@ -130,6 +130,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a trait's abstract method default argument being checked again in every subtrait ([PR #6981](https://github.com/ponylang/ponyc/pull/6981))
 - Fix compiler crash on uninitialized var in while conditions, tuple destructuring, and tuple matches ([PR #6978](https://github.com/ponylang/ponyc/pull/6978))
 - Fix unreachable specialization check for `iftype` guards ([PR #6985](https://github.com/ponylang/ponyc/pull/6985))
+- Fix ephemeral intersection compatibility and viewpoint-adapted generic checks ([PR #7009](https://github.com/ponylang/ponyc/pull/7009))
 
 ### Added
 
