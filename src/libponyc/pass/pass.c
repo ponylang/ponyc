@@ -329,8 +329,8 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_EXPR);
 
-  // Provided methods have no bodies until this step attaches them, so no
-  // later pass can run without it.
+  // Provided methods have no checked bodies or signatures until this step
+  // attaches them, so no later pass can run without it.
   if(is_program && (last >= PASS_COMPLETENESS) &&
     (options->limit >= PASS_COMPLETENESS))
   {

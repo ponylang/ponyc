@@ -933,7 +933,7 @@ static void verify_recording_flags(ast_t** astp, pass_opt_t* options)
 
 ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
 {
-  // A provided method's body was checked in the trait it is written in. Only
+  // A provided method was checked in the trait it is written in. Only
   // the checks that depend on the type providing it report here, and their
   // errors note the method's provider. They don't fail this visit: ast_passes
   // stops after verify when the error count has grown.

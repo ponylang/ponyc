@@ -529,7 +529,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
             {
               // A provided method's default is checked once, in the trait
               // where the method is written, and taken from there.
-              ast_t* member = provided_source(find, opt);
+              ast_t* member = provided_signature_source(find, opt);
               ast_t* checked_in = (member != NULL) ? member : find;
               ast_t* checked = (member != NULL) ?
                 ast_childidx(ast_childidx(member, 3), ast_index(param)) :

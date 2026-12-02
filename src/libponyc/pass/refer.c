@@ -2497,7 +2497,7 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
 
-  // A provided method's body is checked where it is written.
+  // A provided method is checked where it is written.
   if(is_provided_method(ast, options))
     return AST_IGNORE;
   bool r = true;

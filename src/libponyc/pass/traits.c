@@ -56,13 +56,17 @@
  * Once processing of T is finished these are freed and the data field is set
  * to the body donor, ie the type in which the body actually used was defined.
  * This can be used in later passes to determine the source of a method body.
- * If no body is used (only in traits and interfaces) the donor will be set to
- * the containing type.
+ * When T is a trait or interface and takes an abstract method from another
+ * one, and the method is not body ambiguous, the data field is set to the type
+ * the method's signature is written in, so the signature and its default
+ * arguments are checked there. Any other method with no body (only in traits
+ * and interfaces) has the containing type.
  */
 
 typedef struct method_t
 {
   ast_t* body_donor;  // Type body was defined in. NULL if we have no body.
+  ast_t* written_in;  // Type the signature is written in. NULL if local.
   ast_t* trait_ref;
   bool local_define;
   bool failed;
@@ -106,6 +110,7 @@ static method_t* attach_method_t(ast_t* method)
 
   method_t* p = POOL_ALLOC(method_t);
   p->body_donor = NULL;
+  p->written_in = NULL;
   p->trait_ref = NULL;
   p->local_define = false;
   p->failed = false;
@@ -153,6 +158,16 @@ static bool finish_method(ast_t* entity, ast_t* method, pass_opt_t* opt,
   method_t* info = (method_t*)ast_data(method);
   pony_assert(info != NULL);
   ast_t* body_donor = info->body_donor;
+
+  // A trait or interface that takes an abstract method from another one
+  // takes its signature, default arguments included, as written there. The
+  // signature is checked once, where it is written. A method that two traits
+  // give different bodies has no single place it is written.
+  if((body_donor == NULL) && (info->written_in != NULL) &&
+    ((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE)) &&
+    !ast_checkflag(method, AST_FLAG_AMBIGUOUS))
+    body_donor = info->written_in;
+
   POOL_FREE(method_t, info);
 
   if(body_donor == NULL)
@@ -869,6 +884,7 @@ static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
   ast_set(entity, name, local, SYM_DEFINED, false, opt->strtab);
   ast_t* body_donor = (ast_t*)ast_data(basis_method);
   method_t* info = attach_method_t(local);
+  info->written_in = body_donor;
   info->trait_ref = trait_ref;
 
   if(ast_id(body) != TK_NONE)
@@ -1414,6 +1430,7 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
 
     ast_t* donor = (ast_t*)ast_data(m);
     method_t* info = attach_method_t(m);
+    info->written_in = donor;
     info->trait_ref = trait_ref;
 
     if(ast_id(ast_childidx(m, 7)) != TK_NONE)
@@ -1991,7 +2008,7 @@ bool is_provided_method(ast_t* method, pass_opt_t* opt)
   }
 }
 
-bool body_written_in_trait(ast_t* entity, ast_t* method)
+bool method_written_in_trait(ast_t* entity, ast_t* method)
 {
   if((entity == NULL) || (method == NULL))
     return false;
@@ -2005,8 +2022,8 @@ static astlist_t* carried_types(ast_t* entity, ast_t* trait, ast_t* method,
   astlist_t** entries, pass_opt_t* opt);
 static void free_types(astlist_t* list);
 
-// The provides entry of `entity` through which it takes the body written in
-// `donor` for `method`.
+// The provides entry of `entity` through which it takes `method` as written
+// in `donor`.
 static ast_t* provided_through(ast_t* entity, ast_t* method, ast_t* donor,
   pass_opt_t* opt)
 {
@@ -2035,7 +2052,7 @@ void note_provided_errors(ast_t* entity, ast_t* method, size_t since,
   if(errors_get_count(opt->check.errors) == since)
     return;
 
-  if(!body_written_in_trait(entity, method))
+  if(!method_written_in_trait(entity, method))
     return;
 
   ast_t* donor = (ast_t*)ast_data(method);
@@ -2055,9 +2072,9 @@ static bool is_trait_literal_class(ast_t* entity, pass_opt_t* opt)
   return ast_has_annotation(entity, ANON_TRAIT_ANNOTATION, opt->strtab);
 }
 
-// Mark each of `entity`'s provided methods whose body is written in another
-// trait or interface: that body is checked there, and attached after the expr
-// pass.
+// Mark each of `entity`'s methods that is written in another trait or
+// interface: its signature and any body are checked there, and the checked
+// method is attached after the expr pass.
 static void mark_provided_methods(ast_t* entity, pass_opt_t* opt)
 {
   ast_t* members = ast_childidx(entity, 4);
@@ -2099,6 +2116,26 @@ static void unbind_unchecked_defaults(ast_t* params)
 
     if((ast_id(def_arg) != TK_NONE) && (ast_type(def_arg) == NULL))
       unbind_references(def_arg);
+  }
+}
+
+// A trait or interface keeps unchecked copies of the methods it is provided
+// until the checked ones are attached. A call through it that supplies an
+// argument can carry a copy's default in the method's type, with its
+// references still bound. Clear them now.
+static void unbind_provided_defaults(ast_t* entity, pass_opt_t* opt)
+{
+  ast_t* members = ast_childidx(entity, 4);
+
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+    for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+    {
+      if(is_provided_method(m, opt))
+        unbind_unchecked_defaults(ast_childidx(m, 3));
+    }
   }
 }
 
@@ -2172,16 +2209,27 @@ static ast_t* matching_member(ast_t* ref, ast_t* method, pass_opt_t* opt)
   return NULL;
 }
 
-// The method of `trait_ref`'s trait that supplies the body of `method`, a
-// provided method: the corresponding member, whose body was written in the
-// same type.
-static ast_t* provided_body_member(ast_t* trait_ref, ast_t* method,
+// The method of `trait_ref`'s trait that `method`, a provided method, is
+// taken from: the corresponding member, written in the same type as `method`.
+// That member can be abstract.
+static ast_t* provided_member(ast_t* trait_ref, ast_t* method,
   pass_opt_t* opt)
 {
   ast_t* member = matching_member(trait_ref, method, opt);
 
-  if((member == NULL) || (ast_data(member) != ast_data(method)) ||
-    (ast_id(ast_childidx(member, 7)) == TK_NONE))
+  if((member == NULL) || (ast_data(member) != ast_data(method)))
+    return NULL;
+
+  return member;
+}
+
+// The member provided_member finds, when it has a body.
+static ast_t* provided_body_member(ast_t* trait_ref, ast_t* method,
+  pass_opt_t* opt)
+{
+  ast_t* member = provided_member(trait_ref, method, opt);
+
+  if((member == NULL) || (ast_id(ast_childidx(member, 7)) == TK_NONE))
     return NULL;
 
   return member;
@@ -2222,9 +2270,9 @@ static bool holds_same_type(astlist_t* list, ast_t* type, pass_opt_t* opt)
 
 // Whether the trait or interface `ref` names takes its method corresponding
 // to `method` from `trait`, or has no such method: a path through it carries
-// `trait`'s body for `method` on. One that declares the method itself stops
-// it there.
-static bool carries_body_of(ast_t* ref, ast_t* trait, ast_t* method,
+// `method` as written in `trait` on. One that declares the method itself
+// stops it there.
+static bool carries_method_of(ast_t* ref, ast_t* trait, ast_t* method,
   pass_opt_t* opt)
 {
   ast_t* member = matching_member(ref, method, opt);
@@ -2233,7 +2281,7 @@ static bool carries_body_of(ast_t* ref, ast_t* trait, ast_t* method,
 
 // Add to `found` each type `trait` has as a provided type of `type`, with type
 // arguments composed down the provides lists, once per set of type arguments,
-// along the paths that carry `trait`'s body for `method` to `type`. For each
+// along the paths that carry `method` as written in `trait` to `type`. For each
 // type added, `entry` is added to `entries`. `seen` holds the traits already
 // walked, with their arguments, so a trait reached along several paths is
 // walked once.
@@ -2258,7 +2306,7 @@ static void collect_carried(ast_t* type, ast_t* entry, ast_t* trait,
   }
 
   if(((ast_id(def) != TK_TRAIT) && (ast_id(def) != TK_INTERFACE)) ||
-    !carries_body_of(type, trait, method, opt) ||
+    !carries_method_of(type, trait, method, opt) ||
     holds_same_type(*seen, type, opt))
     return;
 
@@ -2286,9 +2334,9 @@ static void free_types(astlist_t* list)
 }
 
 // The distinct types `trait` has as a provided type of `entity`, along the
-// paths that carry `trait`'s body for `method` to `entity`, in provides
+// paths that carry `method` as written in `trait` to `entity`, in provides
 // order. These are the sets of type arguments under which `entity` takes
-// that body. When `entries` isn't NULL, it gets the entry of
+// that method. When `entries` isn't NULL, it gets the entry of
 // `entity`'s provides list each type was first found through, in the same
 // order. The caller frees the types with free_types and the entries with
 // astlist_free.
@@ -2315,7 +2363,7 @@ static astlist_t* carried_types(ast_t* entity, ast_t* trait, ast_t* method,
 }
 
 // The type `trait` has as a provided type of the type that `method` belongs to,
-// along a path that carries the body written in `trait` for `method`, or NULL
+// along a path that carries `method` as written in `trait`, or NULL
 // if there is none. When there is more than one, the first in provides order.
 static ast_t* carried_type_of(ast_t* entity, ast_t* trait, ast_t* method,
   pass_opt_t* opt)
@@ -2339,7 +2387,7 @@ static bool provided_differently_below(ast_t* entity, ast_t* trait,
 
     if((def == NULL) ||
       ((ast_id(def) != TK_TRAIT) && (ast_id(def) != TK_INTERFACE)) ||
-      !carries_body_of(ref, trait, method, opt))
+      !carries_method_of(ref, trait, method, opt))
       continue;
 
     astlist_t* types = carried_types(def, trait, method, NULL, opt);
@@ -2359,7 +2407,8 @@ static bool reports_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
   pass_opt_t* opt)
 {
   astlist_t* types = carried_types(entity, trait, method, NULL, opt);
-  bool two = astlist_length(types) > 1;
+  bool two = (astlist_length(types) > 1) &&
+    (provided_body_member(astlist_data(types), method, opt) != NULL);
   free_types(types);
   return two && !provided_differently_below(entity, trait, method, opt);
 }
@@ -2398,8 +2447,8 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
 static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   pass_opt_t* opt)
 {
-  // The body is the one written in the trait the method came from, checked
-  // there once, with that trait's type arguments as this type provides it.
+  // The method is the one written in the trait it came from, checked there
+  // once, with that trait's type arguments as this type provides it.
   ast_t* written_in = (ast_t*)ast_data(method);
   const char* name = ast_name(ast_childidx(method, 1));
   astlist_t* entries = NULL;
@@ -2407,11 +2456,15 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     carried_types(entity, written_in, method, &entries, opt) : NULL;
   ast_t* trait_ref = (types != NULL) ? astlist_data(types) : NULL;
 
-  // A trait's own method can be abstract. A concrete type defines each method
-  // whose trait method is abstract, so every method it takes from a trait has
-  // a body there.
-  ast_t* member = (trait_ref != NULL) ?
-    provided_body_member(trait_ref, method, opt) : NULL;
+  // A trait or interface can take an abstract method, and then takes only its
+  // checked signature. A concrete type defines each method whose trait method
+  // is abstract, so every method it takes from a trait has a body there.
+  ast_t* member = NULL;
+
+  if(trait_ref != NULL)
+    member = is_concrete_entity(entity) ?
+      provided_body_member(trait_ref, method, opt) :
+      provided_member(trait_ref, method, opt);
 
   if(member == NULL)
   {
@@ -2431,8 +2484,10 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // The body was checked once, in its trait. Under two different sets of the
   // trait's type arguments it can mean two different things, and taking
   // either would depend on the order of the provides list, so the type has to
-  // define the method itself.
-  if(astlist_length(types) > 1)
+  // define the method itself. An abstract method has no body, and a trait or
+  // interface takes its signature from the first set.
+  if((astlist_length(types) > 1) &&
+    (ast_id(ast_childidx(member, 7)) != TK_NONE))
   {
     // When a trait or interface this type provides is itself provided the
     // trait twice, the error is reported for that trait or interface only.
@@ -2641,7 +2696,8 @@ static void retype_this(ast_t* ast, ast_t* entity, pass_opt_t* opt)
     retype_this(child, entity, opt);
 }
 
-ast_t* provided_source(ast_t* method, pass_opt_t* opt)
+static ast_t* provided_source_member(ast_t* method, bool need_body,
+  pass_opt_t* opt)
 {
   ast_t* entity = method_entity(method);
   ast_t* written_in = (ast_t*)ast_data(method);
@@ -2655,14 +2711,25 @@ ast_t* provided_source(ast_t* method, pass_opt_t* opt)
   if(trait_ref == NULL)
     return NULL;
 
-  ast_t* member = provided_body_member(trait_ref, method, opt);
+  ast_t* member = need_body ? provided_body_member(trait_ref, method, opt) :
+    provided_member(trait_ref, method, opt);
   ast_free_unattached(trait_ref);
   return member;
 }
 
+ast_t* provided_source(ast_t* method, pass_opt_t* opt)
+{
+  return provided_source_member(method, true, opt);
+}
+
+ast_t* provided_signature_source(ast_t* method, pass_opt_t* opt)
+{
+  return provided_source_member(method, false, opt);
+}
+
 bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
 {
-  ast_t* member = provided_source(method, opt);
+  ast_t* member = provided_signature_source(method, opt);
 
   if(member == NULL)
     return false;
@@ -2840,7 +2907,7 @@ bool attach_provided_bodies(ast_t* program, pass_opt_t* opt)
       {
         if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
         {
-          // A trait kept its unchecked copies of provided bodies for the
+          // A trait kept its unchecked copies of provided methods for the
           // traits pass's checks. Take the checked ones instead.
           strip_provided_bodies(entity);
 
@@ -2937,11 +3004,12 @@ static bool trait_entity(ast_t* entity, pass_opt_t* opt)
   {
     make_templates(entity);
 
-    // A trait keeps the copies of the bodies it is provided until they are
-    // attached: the templates made from its methods above show the types
-    // that provide it which methods have a body. Each body is checked once,
-    // in the trait it is written in.
+    // A trait keeps the copies of the methods it is provided until the
+    // checked ones are attached: the templates made from its methods above
+    // show the types that provide it which methods have a body. Each method
+    // is checked once, in the trait it is written in.
     mark_provided_methods(entity, opt);
+    unbind_provided_defaults(entity, opt);
   }
 
   // A concrete type takes its provided methods' signatures now and their

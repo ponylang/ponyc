@@ -7,7 +7,8 @@ primitive \nodoc\ _InheritedKindsFixture
   """
   Compile the inherited_kinds fixture to the expr pass: trait T's method mk
   holds an object literal providing trait W, and class C inherits mk; trait G
-  has a guarded method g, which class D inherits.
+  has a guarded method g, which class D inherits; trait A1 takes trait A0's
+  abstract method a.
   """
   fun apply(h: TestHelper): (SourceFile | None) =>
     let source_dir = Path.join(Path.dir(__loc.file()), "inherited_kinds")
@@ -61,8 +62,9 @@ class \nodoc\ iso _ASTInheritedKinds is UnitTest
   """
   Which nodes are inherited code: the methods each type gets from a trait it
   provides, which are the class made from T's literal's w (from W), C's mk
-  (from T) and D's two specializations of g (from G). The class made from
-  T's literal, and T's, G's and W's own methods, are not.
+  (from T), D's two specializations of g (from G) and A1's a (from A0, where
+  its signature is written). The class made from T's literal, and T's, G's,
+  W's and A0's own methods, are not.
   """
   fun name(): String => "ast/inherited-kinds"
 
@@ -102,7 +104,7 @@ class \nodoc\ iso _ASTInheritedKinds is UnitTest
 
       h.assert_eq[USize](1, trait_classes)
       h.assert_array_eq_unordered[String](
-        ["literal.w"; "C.mk"; "D.g"; "D.g"], provided)
+        ["literal.w"; "C.mk"; "D.g"; "D.g"; "A1.a"], provided)
     end
 
   fun _name(node: AST box, index: USize): String =>
