@@ -1116,7 +1116,17 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     !mark_embed_constructor_results(opt, left, right))
     return false;
 
-  ast_settype(ast, consume_type(l_type, TK_NONE, false, opt));
+  ast_t* r_l_type = consume_type(l_type, TK_NONE, true, opt);
+
+  if(r_l_type == NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "Invalid result type for assignment: %s",
+      ast_print_type(l_type, opt->strtab));
+    return false;
+  }
+
+  ast_settype(ast, r_l_type);
   return true;
 }
 
