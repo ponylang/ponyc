@@ -5,6 +5,7 @@
 #include "../type/compattype.h"
 #include "../type/lookup.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../verify/call.h"
 #include "../verify/control.h"
 #include "../expr/control.h"
@@ -219,40 +220,277 @@ static const char* get_multi_ref_name(ast_t* ast, pass_opt_t* opt)
   return stringtab_consume(opt->strtab, buf, len);
 }
 
-static ast_t* get_fun_def(pass_opt_t* opt, ast_t* ast)
+static const char* nominal_type_name(ast_t* type)
 {
-  pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
-    (ast_id(ast) == TK_NEWREF));
-  AST_GET_CHILDREN(ast, receiver, method);
-
-  // Receiver might be wrapped in another funref/newref
-  // if the method had type parameters for qualification.
-  if(ast_id(receiver) == ast_id(ast))
-    AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
-
-  // Look up the original method definition for this method call.
-  deferred_reification_t* method_def = lookup_try(opt, receiver,
-    ast_type(receiver), ast_name(method), true);
-
-  if(method_def == NULL)
+  while(type != NULL)
   {
-    ast_error(opt->check.errors, ast,
-      "internal error: the method '%s' referred to here does not resolve on "
-      "its receiver", ast_name(method));
-    return NULL;
+    switch(ast_id(type))
+    {
+      case TK_NOMINAL:
+        return ast_name(ast_sibling(ast_child(type)));
+
+      case TK_ARROW:
+        type = ast_childidx(type, 1);
+        break;
+
+      case TK_TYPEALIASREF:
+      {
+        ast_t* unfolded = typealias_unfold(type);
+        if(unfolded == NULL)
+          return NULL;
+
+        const char* name = nominal_type_name(unfolded);
+        ast_free_unattached(unfolded);
+        return name;
+      }
+
+      case TK_TYPEPARAMREF:
+        type = typeparam_constraint(type);
+        break;
+
+      default:
+        return NULL;
+    }
   }
 
-  ast_t* method_ast = method_def->ast;
-  deferred_reify_free(method_def);
+  return NULL;
+}
 
-  pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
-    ast_id(method_ast) == TK_NEW);
+static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
+  ast_t* consume_ast, const char* origin_type_name, ast_t* consumed_type,
+  const char* consumed_field_name, const char* consumed_field_full_name,
+  consume_funs_t* consume_funs_map);
 
-  // behavior call
-  if(ast_id(method_ast) == TK_BE)
-    return NULL;
-  else
-    return method_ast;
+static void consume_funs_copy_into(consume_funs_t* dst, consume_funs_t* src)
+{
+  size_t i = HASHMAP_BEGIN;
+  ast_t* fn;
+
+  while((fn = consume_funs_next(src, &i)) != NULL)
+    consume_funs_put(dst, fn);
+}
+
+static void report_unresolved_method(pass_opt_t* opt, ast_t* call_ast,
+  const char* method_name)
+{
+  ast_error(opt->check.errors, call_ast,
+    "internal error: the method '%s' referred to here does not resolve on "
+    "its receiver", method_name);
+}
+
+static bool is_method_member_in_type(pass_opt_t* opt, ast_t* receiver,
+  ast_t* member, const char* method_name)
+{
+  deferred_reification_t* probe = lookup_try(opt, receiver, member,
+    method_name, true);
+
+  if(probe == NULL)
+    return false;
+
+  token_id id = ast_id(probe->ast);
+  deferred_reify_free(probe);
+
+  return (id != TK_FVAR) && (id != TK_FLET) && (id != TK_EMBED);
+}
+
+static bool verify_method_field_not_referenced(pass_opt_t* opt,
+  ast_t* call_ast, ast_t* fun_def, ast_t* consume_ast,
+  const char* origin_type_name, ast_t* consumed_type,
+  const char* consumed_field_name, const char* consumed_field_full_name,
+  consume_funs_t* consume_funs_map)
+{
+  pony_assert(ast_id(fun_def) == TK_FUN || ast_id(fun_def) == TK_BE ||
+    ast_id(fun_def) == TK_NEW);
+
+  ast_t* entity = method_entity(fun_def);
+  pony_assert(entity != NULL);
+  token_id entity_type = ast_id(entity);
+
+  if((entity_type == TK_TRAIT) || (entity_type == TK_INTERFACE))
+  {
+    ast_error(opt->check.errors, call_ast,
+      "Cannot call functions on traits or interfaces after"
+      " field consume or in any function called.");
+    return false;
+  }
+
+  // Behavior and constructor calls on concrete actors run asynchronously and
+  // cannot read the consumed field before reassignment. A trait or interface
+  // `be` or constructor can be implemented synchronously by a class, so
+  // traits/interfaces are rejected above.
+  if((ast_id(fun_def) == TK_BE) ||
+    ((ast_id(fun_def) == TK_NEW) && (entity_type == TK_ACTOR)))
+    return true;
+
+  size_t index = HASHMAP_UNKNOWN;
+  ast_t* fref = consume_funs_get(consume_funs_map, fun_def, &index);
+
+  if(fref == NULL)
+  {
+    consume_funs_putindex(consume_funs_map, fun_def, index);
+
+    // TODO: open question, print full function call tree?
+    if(!verify_fun_field_not_referenced(opt, fun_def, consume_ast,
+      origin_type_name, consumed_type, consumed_field_name,
+      consumed_field_full_name, consume_funs_map))
+      return false;
+  }
+
+  return true;
+}
+
+static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
+  ast_t* call_ast, ast_t* receiver, ast_t* receiver_type,
+  const char* method_name, ast_t* consume_ast, const char* origin_type_name,
+  ast_t* consumed_type, const char* consumed_field_name,
+  const char* consumed_field_full_name, consume_funs_t* consume_funs_map)
+{
+  switch(ast_id(receiver_type))
+  {
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* member = ast_child(receiver_type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!verify_receiver_type_field_not_referenced(opt, call_ast, receiver,
+          member, method_name, consume_ast, origin_type_name, consumed_type,
+          consumed_field_name, consumed_field_full_name, consume_funs_map))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      ast_t* first_match = NULL;
+      size_t match_count = 0;
+
+      for(ast_t* member = ast_child(receiver_type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(is_method_member_in_type(opt, receiver, member, method_name))
+        {
+          if(first_match == NULL)
+            first_match = member;
+          match_count++;
+        }
+      }
+
+      if(match_count == 0)
+      {
+        report_unresolved_method(opt, call_ast, method_name);
+        return false;
+      }
+
+      if(match_count == 1)
+      {
+        return verify_receiver_type_field_not_referenced(opt, call_ast,
+          receiver, first_match, method_name, consume_ast, origin_type_name,
+          consumed_type, consumed_field_name, consumed_field_full_name,
+          consume_funs_map);
+      }
+
+      // Any runtime receiver of an intersection satisfies every member, so one
+      // safe member suffices. Isolate errors and visited functions per trial
+      // because a failed check leaves functions in the visited set.
+      for(ast_t* member = ast_child(receiver_type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!is_method_member_in_type(opt, receiver, member, method_name))
+          continue;
+
+        consume_funs_t trial_map;
+        memset(&trial_map, 0, sizeof(consume_funs_t));
+        consume_funs_copy_into(&trial_map, consume_funs_map);
+
+        errors_t* saved_errors = opt->check.errors;
+        errors_t* trial_errors = errors_alloc();
+        opt->check.errors = trial_errors;
+
+        bool ok = verify_receiver_type_field_not_referenced(opt, call_ast,
+          receiver, member, method_name, consume_ast, origin_type_name,
+          consumed_type, consumed_field_name, consumed_field_full_name,
+          &trial_map);
+
+        opt->check.errors = saved_errors;
+        errors_free(trial_errors);
+
+        if(ok)
+        {
+          consume_funs_copy_into(consume_funs_map, &trial_map);
+          consume_funs_destroy(&trial_map);
+          return true;
+        }
+
+        consume_funs_destroy(&trial_map);
+      }
+
+      // Every matching member failed; re-run the first to report its errors.
+      return verify_receiver_type_field_not_referenced(opt, call_ast,
+        receiver, first_match, method_name, consume_ast, origin_type_name,
+        consumed_type, consumed_field_name, consumed_field_full_name,
+        consume_funs_map);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(receiver_type);
+
+      if(unfolded == NULL)
+      {
+        report_unresolved_method(opt, call_ast, method_name);
+        return false;
+      }
+
+      bool ok = verify_receiver_type_field_not_referenced(opt, call_ast,
+        receiver, unfolded, method_name, consume_ast, origin_type_name,
+        consumed_type, consumed_field_name, consumed_field_full_name,
+        consume_funs_map);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+      return verify_receiver_type_field_not_referenced(opt, call_ast, receiver,
+        ast_childidx(receiver_type, 1), method_name, consume_ast,
+        origin_type_name, consumed_type, consumed_field_name,
+        consumed_field_full_name, consume_funs_map);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* constraint = typeparam_constraint(receiver_type);
+
+      if(constraint == NULL)
+      {
+        report_unresolved_method(opt, call_ast, method_name);
+        return false;
+      }
+
+      return verify_receiver_type_field_not_referenced(opt, call_ast, receiver,
+        constraint, method_name, consume_ast, origin_type_name, consumed_type,
+        consumed_field_name, consumed_field_full_name, consume_funs_map);
+    }
+
+    default:
+    {
+      deferred_reification_t* method_def = lookup_try(opt, receiver,
+        receiver_type, method_name, true);
+
+      if(method_def == NULL)
+      {
+        report_unresolved_method(opt, call_ast, method_name);
+        return false;
+      }
+
+      ast_t* fun_def = method_def->ast;
+      deferred_reify_free(method_def);
+
+      return verify_method_field_not_referenced(opt, call_ast, fun_def,
+        consume_ast, origin_type_name, consumed_type, consumed_field_name,
+        consumed_field_full_name, consume_funs_map);
+    }
+  }
 }
 
 static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
@@ -261,43 +499,22 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
   consume_funs_t* consume_funs_map)
 {
   token_id ast_token = ast_id(ast);
-  if((ast_token == TK_FUNREF) || (ast_token == TK_NEWREF)
-    || (ast_token == TK_FUNCHAIN))
+  if((ast_token == TK_FUNREF) || (ast_token == TK_NEWREF) ||
+    (ast_token == TK_NEWBEREF) || (ast_token == TK_FUNCHAIN) ||
+    (ast_token == TK_BEREF) || (ast_token == TK_BECHAIN))
   {
-    ast_t* fun_def = get_fun_def(opt, ast);
+    AST_GET_CHILDREN(ast, receiver, method);
 
-    if(fun_def != NULL)
-    {
-      ast_t* entity = ast_parent(ast_parent(fun_def));
-      if(ast_id(entity) == TK_METHODGROUP)
-        entity = ast_parent(entity);
-      token_id entity_type = ast_id(entity);
-      if((entity_type == TK_TRAIT) || (entity_type == TK_INTERFACE))
-      {
-        ast_error(opt->check.errors, ast,
-          "Cannot call functions on traits or interfaces after"
-          " field consume or in any function called.");
-        return false;
-      }
+    // Receiver might be wrapped in another reference/chain node
+    // if the method had type parameters for qualification.
+    if(ast_id(receiver) == ast_token)
+      AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
 
-      size_t index = HASHMAP_UNKNOWN;
-
-      ast_t* fref = consume_funs_get(consume_funs_map, fun_def, &index);
-
-      // add to hashmap and evaluate if we haven't seen this function yet
-      if(fref == NULL)
-      {
-        // add to hashmap
-        consume_funs_putindex(consume_funs_map, fun_def, index);
-
-        // recursive check child
-        // TODO: open question, print full function call tree?
-        if(!verify_fun_field_not_referenced(opt, fun_def, consume_ast,
-          origin_type_name, consumed_type, consumed_field_name,
-          consumed_field_full_name, consume_funs_map))
-          return false;
-      }
-    }
+    if(!verify_receiver_type_field_not_referenced(opt, ast, receiver,
+      ast_type(receiver), ast_name(method), consume_ast, origin_type_name,
+      consumed_type, consumed_field_name, consumed_field_full_name,
+      consume_funs_map))
+      return false;
   }
   else if (ast_token == TK_FVARREF)
   {
@@ -334,11 +551,10 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
         }
       }
 
-      const char* consumed_type_name =
-        ast_name(ast_sibling(ast_child(consumed_type)));
-      const char* ref_type_name = ast_name(ast_sibling(ast_child(ref_type)));
+      const char* consumed_type_name = nominal_type_name(consumed_type);
+      const char* ref_type_name = nominal_type_name(ref_type);
 
-      if(consumed_type_name == ref_type_name)
+      if((consumed_type_name != NULL) && (consumed_type_name == ref_type_name))
       {
         ast_error(opt->check.errors, ast,
           "Cannot reference consumed field or a field of the same type after"
@@ -364,7 +580,7 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
       do
       {
         if(ast_id(temp_ast) == TK_THIS)
-           ctype_name = ast_name(ast_sibling(ast_child(ast_type(temp_ast))));
+          ctype_name = nominal_type_name(ast_type(temp_ast));
 
         temp_ast = ast_child(temp_ast);
       } while(temp_ast != NULL);
