@@ -1,6 +1,5 @@
 // An iftype in an object literal in T's f() narrows (A, String), and String
-// is not a type parameter. Expects the error at String twice, with the
-// "can't reuse name 'g'" error ponyc also reports between them.
+// is not a type parameter. Expects a single error at String.
 trait T[A]
   fun f(): String =>
     let o = object

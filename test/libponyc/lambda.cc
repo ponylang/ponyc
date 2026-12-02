@@ -835,9 +835,7 @@ TEST_F(LambdaTest, ObjectImplicitCaptureFieldInTagMethod)
     "      fun apply() => let x = _data\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "can't read a field through Foo tag",
-    "can't find declaration of '_data'");
+  TEST_ERRORS_1(src, "can't read a field through Foo tag");
 }
 
 TEST_F(LambdaTest, PartialConstructorPackageAliasIR)
@@ -935,4 +933,259 @@ TEST_F(LambdaTest, PartialConstructorPackageAliasTypeParamNameCollision)
   }
   ASSERT_NE((void*)NULL, anon);
   ASSERT_ID(TK_NONE, ast_childidx(anon, 1));
+}
+
+TEST_F(LambdaTest, LambdaDuplicateLetReportsSingleError)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun f(): U8 =>\n"
+    "    let l = {(): U8 => let a = U8(1); let a = U8(2); a }\n"
+    "    l()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()";
+
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
+}
+
+TEST_F(LambdaTest, BareLambdaDuplicateLetReportsSingleError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l = @{(): U8 => let a = U8(1); let a = U8(2); a }\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
+}
+
+TEST_F(LambdaTest, ObjectLiteralDuplicateLetReportsSingleError)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun f(): U8 =>\n"
+    "    let o = object\n"
+    "      fun g(): U8 => let a = U8(1); let a = U8(2); a\n"
+    "    end\n"
+    "    o.g()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()";
+
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
+}
+
+TEST_F(LambdaTest, LambdaInvalidIftypeSubjectReportsSingleError)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun f(): U8 =>\n"
+    "    let l = {(): U8 =>\n"
+    "      iftype U8 <: U8 then U8(1) else U8(2) end\n"
+    "    }\n"
+    "    l()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()";
+
+  TEST_ERRORS_1(src,
+    "the subtype in an iftype condition must be a type parameter or a tuple of "
+    "type parameters");
+}
+
+TEST_F(LambdaTest, ObjectLiteralInvalidIftypeSubjectReportsSingleError)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun f(): U8 =>\n"
+    "    let o = object\n"
+    "      fun g(): U8 =>\n"
+    "        iftype U8 <: U8 then U8(1) else U8(2) end\n"
+    "    end\n"
+    "    o.g()\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()";
+
+  TEST_ERRORS_1(src,
+    "the subtype in an iftype condition must be a type parameter or a tuple of "
+    "type parameters");
+}
+
+TEST_F(LambdaTest, TraitDefaultLambdaDuplicateLetReportsSingleError)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): U8 =>\n"
+    "    let l = {(): U8 => let a = U8(1); let a = U8(2); a }\n"
+    "    l()\n"
+    "class C is T\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f()";
+
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
+}
+
+TEST_F(LambdaTest, ObjectLiteralTwoMethodsScopeErrorsReportedOnceEach)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun a() => let x = U8(1); let x = U8(2)\n"
+    "      fun b() => let y = U8(1); let y = U8(2)\n"
+    "    end\n"
+    "    None";
+
+  TEST_ERRORS_2(src, "can't reuse name 'x'", "can't reuse name 'y'");
+}
+
+TEST_F(LambdaTest, LambdaUndefinedCaptureReportsSingleError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l = {() => z }\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "cannot capture \"z\", variable not defined");
+}
+
+TEST_F(LambdaTest, ObjectLiteralUndefinedCaptureReportsSingleError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun g() => z\n"
+    "    end\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "cannot capture \"z\", variable not defined");
+}
+
+TEST_F(LambdaTest, ObjectLiteralMixedValidAndUndefinedCaptureReportsSingleError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ok = U8(1)\n"
+    "    let o = object\n"
+    "      fun g() =>\n"
+    "        let k = ok\n"
+    "        let bad = z\n"
+    "    end\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "cannot capture \"z\", variable not defined");
+}
+
+TEST_F(LambdaTest, DefaultArgLambdaDuplicateLetReportsSingleError)
+{
+  const char* src =
+    "class C\n"
+    "  fun m(x: U8 = ({(): U8 => let a = U8(1); let a = U8(2); a })()) =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.m()";
+
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
+}
+
+TEST_F(LambdaTest, ObjectLiteralFieldInitAndMethodScopeErrorReportsSingleError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let n: U8 = U8(7)\n"
+    "      fun g(): U8 => let a = n; let a = U8(2); a\n"
+    "    end\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
+}
+
+TEST_F(LambdaTest, ValidLambdaAndObjectLiteralWithImplicitCaptureCompile)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let base = U8(1)\n"
+    "    let l = {(): U8 => let a = base; a }\n"
+    "    let o = object\n"
+    "      let n: U8 = U8(2)\n"
+    "      fun g(): U8 => let a = base; n\n"
+    "    end\n"
+    "    l()\n"
+    "    o.g()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaImplicitSelfCaptureUntypedLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = {() => x }\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "cannot infer type of x");
+}
+
+TEST_F(LambdaTest, ObjectLiteralImplicitSelfCaptureUntypedLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = object\n"
+    "      fun f() => x\n"
+    "    end\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "cannot infer type of x");
+}
+
+TEST_F(LambdaTest, LambdaExplicitSelfCaptureUntypedLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = {()(x) => x }\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "cannot infer type of x");
+}
+
+TEST_F(LambdaTest, ObjectLiteralTwoUndefinedCapturesReportedOnceEach)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun a() => z1\n"
+    "      fun b() => z2\n"
+    "    end\n"
+    "    None";
+
+  TEST_ERRORS_2(src,
+    "cannot capture \"z1\", variable not defined",
+    "cannot capture \"z2\", variable not defined");
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralDuplicateLetReportsSingleError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      be b() => let a = U8(1); let a = U8(2)\n"
+    "    end\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "can't reuse name 'a'");
 }

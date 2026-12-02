@@ -1,6 +1,5 @@
 // An iftype in an object literal in T's f() narrows (A, A), which names A
-// twice. Expects "can't reuse name 'A'" twice, with the "can't reuse name
-// 'g'" error ponyc also reports between them.
+// twice. Expects a single "can't reuse name 'A'" error.
 trait T[A]
   fun f(): String =>
     let o = object
