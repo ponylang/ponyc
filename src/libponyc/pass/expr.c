@@ -49,6 +49,10 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
   switch(ast_id(parent))
   {
     case TK_SEQ:
+      // Every element of an array literal is needed, not just the last.
+      if((ast_parent(parent) != NULL) && (ast_id(ast_parent(parent)) == TK_ARRAY))
+        return true;
+
       // If we're not the last element, we don't need the result.
       if(ast_sibling(ast) != NULL)
         return false;
@@ -86,12 +90,24 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
 
       return is_result_needed(parent, opt);
 
-    case TK_CASES:
-    case TK_IFTYPE_SET:
     case TK_TRY:
     case TK_TRY_NO_CHECK:
-    case TK_RECOVER:
+      // The then block is not needed; body/else needed only if parent needed.
+      if(ast_childidx(parent, 2) == ast)
+        return false;
+
+      return is_result_needed(parent, opt);
+
     case TK_DISPOSING_BLOCK:
+      // The dispose block is not needed; body needed only if parent needed.
+      if(ast_childidx(parent, 1) == ast)
+        return false;
+
+      return is_result_needed(parent, opt);
+
+    case TK_CASES:
+    case TK_IFTYPE_SET:
+    case TK_RECOVER:
       // Only if parent needed.
       return is_result_needed(parent, opt);
 
@@ -771,8 +787,9 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     case TK_TUPLE:      r = expr_tuple(options, ast); break;
     case TK_ARRAY:      r = expr_array(options, astp); break;
 
+    case TK_DONTCARE:
     case TK_DONTCAREREF:
-                        r = expr_dontcareref(options, ast); break;
+                        r = expr_dontcare(options, ast); break;
     case TK_TYPEREF:    r = expr_typeref(options, astp); break;
     case TK_VARREF:
     case TK_LETREF:     r = expr_localref(options, ast); break;

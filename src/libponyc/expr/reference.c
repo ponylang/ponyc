@@ -55,31 +55,34 @@ static bool check_provides(pass_opt_t* opt, ast_t* type, ast_t* provides,
 
 static bool is_legal_dontcare_read(ast_t* ast)
 {
-  // We either are the LHS of an assignment, a case expr or a tuple element. That tuple must
-  // either be a pattern or the LHS of an assignment. It can be embedded in
-  // other tuples, which may appear in sequences.
+  // Unwrap only single-child TK_SEQ (parentheses) so multi-statement sequences
+  // do not match as targets.
+  token_id id = ast_id(ast);
+  ast_t* node = ast;
+  ast_t* parent = ast_parent(node);
 
-  // '_' may be wrapped in a sequence.
-  ast_t* parent = ast_parent(ast);
-  if(ast_id(parent) == TK_SEQ)
-    parent = ast_parent(parent);
+  while((ast_id(parent) == TK_SEQ) && (ast_childcount(parent) == 1))
+  {
+    node = parent;
+    parent = ast_parent(node);
+  }
 
   switch(ast_id(parent))
   {
     case TK_ASSIGN:
     {
       AST_GET_CHILDREN(parent, left, right);
-      if(ast == left)
+      if(node == left)
         return true;
       return false;
     }
     case TK_CASE:
     {
-      // we have a single `_` as case pattern
-      // which is actually forbidden in favor for the else clause
-      // but it is referentially legal
+      // expr_case rejects a bare `_` case pattern in favor of an else clause
+      // by checking ast_id(pattern) == TK_DONTCAREREF directly. Require
+      // ast == case_pattern so parenthesized `(_)` does not bypass that check.
       AST_GET_CHILDREN(parent, case_pattern);
-      if(case_pattern == ast)
+      if((id == TK_DONTCAREREF) && (ast == case_pattern))
         return true;
       return false;
     }
@@ -88,7 +91,7 @@ static bool is_legal_dontcare_read(ast_t* ast)
       ast_t* grandparent = ast_parent(parent);
 
       while((ast_id(grandparent) == TK_TUPLE) ||
-        (ast_id(grandparent) == TK_SEQ))
+        ((ast_id(grandparent) == TK_SEQ) && (ast_childcount(grandparent) == 1)))
       {
         parent = grandparent;
         grandparent = ast_parent(parent);
@@ -110,7 +113,7 @@ static bool is_legal_dontcare_read(ast_t* ast)
         {
           AST_GET_CHILDREN(grandparent, pattern, guard, body);
 
-          if(parent == pattern)
+          if((id == TK_DONTCAREREF) && (parent == pattern))
             return true;
 
           break;
@@ -532,17 +535,19 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
   return true;
 }
 
-bool expr_dontcareref(pass_opt_t* opt, ast_t* ast)
+bool expr_dontcare(pass_opt_t* opt, ast_t* ast)
 {
-  pony_assert(ast_id(ast) == TK_DONTCAREREF);
+  pony_assert((ast_id(ast) == TK_DONTCARE) || (ast_id(ast) == TK_DONTCAREREF));
 
   if(is_result_needed(ast, opt) && !is_legal_dontcare_read(ast))
   {
     ast_error(opt->check.errors, ast, "can't read from '_'");
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
     return false;
   }
 
-  ast_settype(ast, ast_from(ast, TK_DONTCARETYPE));
+  if(ast_id(ast) == TK_DONTCAREREF)
+    ast_settype(ast, ast_from(ast, TK_DONTCARETYPE));
 
   return true;
 }
