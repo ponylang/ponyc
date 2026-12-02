@@ -369,6 +369,13 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
     case TK_DONTCARETYPE:
       return type;
 
+    case TK_ISECTTYPE:
+    {
+      if(!isect_compatible(type, opt))
+        return NULL;
+    }
+    // fall-through
+    case TK_UNIONTYPE:
     case TK_TUPLETYPE:
     {
       // Consume each element.
@@ -386,36 +393,6 @@ ast_t* consume_type(ast_t* type, token_id cap, bool keep_double_ephemeral,
         }
 
         ast_append(r_type, r_right);
-        child = ast_sibling(child);
-      }
-
-      return r_type;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      // for intersection-only:
-      // check compatibility, since we can't have a variable
-      // which consists of incompatible caps
-      if(!isect_compatible(type, opt))
-        return NULL;
-    }
-    // fall-through
-    case TK_UNIONTYPE:
-    {
-      // Consume each element.
-      ast_t* r_type = ast_from(type, ast_id(type));
-      ast_t* child = ast_child(type);
-
-      while(child != NULL)
-      {
-        ast_t* r_right = consume_type(child, cap, keep_double_ephemeral, opt);
-
-        if(r_right != NULL)
-        {
-          ast_append(r_type, r_right);
-        }
-
         child = ast_sibling(child);
       }
 
