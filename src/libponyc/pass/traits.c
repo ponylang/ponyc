@@ -1433,12 +1433,7 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
   return true;
 }
 
-// Whether a definition found for a name in a trait's own methods is bound
-// where the method is written, so that the name keeps that meaning in the
-// signature a provided method copies: a type, a type alias, a package or a
-// type parameter. Other names (locals, parameters, fields and methods) are
-// resolved where they are used.
-static bool is_written_binding(ast_t* def)
+bool is_written_binding(ast_t* def)
 {
   switch(ast_id(def))
   {

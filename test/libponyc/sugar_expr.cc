@@ -627,6 +627,64 @@ TEST_F(SugarExprTest, PartialConstructorCrossPackageParamAlias)
 }
 
 
+TEST_F(SugarExprTest, PartialConstructorPackageAlias)
+{
+  const char* pkg =
+    "class Ng\n"
+    "  new create(x: U8) => None\n"
+
+    "type NgA is Ng\n"
+
+    "primitive P\n"
+    "  new create() => None\n"
+
+    "class Foo[A: Any val]\n"
+    "  new make(a: A) => None\n"
+
+    "type GenA[B: Any val] is Foo[B]";
+
+  const char* src =
+    "use l = \"pkg\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f1 = l.Ng~create(1)\n"
+    "    let f2 = l.Ng~create()\n"
+    "    let f3 = l.P~create()\n"
+    "    let f4 = l.Foo[U8]~make(1)\n"
+    "    let f5 = l.Foo~make(U8(1))\n"
+    "    let f6 = l.NgA~create(1)\n"
+    "    let f7 = l.GenA[U8]~make(1)";
+
+  add_module("pkg", pkg);
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, PartialConstructorPackageAliasShadowedByLocalType)
+{
+  const char* pkg =
+    "class Ng\n"
+    "  new create(x: U8) => None\n"
+    "  fun from_pkg(): U8 => 1";
+
+  const char* src =
+    "use l = \"pkg\"\n"
+
+    "class Ng\n"
+    "  new create(x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let mk = l.Ng~create(1)\n"
+    "    let v: l.Ng = mk()\n"
+    "    v.from_pkg()";
+
+  add_module("pkg", pkg);
+  TEST_COMPILE(src);
+}
+
+
 // Lambdas
 
 TEST_F(SugarExprTest, LambdaMinimal)
