@@ -126,6 +126,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix tuple assignment duplicating iso references and double-evaluating receivers ([PR #6943](https://github.com/ponylang/ponyc/pull/6943))
 - Reject don't-care local declarations in value position ([PR #6961](https://github.com/ponylang/ponyc/pull/6961))
 - Fix compiler crash on consumed-field check with parameter or expression receiver ([PR #6964](https://github.com/ponylang/ponyc/pull/6964))
+- Fix a trait's abstract method default argument being checked again in every subtrait ([PR #6981](https://github.com/ponylang/ponyc/pull/6981))
 
 ### Added
 
