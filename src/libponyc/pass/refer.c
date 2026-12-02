@@ -85,8 +85,19 @@ static bool is_this_incomplete(pass_opt_t* opt, ast_t* ast)
 // is used to get the definition for the type based on the `ast_data` to ensure
 // at some point the field is tied to a real type even if we haven't quite fully
 // determined the type of each field/subfield reference yet.
+//
+// Returns NULL when the dot chain starts at anything other than a local,
+// parameter, `this`, or unresolved `TK_REFERENCE`, or when `def_found` is
+// non-NULL and no root definition was found.
 static const char* generate_multi_dot_name(pass_opt_t *opt, ast_t* ast, ast_t** def_found, bool in_consume_ctx, bool *has_consume_error) {
   pony_assert(ast_id(ast) == TK_DOT);
+  pony_assert(!in_consume_ctx || (has_consume_error != NULL));
+
+  if(def_found != NULL)
+    *def_found = NULL;
+
+  if(has_consume_error != NULL)
+    *has_consume_error = false;
 
   ast_t* def = NULL;
   size_t len = 0;
@@ -141,23 +152,22 @@ static const char* generate_multi_dot_name(pass_opt_t *opt, ast_t* ast, ast_t** 
 
     default:
     {
-      if (def == NULL)
-        return stringtab(opt->strtab, "");
-      else if (in_consume_ctx) {
-        pony_assert(has_consume_error);
-
+      // `def` may hold non-ast_t* data (such as `"__loc"` on TK_OBJECT); only
+      // test it for non-NULL and never dereference it or expose it via
+      // `def_found`.
+      if(in_consume_ctx && (def != NULL))
+      {
         *has_consume_error = true;
 
         ast_error(opt->check.errors, temp_ast,
-                  "You can't consume an expression that isn't local. More"
-                  " specifically, you can only consume a local variable (a"
-                  " single lowercase identifier, with no dots) or a field"
-                  " of this (this followed by a dot and a single lowercase"
-                  " identifier).");
-         return stringtab(opt->strtab, "");
+          "You can't consume an expression that isn't local. More"
+          " specifically, you can only consume a local variable (a"
+          " single lowercase identifier, with no dots) or a field"
+          " of this (this followed by a dot and a single lowercase"
+          " identifier).");
       }
 
-      pony_assert(0);
+      return NULL;
     }
   }
 
@@ -165,7 +175,7 @@ static const char* generate_multi_dot_name(pass_opt_t *opt, ast_t* ast, ast_t** 
   {
     *def_found = def;
     if(def == NULL)
-      return stringtab(opt->strtab, "");
+      return NULL;
   }
 
   // for the \0 at the end
@@ -210,7 +220,7 @@ static bool is_matching_assign_lhs(pass_opt_t *opt, ast_t* a, ast_t* b)
     const char* a_name = generate_multi_dot_name(opt, a, NULL, false, NULL);
     const char* b_name = generate_multi_dot_name(opt, b, NULL, false, NULL);
 
-    if(a_name == b_name)
+    if((a_name != NULL) && (a_name == b_name))
       return true;
   }
 
@@ -697,6 +707,9 @@ static bool refer_multi_dot(pass_opt_t* opt, ast_t* ast)
   // get fully qualified string identifier without `this`
   const char* name = generate_multi_dot_name(opt, ast, NULL, false, NULL);
 
+  if(name == NULL)
+    return true;
+
   // use this string to check status using `valid_reference` function.
   sym_status_t status;
   ast_get(ast, name, &status);
@@ -824,6 +837,9 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast, bool need_value)
 
   // get fully qualified string identifier without `this`
   const char* name = generate_multi_dot_name(opt, ast, NULL, false, NULL);
+
+  if(name == NULL)
+    return LVALUE;
 
   sym_status_t status;
   ast_get(ast, name, &status);
@@ -1106,6 +1122,7 @@ static bool refer_assign(pass_opt_t* opt, ast_t* ast)
 
 static bool ast_get_child(pass_opt_t *opt, ast_t* ast, const char* name)
 {
+  pony_assert(name != NULL);
   const char* assign_name = NULL;
 
   switch(ast_id(ast))
@@ -1120,14 +1137,14 @@ static bool ast_get_child(pass_opt_t *opt, ast_t* ast, const char* name)
     {
       // get fully qualified string identifier without `this`
       assign_name = generate_multi_dot_name(opt, ast, NULL, false, NULL);
-      break;
+      return (assign_name != NULL) && (assign_name == name);
     }
 
     default: {}
 
   }
 
-  if(assign_name == name)
+  if((assign_name != NULL) && (assign_name == name))
     return true;
 
   ast_t* child = ast_child(ast);
@@ -1220,6 +1237,9 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
       if(ast_id(left) == TK_THIS)
       {
         def = (ast_t*)ast_data(term);
+        if(def == NULL)
+          return false;
+
         name = ast_name(right);
 
         // check it's not a let or embed if it's a this variable
@@ -1241,12 +1261,17 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
         // catch it in the `expr_consume` function.
       }
 
-      if(def == NULL && !has_consume_error)
+      if(has_consume_error)
+        return false;
+
+      if(def == NULL)
       {
         ast_error(opt->check.errors, ast,
           "cannot consume an unknown field type");
         return false;
       }
+
+      pony_assert(name != NULL);
 
       ast_t* assign_ast = NULL;
 
