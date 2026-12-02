@@ -530,6 +530,9 @@ def test_lldb_exit_code():
     check("lldb_exit_code: reads a clean exit", o.lldb_exit_code(out) == 0)
     check("lldb_exit_code: reads a non-zero exit",
           o.lldb_exit_code("Process 9 exited with status = 1") == 1)
+    check("lldb_exit_code: reads a negative exit (Windows)",
+          o.lldb_exit_code(
+              "Process 9 exited with status = -1 (0xffffffff)") == -1)
     check("lldb_exit_code: None when the line is absent",
           o.lldb_exit_code("no exit line here") is None)
 

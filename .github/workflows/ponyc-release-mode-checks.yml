@@ -470,6 +470,9 @@ jobs:
         run: cmake --build --preset windows-x86-64-release
       - name: Test with Release Runtime
         run: |
+          # Stop at the first command that fails. Without this, pwsh runs the
+          # rest, and the step's result is the last command's exit code.
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:PONY_TEST_DEBUGGER = & .ci-scripts/test-debugger.ps1 lldb
           $env:PONY_DEBUG = "1"
           ctest --preset windows-x86-64-release -L ci-core
@@ -518,6 +521,9 @@ jobs:
         run: cmake --build --preset windows-arm64-release
       - name: Test with Release Runtime
         run: |
+          # Stop at the first command that fails. Without this, pwsh runs the
+          # rest, and the step's result is the last command's exit code.
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:PONY_DEBUG = "1"
           ctest --preset windows-arm64-release -L ci-core
           ctest --preset windows-arm64-release -L ci-weekly

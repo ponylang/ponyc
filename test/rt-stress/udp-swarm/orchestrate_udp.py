@@ -319,7 +319,7 @@ def lldb_argv(lldb, engine_argv):
 
 
 def lldb_exit_code(output):
-    match = re.search(r"Process \d+ exited with status = (\d+)", output)
+    match = re.search(r"Process \d+ exited with status = (-?\d+)", output)
     return int(match.group(1)) if match is not None else None
 
 

@@ -1084,6 +1084,13 @@ else()
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -P ${CMAKE_SOURCE_DIR}/cmake/RunBrokenConfig.cmake)
 
+    add_test(NAME test-wrapper-reads-lldb-status
+        COMMAND ${CMAKE_COMMAND}
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -DPONYC=$<TARGET_FILE:ponyc>
+            -DPONY_SSL_FLAG=${PONY_SSL_FLAG}
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunLldbExitStatus.cmake)
+
     if(WIN32)
         add_test(NAME ponyc-driver
             COMMAND ${CMAKE_COMMAND}
@@ -1250,6 +1257,7 @@ else()
     set_tests_properties(full-programs midbehavior-gc noalloc-link
         full-program-runner-rejects-broken-config
         full-program-runner-checks-expectations
+        test-wrapper-reads-lldb-status
         stdlib validate-grammar
         PROPERTIES LABELS ci-core)
     set_tests_properties(inherit-programs
