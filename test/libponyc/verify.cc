@@ -7993,3 +7993,243 @@ TEST_F(VerifyTest, ConsumeVarFieldSameExprParamReceiverUnrelatedType)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameNameInlineRead)
+{
+  const char* other_src =
+    "class Box\n"
+    "  var c: U64 = 1";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Box\n"
+    "  var c: U64 = 1\n"
+    "  fun ref f(o: other.Box) =>\n"
+    "    c = (consume c) + o.c\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameNameCalleeRead)
+{
+  const char* other_src =
+    "class Box\n"
+    "  var c: U64 = 1\n"
+    "  fun read(): U64 => c";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Box\n"
+    "  var c: U64 = 1\n"
+    "  fun helper(v: U64, o: other.Box): U64 => v + o.read()\n"
+    "  fun ref f(o: other.Box) =>\n"
+    "    c = helper(consume c, o)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameNameTypeAlias)
+{
+  const char* other_src =
+    "class Box\n"
+    "  var c: U64 = 1";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "type RenamedBox is other.Box\n"
+
+    "class Box\n"
+    "  var c: U64 = 1\n"
+    "  fun ref f(o: RenamedBox) =>\n"
+    "    c = (consume c) + o.c\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameNameTypeParam)
+{
+  const char* other_src =
+    "class Box\n"
+    "  var c: U64 = 1";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Box\n"
+    "  var c: U64 = 1\n"
+    "  fun ref f[T: other.Box ref](o: T) =>\n"
+    "    c = (consume c) + o.c\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameNameArrow)
+{
+  const char* other_src =
+    "class Box\n"
+    "  var c: U64 = 1";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Holder\n"
+    "  var b: other.Box\n"
+    "  new create(b': other.Box) => b = b'\n"
+    "  fun box read(v: U64): U64 => v + this.b.c\n"
+
+    "class Box\n"
+    "  var c: U64 = 1\n"
+    "  fun ref f(h: Holder box) =>\n"
+    "    c = h.read(consume c)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameNameParentConsume)
+{
+  const char* other_src =
+    "class OtherInner\n"
+
+    "class Box\n"
+    "  var inner: OtherInner = OtherInner\n"
+    "  fun ref swap() =>\n"
+    "    inner = consume inner";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Inner\n"
+    "  var c: U64 = 1\n"
+
+    "class Box\n"
+    "  var inner: Inner = Inner\n"
+    "  fun ref f(o: other.Box) =>\n"
+    "    inner.c = helper(consume inner.c, o)\n"
+    "  fun helper(v: U64, o: other.Box): U64 =>\n"
+    "    o.swap()\n"
+    "    v\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldGenericSameEntityRead)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+
+    "class Box[A: Any val]\n"
+    "  var c: C iso = recover C end\n"
+    "  fun ref helper[B: Any val](b: Box[B] ref, z: C iso): C iso^ =>\n"
+    "    b.c\n"
+    "    consume z\n"
+    "  fun ref f(other_box: Box[U32] ref) =>\n"
+    "    c = helper[U32](other_box, consume c)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Box[U8].f(Box[U32])";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldSameEntityParentConsume)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U64 = 1\n"
+
+    "class Box\n"
+    "  var inner: Inner = Inner\n"
+    "  fun ref swap() =>\n"
+    "    inner = consume inner\n"
+    "  fun ref helper(v: U64): U64 =>\n"
+    "    swap()\n"
+    "    v\n"
+    "  fun ref f() =>\n"
+    "    inner.c = helper(consume inner.c)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field in function call tree.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameEntityCalleeRead)
+{
+  const char* other_src =
+    "class Box\n"
+    "  var c: U64 = 1\n"
+    "  fun read(): U64 => c";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Holder\n"
+    "  var b: other.Box = other.Box\n"
+    "  fun helper(v: U64, o: other.Box): U64 => v + o.read()\n"
+    "  fun ref f(o: other.Box) =>\n"
+    "    b.c = helper(consume b.c, o)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldConsumedSideTypeAliasRead)
+{
+  const char* other_src =
+    "class Box\n"
+    "  var c: U64 = 1";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "type RenamedBox is other.Box\n"
+
+    "class Holder\n"
+    "  fun ref f(b: RenamedBox, o: other.Box) =>\n"
+    "    b.c = (consume b.c) + o.c\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}

@@ -220,14 +220,14 @@ static const char* get_multi_ref_name(ast_t* ast, pass_opt_t* opt)
   return stringtab_consume(opt->strtab, buf, len);
 }
 
-static const char* nominal_type_name(ast_t* type)
+static ast_t* nominal_type_def(ast_t* type)
 {
   while(type != NULL)
   {
     switch(ast_id(type))
     {
       case TK_NOMINAL:
-        return ast_name(ast_sibling(ast_child(type)));
+        return (ast_t*)ast_data(type);
 
       case TK_ARROW:
         type = ast_childidx(type, 1);
@@ -239,9 +239,9 @@ static const char* nominal_type_name(ast_t* type)
         if(unfolded == NULL)
           return NULL;
 
-        const char* name = nominal_type_name(unfolded);
+        ast_t* def = nominal_type_def(unfolded);
         ast_free_unattached(unfolded);
-        return name;
+        return def;
       }
 
       case TK_TYPEPARAMREF:
@@ -257,7 +257,7 @@ static const char* nominal_type_name(ast_t* type)
 }
 
 static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
-  ast_t* consume_ast, const char* origin_type_name, ast_t* consumed_type,
+  ast_t* consume_ast, ast_t* origin_type_def, ast_t* consumed_type_def,
   const char* consumed_field_name, const char* consumed_field_full_name,
   consume_funs_t* consume_funs_map);
 
@@ -295,7 +295,7 @@ static bool is_method_member_in_type(pass_opt_t* opt, ast_t* receiver,
 
 static bool verify_method_field_not_referenced(pass_opt_t* opt,
   ast_t* call_ast, ast_t* fun_def, ast_t* consume_ast,
-  const char* origin_type_name, ast_t* consumed_type,
+  ast_t* origin_type_def, ast_t* consumed_type_def,
   const char* consumed_field_name, const char* consumed_field_full_name,
   consume_funs_t* consume_funs_map)
 {
@@ -331,7 +331,7 @@ static bool verify_method_field_not_referenced(pass_opt_t* opt,
 
     // TODO: open question, print full function call tree?
     if(!verify_fun_field_not_referenced(opt, fun_def, consume_ast,
-      origin_type_name, consumed_type, consumed_field_name,
+      origin_type_def, consumed_type_def, consumed_field_name,
       consumed_field_full_name, consume_funs_map))
       return false;
   }
@@ -341,8 +341,8 @@ static bool verify_method_field_not_referenced(pass_opt_t* opt,
 
 static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
   ast_t* call_ast, ast_t* receiver, ast_t* receiver_type,
-  const char* method_name, ast_t* consume_ast, const char* origin_type_name,
-  ast_t* consumed_type, const char* consumed_field_name,
+  const char* method_name, ast_t* consume_ast, ast_t* origin_type_def,
+  ast_t* consumed_type_def, const char* consumed_field_name,
   const char* consumed_field_full_name, consume_funs_t* consume_funs_map)
 {
   switch(ast_id(receiver_type))
@@ -353,7 +353,7 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
         member = ast_sibling(member))
       {
         if(!verify_receiver_type_field_not_referenced(opt, call_ast, receiver,
-          member, method_name, consume_ast, origin_type_name, consumed_type,
+          member, method_name, consume_ast, origin_type_def, consumed_type_def,
           consumed_field_name, consumed_field_full_name, consume_funs_map))
           return false;
       }
@@ -386,8 +386,8 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
       if(match_count == 1)
       {
         return verify_receiver_type_field_not_referenced(opt, call_ast,
-          receiver, first_match, method_name, consume_ast, origin_type_name,
-          consumed_type, consumed_field_name, consumed_field_full_name,
+          receiver, first_match, method_name, consume_ast, origin_type_def,
+          consumed_type_def, consumed_field_name, consumed_field_full_name,
           consume_funs_map);
       }
 
@@ -409,8 +409,8 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
         opt->check.errors = trial_errors;
 
         bool ok = verify_receiver_type_field_not_referenced(opt, call_ast,
-          receiver, member, method_name, consume_ast, origin_type_name,
-          consumed_type, consumed_field_name, consumed_field_full_name,
+          receiver, member, method_name, consume_ast, origin_type_def,
+          consumed_type_def, consumed_field_name, consumed_field_full_name,
           &trial_map);
 
         opt->check.errors = saved_errors;
@@ -428,8 +428,8 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
 
       // Every matching member failed; re-run the first to report its errors.
       return verify_receiver_type_field_not_referenced(opt, call_ast,
-        receiver, first_match, method_name, consume_ast, origin_type_name,
-        consumed_type, consumed_field_name, consumed_field_full_name,
+        receiver, first_match, method_name, consume_ast, origin_type_def,
+        consumed_type_def, consumed_field_name, consumed_field_full_name,
         consume_funs_map);
     }
 
@@ -444,8 +444,8 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
       }
 
       bool ok = verify_receiver_type_field_not_referenced(opt, call_ast,
-        receiver, unfolded, method_name, consume_ast, origin_type_name,
-        consumed_type, consumed_field_name, consumed_field_full_name,
+        receiver, unfolded, method_name, consume_ast, origin_type_def,
+        consumed_type_def, consumed_field_name, consumed_field_full_name,
         consume_funs_map);
       ast_free_unattached(unfolded);
       return ok;
@@ -454,7 +454,7 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
     case TK_ARROW:
       return verify_receiver_type_field_not_referenced(opt, call_ast, receiver,
         ast_childidx(receiver_type, 1), method_name, consume_ast,
-        origin_type_name, consumed_type, consumed_field_name,
+        origin_type_def, consumed_type_def, consumed_field_name,
         consumed_field_full_name, consume_funs_map);
 
     case TK_TYPEPARAMREF:
@@ -468,8 +468,9 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
       }
 
       return verify_receiver_type_field_not_referenced(opt, call_ast, receiver,
-        constraint, method_name, consume_ast, origin_type_name, consumed_type,
-        consumed_field_name, consumed_field_full_name, consume_funs_map);
+        constraint, method_name, consume_ast, origin_type_def,
+        consumed_type_def, consumed_field_name, consumed_field_full_name,
+        consume_funs_map);
     }
 
     default:
@@ -487,14 +488,14 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
       deferred_reify_free(method_def);
 
       return verify_method_field_not_referenced(opt, call_ast, fun_def,
-        consume_ast, origin_type_name, consumed_type, consumed_field_name,
+        consume_ast, origin_type_def, consumed_type_def, consumed_field_name,
         consumed_field_full_name, consume_funs_map);
     }
   }
 }
 
 static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
-  ast_t* consume_ast, const char* origin_type_name, ast_t* consumed_type,
+  ast_t* consume_ast, ast_t* origin_type_def, ast_t* consumed_type_def,
   const char* consumed_field_name, const char* consumed_field_full_name,
   consume_funs_t* consume_funs_map)
 {
@@ -511,8 +512,8 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
       AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
 
     if(!verify_receiver_type_field_not_referenced(opt, ast, receiver,
-      ast_type(receiver), ast_name(method), consume_ast, origin_type_name,
-      consumed_type, consumed_field_name, consumed_field_full_name,
+      ast_type(receiver), ast_name(method), consume_ast, origin_type_def,
+      consumed_type_def, consumed_field_name, consumed_field_full_name,
       consume_funs_map))
       return false;
   }
@@ -523,12 +524,9 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
 
     if(fname == consumed_field_name)
     {
-      ast_t* ref_type = ast_type(ast_child(ast));
+      ast_t* ref_type_def = nominal_type_def(ast_type(ast_child(ast)));
 
-      const char* consumed_type_name = nominal_type_name(consumed_type);
-      const char* ref_type_name = nominal_type_name(ref_type);
-
-      if((consumed_type_name != NULL) && (consumed_type_name == ref_type_name))
+      if((consumed_type_def != NULL) && (consumed_type_def == ref_type_def))
       {
         ast_error(opt->check.errors, ast,
           "Cannot reference consumed field or a field of the same type after"
@@ -549,18 +547,18 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
     {
       ast_t* temp_ast = cfield;
 
-      const char* ctype_name = NULL;
+      ast_t* ctype_def = NULL;
 
       do
       {
         if(ast_id(temp_ast) == TK_THIS)
-          ctype_name = nominal_type_name(ast_type(temp_ast));
+          ctype_def = nominal_type_def(ast_type(temp_ast));
 
         temp_ast = ast_child(temp_ast);
       } while(temp_ast != NULL);
 
       // ensure we're in the same object type as original consume
-      if((ctype_name != NULL) && (ctype_name == origin_type_name))
+      if((ctype_def != NULL) && (ctype_def == origin_type_def))
       {
         const char* cname = get_multi_ref_name(cfield, opt);
 
@@ -581,7 +579,7 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
   {
     // recursive check child
     if(!verify_fun_field_not_referenced(opt, child, consume_ast,
-      origin_type_name, consumed_type, consumed_field_name,
+      origin_type_def, consumed_type_def, consumed_field_name,
       consumed_field_full_name, consume_funs_map))
       return false;
 
@@ -600,8 +598,6 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
 
   token_id tk = ast_id(ast);
 
-  // found consume; extract type/field name and check if used anywhere in
-  // function calls between here and assignment
   if(tk == TK_CONSUME)
   {
     consume_funs_t* consume_funs_map =
@@ -609,12 +605,12 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
     memset(consume_funs_map, 0, sizeof(consume_funs_t));
 
     ast_t* cfield = ast_sibling(ast_child(ast));
-    ast_t* consumed_type = ast_type(ast_child(cfield));
+    ast_t* consumed_type_def = nominal_type_def(ast_type(ast_child(cfield)));
     const char* consumed_field = ast_name(ast_sibling(ast_child(cfield)));
 
     const char* cname = get_multi_ref_name(cfield, opt);
 
-    const char* origin_type_name = ast_name(ast_child(opt->check.frame->type));
+    ast_t* origin_type_def = opt->check.frame->type;
 
     ast_t* consume_ast = ast;
 
@@ -629,7 +625,7 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
     while(ast != NULL)
     {
       if(!verify_fun_field_not_referenced(opt, ast, consume_ast,
-        origin_type_name, consumed_type, consumed_field, cname,
+        origin_type_def, consumed_type_def, consumed_field, cname,
         consume_funs_map))
       {
         consume_funs_destroy(consume_funs_map);
