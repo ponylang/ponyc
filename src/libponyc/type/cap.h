@@ -47,10 +47,13 @@ bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
 /**
  * Every possible instantiation of the left side is locally compatible with
  * every possible instantiation of the right side. This relationship is
- * symmetric.
+ * symmetric. When allow_ephemeral is false, returns false if either side has
+ * an ephemeral capability after normalization (iso^, trn^, #send^, or #any^),
+ * even against tag. When allow_ephemeral is true, ephemeral modifiers do not
+ * affect compatibility.
  */
 bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
-  token_id right_cap, token_id right_eph);
+  token_id right_cap, token_id right_eph, bool allow_ephemeral);
 
 /**
  * Get the capability ast for a nominal type or type parameter reference.

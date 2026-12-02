@@ -1817,3 +1817,108 @@ TEST_F(SubTypeTest, TupleUnionExpansionExceedsLimit)
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
+
+
+TEST_F(SubTypeTest, ViewpointReifyDoesNotClobberConcretizedTypeParam)
+{
+  const char* src =
+    "trait I[T: I[T] #read]\n"
+    "  fun box get(): this->T\n"
+    "class C is I[C]\n"
+    "  fun box get(): this->C => this\n"
+    "primitive P\n"
+    "  fun test[T: I[T] #read](f: {(): T} val) =>\n"
+    "    let v = recover val f() end\n"
+    "    let y: T = v.get()\n";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(SubTypeTest, ViewpointReifyDoesNotClobberConcretizedTypeParamContravariant)
+{
+  const char* src =
+    "trait I[T: I[T] #read]\n"
+    "  fun box put(x: this->T) => None\n"
+    "primitive P\n"
+    "  fun test[T: I[T] #read](f: {(): T} val, y: T) =>\n"
+    "    let v = recover val f() end\n"
+    "    v.put(y)\n";
+
+  const char* errs[] = {
+    "argument not assignable to parameter",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(SubTypeTest, ViewpointReifyPreservesIftypeNarrowedConstraint)
+{
+  const char* src =
+    "trait A\n"
+    "class Box[T: Any #read]\n"
+    "  fun box get(): this->T ? => error\n"
+    "primitive P\n"
+    "  fun test[T: Any #read](b: Box[T] box): A box ? =>\n"
+    "    iftype T <: A #read then\n"
+    "      b.get()?\n"
+    "    else\n"
+    "      error\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubTypeTest, ViewpointReifySendAliasedTypeArgDoesNotSmear)
+{
+  // Instantiating Dummy with T! places T! ahead of T in AST order; reification
+  // must apply each occurrence's own modifier, not apply ! to the unaliased T.
+  const char* src =
+    "class C[Dummy: Any #send, T: Any #send]\n"
+    "  fun box check(v: this->T) => None\n"
+    "primitive P\n"
+    "  fun bad[T: Any #send](c: C[T!, T] trn, x: T!) =>\n"
+    "    c.check(x)\n";
+
+  const char* errs[] = {
+    "argument not assignable to parameter",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(SubTypeTest, ViewpointReifyEphemeralTypeArgDoesNotSmear)
+{
+  // Instantiating Dummy with T^ places T^ ahead of T in AST order; reification
+  // must not apply ^ to the unaliased RHS T in C[T^, T] trn->T.
+  const char* src =
+    "class C[Dummy: Any #send, T: Any #send]\n"
+    "  fun box get(): this->T ? => error\n"
+    "primitive P\n"
+    "  fun bad[T: Any #send](c: C[T^, T] trn): T^ ? =>\n"
+    "    c.get()?\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(SubTypeTest, ViewpointUpperNestedArrowTagLhsRejected)
+{
+  const char* src =
+    "trait B\n"
+    "primitive P\n"
+    "  fun bad[U: Any tag, T: B iso](x: U->trn->T): B tag =>\n"
+    "    x\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}

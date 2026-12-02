@@ -23,13 +23,6 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
 
 /**
- * Replace all instances of target with some type. The target must either be
- * `this` or a typeparamref.
- */
-ast_t* viewpoint_replace(ast_t* ast, ast_t* target, ast_t* with,
-  bool duplicate, pass_opt_t* opt);
-
-/**
  * Replace all instances of `this` with some type.
  */
 ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate,
@@ -44,15 +37,18 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt);
 
 /**
- * Returns a tuple of type reified with every possible instantiation of
- * `this`. If `this` doesn't appear in type, this returns NULL.
+ * Reifies the first `this` or generic type parameter in an arrow type into a
+ * tuple of types. Returns NULL if no element in the arrow needs reification.
+ * The caller is responsible for freeing the returned tuple.
  */
-ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt);
+ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt);
 
 /**
- * Reifies a pair of arrow types into tuples. Returns true if r_a and r_b are
- * set to new reified tuples. Returns false if no further pairwise reification
- * is possible. The caller is responsible for freeing *r_a and *r_b.
+ * Reifies a pair of arrow types into tuples by scanning `a` for the first
+ * `this` or generic type parameter and applying that expansion to both `a` and
+ * `b`. Returns true if r_a and r_b are set to new reified tuples, or false if
+ * `a` has no reifiable elements. The caller is responsible for freeing *r_a
+ * and *r_b.
  */
 bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
   pass_opt_t* opt);

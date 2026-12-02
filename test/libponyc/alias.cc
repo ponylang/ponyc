@@ -2,6 +2,7 @@
 #include <platform.h>
 #include <type/alias.h>
 #include <type/cap.h>
+#include <type/compattype.h>
 #include <ast/ast.h>
 
 #include "util.h"
@@ -95,4 +96,39 @@ TEST_F(AliasTest, ArrowNonSelfAliasingViewpointAliasesRight)
   DO(check_arrow_alias("a_iso", false));
   DO(check_arrow_alias("a_trn", false));
   DO(check_arrow_alias("a_ref", false));
+}
+
+
+TEST_F(AliasTest, CompatArrowTypeParamAllowEphemeral)
+{
+  const char* src =
+    "interface Test[T: Any #any, S: Any #send]\n"
+    "  fun z(t_arrow: ref->T, t_eph: T^, s_arrow: ref->S, s_eph: S^)";
+
+  TEST_COMPILE(src);
+
+  ast_t* t_arrow = type_of("t_arrow");
+  ast_t* t_eph = type_of("t_eph");
+  ast_t* s_arrow = type_of("s_arrow");
+  ast_t* s_eph = type_of("s_eph");
+
+  ASSERT_NE((void*)NULL, t_arrow);
+  ASSERT_NE((void*)NULL, t_eph);
+  ASSERT_NE((void*)NULL, s_arrow);
+  ASSERT_NE((void*)NULL, s_eph);
+
+  ASSERT_EQ(TK_ARROW, ast_id(t_arrow));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(t_eph));
+  ASSERT_EQ(TK_ARROW, ast_id(s_arrow));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(s_eph));
+
+  EXPECT_TRUE(is_compat_type(t_arrow, t_eph, true, &opt));
+  EXPECT_TRUE(is_compat_type(t_eph, t_arrow, true, &opt));
+  EXPECT_FALSE(is_compat_type(t_arrow, t_eph, false, &opt));
+  EXPECT_FALSE(is_compat_type(t_eph, t_arrow, false, &opt));
+
+  EXPECT_TRUE(is_compat_type(s_arrow, s_eph, true, &opt));
+  EXPECT_TRUE(is_compat_type(s_eph, s_arrow, true, &opt));
+  EXPECT_FALSE(is_compat_type(s_arrow, s_eph, false, &opt));
+  EXPECT_FALSE(is_compat_type(s_eph, s_arrow, false, &opt));
 }
