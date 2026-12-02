@@ -205,6 +205,59 @@ TEST_F(CodegenTest, TupleRemoveUnreachableBlock)
   TEST_COMPILE(src);
 }
 
+TEST_F(CodegenTest, TupleAssignTypeAliasUnionOfTuples)
+{
+  const char* src =
+    "type PairU is ((U32, U32) | (I32, I32))\n"
+
+    "actor Main\n"
+    "  fun mk(b: Bool): PairU =>\n"
+    "    if b then (U32(1), U32(2)) else (I32(3), I32(4)) end\n"
+
+    "  new create(env: Env) =>\n"
+    "    var a: (U32 | I32) = U32(0)\n"
+    "    var b: (U32 | I32) = U32(0)\n"
+    "    (a, b) = mk(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, TupleAssignValueUsedUnionOfTuplesWithBool)
+{
+  const char* src =
+    "class Holder\n"
+    "  var f: Bool = true\n"
+
+    "actor Main\n"
+    "  fun mk(b: Bool): ((Bool, U32) | (Bool, I32)) =>\n"
+    "    if b then (false, U32(1)) else (true, I32(2)) end\n"
+
+    "  new create(env: Env) =>\n"
+    "    let h1 = Holder\n"
+    "    let h2 = Holder\n"
+    "    var v: (U32 | I32) = U32(0)\n"
+    "    var pick = true\n"
+    "    (let old_f, let old_v) =\n"
+    "      (((if pick then h1 else h2 end).f, v) = mk(true))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, TupleAssignTypedDontCare)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun mk(b: Bool): ((U32, U32) | (I32, U32)) =>\n"
+    "    if b then (U32(1), U32(2)) else (I32(3), U32(4)) end\n"
+
+    "  new create(env: Env) =>\n"
+    "    var x: U32 = 0\n"
+    "    (let _: (U32 | None), x) = (U32(1), U32(2))\n"
+    "    (let _: ((U32 | I32), U32), x) = (mk(true), U32(5))";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(CodegenTest, RedundantUnionInForLoopIteratorValueType)
 {
   // From issue #2736

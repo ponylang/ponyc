@@ -555,25 +555,49 @@ static LLVMValueRef assign_field(compile_t* c, LLVMValueRef l_value,
   return gen_assign_cast(c, c_t->use_type, result, l_type);
 }
 
-static bool assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
-  LLVMValueRef r_value)
+static bool tuple_lhs_has_non_readable(ast_t* ast)
 {
-  // Unfold type aliases to get the actual tuple element types.
-  ast_t* iter_type = r_type;
-  ast_t* unfolded = NULL;
-
-  if(ast_id(r_type) == TK_TYPEALIASREF)
+  switch(ast_id(ast))
   {
-    unfolded = typealias_unfold(r_type);
+    case TK_SEQ:
+    case TK_TUPLE:
+    {
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(tuple_lhs_has_non_readable(child))
+          return true;
+      }
 
-    if(unfolded != NULL)
-      iter_type = unfolded;
+      return false;
+    }
+
+    case TK_DONTCARE:
+    case TK_DONTCAREREF:
+    case TK_LET:
+    case TK_VAR:
+    case TK_EMBEDREF:
+      return true;
+
+    default:
+      return false;
   }
+}
 
-  // Handle assignment for each component.
+static LLVMValueRef assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
+  LLVMValueRef r_value, LLVMTypeRef result_type)
+{
+  pony_assert(ast_id(r_type) == TK_TUPLETYPE);
+
+  LLVMValueRef tuple = (result_type != NULL) ? LLVMGetUndef(result_type) :
+    GEN_NOTNEEDED;
+  deferred_reification_t* reify = c->frame->reify;
+
+  // Update each target left-to-right in one pass so receivers run once and
+  // repeated targets return the prior write instead of a duplicate.
   ast_t* child = ast_child(left);
-  ast_t* rtype_child = ast_child(iter_type);
-  int i = 0;
+  ast_t* rtype_child = ast_child(r_type);
+  unsigned int i = 0;
 
   while(child != NULL)
   {
@@ -592,6 +616,7 @@ static bool assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
         expr = child;
         break;
 
+      case TK_DONTCARE:
       case TK_DONTCAREREF:
         // Ignore this element.
         break;
@@ -607,8 +632,25 @@ static bool assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
         "");
 
       // Recurse, assigning pairwise.
-      if(assign_rvalue(c, expr, rtype_child, rvalue_child) == NULL)
-        return false;
+      LLVMValueRef old_val = assign_rvalue(c, expr, rtype_child, rvalue_child);
+
+      if(old_val == NULL)
+        return NULL;
+
+      if(result_type != NULL)
+      {
+        pony_assert((old_val != GEN_NOVALUE) && (old_val != GEN_NOTNEEDED));
+
+        ast_t* child_type = deferred_reify(reify, ast_type(child), c->opt);
+        LLVMTypeRef elem_type = LLVMStructGetTypeAtIndex(result_type, i);
+        old_val = gen_assign_cast(c, elem_type, old_val, child_type);
+        ast_free_unattached(child_type);
+
+        if(old_val == NULL)
+          return NULL;
+
+        tuple = LLVMBuildInsertValue(c->builder, tuple, old_val, i, "");
+      }
     }
 
     i++;
@@ -617,11 +659,7 @@ static bool assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
   }
 
   pony_assert(rtype_child == NULL);
-
-  if(unfolded != NULL)
-    ast_free_unattached(unfolded);
-
-  return true;
+  return tuple;
 }
 
 static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
@@ -725,11 +763,35 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
     case TK_TUPLE:
     {
-      // If the l_value is a tuple, assemble it as the result.
-      LLVMValueRef result = gen_expr(c, left);
+      LLVMTypeRef result_type = NULL;
 
-      if(result == NULL)
-        return NULL;
+      if(!tuple_lhs_has_non_readable(left))
+      {
+        ast_t* left_type = deferred_reify(reify, ast_type(left), c->opt);
+
+        if(!contains_dontcare(left_type))
+        {
+          reach_type_t* l_t = reach_type(c->reach, left_type, c->opt);
+          pony_assert(l_t != NULL);
+          compile_type_t* c_lt = (compile_type_t*)l_t->c_type;
+          result_type = c_lt->primitive;
+          pony_assert(result_type != NULL);
+        }
+
+        ast_free_unattached(left_type);
+      }
+
+      ast_t* unfolded_r = NULL;
+
+      if(ast_id(r_type) == TK_TYPEALIASREF)
+      {
+        unfolded_r = typealias_unfold(r_type);
+
+        if(unfolded_r != NULL)
+          r_type = unfolded_r;
+      }
+
+      LLVMValueRef result;
 
       if(ast_id(r_type) == TK_UNIONTYPE)
       {
@@ -748,6 +810,14 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
         LLVMValueRef type_switch = LLVMBuildSwitch(c->builder, r_typeid,
           unreachable_block, 0);
 
+        LLVMValueRef phi = NULL;
+
+        if(result_type != NULL)
+        {
+          LLVMPositionBuilderAtEnd(c->builder, post_block);
+          phi = LLVMBuildPhi(c->builder, result_type, "");
+        }
+
         reach_type_t* sub;
         size_t si = HASHMAP_BEGIN;
 
@@ -763,11 +833,29 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
           LLVMPositionBuilderAtEnd(c->builder, sub_block);
 
           LLVMValueRef r_unbox = gen_unbox(c, sub->ast_cap, r_value);
+          LLVMValueRef sub_result = assign_tuple(c, left, sub->ast_cap,
+            r_unbox, result_type);
 
-          if(!assign_tuple(c, left, sub->ast_cap, r_unbox))
+          if(sub_result == NULL)
+          {
+            if(unfolded_r != NULL)
+              ast_free_unattached(unfolded_r);
+
             return NULL;
+          }
 
+          // Capture the current block after assign_tuple because it may split
+          // control flow (e.g. receiver control flow, unboxing, or nested
+          // union destructuring).
+          LLVMBasicBlockRef exit_block = LLVMGetInsertBlock(c->builder);
           LLVMBuildBr(c->builder, post_block);
+
+          if(phi != NULL)
+          {
+            pony_assert((sub_result != GEN_NOVALUE) &&
+              (sub_result != GEN_NOTNEEDED));
+            LLVMAddIncoming(phi, &sub_result, &exit_block, 1);
+          }
         }
 
         LLVMMoveBasicBlockAfter(unreachable_block,
@@ -777,14 +865,32 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
         LLVMMoveBasicBlockAfter(post_block, unreachable_block);
         LLVMPositionBuilderAtEnd(c->builder, post_block);
+
+        if(phi != NULL)
+        {
+          if(LLVMCountIncoming(phi) == 0)
+          {
+            LLVMInstructionEraseFromParent(phi);
+            result = LLVMGetUndef(result_type);
+          }
+          else
+          {
+            result = phi;
+          }
+        }
+        else
+        {
+          result = GEN_NOTNEEDED;
+        }
       }
       else
       {
-        if(!assign_tuple(c, left, r_type, r_value))
-          return NULL;
+        result = assign_tuple(c, left, r_type, r_value, result_type);
       }
 
-      // Return the original tuple.
+      if(unfolded_r != NULL)
+        ast_free_unattached(unfolded_r);
+
       return result;
     }
 
