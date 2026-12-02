@@ -1,18 +1,70 @@
+$ErrorActionPreference = "Stop"
+
 $version = "3.9.1"
 
-$arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-if ($arch -ieq "X64") { $zipArch = "x64" }
-elseif ($arch -ieq "Arm64") { $zipArch = "ARM64" }
-else { throw "Unsupported architecture: $arch" }
+# LibreSSL does not publish checksums for Windows zips.
+$packages = @{
+  X64 = @{
+    ZipArch = "x64"
+    Sha256 = "fb753f1b75f9a09ca2a2e46866025a58fa21109fdacfe87a7ffa38b46c44e8bd"
+  }
+  Arm64 = @{
+    ZipArch = "ARM64"
+    Sha256 = "178d1dded1bed2028fd8f65215c53ae4da697b3da036216e9a0b89786705f56a"
+  }
+}
 
-$zipName = "libressl_v${version}_windows_${zipArch}.zip"
+$arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+if (-not $packages.ContainsKey($arch)) {
+  throw "Unsupported architecture: $arch"
+}
+
+$pkg = $packages[$arch]
+$zipName = "libressl_v${version}_windows_$($pkg.ZipArch).zip"
 $url = "https://github.com/libressl/portable/releases/download/v${version}/${zipName}"
+$expectedSha256 = $pkg.Sha256
 
 $installDir = "C:\libressl"
-$tempZip = Join-Path $env:TEMP $zipName
+$tempZip = Join-Path $env:TEMP ("{0}.{1}.zip" -f [System.IO.Path]::GetFileNameWithoutExtension($zipName), [guid]::NewGuid().ToString("N"))
 
-Invoke-WebRequest $url -OutFile $tempZip
-Expand-Archive -Force -Path $tempZip -DestinationPath $installDir
+$maxAttempts = 5
+$delaySeconds = 2
 
-Add-Content $env:GITHUB_ENV "LIB=$installDir\lib;$env:LIB"
-Add-Content $env:GITHUB_ENV "OPENSSL_ROOT_DIR=$installDir"
+# Retry in a loop instead of using -MaximumRetryCount because that flag does
+# not retry non-standard CDN errors (such as HTTP 618) or SHA256 mismatches.
+for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+  Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
+  try {
+    Invoke-WebRequest -Uri $url -OutFile $tempZip -TimeoutSec 120 -ErrorAction Stop
+    $actualSha256 = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($actualSha256 -ine $expectedSha256) {
+      throw "SHA256 mismatch for ${zipName}: expected $expectedSha256, got $actualSha256"
+    }
+    break
+  } catch {
+    Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
+    $messages = [System.Collections.Generic.List[string]]::new()
+    for ($ex = $_.Exception; $null -ne $ex; $ex = $ex.InnerException) {
+      if (-not [string]::IsNullOrWhiteSpace($ex.Message)) {
+        $messages.Add($ex.Message)
+      }
+    }
+    $errDetail = $messages -join " -> "
+    if ($attempt -eq $maxAttempts) {
+      throw [System.Exception]::new("Failed to download and verify $url after $maxAttempts attempts: $errDetail", $_.Exception)
+    }
+    Write-Warning "Attempt $attempt/$maxAttempts failed for ${url}: ${errDetail}. Retrying in ${delaySeconds}s."
+    Start-Sleep -Seconds $delaySeconds
+    $delaySeconds *= 2
+  }
+}
+
+try {
+  Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+  Expand-Archive -Force -LiteralPath $tempZip -DestinationPath $installDir
+} finally {
+  Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
+}
+
+Add-Content -LiteralPath $env:GITHUB_ENV -Value "LIB=$installDir\lib;$env:LIB"
+Add-Content -LiteralPath $env:GITHUB_ENV -Value "OPENSSL_ROOT_DIR=$installDir"
