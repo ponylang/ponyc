@@ -416,7 +416,7 @@ jobs:
       - name: Install
         run: cmake --install build/build_x86-64-debug --prefix install
       - name: Upload installed ponyc
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ssl-backends-ponyc
           path: install/
@@ -452,21 +452,43 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
       - name: Download ponyc
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: ssl-backends-ponyc
           path: ponyc-installed/
-      - name: Make ponyc executable
-        run: chmod +x ponyc-installed/lib/pony/*/bin/*
+      - name: Locate and verify ponyc
+        run: |
+          set -- ponyc-installed/lib/pony/*/bin/ponyc
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "Expected exactly one ponyc binary under ponyc-installed/lib/pony/*/bin/ponyc" >&2
+            exit 1
+          fi
+          PONYC="$1"
+          if [ "$(printf '%s\n' "$PONYC" | wc -l)" -ne 1 ]; then
+            echo "Unexpected newline in ponyc path" >&2
+            exit 1
+          fi
+          bin_dir=$(dirname "$PONYC")
+          chmod +x "$bin_dir"/*
+          for tool in ponyc ponyc-compiler ponylink; do
+            if [ ! -f "$bin_dir/$tool" ] || [ ! -s "$bin_dir/$tool" ] || [ ! -x "$bin_dir/$tool" ]; then
+              echo "Expected executable not found after artifact download: $bin_dir/$tool" >&2
+              exit 1
+            fi
+          done
+          version=$("$PONYC" --version)
+          if [ -z "$version" ]; then
+            echo "ponyc --version produced no output: $PONYC" >&2
+            exit 1
+          fi
+          printf 'PONYC=%s\n' "$PONYC" >> "$GITHUB_ENV"
       - name: Compile net tests
         run: |
-          PONYC="$(find ponyc-installed/lib/pony -name ponyc -type f)"
           "$PONYC" -d ${{ matrix.ssl-flag }} -b net-tests --checktree --pic --strip packages/net/
       - name: Run net tests
         run: ./net-tests --sequential
       - name: Compile crypto tests
         run: |
-          PONYC="$(find ponyc-installed/lib/pony -name ponyc -type f)"
           "$PONYC" -d ${{ matrix.ssl-flag }} -b crypto-tests --checktree --pic --strip packages/crypto/
       - name: Run crypto tests
         run: ./crypto-tests --sequential

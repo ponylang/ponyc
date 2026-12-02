@@ -50,7 +50,7 @@ jobs:
             --cores 4 --max-jobs 1 2>&1 | tee nix-installed-checks.log
       - name: Save logs
         if: always()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: nix-package-logs
           path: |
