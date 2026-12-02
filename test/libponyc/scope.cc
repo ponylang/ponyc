@@ -437,6 +437,23 @@ TEST_F(ScopeTest, IftypeSpecDisjunctionGuard)
 }
 
 
+TEST_F(ScopeTest, IftypeSpecDisjunctionGuardMethodTypeParam)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun two[A: Any val](a: A): U8 => 0\n"
+    "  fun two[A: Any val](a: A): U8 iftype A <: U32 val or A <: U8 val => 1\n"
+    "  fun three[A: Any val](a: A): U8 => 0\n"
+    "  fun three[A: Any val](a: A): U8"
+    " iftype A <: U32 val or A <: U8 val or A <: U16 val => 1\n"
+    "  fun mixed_case[Item: Any val](a: Item): U8 => 0\n"
+    "  fun mixed_case[Item: Any val](a: Item): U8"
+    " iftype Item <: U32 val or Item <: U8 val => 1";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(ScopeTest, IftypeSpecDisjunctionDifferentParams)
 {
   const char* src =
