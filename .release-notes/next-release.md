@@ -1816,3 +1816,9 @@ Previously, `ponyc` crashed when a lambda or object literal captured a method pa
 
 `ponyc` now reports the corresponding compile error (`can't reference a parameter in a default argument`, `can't reference 'this' in a default argument`, or `can't reference 'this' in a bare method`) instead of crashing.
 
+## Fix tuple assignment duplicating iso references and double-evaluating receivers
+
+Previously, a tuple assignment read every target on the left-hand side before writing any of them, and then evaluated each target a second time to write the new values. If two targets referred to the same variable or field (such as `(y, y) = ...` or `(c1.f, c2.f) = ...` when `c1 is c2`), the assignment returned two `iso` or `trn` references to the same object, breaking reference capability safety. If a target had a receiver expression with side effects (such as `(next().f, z) = ...`), the receiver ran twice, so the assignment could read the old value from one object and write the new value to another. In addition, destructuring a type alias for a union of tuples crashed the compiler.
+
+Tuple assignments now evaluate and update each target once from left to right, returning each target's previous value in order so repeated targets do not duplicate references. Destructuring a type alias for a union of tuples now compiles instead of crashing the compiler.
+
