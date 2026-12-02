@@ -7106,6 +7106,1207 @@ TEST_F(VerifyTest, MethodGroupLocalGuardOnClassTypeParamNotShadowing)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, MethodGroupGuardSubjectCrossPackageSameNameNotShadowed)
+{
+  const char* other =
+    "trait I\n"
+    "class Foo is I\n";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Foo\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: other.I\n"
+    "  fun foo(): U32 iftype B <: other.I\n"
+
+    "trait T2 is T1[Foo, other.Foo]\n";
+
+  add_module("other", other);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectCrossPackageSameTypeShadowed)
+{
+  const char* other =
+    "trait I\n"
+    "class Foo is I\n";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: other.I\n"
+    "  fun foo(): U32 iftype B <: other.I\n"
+
+    "trait T2 is T1[other.Foo, other.Foo]\n";
+
+  add_module("other", other);
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectDifferentTypeArgsNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: Box[String]\n"
+    "  fun foo(): U32 iftype B <: Box[String]\n"
+
+    "trait T2 is T1[Box[U32], Box[String]]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectDifferentCapsNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: Foo val\n"
+    "  fun foo(): U32 iftype B <: Foo val\n"
+
+    "trait T2 is T1[Foo ref, Foo val]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectDifferentEphemeralityNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: Foo iso^\n"
+    "  fun foo(): U32 iftype B <: Foo iso^\n"
+
+    "trait T2 is T1[Foo iso, Foo iso^]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectClassTypeParamEphemeralNotShadowed)
+{
+  const char* src =
+    "class C[A: Any iso]\n"
+    "  fun foo(): U32 => 0\n"
+    "  fun foo(): U32 iftype A <: Any iso^ => 1\n"
+    "  fun foo(): U32 iftype A^ <: Any iso^ => 2\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectClassTypeParamAliasedNotShadowed)
+{
+  const char* src =
+    "class C[A: Any iso]\n"
+    "  fun foo(): U32 => 0\n"
+    "  fun foo(): U32 iftype A <: Any tag => 1\n"
+    "  fun foo(): U32 iftype A! <: Any tag => 2\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectMethodTypeParamEphemeralNotShadowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun foo[X: Any iso](): U32 => 0\n"
+    "  fun foo[X: Any iso](): U32 iftype X <: Any iso^ => 1\n"
+    "  fun foo[X: Any iso](): U32 iftype X^ <: Any iso^ => 2\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectMethodTypeParamEphemeralShadowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun foo[X: Any iso](): U32 => 0\n"
+    "  fun foo[X: Any iso](): U32 iftype X^ <: Any iso^ => 1\n"
+    "  fun foo[Y: Any iso](): U32 iftype Y^ <: Any iso^ => 2\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectClassTypeParamNarrowedCapsShadowed)
+{
+  const char* src =
+    "class C[A]\n"
+    "  fun foo(): U32 => 0\n"
+    "  fun foo(): U32 iftype A <: (Any ref | Any val) => 1\n"
+    "  fun foo(): U32 iftype A <: U32 val => 2\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectNarrowedTypeParamVsFinalNotShadowed)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U32 val => 1\n"
+
+    "class C[B: Any val] is T[U32 val]\n"
+    "  fun f(): U8 iftype B <: U32 val => 2\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasVsNominalShadowed)
+{
+  const char* src =
+    "class Foo\n"
+    "type MyFoo is Foo\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: Foo\n"
+    "  fun foo(): U32 iftype B <: Foo\n"
+
+    "trait T2 is T1[MyFoo, Foo]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasToTypeParamShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: (Any ref | Any val)\n"
+    "  fun foo(): U32 iftype Q <: U32 val\n"
+
+    "trait T2[A] is T1[Id[A], A]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasCapOverrideNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any tag\n"
+    "  fun foo(): U32 iftype Q <: Any tag\n"
+
+    "trait T2[A] is T1[A, Id[A] tag]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectTypeAliasCapOverrideAndNarrowedShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q, R]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any tag\n"
+    "  fun foo(): U32 iftype Q <: Any tag and R <: U32 val\n"
+
+    "trait T2[A] is T1[Id[A] tag, Id[A] tag, A]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectTypeAliasCapOverrideVsAliasedNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso\n"
+    "  fun foo(): U32 iftype Q <: Any iso\n"
+
+    "trait T2[A: Any iso] is T1[Id[A] tag, A!]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectTupleAliasVsTypeParamTupleNotShadowed)
+{
+  const char* src =
+    "type Pair is (U32 val, String val)\n"
+
+    "trait T[X, S]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: S => 1\n"
+
+    "class C[A: Any val, B: Any val] is T[Pair, (U32 val, String val)]\n"
+    "  fun f(): U8 iftype (A, B) <: (U32 val, String val) => 2\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectClosedUnionShadowed)
+{
+  const char* src =
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: (U32 | String)\n"
+    "  fun foo(): U32 iftype B <: (U32 | String)\n"
+
+    "trait T2 is T1[(U32 | String), (String | U32)]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectClosedIsectSubcapNotShadowed)
+{
+  const char* src =
+    "trait I1\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: Any box\n"
+    "  fun foo(): U32 iftype B <: Any box\n"
+
+    "trait T2 is T1[I1 ref, (I1 ref & I1 box)]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectClosedIsectShadowed)
+{
+  const char* src =
+    "trait I1\n"
+    "trait I2\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: (I1 & I2)\n"
+    "  fun foo(): U32 iftype B <: (I1 & I2)\n"
+
+    "trait T2 is T1[(I1 & I2), (I2 & I1)]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectCompoundAndNarrowedTypeParamShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+
+    "trait T1[X, Y, Z]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype X <: Any\n"
+    "  fun foo(): U32 iftype Z <: Any and Y <: U32 val\n"
+
+    "trait T2[A] is T1[Box[A], A, Box[A]]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectObjectLiteralCapturedTypeParamNotShadowed)
+{
+  const char* src =
+    "class Outer\n"
+    "  fun outer[X: Any val](): Any =>\n"
+    "    object\n"
+    "      fun foo[Y: Any val](): U8 => 0\n"
+    "      fun foo[Y: Any val](): U8 iftype X <: U32 val => 1\n"
+    "      fun foo[Y: Any val](): U8 iftype Y <: U32 val => 2\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenNominalDistinctFinalParamsNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box[V]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Box[Foo iso^]\n"
+    "  fun foo(): U32 iftype Q <: Box[Foo iso^]\n"
+
+    "trait T2[A: Foo iso, B: Foo iso] is T1[Box[A], Box[B]]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenNominalAliasCapVsAliasedNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class Box[V]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Box[Any iso]\n"
+    "  fun foo(): U32 iftype Q <: Box[Any iso]\n"
+
+    "trait T2[A: Any iso] is T1[Box[Id[A] tag], Box[A!]]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenNominalDifferentCapsNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any val\n"
+    "  fun foo(): U32 iftype Q <: Any val\n"
+
+    "trait T2[A] is T1[Box[A] ref, Box[A] val]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenNominalDifferentEphNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso^\n"
+    "  fun foo(): U32 iftype Q <: Any iso^\n"
+
+    "trait T2[A] is T1[Box[A] iso, Box[A] iso^]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenNominalAliasedCapShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any tag\n"
+    "  fun foo(): U32 iftype Q <: Any tag\n"
+
+    "trait T2[A] is T1[Box[A] iso!, Box[A] tag]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenUnionShadowed)
+{
+  const char* src =
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[(A | U32), (U32 | A)]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenUnionDistinctFinalParamsNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: (Foo val | U32)\n"
+    "  fun foo(): U32 iftype Q <: (Foo val | U32)\n"
+
+    "trait T2[A: Foo #any, B: Foo #any] is T1[(A | U32), (B | U32)]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenIsectShadowed)
+{
+  const char* src =
+    "trait I1\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: I1\n"
+    "  fun foo(): U32 iftype Q <: I1\n"
+
+    "trait T2[A] is T1[(A & I1), (I1 & A)]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenIsectDistinctFinalParamsNotShadowed)
+{
+  const char* src =
+    "trait I1\n"
+    "class Foo\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: I1\n"
+    "  fun foo(): U32 iftype Q <: I1\n"
+
+    "trait T2[A: Foo #any, B: Foo #any] is T1[(A & I1), (B & I1)]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenArrowCapLeftShadowed)
+{
+  const char* src =
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any box\n"
+    "  fun foo(): U32 iftype Q <: Any box\n"
+
+    "trait T2[A] is T1[box->A, box->A]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenArrowCapLeftDifferentNotShadowed)
+{
+  const char* src =
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any box\n"
+    "  fun foo(): U32 iftype Q <: Any box\n"
+
+    "trait T2[A] is T1[box->A, iso->A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenArrowTypeParamLeftShadowed)
+{
+  const char* src =
+    "class Bar\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Bar val\n"
+    "  fun foo(): U32 iftype Q <: Bar val\n"
+
+    "trait T2[A: Any #read] is T1[A->Bar ref, A->Bar ref]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenArrowTypeParamLeftDifferentNotShadowed)
+{
+  const char* src =
+    "class Bar\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Bar val\n"
+    "  fun foo(): U32 iftype Q <: Bar val\n"
+
+    "trait T2[A: Any #read, B: Any #read] is T1[A->Bar ref, B->Bar ref]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectRecursiveGenericAliasEqualShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+    "type Tree[T] is (T | Box[Tree[T]])\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[Tree[A], Tree[A]]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectRecursiveGenericAliasDistinctNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+    "type Tree[T] is (Box[Tree[T]] | T)\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A, B] is T1[Tree[A], Tree[B]]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectDriftingGenericAliasTerminates)
+{
+  const char* src =
+    "interface I[V: Any #any]\n"
+    "type Grow[T: Any #any] is (T | I[Grow[I[T]]])\n"
+
+    "trait T1[P: Any #any, Q: Any #any]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A: Any #any, B: Any #any] is T1[Grow[A], Grow[B]]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectDriftingGenericAliasEqualShadowed)
+{
+  const char* src =
+    "interface I[V: Any #any]\n"
+    "type Grow[T: Any #any] is (T | I[Grow[I[T]]])\n"
+
+    "trait T1[P: Any #any, Q: Any #any]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A: Any #any] is T1[Grow[A], Grow[A]]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectRecursiveAliasDiffCapNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+    "type A1[T] is (T | Box[A1[T] ref])\n"
+    "type A2[T] is (T | Box[A2[T] val])\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[A1[A] ref, A2[A] ref]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectRecursiveAliasDiffEphNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+    "type E1[T] is (T | Box[E1[T] iso])\n"
+    "type E2[T] is (T | Box[E2[T] iso^])\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[E1[A] iso, E2[A] iso]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectMethodTypeParamNarrowedClassConstraintShadowed)
+{
+  const char* src =
+    "class C[A: Any #read]\n"
+    "  fun foo[X: (A | U32 val)](): U32 => 0\n"
+    "  fun foo[X: (A | U32 val)](): U32 iftype X <: Any val => 1\n"
+    "  fun foo[X: (A | U32 val)](): U32\n"
+    "    iftype A <: U32 val and X <: Any val => 2\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenTupleAliasShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U8 => 0\n"
+    "  fun foo(): U8 iftype (P, Q) <: (U32 val, String val) => 1\n"
+
+    "class C[A: Any val, B: Any val] is T1[Id[A], B]\n"
+    "  fun foo(): U8 iftype (A, B) <: ((U32 val | U16 val), String val) => 2\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenTupleEphemeralNotShadowed)
+{
+  const char* src =
+    "class C[A: Any iso, B: Any val]\n"
+    "  fun foo(): U8 => 0\n"
+    "  fun foo(): U8 iftype (A, B) <: (Any iso^, U32 val) => 1\n"
+    "  fun foo(): U8 iftype (A^, B) <: (Any iso^, U32 val) => 2\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenTupleArityMismatchNotShadowed)
+{
+  const char* src =
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A, B] is T1[(A, B), (A, B, U32)]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasAliasedVsParamNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any tag\n"
+    "  fun foo(): U32 iftype Q <: Any tag\n"
+
+    "trait T2[A] is T1[A!, Id[A]!]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasEphVsParamNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso^\n"
+    "  fun foo(): U32 iftype Q <: Any iso^\n"
+
+    "trait T2[A] is T1[A^, Id[A]^]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapMatchesBoundNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any box\n"
+    "  fun foo(): U32 iftype Q <: Any box\n"
+
+    "trait T2[A: Any box] is T1[Id[A] box, A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasCapMatchesAliasedBoundNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso\n"
+    "  fun foo(): U32 iftype Q <: Any iso\n"
+
+    "trait T2[A: Any iso, B: A!] is T1[Id[B] tag, B]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasBodyAliasedNotShadowed)
+{
+  const char* src =
+    "type Aliased[X] is X!\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso\n"
+    "  fun foo(): U32 iftype Q <: Any iso\n"
+
+    "trait T2[A: Any iso, B: A!] is T1[Aliased[B], B]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenChainedAliasCapNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type TagId[X] is Id[X] tag\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any tag\n"
+    "  fun foo(): U32 iftype Q <: Any tag\n"
+
+    "trait T2[A: Any tag] is T1[TagId[A], A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenChainedAliasBodyAliasedNotShadowed)
+{
+  const char* src =
+    "type Aliased[X] is X!\n"
+    "type OuterAliased[X] is Aliased[X]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso\n"
+    "  fun foo(): U32 iftype Q <: Any iso\n"
+
+    "trait T2[A: Any iso, B: A!] is T1[OuterAliased[B], B]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasBodyAliasedEqualShadowed)
+{
+  const char* src =
+    "type Aliased[X] is X!\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso\n"
+    "  fun foo(): U32 iftype Q <: Any iso\n"
+
+    "trait T2[A: Any iso] is T1[Aliased[A], Aliased[A]]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasDiffCapNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[Id[A] ref, Id[A] val]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasDiffEphNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[Id[A] iso, Id[A] iso^]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenUnionAliasedMembersShadowed)
+{
+  const char* src =
+    "type Pair[T] is (T | U32)\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[(Pair[A] | String), (A | U32 | String)]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenIsectAliasedMembersShadowed)
+{
+  const char* src =
+    "trait I1\n"
+    "trait I2\n"
+    "type Both[T] is (T & I1)\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: I1\n"
+    "  fun foo(): U32 iftype Q <: I1\n"
+
+    "trait T2[A] is T1[(Both[A] & I2), (A & I1 & I2)]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenNominalCrossPackageNotShadowed)
+{
+  const char* other =
+    "class Box[V]\n";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Box[V]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[Box[A], other.Box[A]]\n";
+
+  add_module("other", other);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectClosedReverseEphNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+
+    "trait T1[A, B]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype A <: Foo iso^\n"
+    "  fun foo(): U32 iftype B <: Foo iso^\n"
+
+    "trait T2 is T1[Foo iso^, Foo iso]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenNominalReverseEphNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso^\n"
+    "  fun foo(): U32 iftype Q <: Any iso^\n"
+
+    "trait T2[A] is T1[Box[A] iso^, Box[A] iso]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenUnionSubsetNotShadowed)
+{
+  const char* src =
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[(A | U32), (A | U32 | String)]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenArrowRhsDifferentNotShadowed)
+{
+  const char* src =
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any box\n"
+    "  fun foo(): U32 iftype Q <: Any box\n"
+
+    "trait T2[A, B] is T1[box->A, box->B]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectRecursiveAliasNestedNominalCapNotShadowed)
+{
+  const char* src =
+    "class Box[V]\n"
+    "type S1[T, U] is (U | Box[S1[T, Box[T] ref]])\n"
+    "type S2[T, U] is (U | Box[S2[T, Box[T] val]])\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[S1[A, Box[A] ref], S2[A, Box[A] ref]]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasArrowCapOverrideArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type View[X] is box->X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any val\n"
+    "  fun foo(): U32 iftype Q <: Any val\n"
+
+    "trait T2[A: Any box] is T1[View[Id[A] box], box->A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasUnionCapOverrideArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Pair[X, Y] is (X | Y)\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any val\n"
+    "  fun foo(): U32 iftype Q <: Any val\n"
+
+    "trait T2[A: Any box] is T1[Pair[A, Id[A] box], A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasUnionNestedBlockedAliasNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type BoxId[X] is Id[X] box\n"
+    "type Pair[X] is (X | BoxId[X])\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any val\n"
+    "  fun foo(): U32 iftype Q <: Any val\n"
+
+    "trait T2[A: Any box] is T1[Pair[A], A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasArrowAliasedBodyArgNotShadowed)
+{
+  const char* src =
+    "type Aliased[X] is X!\n"
+    "type RefView[X] is ref->X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso\n"
+    "  fun foo(): U32 iftype Q <: Any iso\n"
+
+    "trait T2[A: Any iso, B: A!] is T1[RefView[Aliased[B]], ref->B]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasParamBodyBlockedArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Wrap[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any val\n"
+    "  fun foo(): U32 iftype Q <: Any val\n"
+
+    "trait T2[A: Any box] is T1[Wrap[Id[A] box], A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasParamBodyAliasedArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Aliased[X] is X!\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso\n"
+    "  fun foo(): U32 iftype Q <: Any iso\n"
+
+    "trait T2[A: Any iso, B: A!] is T1[Id[Aliased[B]], B]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasArrowTupleBlockedArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Tup[X] is (X, U32)\n"
+    "type View[X] is box->X\n"
+
+    "trait T1[P, Q, S]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: S\n"
+    "  fun foo(): U32 iftype Q <: S\n"
+
+    "trait T2[A: Any box] is\n"
+    "  T1[View[Tup[Id[A] box]], (box->A, U32), (Any val, U32)]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasArrowTupleNestedBlockedNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type BoxId[X] is Id[X] box\n"
+    "type Tup[X] is (BoxId[X], U32)\n"
+    "type View[X] is box->X\n"
+
+    "trait T1[P, Q, S]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: S\n"
+    "  fun foo(): U32 iftype Q <: S\n"
+
+    "trait T2[A: Any box] is\n"
+    "  T1[View[Tup[A]], (box->A, U32), (Any val, U32)]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasSelfNestedUnionShadowed)
+{
+  const char* src =
+    "type Maybe[X] is (X | None)\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[Maybe[Maybe[A]], (A | None)]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasNestedIdShadowed)
+{
+  const char* src =
+    "type Id1[X] is X\n"
+    "type Id2[X] is X\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any\n"
+    "  fun foo(): U32 iftype Q <: Any\n"
+
+    "trait T2[A] is T1[Id1[Id2[A]], A]\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowLhsBoxNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+    "type View[L] is L->Foo ref\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Foo val\n"
+    "  fun foo(): U32 iftype Q <: Foo val\n"
+
+    "trait T2[A: Any box] is T1[Foo box, View[A]]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowLhsRefNotShadowed)
+{
+  const char* src =
+    "type View[L, R] is L->R\n"
+
+    "trait T1[P, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any iso^\n"
+    "  fun foo(): U32 iftype Q <: Any iso^\n"
+
+    "trait T2[A: Any ref, B] is T1[B, View[A, B]]\n";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverFirstSafeSecondUnsafe)
 {
   const char* src =
