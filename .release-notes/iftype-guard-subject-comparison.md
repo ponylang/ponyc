@@ -1,0 +1,5 @@
+## Fix unreachable specialization check for `iftype` guards
+
+Previously, the compiler could report a false `specialization is unreachable because a previous guard matches all the same types` error on `iftype` method specializations. This happened when a type inherited a generic trait and passed type arguments differing only by package, nested type arguments, capability, or ephemerality (such as `Foo` vs `other.Foo`, `Box[U32]` vs `Box[String]`, `Foo ref` vs `Foo val`, or `Foo iso` vs `Foo iso^`). The same false error happened when guards on a type parameter differed only by ephemerality or aliasing (such as `A` vs `A^` or `A` vs `A!`). Conversely, the compiler did not reject unreachable specializations when inherited guard subjects used type aliases, unions, intersections, or viewpoints (such as `MyFoo` vs `Foo`, or `(U32 | String)` vs `(String | U32)`).
+
+The compiler now compares full guard subject types, including package identity, type arguments, capabilities, ephemerality, aliasing, type aliases, unions, intersections, and viewpoints. Distinct specializations now compile, and the compiler rejects unreachable specializations with equivalent guard subjects.
