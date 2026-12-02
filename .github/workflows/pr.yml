@@ -273,6 +273,7 @@ jobs:
           python .ci-scripts/libs-cache/pr_libs_cache.py $bc --platform windows-2025-vs2026 --tag "$env:LIBS_TAG" '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
       - name: Build
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cmake --preset windows-x86-64
           cmake --build --preset windows-x86-64-debug
           cmake --build --preset windows-x86-64-debug --target pony-compiler-tests
@@ -365,6 +366,7 @@ jobs:
           python .ci-scripts/libs-cache/pr_libs_cache.py $bc --platform windows-2025-vs2026 --tag "$env:LIBS_TAG" '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
       - name: Build
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cmake --preset windows-x86-64
           cmake --build --preset windows-x86-64-debug
           cmake --build --preset windows-x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
