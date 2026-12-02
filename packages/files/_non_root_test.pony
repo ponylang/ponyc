@@ -67,15 +67,24 @@ actor \nodoc\ Main is TestList
     test(_TestPathToOs)
     test(_TestPathVolume)
     test(_TestPathVolumeRejectTraversal)
+    test(_TestRemoveNeedsFileLookup)
+    test(_TestRemoveNeedsFileRead)
+    test(_TestRemoveNeedsFileStat)
     test(_TestWalk)
 
     // Tests below exclude windows and are listed alphabetically
     ifdef not windows then
+      test(_TestDirectoryRemoveNested)
+      test(_TestDirectoryRemoveSelf)
+      test(_TestDirectoryRemoveTrailingSlashLink)
       test(_TestFileCreateDirNotWriteable)
       test(_TestFileOpenInDirNotWriteable)
       test(_TestFileOpenPermissionDenied)
       test(_TestMkdtempDirNotWriteable)
       test(_TestPathRoot)
+      test(_TestRemoveDepthLimit)
+      test(_TestRemoveDoesNotFollowSymlinkInTree)
+      test(_TestRemoveSymlinkToDirectory)
       test(_TestSymlink)
     end
 
@@ -1797,4 +1806,248 @@ class \nodoc\ iso _TestPathCleanRootedNoDotDot is Property[String]
           "cleaned rooted path ends with /..: " + cleaned +
             " (from: " + sample + ")")
       end
+    end
+
+primitive \nodoc\ _RemoveHelper
+  fun present(fp: FilePath): Bool =>
+    """
+    Whether anything, including a broken symlink, is at `fp`.
+    """
+    try
+      FileInfo(fp)?
+      true
+    else
+      false
+    end
+
+  fun write(dir: FilePath, name: String): FilePath ? =>
+    let fp = dir.join(name)?
+    match CreateFile(fp)
+    | let f: File =>
+      f.print("keep")
+      f.dispose()
+    else
+      error
+    end
+    fp
+
+  fun caps_without(flag: (FileLookup | FileRead | FileStat)): FileCaps val =>
+    recover val FileCaps .> all() .> unset(flag) end
+
+  fun chain(top: FilePath, levels: USize): FilePath ? =>
+    """
+    Make `levels` nested directories named `d` under `top` and return the
+    deepest one.
+    """
+    var p = top
+    var i: USize = 0
+    while i < levels do
+      p = p.join("d")?
+      i = i + 1
+    end
+    if not p.mkdir() then error end
+    p
+
+class \nodoc\ iso _TestRemoveDoesNotFollowSymlinkInTree is UnitTest
+  """
+  A tree that holds a symlink to another directory: removing the tree removes
+  the link, not the files in the directory it points to.
+  """
+  fun name(): String => "files/FilePath.remove-symlink-in-tree"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-tree")?
+    try
+      let target = top.join("target")?
+      h.assert_true(target.mkdir())
+      let kept = _RemoveHelper.write(target, "kept")?
+
+      for use_directory in [false; true].values() do
+        let root = top.join("root")?
+        h.assert_true(root.mkdir())
+        _RemoveHelper.write(root, "file")?
+        let sub = root.join("sub")?
+        h.assert_true(sub.mkdir())
+        _RemoveHelper.write(sub, "file")?
+        h.assert_true(target.symlink(root.join("link")?))
+
+        if use_directory then
+          h.assert_true(Directory(top)?.remove("root"))
+        else
+          h.assert_true(root.remove())
+        end
+
+        h.assert_false(root.exists())
+        h.assert_true(kept.exists())
+      end
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestRemoveSymlinkToDirectory is UnitTest
+  fun name(): String => "files/FilePath.remove-symlink-to-directory"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-link")?
+    try
+      let target = top.join("target")?
+      h.assert_true(target.mkdir())
+      let kept = _RemoveHelper.write(target, "kept")?
+      let link = top.join("link")?
+      h.assert_true(target.symlink(link))
+
+      h.assert_true(link.remove())
+      h.assert_false(_RemoveHelper.present(link))
+      h.assert_true(kept.exists())
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestDirectoryRemoveTrailingSlashLink is UnitTest
+  """
+  `remove("link/")` removes the link. A trailing slash makes an open follow a
+  symlink, so the name must come from the cleaned path.
+  """
+  fun name(): String => "files/Directory.remove-trailing-slash-link"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-slash")?
+    try
+      let target = top.join("target")?
+      h.assert_true(target.mkdir())
+      let kept = _RemoveHelper.write(target, "kept")?
+      let link = top.join("link")?
+      h.assert_true(target.symlink(link))
+
+      h.assert_true(Directory(top)?.remove("link/"))
+      h.assert_false(_RemoveHelper.present(link))
+      h.assert_true(kept.exists())
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestDirectoryRemoveNested is UnitTest
+  """
+  A target with more than one component removes only its last component and
+  what is under it.
+  """
+  fun name(): String => "files/Directory.remove-nested"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-nested")?
+    try
+      let a = top.join("a")?
+      let b = a.join("b")?
+      h.assert_true(b.mkdir())
+      _RemoveHelper.write(b, "file")?
+      let kept = _RemoveHelper.write(a, "kept")?
+
+      h.assert_true(Directory(top)?.remove("a/b"))
+      h.assert_false(_RemoveHelper.present(b))
+      h.assert_true(kept.exists())
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestDirectoryRemoveSelf is UnitTest
+  fun name(): String => "files/Directory.remove-self"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-self")?
+    try
+      let kept = _RemoveHelper.write(top, "kept")?
+      h.assert_false(Directory(top)?.remove("."))
+      h.assert_true(kept.exists())
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestRemoveNeedsFileStat is UnitTest
+  fun name(): String => "files/FilePath.remove-needs-FileStat"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-stat")?
+    try
+      let file = _RemoveHelper.write(top, "file")?
+      let caps = _RemoveHelper.caps_without(FileStat)
+      let limited = FilePath(FileAuth(h.env.root), file.path, caps)
+      h.assert_false(limited.remove())
+      h.assert_true(file.exists())
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestRemoveNeedsFileLookup is UnitTest
+  fun name(): String => "files/FilePath.remove-needs-FileLookup"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-lookup")?
+    try
+      let dir = top.join("dir")?
+      h.assert_true(dir.mkdir())
+      let file = _RemoveHelper.write(dir, "file")?
+      let caps = _RemoveHelper.caps_without(FileLookup)
+      let limited = FilePath(FileAuth(h.env.root), dir.path, caps)
+      h.assert_false(limited.remove())
+      h.assert_true(file.exists())
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestRemoveNeedsFileRead is UnitTest
+  """
+  Without `FileRead`, a directory can't be listed, so it isn't removed, but a
+  file still is.
+  """
+  fun name(): String => "files/FilePath.remove-needs-FileRead"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-read")?
+    try
+      let caps = _RemoveHelper.caps_without(FileRead)
+      let dir = top.join("dir")?
+      h.assert_true(dir.mkdir())
+      let in_dir = _RemoveHelper.write(dir, "file")?
+      h.assert_false(FilePath(FileAuth(h.env.root), dir.path, caps).remove())
+      h.assert_true(in_dir.exists())
+
+      let file = _RemoveHelper.write(top, "file")?
+      h.assert_true(FilePath(FileAuth(h.env.root), file.path, caps).remove())
+      h.assert_false(file.exists())
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestRemoveDepthLimit is UnitTest
+  """
+  A directory 127 levels below the removed path is removed; one 128 levels
+  below isn't, and `remove` returns false.
+  """
+  fun name(): String => "files/FilePath.remove-depth-limit"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-depth")?
+    try
+      let shallow = top.join("shallow")?
+      _RemoveHelper.write(_RemoveHelper.chain(shallow, 127)?, "file")?
+      h.assert_true(shallow.remove())
+      h.assert_false(shallow.exists())
+
+      let deep = top.join("deep")?
+      let deepest = _RemoveHelper.chain(deep, 128)?
+      let file = _RemoveHelper.write(deepest, "file")?
+      h.assert_false(deep.remove())
+      h.assert_true(file.exists())
+
+      // Clean up from partway down, then from the top.
+      var middle = deep
+      var i: USize = 0
+      while i < 64 do
+        middle = middle.join("d")?
+        i = i + 1
+      end
+      h.assert_true(middle.remove())
+      h.assert_true(deep.remove())
+    then
+      top.remove()
     end
