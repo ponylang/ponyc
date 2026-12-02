@@ -5,6 +5,8 @@ use @ponyint_wnohang[I32]() if posix
 use @ponyint_pidfd_open[I32](pid: I32) if linux
 use @ponyint_child_fd_limit[I32]()
 use @ponyint_child_close_fds[I32](err_fd: U32, fd_limit: I32)
+use @ponyint_child_dup_std_fds[I32](in_fd: U32, out_fd: U32, err_out_fd: U32,
+  err_pipe: U32)
 use @ponyint_win_process_create[USize](appname: Pointer[U8] tag,
   cmdline: Pointer[U8] tag, environ: Pointer[U8] tag, wdir: Pointer[U8] tag,
   stdin_fd: U32, stdout_fd: U32, stderr_fd: U32,
@@ -15,7 +17,6 @@ use @execve[I32](path: Pointer[U8] tag, argp: Pointer[Pointer[U8] tag] tag,
   envp: Pointer[Pointer[U8] tag] tag)
 use @fork[I32]()
 use @chdir[I32](path: Pointer[U8] tag)
-use @dup2[I32](fildes: U32, fildes2: U32)
 use @write[ISize](fd: U32, buf: Pointer[U8] tag, size: USize)
 use @kill[I32](pid_t: I32, sig: U32)
 use @waitpid[I32](pid: I32, stat_loc: Pointer[I32] tag, opts: I32)
@@ -37,15 +38,6 @@ primitive _ERRORDIRECTORY
     The directory name is invalid.
     """
     267 // 0x10B
-
-primitive _STDINFILENO
-  fun apply(): U32 => 0
-
-primitive _STDOUTFILENO
-  fun apply(): U32 => 1
-
-primitive _STDERRFILENO
-  fun apply(): U32 => 2
 
 // Operation not permitted
 primitive _EPERM
@@ -286,11 +278,17 @@ class _ProcessPosix is _Process
     stack of the calling process are overwritten by that of the program
     loaded. The program inherits only STDIN, STDOUT and STDERR.
     """
-    _dup2(stdin_far_fd, _STDINFILENO())   // redirect stdin
-    _dup2(stdout_far_fd, _STDOUTFILENO()) // redirect stdout
-    _dup2(stderr_far_fd, _STDERRFILENO()) // redirect stderr
+    let err_fd =
+      @ponyint_child_dup_std_fds(
+        stdin_far_fd,
+        stdout_far_fd,
+        stderr_far_fd,
+        err_far_fd)
+    if err_fd < 0 then
+      @_exit(I32(-1))
+    end
 
-    if @ponyint_child_close_fds(err_far_fd, fd_limit) < 0 then
+    if @ponyint_child_close_fds(err_fd.u32(), fd_limit) < 0 then
       @_exit(I32(-1))
     end
 
@@ -300,7 +298,7 @@ class _ProcessPosix is _Process
     | let d: String =>
       let dir: Pointer[U8] tag = d.cstring()
       if 0 > @chdir(dir) then
-        @write(err_far_fd, addressof step, USize(1))
+        @write(err_fd.u32(), addressof step, USize(1))
         @_exit(_EXOSERR())
       end
     | None => None
@@ -312,23 +310,8 @@ class _ProcessPosix is _Process
       argp.cpointer(),
       envp.cpointer())
     then
-      @write(err_far_fd, addressof step, USize(1))
+      @write(err_fd.u32(), addressof step, USize(1))
       @_exit(_EXOSERR())
-    end
-
-  fun tag _dup2(oldfd: U32, newfd: U32) =>
-    """
-    Creates a copy of the file descriptor oldfd using the file
-    descriptor number specified in newfd. If the file descriptor newfd
-    was previously open, it is silently closed before being reused.
-    If dup2() fails because of EINTR we retry.
-    """
-    while (@dup2(oldfd, newfd) < 0) do
-      if @pony_os_errno() == _EINTR() then
-        continue
-      else
-        @_exit(I32(-1))
-      end
     end
 
   fun box kill() =>

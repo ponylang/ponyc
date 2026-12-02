@@ -26,6 +26,9 @@ PONY_API int32_t ponyint_child_fd_limit();
 
 PONY_API int32_t ponyint_child_close_fds(uint32_t err_fd, int32_t fd_limit);
 
+PONY_API int32_t ponyint_child_dup_std_fds(uint32_t in_fd, uint32_t out_fd,
+  uint32_t err_out_fd, uint32_t err_pipe);
+
 #ifdef PLATFORM_IS_LINUX
 
 PONY_API int32_t ponyint_pidfd_open(int32_t pid);

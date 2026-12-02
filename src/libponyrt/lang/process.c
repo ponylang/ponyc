@@ -248,6 +248,57 @@ static void close_fds_except(int keep, int32_t fd_limit)
 }
 
 /**
+ * Runs in the child between fork and execve, so it makes only system calls.
+ * It puts the far ends of the stdin, stdout and stderr pipes on 0, 1 and 2,
+ * without close-on-exec, and returns the number the error pipe err_pipe ends
+ * up on, which is 3 or more. Returns -1 if a system call fails.
+ *
+ * A far end or the error pipe can already be on 0, 1 or 2 when the program
+ * had closed that descriptor. Each far end has close-on-exec set, and a dup2
+ * onto its own number leaves the flag set. A descriptor that sits on a number
+ * the function must overwrite first moves to a free number of 3 or more. The
+ * move fails if no number under the descriptor limit is free. A move never
+ * goes to a fixed number, so the error pipe can't land on a descriptor that
+ * the signal handlers write to (see ponyint_child_close_fds).
+ */
+PONY_API int32_t ponyint_child_dup_std_fds(uint32_t in_fd, uint32_t out_fd,
+  uint32_t err_out_fd, uint32_t err_pipe)
+{
+  // fds[t] goes on t; fds[3] is the error pipe.
+  int fds[4] = {(int)in_fd, (int)out_fd, (int)err_out_fd, (int)err_pipe};
+
+  for(int target = 0; target < 3; target++)
+  {
+    for(int i = target + 1; i < 4; i++)
+    {
+      if(fds[i] == target)
+      {
+        int moved = fcntl(fds[i], F_DUPFD_CLOEXEC, 3);
+
+        if(moved < 0)
+          return -1;
+
+        fds[i] = moved;
+      }
+    }
+
+    if(fds[target] == target)
+    {
+      if(fcntl(target, F_SETFD, 0) < 0)
+        return -1;
+    } else {
+      while(dup2(fds[target], target) < 0)
+      {
+        if(errno != EINTR)
+          return -1;
+      }
+    }
+  }
+
+  return fds[3];
+}
+
+/**
  * Runs in the child between fork and execve, so it makes only system calls
  * and doesn't allocate or take locks. On macOS it also calls proc_pidinfo,
  * which Apple doesn't document as async-signal-safe (see close_listed_fds). It
