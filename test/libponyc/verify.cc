@@ -7105,3 +7105,591 @@ TEST_F(VerifyTest, MethodGroupLocalGuardOnClassTypeParamNotShadowing)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverFirstSafeSecondUnsafe)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (O | Main ref)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = O\n"
+    "    u = this\n"
+    "    dostuff()\n"
+    "  fun ref do2() => c\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverFirstUnsafeSecondSafe)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (Main ref | O)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = O\n"
+    "    u = this\n"
+    "    dostuff()\n"
+    "  fun ref do2() => c\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverBothSafe)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "class P\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (O | P)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = O\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverWithTrait)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "trait T\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (O | T ref)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = O\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in"
+    " any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeAliasUnionReceiver)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "type U is (O | Main ref)\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: U\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = O\n"
+    "    dostuff()\n"
+    "  fun ref do2() => c\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionMarker)
+{
+  const char* src =
+    "class iso C\n"
+
+    "trait Marker\n"
+
+    "class O is Marker\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main is Marker\n"
+    "  var c: C\n"
+    "  var u: ((O | Main ref) & Marker ref)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = O\n"
+    "    dostuff()\n"
+    "  fun ref do2() => c\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionAndTrait)
+{
+  const char* src =
+    "class iso C\n"
+
+    "trait T\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "class O is T\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main is T\n"
+    "  var c: C\n"
+    "  var u: ((O | Main ref) & T ref)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = O\n"
+    "    dostuff()\n"
+    "  fun ref do2() => c\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldIsectWithConcreteSafeBothOrders)
+{
+  const char* src =
+    "class iso C\n"
+
+    "trait T\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "class O is T\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u1: (O & T ref)\n"
+    "  var u2: (T ref & O)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u1 = O\n"
+    "    u2 = O\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = u1.do1(consume c)\n"
+    "    c = u2.do1(consume c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeParamUnionConstraint)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff[Main ref](this)\n"
+    "  fun ref do2() => c\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff[U: (O ref | Main ref)](u: U) =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldArrowUnionReceiver)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun box do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff[Main ref](this)\n"
+    "  fun box do2() => c\n"
+    "  fun box do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff[A: Any #read](u: A->(O | Main ref)) =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTraitMethodGroup)
+{
+  const char* src =
+    "class iso C\n"
+
+    "trait T\n"
+    "  fun ref do1[A: Any val](z: C iso): C iso^ => consume z\n"
+    "  fun ref do1[A: Any val](z: C iso): C iso^ iftype A <: U32 val =>\n"
+    "    consume z\n"
+
+    "class D is T\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var t: T ref\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    t = D\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = t.do1[U32](consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in"
+    " any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionBeAndTraitTag)
+{
+  const char* src =
+    "class iso C\n"
+
+    "actor A\n"
+    "  be do1(z: C iso) => None\n"
+
+    "trait T\n"
+    "  fun tag do1(z: C iso) => None\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (A | T tag)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = A\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = (u.do1(consume c); C)";
+
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in"
+    " any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionBeChainAndTraitTag)
+{
+  const char* src =
+    "class iso C\n"
+
+    "actor A\n"
+    "  be do1(z: C iso) => None\n"
+
+    "trait T\n"
+    "  fun tag do1(z: C iso) => None\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (A | T tag)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = A\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = (u.>do1(consume c); C)";
+
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in"
+    " any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionTraitTagAndBe)
+{
+  const char* src =
+    "class iso C\n"
+
+    "actor A\n"
+    "  be do1(z: C iso) => None\n"
+
+    "trait T\n"
+    "  fun tag do1(z: C iso) => None\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (T tag | A)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = A\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = (u.do1(consume c); C)";
+
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in"
+    " any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldUnionBeAndSafeFunTag)
+{
+  const char* src =
+    "class iso C\n"
+
+    "actor A\n"
+    "  be do1(z: C iso) => None\n"
+
+    "class O\n"
+    "  fun tag do1(z: C iso) => None\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  var u: (A | O tag)\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    u = A\n"
+    "    dostuff()\n"
+    "  fun ref dostuff() =>\n"
+    "    c = (u.do1(consume c); C)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldIsectUnsafeClassAndInterfaceBe)
+{
+  const char* src =
+    "class iso C\n"
+
+    "interface I\n"
+    "  be do1(z: C iso)\n"
+
+    "class Foo\n"
+    "  var c: C\n"
+    "  new create() => c = C\n"
+    "  fun tag do1(z: C iso) =>\n"
+    "    let f = Foo\n"
+    "    f.c\n"
+    "  fun ref dostuff(u: (Foo ref & I tag)) =>\n"
+    "    c = (u.do1(consume c); C)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldBoxMethodRead)
+{
+  const char* src =
+    "class iso C\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff()\n"
+    "  fun box do1(z: C iso): C iso^ =>\n"
+    "    c\n"
+    "    consume z\n"
+    "  fun ref dostuff() =>\n"
+    "    c = do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeAliasReceiverRead)
+{
+  const char* src =
+    "class iso C\n"
+
+    "type M is Main\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff()\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    let m: M ref = this\n"
+    "    m.c\n"
+    "    consume z\n"
+    "  fun ref dostuff() =>\n"
+    "    c = do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeParamLocalReadInCallee)
+{
+  const char* src =
+    "class iso C\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff[Main ref](this)\n"
+    "  fun ref do1[H: Main ref](h: H, z: C iso): C iso^ =>\n"
+    "    let x: H = h\n"
+    "    x.c\n"
+    "    consume z\n"
+    "  fun ref dostuff[H: Main ref](h: H) =>\n"
+    "    c = do1[H](h, consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldIsectTrialMapIsolation)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class O\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "class P\n"
+    "  fun ref do1(z: C iso): C iso^ => consume z\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff(this)\n"
+    "  fun ref do2() => c\n"
+    "  fun ref do1(z: C iso): C iso^ =>\n"
+    "    do2()\n"
+    "    consume z\n"
+    "  fun ref dostuff(u: ((O | Main ref) & (P | Main ref))) =>\n"
+    "    c = u.do1(consume c)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeParamClassConstructorUnsafe)
+{
+  const char* src =
+    "class iso C\n"
+
+    "class Maker\n"
+    "  new make(m: Main ref, z: C iso) =>\n"
+    "    let x = m\n"
+    "    x.read_c()\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff[Maker ref]()\n"
+    "  fun ref read_c() => c\n"
+    "  fun ref dostuff[A: Maker ref]() =>\n"
+    "    c = (A.make(this, consume c); C)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldTypeParamTraitConstructor)
+{
+  const char* src =
+    "class iso C\n"
+
+    "trait Maker\n"
+    "  new make(z: C iso)\n"
+
+    "class ConcreteMaker is Maker\n"
+    "  new make(z: C iso) => None\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff[ConcreteMaker ref]()\n"
+    "  fun ref dostuff[A: Maker ref]() =>\n"
+    "    c = (A.make(consume c); C)";
+
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in"
+    " any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldActorConstructorSafe)
+{
+  const char* src =
+    "class iso C\n"
+
+    "actor SafeActor\n"
+    "  new make(z: C iso) => None\n"
+
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    dostuff[SafeActor tag]()\n"
+    "  fun ref dostuff[A: SafeActor tag]() =>\n"
+    "    c = (SafeActor.make(consume c); C)\n"
+    "    c = (A.make(consume c); C)";
+
+  TEST_COMPILE(src);
+}
