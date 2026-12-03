@@ -36,6 +36,9 @@ actor \nodoc\ Main
     | "unwind" => _Unwinder
     | "result" => _Returner
     | "union-result" => _UnionResult
+    | "stack-iterator" => _StackIterator
+    | "reassigned-field" => _ReassignedField
+    | "nested-stack-objects" => _NestedStackObjects
     | "" | "check-finalizers" => _churn(43, true)
     else
       // An unknown mode fails instead of passing by running the default churn.

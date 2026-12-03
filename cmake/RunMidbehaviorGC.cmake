@@ -147,4 +147,28 @@ foreach(mode debug release)
     check_behavior_ends("${trace}" _UnionResult _recursive 1)
     check_behavior_ends("${trace}" _UnionResult _never_polls 1)
     file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            stack-iterator --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _StackIterator _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            reassigned-field --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _ReassignedField _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            nested-stack-objects --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _NestedStackObjects _run TRUE)
+    file(REMOVE "${trace}")
 endforeach()

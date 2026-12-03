@@ -7,6 +7,7 @@
 #include "genfun.h"
 #include "genopt.h"
 #include "../../libponyrt/mem/pool.h"
+#include "../../common/lto_attributes.h"
 #include <string.h>
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -665,6 +666,14 @@ static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,
   LLVMTypeRef type = LLVMFunctionType(c->void_type, params, n, false);
   LLVMValueRef fun = LLVMAddFunction(c->module, "gc_finish_roots", type);
   LLVMSetLinkage(fun, LLVMPrivateLinkage);
+  // libponylto finds the function by this attribute, not by its name, because
+  // LLVM can rename it: it numbers each gc_finish_roots after the first in a
+  // module, and ThinLTO renames one that it promotes. An attribute rather than
+  // metadata: ThinLTO keeps a function's attributes, but not its metadata, on
+  // the declaration it imports into another module.
+  LLVMAttributeRef finish = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_GC_FINISH_ROOTS, sizeof(PONY_ATTR_GC_FINISH_ROOTS) - 1, "", 0);
+  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, finish);
   LLVM_DECLARE_ATTRIBUTEREF(cold, cold, 0);
   LLVM_DECLARE_ATTRIBUTEREF(noinline_attr, noinline, 0);
   LLVM_DECLARE_ATTRIBUTEREF(scoped, captures, 0);
@@ -678,6 +687,10 @@ static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,
   i = 1;
   for(stack_root_t* r = roots; r != NULL; r = r->next, i++)
   {
+    // The runtime keeps no reference to a root after ponyint_gc_finish returns
+    // (the comment above ponyint_gc_finish in src/libponyrt/gc/marklocal.c). If
+    // it kept one, captures(none) (`scoped`) would let LLVM reuse the root's
+    // stack slot while the runtime still refers to it.
     if(params[i] == c->ptr)
       LLVMAddAttributeAtIndex(fun, i + 1, scoped);
     trace_value(c, marking, LLVMGetParam(fun, i), r->type);
@@ -965,6 +978,14 @@ static bool allocating_expr(ast_t* expr)
 
 static bool method_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
 {
+  // Only a function (TK_FUN) gets a collecting copy. Only behavior handlers, a
+  // fieldless actor constructor's handler and collecting copies poll, so a
+  // non-actor constructor never polls (genfun_be and genfun_newbe in genfun.c
+  // make the handlers poll).
+  // HeapToStack::canStackAlloc in src/libponylto/heap_to_stack.cc relies on
+  // this. After HeapToStack moves an object to the stack, every run of the
+  // allocation reuses one address. A poll inside the constructor could then
+  // trace the object before the constructor finished building it.
   if(m->intrinsic || m->forwarding || m->cap == TK_AT ||
     ast_id(m->fun->ast) != TK_FUN ||
     ast_name(ast_childidx(m->fun->ast, 1)) == c->str__final ||

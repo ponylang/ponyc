@@ -1,12 +1,21 @@
 """
 Checks that collection during a behavior reuses dead storage while keeping what
-the behavior can still reach: arrays held by suspended callers (including
-callers in a recursion with no loop, as it descends and as it unwinds), an array
-held only as the value a recursive call returns, objects with finalizers,
-objects sent to or received from other actors, the children of a shared `val`
-that a message also carries as a `tag`, and an array held across a recursive
-call that can use a native frame map. Also checks that two methods run without
-crashing and return the right values: a recursive actor method returning
-`(USize | None)`, called on `this` from a behavior, and a class method whose
-collecting copy never polls.
+the behavior can still reach.
+
+In frames and recursion: arrays held by suspended callers, including callers in
+a recursion with no loop, as it descends and as it unwinds; an array held only
+as the value a recursive call returns; and an array held across a recursive
+call that can use a native frame map.
+
+In loops, where an optimized build keeps the referring object on the stack: an
+array that only a loop's iterator refers to; and an array that only an object
+refers to, when the loop replaces the array in that object's field, when only a
+second object refers to that object, or when that object is embedded in another
+one.
+
+Also checks objects with finalizers, objects sent to or received from other
+actors, and the children of a shared `val` that a message also carries as a
+`tag`. It also checks that two methods run without crashing and return the
+right values: a recursive actor method returning `(USize | None)`, called on
+`this` from a behavior, and a class method whose collecting copy never polls.
 """

@@ -185,6 +185,11 @@ void ponyint_sendp_inject(pony_actor_t* to, uint32_t id, void* p);
  */
 void ponyint_sendi_inject(pony_actor_t* to, uint32_t id, intptr_t i);
 
+/** Requires that ctx->current is NULL: no actor's messages may run from inside
+ * a behavior, and while a behavior runs, ctx->current is its actor. Sets
+ * ctx->current to actor and leaves it set, so the caller clears it before the
+ * next call.
+ */
 bool ponyint_actor_run(pony_ctx_t* ctx, pony_actor_t* actor);
 
 void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason);

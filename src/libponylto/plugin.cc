@@ -1,6 +1,8 @@
+#include "copy_stack_roots.h"
 #include "gc_calls.h"
 #include "heap_to_stack.h"
 #include "noalloc_check.h"
+#include "ponylto_plugin.h"
 
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/IR/Module.h>
@@ -112,7 +114,10 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
         [](CGSCCPassManager &PM, OptimizationLevel Level)
         {
           if(Level != OptimizationLevel::O0)
+          {
             PM.addPass(pony::HeapToStack());
+            PM.addPass(pony::CopyStackRoots());
+          }
         });
 
       PB.registerFullLinkTimeOptimizationLastEPCallback(

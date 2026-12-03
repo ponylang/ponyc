@@ -17,6 +17,7 @@ add_executable(libponyc.tests
     codegen_debug_info.cc
     codegen_match_narrow.cc
     codegen_optimisation.cc
+    copy_stack_roots.cc
     create_file.cc
     cshim.cc
     dontcare.cc
@@ -99,6 +100,7 @@ endif (MSVC)
 target_compile_definitions(libponyc.tests
     PRIVATE PONY_PACKAGES_DIR="${PONY_PACKAGES_DIR}"
     PRIVATE PONY_TEST_FIXTURES_DIR="${PONY_TEST_FIXTURES_DIR}"
+    PRIVATE PONY_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 target_link_directories(libponyc.tests
