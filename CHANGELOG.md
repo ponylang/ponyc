@@ -133,6 +133,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix ephemeral intersection compatibility and viewpoint-adapted generic checks ([PR #7009](https://github.com/ponylang/ponyc/pull/7009))
 - Fix compiler abort when accessing nested fields on a type, package, or `__loc` ([PR #7010](https://github.com/ponylang/ponyc/pull/7010))
 - Fix branch-order-dependent union types for control flow with untyped `_` ([PR #6994](https://github.com/ponylang/ponyc/pull/6994))
+- Fix consumed-field parent check allowing iso duplication and falsely rejecting unrelated fields ([PR #6993](https://github.com/ponylang/ponyc/pull/6993))
 
 ### Added
 
