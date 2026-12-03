@@ -10780,7 +10780,8 @@ TEST_F(VerifyTest, ConsumeParentLhsReceiverConsumeNestedFieldRejected)
     "    dummy";
 
   TEST_ERRORS_1(src,
-    "Cannot consume a field on the left-hand side of an assignment.");
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
 }
 
 TEST_F(VerifyTest, ConsumeParentLhsReceiverConsumeDirectFieldRejected)
@@ -10806,7 +10807,8 @@ TEST_F(VerifyTest, ConsumeParentLhsReceiverConsumeDirectFieldRejected)
     "    dummy";
 
   TEST_ERRORS_1(src,
-    "Cannot consume a field on the left-hand side of an assignment.");
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsConsumeAfterTargetRejected)
@@ -10860,8 +10862,8 @@ TEST_F(VerifyTest, ConsumeParentReassignWrongTargetSameFieldNameRejected)
     "    consume x";
 
   TEST_ERRORS_1(src,
-    "Consumed field must be reassigned on the left-hand side of the"
-    " assignment.");
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
 }
 
 TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughLetAndVar)
