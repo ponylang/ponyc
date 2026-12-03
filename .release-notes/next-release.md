@@ -1942,3 +1942,9 @@ Previously, the compiler aborted when compiling an assignment to a nested field 
 
 Valid nested field accesses on types, including package-qualified types, now compile. The compiler now reports compilation errors instead of aborting for invalid nested field accesses on types, package aliases, or `__loc`, and for `consume` on an undeclared field of `this` or after `consume this`. For `consume` on a field of a type, package alias, or `__loc`, the compiler no longer reports the spurious `consuming a field is only allowed if it is reassigned in the same expression` error. Assigning a consumed field of `this` to a same-named field on another receiver now fails with `consuming a field is only allowed if it is reassigned in the same expression`.
 
+## Fix branch-order-dependent union types for control flow with untyped `_`
+
+Previously, statement-position control flow with an untyped `_` branch (or a tuple containing `_`) produced different union types depending on branch order. Swapping branches could cause numeric literal inference to fail on valid code, or cause `ponyc` to accept an invalid `recover` capability. Separately, casting a concrete tuple to a tuple type containing `_` (such as `a as (_, String)`) reported `Cannot cast to same type` instead of `Cannot cast to subtype`.
+
+`ponyc` now infers numeric literals and enforces `recover` capability checks consistently across control-flow constructs regardless of branch order, and reports `Cannot cast to subtype` for redundant casts to tuple types containing `_`.
+
