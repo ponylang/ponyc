@@ -138,6 +138,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix consumed-field parent check allowing iso duplication and falsely rejecting unrelated fields ([PR #6993](https://github.com/ponylang/ponyc/pull/6993))
 - Fix unsound consume capability conversions on aliased references ([PR #7011](https://github.com/ponylang/ponyc/pull/7011))
 - Fix subtyping of intersections with `\nosupertype\`, struct, or bare lambda members ([PR #7022](https://github.com/ponylang/ponyc/pull/7022))
+- Reject capability overrides on type aliases to type parameters ([PR #7048](https://github.com/ponylang/ponyc/pull/7048))
 
 ### Added
 
