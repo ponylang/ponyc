@@ -220,24 +220,18 @@ static ast_t* consume_single(ast_t* type, token_id ccap, bool allow_ephemeral)
     default: {}
   }
 
-  switch(ccap)
+  if((ccap != TK_NONE) && (ccap != TK_ALIASED))
   {
-    case TK_NONE:
-    case TK_ALIASED:
-      ccap = tcap;
-      break;
+    // We're only modifying the cap, not the type, so the bounds are the same.
+    if(!is_cap_sub_cap_bound(tcap, ast_id(eph), ccap, TK_NONE))
+    {
+      ast_free_unattached(type);
+      return NULL;
+    }
 
-    default: {}
+    ast_setid(cap, ccap);
   }
 
-  // We're only modifying the cap, not the type, so the bounds are the same.
-  if(!is_cap_sub_cap_bound(tcap, TK_EPHEMERAL, ccap, TK_NONE))
-  {
-    ast_free_unattached(type);
-    return NULL;
-  }
-
-  ast_setid(cap, ccap);
   return type;
 }
 
