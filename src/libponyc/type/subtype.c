@@ -827,6 +827,34 @@ void subtype_reset_isect_depth(void)
   isect_iface_depth = 0;
 }
 
+// Whether a member of an intersection contributes methods and a capability to
+// the aggregate structural check against an interface. A struct, a
+// nosupertype type, or a type whose bareness differs from the interface's
+// can't be a subtype of the interface, so it contributes neither. Returns
+// false for a member that isn't a nominal type with a definition.
+static bool is_isect_member_eligible(ast_t* member, bool super_bare,
+  pass_opt_t* opt)
+{
+  if(ast_id(member) != TK_NOMINAL)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(member);
+  if(def == NULL)
+    return false;
+
+  pass_id def_pass = (pass_id)ast_checkflag(def, AST_FLAG_PASS_MASK);
+  pony_assert(def_pass >= PASS_TRAITS);
+  (void)def_pass;
+
+  if(ast_id(def) == TK_STRUCT)
+    return false;
+
+  if(ast_has_annotation(def, "nosupertype", opt->strtab))
+    return false;
+
+  return is_bare(member, opt) == super_bare;
+}
+
 static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -841,6 +869,23 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
   (void)super_pass;
 
   bool super_bare = is_bare(super, opt);
+
+  bool any_eligible = false;
+  for(ast_t* child = ast_child(sub);
+    child != NULL;
+    child = ast_sibling(child))
+  {
+    if(is_isect_member_eligible(child, super_bare, opt))
+    {
+      any_eligible = true;
+      break;
+    }
+  }
+
+  // With no eligible member, an interface with no methods would match, and
+  // the capability check below would have no capability to compare.
+  if(!any_eligible)
+    return false;
 
   ast_t* super_typeargs = ast_childidx(super, 2);
   ast_t* super_typeparams = ast_childidx(super_def, 1);
@@ -874,30 +919,10 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
       child != NULL;
       child = ast_sibling(child))
     {
-      if(ast_id(child) != TK_NOMINAL)
+      if(!is_isect_member_eligible(child, super_bare, opt))
         continue;
 
       ast_t* child_def = (ast_t*)ast_data(child);
-      if(child_def == NULL)
-        continue;
-
-      pass_id child_pass =
-        (pass_id)ast_checkflag(child_def, AST_FLAG_PASS_MASK);
-      pony_assert(child_pass >= PASS_TRAITS);
-      (void)child_pass;
-
-      // Skip struct members — they have no descriptor for interface dispatch.
-      if(ast_id(child_def) == TK_STRUCT)
-        continue;
-
-      // Skip nosupertype members.
-      if(ast_has_annotation(child_def, "nosupertype", opt->strtab))
-        continue;
-
-      // Skip members with mismatched bareness.
-      if(is_bare(child, opt) != super_bare)
-        continue;
-
       ast_t* sub_default = find_method_on_def(child_def,
         ast_name(super_member_id));
 
@@ -1020,9 +1045,8 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
     return false;
   }
 
-  // Check capability: the intersection's effective cap must be a subcap of
-  // the interface's cap. Pick the most specific cap found by pairwise
-  // comparison across nominal members.
+  // The intersection's effective cap, taken from its eligible members, must be
+  // a subcap of the interface's cap.
   if(check_cap != CHECK_CAP_IGNORE)
   {
     ast_t* super_cap = cap_fetch(super);
@@ -1038,7 +1062,7 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
       child != NULL;
       child = ast_sibling(child))
     {
-      if(ast_id(child) != TK_NOMINAL)
+      if(!is_isect_member_eligible(child, super_bare, opt))
         continue;
 
       ast_t* child_cap = cap_fetch(child);
@@ -1059,11 +1083,7 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
       }
     }
 
-    if(first)
-    {
-      isect_iface_depth--;
-      return false;
-    }
+    pony_assert(!first);
 
     bool cap_ok = false;
     switch(check_cap)

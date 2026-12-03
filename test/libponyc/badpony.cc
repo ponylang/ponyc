@@ -5078,6 +5078,287 @@ TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMatchPatternIsRejected)
   TEST_ERRORS_1(src, "this pattern can never match");
 }
 
+TEST_F(BadPonyTest, NosupertypeIsectTypeArgPatternCanNeverMatch)
+{
+  const char* src =
+    "class \\nosupertype\\ N1\n"
+    "class \\nosupertype\\ N2\n"
+    "type TN1 is N1\n"
+    "type TN2 is N2\n"
+    "interface Empty\n"
+    "class Box[A]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    test[U32](Box[U32])\n"
+
+    "  fun test[X: Empty #any](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(TN1 & TN2)] => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(BadPonyTest, IsectOfTypeParamsTypeArgPatternCanMatch)
+{
+  const char* src =
+    "interface Empty\n"
+    "class Box[T]\n"
+    "class C\n"
+
+    "primitive P\n"
+    "  fun test[X: Empty #any, A, B](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(A & B)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, UnionOfTypeParamsTypeArgPatternCanMatch)
+{
+  const char* src =
+    "interface Empty\n"
+    "class Box[T]\n"
+    "class C\n"
+
+    "primitive P\n"
+    "  fun test[X: Empty #any, A, B](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(A | B)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, NestedCompoundOfTypeParamsTypeArgPatternCanMatch)
+{
+  const char* src =
+    "interface Empty\n"
+    "class Box[T]\n"
+    "class C\n"
+
+    "primitive P\n"
+    "  fun test[X: Empty #any, A, B](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[((A | B) & (B | A))] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, IsectOfArrowTypeParamsTypeArgPatternCanMatch)
+{
+  const char* src =
+    "interface Empty\n"
+    "class Box[T]\n"
+    "class C\n"
+
+    "primitive P\n"
+    "  fun test[X: Empty #any, A, B](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(this->A & this->B)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, ArrowOfTypeParamTypeArgPatternCanMatch)
+{
+  const char* src =
+    "interface Empty\n"
+    "class Box[T]\n"
+    "class C\n"
+
+    "primitive P\n"
+    "  fun test[X: Empty #any, A](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[this->A] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, TypeParamPatternAgainstIsectOfTypeParamsCanMatch)
+{
+  const char* src =
+    "interface Empty\n"
+    "class Box[T]\n"
+    "class C\n"
+
+    "primitive P\n"
+    "  fun test[A, B, X: Empty #any](b: Box[(A & B)]) =>\n"
+    "    match b\n"
+    "    | let x: Box[X] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, UnionOfConstrainedTypeParamsTypeArgPatternCanMatch)
+{
+  const char* src =
+    "interface Empty\n"
+    "interface HasM\n"
+    "  fun m(): U32\n"
+    "class Box[T]\n"
+    "class C\n"
+    "  fun m(): U32 => 1\n"
+
+    "primitive P\n"
+    "  fun test[X: HasM, A: Empty, B: Empty](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(A | B)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, UnionWithAliasOfTypeParamTypeArgPatternCanMatch)
+{
+  const char* src =
+    "interface HasM\n"
+    "  fun m(): U32\n"
+    "class Box[T]\n"
+    "class C\n"
+    "  fun m(): U32 => 1\n"
+    "type W[Y] is Y\n"
+
+    "primitive P\n"
+    "  fun test[X: HasM, A](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(W[A] | C)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, IsectWithTypeParamTypeArgPatternCanMeetConstraint)
+{
+  const char* src =
+    "interface HasM\n"
+    "  fun m(): U32\n"
+    "class Box[T]\n"
+    "class C\n"
+    "  fun m(): U32 => 1\n"
+    "class D\n"
+
+    "primitive P\n"
+    "  fun test[X: HasM, A](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(A & D)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C](Box[C])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, UnionWithMemberOutsideConstraintPatternCanNeverMatch)
+{
+  const char* src =
+    "interface HasM\n"
+    "  fun m(): U32\n"
+    "class Box[T]\n"
+    "class C\n"
+    "  fun m(): U32 => 1\n"
+    "class D\n"
+
+    "primitive P\n"
+    "  fun test[X: HasM, A](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(A | D)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C, C](Box[C])\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(BadPonyTest, ArrowPatternOutsideConstraintCanNeverMatch)
+{
+  const char* src =
+    "interface HasM\n"
+    "  fun m(): U32\n"
+    "class Box[T]\n"
+    "class C\n"
+    "  fun m(): U32 => 1\n"
+    "class D\n"
+
+    "primitive P\n"
+    "  fun test[X: HasM](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[this->D] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C](Box[C])\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(BadPonyTest, AliasUnionPatternOutsideConstraintCanNeverMatch)
+{
+  const char* src =
+    "interface HasM\n"
+    "  fun m(): U32\n"
+    "class Box[T]\n"
+    "class C\n"
+    "  fun m(): U32 => 1\n"
+    "class D\n"
+    "type W[Y] is Y\n"
+
+    "primitive P\n"
+    "  fun test[X: HasM](b: Box[X]) =>\n"
+    "    match b\n"
+    "    | let x: Box[(W[D] | C)] => None\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.test[C](Box[C])\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
 TEST_F(BadPonyTest, IncompatibleThirdIsectMemberMatchNonIsoOperand)
 {
   // From issue #6880.

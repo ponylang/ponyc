@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <string>
 #include <platform.h>
 #include <type/subtype.h>
 #include <type/alias.h>
@@ -769,6 +770,427 @@ TEST_F(SubTypeTest, IsSubTypeNosupertypeInterface)
   // the AST. A fresh pass_opt would have a different table, so the comparison
   // would never match.
   ASSERT_FALSE(is_subtype(type_of("p"), type_of("a"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectNoEligibleMember)
+{
+  const char* src =
+    "class \\nosupertype\\ N1\n"
+    "class \\nosupertype\\ N2\n"
+    "struct S1\n"
+    "struct S2\n"
+    "interface Empty\n"
+
+    "interface Test\n"
+    "  fun z[X: Any #any](x: X,\n"
+    "    nn: (N1 & N1), n1n2: (N1 & N2), ss: (S1 & S2), s1n1: (S1 & N1),\n"
+    "    nsn: (N1 & S1 & N2), bb: (@{(U32): U32} & @{(U64): U64}),\n"
+    "    n1: N1, s1: S1, b1: @{(U32): U32},\n"
+    "    any: Any, empty: Empty, empty_tag: Empty tag, empty_val: Empty val)";
+
+  TEST_COMPILE(src);
+
+  const char* isects[] = {"nn", "n1n2", "ss", "s1n1", "nsn", "bb"};
+  const char* supers[] = {"any", "empty", "empty_tag", "empty_val"};
+
+  for(const char* sub : isects)
+  {
+    for(const char* super : supers)
+    {
+      SCOPED_TRACE(std::string(sub) + " <: " + super);
+      ASSERT_FALSE(is_subtype(type_of(sub), type_of(super), NULL, &opt));
+      ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of(super), NULL,
+        &opt));
+      ASSERT_FALSE(is_subtype_ignore_cap(type_of(sub), type_of(super), NULL,
+        &opt));
+    }
+  }
+
+  // `iftype` checks against a constraint such as `Any #any`.
+  ast_t* any_any = ast_childidx((ast_t*)ast_data(type_of("x")), 1);
+
+  for(const char* sub : isects)
+  {
+    SCOPED_TRACE(std::string(sub) + " <: Any #any");
+    ASSERT_FALSE(is_subtype_constraint(type_of(sub), any_any, NULL, &opt));
+  }
+
+  // The members on their own aren't subtypes either.
+  for(const char* sub : {"n1", "s1", "b1"})
+  {
+    for(const char* super : supers)
+    {
+      SCOPED_TRACE(std::string(sub) + " <: " + super);
+      ASSERT_FALSE(is_subtype(type_of(sub), type_of(super), NULL, &opt));
+    }
+  }
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIgnoreCapIntersectNonNominalMembers)
+{
+  const char* src =
+    "class \\nosupertype\\ N1\n"
+    "class \\nosupertype\\ N2\n"
+    "type TN1 is N1\n"
+    "type TN2 is N2\n"
+    "class C\n"
+    "interface Empty\n"
+
+    "interface Test\n"
+    "  fun z[A, B](tn: (TN1 & TN2), ab: (A & B),\n"
+    "    arr: (this->N1 & this->N1), n1c: (N1 & C),\n"
+    "    any: Any, empty: Empty)";
+
+  TEST_COMPILE(src);
+
+  for(const char* sub : {"tn", "ab", "arr"})
+  {
+    for(const char* super : {"any", "empty"})
+    {
+      SCOPED_TRACE(std::string(sub) + " <: " + super);
+      ASSERT_FALSE(is_subtype_ignore_cap(type_of(sub), type_of(super), NULL,
+        &opt));
+    }
+  }
+
+  ASSERT_TRUE(is_subtype_ignore_cap(type_of("n1c"), type_of("empty"), NULL,
+    &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberCapNotCounted)
+{
+  const char* src =
+    "class T\n"
+    "  fun box m(): U32 => 1\n"
+    "struct SM\n"
+    "  fun box m(): U32 => 1\n"
+    "class \\nosupertype\\ NM\n"
+    "  fun box m(): U32 => 1\n"
+    "interface IR\n"
+    "  fun ref m(): U32\n"
+    "interface IV\n"
+    "  fun box m(): U32\n"
+
+    "interface Test\n"
+    "  fun z(s_t: (SM ref & T box), t_s: (T box & SM ref),\n"
+    "    n_t: (NM ref & T box), t_n: (T box & NM ref),\n"
+    "    b_t: (@{(U32): U32} & T box), t_b: (T box & @{(U32): U32}),\n"
+    "    ir: IR ref, ir_box: IR box, iv: IV val, iv_box: IV box)";
+
+  TEST_COMPILE(src);
+
+  // The struct or nosupertype member's `ref` doesn't make T's `box` a `ref`.
+  for(const char* sub : {"s_t", "t_s", "n_t", "t_n"})
+  {
+    SCOPED_TRACE(sub);
+    ASSERT_FALSE(is_subtype(type_of(sub), type_of("ir"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of("ir"), NULL,
+      &opt));
+    ASSERT_TRUE(is_subtype(type_of(sub), type_of("ir_box"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of("ir"), NULL,
+      &opt));
+  }
+
+  // The bare lambda's `val` doesn't make T's `box` a `val`.
+  for(const char* sub : {"b_t", "t_b"})
+  {
+    SCOPED_TRACE(sub);
+    ASSERT_FALSE(is_subtype(type_of(sub), type_of("iv"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of("iv"), NULL,
+      &opt));
+    ASSERT_TRUE(is_subtype(type_of(sub), type_of("iv_box"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of("iv"), NULL,
+      &opt));
+  }
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberIsNeutral)
+{
+  // For each X and E below, (X & E) and (E & X) are subtypes of an interface
+  // exactly when E is: X can't be a subtype of these interfaces on its own.
+  const char* ineligible[] = {"N1 ref", "N1 iso", "S1 ref", "S1 trn",
+    "S1 val", "NM ref", "SM ref", "@{(U32): U32}"};
+  const char* eligible[] = {"T box", "C ref", "C iso", "(T1 box & T2 box)",
+    "(T1 ref & T2 ref)"};
+  const char* supers[] = {"empty", "empty_tag", "any", "ir", "ir_box", "iv",
+    "i2", "i2_box"};
+  const size_t eligible_count = sizeof(eligible) / sizeof(eligible[0]);
+  const size_t ineligible_count = sizeof(ineligible) / sizeof(ineligible[0]);
+
+  std::string src =
+    "class \\nosupertype\\ N1\n"
+    "class \\nosupertype\\ NM\n"
+    "  fun box m(): U32 => 1\n"
+    "  fun box m1(): U32 => 1\n"
+    "struct S1\n"
+    "struct SM\n"
+    "  fun box m(): U32 => 1\n"
+    "  fun box m2(): U32 => 1\n"
+    "class T\n"
+    "  fun box m(): U32 => 1\n"
+    "class T1\n"
+    "  fun box m1(): U32 => 1\n"
+    "class T2\n"
+    "  fun box m2(): U32 => 1\n"
+    "class C\n"
+    "interface Empty\n"
+    "interface IR\n"
+    "  fun ref m(): U32\n"
+    "interface IV\n"
+    "  fun box m(): U32\n"
+    "interface I2\n"
+    "  fun box m1(): U32\n"
+    "  fun box m2(): U32\n"
+
+    "interface Test\n"
+    "  fun z(empty: Empty, empty_tag: Empty tag, any: Any, ir: IR ref,\n"
+    "    ir_box: IR box, iv: IV val, i2: I2 ref, i2_box: I2 box";
+
+  for(size_t e = 0; e < eligible_count; e++)
+  {
+    src += ",\n    e" + std::to_string(e) + ": " + eligible[e];
+
+    for(size_t x = 0; x < ineligible_count; x++)
+    {
+      std::string suffix = std::to_string(x) + "_" + std::to_string(e);
+      src += ",\n    xe" + suffix + ": (" + ineligible[x] + " & " +
+        eligible[e] + ")";
+      src += ",\n    ex" + suffix + ": (" + eligible[e] + " & " +
+        ineligible[x] + ")";
+    }
+  }
+
+  src += ")";
+
+  TEST_COMPILE(src.c_str());
+
+  typedef bool (*check_fn)(ast_t*, ast_t*, errorframe_t*, pass_opt_t*);
+  const check_fn checks[] = {is_subtype, is_subtype_constraint,
+    is_subtype_ignore_cap};
+  const char* check_names[] = {"is_subtype", "is_subtype_constraint",
+    "is_subtype_ignore_cap"};
+
+  size_t base_true = 0;
+  size_t base_false = 0;
+
+  for(size_t c = 0; c < sizeof(checks) / sizeof(checks[0]); c++)
+  {
+    for(size_t e = 0; e < eligible_count; e++)
+    {
+      std::string base = "e" + std::to_string(e);
+
+      for(const char* super : supers)
+      {
+        bool expected = checks[c](type_of(base.c_str()), type_of(super),
+          NULL, &opt);
+
+        if(expected)
+          base_true++;
+        else
+          base_false++;
+
+        for(size_t x = 0; x < ineligible_count; x++)
+        {
+          std::string suffix = std::to_string(x) + "_" + std::to_string(e);
+
+          for(const char* order : {"xe", "ex"})
+          {
+            std::string sub = order + suffix;
+            bool actual = checks[c](type_of(sub.c_str()), type_of(super),
+              NULL, &opt);
+
+            EXPECT_EQ(expected, actual) << check_names[c] << ": (" <<
+              (order[0] == 'x' ? ineligible[x] : eligible[e]) << " & " <<
+              (order[0] == 'x' ? eligible[e] : ineligible[x]) << ") <: " <<
+              super;
+          }
+        }
+      }
+    }
+  }
+
+  ASSERT_GT(base_true, 0u);
+  ASSERT_GT(base_false, 0u);
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberProvidesNoMethod)
+{
+  const char* src =
+    "class \\nosupertype\\ NM\n"
+    "  fun box m(): U32 => 1\n"
+    "struct SM\n"
+    "  fun box m(): U32 => 1\n"
+    "class C\n"
+    "interface IR\n"
+    "  fun ref m(): U32\n"
+
+    "interface Test\n"
+    "  fun z(n_c: (NM ref & C ref), s_c: (SM ref & C ref), ir: IR ref)";
+
+  TEST_COMPILE(src);
+
+  for(const char* sub : {"n_c", "s_c"})
+  {
+    SCOPED_TRACE(sub);
+    ASSERT_FALSE(is_subtype(type_of(sub), type_of("ir"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of("ir"), NULL,
+      &opt));
+    ASSERT_FALSE(is_subtype_ignore_cap(type_of(sub), type_of("ir"), NULL,
+      &opt));
+  }
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
+{
+  // In n_fb and fb_n, HasFoo and HasBar together provide I's methods, so only
+  // the aggregate structural check can make them subtypes of I.
+  const char* src =
+    "class \\nosupertype\\ N1\n"
+    "struct S1\n"
+    "struct SM\n"
+    "class C\n"
+    "class HasFoo\n"
+    "  fun box foo(): U32 => 1\n"
+    "class HasBar\n"
+    "  fun box bar(): U32 => 2\n"
+    "interface I\n"
+    "  fun box foo(): U32\n"
+    "  fun box bar(): U32\n"
+    "interface Empty\n"
+
+    "interface Test\n"
+    "  fun z(n_fb: (N1 & HasFoo & HasBar), fb_n: (HasFoo & HasBar & N1),\n"
+    "    s_fb: (SM ref & HasFoo box & HasBar box), nsc: (N1 & S1 & C),\n"
+    "    i: I, i_box: I box, empty: Empty)";
+
+  TEST_COMPILE(src);
+
+  for(const char* sub : {"n_fb", "fb_n"})
+  {
+    SCOPED_TRACE(sub);
+    ASSERT_TRUE(is_subtype(type_of(sub), type_of("i"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(type_of(sub), type_of("i"), NULL,
+      &opt));
+    ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of("i"), NULL,
+      &opt));
+  }
+
+  // SM's `ref` doesn't make the `box` members a `ref`.
+  ASSERT_TRUE(is_subtype(type_of("s_fb"), type_of("i_box"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(type_of("s_fb"), type_of("i_box"), NULL,
+    &opt));
+  ASSERT_FALSE(is_subtype(type_of("s_fb"), type_of("i"), NULL, &opt));
+  ASSERT_FALSE(is_subtype_constraint(type_of("s_fb"), type_of("i"), NULL,
+    &opt));
+
+  // C alone is a subtype of Empty.
+  ASSERT_TRUE(is_subtype(type_of("nsc"), type_of("empty"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(type_of("nsc"), type_of("empty"), NULL,
+    &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(type_of("nsc"), type_of("empty"), NULL,
+    &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectNonNominalMemberSatisfiesInterface)
+{
+  // TC and E are subtypes of Empty on their own, so an intersection with
+  // either is one too.
+  const char* src =
+    "class \\nosupertype\\ N1\n"
+    "class C\n"
+    "type TC is C\n"
+    "interface Empty\n"
+
+    "interface Test\n"
+    "  fun z[E: Empty](tcn: (TC & N1), en: (E & N1), empty: Empty)";
+
+  TEST_COMPILE(src);
+
+  for(const char* sub : {"tcn", "en"})
+  {
+    SCOPED_TRACE(sub);
+    ASSERT_TRUE(is_subtype(type_of(sub), type_of("empty"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(type_of(sub), type_of("empty"), NULL,
+      &opt));
+    ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of("empty"), NULL,
+      &opt));
+  }
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeTypeparamConstrainedByIneligibleIntersect)
+{
+  const char* src =
+    "class \\nosupertype\\ N1\n"
+    "struct S1\n"
+    "class C\n"
+    "interface Empty\n"
+
+    "interface Test\n"
+    "  fun z[A: (N1 & N1), B: (S1 & C)](a: A, b: B, any: Any,\n"
+    "    empty: Empty)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("a"), type_of("any"), NULL, &opt));
+  ASSERT_FALSE(is_subtype_constraint(type_of("a"), type_of("any"), NULL,
+    &opt));
+  ASSERT_FALSE(is_subtype_ignore_cap(type_of("a"), type_of("any"), NULL,
+    &opt));
+  ASSERT_TRUE(is_subtype(type_of("b"), type_of("empty"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(type_of("b"), type_of("empty"), NULL,
+    &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(type_of("b"), type_of("empty"), NULL,
+    &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectNonBareMemberBareInterface)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @apply(x: U32): U32 => x\n"
+    "primitive D\n"
+
+    "interface Test\n"
+    "  fun z(pd: (P & D), bd: (@{(U32): U32} & D),\n"
+    "    bare: @{(U32): U32})";
+
+  TEST_COMPILE(src);
+
+  // P and D aren't bare, so neither can be a subtype of a bare interface,
+  // even though P has a bare `apply`.
+  ASSERT_FALSE(is_subtype(type_of("pd"), type_of("bare"), NULL, &opt));
+  ASSERT_FALSE(is_subtype_constraint(type_of("pd"), type_of("bare"), NULL,
+    &opt));
+  ASSERT_FALSE(is_subtype_ignore_cap(type_of("pd"), type_of("bare"), NULL,
+    &opt));
+
+  ASSERT_TRUE(is_subtype(type_of("bd"), type_of("bare"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(type_of("bd"), type_of("bare"), NULL,
+    &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(type_of("bd"), type_of("bare"), NULL,
+    &opt));
+}
+
+
+TEST_F(SubTypeTest, NosupertypeIntersectNotAny)
+{
+  const char* src =
+    "class \\nosupertype\\ N1\n"
+
+    "primitive P\n"
+    "  fun apply(n: (N1 & N1)): Any =>\n"
+    "    n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 
