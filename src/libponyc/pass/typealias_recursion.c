@@ -262,8 +262,8 @@ static void add_edge(alias_node_t*** edges, size_t* count, size_t* cap,
 static ast_t* alias_body(ast_t* def);
 
 // Visited-defs set for alias-body traversals (base-case scanning,
-// typeparam-use analysis). Bounds the walk: each alias is followed at
-// most once per top-level scan. Heap-backed via the pool allocator;
+// typeparam-use analysis). Bounds the walk: an alias in the set is not
+// entered again. Heap-backed via the pool allocator;
 // growth correctly updates the caller's view because the struct is
 // passed by pointer.
 typedef struct visited_defs_t
@@ -793,9 +793,13 @@ static bool subtree_references_scc(alias_graph_t* g, ast_t* subtree,
 //                               is itself non-constructive)
 //
 // The walk crosses through other TK_TYPEALIASREF bodies, recursively
-// classifying their typeparam usage. The 'visited' set bounds the
-// recursion at the alias-graph level. Pure function of (body, tp_def);
-// the visited set is just for termination.
+// classifying their typeparam usage. Every alias in 'visited' has a
+// body that encloses the node being classified, so a reference to one
+// of them is a recursive occurrence: it contributes no use, and its type
+// arguments are not walked. Any other alias reference is classified
+// normally. That includes the inner 'W' of 'W[W[X]]': a type argument
+// belongs to the body that writes it, not to the body of the alias it
+// is passed to.
 //
 // Used by collect_edges to decide whether passing X as an alias's
 // typearg position should classify the X edge as constructive or not,
@@ -828,16 +832,6 @@ static typeparam_use_t typeparam_use_in_body(ast_t* body, ast_t* tp_def,
     if(visited_contains(visited, def))
       return TP_UNUSED;
 
-    // 'visited' is scratch within this branch only — it guards against
-    // re-entering 'def' (and any alias entered transitively) during the
-    // typeparam-use classification of 'def's own body and the typeargs
-    // we pass to it. Push 'def' before recursing and pop on every exit
-    // so caller siblings start each walk from the same baseline. Both
-    // inner calls save/restore the count for the same reason: the
-    // aliases either one transitively enters are part of the classifier's
-    // scratch, not a permanent fact other walks should inherit.
-    visited_push(visited, def);
-
     ast_t* def_body = alias_body(def);
     ast_t* def_typeparams = ast_childidx(def, 1);
     ast_t* def_tp = ast_child(def_typeparams);
@@ -847,12 +841,16 @@ static typeparam_use_t typeparam_use_in_body(ast_t* body, ast_t* tp_def,
 
     while(def_tp != NULL && ta != NULL)
     {
-      // How does the referenced alias use def_tp in its own body?
+      // How does the referenced alias use def_tp in its own body? Only
+      // the walk of that body has 'def' in 'visited'.
       size_t saved = visited->count;
-      typeparam_use_t def_tp_use = (def_body != NULL)
-        ? typeparam_use_in_body(def_body, def_tp, visited, false)
-        : TP_UNUSED;
-      visited->count = saved;
+      typeparam_use_t def_tp_use = TP_UNUSED;
+      if(def_body != NULL)
+      {
+        visited_push(visited, def);
+        def_tp_use = typeparam_use_in_body(def_body, def_tp, visited, false);
+        visited->count = saved;
+      }
 
       // If the referenced alias discards this typeparam, the typearg
       // doesn't propagate at all.
@@ -867,7 +865,6 @@ static typeparam_use_t typeparam_use_in_body(ast_t* body, ast_t* tp_def,
         || (def_tp_use == TP_USED_CONSTRUCTIVE_ONLY);
       typeparam_use_t ta_use = typeparam_use_in_body(ta, tp_def,
         visited, ta_constructive);
-      visited->count = saved;
 
       // If the alias uses def_tp non-constructively somewhere AND
       // tp_def appears in this typearg, the propagation through this
@@ -888,8 +885,6 @@ static typeparam_use_t typeparam_use_in_body(ast_t* body, ast_t* tp_def,
       ta = ast_sibling(ta);
     }
 
-    // Pop 'def' so caller siblings don't inherit it.
-    visited->count--;
     return result;
   }
 

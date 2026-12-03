@@ -919,3 +919,52 @@ TEST_F(RecursiveTypeAliasTest, ChainedRecursiveAliasValToIsoRejected)
   TEST_ERROR(src);
 }
 
+
+TEST_F(RecursiveTypeAliasTest, SelfReferenceInsideConstructiveWrapArgCompiles)
+{
+  // L refers to itself only inside Array, so it is legal.
+  const char* src =
+    "type H[Y] is (None | Array[Y])\n"
+    "type L[X] is H[L[X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = None\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(RecursiveTypeAliasTest, NestedSameAliasInUnusedSlotCompiles)
+{
+  // Sel ignores its second type parameter, so Ok does not refer to
+  // itself.
+  const char* src =
+    "type Sel[X, Y] is (X | U32)\n"
+    "type F[X] is Sel[U8, Sel[X, U8]]\n"
+    "type Ok is F[Ok]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o: Ok = U8(1)\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(RecursiveTypeAliasTest, NestedSameAliasInsideClassTypeargCompiles)
+{
+  const char* src =
+    "type W[X] is (X | U32)\n"
+    "type F[X] is W[W[X]]\n"
+    "type T is (None | Array[F[T]])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = None\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}

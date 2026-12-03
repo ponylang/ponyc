@@ -727,6 +727,182 @@ TEST_F(BadPonyTest, TypeAliasIllegalCycleParametricNoBaseCase)
     "'type Wrap[T] is (None | <body>)'");
 }
 
+// The TypeAliasNestedSame* tests nest an application of an alias inside a
+// type argument of the same alias. The inner application belongs to the
+// body that writes it, so the recursion check must count the type
+// parameter it carries. Each error is the one the same program gets when
+// the two applications are of differently named but identical aliases.
+
+TEST_F(BadPonyTest, TypeAliasNestedSameWrap)
+{
+  const char* src =
+    "type Wrap[X] is (X | U32)\n"
+    "type F[X] is Wrap[Wrap[X]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameBareAlias)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type F[X] is Id[Id[X]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameBareAliasThreeDeep)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type F[X] is Id[Id[Id[X]]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameWrapThreeDeep)
+{
+  const char* src =
+    "type Wrap[X] is (X | U32)\n"
+    "type F[X] is Wrap[Wrap[Wrap[X]]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameAliasInLaterTypearg)
+{
+  const char* src =
+    "type P[X, Y] is (X | Y)\n"
+    "type F[X] is P[U8, P[X, U16]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameAliasThroughAnotherAlias)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Wrap[X] is (X | U32)\n"
+    "type F[X] is Wrap[Id[Wrap[X]]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameBareAliasInUnion)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type G[X] is (None | Id[Id[X]])\n"
+    "type Bad is G[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameWrapInUnion)
+{
+  const char* src =
+    "type Wrap[X] is (X | U32)\n"
+    "type G[X] is (None | Wrap[Wrap[X]])\n"
+    "type Bad is G[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameConstructiveWrapWithoutBaseCase)
+{
+  // A recursive alias needs a union alternative that does not recurse.
+  // This one has none, the same as 'type Bad is Array[Array[Bad]]'.
+  const char* src =
+    "type Box[X] is Array[X]\n"
+    "type F[X] is Box[Box[X]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "add a non-recursive alternative");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameAliasInUsedSlot)
+{
+  // Sel ignores its second type parameter. Bad reaches the first one
+  // through the inner application, so it is a bare cycle.
+  const char* src =
+    "type Sel[X, Y] is (X | U32)\n"
+    "type F[X] is Sel[Sel[X, U8], U8]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasSelfReferenceInsideWrapArg)
+{
+  // L refers to itself through W's bare use, so it is a bare cycle.
+  const char* src =
+    "type W[Y] is (Y | U32)\n"
+    "type L[X] is W[L[X]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: L[X] -> L[X])",
+    "recursion must thread through");
+}
+
 TEST_F(BadPonyTest, ParenthesisedReturn)
 {
   // From issue #1050
