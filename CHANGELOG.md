@@ -141,6 +141,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix subtyping of intersections with `\nosupertype\`, struct, or bare lambda members ([PR #7022](https://github.com/ponylang/ponyc/pull/7022))
 - Reject capability overrides on type aliases to type parameters ([PR #7048](https://github.com/ponylang/ponyc/pull/7048))
 - Fix `break` computing its value after the `then` clauses run ([PR #7076](https://github.com/ponylang/ponyc/pull/7076))
+- Fix a compiler crash, a hang, and a rejected valid program with type aliases ([PR #7080](https://github.com/ponylang/ponyc/pull/7080))
 
 ### Added
 
