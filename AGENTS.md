@@ -25,6 +25,7 @@ Before opening a PR, verify:
 - **pony-lint passes** (if Pony source was changed): Lint any Pony code you touched. For code in `tools/`, see [Linting tool source](tools/AGENTS.md).
 - If you change the parser or `pony.g`, follow the [grammar validation instructions](CONTRIBUTING.md#grammar-changes).
 - **Release notes updated** (if the change is user-facing): Load the `pony-release-notes` skill for what needs updating and how.
+- **Tracking issue for rejected valid programs** (if a soundness fix, conservative check, or other narrowing rejects programs that were previously valid): File a follow-up issue (or add the concrete cases to an existing tracking issue) when the PR opens, even when rejecting them is the right call. List each kind of rejected valid program with a complete example and its before/after behavior, say why this change cannot accept it yet, and link the PR and any related design issue. A release note or plan entry does not track allowing them again after merge.
 
 ## Adding threads or locks
 
