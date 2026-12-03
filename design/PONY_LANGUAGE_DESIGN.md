@@ -118,6 +118,24 @@ class Foo
   new create() => None
 ```
 
+### Patterns
+
+#### A value pattern is an expression
+
+A `match` case has two kinds of pattern. A capture, such as `let s: String`, matches when the operand's type fits and binds the operand to a name. A value pattern, such as `U32(1)`, is an expression: the case evaluates it and compares the operand with its value. A tuple pattern can mix both kinds, as in `(let s: String, U32(1))`.
+
+Every rule that holds for an expression anywhere else holds in a value pattern. A sequence in a value pattern runs each expression in order, and its value is the value of the last one. This should print "x" and then "matched":
+
+```pony
+actor Main
+  new create(env: Env) =>
+    match U32(1)
+    | (env.out.print("x"); U32(1)) => env.out.print("matched")
+    end
+```
+
+A `let` is a capture only when it is the whole pattern, an element of a tuple pattern, or alone in parentheses. A `let` in a sequence with other expressions declares a local, as it does in any other expression.
+
 ### Subtyping and method lookup
 
 #### A call is typed by the receiver's static type
