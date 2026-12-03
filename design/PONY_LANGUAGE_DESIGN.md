@@ -90,6 +90,34 @@ actor Main
   new create(env: Env) => env.out.print(C.f())
 ```
 
+#### A local in a field initialiser is visible only in that initialiser
+
+Each field initialiser is its own scope. This applies to the fields of classes, actors, structs, and object literals.
+
+A local that a field initialiser declares ends at the end of that initialiser. Other field initialisers can't use the local. Constructors and methods can't use it. A constructor parameter or local can have the same name.
+
+A field initialiser can use a field above it, because that field already has a value. This compiles and prints "2":
+
+```pony
+class A
+  let _a: U8 = 1
+  let _b: U8 = _a + 1
+  new create() => None
+  fun b(): U8 => _b
+
+actor Main
+  new create(env: Env) => env.out.print(A.b().string())
+```
+
+In `Foo`, the local `x` ends at the end of the initialiser of `y`. The initialiser of `z` can't use `x`, so `ponyc` reports "can't find declaration of 'x'":
+
+```pony
+class Foo
+  let y: U64 = (let x = U64(1); x)
+  let z: U64 = x
+  new create() => None
+```
+
 ### Subtyping and method lookup
 
 #### A call is typed by the receiver's static type
@@ -303,6 +331,38 @@ Interfaces should behave exactly like traits with two exceptions. Interfaces use
 
 Object literals should be swappable with the named equivalent with no change in behavior or performance.
 
+#### An object literal is a class that can capture variables
+
+An object literal follows the rules for a class, with one difference. When a class reports a name as undefined, an object literal looks for the name where the literal is written. If a variable with that name is there, the literal captures that variable.
+
+The literal gets the value of a captured variable where the literal is written. The field initialisers of the literal also run there. If a field initialiser consumes a variable, the variable is consumed at that point.
+
+This compiles and prints "hello 5":
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let greeting = "hello"
+    let o = object
+      let env: Env = env
+      let n: USize = greeting.size()
+      fun show() => env.out.print(greeting + " " + n.string())
+    end
+    o.show()
+```
+
+The field `env` doesn't have a value in its own initialiser. A class reports `env` as undefined there. So the literal captures `env`, the parameter of `create`. In `show()`, the field `env` has a value, so `env` is the field. A class reports `greeting` as undefined in both places, so the literal captures `greeting`.
+
+### Lambdas
+
+#### A lambda is an object literal with an apply method
+
+You can replace a lambda with an object literal. Behavior and performance don't change.
+
+- The lambda `{(params)(captures): R => body}` is an object literal with the method `apply(params): R => body`.
+- Each capture is a field of the literal. A capture without a value, such as `x`, is the field `let x = x`.
+- A capability before the parameters is the capability of `apply`. A capability after the closing brace is the capability of the literal.
+
 ## Implications
 
 An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
@@ -353,6 +413,53 @@ actor Main
   new create(env: Env) =>
     env.out.print((D1.g() is D2.g()).string())
 ```
+
+### Object literal captures
+
+#### Code after an object literal can't use a variable that the literal consumes
+
+If a field initialiser of an object literal consumes a variable, code after the literal can't use that variable.
+
+The field initialiser runs where the literal is written, by [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables). A named class gives the same result, by [Substitution of a named equivalent](#substitution-of-a-named-equivalent). The literal acts like a call to the constructor of that class, with the consumed variable as an argument. Code after the call can't use a consumed argument.
+
+`ponyc` reports "can't use a consumed local or field in an expression" at `s.append("after")`:
+
+```pony
+actor Sink
+  be take(s: String iso) => None
+
+actor Main
+  new create(env: Env) =>
+    let s: String iso = recover String end
+    let o = object
+      let sent: None = Sink.take(consume s)
+    end
+    s.append("after")
+```
+
+Without this error, `Main` and the `Sink` would both hold the same `iso` string.
+
+#### A method of an object literal uses its own local, not an outer variable with the same name
+
+A method of an object literal can declare a local or parameter with the same name as a variable outside the literal. In the method, the name means the local or parameter. The literal doesn't capture the outer variable.
+
+A method of a class finds its own locals and parameters, so a class doesn't report the name as undefined. The literal captures a name only where a class reports it as undefined, by [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables). By [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method), this also applies to the parameters of a lambda and the locals in its body. A rule against the local would make the literal different from its class.
+
+This compiles and prints "1 9":
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let t: U8 = 9
+    let o = object
+      fun get(): U8 =>
+        let t: U8 = 1
+        t
+    end
+    env.out.print(o.get().string() + " " + t.string())
+```
+
+Without `let t: U8 = 1`, a class reports `t` in `get()` as undefined. Then the literal captures the outer `t`, and `get()` returns 9.
 
 ### Literals
 
