@@ -891,6 +891,74 @@ static bool constraints_could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
   return true;
 }
 
+// Could some reification of the type parameters in sub make sub a subtype of
+// super, ignoring capabilities? A wrong true answer only leaves the decision
+// to the runtime check, so the cases below over-approximate.
+//
+//   - A type parameter could if its constraint can share an inhabitant with
+//     super (see constraints_could_overlap). An unconstrained type parameter
+//     always could.
+//   - A union could only if each of its members could.
+//   - An intersection or arrow that contains a type parameter anywhere
+//     could. The function returns true without checking its other members.
+//   - A type alias is unfolded first.
+//
+// Nominal and tuple types get a plain subtype check, even when their type
+// arguments contain type parameters. That check can return false for a type
+// that some reification would make a subtype.
+static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  switch(ast_id(sub))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* upper = typeparam_upper(sub);
+      if(upper == NULL)
+        return true;
+
+      bool r = constraints_could_overlap(upper, super, opt);
+      ast_free_unattached(upper);
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* child = ast_child(sub);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!could_be_subtype_ignore_cap(child, super, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_ISECTTYPE:
+    case TK_ARROW:
+      if(contains_typeparam(sub))
+        return true;
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(sub);
+      if(unfolded == NULL)
+        return false;
+
+      bool r = could_be_subtype_ignore_cap(unfolded, super, opt);
+      if(unfolded != sub)
+        ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return is_subtype_ignore_cap(sub, super, NULL, opt);
+}
+
 // True if any arm of `compound` could unify with `other`. Each arm attempt
 // snapshots subst on entry and restores on exit — bindings added by a
 // failed attempt must not leak to the next attempt, and bindings from a
@@ -1189,15 +1257,15 @@ cleanup:
 // bindings are transient.
 //
 //   - eqtype pairs unify.
-//   - a bare type parameter unifies with anything the other side satisfies
-//     as a reification of the parameter's constraint (subtype, ignoring
-//     caps); an unconstrained parameter unifies with anything. The
-//     parameter's def must not appear inside a generative constructor on
-//     the other side (occurs check): no reification satisfies A = f(A)
-//     without an infinite type. Occurrences in a union or intersection
-//     arm are not generative — A vs (A | U8) can unify. If the parameter
-//     is already bound in subst, the recorded binding must in turn unify
-//     with the other side; on a miss we record the binding.
+//   - a bare type parameter unifies with a type that, under some
+//     reification, could satisfy the parameter's constraint, ignoring caps
+//     (see could_be_subtype_ignore_cap); an unconstrained parameter unifies
+//     with anything. The parameter's def must not appear inside a generative
+//     constructor on the other side (occurs check): no reification satisfies
+//     A = f(A) without an infinite type. Occurrences in a union or
+//     intersection arm are not generative — A vs (A | U8) can unify. If the
+//     parameter is already bound in subst, the recorded binding must in turn
+//     unify with the other side; on a miss we record the binding.
 //   - two type parameters unify when either side is bound in subst and its
 //     binding unifies with the other side, or when neither side is bound
 //     and their constraints share any common inhabitant (see
@@ -1300,7 +1368,7 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
     ast_t* upper = typeparam_upper(tp);
     if(upper != NULL)
     {
-      bool ok = is_subtype_ignore_cap(other, upper, NULL, opt);
+      bool ok = could_be_subtype_ignore_cap(other, upper, opt);
       ast_free_unattached(upper);
       if(!ok)
         return false;
