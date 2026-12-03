@@ -603,8 +603,9 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
   ast_t* body = ast_child(ast);
 
   LLVMBasicBlockRef target;
-
-  gen_then_clauses(c, ast, true);
+  LLVMValueRef post_phi = NULL;
+  LLVMValueRef value = NULL;
+  bool needed = false;
 
   if(ast_id(body) == TK_NONE)
   {
@@ -614,11 +615,12 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
     target = c->frame->break_target;
 
     // Get the phi node.
-    LLVMValueRef post_phi = LLVMGetFirstInstruction(target);
-    bool needed = (post_phi != NULL) && LLVMIsAPHINode(post_phi);
+    post_phi = LLVMGetFirstInstruction(target);
+    needed = (post_phi != NULL) && LLVMIsAPHINode(post_phi);
 
-    // Build the break expression.
-    LLVMValueRef value = gen_expr(c, body);
+    // Build the break value before the then clauses, so that a then clause
+    // can't change what the value reads.
+    value = gen_expr(c, body);
 
     if(needed)
     {
@@ -632,13 +634,15 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
 
     if(value == NULL)
       return NULL;
+  }
 
-    // Add break value to the post block phi node.
-    if(needed)
-    {
-      LLVMBasicBlockRef insert_block = LLVMGetInsertBlock(c->builder);
-      LLVMAddIncoming(post_phi, &value, &insert_block, 1);
-    }
+  gen_then_clauses(c, ast, true);
+
+  // Add break value to the post block phi node.
+  if(needed)
+  {
+    LLVMBasicBlockRef insert_block = LLVMGetInsertBlock(c->builder);
+    LLVMAddIncoming(post_phi, &value, &insert_block, 1);
   }
 
   // Jump to the break target.
