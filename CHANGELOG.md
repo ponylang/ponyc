@@ -8,6 +8,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 - Fix ponyc merging runtime bitcode built for another target ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
 - Fix macOS programs built for a darwin target triple ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
+- Fix object literals and lambdas that use consumed variables or variables with no value ([PR #7029](https://github.com/ponylang/ponyc/pull/7029))
 - Fix FilePath.remove and Directory.remove following a symlink put in place of a directory ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - Fix Count and VariableSize silently truncating lengths above 65535 ([PR #6632](https://github.com/ponylang/ponyc/pull/6632))
 - Fix PonyTest regression database collisions between properties ([PR #6530](https://github.com/ponylang/ponyc/pull/6530))
@@ -151,6 +152,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Make a local in an object literal's field initialiser or a lambda's capture value visible only there ([PR #7029](https://github.com/ponylang/ponyc/pull/7029))
 - Directory.remove resolves its target by the text of the path ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - FilePath.remove and Directory.remove stop 128 levels down ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - Generalize Count and VariableSize length type parameter ([PR #6632](https://github.com/ponylang/ponyc/pull/6632))

@@ -58,6 +58,17 @@ static bool insert_apply(pass_opt_t* opt, ast_t** astp)
   return expr_call(opt, astp);
 }
 
+// Replace *astp with a node of the same kind that holds *astp and the type
+// arguments. Move, not copy: see ast_take.
+static void qualify_typeargs(ast_t** astp, ast_t* typeargs)
+{
+  ast_t* lhs = *astp;
+  BUILD(qualified, lhs, NODE(ast_id(lhs), TREE(typeargs)));
+  ast_swap(lhs, qualified);
+  ast_add(qualified, lhs);
+  *astp = qualified;
+}
+
 bool method_check_type_params(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* lhs = *astp;
@@ -90,7 +101,7 @@ bool method_check_type_params(pass_opt_t* opt, ast_t** astp)
   typeparams = ast_childidx(type, 1);
   ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
 
-  REPLACE(astp, NODE(ast_id(lhs), TREE(lhs) TREE(typeargs)));
+  qualify_typeargs(astp, typeargs);
   ast_settype(*astp, type);
 
   return true;
@@ -144,7 +155,7 @@ bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
   typeparams = ast_childidx(type, 1);
   ast_replace(&typeparams, ast_from(typeparams, TK_NONE));
 
-  REPLACE(astp, NODE(ast_id(lhs), TREE(lhs) TREE(typeargs)));
+  qualify_typeargs(astp, typeargs);
   ast_settype(*astp, type);
 
   return true;
@@ -1251,6 +1262,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     if(is_bare(receiver_type, opt))
     {
       // Partial application on a bare object, simply return the object itself.
+      ast_take(receiver);
       ast_replace(astp, receiver);
       return true;
     }
@@ -1282,6 +1294,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   } else {
     // Build captures. We always have at least one capture, for receiver.
     // Capture: `$0 = recv`
+    ast_take(receiver);
     BUILD_NO_DECL(captures, receiver,
       NODE(TK_LAMBDACAPTURES,
         NODE(TK_LAMBDACAPTURE,
@@ -1299,6 +1312,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   while(given_arg != NULL)
   {
     pony_assert(target_param != NULL);
+    ast_t* next_arg = ast_sibling(given_arg);
     const char* target_p_name = ast_name(ast_child(target_param));
 
     if(ast_id(given_arg) == TK_NONE)
@@ -1347,6 +1361,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // This argument is supplied to the partial, capture it.
       // Like `a` in example above.
       // Capture: `a = foo`
+      ast_take(given_arg);
       BUILD(capture, given_arg,
         NODE(TK_LAMBDACAPTURE,
           ID(target_p_name)
@@ -1364,7 +1379,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       ast_setid(lambda_call_args, TK_POSITIONALARGS);
     }
 
-    given_arg = ast_sibling(given_arg);
+    given_arg = next_arg;
     target_param = ast_sibling(target_param);
   }
 

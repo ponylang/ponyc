@@ -1499,9 +1499,7 @@ static void add_literal_name(literal_names_t* scope, const char* name)
   scope->names[scope->count++] = name;
 }
 
-// The names declared anywhere in the text of an object literal or lambda. The
-// scope pass has not run on that text, so a name declared there is not in any
-// symbol table yet.
+// The names declared anywhere in the text of an object literal or lambda.
 static void collect_literal_names(ast_t* ast, literal_names_t* scope)
 {
   switch(ast_id(ast))
@@ -1646,9 +1644,10 @@ static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
     {
       // The names pass resolved the types written outside object literals and
       // lambdas. Resolve those inside them here, where they are written; the
-      // names pass runs on that text only when the literal is expanded, in
-      // whatever type the method was copied into. A name declared in the
-      // literal itself is left for that pass.
+      // names pass runs on a literal's methods only when the literal is
+      // expanded, in whatever type the method was copied into, and on its
+      // field initialisers when the refer pass reaches the literal. A name
+      // declared in the literal itself is left for that pass.
       //
       // A name that doesn't resolve, or names a type its writer can't use,
       // is left as written, so the names pass reports it where it reports

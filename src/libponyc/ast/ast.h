@@ -168,6 +168,16 @@ ast_t* ast_append(ast_t* parent, ast_t* child);
 ast_t* ast_list_append(ast_t* parent, ast_t** last_pointer, ast_t* new_child);
 void ast_remove(ast_t* ast);
 void ast_swap(ast_t* prev, ast_t* next);
+
+/** Detach ast from the tree, leave a TK_NONE node in its place, and return
+ * ast. The caller owns ast and must attach it: attaching a node that has no
+ * parent adds the node itself, not a copy. ast also loses its link to the
+ * sibling after it. Use it to move a subtree that the scope pass has run on.
+ * Symbol table entries for the subtree's locals, and data pointers such as
+ * those of type parameter references, point at the subtree's nodes. A copy
+ * leaves them pointing at the original, which is then freed.
+ */
+ast_t* ast_take(ast_t* ast);
 void ast_replace(ast_t** prev, ast_t* next);
 void ast_reorder_children(ast_t* ast, const size_t* new_order,
   ast_t** shuffle_space);

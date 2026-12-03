@@ -68,7 +68,7 @@ RULE(field,
   HAS_TYPE(type)
   CHILD(id)
   CHILD(type, none)  // Field type
-  CHILD(expr, none)
+  CHILD(expr, seq, none)
   CHILD(string, none),
   TK_FLET, TK_FVAR, TK_EMBED);
 
@@ -402,6 +402,7 @@ RULE(try_expr,
   TK_TRY, TK_TRY_NO_CHECK);
 
 RULE(lambda,
+  MAYBE_SCOPE  // name -> status where the lambda is written
   HAS_TYPE(type)
   CHILD(cap, none) // Receiver cap
   CHILD(id, none)
@@ -428,10 +429,11 @@ RULE(lambda_captures, ONE_OR_MORE(lambda_capture), TK_LAMBDACAPTURES);
 RULE(lambda_capture,
   CHILD(id)
   CHILD(type, none)
-  CHILD(expr, none),
+  CHILD(expr, seq, none),
   TK_LAMBDACAPTURE);
 
 RULE(barelambda,
+  MAYBE_SCOPE  // name -> status where the lambda is written
   HAS_TYPE(type)
   CHILD(at, none) // Receiver cap
   CHILD(id, none)
@@ -450,6 +452,7 @@ RULE(array_literal,
   TK_ARRAY);
 
 RULE(object_literal,
+  MAYBE_SCOPE  // name -> status where the literal is written
   HAS_DATA  // Nice name to use for anonymous type, optional.
   CHILD(cap, none)
   CHILD(provides, none)

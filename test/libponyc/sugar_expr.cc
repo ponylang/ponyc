@@ -738,6 +738,28 @@ TEST_F(SugarExprTest, LambdaFull)
 }
 
 
+TEST_F(SugarExprTest, LambdaValueCaptures)
+{
+  // Assigning to _c and _d compiles only if each capture is a var field of the
+  // written or inferred type.
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+    "trait C\n"
+    "trait D\n"
+    "trait D2 is D\n"
+
+    "class Foo\n"
+    "  fun f(c: C val, d: D2 val) =>\n"
+    "    {ref(a: A, x: D val, y: C val)(c, _c = c, _d: D val = d): A =>\n"
+    "      _c = y\n"
+    "      _d = x\n"
+    "      a } iso";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(SugarExprTest, LambdaThrow)
 {
   const char* short_form =

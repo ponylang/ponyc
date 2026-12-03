@@ -11,6 +11,29 @@ bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name);
 bool refer_reference(pass_opt_t* opt, ast_t** astp);
 bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);
+
+/** Give dst a scope that holds the statuses recorded on src. dst must not
+ * have a scope yet. The scope only records statuses: a lookup from inside dst
+ * finds the status there and the definition in an enclosing scope.
+ */
+void refer_copy_statuses(ast_t* dst, ast_t* src);
+
+/** Give dst a scope that holds the statuses recorded on src for name and for
+ * this. dst must not have a scope yet. If src records no status for a name, a
+ * lookup from inside dst finds the status in the enclosing scopes.
+ */
+void refer_copy_capture_status(pass_opt_t* opt, ast_t* dst, ast_t* src,
+  const char* name);
+
+/** Add an Info line to the last error if an earlier field initialiser or
+ * lambda capture value declares name: that local is visible only there. Look
+ * first in inits, if it is not NULL, then in the code before from: the use of
+ * name, or an object literal whose methods use it. Returns whether it added
+ * the line.
+ */
+bool refer_field_init_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
+  const char* name);
+
 ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options);
 ast_result_t pass_refer(ast_t** astp, pass_opt_t* options);
 
