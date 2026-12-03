@@ -27,8 +27,15 @@ use @fchownat[I32](fd: I32, path: Pointer[U8] tag, uid: U32, gid: U32,
 use @fchmodat[I32](fd: I32, path: Pointer[U8] tag, mode: U32,
   flag: I32) if linux or bsd
 use @mkdirat[I32](fd: I32, path: Pointer[U8] tag, mode: U32)
-use @fdopendir[Pointer[_DirectoryHandle]](fd: I32) if posix
-use @opendir[Pointer[_DirectoryHandle]](name: Pointer[U8] tag) if posix
+// Call DIR functions other than closedir only through the runtime:
+// ponyint_unix_opendir, ponyint_unix_fdopendir and ponyint_unix_readdir in
+// src/libponyrt/lang/directory.c. On x86-64 macOS a direct FFI call binds a
+// different version of these functions than the runtime's readdir uses. For a
+// directory that a direct fdopendir call opened, ponyint_unix_readdir returns
+// each entry name one byte short.
+use @ponyint_unix_fdopendir[Pointer[_DirectoryHandle]](fd: I32) if posix
+use @ponyint_unix_opendir[Pointer[_DirectoryHandle]](name: Pointer[U8] tag)
+  if posix
 use @closedir[I32](dir: Pointer[_DirectoryHandle] tag) if posix
 use @ponyint_unix_readdir[Pointer[U8] iso^](dir: Pointer[None] tag)
 use @ponyint_windows_find_data[Pointer[_DirectoryEntry]]()
@@ -140,9 +147,9 @@ class Directory
                 @ponyint_o_rdonly() or
                   @ponyint_o_directory() or
                   @ponyint_o_cloexec())
-            @fdopendir(fd)
+            @ponyint_unix_fdopendir(fd)
           else
-            @opendir(path'.cstring())
+            @ponyint_unix_opendir(path'.cstring())
           end
 
         if h.is_null() then

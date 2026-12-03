@@ -184,6 +184,23 @@ PONY_API int ponyint_at_removedir()
   return AT_REMOVEDIR;
 }
 
+// Open directories here, not with a direct FFI call to opendir or fdopendir.
+// On x86-64 macOS, the system headers bind the DIR functions other than
+// closedir to their $INODE64 versions, but an FFI call binds the legacy
+// version by its plain name. Opening here keeps the open and the readdir in
+// ponyint_unix_readdir on the same version. For a directory that the legacy
+// fdopendir opened, the $INODE64 readdir returns each entry name one byte
+// short.
+PONY_API DIR* ponyint_unix_opendir(const char* path)
+{
+  return opendir(path);
+}
+
+PONY_API DIR* ponyint_unix_fdopendir(int fd)
+{
+  return fdopendir(fd);
+}
+
 PONY_API const char* ponyint_unix_readdir(DIR* dir)
 {
   struct dirent* d;
