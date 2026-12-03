@@ -16,9 +16,17 @@ A program that uses the FFI can violate any of Pony's safety guarantees. Make th
 
 ### Declarations
 
-#### Order doesn't change meaning
+#### Order of type declarations, methods, intersections, and unions doesn't change meaning
 
-The order things are written in doesn't change what a program means. That covers the order of declarations in a file or package, so a type can be used before it is declared. It also covers the order of types in a provides list or any other intersection: `(S1 & S2)` and `(S2 & S1)` are the same type. If reordering changes what a program does or whether it compiles, that's a bug.
+The order of these things doesn't change what a program means or whether it compiles:
+
+- Type declarations (`class`, `actor`, `primitive`, `struct`, `trait`, `interface`, `type`) within a file or across files in a package. A type can be used before it is declared.
+- Method declarations (`new`, `fun`, `be`) with distinct names within a type.
+- Types in a provides list, intersection, or union: `(S1 & S2)` and `(S2 & S1)` are the same type, and `(S1 | S2)` and `(S2 | S1)` are the same type.
+
+If reordering any of these changes what a program does or whether it compiles, that's a bug.
+
+This principle doesn't cover other orderings, such as evaluation order, branch order (`if`, `ifdef`, `iftype`, `match`), positional lists (tuples, parameters, type parameters), `iftype` method specializations, or `struct` field layout. Field initializers in classes, actors, structs, and object literals evaluate in declaration order, like statements and call arguments. Reordering field initializers can change what a program does or whether it compiles, for example under consume and definedness checks. When a method has multiple `iftype` specializations, the compiler selects the first one whose guard matches in declaration order. A later specialization shadowed by an earlier guard is a compile error. Reordering fields in a `struct` changes its C memory layout.
 
 The two object literals below differ only in the order they list `S1` and `S2`. Both print "other":
 
