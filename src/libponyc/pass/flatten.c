@@ -543,7 +543,17 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
             return AST_ERROR;
           }
 
+          const char* typeparam = typealias_cap_typeparam_name(unfolded);
           ast_free_unattached(unfolded);
+
+          if(typeparam != NULL)
+          {
+            ast_error(options->check.errors, cap,
+              "can't specify a capability for an alias to a type parameter");
+            ast_error_continue(options->check.errors, ast,
+              "the capability would apply to type parameter '%s'", typeparam);
+            return AST_ERROR;
+          }
         }
       }
 

@@ -28,6 +28,17 @@ PONY_EXTERN_C_BEGIN
  */
 ast_t* typealias_unfold(ast_t* typealiasref);
 
+/**
+ * The name of a type parameter that a capability on this type would apply to,
+ * or NULL if there is none. A capability on a type applies to the type itself,
+ * to each member of a union or intersection, to the right side of an arrow,
+ * and to the same positions of a type alias once unfolded. It doesn't apply to
+ * a nominal type's type arguments or to a tuple's elements. The returned name
+ * is interned, so it stays valid after `type` is freed. May only be called
+ * after PASS_TYPEALIAS_RECURSION has run.
+ */
+const char* typealias_cap_typeparam_name(ast_t* type);
+
 PONY_EXTERN_C_END
 
 #endif
