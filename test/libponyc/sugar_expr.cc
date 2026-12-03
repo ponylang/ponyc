@@ -1897,6 +1897,16 @@ TEST_F(SugarExprTest, AsTupleSubtype)
   TEST_ERRORS_1(src, "Cannot cast to subtype");
 }
 
+TEST_F(SugarExprTest, AsTupleDontcareSubtype)
+{
+  // From issue #6970.
+  const char* src =
+    "class Foo\n"
+    "  fun f(a: (U32, String)): String ? =>\n"
+    "    a as (_, String)";
+  TEST_ERRORS_1(src, "Cannot cast to subtype");
+}
+
 TEST_F(SugarExprTest, AsTuple)
 {
   const char* short_form =

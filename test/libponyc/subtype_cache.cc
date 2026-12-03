@@ -131,7 +131,7 @@ TEST_F(SubtypeCacheTest, SubSuperOrderMatters)
 }
 
 
-TEST_F(SubtypeCacheTest, CheckCapDistinguishes)
+TEST_F(SubtypeCacheTest, ModeDistinguishes)
 {
   TEST_COMPILE(TEST_SRC);
 
@@ -141,12 +141,13 @@ TEST_F(SubtypeCacheTest, CheckCapDistinguishes)
   subtype_cache_clear();
   subtype_cache_insert(t_u32, t_str, 0, true, CACHE_UNCONDITIONAL);
 
-  // Positive control: same check_cap hits.
+  // Positive control: same mode hits.
   subtype_cache_value_t out;
   ASSERT_TRUE(subtype_cache_lookup(t_u32, t_str, 0, &out));
 
-  // Contract: different check_cap does not collide.
+  // Contract: different mode does not collide.
   ASSERT_FALSE(subtype_cache_lookup(t_u32, t_str, 1, &out));
+  ASSERT_FALSE(subtype_cache_lookup(t_u32, t_str, 0x80, &out));
 }
 
 

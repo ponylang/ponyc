@@ -2,6 +2,7 @@
 #include <platform.h>
 #include <type/subtype.h>
 #include <type/alias.h>
+#include <type/assemble.h>
 #include "util.h"
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
@@ -1921,4 +1922,172 @@ TEST_F(SubTypeTest, ViewpointUpperNestedArrowTagLhsRejected)
     "function body isn't the result type",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(SubTypeTest, DontcareSubtypingAndExactDontcare)
+{
+  // From issue #6970.
+  const char* src =
+    "interface Test\n"
+    "  fun z(u: U32, s: String, a_ref: Any ref, a_box: Any box,\n"
+    "    us: (U32, String), uu: (U32, U32))";
+
+  TEST_COMPILE(src);
+
+  ast_t* t_u32 = type_of("u");
+  ast_t* t_str = type_of("s");
+  ast_t* t_any_ref = type_of("a_ref");
+  ast_t* t_any_box = type_of("a_box");
+  ast_t* t_us = type_of("us");
+  ast_t* t_uu = type_of("uu");
+
+  ast_t* dc = ast_from(t_u32, TK_DONTCARETYPE);
+  ast_t* b_true = ast_from(t_u32, TK_BOOL_TRUE);
+
+  ast_t* dc_str = ast_from(t_u32, TK_TUPLETYPE);
+  ast_append(dc_str, ast_dup(dc));
+  ast_append(dc_str, ast_dup(t_str));
+
+  ast_t* dc_u32 = ast_from(t_u32, TK_TUPLETYPE);
+  ast_append(dc_u32, ast_dup(dc));
+  ast_append(dc_u32, ast_dup(t_u32));
+
+  ast_t* u32_dc = ast_from(t_u32, TK_TUPLETYPE);
+  ast_append(u32_dc, ast_dup(t_u32));
+  ast_append(u32_dc, ast_dup(dc));
+
+  ast_t* u_u32_str = ast_from(t_u32, TK_UNIONTYPE);
+  ast_append(u_u32_str, ast_dup(t_u32));
+  ast_append(u_u32_str, ast_dup(t_str));
+
+  ast_t* u_u32_dc = ast_from(t_u32, TK_UNIONTYPE);
+  ast_append(u_u32_dc, ast_dup(t_u32));
+  ast_append(u_u32_dc, ast_dup(dc));
+
+  ast_t* u_dc_dc = ast_from(t_u32, TK_UNIONTYPE);
+  ast_append(u_dc_dc, ast_dup(dc));
+  ast_append(u_dc_dc, ast_dup(dc));
+
+  ast_t* i_dc_u32 = ast_from(t_u32, TK_ISECTTYPE);
+  ast_append(i_dc_u32, ast_dup(dc));
+  ast_append(i_dc_u32, ast_dup(t_u32));
+
+  ast_t* i_dc_dc = ast_from(t_u32, TK_ISECTTYPE);
+  ast_append(i_dc_dc, ast_dup(dc));
+  ast_append(i_dc_dc, ast_dup(dc));
+
+  ast_t* i_u32_str = ast_from(t_u32, TK_ISECTTYPE);
+  ast_append(i_u32_str, ast_dup(t_u32));
+  ast_append(i_u32_str, ast_dup(t_str));
+
+  // Standard subtyping: any type is a subtype of `_`, while `_` is a subtype
+  // only of `_` (or compound types satisfied by `_`).
+  ASSERT_TRUE(is_subtype(t_u32, dc, NULL, &opt));
+  ASSERT_TRUE(is_subtype(dc, dc, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc, t_u32, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc, t_any_ref, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc, t_any_box, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc, u_u32_str, NULL, &opt));
+  ASSERT_TRUE(is_subtype(dc, u_u32_dc, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc, i_dc_u32, NULL, &opt));
+  ASSERT_TRUE(is_subtype(dc, i_dc_dc, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc, b_true, NULL, &opt));
+  ASSERT_TRUE(is_subtype(b_true, dc, NULL, &opt));
+
+  // Tuple subtyping with `_`.
+  ASSERT_TRUE(is_subtype(t_us, dc_str, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc_str, t_us, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc_u32, u32_dc, NULL, &opt));
+  ASSERT_FALSE(is_subtype(u32_dc, dc_u32, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc_u32, t_any_ref, NULL, &opt));
+  ASSERT_FALSE(is_subtype(dc_u32, t_any_box, NULL, &opt));
+
+  // Exact-dontcare subtyping: concrete types are not subtypes of `_`.
+  ASSERT_FALSE(is_subtype_exact_dontcare(t_u32, dc, &opt));
+  ASSERT_TRUE(is_subtype_exact_dontcare(dc, dc, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(dc, t_u32, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(dc, u_u32_str, &opt));
+  ASSERT_TRUE(is_subtype_exact_dontcare(t_u32, u_u32_dc, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(t_str, u_u32_dc, &opt));
+  ASSERT_TRUE(is_subtype_exact_dontcare(dc, u_u32_dc, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(u_u32_dc, dc, &opt));
+  ASSERT_TRUE(is_subtype_exact_dontcare(u_dc_dc, dc, &opt));
+  ASSERT_TRUE(is_subtype_exact_dontcare(i_dc_u32, dc, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(i_u32_str, dc, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(dc, i_dc_u32, &opt));
+  ASSERT_TRUE(is_subtype_exact_dontcare(dc, i_dc_dc, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(b_true, dc, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(t_us, dc_str, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(t_uu, dc_u32, &opt));
+  ASSERT_TRUE(is_subtype_exact_dontcare(dc_u32, dc_u32, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(dc_u32, t_any_ref, &opt));
+  ASSERT_FALSE(is_subtype_exact_dontcare(dc_u32, t_any_box, &opt));
+
+  // Standard subtyping is restored after is_subtype_exact_dontcare returns.
+  ASSERT_TRUE(is_subtype(t_u32, dc, NULL, &opt));
+
+  // contains_dontcare recurses through unions, intersections, and tuples.
+  ast_t* tuple_with_u_dc = ast_from(t_u32, TK_TUPLETYPE);
+  ast_append(tuple_with_u_dc, ast_dup(u_u32_dc));
+  ast_append(tuple_with_u_dc, ast_dup(t_u32));
+
+  ASSERT_TRUE(contains_dontcare(dc));
+  ASSERT_TRUE(contains_dontcare(dc_u32));
+  ASSERT_TRUE(contains_dontcare(u_u32_dc));
+  ASSERT_TRUE(contains_dontcare(i_dc_u32));
+  ASSERT_TRUE(contains_dontcare(tuple_with_u_dc));
+  ASSERT_FALSE(contains_dontcare(t_u32));
+  ASSERT_FALSE(contains_dontcare(t_us));
+  ASSERT_FALSE(contains_dontcare(u_u32_str));
+  ASSERT_FALSE(contains_dontcare(i_u32_str));
+  ASSERT_FALSE(is_subtype(tuple_with_u_dc, t_any_ref, NULL, &opt));
+
+  // type_union and type_isect preserve concrete types alongside `_`
+  // independently of operand order.
+  ast_t* union_a = type_union(&opt, u_u32_str, dc);
+  ast_t* union_b = type_union(&opt, dc, u_u32_str);
+  ASSERT_EQ(ast_id(union_a), TK_UNIONTYPE);
+  ASSERT_EQ(ast_childcount(union_a), (size_t)3);
+  ASSERT_EQ(ast_id(union_b), TK_UNIONTYPE);
+  ASSERT_EQ(ast_childcount(union_b), (size_t)3);
+
+  ast_t* isect_a = type_isect(&opt, t_u32, dc);
+  ast_t* isect_b = type_isect(&opt, dc, t_u32);
+  ASSERT_EQ(ast_id(isect_a), TK_ISECTTYPE);
+  ASSERT_EQ(ast_childcount(isect_a), (size_t)2);
+  ASSERT_EQ(ast_id(isect_b), TK_ISECTTYPE);
+  ASSERT_EQ(ast_childcount(isect_b), (size_t)2);
+
+  ast_t* isect_a_str = type_isect(&opt, isect_a, t_str);
+  ast_t* isect_str_b = type_isect(&opt, t_str, isect_b);
+  ASSERT_EQ(ast_id(isect_a_str), TK_ISECTTYPE);
+  ASSERT_EQ(ast_childcount(isect_a_str), (size_t)3);
+  ASSERT_EQ(ast_id(isect_str_b), TK_ISECTTYPE);
+  ASSERT_EQ(ast_childcount(isect_str_b), (size_t)3);
+
+  ast_t* isect_dc_dc = type_isect(&opt, dc, dc);
+  ASSERT_EQ(ast_id(isect_dc_dc), TK_DONTCARETYPE);
+
+  if(isect_dc_dc != dc)
+    ast_free_unattached(isect_dc_dc);
+  ast_free_unattached(isect_str_b);
+  ast_free_unattached(isect_a_str);
+  ast_free_unattached(isect_b);
+  ast_free_unattached(isect_a);
+  ast_free_unattached(union_b);
+  ast_free_unattached(union_a);
+  ast_free_unattached(tuple_with_u_dc);
+
+  ast_free_unattached(i_u32_str);
+  ast_free_unattached(i_dc_dc);
+  ast_free_unattached(i_dc_u32);
+  ast_free_unattached(u_dc_dc);
+  ast_free_unattached(u_u32_dc);
+  ast_free_unattached(u_u32_str);
+  ast_free_unattached(u32_dc);
+  ast_free_unattached(dc_u32);
+  ast_free_unattached(dc_str);
+  ast_free_unattached(b_true);
+  ast_free_unattached(dc);
 }

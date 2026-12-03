@@ -172,8 +172,8 @@ static void scratch_append_u8(uint8_t v)
 //   - TK_ARROW: recurse LHS then RHS (fixed shape, no count needed).
 //   - All other nodes (cap leaves, TK_THISTYPE, TK_DONTCARETYPE,
 //     TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, TK_NONE, etc.): id only.
-//     is_x_sub_x_impl resolves these to constant answers without
-//     recursive descent, so the bare id distinguishes them.
+//     None of these nodes have subtype-relevant children, so the token
+//     id alone identifies them.
 //   - NULL nodes: a dedicated tag value (FP_NULL) so a missing
 //     subtree never hashes the same as TK_NONE or any other token.
 //
@@ -298,16 +298,16 @@ static void fingerprint_node(ast_t* node)
 }
 
 
-// Build the fingerprint for (sub, super, check_cap) into the scratch
+// Build the fingerprint for (sub, super, mode) into the scratch
 // buffer and return its hash. The caller may then build a temp entry
 // pointing at the scratch buffer (for lookup) or copy it into a
 // permanent entry (for insert).
-static size_t build_fingerprint(ast_t* sub, ast_t* super, uint8_t check_cap)
+static size_t build_fingerprint(ast_t* sub, ast_t* super, uint8_t mode)
 {
   scratch_reset();
   fingerprint_node(sub);
   fingerprint_node(super);
-  scratch_append_u8(check_cap);
+  scratch_append_u8(mode);
   return ponyint_hash_block(fp_scratch, fp_scratch_len);
 }
 
@@ -373,12 +373,12 @@ void subtype_cache_clear(void)
 }
 
 
-bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t check_cap,
+bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t mode,
   subtype_cache_value_t* out)
 {
   ensure_initialized();
 
-  size_t hash = build_fingerprint(sub, super, check_cap);
+  size_t hash = build_fingerprint(sub, super, mode);
 
   subtype_cache_entry_t key;
   make_key(&key, hash);
@@ -394,12 +394,12 @@ bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t check_cap,
 }
 
 
-void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t check_cap,
+void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
   bool result, subtype_cache_kind_t kind)
 {
   ensure_initialized();
 
-  size_t hash = build_fingerprint(sub, super, check_cap);
+  size_t hash = build_fingerprint(sub, super, mode);
 
   subtype_cache_entry_t* entry = POOL_ALLOC(subtype_cache_entry_t);
   entry->hash = hash;
