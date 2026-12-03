@@ -594,10 +594,12 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
     BUILD(recover, ast,
       NODE(TK_RECOVER,
         NODE(TK_ISO)
-        NODE(TK_SEQ, AST_SCOPE
-          TREE(ast))));
+        NODE(TK_SEQ, AST_SCOPE)));
 
-    ast_replace(astp, recover);
+    // Move, not copy: see ast_take.
+    ast_swap(ast, recover);
+    ast_add(ast_childidx(recover, 1), ast);
+    *astp = recover;
 
     // Run the expr pass on this recover block.
     if(ast_visit(astp, pass_pre_expr, pass_expr, opt, PASS_EXPR) != AST_OK)

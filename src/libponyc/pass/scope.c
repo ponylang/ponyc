@@ -815,6 +815,101 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
   return AST_OK;
 }
 
+// A field initialiser of an object literal is its own scope: a local it
+// declares is visible only in it ("A local in a field initialiser is visible
+// only in that initialiser", design/PONY_LANGUAGE_DESIGN.md). A lambda's
+// capture value is a field initialiser of the lambda's literal, so the same
+// holds. It runs where the literal is written, so the scope is inside the
+// enclosing scope. For an object literal, the later passes run on the
+// initialiser when the refer pass reaches the literal (refer_object). A
+// capture value goes through the passes with the rest of the lambda.
+//
+// The scope is a seq marked with FIELD_INIT_ANNOTATION around the initialiser.
+// An initialiser that declares no name keeps no seq: a scope with nothing in it
+// changes nothing.
+static bool scope_field_init(pass_opt_t* opt, ast_t* init, bool capture)
+{
+  if(ast_id(init) == TK_NONE)
+    return true;
+
+  pass_id pass = (pass_id)ast_checkflag(init, AST_FLAG_PASS_MASK);
+
+  // A value the refer pass has checked was scoped where it is written: a
+  // capture value in a literal made from a lambda, or a capture value of a
+  // partial application. Its names are declared there, so a seq around it
+  // would declare nothing and be removed again.
+  if(pass >= PASS_REFER)
+    return true;
+
+  // The scope pass runs again on a literal inside the class made from another
+  // literal, after capture_from_type in expr/lambda.c empties the class's
+  // symbol tables. Declare the initialiser's names again.
+  if(pass == PASS_SCOPE)
+    ast_resetpass(init, PASS_SUGAR);
+
+  if(ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab))
+    return ast_passes_subtree(&init, opt, PASS_SCOPE);
+
+  BUILD(seq, init, NODE(TK_SEQ, AST_SCOPE));
+  ast_swap(init, seq);
+  ast_add(seq, init);
+  ast_add_internal_annotation(seq, FIELD_INIT_ANNOTATION, opt->strtab);
+
+  if(capture)
+    ast_add_internal_annotation(seq, CAPTURE_VALUE_ANNOTATION, opt->strtab);
+
+  if(!ast_passes_subtree(&seq, opt, PASS_SCOPE))
+    return false;
+
+  if(symtab_size(ast_get_symtab(seq)) == 0)
+  {
+    ast_t* inner = ast_take(ast_child(seq));
+    ast_replace(&seq, inner);
+  }
+
+  return true;
+}
+
+static ast_result_t scope_lambda(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* captures = ast_childidx(ast, 4);
+  ast_result_t r = AST_OK;
+
+  for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
+  {
+    if(!scope_field_init(opt, ast_childidx(p, 2), true))
+      r = AST_ERROR;
+  }
+
+  return r;
+}
+
+static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* members = ast_childidx(ast, 2);
+  ast_result_t r = AST_OK;
+
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+      {
+        if(!scope_field_init(opt, ast_childidx(p, 2), false))
+          r = AST_ERROR;
+
+        break;
+      }
+
+      default: {}
+    }
+  }
+
+  return r;
+}
+
 ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
@@ -853,6 +948,12 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
 
     case TK_IFTYPE:
       return scope_iftype(options, ast);
+
+    case TK_OBJECT:
+      return scope_object(options, ast);
+
+    case TK_LAMBDA:
+      return scope_lambda(options, ast);
 
     case TK_IFTYPEGUARD:
       return scope_iftype_guard(options, ast);

@@ -1759,6 +1759,12 @@ void ast_remove(ast_t* ast)
   ast_free(ast);
 }
 
+ast_t* ast_take(ast_t* ast)
+{
+  ast_swap(ast, ast_from(ast, TK_NONE));
+  return ast;
+}
+
 void ast_swap(ast_t* prev, ast_t* next)
 {
   pony_assert(prev != NULL);

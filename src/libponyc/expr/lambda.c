@@ -7,6 +7,7 @@
 #include "../pass/expr.h"
 #include "../pass/pass.h"
 #include "../pass/refer.h"
+#include "../pass/scope.h"
 #include "../pass/syntax.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
@@ -28,9 +29,6 @@
 // The internal annotation on the object literal a lambda becomes when all the
 // lambda's types are written.
 #define TYPED_LAMBDA_ANNOTATION "ponyint_typed_lambda"
-
-// The internal annotation on an object literal a lambda became.
-#define LAMBDA_OBJECT_ANNOTATION "ponyint_lambda_object"
 
 
 // For a field definition, return the aliased type as seen through `this` in
@@ -152,13 +150,16 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
         return false;
       }
 
+      if(!def_before_use(opt, def, use_ast, name))
+        return false;
+
       if(status == SYM_UNDEFINED)
       {
         ast_error(opt->check.errors, err_ast,
           "can't capture field \"%s\" before it's initialized", name);
         return false;
       }
-      return def_before_use(opt, def, use_ast, name);
+      return true;
 
     default:
       ast_error(opt->check.errors, err_ast, "cannot capture \"%s\", can only "
@@ -169,11 +170,13 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
 
 
 // Process the given capture and create the AST for the corresponding field.
+// A capture value written in the lambda moves into the field.
 // Returns the create field AST in out_field, which must be freed by the caller,
 // or NULL if there is no field to create.
-// Returns false on error.
+// Returns false on error. members holds the fields made from the captures
+// before this one.
 static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
-  ast_t** out_field)
+  ast_t* members, ast_t** out_field)
 {
   pony_assert(capture != NULL);
   pony_assert(out_field != NULL);
@@ -212,6 +215,7 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
     {
       ast_error(opt->check.errors, id_node,
         "cannot capture \"%s\", variable not defined", name);
+      refer_field_init_local_info(opt, members, capture, name);
       return false;
     }
 
@@ -282,6 +286,10 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
   }
 
   type = sanitise_type(type, opt);
+
+  // The reference built for a capture with no value has no parent yet.
+  if(ast_parent(value) != NULL)
+    ast_take(value);
 
   BUILD(field, id_node,
     NODE(TK_FVAR,
@@ -602,7 +610,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
   {
     ast_t* field = NULL;
-    bool ok = make_capture_field(opt, p, &field);
+    bool ok = make_capture_field(opt, p, members, &field);
 
     if(field != NULL)
       ast_list_append(members, &last_member, field);
@@ -613,6 +621,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
   if(failed)
   {
+    // members holds the capture values that already moved. Freeing a value
+    // also frees the scope that holds its locals.
     ast_free(members);
     return false;
   }
@@ -674,12 +684,16 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
   printbuf(buf, "}");
 
-  // Replace lambda with object literal
-  REPLACE(astp,
+  BUILD(object, ast,
     NODE(TK_OBJECT, DATA(stringtab(opt->strtab, buf->m))
       TREE(obj_cap)
       NONE  // Provides list
       TREE(members)));
+
+  // The object literal gets the statuses recorded where the lambda is
+  // written.
+  refer_copy_statuses(object, ast);
+  ast_replace(astp, object);
 
   printbuf_free(buf);
 
@@ -709,8 +723,10 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 }
 
 
-static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
-  ast_t* captures, ast_t** last_capture)
+// inits holds the literal's field initialisers, which have already moved into
+// the arguments of its constructor call.
+static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+  ast_t* ast, ast_t* captures, ast_t** last_capture)
 {
   const char* name = ast_name(ast_child(ast));
 
@@ -734,10 +750,14 @@ static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
   {
     ast_error(opt->check.errors, ast,
       "cannot capture \"%s\", variable not defined", name);
+    // Look in the method that uses the name, then in the literal's own field
+    // initialisers and the code before the literal.
+    if(!refer_field_init_local_info(opt, NULL, ast, name))
+      refer_field_init_local_info(opt, inits, ctx, name);
     return false;
   }
 
-  if(!validate_capture_def(opt, ast, ctx, refdef, name, status))
+  if(!validate_capture_def(opt, ast, ast, refdef, name, status))
     return false;
 
   // Check if we've already captured it
@@ -768,8 +788,8 @@ static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
 }
 
 
-static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
-  ast_t* capture, ast_t** last_capture)
+static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+  ast_t* ast, ast_t* capture, ast_t** last_capture)
 {
   // Skip preserved ASTs.
   if(ast_checkflag(ast, AST_FLAG_PRESERVE))
@@ -780,13 +800,13 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
   if(ast_id(ast) == TK_REFERENCE)
   {
     // Try to capture references.
-    if(!capture_from_reference(opt, ctx, ast, capture, last_capture))
+    if(!capture_from_reference(opt, ctx, inits, ast, capture, last_capture))
       ok = false;
   } else {
     // Proceed down through all child ASTs.
     for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
     {
-      if(!capture_from_expr(opt, ctx, p, capture, last_capture))
+      if(!capture_from_expr(opt, ctx, inits, p, capture, last_capture))
         ok = false;
     }
   }
@@ -795,8 +815,8 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* ast,
 }
 
 
-static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t** def,
-  ast_t* capture, ast_t** last_capture)
+static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+  ast_t** def, ast_t* capture, ast_t** last_capture)
 {
   // Turn any free variables into fields.
   if(!ast_passes_type(def, opt, PASS_SCOPE))
@@ -816,7 +836,8 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t** def,
         {
           ast_t* body = ast_childidx(p, 7);
 
-          if(!capture_from_expr(opt, ctx, body, capture, last_capture))
+          if(!capture_from_expr(opt, ctx, inits, body, capture,
+            last_capture))
             ok = false;
         }
 
@@ -832,7 +853,8 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t** def,
           {
             ast_t* body = ast_childidx(mg_child, 7);
 
-            if(!capture_from_expr(opt, ctx, body, capture, last_capture))
+            if(!capture_from_expr(opt, ctx, inits, body, capture,
+              last_capture))
               ok = false;
           }
           mg_child = ast_sibling(mg_child);
@@ -848,13 +870,17 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t** def,
   // pass re-runs over it during the catch up. Passes that establish scope
   // bindings must therefore be idempotent on re-entry and must re-establish
   // those bindings here — see scope_iftype, which re-installs the narrowed
-  // type parameters its first run parked in typeparam_store.
+  // type parameters its first run parked in typeparam_store, and
+  // scope_field_init, which runs the scope pass again on a nested literal's
+  // field initialisers and a nested lambda's capture values.
   ast_clear(*def);
   return ok;
 }
 
 
-static void add_field_to_object(pass_opt_t* opt, ast_t* field,
+// Returns the argument of the literal's constructor call that holds the
+// field's initialiser.
+static ast_t* add_field_to_object(pass_opt_t* opt, ast_t* field,
   ast_t* class_members, ast_t* create_params, ast_t* create_body,
   ast_t* call_args)
 {
@@ -868,10 +894,18 @@ static void add_field_to_object(pass_opt_t* opt, ast_t* field,
       TREE(type)
       NONE));
 
-  // The arg is: $seq init
-  BUILD(arg, init,
-    NODE(TK_SEQ,
-      TREE(init)));
+  ast_take(init);
+
+  // Reuse the initialiser's scope seq when it has one.
+  ast_t* arg = init;
+
+  if(!ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab))
+  {
+    BUILD(seq, init,
+      NODE(TK_SEQ,
+        TREE(init)));
+    arg = seq;
+  }
 
   // The body of create contains: id = consume $0
   BUILD(assign, init,
@@ -879,13 +913,11 @@ static void add_field_to_object(pass_opt_t* opt, ast_t* field,
       NODE(TK_REFERENCE, TREE(id))
       NODE(TK_CONSUME, NODE(TK_NONE) NODE(TK_REFERENCE, TREE(p_id)))));
 
-  // Remove the initialiser from the field
-  ast_replace(&init, ast_from(init, TK_NONE));
-
   ast_add(class_members, field);
   ast_append(create_params, param);
   ast_append(create_body, assign);
   ast_append(call_args, arg);
+  return arg;
 }
 
 
@@ -1454,7 +1486,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_t* captures = ast_from(ast, TK_MEMBERS);
   ast_t* last_capture = NULL;
 
-  if(!capture_from_type(opt, *astp, &def, captures, &last_capture))
+  if(!capture_from_type(opt, *astp, call_args, &def, captures,
+    &last_capture))
   {
     ast_free_unattached(captures);
     ast_free_unattached(call);
@@ -1463,8 +1496,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
   {
-    add_field_to_object(opt, p, class_members, create_params, create_body,
-      call_args);
+    // A capture's initialiser is a reference that the refer pass never
+    // checked. Its argument gets the status the literal recorded for the name.
+    ast_t* arg = add_field_to_object(opt, p, class_members, create_params,
+      create_body, call_args);
+    refer_copy_capture_status(opt, arg, ast, ast_name(ast_child(p)));
     has_fields = true;
   }
 

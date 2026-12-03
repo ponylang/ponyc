@@ -84,8 +84,9 @@ commands are fully handled immediately. For use commands without aliases, the
 used module is loaded but the resulting definitions are not merged into the
 using module until the import pass.
 
-Other than use commands, does not change the AST itself, only its symbol table
-entries.
+Other than use commands, method groups, iftype type parameters, and the seq
+that gives a field initialiser or a lambda capture value its own scope, does
+not change the AST itself, only its symbol table entries.
 
 
 * Import pass (AST)

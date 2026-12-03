@@ -2,6 +2,8 @@
 #include "traits.h"
 #include "../ast/id.h"
 #include "../pass/expr.h"
+#include "../expr/lambda.h"
+#include "../pass/scope.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -14,15 +16,19 @@ enum lvalue_t {
 };
 typedef enum lvalue_t lvalue_t;
 
+static bool declared_after(ast_t* def, ast_t* use)
+{
+  return (ast_line(def) > ast_line(use)) ||
+    ((ast_line(def) == ast_line(use)) && (ast_pos(def) > ast_pos(use)));
+}
+
 /**
  * Make sure the definition of something occurs before its use. This is for
  * both fields and local variable.
  */
 bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name)
 {
-  if((ast_line(def) > ast_line(use)) ||
-     ((ast_line(def) == ast_line(use)) &&
-      (ast_pos(def) > ast_pos(use))))
+  if(declared_after(def, use))
   {
     ast_error(opt->check.errors, use,
       "declaration of '%s' appears after use", name);
@@ -467,12 +473,175 @@ static bool refer_this(pass_opt_t* opt, ast_t* ast)
       "can't use a consumed 'this' in an expression");
     return false;
   }
-  pony_assert(status == SYM_NONE);
+  // A literal or lambda records an unconsumed this as defined.
+  pony_assert((status == SYM_NONE) || (status == SYM_DEFINED));
 
   // Mark the this reference as incomplete if not all fields are defined yet.
   if(is_this_incomplete(opt, ast))
     ast_setflag(ast, AST_FLAG_INCOMPLETE);
 
+  return true;
+}
+
+static bool is_field_init_seq(ast_t* ast, const char* annotation)
+{
+  if((ast_id(ast) != TK_SEQ) || !ast_has_scope(ast))
+    return false;
+
+  ast_t* a = ast_annotation(ast);
+
+  if((a == NULL) || (ast_id(a) != TK_ANNOTATION))
+    return false;
+
+  for(ast_t* id = ast_child(a); id != NULL; id = ast_sibling(id))
+  {
+    if(ast_name(id) == annotation)
+      return true;
+  }
+
+  return false;
+}
+
+// Find a seq in ast that is marked with FIELD_INIT_ANNOTATION and declares
+// name. Look only through expressions that have no scope of their own: enter
+// an object literal only through its field initialisers, and a lambda only
+// through its capture values. Of more than one, return the one written last.
+static ast_t* find_field_init_local(ast_t* ast, const char* name,
+  const char* annotation)
+{
+  switch(ast_id(ast))
+  {
+    case TK_OBJECT:
+    {
+      ast_t* found = NULL;
+
+      for(ast_t* p = ast_child(ast_childidx(ast, 2)); p != NULL;
+        p = ast_sibling(p))
+      {
+        switch(ast_id(p))
+        {
+          case TK_FVAR:
+          case TK_FLET:
+          case TK_EMBED:
+          {
+            ast_t* seq =
+              find_field_init_local(ast_childidx(p, 2), name, annotation);
+
+            if(seq != NULL)
+              found = seq;
+
+            break;
+          }
+
+          default: {}
+        }
+      }
+
+      return found;
+    }
+
+    case TK_LAMBDA:
+    {
+      ast_t* found = NULL;
+
+      for(ast_t* c = ast_child(ast_childidx(ast, 4)); c != NULL;
+        c = ast_sibling(c))
+      {
+        ast_t* seq =
+          find_field_init_local(ast_childidx(c, 2), name, annotation);
+
+        if(seq != NULL)
+          found = seq;
+      }
+
+      return found;
+    }
+
+    default: {}
+  }
+
+  if(is_field_init_seq(ast, annotation))
+  {
+    if(symtab_find(ast_get_symtab(ast), name, NULL) != NULL)
+      return ast;
+
+    return NULL;
+  }
+
+  if(ast_has_scope(ast))
+    return NULL;
+
+  ast_t* found = NULL;
+
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* seq = find_field_init_local(child, name, annotation);
+
+    if(seq != NULL)
+      found = seq;
+  }
+
+  return found;
+}
+
+static ast_t* find_field_init_local_before(pass_opt_t* opt, ast_t* inits,
+  ast_t* from, const char* name)
+{
+  const char* annotation = stringtab(opt->strtab, FIELD_INIT_ANNOTATION);
+
+  if(inits != NULL)
+  {
+    ast_t* seq = find_field_init_local(inits, name, annotation);
+
+    if(seq != NULL)
+      return seq;
+  }
+
+  for(ast_t* child = from; ast_parent(child) != NULL;
+    child = ast_parent(child))
+  {
+    ast_t* parent = ast_parent(child);
+    ast_t* found = NULL;
+
+    for(ast_t* p = ast_child(parent); p != child; p = ast_sibling(p))
+    {
+      ast_t* seq = find_field_init_local(p, name, annotation);
+
+      if(seq != NULL)
+        found = seq;
+    }
+
+    if(found != NULL)
+      return found;
+
+    switch(ast_id(parent))
+    {
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return NULL;
+
+      default: {}
+    }
+  }
+
+  return NULL;
+}
+
+bool refer_field_init_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
+  const char* name)
+{
+  ast_t* seq = find_field_init_local_before(opt, inits, from, name);
+
+  if(seq == NULL)
+    return false;
+
+  ast_error_continue(opt->check.errors,
+    (ast_t*)symtab_find(ast_get_symtab(seq), name, NULL),
+    "'%s' is declared here, and it is visible only in this %s", name,
+    ast_has_annotation(seq, CAPTURE_VALUE_ANNOTATION, opt->strtab) ?
+      "capture value" : "field initialiser");
   return true;
 }
 
@@ -508,6 +677,7 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
       ast_error(opt->check.errors, ast,
         "can't find declaration of '%s', did you mean '%s'?", name, alt_name);
 
+    refer_field_init_local_info(opt, NULL, ast, name);
     return false;
   }
 
@@ -1186,13 +1356,29 @@ static void set_flag_recursive(ast_t* outer, uint32_t flag)
 {
   pony_assert(outer != NULL);
 
+  // The methods of an object literal, and the parts of a lambda marked
+  // PRESERVE, are not evaluated when outer is.
+  switch(ast_id(outer))
+  {
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+    case TK_METHODGROUP:
+      return;
+
+    default: {}
+  }
+
   ast_setflag(outer, flag);
 
+  bool lambda = (ast_id(outer) == TK_LAMBDA) ||
+    (ast_id(outer) == TK_BARELAMBDA);
   ast_t* child = ast_child(outer);
 
   while(child != NULL)
   {
-    set_flag_recursive(child, flag);
+    if(!lambda || !ast_checkflag(child, AST_FLAG_PRESERVE))
+      set_flag_recursive(child, flag);
 
     child = ast_sibling(child);
   }
@@ -2418,8 +2604,81 @@ static bool refer_compile_error(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Record on `scope` the status that `name` has where `scope` is written.
+static void record_status(ast_t* scope, const char* name)
+{
+  sym_status_t status;
+
+  if((ast_get(ast_parent(scope), name, &status) != NULL) &&
+    (status != SYM_NONE))
+    symtab_set_status(ast_get_symtab(scope), name, status);
+}
+
+// Record on `scope` the status of each name that `ast` refers to.
+static void record_statuses(ast_t* scope, ast_t* ast)
+{
+  if(ast_id(ast) == TK_REFERENCE)
+    record_status(scope, ast_name(ast_child(ast)));
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    record_statuses(scope, child);
+}
+
+// Record on `scope` the status of this. An unconsumed this has no status, so
+// record it as defined: otherwise a lookup through `scope` finds the status at
+// the end of the enclosing method.
+static void record_this_status(pass_opt_t* opt, ast_t* scope)
+{
+  const char* name = stringtab(opt->strtab, "this");
+  sym_status_t status;
+  ast_get(ast_parent(scope), name, &status);
+  symtab_set_status(ast_get_symtab(scope), name,
+    (status == SYM_NONE) ? SYM_DEFINED : status);
+}
+
+void refer_copy_statuses(ast_t* dst, ast_t* src)
+{
+  pony_assert(ast_has_scope(src));
+  pony_assert(!ast_has_scope(dst));
+  ast_scope(dst);
+  symtab_inherit_status(ast_get_symtab(dst), ast_get_symtab(src));
+}
+
+void refer_copy_capture_status(pass_opt_t* opt, ast_t* dst, ast_t* src,
+  const char* name)
+{
+  pony_assert(ast_has_scope(src));
+  pony_assert(!ast_has_scope(dst));
+  ast_scope(dst);
+
+  const char* names[] = {name, stringtab(opt->strtab, "this")};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    sym_status_t status;
+    symtab_find(ast_get_symtab(src), names[i], &status);
+
+    if(status != SYM_NONE)
+      symtab_set_status(ast_get_symtab(dst), names[i], status);
+  }
+}
+
+static bool is_lambda_capture_name(ast_t* lambda, const char* name)
+{
+  ast_t* captures = ast_childidx(lambda, 4);
+
+  for(ast_t* cap = ast_child(captures); cap != NULL; cap = ast_sibling(cap))
+  {
+    if(ast_name(ast_child(cap)) == name)
+      return true;
+  }
+
+  return false;
+}
+
 // Scan an AST subtree for references to undefined fields.
-// The 'lambda' parameter is the lambda AST, used for scope lookups.
+// The 'lambda' parameter is the lambda AST, used for scope lookups. A name
+// the lambda captures refers to the capture.
 static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
   ast_t* ast)
 {
@@ -2446,7 +2705,8 @@ static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
             // For lambda captures, we only check if the field is undefined.
             // Unlike valid_reference(), we don't need to check is_constructed_from
             // or is_assigned_to because those don't apply to capture contexts.
-            if(status == SYM_UNDEFINED)
+            if((status == SYM_UNDEFINED) &&
+              !is_lambda_capture_name(lambda, name))
             {
               ast_error(opt->check.errors, ast,
                 "can't use an undefined variable in an expression");
@@ -2479,44 +2739,157 @@ static bool refer_lambda(pass_opt_t* opt, ast_t* ast)
   ast_t* captures = ast_childidx(ast, 4);
   ast_t* body = ast_childidx(ast, 7);
 
-  // Check explicit captures for uninitialized fields.
-  for(ast_t* cap = ast_child(captures); cap != NULL; cap = ast_sibling(cap))
-  {
-    // Each capture is TK_LAMBDACAPTURE with children: id, type, value
-    AST_GET_CHILDREN(cap, id_node, type, value);
-    const char* name = ast_name(id_node);
-
-    // Only check simple variable captures (no value expression)
-    if(ast_id(value) != TK_NONE)
-      continue;
-
-    if(is_name_dontcare(name))
-      continue;
-
-    sym_status_t status;
-    ast_t* def = ast_get(ast, name, &status);
-
-    if(def == NULL)
-      continue;
-
-    switch(ast_id(def))
-    {
-      case TK_FVAR:
-      case TK_FLET:
-      case TK_EMBED:
-        if(!valid_reference(opt, cap, status))
-          return false;
-        break;
-
-      default: {}
-    }
-  }
-
   // Check the lambda body for implicit captures of uninitialized fields.
   // The body is marked PRESERVE, so the regular refer pass won't descend into
   // it. We need to scan it here to catch field references.
   if(!refer_lambda_check_captures(opt, ast, body))
     return false;
+
+  // Record the statuses where the lambda is written. The expr pass checks the
+  // captures against them when it turns the lambda into an object literal.
+  pony_assert(!ast_has_scope(ast));
+  ast_scope(ast);
+  record_statuses(ast, body);
+  record_this_status(opt, ast);
+
+  // refer_lambda_capture has checked each capture with no value. Record each
+  // as defined, so that a later capture value that consumes or assigns the
+  // name does not make the expr pass reject the capture.
+  for(ast_t* cap = ast_child(captures); cap != NULL; cap = ast_sibling(cap))
+  {
+    AST_GET_CHILDREN(cap, id_node, type, value);
+    const char* name = ast_name(id_node);
+
+    if((ast_id(value) == TK_NONE) &&
+      (ast_get(ast_parent(ast), name, NULL) != NULL))
+      symtab_set_status(ast_get_symtab(ast), name, SYM_DEFINED);
+  }
+
+  return true;
+}
+
+// A capture with no value reads the name at its place in the capture list:
+// after the capture values before it and before those after it.
+static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
+{
+  AST_GET_CHILDREN(ast, id_node, type, value);
+  const char* name = ast_name(id_node);
+
+  // A capture value can be its own scope (scope_field_init in pass/scope.c).
+  // Copy its statuses for names from outside, such as a consume, to the
+  // enclosing scope before the next capture is checked. Copy the statuses even
+  // when the value has an error.
+  if(ast_has_annotation(value, FIELD_INIT_ANNOTATION, opt->strtab))
+    ast_inheritstatus(ast_parent(ast), value);
+
+  if((ast_id(value) != TK_NONE) || is_name_dontcare(name))
+    return true;
+
+  sym_status_t status;
+  ast_t* def = ast_get(ast, name, &status);
+
+  // The expr pass reports a name declared after the capture, or not declared.
+  if((def == NULL) || declared_after(def, ast))
+    return true;
+
+  switch(ast_id(def))
+  {
+    case TK_VAR:
+    case TK_LET:
+    case TK_PARAM:
+    case TK_MATCH_CAPTURE:
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      return valid_reference(opt, ast, status);
+
+    default: {}
+  }
+
+  return true;
+}
+
+static bool refer_object(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_OBJECT);
+  ast_t* members = ast_childidx(ast, 2);
+
+  // A literal made from a lambda has the statuses recorded where the lambda
+  // is written. Recording here would replace them with the statuses at the end
+  // of the enclosing scopes.
+  bool recorded = ast_has_scope(ast);
+  pony_assert(!recorded ||
+    ast_has_annotation(ast, LAMBDA_OBJECT_ANNOTATION, opt->strtab));
+  bool ok = true;
+
+  // A field's initialiser runs where the literal is written, in the order the
+  // fields are written. It can be its own scope (scope_field_init in
+  // pass/scope.c): the names it declares stay in it, and its statuses for names
+  // from outside, such as a consume, reach the enclosing scope.
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+      {
+        ast_t* init = ast_childidx(p, 2);
+
+        if(ast_id(init) == TK_NONE)
+          break;
+
+        // A lambda's capture value was checked where the lambda is written.
+        // A capture of the lambda without a value has a new reference as its
+        // initialiser, and is checked here.
+        if((pass_id)ast_checkflag(init, AST_FLAG_PASS_MASK) >= PASS_REFER)
+        {
+          pony_assert(recorded);
+          break;
+        }
+
+        bool own_scope =
+          ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab);
+
+        if(!ast_passes_subtree(&init, opt, PASS_REFER))
+          ok = false;
+
+        if(own_scope)
+          ast_inheritstatus(ast_parent(ast), init);
+
+        break;
+      }
+
+      default: {}
+    }
+  }
+
+  if(!ok)
+    return false;
+
+  // Record the statuses after the initialisers, where the literal is written.
+  // The expr pass checks the methods' captures against them when it turns the
+  // literal into a class. Only the methods capture names.
+  if(!recorded)
+  {
+    ast_scope(ast);
+
+    for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+    {
+      switch(ast_id(p))
+      {
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+          break;
+
+        default:
+          record_statuses(ast, p);
+      }
+    }
+
+    record_this_status(opt, ast);
+  }
 
   return true;
 }
@@ -2589,6 +2962,9 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     case TK_LAMBDA:
     case TK_BARELAMBDA:
                        r = refer_lambda(options, ast); break;
+    case TK_LAMBDACAPTURE:
+                       r = refer_lambda_capture(options, ast); break;
+    case TK_OBJECT:    r = refer_object(options, ast); break;
     default: {}
   }
 

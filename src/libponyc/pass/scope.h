@@ -8,6 +8,18 @@
 PONY_EXTERN_C_BEGIN
 
 /**
+ * Marks the seq with its own scope that the scope pass wraps around a field
+ * initialiser of an object literal, or a lambda's capture value.
+ */
+#define FIELD_INIT_ANNOTATION "ponyint_field_init"
+
+/**
+ * Marks the FIELD_INIT_ANNOTATION seq when that seq is around a lambda's
+ * capture value.
+ */
+#define CAPTURE_VALUE_ANNOTATION "ponyint_capture_value"
+
+/**
  * Inserts entries in scopes. When this is complete, all scopes are fully
  * populated, including module imports, type names, type parameters in types,
  * field names, method names, type parameters in methods, parameters in methods,
