@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <string>
+
 #include <ast/ast.h>
 
 #include "util.h"
@@ -1020,4 +1022,99 @@ TEST_F(TypeParamsTest, MethodTypeParamsPermutedAsOwnClassTypeArgsRejectsWrong)
     "    C[String].f[U32, I64](7, -3, \"ok\", 1)";
 
   TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(TypeParamsTest, SameNamedAliasesFromDifferentModulesInUnion)
+{
+  // Substituting arrays of the same-named aliases from pa and pb into (A | B)
+  // must keep both union members, in either order, so an argument of either
+  // type is accepted.
+  add_module("pa",
+    "type Foo is U8\n"
+    "type W[X] is (X | U8)");
+  add_module("pb",
+    "type Foo is String\n"
+    "type W[X] is (X | String)");
+
+  const char* cases[][2] =
+  {
+    // type arguments, argument type
+    {"Array[a.Foo], Array[b.Foo]", "Array[a.Foo]"},
+    {"Array[a.Foo], Array[b.Foo]", "Array[b.Foo]"},
+    {"Array[b.Foo], Array[a.Foo]", "Array[a.Foo]"},
+    {"Array[b.Foo], Array[a.Foo]", "Array[b.Foo]"},
+    {"Array[a.W[None]], Array[b.W[None]]", "Array[a.W[None]]"},
+    {"Array[a.W[None]], Array[b.W[None]]", "Array[b.W[None]]"},
+    {"Array[b.W[None]], Array[a.W[None]]", "Array[a.W[None]]"},
+    {"Array[b.W[None]], Array[a.W[None]]", "Array[b.W[None]]"},
+  };
+
+  for(auto& c : cases)
+  {
+    std::string src =
+      "use a = \"pa\"\n"
+      "use b = \"pb\"\n"
+
+      "primitive P\n"
+      "  fun f[A, B](x: (A | B)): (A | B) => x\n"
+
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let arr: ";
+    src += c[1];
+    src += " = ";
+    src += c[1];
+    src += "\n    P.f[";
+    src += c[0];
+    src += "](arr)";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE_IR(src.c_str());
+  }
+}
+
+TEST_F(TypeParamsTest, SameAliasNestedInUnionDeduplicates)
+{
+  // Each recursive call adds Array[N] val to the union again. Deduplicating
+  // that member keeps the type from growing with each call.
+  const char* src =
+    "type N is None\n"
+
+    "primitive P\n"
+    "  fun f[A](again: Bool) =>\n"
+    "    if again then P.f[(A | Array[N] val)](again) end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8](true)";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, SameAliasWithDifferentTypeArgsStaysTwoUnionMembers)
+{
+  add_module("pa",
+    "type W[X] is (X | U8)");
+
+  const char* args[] = {"Array[a.W[None]]", "Array[a.W[Bool]]"};
+
+  for(auto arg : args)
+  {
+    std::string src =
+      "use a = \"pa\"\n"
+
+      "primitive P\n"
+      "  fun f[A, B](x: (A | B)): (A | B) => x\n"
+
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let arr: ";
+    src += arg;
+    src += " = ";
+    src += arg;
+    src += "\n    P.f[Array[a.W[None]], Array[a.W[Bool]]](arr)";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE_IR(src.c_str());
+  }
 }

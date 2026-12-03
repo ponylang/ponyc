@@ -919,3 +919,83 @@ TEST_F(RecursiveTypeAliasTest, ChainedRecursiveAliasValToIsoRejected)
   TEST_ERROR(src);
 }
 
+
+TEST_F(RecursiveTypeAliasTest, GenericAliasWithNumberLiteralCompiles)
+{
+  // Keep the number literals: the compiler infers each one's type from the
+  // type the generic aliases stand for.
+  const char* sources[] =
+  {
+    "type Q1[X] is X\n"
+    "type Q2[X] is X\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Q2[Q1[U32]] = 42\n"
+    "    let y: U32 = x",
+
+    "type B[Y] is Y\n"
+    "type A[X] is B[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: A[U32] = 42\n"
+    "    let y: U32 = x",
+
+    "type P[A, B] is (A | B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: P[U32, U32] = 42\n"
+    "    let y: U32 = x",
+
+    "type W[X] is (X | U8)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: W[U8] = 42\n"
+    "    let y: U8 = x",
+
+    "type I[A, B] is (A & B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I[U32, U32] = 42\n"
+    "    let y: U32 = x",
+
+    "type Q1[X] is X\n"
+    "type P[A, B] is (A | B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: P[Q1[U32], Q1[U32]] = 42\n"
+    "    let y: U32 = x",
+
+    "type Q2[X] is X\n"
+    "type P[A, B] is (A | B)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Q2[P[U32, U32]] = 42\n"
+    "    let y: U32 = x",
+
+    "type V[A] is box->A\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: V[U32] = 42\n"
+    "    let y: U32 = x",
+
+    "type Q[X] is X\n"
+    "type E[A] is A^\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Q[E[Q[U32]]] = 42\n"
+    "    let y: U32 = x",
+
+    "type Q[X] is X\n"
+    "type E[A] is A!\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Q[E[Q[U32]]] = 42\n"
+    "    let y: U32 = x",
+  };
+
+  for(auto src : sources)
+  {
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src);
+  }
+}

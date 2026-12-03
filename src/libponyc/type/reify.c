@@ -284,7 +284,7 @@ static bool same_type(ast_t* a, ast_t* b)
     case TK_NOMINAL:
     {
       // The same definition with the same arguments and capability, however
-      // its package was named where it was written. An ephemeral val, box or
+      // its module was named where it was written. An ephemeral val, box or
       // tag is the same type as the plain one.
       if((ast_data(a) != ast_data(b)) ||
         !same_type(ast_childidx(a, 2), ast_childidx(b, 2)) ||
@@ -304,6 +304,10 @@ static bool same_type(ast_t* a, ast_t* b)
     }
 
     case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      // The name alone does not identify the definition: two type
+      // parameters, or two aliases from different modules, can share a
+      // name.
       if(ast_data(a) != ast_data(b))
         return false;
       break;
