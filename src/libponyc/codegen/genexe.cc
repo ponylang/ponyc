@@ -2030,9 +2030,20 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   return run_link(c, file_exe, args, inputs, NULL, false);
 }
 
-// gencshim.cc's find_macos_sdk_include resolves the SDK's include directory the
-// same way this resolves its lib directory. Keep the two in sync.
-static const char* find_macos_sdk_path(strtable_t* strtab)
+static bool is_macos_sdk_root(const char* root)
+{
+  char path[PATH_MAX];
+  struct stat st;
+
+  snprintf(path, sizeof(path), "%s/usr/lib", root);
+  if((stat(path, &st) != 0) || !S_ISDIR(st.st_mode))
+    return false;
+
+  snprintf(path, sizeof(path), "%s/usr/include", root);
+  return (stat(path, &st) == 0) && S_ISDIR(st.st_mode);
+}
+
+const char* find_macos_sdk_root(strtable_t* strtab)
 {
   // Cache the discovered path as a raw string (not interned) so the expensive
   // xcrun probe runs only once per process, but intern into the caller's table
@@ -2060,13 +2071,9 @@ static const char* find_macos_sdk_path(strtable_t* strtab)
       if(len > 0 && sdk_path[len - 1] == '\n')
         sdk_path[len - 1] = '\0';
 
-      char lib_path[PATH_MAX];
-      snprintf(lib_path, sizeof(lib_path), "%s/usr/lib", sdk_path);
-
-      struct stat st;
-      if(stat(lib_path, &st) == 0 && S_ISDIR(st.st_mode))
+      if(is_macos_sdk_root(sdk_path))
       {
-        strncpy(cached_path, lib_path, sizeof(cached_path) - 1);
+        strncpy(cached_path, sdk_path, sizeof(cached_path) - 1);
         cached_path[sizeof(cached_path) - 1] = '\0';
         found = true;
         pclose(f);
@@ -2077,11 +2084,9 @@ static const char* find_macos_sdk_path(strtable_t* strtab)
   }
 
   // Hardcoded fallback.
-  const char* fallback =
-    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib";
+  const char* fallback = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
 
-  struct stat st;
-  if(stat(fallback, &st) == 0 && S_ISDIR(st.st_mode))
+  if(is_macos_sdk_root(fallback))
   {
     strncpy(cached_path, fallback, sizeof(cached_path) - 1);
     cached_path[sizeof(cached_path) - 1] = '\0';
@@ -2108,13 +2113,18 @@ static const char* macho_platform_version(compile_t* c)
 {
   llvm::Triple triple(c->opt->triple);
 
-  llvm::VersionTuple ver = triple.getOSVersion();
+  // getMacOSXVersion reports 10.4 for a triple with no version, so check for
+  // one first.
+  if(triple.getOSVersion().getMajor() == 0)
+    return NULL;
+
+  // A darwin triple carries the Darwin version, not the macOS version.
+  llvm::VersionTuple ver;
+  if(!triple.getMacOSXVersion(ver))
+    return NULL;
   unsigned major = ver.getMajor();
   unsigned minor = ver.getMinor().value_or(0);
   unsigned micro = ver.getSubminor().value_or(0);
-
-  if(major == 0)
-    return NULL;
 
   char buf[32];
   snprintf(buf, sizeof(buf), "%u.%u.%u", major, minor, micro);
@@ -2153,11 +2163,11 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
     return false;
   }
 
-  const char* sdk_lib_path = find_macos_sdk_path(c->opt->strtab);
-  if(sdk_lib_path == NULL)
+  const char* sdk_root = find_macos_sdk_root(c->opt->strtab);
+  if(sdk_root == NULL)
   {
     errorf(errors, NULL,
-      "could not find macOS SDK library path\n"
+      "could not find the macOS SDK\n"
       "  Install Xcode or CommandLineTools");
     return false;
   }
@@ -2176,6 +2186,13 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
   args.push_back(platform_ver);
   args.push_back("0.0.0");
 
+  // Without a syslibroot, lld resolves libSystem's re-exported libraries,
+  // such as /usr/lib/system/libsystem_kernel.dylib, on the disk of the machine
+  // ponyc runs on, and those are built for that machine's macOS, not the one
+  // ponyc links for.
+  args.push_back("-syslibroot");
+  args.push_back(sdk_root);
+
   // --lib-path entries first, before SDK and other auto-discovered paths.
   for(strlist_t* p = c->opt->lib_search_paths; p != NULL; p = strlist_next(p))
   {
@@ -2184,8 +2201,9 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
     args.push_back(stringtab(c->opt->strtab, buf));
   }
 
-  // SDK library path.
-  snprintf(buf, sizeof(buf), "-L%s", sdk_lib_path);
+  // SDK library path. lld also searches it through -syslibroot, but only after
+  // every -L path, so name it here, ahead of the -L paths that follow.
+  snprintf(buf, sizeof(buf), "-L%s/usr/lib", sdk_root);
   args.push_back(stringtab(c->opt->strtab, buf));
 
   // Ponyc lib paths and user lib paths.

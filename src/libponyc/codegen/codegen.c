@@ -794,11 +794,31 @@ bool codegen_merge_runtime_bitcode(compile_t* c)
   char path[FILENAME_MAX];
   LLVMModuleRef runtime = NULL;
 
+  // LLVMLinkModules2 links modules built for different targets with at most a
+  // warning and keeps only one triple, so a runtime built for another target
+  // would be compiled for the wrong target.
   for(strlist_t* p = c->opt->module_search_paths;
     (p != NULL) && (runtime == NULL); p = strlist_next(p))
   {
     path_cat(strlist_data(p), "libponyrt.bc", path);
-    runtime = LLVMParseIRFileInContext(c->context, path);
+    LLVMModuleRef candidate = LLVMParseIRFileInContext(c->context, path);
+
+    if(candidate == NULL)
+      continue;
+
+    const char* candidate_triple = LLVMGetTarget(candidate);
+
+    if(!target_runtime_matches(candidate_triple, c->opt->triple))
+    {
+      if(c->opt->verbosity >= VERBOSITY_INFO)
+        fprintf(stderr, "Skipping %s: built for %s, not %s\n", path,
+          candidate_triple, c->opt->triple);
+
+      LLVMDisposeModule(candidate);
+      continue;
+    }
+
+    runtime = candidate;
   }
 
   if(runtime == NULL)

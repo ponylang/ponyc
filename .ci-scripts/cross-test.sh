@@ -53,19 +53,17 @@ case "$preset" in
         ;;
 esac
 
-# ponyc searches its own executable directory for libponyrt.bc before PONYPATH.
 # Move the host-arch .bc aside for the entire test run: the native tests don't
 # need runtime bitcode merge (it adds per-compilation LTO overhead that makes
-# the full-programs suite impractically slow), and the cross builds need the
-# target-arch copy from the cross PONYPATH, not the host copy.
-# Run check-runtime-bitcode first since it verifies the file exists.
-ctest --preset "$preset" -R check-runtime-bitcode
+# the full-programs suite impractically slow).
+# Run the tests that need the file first.
+ctest --preset "$preset" -R "^(check-runtime-bitcode|runtime-bitcode-selection)$"
 cd "build/$config"
 mv libponyrt.bc libponyrt.bc.host
 cd ../..
 
 # 1. Host-native tests: all of ci-core except the stdlib (cross-built below).
-PONY_DEBUG=1 ctest --preset "$preset" -L ci-core -E "stdlib|check-runtime-bitcode"
+PONY_DEBUG=1 ctest --preset "$preset" -L ci-core -E "stdlib|check-runtime-bitcode|runtime-bitcode-selection"
 ctest --preset "$preset" -R "^(full-programs|inherit-programs)$"
 
 # 2. Cross-compile the stdlib with the host ponyc + the cross libponyrt, run it

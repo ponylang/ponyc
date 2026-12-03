@@ -270,63 +270,6 @@ static const char* c_shim_sysroot(pass_opt_t* opt, errors_t* errors)
 }
 
 
-#ifndef PLATFORM_IS_WINDOWS
-// Locate the macOS SDK include directory via xcrun, falling back to the
-// CommandLineTools default. Mirrors find_macos_sdk_path in genexe.cc, which
-// resolves the SDK's lib directory the same way; keep the two in sync.
-static const char* find_macos_sdk_include(pass_opt_t* opt)
-{
-  static char cached_path[FILENAME_MAX];
-  static bool searched = false;
-  static bool found = false;
-
-  if(searched)
-    return found ? stringtab(opt->strtab, cached_path) : NULL;
-  searched = true;
-
-  char sdk_path[FILENAME_MAX];
-
-  FILE* f = popen("xcrun --show-sdk-path 2>/dev/null", "r");
-  if(f != NULL)
-  {
-    if(fgets(sdk_path, sizeof(sdk_path), f) != NULL)
-    {
-      size_t len = strlen(sdk_path);
-      if(len > 0 && sdk_path[len - 1] == '\n')
-        sdk_path[len - 1] = '\0';
-
-      char include_path[FILENAME_MAX];
-      snprintf(include_path, sizeof(include_path), "%s/usr/include",
-        sdk_path);
-
-      if(dir_exists(include_path))
-      {
-        strncpy(cached_path, include_path, sizeof(cached_path) - 1);
-        cached_path[sizeof(cached_path) - 1] = '\0';
-        found = true;
-        pclose(f);
-        return stringtab(opt->strtab, cached_path);
-      }
-    }
-    pclose(f);
-  }
-
-  const char* fallback =
-    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include";
-
-  if(dir_exists(fallback))
-  {
-    strncpy(cached_path, fallback, sizeof(cached_path) - 1);
-    cached_path[sizeof(cached_path) - 1] = '\0';
-    found = true;
-    return stringtab(opt->strtab, cached_path);
-  }
-
-  return NULL;
-}
-#endif
-
-
 // Returns true when the directory exists and was pushed.
 static bool push_isystem(pass_opt_t* opt, std::vector<const char*>& args,
   errors_t* errors, const char* flag, const char* sysroot,
@@ -386,18 +329,22 @@ static bool add_system_include_args(pass_opt_t* opt, const char* sysroot,
       return false;
     }
 
-    const char* sdk_include = find_macos_sdk_include(opt);
+    const char* sdk_root = find_macos_sdk_root(opt->strtab);
 
-    if(sdk_include == NULL)
+    if(sdk_root == NULL)
     {
-      errorf(errors, NULL, "could not find the macOS SDK include path\n"
+      errorf(errors, NULL, "could not find the macOS SDK\n"
         "  Install Xcode or CommandLineTools");
       return false;
     }
 
-    args.push_back("-internal-isystem");
-    args.push_back(sdk_include);
-    return true;
+    if(push_isystem(opt, args, errors, "-internal-isystem", sdk_root,
+      "/usr/include"))
+      return true;
+
+    errorf(errors, NULL, "macOS SDK '%s' has no usr/include directory",
+      sdk_root);
+    return false;
 #endif
   }
 

@@ -955,11 +955,28 @@ else()
         PROPERTIES LABELS ci-core)
 
     if(PONY_RUNTIME_BITCODE)
+        set(_check_bitcode_macos_args "")
+        if(APPLE)
+            set(_check_bitcode_macos_args
+                -DPONY_OSX_PLATFORM=${PONY_OSX_PLATFORM}
+                -DLLVM_DIS=${LLVM_TOOLS_BINARY_DIR}/llvm-dis)
+        endif()
+
         add_test(NAME check-runtime-bitcode
             COMMAND ${CMAKE_COMMAND}
                 -DDIR=${PONY_OUTPUT_DIR}
+                ${_check_bitcode_macos_args}
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckRuntimeBitcode.cmake)
         set_tests_properties(check-runtime-bitcode PROPERTIES LABELS ci-core)
+
+        add_test(NAME runtime-bitcode-selection
+            COMMAND ${CMAKE_COMMAND}
+                -DPONYC=$<TARGET_FILE:ponyc>
+                -DWORKDIR=${PONY_OUTPUT_DIR}
+                -DHOST_TRIPLE=${LLVM_TARGET_TRIPLE}
+                -DLLVM_AS=${LLVM_TOOLS_BINARY_DIR}/llvm-as
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunRuntimeBitcodeSelection.cmake)
+        set_tests_properties(runtime-bitcode-selection PROPERTIES LABELS ci-core)
     endif()
 
     add_test(NAME pony-doc-tests
@@ -1070,6 +1087,17 @@ else()
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -P ${CMAKE_SOURCE_DIR}/cmake/RunOutputFileLinks.cmake)
     set_tests_properties(output-file-links PROPERTIES LABELS ci-core)
+
+    if(APPLE)
+        add_test(NAME macos-link-warnings
+            COMMAND ${CMAKE_COMMAND}
+                -DPONYC=$<TARGET_FILE:ponyc>
+                -DWORKDIR=${PONY_OUTPUT_DIR}
+                -DPONY_OSX_PLATFORM=${PONY_OSX_PLATFORM}
+                -DRUNTIME_BITCODE=${PONY_RUNTIME_BITCODE}
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunMacosLinkWarnings.cmake)
+        set_tests_properties(macos-link-warnings PROPERTIES LABELS ci-core)
+    endif()
 
     add_test(NAME noalloc-link
         COMMAND ${CMAKE_COMMAND}
