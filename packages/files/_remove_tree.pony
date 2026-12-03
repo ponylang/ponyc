@@ -55,7 +55,7 @@ primitive _RemoveTree
         return false
       end
 
-      let dir = @fdopendir(fd)
+      let dir = @ponyint_unix_fdopendir(fd)
 
       if dir.is_null() then
         @close(fd)
