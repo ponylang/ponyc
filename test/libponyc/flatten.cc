@@ -8,6 +8,7 @@
 #include "util.h"
 
 #define TEST_ERROR(src) DO(test_error(src, "flatten"))
+#define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 
 #define TEST_ERRORS_1(src, err1) \
   { const char* errs[] = {err1, NULL}; \
@@ -225,4 +226,280 @@ TEST_F(FlattenTest, TupleConstraintInNestedUnion)
 
   ASSERT_EQ(2, errormsg->line);
   ASSERT_EQ(16, errormsg->pos);
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamIsError)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "class C[A]\n"
+    "  fun f(x: Id[A] tag) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_EQ(3, errormsg->line);
+  ASSERT_EQ(18, errormsg->pos);
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInUnionIsError)
+{
+  const char* src =
+    "type U[X] is (X | None)\n"
+
+    "class C[A]\n"
+    "  fun f(x: U[A] tag) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInNestedAliasIsError)
+{
+  const char* src =
+    "type Inner[X] is (X | U8)\n"
+    "type Outer[X] is (Inner[X] | None)\n"
+
+    "class C[A]\n"
+    "  fun f(x: Outer[A] ref) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, errormsg->frame);
+  ASSERT_STREQ("the capability would apply to type parameter 'A'",
+    errormsg->frame->msg);
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamBehindArrowIsError)
+{
+  const char* src =
+    "type Arr[X] is box->X\n"
+
+    "class C[A]\n"
+    "  fun f(x: Arr[A] ref) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInViewpointIsError)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "class Mutator[A: Any #any]\n"
+    "  fun mutate(x: ref->Id[A] ref) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInProvidesIsError)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P: Any tag]\n"
+    "class C[A: Any #any] is T1[Id[A] tag]";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnAliasTypeParamInAliasIsError)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type ValView[X] is ref->Id[X] val";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, errormsg->frame);
+  ASSERT_STREQ("the capability would apply to type parameter 'X'",
+    errormsg->frame->msg);
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInCallTypeArgIsError)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "primitive P\n"
+    "  fun g[T]() => None\n"
+
+    "class C[A]\n"
+    "  fun f() => P.g[Id[A] val]()";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInMatchPatternIsError)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "class C[A]\n"
+    "  fun f(x: Any) =>\n"
+    "    match x\n"
+    "    | let y: Id[A] val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInRecursiveAliasIsError)
+{
+  const char* src =
+    "type K[X] is (X | Array[K[X]])\n"
+
+    "class C[A]\n"
+    "  fun f(x: K[A] val) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamAfterRecursiveMemberIsError)
+{
+  const char* src =
+    "type K[X] is (Array[K[X]] | X)\n"
+
+    "class C[A]\n"
+    "  fun f(x: K[A] val) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasEphemeralOrAliasedOnTypeParamIsAllowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "class C[A]\n"
+    "  fun f(x: Id[A]^, y: Id[A]!) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, AliasCapWithConcreteTypeArgIsAllowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "class Foo\n"
+
+    "class C[A]\n"
+    "  fun f(x: Id[Foo ref] val) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, AliasCapOnNominalWithTypeParamArgIsAllowed)
+{
+  const char* src =
+    "type Bx[X] is Box[X]\n"
+
+    "class Box[T]\n"
+
+    "class C[A]\n"
+    "  fun f(x: Bx[A] val) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, AliasCapOnRecursiveConcreteAliasIsAllowed)
+{
+  const char* src =
+    "type J is (None | Array[J])\n"
+
+    "class C\n"
+    "  fun f(x: J val) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInIntersectionIsError)
+{
+  const char* src =
+    "interface HasName\n"
+    "  fun name(): String\n"
+    "type I[X] is (X & HasName)\n"
+
+    "class C[A]\n"
+    "  fun f(x: I[A] val) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamLastInUnionIsError)
+{
+  const char* src =
+    "type U[X] is (None | U8 | X)\n"
+
+    "class C[A]\n"
+    "  fun f(x: U[A] val) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamLastInIntersectionIsError)
+{
+  const char* src =
+    "interface HasName\n"
+    "  fun name(): String\n"
+    "interface HasSize\n"
+    "  fun size(): USize\n"
+    "type I[X] is (HasName & HasSize & X)\n"
+
+    "class C[A]\n"
+    "  fun f(x: I[A] val) => None";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnTypeParamInConstraintIsError)
+{
+  const char* src =
+    "type Id[X] is X\n"
+
+    "class C[A, B: Id[A] val]";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, AliasCapOnArrowWithTypeParamOnLeftIsAllowed)
+{
+  const char* src =
+    "type V[X] is X->Foo\n"
+
+    "class Foo\n"
+
+    "class C[A]\n"
+    "  fun f(x: V[A] val) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, AliasCapOnTupleInUnionIsAllowed)
+{
+  const char* src =
+    "type U[X] is ((X, U8) | None)\n"
+
+    "class C[A]\n"
+    "  fun f(x: U[A] val) => None";
+
+  TEST_COMPILE(src);
 }

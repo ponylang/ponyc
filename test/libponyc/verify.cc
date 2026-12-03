@@ -7232,7 +7232,7 @@ TEST_F(VerifyTest,
     "matches all the same types");
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasCapOverrideNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasCapOverrideIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7244,11 +7244,11 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasCapOverrideNotShadowed)
     "trait T2[A] is T1[Id[A] tag]\n"
     "  fun foo(): U32 iftype A <: Any tag\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
 }
 
-TEST_F(VerifyTest,
-  MethodGroupGuardSubjectTypeAliasCapOverrideVsAliasedNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasCapOverrideVsAliasedIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7260,7 +7260,8 @@ TEST_F(VerifyTest,
     "trait T2[A: Any iso] is T1[Id[A] tag]\n"
     "  fun foo(): U32 iftype A! <: Any iso\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
 }
 
 TEST_F(VerifyTest, MethodGroupGuardSubjectTupleAliasVsTypeParamTupleNotShadowed)
@@ -7415,7 +7416,7 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasEphVsParamNotShadowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapMatchesBoundNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapMatchesBoundIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7426,6 +7427,41 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapMatchesBoundNotShadowed)
 
     "trait T2[A: Any box] is T1[Id[A] box]\n"
     "  fun foo(): U32 iftype A <: Any box\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasAliasedBoxBoundNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A: Any box] is T1[Id[A]!]\n"
+    "  fun foo(): U32 iftype A <: Any box\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasNominalCapNotShadowed)
+{
+  // The capability applies to the nominal type Box, not to A.
+  const char* src =
+    "type Bx[X] is Box[X]\n"
+    "type VBx[X] is Bx[X] val\n"
+    "class Box[T]\n"
+
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Box[U32] val => 1\n"
+
+    "trait T2[A] is T1[Bx[A] val]\n"
+    "  fun foo(): U32 iftype A <: U32 val => 2\n"
+
+    "trait T3[A] is T1[VBx[A]]\n"
+    "  fun foo(): U32 iftype A <: U32 val => 3\n";
 
   TEST_COMPILE(src);
 }
@@ -7445,7 +7481,7 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasBodyAliasedNotShadowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenChainedAliasCapNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenChainedAliasCapIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7455,6 +7491,21 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenChainedAliasCapNotShadowed)
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: U32 val\n"
 
+    "trait T2[A: Any tag] is T1[TagId[A]]\n"
+    "  fun foo(): U32 iftype A <: Any tag\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenChainedAliasAliasedNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type TagId[X] is Id[X]!\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
     "trait T2[A: Any tag] is T1[TagId[A]]\n"
     "  fun foo(): U32 iftype A <: Any tag\n";
 
@@ -7478,8 +7529,7 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasUnionCapOverrideArgNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasUnionCapOverrideArgIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7492,11 +7542,26 @@ TEST_F(VerifyTest,
     "trait T2[A: Any box] is T1[Pair[A, Id[A] box]]\n"
     "  fun foo(): U32 iftype A <: Any val\n";
 
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasUnionAliasedArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Pair[X, Y] is (X | Y)\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A: Any box] is T1[Pair[A, Id[A]!]]\n"
+    "  fun foo(): U32 iftype A <: Any val\n";
+
   TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasUnionNestedBlockedAliasNotShadowed)
+  MethodGroupGuardSubjectOpenAliasUnionNestedBlockedAliasIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7510,11 +7575,27 @@ TEST_F(VerifyTest,
     "trait T2[A: Any box] is T1[Pair[A]]\n"
     "  fun foo(): U32 iftype A <: Any val\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
 }
 
 TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasIsectCapOverrideArgNotShadowed)
+  MethodGroupGuardSubjectOpenAliasUnionNestedAliasedNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type BoxId[X] is Id[X]!\n"
+    "type Pair[X] is (X | BoxId[X])\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A: Any box] is T1[Pair[A]]\n"
+    "  fun foo(): U32 iftype A <: Any val\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasIsectCapOverrideArgIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7527,11 +7608,25 @@ TEST_F(VerifyTest,
     "trait T2[A: Any box] is T1[Both[A, Id[A] box]]\n"
     "  fun foo(): U32 iftype A <: Any val\n";
 
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasIsectAliasedArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Both[X, Y] is (X & Y)\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A: Any box] is T1[Both[A, Id[A]!]]\n"
+    "  fun foo(): U32 iftype A <: Any val\n";
+
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasParamBodyBlockedArgNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasParamBodyBlockedArgIsError)
 {
   const char* src =
     "type Id[X] is X\n"
@@ -7542,6 +7637,21 @@ TEST_F(VerifyTest,
     "  fun foo(): U32 iftype P <: U32 val\n"
 
     "trait T2[A: Any box] is T1[Wrap[Id[A] box]]\n"
+    "  fun foo(): U32 iftype A <: Any val\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasWrapAliasedArgNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Wrap[X] is X\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A: Any box] is T1[Wrap[Id[A]!]]\n"
     "  fun foo(): U32 iftype A <: Any val\n";
 
   TEST_COMPILE(src);
@@ -7564,8 +7674,7 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasArrowCapOverrideArgNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowCapOverrideArgIsError)
 {
   const char* src =
     "class Foo\n"
@@ -7577,6 +7686,22 @@ TEST_F(VerifyTest,
     "  fun foo(): U32 iftype P <: U32 val\n"
 
     "trait T2[A: Any box] is T1[View[Foo ref, Id[A] box]]\n"
+    "  fun foo(): U32 iftype A <: Any val\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowAliasedArgNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+    "type Id[X] is X\n"
+    "type View[L, X] is L->X\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A: Any box] is T1[View[Foo ref, Id[A]!]]\n"
     "  fun foo(): U32 iftype A <: Any val\n";
 
   TEST_COMPILE(src);
@@ -7600,8 +7725,7 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasArrowTupleBlockedArgNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowTupleBlockedArgIsError)
 {
   const char* src =
     "class Foo\n"
@@ -7617,11 +7741,30 @@ TEST_F(VerifyTest,
     "  T1[View[Foo ref, Tup[Id[A] box, B]], (U32 val, String val)]\n"
     "  fun foo(): U32 iftype (A, B) <: (Any val, Any val)\n";
 
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasArrowTupleAliasedArgNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+    "type Id[X] is X\n"
+    "type Tup[X, Y] is (X, Y)\n"
+    "type View[L, X] is L->X\n"
+    "trait T1[P, S]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: S\n"
+    "trait T2[A: Any box, B] is\n"
+    "  T1[View[Foo ref, Tup[Id[A]!, B]], (U32 val, String val)]\n"
+    "  fun foo(): U32 iftype (A, B) <: (Any val, Any val)\n";
+
   TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  MethodGroupGuardSubjectOpenAliasArrowTupleNestedBlockedNotShadowed)
+  MethodGroupGuardSubjectOpenAliasArrowTupleNestedBlockedIsError)
 {
   const char* src =
     "class Foo\n"
@@ -7634,6 +7777,26 @@ TEST_F(VerifyTest,
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: S\n"
 
+    "trait T2[A: Any box, B] is\n"
+    "  T1[View[Foo ref, Tup[A, B]], (U32 val, String val)]\n"
+    "  fun foo(): U32 iftype (A, B) <: (Any val, Any val)\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasArrowTupleNestedAliasedNotShadowed)
+{
+  const char* src =
+    "class Foo\n"
+    "type Id[X] is X\n"
+    "type BoxId[X] is Id[X]!\n"
+    "type Tup[X, Y] is (BoxId[X], Y)\n"
+    "type View[L, X] is L->X\n"
+    "trait T1[P, S]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: S\n"
     "trait T2[A: Any box, B] is\n"
     "  T1[View[Foo ref, Tup[A, B]], (U32 val, String val)]\n"
     "  fun foo(): U32 iftype (A, B) <: (Any val, Any val)\n";
