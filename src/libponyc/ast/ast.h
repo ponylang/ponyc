@@ -178,6 +178,8 @@ void ast_swap(ast_t* prev, ast_t* next);
  * leaves them pointing at the original, which is then freed.
  */
 ast_t* ast_take(ast_t* ast);
+// Put 'next' in place of '*prev' and free '*prev'. 'next' takes the parent
+// and scope of '*prev', or only its scope when '*prev' has no parent.
 void ast_replace(ast_t** prev, ast_t* next);
 void ast_reorder_children(ast_t* ast, const size_t* new_order,
   ast_t** shuffle_space);

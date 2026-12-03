@@ -1819,7 +1819,14 @@ void ast_replace(ast_t** prev, ast_t* next)
     next = ast_dup(next);
 
   if(hasparent(*prev))
+  {
     ast_swap(*prev, next);
+  } else if((*prev)->parent != NULL) {
+    // 'next' takes the place of an unattached node, so it takes that node's
+    // scope too, as ast_swap gives it for an attached one. A copy keeps the
+    // scope of the node it was copied from, which its owner can free.
+    set_scope_no_parent(next, (*prev)->parent);
+  }
 
   ast_free(*prev);
   *prev = next;
