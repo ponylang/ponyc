@@ -1999,3 +1999,12 @@ A `\nosupertype\`, struct, or bare lambda member also no longer changes the resu
 
 `ponyc` also no longer rejects some `match` patterns that can match. In a generic function with type parameters `X: Any #any`, `A`, and `B`, matching a `Box[X]` against `let x: Box[(A | B)]` failed with `this pattern can never match`, although `A`, `B`, and `X` can all be the same type. The same happened for some intersections and arrows that contain type parameters, such as `let x: Box[(A & D)]` when `X`'s constraint requires a method that `D` lacks. These patterns now compile, and the match is decided at run time.
 
+## Fix ponyc merging runtime bitcode built for another target
+
+When ponyc merged the runtime's bitcode into a program, it used the first `libponyrt.bc` on its search path, whatever target that file was built for. ponyc's own directory comes first, so a cross build used the runtime built for the machine ponyc runs on instead of the target's `libponyrt.bc` from `PONYPATH` or `--path`. On macOS, a build for the other architecture crashed during code generation.
+
+ponyc now skips a `libponyrt.bc` built for a different architecture or OS than the program's target, or on macOS for a newer macOS version than the target, and keeps looking. If it doesn't find one for the target, it links `libponyrt.a` instead.
+
+## Fix macOS programs built for a darwin target triple
+
+When you passed a darwin target triple, such as `--triple arm64-apple-darwin22.0.0`, ponyc linked the program as if the Darwin version were the macOS version, so the program recorded macOS 22.0 as the oldest macOS it runs on. ponyc now links for the macOS version that the Darwin version maps to, macOS 13.0 in this example.

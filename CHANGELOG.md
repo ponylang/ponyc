@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix ponyc merging runtime bitcode built for another target ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
+- Fix macOS programs built for a darwin target triple ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
 - Fix FilePath.remove and Directory.remove following a symlink put in place of a directory ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - Fix Count and VariableSize silently truncating lengths above 65535 ([PR #6632](https://github.com/ponylang/ponyc/pull/6632))
 - Fix PonyTest regression database collisions between properties ([PR #6530](https://github.com/ponylang/ponyc/pull/6530))

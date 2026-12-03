@@ -452,7 +452,7 @@ cmake --build --preset release
 
 ### runtime-bitcode
 
-On clang builds, `PONY_RUNTIME_BITCODE` defaults to `ON`. The build compiles every libponyrt source file to LLVM bitcode and links them into `libponyrt.bc` with `llvm-link` (built by `cmake -P lib/build-libs.cmake`). At compile time, ponyc looks for `libponyrt.bc` in its search paths and merges it into the program's IR before optimisation, enabling interprocedural optimisation between Pony code and the runtime. When `libponyrt.bc` is not found (e.g. on Windows builds), ponyc links `libponyrt.a` as usual.
+On clang builds, `PONY_RUNTIME_BITCODE` defaults to `ON`. The build compiles every libponyrt source file to LLVM bitcode and links them into `libponyrt.bc` with `llvm-link` (built by `cmake -P lib/build-libs.cmake`). At compile time, ponyc looks for `libponyrt.bc` in its search paths and merges it into the program's IR before optimisation, enabling interprocedural optimisation between Pony code and the runtime. ponyc skips a `libponyrt.bc` built for a different architecture or OS than the program's target, or on macOS for a newer macOS version than the target, and keeps looking, so a cross build uses the target's copy from `PONYPATH` or `--path` rather than the one next to ponyc. When no matching `libponyrt.bc` is found (e.g. on Windows builds), ponyc links `libponyrt.a` as usual.
 
 To disable runtime bitcode on a clang build:
 

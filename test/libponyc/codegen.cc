@@ -1653,3 +1653,62 @@ TEST_F(CodegenTest, TargetLibcMuslDetection)
 }
 
 #endif
+
+// A runtime bitcode triple, a program's target triple, and whether ponyc
+// merges that runtime into that program.
+struct RuntimeTargetCase
+{
+  const char* runtime;
+  const char* target;
+  bool matches;
+};
+
+TEST(RuntimeBitcodeTargetTest, MergesOnlyACompatibleRuntime)
+{
+  const RuntimeTargetCase cases[] =
+  {
+    // macOS: the same or a newer target version, in either spelling.
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx13.0.0", true},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx14.0.0", true},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin22.0.0", true},
+    {"aarch64-apple-macosx13.0.0", "arm64-apple-macosx13.0.0", true},
+    // A runtime for a newer macOS than the target doesn't match.
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx12.0.0", false},
+    {"arm64-apple-macosx27.0.0", "arm64-apple-macosx13.0.0", false},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin21.0.0", false},
+    {"arm64-apple-macosx13.1.0", "arm64-apple-macosx13.0.0", false},
+    {"arm64-apple-darwin22.0.0", "arm64-apple-macosx13.0.0", true},
+    // Versions are only compared when both triples state one.
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx", true},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin", true},
+    // ARM and Thumb are one architecture.
+    {"thumbv7-unknown-linux-gnueabihf", "armv7-unknown-linux-gnueabihf", true},
+    {"thumbebv7-unknown-linux-gnueabihf", "armebv7-unknown-linux-gnueabihf",
+      true},
+    // The vendor and, outside macOS, the OS version don't matter.
+    {"x86_64-unknown-linux-gnu", "x86_64-pc-linux-gnu", true},
+    {"x86_64-unknown-freebsd14.0", "x86_64-unknown-freebsd15.0", true},
+    // A triple in short form matches its normalized form.
+    {"aarch64-unknown-linux-gnu", "aarch64-linux-gnu", true},
+    // The environment isn't compared: neither the C library, because LLVM
+    // labels a musl host's runtime gnu, nor the ARM float ABI.
+    {"x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", true},
+    {"x86_64-alpine-linux-musl", "x86_64-unknown-linux-musl", true},
+    {"armv7-unknown-linux-gnueabi", "armv7-unknown-linux-gnueabihf", true},
+    // The architecture and the OS must match.
+    {"arm64-apple-macosx13.0.0", "x86_64-apple-macosx13.0.0", false},
+    {"arm64-apple-macosx13.0.0", "aarch64-unknown-linux-gnu", false},
+    {"aarch64-unknown-linux-gnu", "arm64-apple-macosx13.0.0", false},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-ios16.0.0", false},
+    {"x86_64-unknown-linux-gnu", "riscv64-unknown-linux-gnu", false},
+    {"x86_64-unknown-linux-gnu", "x86_64-unknown-freebsd", false},
+    // Bitcode without a triple doesn't match a program's target.
+    {"", "x86_64-unknown-linux-gnu", false},
+  };
+
+  for(const RuntimeTargetCase& c : cases)
+  {
+    EXPECT_EQ(c.matches, target_runtime_matches(c.runtime, c.target))
+      << c.runtime << " into " << c.target;
+  }
+}

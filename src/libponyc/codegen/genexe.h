@@ -20,6 +20,13 @@ bool genexe(compile_t* c, ast_t* program);
  */
 const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors);
 
+/** Finds the macOS SDK root: the directory `xcrun --show-sdk-path` names, or
+ * else the CommandLineTools SDK. A root qualifies only if it has both usr/lib
+ * and usr/include. Returns the root interned in `strtab`, or NULL when no SDK
+ * is found.
+ */
+const char* find_macos_sdk_root(strtable_t* strtab);
+
 /** Whether the target C library is musl.
  *
  * Musl exists only on Linux; the result is false for every other target. An

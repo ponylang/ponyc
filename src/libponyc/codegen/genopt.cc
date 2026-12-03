@@ -687,6 +687,48 @@ bool pony_specific_opt(compile_t* c)
   return pony_opt_module(c, c->module, c->di);
 }
 
+static Triple::ArchType arch_family(Triple::ArchType arch)
+{
+  switch(arch)
+  {
+    case Triple::thumb: return Triple::arm;
+    case Triple::thumbeb: return Triple::armeb;
+    default: return arch;
+  }
+}
+
+bool target_runtime_matches(const char* runtime, const char* target)
+{
+  Triple r(Triple::normalize(runtime));
+  Triple t(Triple::normalize(target));
+
+  if(arch_family(r.getArch()) != arch_family(t.getArch()))
+    return false;
+
+  if(r.isMacOSX() || t.isMacOSX())
+  {
+    if(!r.isMacOSX() || !t.isMacOSX())
+      return false;
+
+    // getMacOSXVersion reports 10.4 for a triple with no version, so only
+    // compare versions that both triples state.
+    if((r.getOSVersion().getMajor() == 0) ||
+      (t.getOSVersion().getMajor() == 0))
+      return true;
+
+    VersionTuple runtime_version;
+    VersionTuple target_version;
+
+    if(!r.getMacOSXVersion(runtime_version) ||
+      !t.getMacOSXVersion(target_version))
+      return false;
+
+    return runtime_version <= target_version;
+  }
+
+  return r.getOS() == t.getOS();
+}
+
 bool target_is_linux(char* t)
 {
   Triple triple = Triple(t);

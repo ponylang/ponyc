@@ -608,9 +608,9 @@ bool vcvars_get(pass_opt_t* opt, vcvars_t* vcvars, errors_t* errors)
   // read). Both consumers call this once per compile — the COFF linker
   // (genexe) for the lib dirs and the C-shim compiler (gencshim) for the include
   // dirs — so without caching a shimful Windows build discovers twice. ponyc
-  // compiles sequentially, so a single process-wide cache is safe (the same
-  // memoization find_macos_sdk_include uses in gencshim.cc). Only successes are
-  // cached; a discovery failure is reported afresh each time it's asked for.
+  // compiles sequentially, so a single process-wide cache is safe. Only
+  // successes are cached; a discovery failure is reported afresh each time
+  // it's asked for.
   static vcvars_t cache;
   static bool cached = false;
 

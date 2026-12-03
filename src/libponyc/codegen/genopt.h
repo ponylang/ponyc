@@ -31,6 +31,15 @@ bool target_is_native128(char* triple);
 bool target_is_bigendian(char* triple);
 bool target_is_littleendian(char* triple);
 
+// True if runtime bitcode built for the runtime triple can be merged into a
+// program for the target triple: the same architecture and the same OS, and on
+// macOS a runtime built for the same or an older macOS than the target. The
+// merge keeps the newer of two macOS versions, so a newer runtime would raise
+// the program's macOS version. ARM and Thumb count as one architecture, as
+// Thumb is a mode of the same CPU. The environment isn't compared, because
+// LLVM labels a runtime built on an x86-64 or arm64 musl host as gnu.
+bool target_runtime_matches(const char* runtime, const char* target);
+
 // Target introspection shared by the executable linker (genexe) and the C
 // shim compiler (gencshim). They take pass_opt_t rather than the target_is_*
 // family's bare triple because system_triple also needs the interned-string
