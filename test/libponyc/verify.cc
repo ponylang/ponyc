@@ -8820,3 +8820,2441 @@ TEST_F(VerifyTest, ConsumeVarFieldConsumedSideTypeAliasRead)
     "Cannot reference consumed field or a field of the same type after consume"
     " or in any function called.");
 }
+
+TEST_F(VerifyTest, ConsumeParentReassignFieldWithoutConsume)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var stashed: (Inner | None) = None\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(consume inner.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    stashed = inner\n"
+    "    inner = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentDestructiveReadIsoField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor Receiver\n"
+    "  new create(i: Inner iso) => None\n"
+
+    "actor Main\n"
+    "  var inner: Inner iso = Inner\n"
+    "  var repl: (Inner iso | None) = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(consume inner.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    match (repl = None)\n"
+    "    | let r: Inner iso =>\n"
+    "      Receiver(inner = consume r)\n"
+    "    end\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentDestructiveReadTrnField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new trn create() => c = recover Cell end\n"
+
+    "actor Receiver\n"
+    "  new create(i: Inner val) => None\n"
+
+    "actor Main\n"
+    "  var inner: Inner trn = Inner\n"
+    "  var repl: (Inner trn | None) = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(consume inner.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    match (repl = None)\n"
+    "    | let r: Inner trn =>\n"
+    "      Receiver(inner = consume r)\n"
+    "    end\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentLocalVarReassignSameExpr)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var stashed: (Inner | None) = None\n"
+
+    "  new create(env: Env) =>\n"
+    "    var local_inner = Inner\n"
+    "    let repl = Inner\n"
+    "    local_inner.c = steal(consume local_inner.c,\n"
+    "      (stashed = (local_inner = repl)))\n"
+
+    "  fun ref steal(c: Cell iso, unused: (Inner | None)): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentConsumeLetRootInBranch)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor ReceiverA\n"
+    "  new create(c: Cell iso) => None\n"
+
+    "actor ReceiverB\n"
+    "  new create(i: Inner iso) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+
+    "  fun ref run(cond: Bool) =>\n"
+    "    let l: Inner iso = Inner\n"
+    "    l.c = if cond then\n"
+    "      ReceiverA(consume l.c)\n"
+    "      ReceiverB(consume l)\n"
+    "      return\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentConsumeVarRootInBranch)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor ReceiverA\n"
+    "  new create(c: Cell iso) => None\n"
+
+    "actor ReceiverB\n"
+    "  new create(i: Inner iso) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+
+    "  fun ref run(cond: Bool) =>\n"
+    "    var l: Inner iso = Inner\n"
+    "    l.c = if cond then\n"
+    "      ReceiverA(consume l.c)\n"
+    "      ReceiverB(consume l)\n"
+    "      return\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentConsumeParamRootInBranch)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor ReceiverA\n"
+    "  new create(c: Cell iso) => None\n"
+
+    "actor ReceiverB\n"
+    "  new create(i: Inner iso) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(Inner, true)\n"
+
+    "  fun ref run(p: Inner iso, cond: Bool) =>\n"
+    "    p.c = if cond then\n"
+    "      ReceiverA(consume p.c)\n"
+    "      ReceiverB(consume p)\n"
+    "      return\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentConsumeThisRootInBranch)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "actor ReceiverA\n"
+    "  new create(c: Cell iso) => None\n"
+
+    "actor ReceiverB\n"
+    "  new create(i: Inner iso) => None\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "  fun iso run(cond: Bool) =>\n"
+    "    c = if cond then\n"
+    "      ReceiverA(consume c)\n"
+    "      ReceiverB(consume this)\n"
+    "      return\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Inner.run(true)";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentThroughParamConsume)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner iso = Inner\n"
+    "  var other: Inner iso = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(this, consume inner.c)\n"
+
+    "  fun ref steal(m: Main ref, c: Cell iso): Cell iso^ =>\n"
+    "    (m.inner, m.other) = (consume m.other, consume m.inner)\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field in function call tree.");
+}
+
+TEST_F(VerifyTest, ConsumeParentThroughParamReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(this, consume inner.c)\n"
+
+    "  fun ref steal(m: Main ref, c: Cell iso): Cell iso^ =>\n"
+    "    m.inner = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentReverseConsume)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "class Holder\n"
+    "  var inner: Inner iso = Inner\n"
+    "  var other: Inner iso = Inner\n"
+    "  new ref create() => None\n"
+    "  fun ref swap() =>\n"
+    "    (inner, other) = (consume other, consume inner)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let m: Holder ref = Holder\n"
+    "    m.inner.c = steal(m, consume m.inner.c)\n"
+
+    "  fun ref steal(m: Holder ref, c: Cell iso): Cell iso^ =>\n"
+    "    m.swap()\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field in function call tree.");
+}
+
+TEST_F(VerifyTest, ConsumeParentReverseReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Holder\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  fun ref swap() =>\n"
+    "    inner = repl\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let m: Holder ref = Holder\n"
+    "    m.inner.c = steal(m, consume m.inner.c)\n"
+
+    "  fun ref steal(m: Holder ref, c: Cell iso): Cell iso^ =>\n"
+    "    m.swap()\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentIntermediateOwnerConsume)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var b: Inner iso = Inner\n"
+    "  var other: Inner iso = Inner\n"
+    "  new ref create() => None\n"
+    "  fun ref swap() =>\n"
+    "    (b, other) = (consume other, consume b)\n"
+
+    "actor Main\n"
+    "  var a: Mid = Mid\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.c = steal(consume a.b.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    a.swap()\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field in function call tree.");
+}
+
+TEST_F(VerifyTest, ConsumeParentIntermediateOwnerReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var b: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  fun ref swap() =>\n"
+    "    b = repl\n"
+
+    "actor Main\n"
+    "  var a: Mid = Mid\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.c = steal(consume a.b.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    a.swap()\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentAliasedPathConsume)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "class Holder\n"
+    "  var inner: Inner iso = Inner\n"
+    "  var other: Inner iso = Inner\n"
+    "  new ref create() => None\n"
+
+    "actor Main\n"
+    "  var a: Holder\n"
+    "  var b: Holder\n"
+
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    a = h\n"
+    "    b = h\n"
+    "    a.inner.c = steal(consume a.inner.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    (b.inner, b.other) = (consume b.other, consume b.inner)\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field in function call tree.");
+}
+
+TEST_F(VerifyTest, ConsumeParentAliasedPathReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Holder\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var a: Holder\n"
+    "  var b: Holder\n"
+
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    a = h\n"
+    "    b = h\n"
+    "    a.inner.c = steal(consume a.inner.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    b.inner = b.repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentThroughLetIntermediate)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  let b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var a: Outer = Outer\n"
+    "  var repl: Outer = Outer\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.c = steal(consume a.b.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    a = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentThroughEmbedIntermediate)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  embed b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var a: Outer = Outer\n"
+    "  var repl: Outer = Outer\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.c = steal(consume a.b.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    a = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentLambdaCalledMutatesParent)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(consume inner.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    let m: Main ref = this\n"
+    "    let f = {ref () => m.inner = m.repl }\n"
+    "    f()\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleAssignInCallee)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(consume inner.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    (_, (_, inner)) = (U64(2), (U64(1), repl))\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsParentField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    (inner, inner.c) = (repl, steal(consume inner.c))\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsNestedParentField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var other: U64 = 0\n"
+
+    "  new create(env: Env) =>\n"
+    "    ((other, inner), inner.c) = ((1, repl), steal(consume inner.c))\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsLocalVar)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_inner = Inner\n"
+    "    let repl = Inner\n"
+    "    (local_inner, local_inner.c) = (repl, steal(consume local_inner.c))\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsReceiverMutatesParent)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    (mutate_inner().x, inner.c) = (1, steal(consume inner.c))\n"
+
+    "  fun ref mutate_inner(): Dummy ref =>\n"
+    "    inner = repl\n"
+    "    dummy\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsReceiverReadsConsumedField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    (read_inner_c().x, inner.c) = (1, steal(consume inner.c))\n"
+
+    "  fun ref read_inner_c(): Dummy ref =>\n"
+    "    let addr = digestof inner.c\n"
+    "    dummy\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsPrecedingSameTypeField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var other: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    (other.c, inner.c) = (recover Cell end, steal(consume inner.c))\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTypeAliasReceiver)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Holder\n"
+    "  var inner: Inner = Inner\n"
+
+    "type HolderAlias is Holder\n"
+
+    "actor Main\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    let h: Holder = Holder\n"
+    "    h.inner.c = steal(h, consume h.inner.c)\n"
+
+    "  fun ref steal(h: HolderAlias, c: Cell iso): Cell iso^ =>\n"
+    "    h.inner = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentConsumedSideTypeAlias)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Holder\n"
+    "  var inner: Inner = Inner\n"
+
+    "type HolderAlias is Holder\n"
+
+    "actor Main\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    let h: HolderAlias = Holder\n"
+    "    h.inner.c = steal(h, consume h.inner.c)\n"
+
+    "  fun ref steal(h: Holder, c: Cell iso): Cell iso^ =>\n"
+    "    h.inner = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentGenericSameEntityReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Box[A: Any val]\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  fun ref swap[B: Any val](b: Box[B] ref, c: Cell iso): Cell iso^ =>\n"
+    "    b.inner = b.repl\n"
+    "    consume c\n"
+    "  fun ref f(other_box: Box[U32] ref) =>\n"
+    "    inner.c = swap[U32](other_box, consume inner.c)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Box[U8].f(Box[U32])";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentPrefixNameConsumeAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class iso Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var ab: Inner iso = Inner\n"
+    "  var a: Cell iso = recover Cell end\n"
+
+    "  new create(env: Env) =>\n"
+    "    ab.c = helper(consume ab.c)\n"
+
+    "  fun ref helper(c: Cell iso): Cell iso^ =>\n"
+    "    a = consume a\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentPrefixNameReassignAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var ab: Inner = Inner\n"
+    "  var a: U64 = 1\n"
+
+    "  new create(env: Env) =>\n"
+    "    ab.c = helper(consume ab.c)\n"
+
+    "  fun ref helper(c: Cell iso): Cell iso^ =>\n"
+    "    a = 2\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentUnrelatedSiblingFieldWriteAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var b: Inner = Inner\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var a: Mid = Mid\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.c = helper(consume a.b.c)\n"
+
+    "  fun ref helper(c: Cell iso): Cell iso^ =>\n"
+    "    a.x = 5\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsAfterTargetAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    (inner.c, inner) = (steal(consume inner.c), repl)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsParenthesizedTargetAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    ((inner.c), inner) = (steal(consume inner.c), repl)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentUncalledLambdaAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = helper(consume inner.c)\n"
+
+    "  fun ref helper(c: Cell iso): Cell iso^ =>\n"
+    "    let m: Main ref = this\n"
+    "    let f = {ref () => m.inner = m.repl }\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentCrossPackageSameNameReassignAllowed)
+{
+  const char* other_src =
+    "class OtherInner\n"
+
+    "class Box\n"
+    "  var inner: OtherInner = OtherInner\n"
+    "  var repl: OtherInner = OtherInner\n"
+    "  fun ref swap() =>\n"
+    "    inner = repl";
+
+  const char* src =
+    "use other = \"other\"\n"
+
+    "class Inner\n"
+    "  var c: U64 = 1\n"
+
+    "class Box\n"
+    "  var inner: Inner = Inner\n"
+    "  fun ref f(o: other.Box) =>\n"
+    "    inner.c = helper(consume inner.c, o)\n"
+    "  fun helper(v: U64, o: other.Box): U64 =>\n"
+    "    o.swap()\n"
+    "    v\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  add_module("other", other_src);
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentConsumeLetRootInEarlierBranch)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor ReceiverB\n"
+    "  new create(i: Inner iso) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+
+    "  fun ref run(cond: Bool) =>\n"
+    "    let l: Inner iso = Inner\n"
+    "    l.c = if cond then\n"
+    "      ReceiverB(consume l)\n"
+    "      return\n"
+    "    else\n"
+    "      steal(consume l.c)\n"
+    "    end\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentUnrelatedLocalConsumeBeforeFieldAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    let x: Cell iso = recover Cell end\n"
+    "    inner.c = helper(consume x, consume inner.c)\n"
+
+    "  fun ref helper(a: Cell iso, b: Cell iso): Cell iso^ =>\n"
+    "    consume b";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentUnrelatedLocalConsumeAfterFieldAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    let x: Cell iso = recover Cell end\n"
+    "    inner.c = helper(consume inner.c, consume x)\n"
+
+    "  fun ref helper(a: Cell iso, b: Cell iso): Cell iso^ =>\n"
+    "    consume a";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCombinedLocalPartialCallRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "actor Main\n"
+    "  var c: Cell iso = recover Cell end\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    var lv: Cell iso = recover Cell end\n"
+    "    try\n"
+    "      (c, lv) = (partial(consume c)?, consume lv)\n"
+    "    end\n"
+
+    "  fun ref partial(x: Cell iso): Cell iso^ ? =>\n"
+    "    error";
+
+  TEST_ERRORS_1(src,
+    "can't reassign to a consumed field in an expression if there is a partial"
+    " call involved");
+}
+
+TEST_F(VerifyTest, ConsumeParentArrayLiteralWrapperReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal([as Cell iso: consume inner.c])\n"
+
+    "  fun ref steal(arr: Array[Cell iso]): Cell iso^ =>\n"
+    "    inner = repl\n"
+    "    recover Cell end";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentLambdaExplicitCaptureReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal({() (x: Cell iso = consume inner.c): Cell iso^ =>\n"
+    "      recover Cell end\n"
+    "    })\n"
+
+    "  fun ref steal(f: {(): Cell iso^}): Cell iso^ =>\n"
+    "    inner = repl\n"
+    "    recover Cell end";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentPartialApplicationReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = steal(this~hold(consume ref inner.c))\n"
+
+    "  fun ref hold(c: Cell ref) =>\n"
+    "    None\n"
+
+    "  fun ref steal(f: {ref ()}): Cell iso^ =>\n"
+    "    inner = repl\n"
+    "    recover Cell end";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentNestedFieldAssignInOuterFieldAssignAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var y: U64 = 0\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    y = (inner.c = id(consume inner.c); inner = repl; id_u(consume y))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c\n"
+
+    "  fun ref id_u(u: U64): U64 =>\n"
+    "    u";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentNestedFieldAssignInTupleWithParentAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var y: U64 = 0\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    (inner, y) = (repl,\n"
+    "      (inner.c = id(consume inner.c); id_u(consume y)))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c\n"
+
+    "  fun ref id_u(u: U64): U64 =>\n"
+    "    u";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleElemFieldAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var pair: (Inner, U64) = (Inner, 1)\n"
+
+    "  new create(env: Env) =>\n"
+    "    pair._1.c = id(consume pair._1.c)\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleElemFieldTupleLhsAfterTargetAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var pair: (Inner, U64) = (Inner, 1)\n"
+    "  var repl: (Inner, U64) = (Inner, 2)\n"
+
+    "  new create(env: Env) =>\n"
+    "    (pair._1.c, pair) = (id(consume pair._1.c), repl)\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleElemFieldReassignParentRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var pair: (Inner, U64) = (Inner, 1)\n"
+    "  var repl: (Inner, U64) = (Inner, 2)\n"
+
+    "  new create(env: Env) =>\n"
+    "    pair._1.c = steal(consume pair._1.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    pair = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleElemLocalVarReassignRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_pair: (Inner, U64) = (Inner, 1)\n"
+    "    let repl: (Inner, U64) = (Inner, 2)\n"
+    "    local_pair._1.c = steal(consume local_pair._1.c,\n"
+    "      (local_pair = repl))\n"
+
+    "  fun ref steal(c: Cell iso, unused: (Inner, U64)): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleElemLocalLetConsumeRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor ReceiverA\n"
+    "  new create(c: Cell iso) => None\n"
+
+    "actor ReceiverB\n"
+    "  new create(p: (Inner iso, U64)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+
+    "  fun ref run(cond: Bool) =>\n"
+    "    let local_pair: (Inner iso, U64) = (Inner, 1)\n"
+    "    local_pair._1.c = if cond then\n"
+    "      ReceiverA(consume local_pair._1.c)\n"
+    "      ReceiverB(consume local_pair)\n"
+    "      return\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughVar)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  var b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_outer: Outer ref = Outer\n"
+    "    let repl: Outer ref = Outer\n"
+    "    local_outer.b.c = steal(consume local_outer.b.c,\n"
+    "      (local_outer = repl))\n"
+
+    "  fun ref steal(c: Cell iso, unused: Outer ref): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughLet)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  let b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_outer: Outer ref = Outer\n"
+    "    let repl: Outer ref = Outer\n"
+    "    local_outer.b.c = steal(consume local_outer.b.c,\n"
+    "      (local_outer = repl))\n"
+
+    "  fun ref steal(c: Cell iso, unused: Outer ref): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughEmbed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  embed b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_outer: Outer ref = Outer\n"
+    "    let repl: Outer ref = Outer\n"
+    "    local_outer.b.c = steal(consume local_outer.b.c,\n"
+    "      (local_outer = repl))\n"
+
+    "  fun ref steal(c: Cell iso, unused: Outer ref): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRoot)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  var b: Inner iso\n"
+    "  new iso create() => b = Inner\n"
+
+    "actor ReceiverA\n"
+    "  new create(c: Cell iso) => None\n"
+
+    "actor ReceiverB\n"
+    "  new create(o: Outer iso) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+
+    "  fun ref run(cond: Bool) =>\n"
+    "    let l: Outer iso = Outer\n"
+    "    l.b.c = if cond then\n"
+    "      ReceiverA(consume l.b.c)\n"
+    "      ReceiverB(consume l)\n"
+    "      return\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentMultiHopConsumeThisRoot)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor ReceiverA\n"
+    "  new create(c: Cell iso) => None\n"
+
+    "actor ReceiverB\n"
+    "  new create(o: Outer iso) => None\n"
+
+    "class Outer\n"
+    "  var b: Inner iso\n"
+    "  new iso create() => b = Inner\n"
+
+    "  fun iso run(cond: Bool) =>\n"
+    "    b.c = if cond then\n"
+    "      ReceiverA(consume b.c)\n"
+    "      ReceiverB(consume this)\n"
+    "      return\n"
+    "    else\n"
+    "      recover Cell end\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Outer.run(true)";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentGrandparentVarReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var a: Mid = Mid\n"
+    "  var repl: Mid = Mid\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.c = steal(consume a.b.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    a = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentGrandparentVarConsume)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var b: Inner iso\n"
+    "  new iso create() => b = Inner\n"
+
+    "actor Main\n"
+    "  var a: Mid iso = Mid\n"
+    "  var other: Mid iso = Mid\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.c = steal(consume a.b.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    (a, other) = (consume other, consume a)\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field in function call tree.");
+}
+
+TEST_F(VerifyTest, ConsumeParentUnrelatedLocalVarReassignAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_inner = Inner\n"
+    "    var other_inner = Inner\n"
+    "    let repl = Inner\n"
+    "    local_inner.c = helper(consume local_inner.c, (other_inner = repl))\n"
+
+    "  fun ref helper(c: Cell iso, unused: Inner): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentUnrelatedLocalLetConsumeAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: Inner iso = Inner\n"
+    "    let other_l: Inner iso = Inner\n"
+    "    l.c = helper(consume l.c, consume other_l)\n"
+
+    "  fun ref helper(c: Cell iso, unused: Inner iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentUnrelatedParamConsumeAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(Inner, Inner)\n"
+
+    "  fun ref run(p: Inner iso, other_p: Inner iso) =>\n"
+    "    p.c = helper(consume p.c, consume other_p)\n"
+
+    "  fun ref helper(c: Cell iso, unused: Inner iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsUnrelatedLocalVarAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_inner = Inner\n"
+    "    var other_inner = Inner\n"
+    "    let repl = Inner\n"
+    "    (other_inner, local_inner.c) = (repl, helper(consume local_inner.c))\n"
+
+    "  fun ref helper(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentCalleeConsumeOwnThisAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Helper\n"
+    "  new iso create() => None\n"
+    "  fun iso finish(c: Cell iso): Cell iso^ =>\n"
+    "    let self: Helper iso = consume this\n"
+    "    consume c\n"
+
+    "actor Main\n"
+    "  var c: Cell iso = recover Cell end\n"
+
+    "  new create(env: Env) =>\n"
+    "    c = Helper.finish(consume c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentRecursiveCalleeLocalVarNotFlaggedAsParent)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(1, Inner, Inner, recover Cell end)\n"
+
+    "  fun ref run(depth: U64, a: Inner, b: Inner, c: Cell iso): Cell iso^ =>\n"
+    "    var local_inner: Inner = a\n"
+    "    if depth == 0 then\n"
+    "      local_inner = b\n"
+    "      return consume c\n"
+    "    end\n"
+    "    local_inner.c = run(depth - 1, a, b, consume local_inner.c)\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsAfterTargetThroughLetAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  let b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var a: Outer = Outer\n"
+    "  var repl: Outer = Outer\n"
+
+    "  new create(env: Env) =>\n"
+    "    (a.b.c, a) = (id(consume a.b.c), repl)\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsAfterTargetThroughEmbedAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Outer\n"
+    "  embed b: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var a: Outer = Outer\n"
+    "  var repl: Outer = Outer\n"
+
+    "  new create(env: Env) =>\n"
+    "    (a.b.c, a) = (id(consume a.b.c), repl)\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsNestedAfterTargetAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var other: U64 = 0\n"
+
+    "  new create(env: Env) =>\n"
+    "    ((other, inner.c), inner) = ((1, id(consume inner.c)), repl)\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsHarmlessPrecedingTargetsAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    (_, dummy.x, inner.c) = (U64(1), U64(2), id(consume inner.c))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsLocalVarAfterTargetAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_inner = Inner\n"
+    "    let repl = Inner\n"
+    "    (local_inner.c, local_inner) = (id(consume local_inner.c), repl)\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleElemIndexMismatchRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Other\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var pair: (Inner, Other) = (Inner, Other)\n"
+    "  var repl: (Inner, Other) = (Inner, Other)\n"
+
+    "  new create(env: Env) =>\n"
+    "    (pair._2.c, pair, pair._1.c) =\n"
+    "      (recover Cell end, repl, id(consume pair._1.c))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentLhsReceiverConsumeNestedFieldRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    get_dummy(consume inner.c).x = 1\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume a field on the left-hand side of an assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeParentLhsReceiverConsumeDirectFieldRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var c: Cell iso = recover Cell end\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    get_dummy(consume c).x = 1\n"
+
+    "  fun ref get_dummy(x: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume a field on the left-hand side of an assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsConsumeAfterTargetRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    (inner.c, get_dummy(consume inner.c).x) = (recover Cell end, 1)\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume a field on the left-hand side of an assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeParentReassignWrongTargetSameFieldNameRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Dummy\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var c: Cell iso = recover Cell end\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    dummy.c = id(consume c)\n"
+
+    "  fun ref id(x: Cell iso): Cell iso^ =>\n"
+    "    consume x";
+
+  TEST_ERRORS_1(src,
+    "Consumed field must be reassigned on the left-hand side of the"
+    " assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughLetAndVar)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var d: Inner = Inner\n"
+
+    "class Outer\n"
+    "  let b: Mid = Mid\n"
+
+    "actor Main\n"
+    "  var a: Outer = Outer\n"
+    "  var repl: Outer = Outer\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.d.c = steal(consume a.b.d.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    a = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughEmbedAndVar)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var d: Inner = Inner\n"
+
+    "class Outer\n"
+    "  embed b: Mid = Mid\n"
+
+    "actor Main\n"
+    "  var a: Outer = Outer\n"
+    "  var repl: Outer = Outer\n"
+
+    "  new create(env: Env) =>\n"
+    "    a.b.d.c = steal(consume a.b.d.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    a = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughTupleElemAndVar)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var d: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var pair: (Mid, U64) = (Mid, 1)\n"
+    "  var repl: (Mid, U64) = (Mid, 2)\n"
+
+    "  new create(env: Env) =>\n"
+    "    pair._1.d.c = steal(consume pair._1.d.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    pair = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentUnrelatedTupleAssignInCalleeAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var x: U64 = 0\n"
+    "  var y: U64 = 0\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = helper(consume inner.c)\n"
+
+    "  fun ref helper(c: Cell iso): Cell iso^ =>\n"
+    "    (x, y) = (U64(1), U64(2))\n"
+    "    consume c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentSameFieldNameOuterAncestorReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Mid\n"
+    "  var x: Inner = Inner\n"
+
+    "actor Main\n"
+    "  var x: Mid = Mid\n"
+    "  var repl: Mid = Mid\n"
+
+    "  new create(env: Env) =>\n"
+    "    x.x.c = steal(consume x.x.c)\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    x = repl\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentConsumeFieldInSameExpr)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new iso create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner iso = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    inner.c = (inner = consume inner; id(consume inner.c))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentReassignFieldBeforeConsumeInSameExpr)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = (inner = repl; id(consume inner.c))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentMultipleFieldConsumesAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Other\n"
+    "  var x: U64 = 1\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var other: Other = Other\n"
+
+    "  new create(env: Env) =>\n"
+    "    (other.x, inner.c) = (id_u(consume other.x), id(consume inner.c))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c\n"
+
+    "  fun ref id_u(u: U64): U64 =>\n"
+    "    u";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentMultipleFieldConsumesSecondFails)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Other\n"
+    "  var x: U64 = 1\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var other: Other = Other\n"
+
+    "  new create(env: Env) =>\n"
+    "    (other.x, inner.c) = (id_u(consume other.x), steal(consume inner.c))\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    inner = repl\n"
+    "    consume c\n"
+
+    "  fun ref id_u(u: U64): U64 =>\n"
+    "    u";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentNestedFieldAssignInOuterFieldAssignRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var repl: Inner = Inner\n"
+    "  var y: U64 = 0\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    y = (inner.c = steal(consume inner.c); id_u(consume y))\n"
+
+    "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
+    "    inner = repl\n"
+    "    consume c\n"
+
+    "  fun ref id_u(u: U64): U64 =>\n"
+    "    u";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsDistinctLocalVarPathRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Other\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var local_inner = Inner\n"
+    "    var other_local = Other\n"
+    "    let repl = Inner\n"
+    "    (other_local.c, local_inner, local_inner.c) =\n"
+    "      (recover Cell end, repl, id(consume local_inner.c))\n"
+
+    "  fun ref id(c: Cell iso): Cell iso^ =>\n"
+    "    consume c";
+
+  TEST_ERRORS_1(src,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.");
+}
+
+TEST_F(VerifyTest, ConsumeParentArrayLiteralWrapperAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = helper([as Cell iso: consume inner.c])\n"
+
+    "  fun ref helper(arr: Array[Cell iso]): Cell iso^ =>\n"
+    "    recover Cell end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentLambdaExplicitCaptureAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = helper({() (x: Cell iso = consume inner.c): Cell iso^ =>\n"
+    "      recover Cell end\n"
+    "    })\n"
+
+    "  fun ref helper(f: {(): Cell iso^}): Cell iso^ =>\n"
+    "    recover Cell end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeParentPartialApplicationAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+
+    "  new create(env: Env) =>\n"
+    "    inner.c = helper(this~hold(consume ref inner.c))\n"
+
+    "  fun ref hold(c: Cell ref) =>\n"
+    "    None\n"
+
+    "  fun ref helper(f: {ref ()}): Cell iso^ =>\n"
+    "    recover Cell end";
+
+  TEST_COMPILE(src);
+}
