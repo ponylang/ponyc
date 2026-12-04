@@ -39,6 +39,7 @@ actor \nodoc\ Main
     | "stack-iterator" => _StackIterator
     | "reassigned-field" => _ReassignedField
     | "nested-stack-objects" => _NestedStackObjects
+    | "allocating-loop" => _AllocatingLoop
     | "" | "check-finalizers" => _churn(43, true)
     else
       // An unknown mode fails instead of passing by running the default churn.

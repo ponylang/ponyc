@@ -52,9 +52,9 @@ LLVMValueRef LLVMBuildAlignedStore(LLVMBuilderRef b, LLVMValueRef v, LLVMValueRe
 #define LLVM_MEMORYEFFECTS_WRITE 2
 #define LLVM_MEMORYEFFECTS_READWRITE 3
 
-#define LLVM_MEMORYEFFECTS_ARG(x) x
-#define LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(x) (x << 2)
-#define LLVM_MEMORYEFFECTS_OTHER(x) (x << 4)
+#define LLVM_MEMORYEFFECTS_ARG(x) (x)
+#define LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(x) ((x) << 2)
+#define LLVM_MEMORYEFFECTS_OTHER(x) ((x) << 6)
 
 #define LLVM_DECLARE_ATTRIBUTEREF(decl, name, val) \
   LLVMAttributeRef decl; \

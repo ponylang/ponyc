@@ -169,6 +169,7 @@ static const char* const _builtin =
   "  fun ref next(): A ?\n"
   "primitive DoNotOptimise\n"
   "  fun apply[A](obj: A) => compile_intrinsic\n"
+  "  fun observe() => compile_intrinsic\n"
   "struct NullablePointer[A]\n"
   "  new none() => compile_intrinsic\n"
   "  new create(that: A) => compile_intrinsic\n"

@@ -171,4 +171,12 @@ foreach(mode debug release)
         COMMAND_ERROR_IS_FATAL ANY)
     check_behavior_sweeps("${trace}" _NestedStackObjects _run TRUE)
     file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            allocating-loop --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _AllocatingLoop _run TRUE)
+    file(REMOVE "${trace}")
 endforeach()
