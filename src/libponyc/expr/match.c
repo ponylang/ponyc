@@ -18,8 +18,28 @@
 #include "ponyassert.h"
 
 
+ast_t* pattern_unwrap_seq(ast_t* pattern)
+{
+  while((ast_id(pattern) == TK_SEQ) && (ast_childcount(pattern) == 1))
+    pattern = ast_child(pattern);
+
+  return pattern;
+}
+
+// The expression whose value the match compares with the subject. A sequence
+// of any length evaluates to its last element.
+static ast_t* pattern_value(ast_t* pattern)
+{
+  while(ast_id(pattern) == TK_SEQ)
+    pattern = ast_childlast(pattern);
+
+  return pattern;
+}
+
 static bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
 {
+  case_expr = pattern_value(case_expr);
+
   switch(ast_id(case_expr))
   {
     // These pattern forms match on type alone.
@@ -44,10 +64,6 @@ static bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
         if(!case_expr_matches_type_alone(opt, e))
           return false;
       return true;
-
-    // This pattern form matches on type alone if the final child returns true.
-    case TK_SEQ:
-      return case_expr_matches_type_alone(opt, ast_childlast(case_expr));
 
     default: {}
   }
@@ -204,9 +220,7 @@ static ast_t* expand_bool_in_type(ast_t* type)
 static ast_t* substitute_bool_singleton_type(ast_t* case_expr,
   ast_t* case_type)
 {
-  // Unwrap single-child TK_SEQ wrappers on the expression.
-  while(ast_id(case_expr) == TK_SEQ && ast_childcount(case_expr) == 1)
-    case_expr = ast_child(case_expr);
+  case_expr = pattern_value(case_expr);
 
   switch(ast_id(case_expr))
   {
@@ -291,11 +305,7 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
     // and isn't expanded. The seen_true/seen_false fallback below covers
     // those cases by adding Bool nominal to the cases union and rechecking.
     {
-      ast_t* unwrapped = case_expr;
-      while(ast_id(unwrapped) == TK_SEQ && ast_childcount(unwrapped) == 1)
-        unwrapped = ast_child(unwrapped);
-
-      switch(ast_id(unwrapped))
+      switch(ast_id(pattern_value(case_expr)))
       {
         case TK_TRUE: seen_true = true; break;
         case TK_FALSE: seen_false = true; break;
@@ -582,9 +592,11 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 
     case TK_SEQ:
     {
-      // This may be just a capture.
-      if(ast_childcount(pattern) == 1)
-        return make_pattern_type(opt, ast_child(pattern));
+      // A sequence with one element may be a capture.
+      ast_t* element = pattern_unwrap_seq(pattern);
+
+      if(element != pattern)
+        return make_pattern_type(opt, element);
 
       // Treat this like other nodes.
       break;
@@ -869,9 +881,10 @@ static bool check_capture_soundness(pass_opt_t* opt, ast_t* pattern,
 
     case TK_SEQ:
     {
-      if(ast_childcount(pattern) == 1)
-        return check_capture_soundness(opt, ast_child(pattern),
-          match_type, match_expr);
+      ast_t* element = pattern_unwrap_seq(pattern);
+
+      if(element != pattern)
+        return check_capture_soundness(opt, element, match_type, match_expr);
 
       return true;
     }

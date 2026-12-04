@@ -1,0 +1,2 @@
+main.pony:5:5: match marked \exhaustive\ is not exhaustive
+main.pony:9:5: match marked \exhaustive\ is not exhaustive

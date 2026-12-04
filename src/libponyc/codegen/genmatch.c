@@ -10,6 +10,7 @@
 #include "genoperator.h"
 #include "genopt.h"
 #include "genreference.h"
+#include "../expr/match.h"
 #include "../pass/expr.h"
 #include "../type/subtype.h"
 #include "../type/matchtype.h"
@@ -425,14 +426,7 @@ static bool dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
   for(int i = 0; pattern_child != NULL; i++)
   {
     pony_assert(ast_id(pattern_child) == TK_SEQ);
-
-    // Skip over the SEQ node.
-    ast_t* pattern_expr = ast_child(pattern_child);
-    while(ast_id(pattern_expr) == TK_SEQ)
-    {
-      pony_assert(ast_childcount(pattern_expr) == 1);
-      pattern_expr = ast_child(pattern_expr);
-    }
+    ast_t* pattern_expr = pattern_unwrap_seq(pattern_child);
 
     if(!dynamic_tuple_element(c, ptr, desc, pattern_expr, next_block, i))
       return false;
@@ -702,9 +696,7 @@ static bool static_tuple_from_tuple(compile_t* c, LLVMValueRef value,
   for(int i = 0; pattern_child != NULL; i++)
   {
     pony_assert(ast_id(pattern_child) == TK_SEQ);
-
-    // Skip over the SEQ node.
-    ast_t* pattern_expr = ast_child(pattern_child);
+    ast_t* pattern_expr = pattern_unwrap_seq(pattern_child);
     LLVMValueRef elem = LLVMBuildExtractValue(c->builder, value, i, "");
 
     if(!static_match(c, elem, type_child, pattern_expr, next_block))
@@ -845,16 +837,12 @@ static bool static_match(compile_t* c, LLVMValueRef value, ast_t* type,
 
     case TK_SEQ:
     {
-      // Treat a one element sequence as its component expression.
-      // We already checked that the sequence doesn't have multiple elements
-      // during type checking.
-      ast_t* child = ast_child(pattern);
+      ast_t* element = pattern_unwrap_seq(pattern);
 
-      pony_assert(child != NULL);
-      pony_assert(ast_sibling(child) == NULL);
+      if(element == pattern)
+        return static_value(c, value, type, pattern, next_block);
 
-      // Pass on the element in the seq instead of the seq.
-      return static_match(c, value, type, child, next_block);
+      return static_match(c, value, type, element, next_block);
     }
 
     case TK_TUPLE:

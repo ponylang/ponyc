@@ -1551,6 +1551,25 @@ TEST_F(SugarExprTest, MatchExhaustiveBoolViaTypeparamViewpoint)
 }
 
 
+TEST_F(SugarExprTest, MatchExhaustiveBoolViaTypeparamViewpointSequences)
+{
+  // A sequence's value is its last element, so these cases cover `true` and
+  // `false`.
+  const char* src =
+    "class Holder[T: Bool val]\n"
+    "  let _v: T\n"
+    "  new create(v: T) => _v = v\n"
+    "  fun box do_match(): String =>\n"
+    "    let r: this->T = _v\n"
+    "    match r\n"
+    "    | (None; true) => \"t\"\n"
+    "    | (None; false) => \"f\"\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(SugarExprTest, MatchNonExhaustivePrimitiveValuesCustomEqMethod)
 {
   const char* src =
