@@ -1771,6 +1771,145 @@ TEST_F(SubTypeTest, TupleValRefNotSubAnyShare)
 }
 
 
+TEST_F(SubTypeTest, TupleWithNosupertypeElementNotSubAny)
+{
+  // A tuple is a subtype of a top type only when each element is a subtype
+  // of that type on its own.
+  const char* src =
+    "class \\nosupertype\\ N\n"
+
+    "primitive P\n"
+    "  fun apply(x: (N tag, U32 val)) =>\n"
+    "    let x': Any tag = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithBareElementNotSubAny)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(x: (@{(U32): U32} val, U32 val)) =>\n"
+    "    let x': Any val = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithStructElementNotSubAny)
+{
+  const char* src =
+    "struct S\n"
+
+    "primitive P\n"
+    "  fun apply(x: (S val, U32 val)) =>\n"
+    "    let x': Any val = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithStructElementNotSubUnionWithAny)
+{
+  const char* src =
+    "struct S\n"
+
+    "primitive P\n"
+    "  fun apply(x: (S val, U32 val)) =>\n"
+    "    let x': (Any val | None) = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithNosupertypeElementNotSubEmptyInterface)
+{
+  const char* src =
+    "class \\nosupertype\\ N\n"
+    "interface Empty\n"
+
+    "primitive P\n"
+    "  fun apply(x: (N tag, U32 val)) =>\n"
+    "    let x': Empty tag = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithNestedNosupertypeElementNotSubAny)
+{
+  const char* src =
+    "class \\nosupertype\\ N\n"
+
+    "primitive P\n"
+    "  fun apply(x: (U32 val, (N tag, U32 val))) =>\n"
+    "    let x': Any tag = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithUnionElementContainingNosupertypeNotSubAny)
+{
+  const char* src =
+    "class \\nosupertype\\ N\n"
+
+    "primitive P\n"
+    "  fun apply(x: ((N tag | U32 val), U32 val)) =>\n"
+    "    let x': Any tag = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithNosupertypeElementOutsideAnyConstraint)
+{
+  const char* src =
+    "class \\nosupertype\\ N\n"
+    "class C[A: Any #any]\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    C[(N, U32)]";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(SubTypeTest, TupleWithUnconstrainedTypeParamElementNotSubAny)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply[A](x: (A, U32 val)) =>\n"
+    "    let x': Any tag = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleWithAnyAnyConstrainedTypeParamElementSubAnyTag)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply[A: Any #any](x: (A, U32 val)) =>\n"
+    "    let x': Any tag = consume x";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubTypeTest, TupleWithAnyConstrainedTypeParamElementSubAny)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply[A: Any val](x: (A, U32 val)) =>\n"
+    "    let x': Any val = consume x";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(SubTypeTest, TupleValTagDerivedCapIsVal)
 {
   // A tuple of (val, tag) elements has derived cap val.

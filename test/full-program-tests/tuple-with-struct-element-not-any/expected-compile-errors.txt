@@ -1,0 +1,3 @@
+main.pony:10:15: argument not assignable to parameter
+    main.pony:10:33: (S val^, U64 val^) is not a subtype of Any val^: the element S val^ is not a subtype of Any val^
+    main.pony:2:1: S val^ is not a subtype of Any val^: a struct can't be a subtype of an interface

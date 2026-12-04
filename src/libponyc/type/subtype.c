@@ -1271,6 +1271,28 @@ static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
 
   if(is_top_type(super, true, opt))
   {
+    // The tuple's capability is checked below, so ignore each element's
+    // capability.
+    for(ast_t* child = ast_child(sub); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!is_x_sub_x(child, super, CHECK_CAP_IGNORE, NULL, opt))
+      {
+        if(errorf != NULL)
+        {
+          ast_error_frame(errorf, sub,
+            "%s is not a subtype of %s: the element %s is not a subtype of %s",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab),
+            ast_print_type(child, opt->strtab),
+            ast_print_type(super, opt->strtab));
+          is_x_sub_x(child, super, CHECK_CAP_IGNORE, errorf, opt);
+        }
+
+        return false;
+      }
+    }
+
     if(check_cap != CHECK_CAP_IGNORE)
     {
       token_id sub_cap;

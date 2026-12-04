@@ -532,38 +532,60 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  ast_t* child = ast_child(pattern);
+  // An element that can never match out of the top type makes the whole
+  // pattern impossible, whatever the other elements return, so it wins over a
+  // capability or descriptor problem in any other element.
+  matchtype_t deny = MATCHTYPE_ACCEPT;
+  ast_t* deny_child = NULL;
 
-  while(child != NULL)
+  for(ast_t* child = ast_child(pattern); child != NULL;
+    child = ast_sibling(child))
   {
-    matchtype_t r = is_x_match_x(operand, child, errorf, false, opt);
-    pony_assert(r != MATCHTYPE_REJECT);
+    matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
 
-    if(r == MATCHTYPE_DENY_CAP)
+    if(r == MATCHTYPE_REJECT)
     {
-      if(errorf != NULL)
+      if((errorf != NULL) && report_reject)
       {
         ast_error_frame(errorf, pattern,
-          "matching %s with %s could violate capabilities",
-          ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-      }
-
-      return r;
-    } else if (r == MATCHTYPE_DENY_NODESC) {
-      if(errorf != NULL)
-      {
-        ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+          "%s cannot match %s: the element %s is not a subtype of %s",
+          ast_print_type(operand, opt->strtab),
+          ast_print_type(pattern, opt->strtab),
+          ast_print_type(child, opt->strtab),
+          ast_print_type(operand, opt->strtab));
+        is_x_match_x(operand, child, errorf, true, opt);
       }
 
       return r;
     }
 
-    child = ast_sibling(child);
+    if((r != MATCHTYPE_ACCEPT) && (deny == MATCHTYPE_ACCEPT))
+    {
+      deny = r;
+      deny_child = child;
+    }
   }
 
-  return MATCHTYPE_ACCEPT;
+  if(deny == MATCHTYPE_ACCEPT)
+    return MATCHTYPE_ACCEPT;
+
+  if(errorf != NULL)
+  {
+    is_x_match_x(operand, deny_child, errorf, false, opt);
+
+    if(deny == MATCHTYPE_DENY_CAP)
+    {
+      ast_error_frame(errorf, pattern,
+        "matching %s with %s could violate capabilities",
+        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+    } else {
+      ast_error_frame(errorf, pattern,
+        "matching %s with %s is not possible, since a struct lacks a type descriptor",
+        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+    }
+  }
+
+  return deny;
 }
 
 static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
@@ -901,11 +923,13 @@ static bool constraints_could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
 //   - A union could only if each of its members could.
 //   - An intersection or arrow that contains a type parameter anywhere
 //     could. The function returns true without checking its other members.
+//   - A tuple could be a subtype of a union if it could be a subtype of one of
+//     its members, and of a top type only if each of its elements could.
 //   - A type alias is unfolded first.
 //
-// Nominal and tuple types get a plain subtype check, even when their type
-// arguments contain type parameters. That check can return false for a type
-// that some reification would make a subtype.
+// Nominal types, and tuples against any other super, get a plain subtype
+// check, even when their type arguments contain type parameters. That check
+// can return false for a type that some reification would make a subtype.
 static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
   pass_opt_t* opt)
 {
@@ -940,6 +964,35 @@ static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
       if(contains_typeparam(sub))
         return true;
       break;
+
+    case TK_TUPLETYPE:
+    {
+      if(ast_id(super) == TK_UNIONTYPE)
+      {
+        for(ast_t* member = ast_child(super);
+          member != NULL;
+          member = ast_sibling(member))
+        {
+          if(could_be_subtype_ignore_cap(sub, member, opt))
+            return true;
+        }
+
+        break;
+      }
+
+      if(!is_top_type(super, true, opt))
+        break;
+
+      for(ast_t* child = ast_child(sub);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!could_be_subtype_ignore_cap(child, super, opt))
+          return false;
+      }
+
+      return true;
+    }
 
     case TK_TYPEALIASREF:
     {

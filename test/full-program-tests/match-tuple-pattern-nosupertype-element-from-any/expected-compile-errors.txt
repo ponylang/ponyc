@@ -1,0 +1,6 @@
+main.pony:9:20: this pattern can never match
+    main.pony:9:20: Any val cannot match (N val^, U32 val^): the element N val^ is not a subtype of Any val
+    main.pony:9:15: Any val cannot match N val^: N isn't a subtype of Any
+main.pony:12:18: this pattern can never match
+    main.pony:12:18: Any val cannot match (U32 val^, (N val^, U32 val^)): the element (N val^, U32 val^) is not a subtype of Any val
+    main.pony:12:33: Any val cannot match (N val^, U32 val^): the element N val^ is not a subtype of Any val

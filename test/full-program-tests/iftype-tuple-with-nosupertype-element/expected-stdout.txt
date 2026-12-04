@@ -1,0 +1,2 @@
+(N, N): not a subtype of Any
+(U32, U32): subtype of Any
