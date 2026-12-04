@@ -55,9 +55,12 @@ actor Main
     """
     An empty string. Enough space for len bytes is reserved.
     """
+    // Store the fields after the allocation call, so that LLVM can fold the
+    // capacity checks of later pushes.
+    let alloc = (len.min(len.max_value() - 1) + 1).max(Pointer[U8]._min_alloc())
+    _ptr = Pointer[U8]._alloc(alloc)
+    _alloc = alloc
     _size = 0
-    _alloc = (len.min(len.max_value() - 1) + 1).max(Pointer[U8]._min_alloc())
-    _ptr = Pointer[U8]._alloc(_alloc)
     _set(0, 0)
 
   new val from_array(data: Array[U8] val) =>

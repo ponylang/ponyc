@@ -133,12 +133,27 @@ static LLVMTargetMachineRef make_machine(pass_opt_t* opt)
   return machine;
 }
 
-// Attributes for runtime function declarations that the runtime guarantees
-// but clang cannot infer from the C source.
+// Attributes for runtime function declarations. Most of them state what the
+// runtime guarantees but clang cannot infer from the C source.
 //
 // LLVMLinkModules2 replaces our declarations with bitcode definitions
 // whose attributes come from clang; anything clang couldn't infer is
-// lost.  This is the single place that defines these attributes.
+// lost.
+//
+// If a runtime function reads or writes memory outside the objects that its
+// pointer arguments point to, such as memory reached through a pointer that it
+// loads from an argument, and other code in the module can access that
+// memory, including the runtime after LTO, its memory attribute must allow
+// reads and writes of LLVM's `other` location. For example, pony_alloc adds to
+// the running actor's heap.used through ctx->current, and ponyint_gc_poll
+// (gc/marklocal.c) reads heap.used. After LTO inlines the poll into a loop
+// that calls pony_alloc, LLVM can move the read out of the loop if the
+// attribute of pony_alloc leaves out the write. The actor then does not
+// collect during the loop.
+//
+// The rule does not count the write that a failed assertion makes to stderr:
+// the runtime function does not return after it, so no code in the module
+// reads memory after that write.
 static void set_runtime_attrs(compile_t* c)
 {
   unsigned int ptr_size = target_is_ilp32(c->opt->triple) ? 4 : 8;
@@ -149,7 +164,6 @@ static void set_runtime_attrs(compile_t* c)
     LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READWRITE) |
     LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(LLVM_MEMORYEFFECTS_READWRITE));
   LLVM_DECLARE_ATTRIBUTEREF(memory_readnone, memory, LLVM_MEMORYEFFECTS_NONE);
-  LLVM_DECLARE_ATTRIBUTEREF(memory_readonly, memory, LLVM_MEMORYEFFECTS_READ);
 
   // Parameter-level attributes.
   LLVM_DECLARE_ATTRIBUTEREF(readnone_attr, readnone, 0);
@@ -177,6 +191,12 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    // pony_ctx reads a thread-local that the runtime sets when a thread
+    // starts, so memory(none) is not true of its body. The attribute lets LLVM
+    // merge or move the pony_ctx calls in a function. Merging or moving them
+    // is safe because, on a thread, the thread-local does not change between
+    // the runtime setting it and ponyint_unregister_thread clearing it, and
+    // Pony code runs only between those two points.
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, memory_readnone);
   }
 
@@ -184,8 +204,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, deref_actor_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_pool_attr);
@@ -195,32 +213,24 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
   }
 
   fn = LLVMGetNamedFunction(c->module, "pony_sendv");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
   }
 
   fn = LLVMGetNamedFunction(c->module, "pony_sendv_single");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
   }
 
   fn = LLVMGetNamedFunction(c->module, "pony_alloc");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_or_null_alloc_attr);
@@ -231,8 +241,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_alloc_small_attr);
@@ -243,8 +251,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_alloc_large_attr);
@@ -255,8 +261,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_alloc_small_attr);
@@ -267,8 +271,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_alloc_large_attr);
@@ -279,8 +281,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_or_null_alloc_attr);
@@ -291,8 +291,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_or_null_alloc_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_heap_attr);
@@ -302,8 +300,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_alloc_small_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_heap_attr);
@@ -313,8 +309,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex,
       deref_alloc_large_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_heap_attr);
@@ -324,8 +318,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, noalias_attr);
     LLVMAddAttributeAtIndex(fn, LLVMAttributeReturnIndex, align_pool_attr);
   }
@@ -334,8 +326,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, 2, readnone_attr);
   }
 
@@ -343,8 +333,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
   }
 
@@ -352,8 +340,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
   }
 
@@ -361,8 +347,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
   }
 
@@ -370,8 +354,6 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
   }
 
@@ -379,6 +361,7 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    // pony_gc_send writes only fields of ctx, its first argument.
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
       inacc_or_arg_mem_attr);
     LLVMAddAttributeAtIndex(fn, 2, readnone_attr);
@@ -388,6 +371,7 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    // pony_gc_recv writes only fields of ctx, its only argument.
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
       inacc_or_arg_mem_attr);
   }
@@ -396,30 +380,25 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
   }
 
   fn = LLVMGetNamedFunction(c->module, "pony_recv_done");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
   }
 
   fn = LLVMGetNamedFunction(c->module, "pony_init");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
   }
 
   fn = LLVMGetNamedFunction(c->module, "ponyint_become");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    // ponyint_become writes only ctx->current, through its first argument.
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
       inacc_or_arg_mem_attr);
   }
@@ -428,15 +407,14 @@ static void set_runtime_attrs(compile_t* c)
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-      inacc_or_arg_mem_attr);
   }
 
+  // pony_get_exitcode has no memory attribute. It reads the exit code with an
+  // acquire load, which orders the memory accesses that come after it.
   fn = LLVMGetNamedFunction(c->module, "pony_get_exitcode");
   if(fn != NULL)
   {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, memory_readonly);
   }
 }
 
@@ -444,7 +422,8 @@ static void init_runtime_decls(compile_t* c)
 {
   LLVM_DECLARE_ATTRIBUTEREF(nounwind_attr, nounwind, 0);
   LLVM_DECLARE_ATTRIBUTEREF(readonly_attr, readonly, 0);
-  LLVM_DECLARE_ATTRIBUTEREF(memory_readonly, memory, LLVM_MEMORYEFFECTS_READ);
+  LLVM_DECLARE_ATTRIBUTEREF(argmem_read_attr, memory,
+    LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READ));
   LLVM_DECLARE_ATTRIBUTEREF(noreturn_attr, noreturn, 0);
 
   LLVMTypeRef type;
@@ -656,7 +635,7 @@ static void init_runtime_decls(compile_t* c)
   value = LLVMAddFunction(c->module, "memcmp", type);
 
   LLVMAddAttributeAtIndex(value, LLVMAttributeFunctionIndex, nounwind_attr);
-  LLVMAddAttributeAtIndex(value, LLVMAttributeFunctionIndex, memory_readonly);
+  LLVMAddAttributeAtIndex(value, LLVMAttributeFunctionIndex, argmem_read_attr);
   LLVMAddAttributeAtIndex(value, 1, readonly_attr);
   LLVMAddAttributeAtIndex(value, 2, readonly_attr);
 

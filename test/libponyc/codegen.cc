@@ -149,6 +149,69 @@ TEST_F(CodegenTest, DoNotOptimiseApplyPrimitive)
   TEST_COMPILE(src);
 }
 
+TEST_F(CodegenTest, DoNotOptimiseCallsCanReadAndWriteAnyMemory)
+{
+  // observe() must keep the stores to an object that apply marks. After
+  // apply, that object is in LLVM's `other` location, so every inline-asm call
+  // must be able to read and write `other` memory.
+  const char* src =
+    "class Cell\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: Cell ref = Cell\n"
+    "    DoNotOptimise[Cell](c)\n"
+    "    DoNotOptimise[U64](c.x)\n"
+    "    c.x = 1\n"
+    "    DoNotOptimise.observe()";
+
+  TEST_COMPILE(src);
+
+  std::vector<llvm::CallBase*> object_calls;
+  std::vector<llvm::CallBase*> number_calls;
+  std::vector<llvm::CallBase*> observe_calls;
+  // Each package has its own module, so look in all of them.
+  for(size_t i = 0; i < compile->per_module_count; i++)
+    for(auto& function : *llvm::unwrap(compile->per_module_states[i].module))
+    {
+      if(!function.getName().starts_with("DoNotOptimise_"))
+        continue;
+      for(auto& block : function)
+        for(auto& inst : block)
+          if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+            if(call->isInlineAsm())
+            {
+              if(call->arg_empty())
+                observe_calls.push_back(call);
+              else if(call->getArgOperand(0)->getType()->isPointerTy())
+                object_calls.push_back(call);
+              else
+                number_calls.push_back(call);
+            }
+    }
+
+  ASSERT_FALSE(object_calls.empty());
+  ASSERT_FALSE(number_calls.empty());
+  ASSERT_FALSE(observe_calls.empty());
+
+  std::vector<std::pair<const char*, llvm::CallBase*>> calls;
+  for(auto* call : object_calls)
+    calls.push_back({"apply with an object", call});
+  for(auto* call : number_calls)
+    calls.push_back({"apply with a number", call});
+  for(auto* call : observe_calls)
+    calls.push_back({"observe", call});
+  for(auto& [name, call] : calls)
+  {
+    if(!call->arg_empty())
+      EXPECT_FALSE(call->paramHasAttr(0, llvm::Attribute::ReadOnly)) << name;
+    auto other = call->getMemoryEffects().getModRef(llvm::IRMemLocation::Other);
+    EXPECT_TRUE(llvm::isModSet(other)) << name;
+    EXPECT_TRUE(llvm::isRefSet(other)) << name;
+  }
+}
+
 
 TEST_F(CodegenTest, RecoverCast)
 {

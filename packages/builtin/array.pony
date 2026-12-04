@@ -94,15 +94,18 @@ class Array[A] is ResizableSeq[A]
     """
     Create an array with zero elements, but space for len elements.
     """
-    _size = 0
-
+    // Store the fields after the allocation call. The call can write any
+    // memory, so LLVM cannot carry a field value stored before it to later
+    // code, such as the capacity checks of the pushes in an array literal.
     if len > 0 then
-      _alloc = len.next_pow2().max(len).max(8).max(Pointer[A]._min_alloc())
-      _ptr = Pointer[A]._alloc(_alloc)
+      let alloc = len.next_pow2().max(len).max(8).max(Pointer[A]._min_alloc())
+      _ptr = Pointer[A]._alloc(alloc)
+      _alloc = alloc
     else
-      _alloc = 0
       _ptr = Pointer[A]
+      _alloc = 0
     end
+    _size = 0
 
   new init(from: A^, len: USize) =>
     """

@@ -12,6 +12,7 @@
 
 #include <lto_attributes.h>
 
+#include <codegen/codegen.h>
 #include <codegen/genopt.h>
 #include <copy_stack_roots.h>
 #include <gc_calls.h>
@@ -400,6 +401,41 @@ protected:
       ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
       inspect(*module, lto);
     }
+  }
+
+  // Compiles `src` with the standard builtin package and runs the post-link
+  // pipelines on all modules. Then expects that the functions of Main call no
+  // realloc function. They must also call no function that the module defines
+  // outside Main: the code that can grow the object must be inlined into them,
+  // or the realloc check does not see it.
+  void expect_no_grow_path(const char* src)
+  {
+    set_builtin(nullptr);
+    auto inspect = [](llvm::Module& module, Lto lto)
+    {
+      size_t grows = 0;
+      size_t main_functions = 0;
+      for(auto& function : module)
+      {
+        if(!function.getName().starts_with("Main_"))
+          continue;
+        main_functions++;
+        for(auto& block : function)
+          for(auto& inst : block)
+            if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+              if(auto* callee = call->getCalledFunction())
+              {
+                auto name = callee->getName();
+                if(name.contains("realloc"))
+                  grows++;
+                EXPECT_TRUE(callee->isDeclaration() ||
+                  name.starts_with("Main_")) << name.str();
+              }
+      }
+      ASSERT_GT(main_functions, 0u);
+      EXPECT_EQ(0u, grows);
+    };
+    DO(post_link(src, inspect, RootCopies::made, Modules::all));
   }
 
   // Sets `src` to the file `name`, read from test/midbehavior-gc, and an actor
@@ -1556,6 +1592,224 @@ TEST_F(CodegenOptimisationTest, LocalCollectionReadsAndWritesBeyondItsArguments)
       {llvm::IRMemLocation::ArgMem, llvm::IRMemLocation::Other})
       EXPECT_EQ(llvm::ModRefInfo::ModRef, effects.getModRef(location)) << name;
   }
+}
+
+TEST_F(CodegenOptimisationTest, MemoryEffectMacrosMatchLLVMLocations)
+{
+  auto effects = [](llvm::IRMemLocation location, llvm::ModRefInfo info)
+  {
+    return llvm::MemoryEffects(location, info).toIntValue();
+  };
+
+  EXPECT_EQ(llvm::MemoryEffects::none().toIntValue(), LLVM_MEMORYEFFECTS_NONE);
+  EXPECT_EQ(effects(llvm::IRMemLocation::ArgMem, llvm::ModRefInfo::Ref),
+    LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READ));
+  EXPECT_EQ(effects(llvm::IRMemLocation::ArgMem, llvm::ModRefInfo::Mod),
+    LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_WRITE));
+  EXPECT_EQ(
+    effects(llvm::IRMemLocation::InaccessibleMem, llvm::ModRefInfo::ModRef),
+    LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(LLVM_MEMORYEFFECTS_READWRITE));
+  EXPECT_EQ(
+    effects(llvm::IRMemLocation::InaccessibleMem, llvm::ModRefInfo::ModRef),
+    LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(LLVM_MEMORYEFFECTS_READ |
+      LLVM_MEMORYEFFECTS_WRITE));
+  EXPECT_EQ(effects(llvm::IRMemLocation::Other, llvm::ModRefInfo::ModRef),
+    LLVM_MEMORYEFFECTS_OTHER(LLVM_MEMORYEFFECTS_READWRITE));
+  EXPECT_EQ(effects(llvm::IRMemLocation::Other, llvm::ModRefInfo::ModRef),
+    LLVM_MEMORYEFFECTS_OTHER(LLVM_MEMORYEFFECTS_READ |
+      LLVM_MEMORYEFFECTS_WRITE));
+}
+
+TEST_F(CodegenOptimisationTest,
+  RuntimeDeclarationsAllowReadsAndWritesOfOtherMemory)
+{
+  // A declaration whose memory attribute leaves out reads or writes of LLVM's
+  // `other` location must be on this list, and check_narrow must give its
+  // exact memory effects. The reason for each narrow attribute is at its
+  // declaration.
+  const std::set<std::string> narrow = {"pony_gc_send", "pony_gc_recv",
+    "ponyint_become", "pony_chain", "memcmp", "pony_ctx"};
+  auto is_runtime = [](const std::string& name)
+  {
+    return (name.rfind("pony_", 0) == 0) || (name.rfind("ponyint_", 0) == 0);
+  };
+
+  // optimise() can add attributes to libc declarations such as memcmp, and
+  // can declare libc functions such as bcmp. Those attributes are LLVM's
+  // claims, not ponyc's, so the walk after optimise() checks only runtime
+  // declarations.
+  enum class Walk { before_optimise, after_optimise };
+  auto check_declarations = [&](llvm::Module& module, Walk walk)
+  {
+    for(auto& function : module)
+    {
+      std::string name = function.getName().str();
+      if(!function.isDeclaration() || function.isIntrinsic() ||
+        (narrow.count(name) > 0) ||
+        ((walk == Walk::after_optimise) && !is_runtime(name)))
+        continue;
+      auto other =
+        function.getMemoryEffects().getModRef(llvm::IRMemLocation::Other);
+      EXPECT_TRUE(llvm::isModSet(other)) << name;
+      EXPECT_TRUE(llvm::isRefSet(other)) << name;
+    }
+  };
+
+  auto expect_effects = [](llvm::Module& module, const char* name,
+    llvm::MemoryEffects expected)
+  {
+    auto* function = module.getFunction(name);
+    if(function == nullptr)
+      return;
+    EXPECT_EQ(expected.toIntValue(), function->getMemoryEffects().toIntValue())
+      << name;
+  };
+
+  auto check_narrow = [&](llvm::Module& module)
+  {
+    auto arg_or_inaccessible = llvm::MemoryEffects::inaccessibleOrArgMemOnly();
+    expect_effects(module, "pony_gc_send", arg_or_inaccessible);
+    expect_effects(module, "pony_gc_recv", arg_or_inaccessible);
+    expect_effects(module, "ponyint_become", arg_or_inaccessible);
+    expect_effects(module, "pony_chain", llvm::MemoryEffects::argMemOnly());
+    expect_effects(module, "pony_ctx", llvm::MemoryEffects::none());
+  };
+
+  // Each of these functions except pony_get_exitcode writes memory that is
+  // neither argument memory nor inaccessible memory, such as the running
+  // actor's heap through ctx->current, or runtime globals. pony_get_exitcode
+  // reads a global with an acquire load, which orders other memory accesses.
+  // A narrower memory attribute needs a reason at its block in
+  // set_runtime_attrs and an entry in `narrow`, so these declarations must
+  // have no memory attribute.
+  const char* unknown[] = {"pony_alloc", "pony_alloc_small", "pony_alloc_large",
+    "pony_realloc", "pony_alloc_final", "pony_alloc_small_final",
+    "pony_alloc_large_final", "pony_alloc_small_shared_start",
+    "pony_alloc_large_shared_start", "pony_alloc_msg", "pony_create",
+    "ponyint_destroy", "pony_sendv", "pony_sendv_single", "pony_trace",
+    "pony_traceknown", "pony_traceunknown", "pony_traceknown_routed",
+    "pony_traceunknown_routed", "pony_send_done", "pony_recv_done", "pony_init",
+    "pony_start", "pony_get_exitcode"};
+  auto check_unknown = [&](llvm::Module& module)
+  {
+    for(const char* name : unknown)
+      expect_effects(module, name, llvm::MemoryEffects::unknown());
+  };
+
+  // Consecutive sends of traced arguments make the optimiser declare
+  // pony_chain and pony_send_next.
+  const char* src =
+    "actor Sink\n"
+    "  be take(s: String) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = Sink\n"
+    "    s.take(\"aa\")\n"
+    "    s.take(\"bbb\")\n"
+    "    s.take(\"cccc\")";
+
+  opt.release = true;
+
+  // expect_effects skips a missing function, so the test first asserts that
+  // each function that it checks is declared.
+  auto expect_declared = [&](llvm::Module& module,
+    std::initializer_list<const char*> names)
+  {
+    for(const char* name : unknown)
+      ASSERT_NE(nullptr, module.getFunction(name)) << name;
+    for(const char* name : names)
+      ASSERT_NE(nullptr, module.getFunction(name)) << name;
+  };
+
+  TEST_COMPILE(src);
+  auto* module = llvm::unwrap(compile->module);
+  DO(expect_declared(*module, {"pony_gc_send", "pony_gc_recv",
+    "ponyint_become", "memcmp", "pony_ctx"}));
+
+  check_declarations(*module, Walk::before_optimise);
+  check_unknown(*module);
+  check_narrow(*module);
+  expect_effects(*module, "memcmp", llvm::MemoryEffects::argMemOnly(
+    llvm::ModRefInfo::Ref));
+
+  DO(optimise());
+  DO(expect_declared(*module, {"pony_gc_send", "pony_gc_recv",
+    "ponyint_become", "pony_chain", "pony_ctx", "pony_send_next"}));
+  check_declarations(*module, Walk::after_optimise);
+  check_unknown(*module);
+  check_narrow(*module);
+}
+
+TEST_F(CodegenOptimisationTest, ArrayLiteralHasNoGrowPath)
+{
+  // Array.create stores the array's fields after the allocation. After LTO,
+  // LLVM then folds the capacity check at each push of the literal and
+  // removes the code that grows the array.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run()\n"
+    "  be run() =>\n"
+    "    DoNotOptimise[Array[U64]]([as U64: 1; 2; 3; 4; 5; 6; 7; 8])";
+  DO(expect_no_grow_path(src));
+}
+
+TEST_F(CodegenOptimisationTest, StringPushChainHasNoGrowPath)
+{
+  // String.create stores the string's fields after the allocation. After LTO,
+  // LLVM then folds the capacity check at each push and removes the code that
+  // grows the string.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run()\n"
+    "  be run() =>\n"
+    "    DoNotOptimise[String ref](\n"
+    "      String .> push('a') .> push('b') .> push('c') .> push('d'))";
+  DO(expect_no_grow_path(src));
+}
+
+TEST_F(CodegenOptimisationTest, DoNotOptimiseObserveKeepsEachStore)
+{
+  // observe() must keep each store to an object that apply marks, also a store
+  // that a later store to the same field overwrites.
+  const char* src =
+    "class Cell\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => run(env.args.size().u64())\n"
+    "  be run(n: U64) =>\n"
+    "    let cell: Cell ref = Cell\n"
+    "    DoNotOptimise[Cell](cell)\n"
+    "    cell.x = n + 7\n"
+    "    DoNotOptimise.observe()\n"
+    "    cell.x = n + 9\n"
+    "    DoNotOptimise.observe()";
+
+  set_builtin(nullptr);
+  auto inspect = [](llvm::Module& module, Lto lto)
+  {
+    std::set<uint64_t> stored;
+    for(auto& function : module)
+    {
+      if(!function.getName().starts_with("Main_"))
+        continue;
+      for(auto& block : function)
+        for(auto& inst : block)
+          if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+          {
+            auto* add =
+              llvm::dyn_cast<llvm::BinaryOperator>(store->getValueOperand());
+            if((add == nullptr) || (add->getOpcode() != llvm::Instruction::Add))
+              continue;
+            if(auto* k = llvm::dyn_cast<llvm::ConstantInt>(add->getOperand(1)))
+              stored.insert(k->getZExtValue());
+          }
+    }
+    EXPECT_EQ(1u, stored.count(7));
+    EXPECT_EQ(1u, stored.count(9));
+  };
+  DO(post_link(src, inspect, RootCopies::made, Modules::all));
 }
 
 TEST_F(CodegenOptimisationTest, AllocatingLoopEmitsPolls)

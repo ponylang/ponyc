@@ -656,21 +656,12 @@ static void donotoptimise_apply(compile_t* c, reach_type_t* t,
     false);
   LLVMValueRef call = LLVMBuildCall2(c->builder, void_fn, asmstr, &obj, 1, "");
 
-  bool is_ptr = LLVMGetTypeKind(t_elem->use_type) == LLVMPointerTypeKind;
-
+  // The ~{memory} clobber says that the asm can read and write any memory.
+  // The call gets no memory attribute and no readonly attribute: either one
+  // claims less than the clobber, and LLVM can then remove or move the
+  // object's loads and stores across the call.
   LLVM_DECLARE_ATTRIBUTEREF(nounwind_attr, nounwind, 0);
-  LLVM_DECLARE_ATTRIBUTEREF(readonly_attr, readonly, 0);
-  LLVM_DECLARE_ATTRIBUTEREF(inacc_or_arg_mem_attr, memory,
-    LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READWRITE) |
-    LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(LLVM_MEMORYEFFECTS_READWRITE));
-
   LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, nounwind_attr);
-
-  if(is_ptr)
-    LLVMAddCallSiteAttribute(call, 1, readonly_attr);
-
-  LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
-    inacc_or_arg_mem_attr);
 
   genfun_build_ret(c, t_result->instance);
   codegen_finishfun(c);
@@ -688,14 +679,9 @@ static void donotoptimise_observe(compile_t* c, reach_type_t* t, token_id cap)
     false);
   LLVMValueRef call = LLVMBuildCall2(c->builder, void_fn, asmstr, NULL, 0, "");
 
+  // No memory attribute, for the reason in donotoptimise_apply.
   LLVM_DECLARE_ATTRIBUTEREF(nounwind_attr, nounwind, 0);
-  LLVM_DECLARE_ATTRIBUTEREF(inacc_or_arg_mem_attr, memory,
-    LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READWRITE) |
-    LLVM_MEMORYEFFECTS_INACCESSIBLEMEM(LLVM_MEMORYEFFECTS_READWRITE));
-
   LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, nounwind_attr);
-  LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
-    inacc_or_arg_mem_attr);
 
   genfun_build_ret(c, t_result->instance);
   codegen_finishfun(c);
