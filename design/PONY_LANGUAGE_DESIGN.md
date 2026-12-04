@@ -189,6 +189,12 @@ actor Main
     end
 ```
 
+#### Tuple elements keep their own subtyping rules
+
+A tuple has its own subtyping rules, such as matching arity and checking the tuple's combined capability. Each element inside a tuple still follows the same subtyping rules as it does on its own.
+
+A tuple is a subtype of another tuple when both have the same arity and each element is a subtype of the corresponding element. A tuple is a subtype of `Any`, or of another interface with no methods, only when the tuple's capability satisfies the interface's capability and each element is a subtype of that interface on its own, ignoring element capability. Because a `struct`, a bare lambda, a `\nosupertype\` type, and an unconstrained type parameter aren't subtypes of `Any` alone, a tuple holding one isn't either.
+
 ### Privacy
 
 #### Private types are published through public types
