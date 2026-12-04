@@ -1152,12 +1152,24 @@ static bool add_as_type(pass_opt_t* opt, ast_t* ast, ast_t* expr,
           return false;
       }
 
-      if(ast_childcount(body_child) == 1)
+      switch(ast_childcount(body_child))
       {
-        // Only one child, not actually a tuple
-        ast_t* t = ast_pop(body_child);
-        ast_free(tuple_body);
-        tuple_body = t;
+        case 0:
+          // Every element is "don't care": add nothing to the body, so
+          // expr_as reports that the cast keeps no value.
+          ast_free(tuple_body);
+          return true;
+
+        case 1:
+        {
+          // Only one child, not actually a tuple
+          ast_t* t = ast_pop(body_child);
+          ast_free(tuple_body);
+          tuple_body = t;
+          break;
+        }
+
+        default: {}
       }
 
       ast_append(body, tuple_body);
