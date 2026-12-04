@@ -145,6 +145,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix match patterns that are sequences of more than one expression ([PR #7081](https://github.com/ponylang/ponyc/pull/7081))
 - Only accept a tuple as `Any` when each of its elements is ([PR #7084](https://github.com/ponylang/ponyc/pull/7084))
 - Fix compiler crash on `as` with a tuple of only `_` ([PR #7086](https://github.com/ponylang/ponyc/pull/7086))
+- Fix false "this pattern can never match" for type arguments that hold type parameters ([PR #7097](https://github.com/ponylang/ponyc/pull/7097))
 
 ### Added
 
