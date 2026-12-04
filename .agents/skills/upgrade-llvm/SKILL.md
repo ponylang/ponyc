@@ -284,11 +284,11 @@ APIs ponyc calls that a future LLVM may break:
 
 | API | Location | Likely replacement |
 |-----|----------|-------------------|
-| `LLVMArrayType` | codegen.c, gendesc.c, genident.c | `LLVMArrayType2` (`uint64_t` count) |
-| `LLVMConstArray` | gendesc.c, genident.c | `LLVMConstArray2` (`uint64_t` count) |
+| `LLVMArrayType` | codegen.c, gendesc.c, genident.c, genreference.c | `LLVMArrayType2` (`uint64_t` count) |
+| `LLVMConstArray` | gendesc.c, genident.c, genreference.c | `LLVMConstArray2` (`uint64_t` count) |
 | `LLVMConstStringInContext` | codegen.c | `LLVMConstStringInContext2` (`size_t` length) |
 | `LLVMConstNeg` | genoperator.c | `LLVMBuildNeg` |
-| `LLVMConstNot` | genoperator.c | `LLVMBuildNot` |
+| `LLVMConstNot` | genmutate.c, genoperator.c | `LLVMBuildNot` |
 | `LLVMConstXor` | genoperator.c | `LLVMBuildXor` |
 | `LLVMConstTrunc` | genreference.c | `LLVMBuildTrunc` |
 
