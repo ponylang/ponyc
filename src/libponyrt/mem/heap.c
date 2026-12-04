@@ -1226,46 +1226,6 @@ void ponyint_heap_mark_shallow(chunk_t* chunk, void* p)
   }
 }
 
-void ponyint_heap_free(chunk_t* chunk, void* p)
-{
-  if(!get_chunk_is_small_chunk(chunk))
-  {
-    if(p == get_m(chunk))
-    {
-      // run finaliser if needed
-      final_large(chunk, 0);
-
-      ponyint_pool_free_size(chunk->large.size, get_m(chunk));
-      chunk->m = NULL;
-      set_large_chunk_slot(chunk, 1);
-    }
-    return;
-  }
-
-  // Calculate the external pointer.
-  void* ext = EXTERNAL_PTR(p, get_small_chunk_size(chunk));
-
-  if(p == ext)
-  {
-    // Shift to account for smallest allocation size.
-    uint32_t slot = FIND_SLOT(ext, get_m(chunk));
-
-    // check if there's a finaliser to run
-    if((chunk->small.finalisers & slot) != 0)
-    {
-      // run finaliser
-      (*(pony_type_t**)p)->final(p);
-
-      // clear finaliser
-      chunk->small.finalisers &= ~slot;
-    }
-
-    // free slot
-    chunk->small.traceable &= ~slot;
-    chunk->small.slots |= slot;
-  }
-}
-
 #ifdef USE_RUNTIMESTATS
 static void recycle_finaliser_stats(pony_actor_t* actor, size_t used,
   size_t allocated, size_t objects)
