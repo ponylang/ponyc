@@ -1,0 +1,25 @@
+whole: first element
+whole: matched
+last element: no match
+element: first element
+element: matched
+other type first: matched
+let: 42
+guard: 5
+literal: first element
+literal: matched
+literals: first element
+literals: matched
+string: matched
+nested: first element
+nested: matched
+order: first
+order: second
+order: matched
+stop: no match
+generic: first element
+generic: matched
+generic: first element
+generic: no match
+side: called
+side: matched

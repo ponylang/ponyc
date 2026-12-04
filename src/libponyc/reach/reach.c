@@ -4,6 +4,7 @@
 #include "../codegen/gencall.h"
 #include "../codegen/genname.h"
 #include "../codegen/genopt.h"
+#include "../expr/match.h"
 #include "../pass/expr.h"
 #include "../pass/pass.h"
 #include "../pass/timing.h"
@@ -1718,6 +1719,20 @@ static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   return NULL;
 }
 
+// A value pattern is compared with the eq method of its type.
+static void reachable_value_pattern(reach_t* r, reach_method_t* m,
+  ast_t* ast, pass_opt_t* opt)
+{
+  ast_t* type = ast_type(ast);
+
+  if(ast_id(type) != TK_DONTCARETYPE)
+  {
+    // type will be reified in reachable_method
+    reachable_method(r, m->fun, type, stringtab(opt->strtab, "eq"), NULL, opt);
+    reachable_expr(r, m, ast, opt);
+  }
+}
+
 static void reachable_pattern(reach_t* r, reach_method_t* m,
   ast_t* ast, pass_opt_t* opt)
 {
@@ -1738,7 +1753,6 @@ static void reachable_pattern(reach_t* r, reach_method_t* m,
     }
 
     case TK_TUPLE:
-    case TK_SEQ:
     {
       ast_t* child = ast_child(ast);
 
@@ -1750,18 +1764,20 @@ static void reachable_pattern(reach_t* r, reach_method_t* m,
       break;
     }
 
-    default:
+    case TK_SEQ:
     {
-      ast_t* type = ast_type(ast);
+      ast_t* element = pattern_unwrap_seq(ast);
 
-      if(ast_id(type) != TK_DONTCARETYPE)
-      {
-        // type will be reified in reachable_method
-        reachable_method(r, reify, type, stringtab(opt->strtab, "eq"), NULL, opt);
-        reachable_expr(r, m, ast, opt);
-      }
+      if(element != ast)
+        reachable_pattern(r, m, element, opt);
+      else
+        reachable_value_pattern(r, m, ast, opt);
       break;
     }
+
+    default:
+      reachable_value_pattern(r, m, ast, opt);
+      break;
   }
 }
 
