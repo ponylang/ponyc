@@ -1,4 +1,5 @@
 #include "heap_to_stack.h"
+#include "copy_stack_roots.h"
 #include "gc_calls.h"
 
 #include <llvm/IR/Module.h>
@@ -6,6 +7,8 @@
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/DebugInfo.h>
 #include <llvm/IR/InstrTypes.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LazyCallGraph.h>
 #include <llvm/Transforms/Utils/Cloning.h>
@@ -205,6 +208,11 @@ bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
 
   BasicBlock::iterator begin = call.getCaller()->getEntryBlock().begin();
 
+  // No lifetime markers. canStackAlloc lets a trace read this stack address
+  // through a slot that holds the address from an earlier run of the
+  // allocation. With markers around each run, that read would come after the
+  // earlier object's lifetime ended, and LLVM could give the memory to another
+  // slot.
   const DataLayout &DL = inst->getModule()->getDataLayout();
   AllocaInst *replace = new AllocaInst(builder.getInt8Ty(), 0, int_size,
     inst->getPointerAlignment(DL), "", begin);
@@ -469,7 +477,13 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
             return false;
           }
 
+          // A store into a root copy is not an escape: only finishing calls
+          // read a root copy (isTraceOnlyRootCopy). It is safe while the facts
+          // listed at the borrow skip below hold.
           AllocaInst *slot = cast<AllocaInst>(store_base);
+          if(isTraceOnlyRootCopy(slot))
+            break;
+
           bool store_reach_checked = false;
           bool store_reaches_alloc = false;
           SmallVector<Value*, 8> slot_ptrs;
@@ -499,9 +513,49 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
               if(user == nullptr)
                 continue;
 
+              // A trace through a borrow of the slot can run between the
+              // allocation and the store. The field that the store writes then
+              // holds the object from the store's previous run. After the move,
+              // every run of the allocation returns the same stack address, so
+              // the trace reads the new object in place of that previous
+              // object. This skip, the skip of a store into a root copy above,
+              // and the skip of a copy into a root copy below are safe only
+              // while these facts hold:
+              // - only behavior handlers, a fieldless actor constructor's
+              //   handler and collecting copies poll, so a non-actor
+              //   constructor never polls (genfun_be and genfun_newbe in
+              //   src/libponyc/codegen/genfun.c make the handlers poll, and
+              //   method_eligible in src/libponyc/codegen/gengc.c gives a
+              //   collecting copy only to a function),
+              // - codegen makes a constructor's receiver after its arguments
+              //   (gen_call_maybe_narrow in src/libponyc/codegen/gencall.c),
+              // - within the function where HeapToStack promotes it, the alloca
+              //   of a promoted allocation has no lifetime markers
+              //   (runOnInstruction); the inliner adds markers only around the
+              //   whole inlined body,
+              // - the load checks below keep the object on the heap when a
+              //   program load could read the previous object after the
+              //   allocation.
+              // Then each field of the object at the stack address holds a
+              // valid value whenever a trace reads it: a value from the last
+              // construction that finished, or one that a later constructor
+              // wrote before it raised an error. Nothing still reads the
+              // previous object. If one of the facts changes, a trace can read
+              // uninitialized memory or the program can read a freed object.
               if(auto* call = dyn_cast<CallBase>(user))
                 if(isGcRootBorrow(*call))
                   continue;
+
+              // A memcpy of the slot into a root copy gives the trace the
+              // slot's bytes, as a borrow of the slot does.
+              if(auto* copy = dyn_cast<MemTransferInst>(user))
+              {
+                auto* dest = dyn_cast<AllocaInst>(
+                  getUnderlyingObject(copy->getRawDest()));
+                if(copy->getRawSource() == ptr && dest != nullptr &&
+                  isTraceOnlyRootCopy(dest))
+                  continue;
+              }
 
               if(isa<GetElementPtrInst>(user) ||
                 isa<BitCastInst>(user))

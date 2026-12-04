@@ -15,6 +15,7 @@
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../libponyrt/mem/heap.h"
+#include "../../common/lto_attributes.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -305,6 +306,32 @@ static void set_inline_policy(compile_t* c, reach_method_t* m,
   }
 }
 
+// CopyStackRoots (src/libponylto/copy_stack_roots.cc) adds stack slots only to
+// a function with the pony.never_recurses attribute. The inliner moves a
+// callee's entry-block slots into the caller, so codegen marks a function only
+// when neither it nor any function that it can be inlined into is in a call
+// cycle. Otherwise each level of the recursion would use more stack.
+//
+// A Dispatch function and a behavior or actor-constructor handler meet that
+// requirement. Only Dispatch calls a handler, so the inliner can put a handler
+// only into its Dispatch. Only the runtime calls Dispatch, through a function
+// pointer, so the inliner puts Dispatch into no function, and no call cycle
+// passes through Dispatch or a handler. That stops holding if the runtime ever
+// runs an actor's messages from inside a behavior (see ponyint_actor_run in
+// src/libponyrt/actor/actor.h).
+//
+// LLVM's norecurse attribute doesn't fit. It says only that no call path from
+// the function leads back to it, and LLVM infers it for a function that a
+// recursive function calls. An attribute rather than metadata: MergeFunctions
+// compares attributes but ignores metadata, so a marked function never merges
+// with an unmarked one.
+void genfun_mark_never_recurses(compile_t* c, LLVMValueRef fun)
+{
+  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_NEVER_RECURSES, sizeof(PONY_ATTR_NEVER_RECURSES) - 1, "", 0);
+  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, attr);
+}
+
 static void make_prototype(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m)
 {
@@ -381,6 +408,7 @@ static void make_prototype(compile_t* c, reach_type_t* t,
 
       // Generate the handler prototype.
       c_m->func_handler = codegen_addfun(c, m->full_name, handler_type, true);
+      genfun_mark_never_recurses(c, c_m->func_handler);
       genfun_param_attrs(c, t, m, c_m->func_handler);
       make_function_debug(c, t, m, c_m->func_handler);
     }
@@ -401,7 +429,7 @@ static void make_prototype(compile_t* c, reach_type_t* t,
     // attributes but ignores metadata, so a \noalloc\ function never merges
     // with an unannotated one.
     LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
-      "pony.noalloc", sizeof("pony.noalloc") - 1, "", 0);
+      PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1, "", 0);
     LLVMAddAttributeAtIndex(target, LLVMAttributeFunctionIndex, attr);
   }
 

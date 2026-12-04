@@ -558,6 +558,10 @@ static bool batch_limit_reached(pony_actor_t* actor)
   return true;
 }
 
+// genfun_mark_never_recurses (src/libponyc/codegen/genfun.c) relies on the
+// requirement in the comment on ponyint_actor_run in actor.h. CopyStackRoots
+// (src/libponylto/copy_stack_roots.cc) adds stack slots to the marked
+// functions, so in a call cycle each level would use more stack.
 bool ponyint_actor_run(pony_ctx_t* ctx, pony_actor_t* actor)
 {
   TRACING_THREAD_ACTOR_RUN_START(actor);
@@ -565,6 +569,7 @@ bool ponyint_actor_run(pony_ctx_t* ctx, pony_actor_t* actor)
   // The boundary of the behavior that collected locally has already run on
   // this context, so the request can't reach another actor.
   pony_assert(!ctx->collected_locally);
+  pony_assert(ctx->current == NULL);
   ctx->current = actor;
   actor->sent_to_overloaded = false;
   size_t batch = actor->batch_size;

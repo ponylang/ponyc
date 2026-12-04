@@ -5,6 +5,7 @@
 #include <sched/scheduler.h>
 
 #include <cerrno>
+#include <functional>
 #include <gtest/gtest.h>
 #ifdef PLATFORM_IS_WINDOWS
 #  include <windows.h>
@@ -72,6 +73,14 @@ protected:
     ponyint_gc_destroy(&actor.gc);
     ponyint_heap_destroy(&actor.heap);
     ponyint_unregister_thread();
+  }
+
+  // Runs the actor's messages, as a scheduler does. ponyint_actor_run requires
+  // that no actor is current.
+  void run_actor()
+  {
+    ctx->current = nullptr;
+    ponyint_actor_run(ctx, &actor);
   }
 
   bool poll(pony_trace_fn trace = nullptr, void* frame = nullptr)
@@ -150,6 +159,71 @@ TEST_F(LocalGc, TracesReachableForeignMutableObjectsToOwnedChildren)
   EXPECT_EQ(live, actor.heap.used);
   EXPECT_EQ(dead, node());
   ponyint_heap_destroy(&other.heap);
+}
+
+static size_t counted_traces = 0;
+
+static void trace_counted(pony_ctx_t* ctx, void* p)
+{
+  counted_traces++;
+  trace_node(ctx, p);
+}
+
+// The body of the behavior that the actor of the current test runs.
+static std::function<void()> behavior;
+
+// If the runtime kept a stack root's address after ponyint_gc_finish, a later
+// collection would read whatever the slot holds then.
+TEST_F(LocalGc, KeepsNoReferenceToAStackRootAfterItsCollection)
+{
+  _pony_type_t counted_type{};
+  counted_type.size = sizeof(Node);
+  counted_type.trace = trace_counted;
+  counted_traces = 0;
+  behavior = [&]
+  {
+    Node* child = node();
+    size_t live = actor.heap.used;
+    node();
+    Node copy{&counted_type, child};
+    actor.heap.next_gc = 0;
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    ASSERT_NE(nullptr, marking);
+    pony_traceknown(marking, &copy, &counted_type, PONY_TRACE_MUTABLE);
+    ASSERT_TRUE(ponyint_gc_finish(marking));
+    EXPECT_EQ(1u, counted_traces);
+    EXPECT_EQ(live, actor.heap.used);
+
+    // The slot now holds another value, which refers to garbage.
+    copy.child = node();
+    actor.heap.next_gc = 0;
+    ASSERT_TRUE(poll());
+    EXPECT_EQ(1u, counted_traces);
+    EXPECT_EQ(0u, actor.heap.used);
+  };
+  actor_type.dispatch = [](pony_ctx_t*, pony_actor_t*, pony_msg_t*) {
+    behavior();
+  };
+  actor.batch_size = PONY_SCHED_BATCH;
+  ponyint_messageq_init(&actor.q);
+  pony_msg_t* msg = pony_alloc_msg(POOL_INDEX(sizeof(pony_msg_t)), 0);
+  ponyint_actor_messageq_push(&actor.q, msg, msg);
+  run_actor();
+  // The local collections make the boundary after the behavior collect.
+  EXPECT_EQ(next_epoch(first_epoch), actor.gc.mark);
+  EXPECT_EQ(1u, counted_traces);
+
+  // The actor's next behavior allocates, so the boundary after it collects
+  // again.
+  behavior = [&] { node(); };
+  actor.heap.next_gc = 0;
+  msg = pony_alloc_msg(POOL_INDEX(sizeof(pony_msg_t)), 0);
+  ponyint_actor_messageq_push(&actor.q, msg, msg);
+  run_actor();
+  ponyint_messageq_destroy(&actor.q, false);
+  EXPECT_EQ(next_epoch(next_epoch(first_epoch)), actor.gc.mark);
+  EXPECT_EQ(1u, counted_traces);
+  behavior = nullptr;
 }
 
 TEST_F(LocalGc, PollCollectsTheRunningActor)
@@ -460,7 +534,7 @@ protected:
 
   void run_and_check_request()
   {
-    ponyint_actor_run(ctx, &actor);
+    run_actor();
     ASSERT_EQ(1u, finalised);
     ASSERT_EQ(next_epoch(first_epoch), actor.gc.mark);
     ASSERT_EQ(0u, actor.heap.used);
@@ -918,6 +992,23 @@ TEST_F(LocalGc, SharedFinaliserWithFieldsRequiresAReadableRoot)
   EXPECT_EQ(2u, finalised);
 }
 
+TEST_F(LocalGc, ActorRunFailsWhenAnActorIsCurrent)
+{
+#if defined(NDEBUG) && !defined(PONY_ALWAYS_ASSERT)
+  GTEST_SKIP() << "pony_assert is compiled out in release";
+#endif
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  // SetUp made the actor current, as it is while one of its behaviors runs.
+  EXPECT_DEATH({
+      actor_type.dispatch = [](pony_ctx_t*, pony_actor_t*, pony_msg_t*) {};
+      actor.batch_size = PONY_SCHED_BATCH;
+      ponyint_messageq_init(&actor.q);
+      pony_msg_t* msg = pony_alloc_msg(POOL_INDEX(sizeof(pony_msg_t)), 0);
+      ponyint_actor_messageq_push(&actor.q, msg, msg);
+      ponyint_actor_run(ctx, &actor);
+    }, "current == NULL");
+}
+
 TEST_F(LocalGc, BoundaryCollectsAfterALocalCollection)
 {
   node();
@@ -931,7 +1022,7 @@ TEST_F(LocalGc, BoundaryCollectsAfterALocalCollection)
   ponyint_messageq_init(&actor.q);
   pony_msg_t* msg = pony_alloc_msg(POOL_INDEX(sizeof(pony_msg_t)), 0);
   ponyint_actor_messageq_push(&actor.q, msg, msg);
-  ponyint_actor_run(ctx, &actor);
+  run_actor();
   ponyint_messageq_destroy(&actor.q, false);
   EXPECT_EQ(0u, actor.heap.used);
   // The local collection left the heap under its threshold, so only the
@@ -963,7 +1054,7 @@ TEST_F(LocalGc, BoundaryClearsFinaliserWait)
   ponyint_messageq_init(&actor.q);
   pony_msg_t* msg = pony_alloc_msg(POOL_INDEX(sizeof(pony_msg_t)), 0);
   ponyint_actor_messageq_push(&actor.q, msg, msg);
-  ponyint_actor_run(ctx, &actor);
+  run_actor();
   ponyint_messageq_destroy(&actor.q, false);
   EXPECT_EQ(1u, finalised);
   EXPECT_FALSE(actor.gc_wait_finaliser);

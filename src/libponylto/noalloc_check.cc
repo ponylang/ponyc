@@ -1,4 +1,5 @@
 #include "noalloc_check.h"
+#include "../common/lto_attributes.h"
 
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/Module.h>
@@ -148,7 +149,7 @@ static bool check_function(Function &F,
         return true;
       }
 
-      if(callee->hasFnAttribute("pony.noalloc"))
+      if(callee->hasFnAttribute(PONY_ATTR_NOALLOC))
         continue;
 
       if(check_function(*callee, cache, found))
@@ -176,7 +177,7 @@ PreservedAnalyses NoAllocCheck::run(Module &M, ModuleAnalysisManager &)
     if(F.isDeclaration())
       continue;
 
-    if(!F.hasFnAttribute("pony.noalloc"))
+    if(!F.hasFnAttribute(PONY_ATTR_NOALLOC))
       continue;
 
     AllocInfo found = {};

@@ -1,4 +1,5 @@
 #include "gc_calls.h"
+#include "../common/lto_attributes.h"
 
 #include <cassert>
 #include <optional>
@@ -25,6 +26,11 @@ bool isGcRootBorrow(const CallBase& call)
   return identity != nullptr && identity->hasSideEffects() &&
     identity->getAsmString().empty() &&
     identity->getConstraintString() == "=r,0";
+}
+
+bool isGcFinishRoots(const Function* callee)
+{
+  return callee != nullptr && callee->hasFnAttribute(PONY_ATTR_GC_FINISH_ROOTS);
 }
 
 static bool can_allocate(Function* root, bool early,

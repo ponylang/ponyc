@@ -2,13 +2,21 @@
 #include <platform.h>
 
 #include <algorithm>
+#include <fstream>
+#include <functional>
+#include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#include <lto_attributes.h>
+
 #include <codegen/genopt.h>
+#include <copy_stack_roots.h>
 #include <gc_calls.h>
 #include <heap_to_stack.h>
+#include <ponylto_plugin.h>
 
 #include "util.h"
 
@@ -20,8 +28,19 @@
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/AsmParser/Parser.h>
+#include <llvm/Bitcode/BitcodeReader.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/Linker/Linker.h>
+#include <llvm/Plugins/PassPlugin.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SourceMgr.h>
+#include <llvm/Support/raw_ostream.h>
+#include <llvm/Target/TargetMachine.h>
 
 #include "llvm_config_end.h"
 
@@ -250,6 +269,156 @@ protected:
                   "gc_result"))
                   rooted++;
     return rooted;
+  }
+
+  // Which of the program's modules a post-link pipeline receives: the module of
+  // the main package's source, or every module linked into one, as full LTO
+  // links them.
+  enum class Modules { main, all };
+
+  // Writes the optimised modules that `modules` selects to bitcode, reads them
+  // back into `context`, which discards value names as lld's LTO context does,
+  // and links them into one module. If a read or the link fails, sets `error`
+  // to the reason and returns null.
+  std::unique_ptr<llvm::Module> link_input(llvm::LLVMContext& context,
+    std::string* error, Modules modules = Modules::main)
+  {
+    context.setDiscardValueNames(true);
+    size_t count = modules == Modules::all && compile->per_module_count > 0 ?
+      compile->per_module_count : 1;
+    std::unique_ptr<llvm::Module> linked;
+    for(size_t i = 0; i < count; i++)
+    {
+      LLVMModuleRef source = compile->per_module_count > 0 ?
+        compile->per_module_states[i].module : compile->module;
+      std::string bitcode;
+      llvm::raw_string_ostream out(bitcode);
+      llvm::WriteBitcodeToFile(*llvm::unwrap(source), out);
+      out.flush();
+      auto read = llvm::parseBitcodeFile(
+        llvm::MemoryBufferRef(bitcode, "link_input"), context);
+      if(!read)
+      {
+        *error = llvm::toString(read.takeError());
+        return nullptr;
+      }
+      if(linked == nullptr)
+        linked = std::move(*read);
+      else if(llvm::Linker::linkModules(*linked, std::move(*read)))
+      {
+        *error = "the modules don't link";
+        return nullptr;
+      }
+    }
+    return linked;
+  }
+
+  // Whether a post-link pipeline runs CopyStackRoots.
+  enum class RootCopies { made, skipped };
+
+  // Which post-link pipeline runs.
+  enum class Lto { full, thin };
+
+  // Runs the post-link pipeline that `lto` selects at O3, for the target of
+  // `machine`, with libponylto's passes registered, as lld runs them for a
+  // release build, and skips CopyStackRoots when `copies` says so. Verifies the
+  // module after each run of OptimizeGcCalls. If it doesn't verify, skips the
+  // optional passes that remain, which can crash on invalid IR, and returns
+  // false.
+  static bool run_post_link(llvm::Module& module, llvm::TargetMachine* machine,
+    Lto lto, RootCopies copies)
+  {
+    bool valid = true;
+    llvm::PassInstrumentationCallbacks callbacks;
+    callbacks.registerShouldRunOptionalPassCallback(
+      [&](llvm::StringRef pass, llvm::Any)
+      {
+        return valid && (copies == RootCopies::made ||
+          !pass.contains("CopyStackRoots"));
+      });
+    callbacks.registerAfterPassCallback(
+      [&](llvm::StringRef pass, llvm::Any, const llvm::PreservedAnalyses&)
+      {
+        if(valid && pass.contains("OptimizeGcCalls"))
+          valid = !llvm::verifyModule(module, &llvm::errs());
+      });
+    llvm::PassBuilder PB(machine, llvm::PipelineTuningOptions(), std::nullopt,
+      &callbacks);
+    getPonyLTOPluginInfo().RegisterPassBuilderCallbacks(PB);
+    llvm::LoopAnalysisManager LAM;
+    llvm::FunctionAnalysisManager FAM;
+    llvm::CGSCCAnalysisManager CGAM;
+    llvm::ModuleAnalysisManager MAM;
+    FAM.registerPass([&] { return PB.buildDefaultAAPipeline(); });
+    PB.registerModuleAnalyses(MAM);
+    PB.registerCGSCCAnalyses(CGAM);
+    PB.registerFunctionAnalyses(FAM);
+    PB.registerLoopAnalyses(LAM);
+    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+    llvm::ModulePassManager MPM = lto == Lto::thin ?
+      PB.buildThinLTODefaultPipeline(llvm::OptimizationLevel::O3, nullptr) :
+      PB.buildLTODefaultPipeline(llvm::OptimizationLevel::O3, nullptr);
+    MPM.run(module, MAM);
+    return valid;
+  }
+
+  // Compiles `src` for a release build and runs the pre-link optimiser. Then
+  // runs the full-LTO and then the ThinLTO post-link pipeline, for the target
+  // that the compiler uses. Each pipeline gets its own copy of the modules that
+  // `modules` selects, linked into one module without value names. Calls
+  // `prepare`, if it is set, with the module before the pipeline. Checks that
+  // the module verifies before the pipeline, after each run of OptimizeGcCalls
+  // and after the pipeline. Then calls `inspect` with the module and the
+  // pipeline. The ThinLTO pipeline runs on this one module. With only the main
+  // module, it models no imports from other modules. With all of them, it
+  // models the import of every function.
+  void post_link(const char* src,
+    const std::function<void(llvm::Module&, Lto)>& inspect,
+    RootCopies copies = RootCopies::made, Modules modules = Modules::main,
+    const std::function<void(llvm::Module&)>& prepare = nullptr)
+  {
+    opt.release = true;
+    TEST_COMPILE(src);
+    DO(optimise());
+    auto* machine = reinterpret_cast<llvm::TargetMachine*>(compile->machine);
+    ASSERT_NE(nullptr, machine);
+    for(Lto lto : {Lto::full, Lto::thin})
+    {
+      SCOPED_TRACE(lto == Lto::thin ? "ThinLTO" : "full LTO");
+      llvm::LLVMContext context;
+      std::string error;
+      auto module = link_input(context, &error, modules);
+      ASSERT_NE(nullptr, module) << error;
+      for(auto& fn : *module)
+        for(auto& block : fn)
+          ASSERT_FALSE(block.hasName()) << fn.getName().str();
+      if(prepare != nullptr)
+        prepare(*module);
+      ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      ASSERT_TRUE(run_post_link(*module, machine, lto, copies))
+        << "the module doesn't verify after OptimizeGcCalls";
+      ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+      inspect(*module, lto);
+    }
+  }
+
+  // Sets `src` to the file `name`, read from test/midbehavior-gc, and an actor
+  // Main that creates the actor `actor`. The midbehavior-gc package declares
+  // the modes' FFI functions in main.pony, so `src` declares them too. The
+  // modes use Array.init and USize arithmetic, which the test builtin package
+  // doesn't have, so this also sets the builtin package to the standard one.
+  void midbehavior_mode(const char* name, const char* actor, std::string* src)
+  {
+    std::ifstream file(std::string(PONY_SOURCE_DIR) + "/test/midbehavior-gc/" +
+      name);
+    ASSERT_TRUE(file.is_open()) << name;
+    std::stringstream text;
+    text << file.rdbuf();
+    *src = "use @pony_exitcode[None](code: I32)\n"
+      "use @pony_ctx[Pointer[None]]()\n"
+      "use @pony_triggergc[None](ctx: Pointer[None])\n" + text.str() +
+      "\nactor Main\n  new create(env: Env) => " + actor + "\n";
+    set_builtin(nullptr);
   }
 
   // Count direct calls to the named function across the whole module.
@@ -2797,6 +2966,180 @@ TEST_F(CodegenOptimisationTest, OnlyFieldlessActorConstructorsPoll)
   EXPECT_EQ(0u, polls_in("Other_tag_create_", ""));
 }
 
+TEST_F(CodegenOptimisationTest, ClassConstructorsNeverPoll)
+{
+  // The constructor's loop allocates on each iteration, as a loop in a method
+  // that polls does. The constructor also calls a method that has a collecting
+  // copy, which the behavior calls.
+  const char* src =
+    "class Builder\n"
+    "  var _last: Array[U64] = Array[U64]\n"
+    "  new create(n: U64) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      _last = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    _last = make(n)\n"
+    "  fun ref make(n: U64): Array[U64] =>\n"
+    "    var a = Array[U64]\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      a = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    a\n"
+    "actor Main\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => Builder(3).make(2)";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("Builder_ref_make_"));
+  // Whether `fn` calls a collecting copy, whose name ends in ".gc".
+  auto calls_a_copy = [](llvm::Function* fn)
+  {
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            return true;
+    return false;
+  };
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    behavior_calls_a_copy |= calls_a_copy(fn);
+  EXPECT_TRUE(behavior_calls_a_copy);
+  auto constructors = functions_named("Builder_ref_create_", "");
+  ASSERT_FALSE(constructors.empty());
+  EXPECT_EQ(0u, polls_in("Builder_ref_create_", ""));
+  EXPECT_FALSE(has_copy("Builder_ref_create_"));
+  for(auto* fn : constructors)
+    EXPECT_FALSE(calls_a_copy(fn)) << fn->getName().str();
+}
+
+TEST_F(CodegenOptimisationTest, ComputesConstructorArgumentsBeforeTheAllocation)
+{
+  // HeapToStack::canStackAlloc relies on this order: no code that computes an
+  // argument runs between a constructor's allocation and the call to the
+  // constructor.
+  const char* src =
+    "class C\n"
+    "  var a: Array[U64]\n"
+    "  new create(a': Array[U64]) => a = a'\n"
+    "actor Main\n"
+    "  var _last: (C | None) = None\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => _last = C(make())\n"
+    "  fun ref make(): Array[U64] => Array[U64]";
+  TEST_COMPILE(src);
+  llvm::Function* handler = nullptr;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    if(!fn->getName().ends_with("__send"))
+      handler = fn;
+  ASSERT_NE(nullptr, handler);
+  llvm::Instruction* make = nullptr;
+  llvm::Instruction* allocation = nullptr;
+  for(auto& block : *handler)
+    for(auto& inst : block)
+    {
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        if(call->getCalledFunction() != nullptr &&
+          call->getCalledFunction()->getName().contains("Main_ref_make_"))
+          make = call;
+      if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        if(store->getValueOperand()->getName() == "C_Desc")
+          allocation = llvm::dyn_cast<llvm::Instruction>(
+            store->getPointerOperand());
+    }
+  ASSERT_NE(nullptr, make);
+  ASSERT_NE(nullptr, allocation);
+  llvm::DominatorTree tree(*handler);
+  EXPECT_TRUE(tree.dominates(make, allocation));
+}
+
+TEST_F(CodegenOptimisationTest, MarksOnlyDispatchFunctionsAndHandlers)
+{
+  // Neither a behavior's send wrapper nor a collecting copy gets the mark.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => Worker.go(3)\n"
+    "actor Worker\n"
+    "  var _last: Array[U64] = Array[U64]\n"
+    "  be go(n: U64) => _last = make(n)\n"
+    "  fun ref make(n: U64): Array[U64] =>\n"
+    "    var a = Array[U64]\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      a = Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    a";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("Worker_ref_make_"));
+  std::set<std::string> handlers;
+  for(const char* name :
+    {"Main_tag_create_", "Worker_tag_create_", "Worker_tag_go_"})
+    for(auto* fn : functions_named(name, ""))
+      if(!fn->getName().ends_with("__send"))
+        handlers.insert(fn->getName().str());
+  EXPECT_EQ(3u, handlers.size());
+  handlers.insert("Main_Dispatch");
+  handlers.insert("Worker_Dispatch");
+  std::set<std::string> marked;
+  for(auto& fn : *llvm::unwrap(compile->module))
+    if(fn.hasFnAttribute(PONY_ATTR_NEVER_RECURSES))
+      marked.insert(fn.getName().str());
+  EXPECT_EQ(handlers, marked);
+}
+
+TEST_F(CodegenOptimisationTest, CallsAMarkedFunctionOnlyFromItsDispatch)
+{
+  // The argument in the comment above genfun_mark_never_recurses holds only
+  // while these are the only callers: only a Dispatch function calls a handler,
+  // and only a type descriptor refers to a Dispatch function. The program sends
+  // behaviors to `this`, through an interface and to an actor of a generic
+  // type.
+  const char* src =
+    "interface tag Pinger\n"
+    "  be ping(n: U64)\n"
+    "actor Gen[A: Any val]\n"
+    "  var _last: (A | None) = None\n"
+    "  be put(a: A) => _last = a\n"
+    "actor Main is Pinger\n"
+    "  new create(env: Env) =>\n"
+    "    ping(3)\n"
+    "    let p: Pinger = this\n"
+    "    p.ping(2)\n"
+    "    Gen[U64].put(1)\n"
+    "  be ping(n: U64) => if n > 0 then ping(n - 1) end";
+  TEST_COMPILE(src);
+  size_t dispatches = 0;
+  size_t handlers = 0;
+  for(auto& fn : *llvm::unwrap(compile->module))
+  {
+    if(!fn.hasFnAttribute(PONY_ATTR_NEVER_RECURSES))
+      continue;
+    SCOPED_TRACE(fn.getName().str());
+    bool dispatch = fn.getName().ends_with("_Dispatch");
+    (dispatch ? dispatches : handlers)++;
+    for(llvm::User* user : fn.users())
+    {
+      if(dispatch)
+      {
+        EXPECT_TRUE(llvm::isa<llvm::Constant>(user));
+        continue;
+      }
+      auto* call = llvm::dyn_cast<llvm::CallBase>(user);
+      ASSERT_NE(nullptr, call);
+      EXPECT_EQ(&fn, call->getCalledFunction());
+      EXPECT_TRUE(call->getFunction()->getName().ends_with("_Dispatch"));
+    }
+  }
+  EXPECT_EQ(2u, dispatches);
+  // Main.create, Main.ping, Gen[U64].create and Gen[U64].put.
+  EXPECT_EQ(4u, handlers);
+}
+
 TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
 {
   // test/midbehavior-gc/_union_result.pony needs a collecting copy that never
@@ -2903,4 +3246,594 @@ TEST_F(CodegenOptimisationTest,
   }
   EXPECT_TRUE(sum_ordinary);
   EXPECT_TRUE(boxed_copy);
+}
+
+// The stack slots in `fn` that a volatile store of the type descriptor named
+// `descriptor` writes into. Codegen writes an object's type descriptor with a
+// volatile store, which no pass removes, so these are the slots of the objects
+// of that type, or the part of such a slot that holds the descriptor.
+static std::set<llvm::Value*> descriptor_slots(llvm::Function& fn,
+  const char* descriptor)
+{
+  std::set<llvm::Value*> slots;
+  for(auto& block : fn)
+    for(auto& inst : block)
+      if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        if(store->isVolatile() &&
+          store->getValueOperand()->getName() == descriptor)
+        {
+          llvm::Value* slot =
+            llvm::getUnderlyingObject(store->getPointerOperand());
+          if(llvm::isa<llvm::AllocaInst>(slot))
+            slots.insert(slot);
+        }
+  return slots;
+}
+
+// The number of loads in `fn`, and of stores that aren't volatile, whose
+// address is in a stack slot that descriptor_slots finds for `descriptor`.
+// Only an address with a single underlying object is counted, so an access
+// through a phi or a select of slot addresses is not counted.
+static size_t object_slot_accesses(llvm::Function& fn, const char* descriptor)
+{
+  std::set<llvm::Value*> slots = descriptor_slots(fn, descriptor);
+  size_t accesses = 0;
+  for(auto& block : fn)
+    for(auto& inst : block)
+    {
+      llvm::Value* address = nullptr;
+      if(auto* load = llvm::dyn_cast<llvm::LoadInst>(&inst))
+        address = load->getPointerOperand();
+      else if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        address = store->isVolatile() ? nullptr : store->getPointerOperand();
+      if(address != nullptr &&
+        slots.count(llvm::getUnderlyingObject(address)) > 0)
+        accesses++;
+    }
+  return accesses;
+}
+
+// The number of loads, and of stores that aren't volatile, whose address is in
+// a stack slot other than a root copy, in each loop of `fn` at depth 2 that has
+// a finishing call. Sets `loops_found` to the number of such loops. Only an
+// address with a single underlying object is counted.
+static size_t inner_loop_slot_accesses(llvm::Function& fn, size_t* loops_found)
+{
+  llvm::DominatorTree tree(fn);
+  llvm::LoopInfo loops(tree);
+  std::set<llvm::Loop*> inner;
+  for(auto& block : fn)
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        if(pony::isGcFinishRoots(call->getCalledFunction()) &&
+          loops.getLoopDepth(&block) == 2)
+          inner.insert(loops.getLoopFor(&block));
+  *loops_found = inner.size();
+  size_t accesses = 0;
+  for(llvm::Loop* loop : inner)
+    for(llvm::BasicBlock* block : loop->blocks())
+      for(auto& inst : *block)
+      {
+        llvm::Value* address = nullptr;
+        if(auto* load = llvm::dyn_cast<llvm::LoadInst>(&inst))
+          address = load->getPointerOperand();
+        else if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+          address = store->isVolatile() ? nullptr : store->getPointerOperand();
+        if(address == nullptr)
+          continue;
+        auto* slot = llvm::dyn_cast<llvm::AllocaInst>(
+          llvm::getUnderlyingObject(address));
+        if(slot != nullptr && !pony::isTraceOnlyRootCopy(slot))
+          accesses++;
+      }
+  return accesses;
+}
+
+// A behavior Main.sum whose outer loop allocates a _Counter on each iteration
+// and whose inner loop steps through it.
+static const char* const counter_loops =
+  "class _Counter\n"
+  "  let _n: U64\n"
+  "  var _i: U64 = 0\n"
+  "  new create(n: U64) => _n = n\n"
+  "  fun has_next(): Bool => _i < _n\n"
+  "  fun ref next(): U64 => _i = _i + 1\n"
+  "actor Main\n"
+  "  var _rows: U64 = 3\n"
+  "  var _total: U64 = 0\n"
+  "  new create(env: Env) => sum()\n"
+  "  be sum() =>\n"
+  "    var t: U64 = 0\n"
+  "    var i: U64 = 0\n"
+  "    while i < _rows do\n"
+  "      let values = _Counter(i)\n"
+  "      while values.has_next() do\n"
+  "        t = t + (values.next() xor (t >> 3))\n"
+  "      end\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "    _total = t";
+
+TEST_F(CodegenOptimisationTest,
+  PostLinkKeepsTheFieldsOfAnIteratorOnTheStackInRegisters)
+{
+  // Each iteration of the outer loop allocates an iterator, and the inner loop
+  // steps through it. Nothing outside the behavior refers to the iterator, so
+  // HeapToStack moves it to the stack. The inner loop's poll traces the
+  // iterator through a root copy, so the iterator's own address reaches no
+  // call. The test checks that the inner loop has no load, and no store that
+  // isn't volatile, into a stack slot other than a root copy. It also checks
+  // that the behavior has no such load or store into the stack slot that
+  // holds the iterator's type descriptor.
+  auto inspect = [](llvm::Module& module, Lto)
+  {
+    // Main_tag_sum_o is the behavior's handler, not its send wrapper.
+    llvm::Function* fn = module.getFunction("Main_tag_sum_o");
+    ASSERT_NE(nullptr, fn);
+    llvm::AllocaInst* copy = nullptr;
+    size_t copies = 0;
+    for(auto& inst : fn->getEntryBlock())
+      if(auto* slot = llvm::dyn_cast<llvm::AllocaInst>(&inst))
+        if(pony::isTraceOnlyRootCopy(slot))
+        {
+          copy = slot;
+          copies++;
+        }
+    ASSERT_EQ(1u, copies);
+    ASSERT_FALSE(descriptor_slots(*fn, "_Counter_Desc").empty());
+    EXPECT_EQ(0u, object_slot_accesses(*fn, "_Counter_Desc"));
+    // The finishing call that receives the copy is in the inner loop.
+    llvm::DominatorTree tree(*fn);
+    llvm::LoopInfo loops(tree);
+    size_t finishes = 0;
+    for(auto& block : *fn)
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if(call == nullptr ||
+          !pony::isGcFinishRoots(call->getCalledFunction()) ||
+          llvm::none_of(call->args(),
+            [&](llvm::Use& arg) { return arg.get() == copy; }))
+          continue;
+        EXPECT_EQ(2u, loops.getLoopDepth(&block));
+        finishes++;
+      }
+    EXPECT_EQ(1u, finishes);
+    size_t inner = 0;
+    EXPECT_EQ(0u, inner_loop_slot_accesses(*fn, &inner));
+    EXPECT_EQ(1u, inner);
+  };
+  DO(post_link(counter_loops, inspect));
+
+  // Without root copies, the behavior loads or stores the iterator's fields in
+  // the iterator's slot, and the inner loop loads or stores a stack slot.
+  auto pinned = [](llvm::Module& module, Lto)
+  {
+    llvm::Function* fn = module.getFunction("Main_tag_sum_o");
+    ASSERT_NE(nullptr, fn);
+    EXPECT_LT(0u, object_slot_accesses(*fn, "_Counter_Desc"));
+    size_t inner = 0;
+    EXPECT_LT(0u, inner_loop_slot_accesses(*fn, &inner));
+    EXPECT_EQ(1u, inner);
+  };
+  DO(post_link(counter_loops, pinned, RootCopies::skipped));
+}
+
+// Adds the stores in `fn` of the descriptor named `descriptor` to `on_stack`
+// when they store into a stack slot, and to `elsewhere` otherwise.
+static void count_descriptor_stores(llvm::Function& fn, const char* descriptor,
+  size_t* on_stack, size_t* elsewhere)
+{
+  for(auto& block : fn)
+    for(auto& inst : block)
+      if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        if(store->getValueOperand()->getName() == descriptor)
+          (llvm::isa<llvm::AllocaInst>(llvm::getUnderlyingObject(
+            store->getPointerOperand())) ? *on_stack : *elsewhere)++;
+}
+
+// Whether `fn` stores the descriptor named `descriptor` only into stack slots,
+// at least once.
+static bool stores_descriptor_only_on_the_stack(llvm::Function& fn,
+  const char* descriptor)
+{
+  size_t on_stack = 0;
+  size_t elsewhere = 0;
+  count_descriptor_stores(fn, descriptor, &on_stack, &elsewhere);
+  return on_stack > 0 && elsewhere == 0;
+}
+
+// Adds to `borrows` the number of borrows in `fn` of an object whose type
+// descriptor is the one named `descriptor`, and to `stored` the number of those
+// borrows that a store writes to memory. The volatile store with which codegen
+// writes an object's type descriptor identifies the object.
+static void count_borrows(llvm::Function& fn, const char* descriptor,
+  size_t* borrows, size_t* stored)
+{
+  std::set<const llvm::Value*> objects;
+  for(auto& block : fn)
+    for(auto& inst : block)
+      if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        if(store->isVolatile() &&
+          store->getValueOperand()->getName() == descriptor)
+          objects.insert(llvm::getUnderlyingObject(store->getPointerOperand()));
+  for(auto& block : fn)
+    for(auto& inst : block)
+    {
+      auto* borrow = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if(borrow == nullptr || !pony::isGcRootBorrow(*borrow) ||
+        objects.count(llvm::getUnderlyingObject(borrow->getArgOperand(0))) == 0)
+        continue;
+      (*borrows)++;
+      for(llvm::User* user : borrow->users())
+        if(auto* store = llvm::dyn_cast<llvm::StoreInst>(user))
+          if(store->getValueOperand() == borrow)
+            (*stored)++;
+    }
+}
+
+// A program whose recursive method _rec keeps an object of `fields` U64 fields
+// on the stack through a loop whose poll roots the object. No frame record
+// holds the object, so SROA splits it when nothing else keeps it in memory.
+// With its type descriptor, an object of 31 fields fills a 256-byte size class
+// and one of 7 fields a 64-byte size class. HeapToStack gives the object a slot
+// of its size class.
+static std::string recursion_with_an_object(size_t fields)
+{
+  std::string declare;
+  std::string create;
+  std::string step;
+  std::string sum;
+  for(size_t i = 0; i < fields; i++)
+  {
+    std::string name = "f" + std::to_string(i);
+    declare += "  var " + name + ": U64\n";
+    create += "    " + name + " = n * " + std::to_string(i + 3) + "\n";
+    step += "      b." + name + " = (b." + name + " * 7) + j.u64()\n";
+    sum += " + b." + name;
+  }
+  return "use @pony_exitcode[None](code: I32)\n"
+    "class Big\n" + declare +
+    "  new create(n: U64) =>\n" + create +
+    "primitive Opaque\n"
+    "  fun \\noinline\\ apply(n: U64): U64 => (n * 2654435761) >> 7\n"
+    "actor Worker\n"
+    "  var _last: Array[U64] = Array[U64]\n"
+    "  var _acc: U64 = 0\n"
+    "  be go(depth: U64, k: USize) =>\n"
+    "    _rec(depth, k)\n"
+    "    if _acc == 12345 then @pony_exitcode(3) end\n"
+    "  fun ref _rec(n: U64, k: USize) =>\n"
+    "    if n > 0 then _rec(n - 1, k) end\n"
+    "    let b = Big(n)\n"
+    "    var j: USize = 0\n"
+    "    while j < k do\n"
+    "      _last = Array[U64].init(n, 4)\n" + step +
+    "      j = j + 1\n"
+    "    end\n"
+    "    _acc = _acc + Opaque(n)" + sum + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => Worker.go(100, 2)\n";
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkMakesNoRootCopyInARecursion)
+{
+  // In each program, a recursive method keeps objects on the stack through a
+  // loop whose poll roots them. A recursive method never has the
+  // pony.never_recurses attribute, so CopyStackRoots doesn't change it: the
+  // method's code is the same with and without the pass. In the last program,
+  // the method recurses through an interface.
+
+  // In each pipeline, skipping CopyStackRoots changes a behavior that gets a
+  // root copy, so the runs below that skip the pass do skip it.
+  {
+    auto print_sum = [](std::vector<std::string>* texts)
+    {
+      return [texts](llvm::Module& module, Lto)
+      {
+        llvm::Function* fn = module.getFunction("Main_tag_sum_o");
+        ASSERT_NE(nullptr, fn);
+        std::string text;
+        llvm::raw_string_ostream out(text);
+        fn->print(out);
+        texts->push_back(out.str());
+      };
+    };
+    std::vector<std::string> made;
+    std::vector<std::string> skipped;
+    DO(post_link(counter_loops, print_sum(&made)));
+    DO(post_link(counter_loops, print_sum(&skipped), RootCopies::skipped));
+    ASSERT_EQ(2u, made.size());
+    ASSERT_EQ(2u, skipped.size());
+    EXPECT_NE(skipped[0], made[0]) << "full LTO";
+    EXPECT_NE(skipped[1], made[1]) << "ThinLTO";
+  }
+
+  // Kept stays in memory, because bump receives its address. _rec recurses
+  // before it makes either object, so no frame record holds them, and SROA
+  // splits Free when nothing else keeps it in memory.
+  const std::string kept_and_split =
+    "class Kept\n"
+    "  var a: U64 = 0\n"
+    "  var b: U64 = 0\n"
+    "  var c: U64 = 0\n"
+    "  var d: U64 = 0\n"
+    "  var e: U64 = 0\n"
+    "  var g: U64 = 0\n"
+    "  var h: U64 = 0\n"
+    "  var i: U64 = 0\n"
+    "  fun \\noinline\\ ref bump(x: U64) => a = a + x\n"
+    "class Free\n"
+    "  var x: U64\n"
+    "  var y: U64\n"
+    "  new create(n: U64) => x = n; y = n * 3\n"
+    "actor Main\n"
+    "  var _last: Array[U64] = Array[U64]\n"
+    "  var _total: U64 = 0\n"
+    "  new create(env: Env) => go(100)\n"
+    "  be go(n: U64) => _rec(n)\n"
+    "  fun \\noinline\\ ref _rec(n: U64) =>\n"
+    "    if n > 0 then _rec(n - 1) end\n"
+    "    let k = Kept\n"
+    "    let f = Free(n)\n"
+    "    var j: U64 = 0\n"
+    "    while j < 2 do\n"
+    "      _last = Array[U64].init(j, 4)\n"
+    "      k.bump(j)\n"
+    "      f.x = f.x + (j xor f.y)\n"
+    "      j = j + 1\n"
+    "    end\n"
+    "    _total = _total + k.a + f.x\n";
+  // When at most GUARDED_DEVIRT_MAX (src/libponyc/codegen/gencall.c) classes
+  // implement an interface, codegen checks the receiver's type and calls each
+  // class's method directly. So this program has five, one more than
+  // GUARDED_DEVIRT_MAX. The visitor comes from a field that the constructor
+  // sets from the program's arguments, so the call in _rec stays indirect.
+  std::string visitors;
+  for(const char* name : {"V1", "V2", "V3", "V4", "V5"})
+    visitors += std::string("class ") + name + "\n"
+      "  fun ref visit(main: Main ref, n: U64): U64 => main._rec(n)\n";
+  const std::string recursion_through_an_interface =
+    "class Box\n"
+    "  var v: U64\n"
+    "  new create(n: U64) => v = n\n"
+    "interface Visitor\n"
+    "  fun ref visit(main: Main ref, n: U64): U64\n" + visitors +
+    "actor Main\n"
+    "  var _last: Array[U64] = Array[U64]\n"
+    "  var _total: U64 = 0\n"
+    "  var _visitor: Visitor ref\n"
+    "  new create(env: Env) =>\n"
+    "    _visitor = match env.args.size()\n"
+    "    | 0 => V1\n"
+    "    | 1 => V2\n"
+    "    | 2 => V3\n"
+    "    | 3 => V4\n"
+    "    else V5\n"
+    "    end\n"
+    "    go(100)\n"
+    "  be go(n: U64) => _total = _rec(n)\n"
+    "  fun ref _rec(n: U64): U64 =>\n"
+    "    let b = Box(n)\n"
+    "    var j: U64 = 0\n"
+    "    while j < 2 do\n"
+    "      _last = Array[U64].init(n, 4)\n"
+    "      b.v = (b.v * 7) + j\n"
+    "      j = j + 1\n"
+    "    end\n"
+    "    if n == 0 then return b.v end\n"
+    "    _visitor.visit(this, n - 1) + b.v\n";
+  // How the method calls itself.
+  enum class Recursion { direct, through_an_interface };
+  struct Case
+  {
+    const char* name;
+    std::string src;
+    const char* method;
+    std::vector<const char*> descriptors;
+    // The descriptor of an object that the method's polls root and that no
+    // frame record holds, so that nothing but the recursion keeps it from a
+    // root copy.
+    const char* split;
+    // The size of the largest slot of the first descriptor's object, if the
+    // test checks it.
+    std::optional<uint64_t> slot_bytes;
+    Recursion recursion;
+  };
+  const Case cases[] = {
+    {"256-byte object", recursion_with_an_object(31), "Worker_ref__rec_",
+      {"Big_Desc"}, "Big_Desc", 256, Recursion::direct},
+    {"64-byte object", recursion_with_an_object(7), "Worker_ref__rec_",
+      {"Big_Desc"}, "Big_Desc", 64, Recursion::direct},
+    {"object kept in memory and an object that SROA splits", kept_and_split,
+      "Main_ref__rec_", {"Kept_Desc", "Free_Desc"}, "Free_Desc", std::nullopt,
+      Recursion::direct},
+    {"recursion through an interface", recursion_through_an_interface,
+      "Main_ref__rec_", {"Box_Desc"}, "Box_Desc", std::nullopt,
+      Recursion::through_an_interface}};
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    set_builtin(nullptr);
+    // The text of the recursive method's ordinary function and collecting copy
+    // after each pipeline. The method keeps its objects on the stack.
+    auto print_into = [&](std::vector<std::string>* texts)
+    {
+      return [&c, texts](llvm::Module& module, Lto)
+      {
+        std::string text;
+        llvm::raw_string_ostream out(text);
+        bool polls_with_roots = false;
+        size_t indirect_calls = 0;
+        size_t self_calls = 0;
+        uint64_t slot_bytes = 0;
+        std::vector<size_t> on_stack(c.descriptors.size());
+        std::vector<size_t> elsewhere(c.descriptors.size());
+        for(auto& fn : module)
+        {
+          if(fn.isDeclaration() || !fn.getName().starts_with(c.method))
+            continue;
+          fn.print(out);
+          for(auto& block : fn)
+            for(auto& inst : block)
+              if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+              {
+                llvm::Function* callee = call->getCalledFunction();
+                polls_with_roots |= pony::isGcFinishRoots(callee);
+                if(callee == nullptr && !call->isInlineAsm())
+                  indirect_calls++;
+                else if(callee != nullptr &&
+                  callee->getName().starts_with(c.method))
+                  self_calls++;
+              }
+          for(size_t i = 0; i < c.descriptors.size(); i++)
+            count_descriptor_stores(fn, c.descriptors[i], &on_stack[i],
+              &elsewhere[i]);
+          for(llvm::Value* slot : descriptor_slots(fn, c.descriptors[0]))
+            slot_bytes = std::max(slot_bytes, llvm::cast<llvm::AllocaInst>(slot)
+              ->getAllocationSize(module.getDataLayout())->getFixedValue());
+        }
+        EXPECT_TRUE(polls_with_roots);
+        if(c.slot_bytes.has_value())
+          EXPECT_EQ(*c.slot_bytes, slot_bytes);
+        // The interface case recurses only through an indirect call.
+        if(c.recursion == Recursion::through_an_interface)
+        {
+          EXPECT_LT(0u, indirect_calls);
+          EXPECT_EQ(0u, self_calls);
+        }
+        for(size_t i = 0; i < c.descriptors.size(); i++)
+        {
+          EXPECT_LT(0u, on_stack[i]) << c.descriptors[i];
+          EXPECT_EQ(0u, elsewhere[i]) << c.descriptors[i];
+        }
+        texts->push_back(out.str());
+      };
+    };
+    // Before the post-link pipeline, the method borrows the object of c.split,
+    // and no store writes such a borrow to memory, as into a frame record.
+    auto no_stored_borrow = [&c](llvm::Module& module)
+    {
+      size_t borrows = 0;
+      size_t stored = 0;
+      for(auto& fn : module)
+        if(!fn.isDeclaration() && fn.getName().starts_with(c.method))
+          count_borrows(fn, c.split, &borrows, &stored);
+      EXPECT_LT(0u, borrows) << c.split;
+      EXPECT_EQ(0u, stored) << c.split;
+    };
+    std::vector<std::string> made;
+    std::vector<std::string> skipped;
+    DO(post_link(c.src.c_str(), print_into(&made), RootCopies::made,
+      Modules::main, no_stored_borrow));
+    DO(post_link(c.src.c_str(), print_into(&skipped), RootCopies::skipped));
+    ASSERT_EQ(2u, made.size());
+    ASSERT_EQ(2u, skipped.size());
+    EXPECT_EQ(skipped[0], made[0]) << "full LTO";
+    EXPECT_EQ(skipped[1], made[1]) << "ThinLTO";
+
+    if(c.recursion != Recursion::through_an_interface)
+      continue;
+    // With the mark, the method gets a root copy. The call graph has no edge
+    // for the indirect call, so only the mark keeps the pass out of this
+    // recursion.
+    auto mark = [&c](llvm::Module& module)
+    {
+      for(auto& fn : module)
+        if(!fn.isDeclaration() && fn.getName().starts_with(c.method))
+          fn.addFnAttr(PONY_ATTR_NEVER_RECURSES);
+    };
+    std::vector<size_t> marked_copies;
+    auto count_copies = [&c, &marked_copies](llvm::Module& module, Lto)
+    {
+      size_t copies = 0;
+      for(auto& fn : module)
+        if(!fn.isDeclaration() && fn.getName().starts_with(c.method))
+          for(auto& inst : fn.getEntryBlock())
+            if(auto* slot = llvm::dyn_cast<llvm::AllocaInst>(&inst))
+              copies += pony::isTraceOnlyRootCopy(slot) ? 1 : 0;
+      marked_copies.push_back(copies);
+    };
+    DO(post_link(c.src.c_str(), count_copies, RootCopies::made, Modules::main,
+      mark));
+    ASSERT_EQ(2u, marked_copies.size());
+    EXPECT_LT(0u, marked_copies[0]) << "full LTO";
+    EXPECT_LT(0u, marked_copies[1]) << "ThinLTO";
+  }
+}
+
+// The names of the type descriptors that the root copies in `fn` hold: each
+// descriptor stored into a root copy, or into an object that a memcpy copies
+// into a root copy.
+static std::set<std::string> root_copy_descriptors(llvm::Function& fn)
+{
+  std::set<std::string> names;
+  auto stored_into = [&](llvm::Value* slot)
+  {
+    for(auto& block : fn)
+      for(auto& inst : block)
+        if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+          if(llvm::getUnderlyingObject(store->getPointerOperand()) == slot &&
+            store->getValueOperand()->getName().ends_with("_Desc"))
+            names.insert(store->getValueOperand()->getName().str());
+  };
+  for(auto& inst : fn.getEntryBlock())
+  {
+    auto* slot = llvm::dyn_cast<llvm::AllocaInst>(&inst);
+    if(slot == nullptr || !pony::isTraceOnlyRootCopy(slot))
+      continue;
+    stored_into(slot);
+    for(auto& block : fn)
+      for(auto& use : block)
+        if(auto* memcpy = llvm::dyn_cast<llvm::MemCpyInst>(&use))
+          if(llvm::getUnderlyingObject(memcpy->getRawDest()) == slot)
+            stored_into(llvm::getUnderlyingObject(memcpy->getRawSource()));
+  }
+  return names;
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkKeepsTheObjectsOfTheStackObjectModes)
+{
+  // The comments in _stack_iterator.pony, _reassigned_field.pony and
+  // _nested_stack_objects.pony state that their objects are on the stack in an
+  // optimized build. This test checks that HeapToStack moves those objects to
+  // the stack, that _run has a root copy of the object that its poll roots, and
+  // that _run doesn't load or store through the stack slot that holds that
+  // object's type descriptor. If SROA splits the object, that slot holds only
+  // the descriptor, and the check doesn't cover a field that SROA puts in a
+  // slot of its own.
+  struct Case
+  {
+    const char* file;
+    const char* actor;
+    const char* function;
+    std::vector<const char*> descriptors;
+    const char* root;
+  };
+  const Case cases[] = {
+    {"_stack_iterator.pony", "_StackIterator", "_StackIterator_tag__run_o",
+      {"ArrayValues_U64_val_Array_U64_val_ref_Desc"},
+      "ArrayValues_U64_val_Array_U64_val_ref_Desc"},
+    {"_reassigned_field.pony", "_ReassignedField",
+      "_ReassignedField_tag__run_o", {"_Holder_Desc"}, "_Holder_Desc"},
+    {"_nested_stack_objects.pony", "_NestedStackObjects",
+      "_NestedStackObjects_tag__run_o", {"_Outer_Desc", "_Inner_Desc"},
+      "_Outer_Desc"}};
+  for(const Case& c : cases)
+  {
+    SCOPED_TRACE(c.actor);
+    std::string src;
+    DO(midbehavior_mode(c.file, c.actor, &src));
+    auto inspect = [&](llvm::Module& module, Lto)
+    {
+      llvm::Function* fn = module.getFunction(c.function);
+      ASSERT_NE(nullptr, fn);
+      for(const char* descriptor : c.descriptors)
+        EXPECT_TRUE(stores_descriptor_only_on_the_stack(*fn, descriptor))
+          << descriptor;
+      EXPECT_EQ(1u, root_copy_descriptors(*fn).count(c.root));
+      EXPECT_EQ(0u, object_slot_accesses(*fn, c.root));
+    };
+    DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all));
+  }
 }

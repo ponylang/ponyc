@@ -366,6 +366,7 @@ static void make_dispatch(compile_t* c, reach_type_t* t)
   c_t->dispatch_fn = codegen_addfun(c, dispatch_name, c->dispatch_fn, true);
   LLVMSetFunctionCallConv(c_t->dispatch_fn, LLVMCCallConv);
   LLVMSetLinkage(c_t->dispatch_fn, LLVMExternalLinkage);
+  genfun_mark_never_recurses(c, c_t->dispatch_fn);
   codegen_startfun(c, c_t->dispatch_fn, NULL, NULL, NULL, false);
 
   LLVMBasicBlockRef unreachable = codegen_block(c, "unreachable");

@@ -1236,6 +1236,11 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   // Generate the receiver. Must be done after the arguments because the args
   // could change things in the receiver expression that must be accounted for.
+  // HeapToStack::canStackAlloc in src/libponylto/heap_to_stack.cc also relies
+  // on this order: no code that computes an argument runs between a
+  // constructor's allocation and the call to the constructor. If a
+  // constructor's receiver came before its arguments, a poll in an argument
+  // could trace an object that no constructor has built yet.
   if(call_needs_receiver(postfix, t))
   {
     switch(ast_id(postfix))

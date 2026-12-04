@@ -307,6 +307,11 @@ static bool retain_finaliser(void* arg, void* p, bool traceable)
   return !mark->refused;
 }
 
+// After ponyint_gc_finish returns, the runtime keeps nothing that refers to a
+// root on the caller's stack. finish_with_roots (src/libponyc/codegen/gengc.c)
+// and CopyStackRoots (src/libponylto/copy_stack_roots.cc) rely on this: LLVM
+// can reuse a root's stack slot after the call. If the runtime kept such a
+// reference, it could read whatever the program later stores in that slot.
 PONY_API bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
 {
   local_mark_t* mark = (local_mark_t*)trace_ctx;

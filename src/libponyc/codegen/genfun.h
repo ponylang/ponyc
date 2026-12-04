@@ -52,6 +52,11 @@ bool genfun_gc_bodies(compile_t* c);
 void genfun_param_attrs(compile_t* c, reach_type_t* t, reach_method_t* m,
   LLVMValueRef fun);
 
+// Marks `fun` with the pony.never_recurses attribute. Call it only for a
+// function that, with every function it can be inlined into, is in no call
+// cycle.
+void genfun_mark_never_recurses(compile_t* c, LLVMValueRef fun);
+
 void genfun_allocate_compile_methods(compile_t* c, reach_type_t* t);
 
 bool genfun_method_sigs(compile_t* c, reach_type_t* t);
