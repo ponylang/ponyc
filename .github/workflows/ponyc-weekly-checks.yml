@@ -332,22 +332,31 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
+  # == Step 5 =================================================================
+
   with_sanitizers:
-    needs: [check-for-changes, systematic_testing_tests, thin_lto_smoke]
+    needs: [check-for-changes, always_assert]
     if: >-
       !cancelled() &&
       needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
 
+    # One job per runtime and suite, so each gets its own job time limit. The
+    # stdlib tests run one package at a time (stdlib-per-package): a ponyc built
+    # with AddressSanitizer runs out of the runner's memory when it compiles the
+    # whole stdlib as one program.
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        include:
-          - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
-            debugger: lldb
-            directives: pool_memalign,address_sanitizer,undefined_behavior_sanitizer
+        image:
+          - ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+        directives:
+          - pool_memalign,address_sanitizer,undefined_behavior_sanitizer
+        runtime: [debug, release]
+        suite: [core, thin-lto]
 
-    name: with sanitizers ${{ matrix.directives }}
+    name: with sanitizers ${{ matrix.directives }} (${{ matrix.runtime }} runtime, ${{ matrix.suite }})
     container:
       image: ${{ matrix.image }}
       options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
@@ -362,24 +371,30 @@ jobs:
           LIBS_IMAGE: ${{ matrix.image }}
           LIBS_TAG: ${{ hashFiles('lib/CMakePresets.json', 'CMakeLists.txt', 'lib/CMakeLists.txt', 'lib/build-libs.cmake', 'lib/llvm/patches/*') }}
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
-      - name: Build Debug Runtime
+      - name: Set sanitizer options
         run: |
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer cmake --preset x86-64-debug -DPONY_USES=${{ matrix.directives }}
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer cmake --build --preset x86-64-debug
-      - name: Test with Debug Runtime
+          echo "ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer" >> "$GITHUB_ENV"
+          echo "UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer" >> "$GITHUB_ENV"
+          echo "PONY_FULL_PROGRAM_TIMEOUT=300" >> "$GITHUB_ENV"
+      - name: Build
+        id: build
         run: |
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_THIN_LTO=1 ctest --preset x86-64-debug -R "^(stdlib|full-programs|midbehavior-gc|inherit-programs)$"
-      - name: Build Release Runtime
-        run: |
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer cmake --preset x86-64-release -DPONY_USES=${{ matrix.directives }}
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer cmake --build --preset x86-64-release
-      - name: Test with Release Runtime
-        run: |
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer PONY_FULL_PROGRAM_TIMEOUT=300 PONY_THIN_LTO=1 ctest --preset x86-64-release -R "^(stdlib|full-programs|midbehavior-gc|inherit-programs)$"
+          cmake --preset x86-64-${{ matrix.runtime }} -DPONY_USES=${{ matrix.directives }}
+          cmake --build --preset x86-64-${{ matrix.runtime }}
+      # Each core test set is its own step, so a failure in one still runs the
+      # others.
+      - name: Test ci-core
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'core' }}
+        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-core -E "^stdlib$"
+      - name: Test ci-weekly
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'core' }}
+        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-weekly
+      - name: Test stdlib per package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'core' }}
+        run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^stdlib-per-package$"
+      - name: Test with thin LTO
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto' }}
+        run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(stdlib-per-package|full-programs|midbehavior-gc|inherit-programs)$"
       - name: Send alert on failure
         if: ${{ failure() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
@@ -392,7 +407,7 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  # == Step 5 =================================================================
+  # == Step 6 =================================================================
 
   arm64_macos_with_sanitizers:
     needs: [check-for-changes, always_assert, with_sanitizers]

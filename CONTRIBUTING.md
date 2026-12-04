@@ -104,6 +104,12 @@ Use `-R` to select tests by name. This example runs just the standard library te
 ctest --preset debug -R "^stdlib$"
 ```
 
+The `stdlib` test compiles the whole standard library as one program. The `stdlib-per-package` test runs the same tests, but it compiles each package that `packages/stdlib/_test.pony` registers as its own program. Each of these compiles needs about half the peak memory of the `stdlib` compile. The `stdlib-per-package` test has no label. A `ctest` run with no `-R` or `-L` includes it.
+
+```bash
+ctest --preset debug -R "^stdlib-per-package$"
+```
+
 Use `-L` to select tests by label. This example runs the core tests.
 
 ```bash
@@ -125,7 +131,7 @@ Use these variables to change how ponyc compiles Pony code during a test or tool
 * `PONY_THIN_LTO=1` enables thin link-time optimization (`--thin-lto`).
 * `PONY_CHECKTREE=1` adds `--checktree` when compiling the `full-programs` tests. The `inherit-programs` tests always use `--checktree`.
 
-Both `PONY_DEBUG` and `PONY_THIN_LTO` apply when CTest compiles the `stdlib`, `full-programs`, `inherit-programs`, and `examples` suites or the `mutation-reports` fixture. The `midbehavior-gc` test also uses `PONY_THIN_LTO`. It compiles its test program with both debug and release code generation. The `noalloc-link` test ignores both variables. It compiles its test programs with release code generation and both full and thin link-time optimization, and it also compiles the accepted program with debug code generation.
+Both `PONY_DEBUG` and `PONY_THIN_LTO` apply when CTest compiles the `stdlib`, `stdlib-per-package`, `full-programs`, `inherit-programs`, and `examples` suites or the `mutation-reports` fixture. The `midbehavior-gc` test also uses `PONY_THIN_LTO`. It compiles its test program with both debug and release code generation. The `noalloc-link` test ignores both variables. It compiles its test programs with release code generation and both full and thin link-time optimization, and it also compiles the accepted program with debug code generation.
 
 For tools and their test binaries, set `PONY_DEBUG` and `PONY_THIN_LTO` as needed on the build command. Changing these variables alone does not trigger a rebuild. To change the flags for an up-to-date binary, remove that binary and rebuild it.
 
