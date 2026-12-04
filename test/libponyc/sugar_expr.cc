@@ -2020,6 +2020,28 @@ TEST_F(SugarExprTest, AsDontCare)
 }
 
 
+TEST_F(SugarExprTest, AsDontCareAllElements)
+{
+  const char* short_form =
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as (_, _)";
+
+  TEST_ERRORS_1(short_form, "Cannot treat value as \"don't care\"");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareAllElementsGeneric)
+{
+  const char* short_form =
+    "class Foo\n"
+    "  fun f[A](a: A) ? =>\n"
+    "    a as (_, _, _)";
+
+  TEST_ERRORS_1(short_form, "Cannot treat value as \"don't care\"");
+}
+
+
 TEST_F(SugarExprTest, AsDontCare2Tuple)
 {
   const char* short_form =
