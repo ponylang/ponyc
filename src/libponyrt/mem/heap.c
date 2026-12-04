@@ -16,6 +16,7 @@ typedef struct chunk_t
   // used for pointer tagging
   // bit 0 (lowest bit) for keeping track of chunk type (1 = small; 0 = large)
   // bit 1 for keeping track of chunks to be cleared
+  // higher bits: see the SMALL_CHUNK_* and LARGE_CHUNK_* bitmasks below
   char* m;
   union
   {
@@ -26,6 +27,9 @@ typedef struct chunk_t
       uint32_t slots;
       uint32_t shallow;
       uint32_t finalisers;
+      // For a slot with a finaliser, a set bit means its object is fully
+      // constructed. For a slot without one, a set bit means its allocation's
+      // start is shared (see ponyint_heap_alloc_small_shared_start).
       uint32_t traceable;
     } small;
     struct
@@ -53,7 +57,10 @@ typedef struct chunk_t
 #define LARGE_CHUNK_SHALLOW_BITMASK ((uintptr_t)0x1 << LARGE_CHUNK_SHALLOW_BITMASK_SHIFT_AMOUNT)
 #define LARGE_CHUNK_FINALISER_BITMASK_SHIFT_AMOUNT (uintptr_t)4
 #define LARGE_CHUNK_FINALISER_BITMASK ((uintptr_t)0x1 << LARGE_CHUNK_FINALISER_BITMASK_SHIFT_AMOUNT)
-#define CHUNK_M_BITMASK ~(CHUNK_TYPE_BITMASK | CHUNK_NEEDS_TO_BE_CLEARED_BITMASK | SMALL_CHUNK_SIZECLASS_BITMASK | LARGE_CHUNK_SLOT_BITMASK | LARGE_CHUNK_SHALLOW_BITMASK | LARGE_CHUNK_FINALISER_BITMASK)
+// A bit of m rather than large.traceable, which sweep_large overwrites.
+#define LARGE_CHUNK_SHARED_START_BITMASK_SHIFT_AMOUNT (uintptr_t)5
+#define LARGE_CHUNK_SHARED_START_BITMASK ((uintptr_t)0x1 << LARGE_CHUNK_SHARED_START_BITMASK_SHIFT_AMOUNT)
+#define CHUNK_M_BITMASK ~(CHUNK_TYPE_BITMASK | CHUNK_NEEDS_TO_BE_CLEARED_BITMASK | SMALL_CHUNK_SIZECLASS_BITMASK | LARGE_CHUNK_SLOT_BITMASK | LARGE_CHUNK_SHALLOW_BITMASK | LARGE_CHUNK_FINALISER_BITMASK | LARGE_CHUNK_SHARED_START_BITMASK)
 
 enum
 {
@@ -246,6 +253,32 @@ static void set_large_chunk_finaliser(chunk_t* chunk, uint32_t finaliser)
   finaliser = finaliser << LARGE_CHUNK_FINALISER_BITMASK_SHIFT_AMOUNT;
   pony_assert(finaliser == LARGE_CHUNK_FINALISER_BITMASK || finaliser == 0);
   chunk->m = (char*)(((uintptr_t)chunk->m & ~LARGE_CHUNK_FINALISER_BITMASK) | finaliser);
+}
+
+static bool get_small_slot_shared_start(chunk_t* chunk, uint32_t slot)
+{
+  return (chunk->small.traceable & ~chunk->small.finalisers & slot) != 0;
+}
+
+static void set_small_slot_shared_start(chunk_t* chunk, uint32_t slot)
+{
+  pony_assert((chunk->small.finalisers & slot) == 0);
+  chunk->small.traceable |= slot;
+}
+
+static uint32_t get_large_chunk_shared_start(chunk_t* chunk)
+{
+  pony_assert(!get_chunk_is_small_chunk(chunk));
+  return ((uintptr_t)chunk->m & LARGE_CHUNK_SHARED_START_BITMASK) != 0;
+}
+
+static void set_large_chunk_shared_start(chunk_t* chunk, uint32_t shared)
+{
+  pony_assert(!get_chunk_is_small_chunk(chunk));
+  uintptr_t bit =
+    (uintptr_t)(!!shared) << LARGE_CHUNK_SHARED_START_BITMASK_SHIFT_AMOUNT;
+  chunk->m = (char*)
+    (((uintptr_t)chunk->m & ~LARGE_CHUNK_SHARED_START_BITMASK) | bit);
 }
 
 static size_t get_small_chunk_size(chunk_t* chunk)
@@ -511,9 +544,12 @@ static size_t sweep_small(chunk_t* chunk, chunk_t** avail, chunk_t** full, chunk
 
     // A deep mark comes from a readable reference to the object itself,
     // which can't exist until every field is defined, or from keeping a
-    // finaliser that was already traceable.
-    chunk->small.traceable = chunk->small.finalisers & ~chunk->small.slots;
+    // finaliser that was already traceable. A shared start lasts while the
+    // slot is in use.
+    uint32_t shared = chunk->small.traceable & ~chunk->small.finalisers;
+    uint32_t traceable = chunk->small.finalisers & ~chunk->small.slots;
     chunk->small.slots &= chunk->small.shallow;
+    chunk->small.traceable = traceable | (shared & ~chunk->small.slots);
 
     set_chunk_needs_clearing(chunk);
 
@@ -739,8 +775,14 @@ void* ponyint_heap_alloc(pony_actor_t* actor, heap_t* heap, size_t size,
   }
 }
 
-void* ponyint_heap_alloc_small(pony_actor_t* actor, heap_t* heap,
-  uint32_t sizeclass, uint32_t track_finalisers_mask)
+// shared_start records the allocation as a struct that starts with an
+// embedded field with a non-zero size (see ponyint_heap_mark_routed).
+// heap_alloc_small and heap_alloc_large are inlined into each caller, so a
+// caller that passes a constant flag gets a version without the checks that
+// the constant rules out.
+static PONY_FORCEINLINE void* heap_alloc_small(pony_actor_t* actor,
+  heap_t* heap, uint32_t sizeclass, uint32_t track_finalisers_mask,
+  bool shared_start)
 {
   // 1. when `track_finalisers_mask == TRACK_NO_FINALISERS` then finalisers are
   //    disabled
@@ -841,12 +883,28 @@ void* ponyint_heap_alloc_small(pony_actor_t* actor, heap_t* heap,
   ASAN_UNPOISON_MEMORY_REGION(m, SIZECLASS_SIZE(sizeclass));
 #endif
 
+  // A struct has no finaliser, so the slot's traceable bit is free.
+  if(shared_start)
+    set_small_slot_shared_start(chunk, FIND_SLOT(m, get_m(chunk)));
+
   heap->used += SIZECLASS_SIZE(sizeclass);
   return m;
 }
 
-void* ponyint_heap_alloc_large(pony_actor_t* actor, heap_t* heap, size_t size,
-  uint32_t track_finalisers_mask)
+void* ponyint_heap_alloc_small(pony_actor_t* actor, heap_t* heap,
+  uint32_t sizeclass, uint32_t track_finalisers_mask)
+{
+  return heap_alloc_small(actor, heap, sizeclass, track_finalisers_mask, false);
+}
+
+void* ponyint_heap_alloc_small_shared_start(pony_actor_t* actor, heap_t* heap,
+  uint32_t sizeclass)
+{
+  return heap_alloc_small(actor, heap, sizeclass, TRACK_NO_FINALISERS, true);
+}
+
+static PONY_FORCEINLINE void* heap_alloc_large(pony_actor_t* actor,
+  heap_t* heap, size_t size, uint32_t track_finalisers_mask, bool shared_start)
 {
   // 1. when `track_finalisers_mask == TRACK_NO_FINALISERS` then finalisers are
   //    disabled
@@ -939,6 +997,7 @@ void* ponyint_heap_alloc_large(pony_actor_t* actor, heap_t* heap, size_t size,
 
   // note if a finaliser needs to run or not
   set_large_chunk_finaliser(chunk, (track_finalisers_mask & 1));
+  set_large_chunk_shared_start(chunk, shared_start ? 1 : 0);
   chunk->large.traceable = false;
   chunk->large.local_index = 0;
 
@@ -951,6 +1010,18 @@ void* ponyint_heap_alloc_large(pony_actor_t* actor, heap_t* heap, size_t size,
 #endif
 
   return get_m(chunk);
+}
+
+void* ponyint_heap_alloc_large(pony_actor_t* actor, heap_t* heap, size_t size,
+  uint32_t track_finalisers_mask)
+{
+  return heap_alloc_large(actor, heap, size, track_finalisers_mask, false);
+}
+
+void* ponyint_heap_alloc_large_shared_start(pony_actor_t* actor, heap_t* heap,
+  size_t size)
+{
+  return heap_alloc_large(actor, heap, size, TRACK_NO_FINALISERS, true);
 }
 
 void* ponyint_heap_realloc(pony_actor_t* actor, heap_t* heap, void* p,
@@ -1050,41 +1121,90 @@ void ponyint_heap_mark_slots(chunk_t* chunk, uint32_t slots, bool shallow)
   }
 }
 
-bool ponyint_heap_mark(chunk_t* chunk, void* p)
+// may_be_start_field is whether the object visited at p may be the field
+// embedded at the start of a struct, rather than the allocation's own type.
+// Inlined into each caller, so a caller that passes a constant gets a version
+// without the checks that the constant rules out.
+static PONY_FORCEINLINE heap_mark_t heap_mark_visit(chunk_t* chunk, void* p,
+  bool may_be_start_field)
 {
-  // If it's an internal pointer, we shallow mark it instead. This will
-  // preserve the external pointer, but allow us to mark and recurse the
-  // external pointer in the same pass.
-  bool marked;
-
   maybe_clear_chunk(chunk);
 
   if(get_chunk_is_small_chunk(chunk))
   {
-    // Calculate the external pointer.
     void* ext = EXTERNAL_PTR(p, get_small_chunk_size(chunk));
-
-    // Shift to account for smallest allocation size.
     uint32_t slot = FIND_SLOT(ext, get_m(chunk));
 
-    // Check if it was already marked.
-    marked = (chunk->small.slots & slot) == 0;
-
     // A clear bit is in-use, a set bit is available.
-    if(p == ext)
-      chunk->small.slots &= ~slot;
-    else
-      chunk->small.shallow &= ~slot;
-  } else {
-    marked = get_large_chunk_slot(chunk) == 0;
+    bool marked = (chunk->small.slots & slot) == 0;
 
-    if(p == get_m(chunk))
-      set_large_chunk_slot(chunk, 0);
-    else
-      set_large_chunk_shallow(chunk, 0);
+    if(p != ext)
+    {
+      if(marked)
+        return HEAP_MARK_COVERED;
+
+      bool first = (chunk->small.shallow & slot) != 0;
+      chunk->small.shallow &= ~slot;
+      return first ? HEAP_MARK_INTERIOR_FIRST : HEAP_MARK_INTERIOR;
+    }
+
+    if(marked)
+      return HEAP_MARK_MARKED;
+
+    if(may_be_start_field && get_small_slot_shared_start(chunk, slot))
+    {
+      bool first = (chunk->small.shallow & slot) != 0;
+      chunk->small.shallow &= ~slot;
+      return first ? HEAP_MARK_SHARED_START_FIRST : HEAP_MARK_SHARED_START;
+    }
+
+    chunk->small.slots &= ~slot;
+    return HEAP_MARK_NEW;
   }
 
-  return marked;
+  bool marked = get_large_chunk_slot(chunk) == 0;
+
+  if(p != get_m(chunk))
+  {
+    if(marked)
+      return HEAP_MARK_COVERED;
+
+    bool first = get_large_chunk_shallow(chunk) != 0;
+    set_large_chunk_shallow(chunk, 0);
+    return first ? HEAP_MARK_INTERIOR_FIRST : HEAP_MARK_INTERIOR;
+  }
+
+  if(marked)
+    return HEAP_MARK_MARKED;
+
+  if(may_be_start_field && get_large_chunk_shared_start(chunk))
+  {
+    bool first = get_large_chunk_shallow(chunk) != 0;
+    set_large_chunk_shallow(chunk, 0);
+    return first ? HEAP_MARK_SHARED_START_FIRST : HEAP_MARK_SHARED_START;
+  }
+
+  set_large_chunk_slot(chunk, 0);
+  return HEAP_MARK_NEW;
+}
+
+// When the runtime's bitcode is linked into a program and optimised with it,
+// these can be inlined into the GC's mark path, where they run once per visit.
+#if defined(__clang__)
+__attribute__((always_inline))
+#endif
+heap_mark_t ponyint_heap_mark_routed(chunk_t* chunk, void* p,
+  bool may_be_start_field)
+{
+  return heap_mark_visit(chunk, p, may_be_start_field);
+}
+
+#if defined(__clang__)
+__attribute__((always_inline))
+#endif
+heap_mark_t ponyint_heap_mark_plain(chunk_t* chunk, void* p)
+{
+  return heap_mark_visit(chunk, p, false);
 }
 
 void ponyint_heap_mark_shallow(chunk_t* chunk, void* p)
@@ -1138,10 +1258,10 @@ void ponyint_heap_free(chunk_t* chunk, void* p)
 
       // clear finaliser
       chunk->small.finalisers &= ~slot;
-      chunk->small.traceable &= ~slot;
     }
 
     // free slot
+    chunk->small.traceable &= ~slot;
     chunk->small.slots |= slot;
   }
 }

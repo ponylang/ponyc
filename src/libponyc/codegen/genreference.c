@@ -70,17 +70,16 @@ static LLVMValueRef make_fieldptr(compile_t* c, LLVMValueRef l_value,
   ast_t* field = ast_get(def, name, NULL);
   uint32_t index = (uint32_t)ast_index(field);
 
-  if(ast_id(def) != TK_STRUCT)
-    index++;
-
-  if(ast_id(def) == TK_ACTOR)
-    index++;
-
   reach_type_t* l_t = reach_type(c->reach, l_type, c->opt);
   pony_assert(l_t != NULL);
+
+  if(l_t->fields[index].embed)
+    return gentype_embed_ptr(c, l_t, l_value, index);
+
   compile_type_t* l_c_t = (compile_type_t*)l_t->c_type;
 
-  return LLVMBuildStructGEP2(c->builder, l_c_t->structure, l_value, index, "");
+  return LLVMBuildStructGEP2(c->builder, l_c_t->structure, l_value,
+    gentype_field_index(l_t, index), "");
 }
 
 LLVMValueRef gen_fieldptr(compile_t* c, ast_t* ast)
@@ -694,6 +693,7 @@ LLVMValueRef gen_array_const(compile_t* c, ast_t* recover)
   LLVMSetGlobalConstant(g_inst, true);
   LLVMSetLinkage(g_inst, LLVMPrivateLinkage);
   LLVMSetUnnamedAddr(g_inst, true);
+  codegen_place_in_constant_section(c, g_inst);
 
   ast_free_unattached(array_type);
   return g_inst;
@@ -730,6 +730,7 @@ LLVMValueRef gen_string(compile_t* c, ast_t* ast)
   LLVMSetGlobalConstant(g_inst, true);
   LLVMSetLinkage(g_inst, LLVMPrivateLinkage);
   LLVMSetUnnamedAddr(g_inst, true);
+  codegen_place_in_constant_section(c, g_inst);
 
   string = POOL_ALLOC(genned_string_t);
   string->string = name;

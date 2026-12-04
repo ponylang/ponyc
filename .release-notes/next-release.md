@@ -697,6 +697,57 @@ Calling `Combined[None].check[Label](None, Label)` failed to compile or produced
 
 Renaming one of the parameters is no longer required.
 
+## Fix GC freeing the other fields of a struct whose first field is embedded
+
+A Pony `struct` has no object header. When the first field of a struct is embedded, the struct and that field have the same address.
+
+A program can hold a reference to that embedded field apart from the struct. Before this fix, the runtime could then trace that address as the type of the field and never trace it as the struct. The runtime did not trace the other fields of the struct. The runtime freed the memory of those fields and reused it while the struct still pointed at them. This happened during garbage collection of an actor's heap and during the trace of a message that an actor sends.
+
+For example, struct `S` embeds a `C` in its first field `c` and has a second field `d`. An actor holds `_s.c` in its field `_c`, and the actor declares `_c` before its field `_s`. Before this fix, reads of `_s.d.n` could stop returning the value that `_s.d.n` was created with. Whether the reads returned a wrong value depended on when garbage collection ran, so the wrong values did not occur in every run of the program.
+
+Now the other fields of the struct stay alive while the struct is reachable.
+
+## Fix tracing that never finishes when a reference cycle runs through embedded objects
+
+Embedded objects can form a reference cycle. Before this fix, the runtime's trace went around that cycle again and again and never finished. This happened during garbage collection and during the trace of a message that an actor sends. The simplest case is an embedded object that references itself.
+
+Three forms of the cycle caused the hang:
+
+- An embedded field inside a class object on the Pony heap, during garbage collection. This includes a cycle through two such objects.
+- An embedded field of an actor, during garbage collection.
+- An embedded `val` field of an actor, when the actor sends that field.
+
+For example, class `A` embeds a `C` in its field `c`, and `C` has a field `self_ref`. The program sets `a.c.self_ref` to `a.c` and keeps only `a.c`. Before this fix, that program hung. Now the trace finishes.
+
+## Fix an actor being collected while another actor holds its embedded field
+
+An actor can send an embedded `val` field to another actor and then have no more work to do. Before this fix, the runtime could collect the sending actor while the other actor still held the field. The runtime could then reuse the memory of the sending actor for actors that the program created later.
+
+Now the sending actor stays alive while another actor holds its embedded field.
+
+## Fix GC freeing a struct's fields when a Pointer points at its start
+
+To get this bug, your program must make a `Pointer` through FFI. If your program uses no FFI, this bug does not affect it.
+
+A class can hold a `Pointer` to the start of a struct and also hold the struct itself, with the `Pointer` field first. Before this fix, the runtime could free the fields of the struct while they were still reachable. This happened in two cases:
+
+- During garbage collection, the runtime freed a field of the struct while the class still held the struct.
+- When an actor sent such a class to another actor, the runtime did not count the field of the struct for the receiving actor. The sending actor then freed the field while the receiving actor still held it.
+
+Now the fields of the struct stay alive.
+
+## Fix the address of an embedded struct with no size
+
+Before this fix, an embedded struct with no size got the address where it would sit in the object that holds it. For a field at the end of that object, this address is one past the end of the object. That address can be the address of a different object.
+
+Now an embedded struct with no size has the address of the object that holds it, wherever the field is declared. Its address is always inside that object. As a result, `digestof` of the field gives the same value as `digestof` of the object that holds it. Two embedded structs with no size in the same object are also `is` each other.
+
+## Speed up GC for string and array literals
+
+The compiler creates string literals, constant array literals, and primitive instances as constants. A program can never free these objects. The garbage collector now skips these objects and no longer traces them.
+
+In one of our benchmarks, an actor holds many references to string literals and collects its garbage at the end of every behavior. With release builds and one scheduler thread, that actor now does about 4.7 times as many collections per second: 904.0 instead of 193.5. A second version of the benchmark went from 197.2 to 840.4 collections per second, about 4.3 times as many. Our other benchmarks changed by about 1–2%.
+
 ## Fix JSONPath stack overflow on deeply nested `@`-relative filter chains
 
 A JSONPath query with deeply nested `@`-relative filters (`$[?@[?@[?...`) overflowed the native stack during evaluation. Each level of `@`-relative filter nesting re-enters the evaluator through native calls, so a document with matching structure at every level consumed one native stack frame per level.

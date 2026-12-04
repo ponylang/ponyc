@@ -21,6 +21,15 @@
 #  define PONY_EXTERN_C_END
 #endif
 
+/** Inline a function into every caller, whatever the optimiser would choose.
+ *
+ */
+#if defined(_MSC_VER)
+#  define PONY_FORCEINLINE __forceinline
+#else
+#  define PONY_FORCEINLINE inline __attribute__((always_inline))
+#endif
+
 /** Determines the operating system.
  *
  */

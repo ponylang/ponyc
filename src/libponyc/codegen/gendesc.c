@@ -13,24 +13,6 @@
 #include "ponyassert.h"
 #include <string.h>
 
-#define DESC_ID 0
-#define DESC_SIZE 1
-#define DESC_FIELD_COUNT 2
-#define DESC_FIELD_OFFSET 3
-#define DESC_INSTANCE 4
-#define DESC_NAME 5
-#define DESC_GET_BEHAVIOR_NAME 6
-#define DESC_TRACE 7
-#define DESC_DISPATCH 8
-#define DESC_FINALISE 9
-#define DESC_EVENT_NOTIFY 10
-#define DESC_MIGHT_REFERENCE_ACTOR 11
-#define DESC_TRAITS 12
-#define DESC_FIELDS 13
-#define DESC_VTABLE 14
-
-#define DESC_LENGTH 15
-
 static LLVMValueRef make_unbox_function(compile_t* c, reach_type_t* t,
   reach_method_t* m)
 {
@@ -232,16 +214,19 @@ static LLVMValueRef make_field_offset(compile_t* c, reach_type_t* t)
     return LLVMConstInt(c->i32, 0, false);
   }
 
-  int index = 0;
-
-  if(t->underlying != TK_STRUCT)
-    index++;
-
-  if(t->underlying == TK_ACTOR)
-    index++;
-
   return LLVMConstInt(c->i32,
-    LLVMOffsetOfElement(c->target_data, c_t->structure, index), false);
+    LLVMOffsetOfElement(c->target_data, c_t->structure,
+      gentype_field_index(t, 0)), false);
+}
+
+static LLVMValueRef make_first_embed(compile_t* c, reach_type_t* t)
+{
+  reach_type_t* f = gentype_first_embed(c, t);
+
+  if(f == NULL)
+    return LLVMConstNull(c->ptr);
+
+  return codegen_resolve_global(c, ((compile_type_t*)f->c_type)->desc);
 }
 
 static LLVMValueRef make_might_reference_actor(compile_t* c, reach_type_t* t)
@@ -372,6 +357,7 @@ void gendesc_basetype(compile_t* c, LLVMTypeRef desc_type)
   params[DESC_FINALISE] = c->ptr;
   params[DESC_EVENT_NOTIFY] = c->i32;
   params[DESC_MIGHT_REFERENCE_ACTOR] = c->i1;
+  params[DESC_EMBED_FLAGS] = c->i8;
   params[DESC_TRAITS] = c->ptr;
   params[DESC_FIELDS] = c->ptr;
   params[DESC_VTABLE] = LLVMArrayType(c->ptr, 0);
@@ -416,6 +402,7 @@ void gendesc_type(compile_t* c, reach_type_t* t)
   params[DESC_FINALISE] = c->ptr;
   params[DESC_EVENT_NOTIFY] = c->i32;
   params[DESC_MIGHT_REFERENCE_ACTOR] = c->i1;
+  params[DESC_EMBED_FLAGS] = c->i8;
   params[DESC_TRAITS] = c->ptr;
   params[DESC_FIELDS] = c->ptr;
   params[DESC_VTABLE] = LLVMArrayType(c->ptr, vtable_size);
@@ -425,6 +412,7 @@ void gendesc_type(compile_t* c, reach_type_t* t)
   c_t->desc = LLVMAddGlobal(c->module, c_t->desc_type, desc_name);
   LLVMSetGlobalConstant(c_t->desc, true);
   LLVMSetLinkage(c_t->desc, LLVMExternalLinkage);
+  codegen_place_in_descriptor_section(c, c_t->desc);
 }
 
 void gendesc_init(compile_t* c, reach_type_t* t)
@@ -442,7 +430,10 @@ void gendesc_init(compile_t* c, reach_type_t* t)
   args[DESC_SIZE] = LLVMConstInt(c->i32, c_t->abi_size, false);
   args[DESC_FIELD_COUNT] = make_field_count(c, t);
   args[DESC_FIELD_OFFSET] = make_field_offset(c, t);
-  args[DESC_INSTANCE] = make_desc_ptr(c, c_t->instance);
+  if(t->underlying == TK_STRUCT)
+    args[DESC_INSTANCE] = make_first_embed(c, t);
+  else
+    args[DESC_INSTANCE] = make_desc_ptr(c, c_t->instance);
   args[DESC_NAME] = make_name(c, t);
   args[DESC_GET_BEHAVIOR_NAME] = make_desc_ptr(c, c_t->get_behavior_name_fn);
   args[DESC_TRACE] = make_desc_ptr(c, c_t->trace_fn);
@@ -450,6 +441,7 @@ void gendesc_init(compile_t* c, reach_type_t* t)
   args[DESC_FINALISE] = make_desc_ptr(c, c_t->final_fn);
   args[DESC_EVENT_NOTIFY] = LLVMConstInt(c->i32, event_notify_index, false);
   args[DESC_MIGHT_REFERENCE_ACTOR] = make_might_reference_actor(c, t);
+  args[DESC_EMBED_FLAGS] = LLVMConstInt(c->i8, c_t->embed_flags, false);
   args[DESC_TRAITS] = make_trait_bitmap(c, t);
   args[DESC_FIELDS] = make_field_list(c, t);
   args[DESC_VTABLE] = make_vtable(c, t);

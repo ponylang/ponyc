@@ -1482,6 +1482,7 @@ static pony_type_t cycle_type =
   cycle_dispatch,
   NULL,
   0,
+  false,
   0,
   NULL,
   NULL,

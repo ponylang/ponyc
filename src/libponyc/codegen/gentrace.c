@@ -9,6 +9,7 @@
 #include "../type/matchtype.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../../libponyrt/gc/embedflags.h"
 #include "ponyassert.h"
 
 // Arranged from most specific to least specific.
@@ -509,29 +510,145 @@ static void trace_nullable_pointer(compile_t* c, LLVMValueRef ctx,
   LLVMPositionBuilderAtEnd(c->builder, is_true);
 }
 
-static void trace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
-  ast_t* type, int mutability)
+void gentrace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
+  reach_type_t* t, int mutability)
 {
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+  // A Pointer can point at the start of an object of another type, such as a
+  // struct, and has no trace function. A Pointer is traced as opaque and with
+  // no type. A non-opaque visit would mark that object's allocation as traced
+  // without tracing its fields, and a visit with a type would leave the
+  // Pointer's type in the object map as the type of the object at that
+  // address.
+  if(is_pointer(t->ast))
+  {
+    LLVMValueRef args[2];
+    args[0] = ctx;
+    args[1] = object;
+    gencall_runtime(c, "pony_trace", args, 2, "");
+    return;
+  }
 
   LLVMValueRef args[4];
   args[0] = ctx;
   args[1] = object;
-  args[2] = codegen_resolve_global(c, ((compile_type_t*)t->c_type)->desc);
+  args[2] = codegen_resolve_global(c, c_t->desc);
   args[3] = LLVMConstInt(c->i32, mutability, false);
 
-  gencall_runtime(c, "pony_traceknown", args, 4, "");
+  if((c_t->embed_flags & PONY_EMBED_ROUTED) != 0)
+    gencall_runtime(c, "pony_traceknown_routed", args, 4, "");
+  else
+    gencall_runtime(c, "pony_traceknown", args, 4, "");
+}
+
+static void trace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
+  ast_t* type, int mutability)
+{
+  gentrace_known(c, ctx, object, reach_type(c->reach, type, c->opt),
+    mutability);
+}
+
+// True if an object of this reach type, or of any subtype of an abstract one,
+// can share an address with an object of another type (PONY_EMBED_ROUTED).
+static bool type_may_be_routed(reach_type_t* t, int depth)
+{
+  if((((compile_type_t*)t->c_type)->embed_flags & PONY_EMBED_ROUTED) != 0)
+    return true;
+
+  switch(t->underlying)
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_INTERFACE:
+    case TK_TRAIT:
+    {
+      // A bound on the walk, so it ends even if the subtype sets ever contain
+      // abstract types; past this depth, treat the type as routed.
+      if(depth > 32)
+        return true;
+
+      size_t i = HASHMAP_BEGIN;
+      reach_type_t* sub;
+
+      while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+      {
+        if(type_may_be_routed(sub, depth + 1))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// True if an object traced through a value of this static type can be of a
+// type that shares an address with an object of another type
+// (PONY_EMBED_ROUTED). Any type it can't resolve or classify counts as true.
+static bool may_be_routed(compile_t* c, ast_t* type)
+{
+  if(type == NULL)
+    return true;
+
+  switch(ast_id(type))
+  {
+    // A boxed tuple is never embedded, but trace_dynamic traces the box, and
+    // any element that matches none of the element types, as the enclosing
+    // type (orig). So a tuple counts as routed when one of its elements can be.
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_be_routed(c, child))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_NOMINAL:
+    {
+      reach_type_t* t = reach_type(c->reach, type, c->opt);
+      return (t == NULL) || type_may_be_routed(t, 0);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      if(unfolded == NULL)
+        return true;
+
+      bool routed = may_be_routed(c, unfolded);
+      ast_free_unattached(unfolded);
+      return routed;
+    }
+
+    default:
+      return true;
+  }
 }
 
 static void trace_unknown(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
-  int mutability)
+  int mutability, ast_t* type)
 {
   LLVMValueRef args[3];
   args[0] = ctx;
   args[1] = object;
   args[2] = LLVMConstInt(c->i32, mutability, false);
 
-  gencall_runtime(c, "pony_traceunknown", args, 3, "");
+  // Only a trace that can reach a type sharing an address with an object of
+  // another type needs the runtime to check the object's descriptor for
+  // PONY_EMBED_ROUTED.
+  if(may_be_routed(c, type))
+    gencall_runtime(c, "pony_traceunknown_routed", args, 3, "");
+  else
+    gencall_runtime(c, "pony_traceunknown", args, 3, "");
 }
 
 static ast_t* find_dup(ast_t* original, ast_t* duplicate, ast_t* target)
@@ -634,7 +751,7 @@ static void trace_static(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   if(is_known(src_type))
     trace_known(c, ctx, object, src_type, mutability);
   else
-    trace_unknown(c, ctx, object, mutability);
+    trace_unknown(c, ctx, object, mutability, src_type);
 }
 
 static void trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
@@ -659,7 +776,7 @@ static void trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
     pony_assert(src_child == NULL && dst_child == NULL);
   } else {
     // This is a boxed tuple. Trace the box, then handle the elements.
-    trace_unknown(c, ctx, dst_value, PONY_TRACE_OPAQUE);
+    trace_unknown(c, ctx, dst_value, PONY_TRACE_OPAQUE, src_type);
 
     // Extract the elements from the original unboxed tuple.
     pony_assert(LLVMGetTypeKind(LLVMTypeOf(src_value)) == LLVMStructTypeKind);
@@ -688,7 +805,10 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
     trace_dynamic(c, ctx, object, child, orig, tuple, next_block);
   }
 
-  // No type matched. This may be a boxed primitive: trace it here.
+  // No type matched. This may be a boxed primitive: trace it here. The value
+  // can be any type the enclosing type (orig) allows, so choose between the
+  // routed and plain call by that type, not by the union or intersection this
+  // call is walking.
   if(gentagged_has_any_taggable(c))
   {
     // A tagged pointer has no heap object — skip tracing.
@@ -698,7 +818,7 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
     LLVMBuildCondBr(c->builder, is_tagged, skip_block, trace_block);
 
     LLVMPositionBuilderAtEnd(c->builder, trace_block);
-    trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE);
+    trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
     LLVMBuildBr(c->builder, skip_block);
 
     LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
@@ -706,7 +826,7 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
   }
   else
   {
-    trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE);
+    trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
   }
 }
 
@@ -1032,8 +1152,11 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
         LLVMPositionBuilderAtEnd(c->builder, tuple_block);
       }
 
-      // This is a boxed tuple. Trace the box, then handle the elements.
-      trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE);
+      // This is a boxed tuple. Trace the box, then handle the elements. The
+      // value may also be any other type the enclosing type (orig) allows, so
+      // choose between the routed and plain call by that type, not the
+      // tuple's.
+      trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
 
       LLVMValueRef desc = gendesc_fetch(c, object);
       LLVMValueRef ptr = gendesc_ptr_to_fields(c, object, desc);
@@ -1318,7 +1441,7 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
       break;
 
     case TRACE_VAL_UNKNOWN:
-      trace_unknown(c, ctx, dst_value, PONY_TRACE_IMMUTABLE);
+      trace_unknown(c, ctx, dst_value, PONY_TRACE_IMMUTABLE, src_type);
       break;
 
     case TRACE_MUT_KNOWN:
@@ -1326,7 +1449,7 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
       break;
 
     case TRACE_MUT_UNKNOWN:
-      trace_unknown(c, ctx, dst_value, PONY_TRACE_MUTABLE);
+      trace_unknown(c, ctx, dst_value, PONY_TRACE_MUTABLE, src_type);
       break;
 
     case TRACE_TAG_KNOWN:
@@ -1334,7 +1457,7 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
       break;
 
     case TRACE_TAG_UNKNOWN:
-      trace_unknown(c, ctx, dst_value, PONY_TRACE_OPAQUE);
+      trace_unknown(c, ctx, dst_value, PONY_TRACE_OPAQUE, src_type);
       break;
 
     case TRACE_STATIC:

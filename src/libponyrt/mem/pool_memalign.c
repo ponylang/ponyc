@@ -141,6 +141,18 @@ void ponyint_pool_set_memory_profile(uint32_t rung)
   (void)rung;
 }
 
+void* ponyint_pool_base(void* p)
+{
+  (void)p;
+  return NULL;
+}
+
+bool ponyint_pool_size_in_arena(size_t size)
+{
+  (void)size;
+  return false;
+}
+
 void ponyint_pool_drain()
 {
 }

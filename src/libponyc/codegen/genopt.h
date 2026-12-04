@@ -40,6 +40,16 @@ bool target_is_littleendian(char* triple);
 // LLVM labels a runtime built on an x86-64 or arm64 musl host as gnu.
 bool target_runtime_matches(const char* runtime, const char* target);
 
+// The section the compiler puts its constant objects in for this target's
+// object format, or NULL if it has none. The runtime doesn't trace objects in
+// it.
+const char* target_constant_section(char* triple);
+
+// The section the compiler puts its type descriptors in for this target's
+// object format, or NULL if it has none. The runtime uses it to tell a
+// descriptor from other constants.
+const char* target_descriptor_section(char* triple);
+
 // Target introspection shared by the executable linker (genexe) and the C
 // shim compiler (gencshim). They take pass_opt_t rather than the target_is_*
 // family's bare triple because system_triple also needs the interned-string

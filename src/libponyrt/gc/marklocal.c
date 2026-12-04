@@ -1,5 +1,6 @@
 #include "marklocal.h"
 #include "gc.h"
+#include "sections.h"
 #include "frames.h"
 #include "../actor/actor.h"
 #include "../mem/pagemap.h"
@@ -114,8 +115,16 @@ static bool queue_object(pony_ctx_t* ctx, void* p, pony_type_t* type, int mode)
 
   pony_actor_t* owner = NULL;
   chunk_t* chunk = ponyint_pagemap_get(p, &owner);
-  if(owner != ctx->current)
+
+  // Only memory with no heap chunk can be in the constant section, so memory in
+  // a heap chunk needs no check.
+  if(chunk == NULL)
+  {
+    if(ponyint_in_const_section(p))
+      return false;
+  } else if(owner != ctx->current) {
     chunk = NULL;
+  }
 
   bool recurse = mode != PONY_TRACE_OPAQUE && type != NULL &&
     type->trace != NULL;
@@ -222,6 +231,9 @@ static PONY_NOINLINE pony_ctx_t* begin_mark(pony_ctx_t* scheduler_ctx,
   mark->ctx.current = actor;
   mark->ctx.trace_actor = trace_actor;
   mark->ctx.trace_object = trace_object;
+  // The local mark records each visit by address and type, so a routed type
+  // needs no separate function.
+  mark->ctx.trace_routed = trace_object;
 
   if(!ponyint_gc_trace_frames(&mark->ctx, frame))
   {
@@ -367,7 +379,7 @@ PONY_API bool ponyint_gc_finish(pony_ctx_t* trace_ctx)
       if(ref->chunk == NULL)
         continue;
       if(ref->type != NULL)
-        ponyint_heap_mark(ref->chunk, ref->address);
+        ponyint_heap_mark_plain(ref->chunk, ref->address);
       else
         ponyint_heap_mark_shallow(ref->chunk, ref->address);
     }

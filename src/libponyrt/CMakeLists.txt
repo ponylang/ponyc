@@ -20,6 +20,7 @@ set(_c_src
     gc/delta.c
     gc/gc.c
     gc/frames.c
+    gc/sections.c
     gc/marklocal.c
     gc/objectmap.c
     gc/trace.c

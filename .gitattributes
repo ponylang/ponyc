@@ -8,6 +8,7 @@
 *.yml pony
 *.sh pony
 *.bash pony
+*.ld pony
 
 *.bat win
 *.diff pony

@@ -18,6 +18,13 @@ class Pair
   fun sum(): U64 =>
     a + b
 
+struct Shared
+  embed first: Foo = Foo(1)
+  let m: U64
+
+  new create(m': U64) =>
+    m = m'
+
 class Holder
   let data: Array[U8]
 
@@ -30,6 +37,7 @@ actor Main
     env.out.print(_make(n).size().string())
     env.out.print(_one(n.u64()).n.string())
     env.out.print(_escape(n.u64()).sum().string())
+    env.out.print(_shared(n.u64()).m.string())
     env.out.print(Holder(n).data.size().string())
     env.out.print(_ffi().string())
     env.out.print(_pure(n.u64()).string())
@@ -42,6 +50,9 @@ actor Main
 
   fun \noalloc\ _escape(x: U64): Pair =>
     Pair(x, 2)
+
+  fun \noalloc\ _shared(x: U64): Shared =>
+    Shared(x)
 
   fun \noalloc\ _ffi(): I32 =>
     _pid()

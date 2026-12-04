@@ -28,6 +28,29 @@ typedef struct gc_t
 
 DECLARE_STACK(ponyint_gcstack, gcstack_t, void);
 
+typedef struct gc_visit_t
+{
+  void* address;
+  pony_type_t* type;
+} gc_visit_t;
+
+// An open-addressing set of the (address, type) visits a mark recorded. It
+// stores flat pairs with no allocation per entry and is emptied at the end of
+// every mark, which the runtime's generic hashmap doesn't fit.
+typedef struct gc_visitset_t
+{
+  gc_visit_t* slots;
+  size_t count;
+  size_t capacity;
+} gc_visitset_t;
+
+// Forgets the visits a mark recorded, and releases the storage when the mark
+// used little of it.
+void ponyint_gc_end_visits(pony_ctx_t* ctx);
+
+// Releases the storage for recorded visits.
+void ponyint_gc_free_visits(pony_ctx_t* ctx);
+
 void ponyint_gc_sendobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
   int mutability);
 
@@ -35,6 +58,17 @@ void ponyint_gc_recvobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
   int mutability);
 
 void ponyint_gc_markobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
+  int mutability);
+
+// Send, receive and mark functions for a type that can share an address with an
+// object of another type (PONY_EMBED_ROUTED).
+void ponyint_gc_sendrouted(pony_ctx_t* ctx, void* p, pony_type_t* t,
+  int mutability);
+
+void ponyint_gc_recvrouted(pony_ctx_t* ctx, void* p, pony_type_t* t,
+  int mutability);
+
+void ponyint_gc_markrouted(pony_ctx_t* ctx, void* p, pony_type_t* t,
   int mutability);
 
 void ponyint_gc_sendactor(pony_ctx_t* ctx, pony_actor_t* actor);

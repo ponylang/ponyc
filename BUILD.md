@@ -483,6 +483,10 @@ cmake --preset release -DPONY_USES=reach_instrument
 cmake --build --preset release
 ```
 
+## Linker for the runtime tests
+
+On ELF platforms, `libponyrt.tests` links with the linker script `src/libponyrt/gc/pony_sections.ld`, the same script ponyc writes when it links a program. GNU ld and lld accept it. gold doesn't support its `INSERT` command and mold doesn't support its `SECTIONS` command. With either of them as the host linker, the build links the runtime tests without the script, and the tests that check the sections it marks skip.
+
 ## Compiler Development
 
 To ease development and support LSP tools like [clangd](https://clangd.llvm.org), create a `compile_commands.json` file with the following steps:

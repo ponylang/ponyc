@@ -80,6 +80,21 @@ void ponyint_pool_thread_cleanup();
  */
 void ponyint_pool_suspend_flush();
 
+/* The start of the pool allocation that contains p, or NULL if p is not in
+ * an allocation from an arena: memory from elsewhere, an allocation too large
+ * for an arena, or an arena unit that holds no allocation. p must point into a
+ * live allocation or outside the pool. With a pointer into freed pool memory
+ * the call can give any answer, or fault where a released arena's memory is
+ * decommitted. The memalign backend has no arenas and always returns NULL.
+ */
+void* ponyint_pool_base(void* p);
+
+/* Whether ponyint_pool_alloc_size puts an allocation of this size in an arena,
+ * so that ponyint_pool_base finds its start. Always false for the memalign
+ * backend.
+ */
+bool ponyint_pool_size_in_arena(size_t size);
+
 void ponyint_pool_drain();
 
 /* return_idle gives up this thread's held-but-free memory: the arena backend

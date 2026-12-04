@@ -60,7 +60,7 @@ TEST(Heap, Init)
   );
 #endif
 
-  ponyint_heap_mark(chunk, p);
+  ponyint_heap_mark_plain(chunk, p);
 
   ponyint_heap_endgc(&heap, 0
 #ifdef USE_RUNTIMESTATS

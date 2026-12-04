@@ -5,7 +5,10 @@
 #include "../sched/scheduler.h"
 #include "../sched/cpu.h"
 #include "../mem/pool.h"
+#include "../mem/pagemap.h"
 #include "../gc/cycle.h"
+#include "../gc/sections.h"
+#include "../gc/embedflags.h"
 #include "../gc/trace.h"
 #include "../tracing/tracing.h"
 #include "ponyassert.h"
@@ -801,6 +804,48 @@ bool ponyint_actor_run(pony_ctx_t* ctx, pony_actor_t* actor)
   return !ponyint_messageq_markempty(&actor->q);
 }
 
+// Whether the actors of an actor type with an embedded field need the pagemap
+// for their lookup whatever their size, because ponyint_actor_in_pool can't
+// find them: the memalign pool can't find an allocation's start, and the arena
+// pool needs the type's descriptor in the descriptor section.
+static bool lookup_needs_pagemap(pony_type_t* type)
+{
+  if((type->embed_flags & PONY_EMBED_ACTOR_LOOKUP) == 0)
+    return false;
+
+#ifdef POOL_USE_ARENA
+  return !ponyint_desc_section_holds(type);
+#else
+  return true;
+#endif
+}
+
+// An actor recorded in the pagemap is given at least a whole pagemap entry, so
+// no other allocation shares it.
+static size_t actor_request_size(pony_type_t* type)
+{
+  if(lookup_needs_pagemap(type) && (type->size < POOL_ALIGN))
+    return POOL_ALIGN;
+
+  return type->size;
+}
+
+// The size of the pool block that holds an actor of this type.
+static size_t actor_pool_size(pony_type_t* type)
+{
+  return ponyint_pool_used_size(actor_request_size(type));
+}
+
+// Whether an actor of this type has its allocation recorded in the pagemap.
+static bool actors_of_type_in_pagemap(pony_type_t* type)
+{
+  if((type->embed_flags & PONY_EMBED_ACTOR_LOOKUP) == 0)
+    return false;
+
+  return lookup_needs_pagemap(type) ||
+    !ponyint_pool_size_in_arena(actor_request_size(type));
+}
+
 void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
 {
   pony_assert(has_sync_flag(actor, ACTOR_SYNC_FLAG_PENDINGDESTROY));
@@ -827,7 +872,7 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
 #ifdef USE_RUNTIMESTATS
   pony_ctx_t* ctx = pony_ctx();
   ctx->schedulerstats.mem_used_actors -= actor->type->size;
-  ctx->schedulerstats.mem_allocated_actors -= ponyint_pool_used_size(actor->type->size);
+  ctx->schedulerstats.mem_allocated_actors -= ponyint_actor_alloc_size(actor);
   ctx->schedulerstats.destroyed_actors_counter++;
   if (ponyint_sched_print_stats())
     print_actor_stats(actor);
@@ -836,8 +881,18 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
   (void)reason;
   TRACING_ACTOR_DESTROYED(actor, reason);
 
+  size_t request_size = actor_request_size(actor->type);
+
+  // Forget the actor's pagemap entries before its memory can be reused.
+  if(actors_of_type_in_pagemap(actor->type))
+    ponyint_pagemap_set_bulk(actor, NULL, NULL, actor_pool_size(actor->type));
+
+  // ponyint_actor_in_pool treats a pool block whose first word is an actor
+  // descriptor as an actor, so clear the descriptor before the block is freed.
+  actor->type = NULL;
+
   // Free variable sized actors correctly.
-  ponyint_pool_free_size(actor->type->size, actor);
+  ponyint_pool_free_size(request_size, actor);
 }
 
 gc_t* ponyint_actor_gc(pony_actor_t* actor)
@@ -903,15 +958,42 @@ bool ponyint_actor_getnoblock()
   return actor_noblock;
 }
 
+pony_actor_t* ponyint_actor_in_pool(void* p)
+{
+  void* base = ponyint_pool_base(p);
+
+  if(base != NULL)
+  {
+    // The block may not be an actor: FFI code can pass pool memory to Pony,
+    // and a freed actor's block can be handed out again (ponyint_actor_destroy
+    // clears its descriptor word). These checks reject a freed block; actor.h
+    // says which pool memory from C they accept.
+    pony_type_t* t = *(pony_type_t**)base;
+
+    if((((uintptr_t)t % sizeof(void*)) == 0) &&
+      ponyint_desc_section_holds(t) &&
+      (t->dispatch != NULL) &&
+      ((t->embed_flags & PONY_EMBED_ACTOR_LOOKUP) != 0) &&
+      ((char*)p < ((char*)base + t->size)))
+      return (pony_actor_t*)base;
+  }
+
+  return NULL;
+}
+
 PONY_API pony_actor_t* pony_create(pony_ctx_t* ctx, pony_type_t* type,
   bool orphaned)
 {
   pony_assert(type != NULL);
 
   // allocate variable sized actors correctly
-  pony_actor_t* actor = (pony_actor_t*)ponyint_pool_alloc_size(type->size);
+  size_t request_size = actor_request_size(type);
+  pony_actor_t* actor = (pony_actor_t*)ponyint_pool_alloc_size(request_size);
   memset(actor, 0, type->size);
   actor->type = type;
+
+  if(actors_of_type_in_pagemap(type))
+    ponyint_pagemap_set_bulk(actor, NULL, actor, actor_pool_size(type));
 
 #ifdef USE_SYSTEMATIC_TESTING
   // Assign a stable, monotonic creation-order id (ids start at 1; 0 is never a
@@ -924,7 +1006,7 @@ PONY_API pony_actor_t* pony_create(pony_ctx_t* ctx, pony_type_t* type,
 
 #ifdef USE_RUNTIMESTATS
   ctx->schedulerstats.mem_used_actors += type->size;
-  ctx->schedulerstats.mem_allocated_actors += ponyint_pool_used_size(type->size);
+  ctx->schedulerstats.mem_allocated_actors += ponyint_actor_alloc_size(actor);
   ctx->schedulerstats.created_actors_counter++;
 #endif
 
@@ -1157,12 +1239,12 @@ void ponyint_sendi_inject(pony_actor_t* to, uint32_t id, intptr_t i)
   ponyint_sendv_inject(to, &m->msg);
 }
 
-// HeapToStack (libponylto) matches pony_alloc and pony_alloc_small by name
-// at call sites to promote heap allocations to the stack. With -O2 bitcode
-// the CGSCC inliner would inline these before HeapToStack runs, removing the
-// call sites HeapToStack needs. noinline preserves them through the inliner;
-// InlineRemainingAllocPass (plugin.cc) strips it afterward and inlines the
-// surviving calls.
+// HeapToStack (libponylto) matches pony_alloc, pony_alloc_small and
+// pony_alloc_small_shared_start by name at call sites to promote heap
+// allocations to the stack. With -O2 bitcode the CGSCC inliner would inline
+// these before HeapToStack runs, removing the call sites HeapToStack needs.
+// noinline preserves them through the inliner; InlineRemainingAllocPass
+// (plugin.cc) strips it afterward and inlines the surviving calls.
 PONY_API PONY_NOINLINE
 void* pony_alloc(pony_ctx_t* ctx, size_t size)
 {
@@ -1187,6 +1269,23 @@ PONY_API void* pony_alloc_large(pony_ctx_t* ctx, size_t size)
 
   return ponyint_heap_alloc_large(ctx->current, &ctx->current->heap, size,
     TRACK_NO_FINALISERS);
+}
+
+PONY_API PONY_NOINLINE
+void* pony_alloc_small_shared_start(pony_ctx_t* ctx, uint32_t sizeclass)
+{
+  pony_assert(ctx->current != NULL);
+
+  return ponyint_heap_alloc_small_shared_start(ctx->current,
+    &ctx->current->heap, sizeclass);
+}
+
+PONY_API void* pony_alloc_large_shared_start(pony_ctx_t* ctx, size_t size)
+{
+  pony_assert(ctx->current != NULL);
+
+  return ponyint_heap_alloc_large_shared_start(ctx->current,
+    &ctx->current->heap, size);
 }
 
 PONY_API void* pony_realloc(pony_ctx_t* ctx, void* p, size_t size, size_t copy)
@@ -1284,7 +1383,7 @@ size_t ponyint_actor_mem_size(pony_actor_t* actor)
 
 size_t ponyint_actor_alloc_size(pony_actor_t* actor)
 {
-  return ponyint_pool_used_size(actor->type->size);
+  return actor_pool_size(actor->type);
 }
 
 size_t ponyint_actor_total_mem_size(pony_actor_t* actor)
@@ -1313,7 +1412,7 @@ size_t ponyint_actor_total_alloc_size(pony_actor_t* actor)
       // allocation for actor struct size (maybe this shouldn't be counted to
       // avoid double counting since it is counted as part of the scheduler
       // thread mem allocated?)
-      ponyint_pool_used_size(actor->type->size)
+      ponyint_actor_alloc_size(actor)
       // cycle detector memory allocated (or 0 if not cycle detector)
     + ( ponyint_is_cycle(actor) ? ponyint_cycle_alloc_size() : 0)
       // actor heap memory allocated
