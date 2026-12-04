@@ -144,6 +144,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a compiler crash, a hang, and a rejected valid program with type aliases ([PR #7080](https://github.com/ponylang/ponyc/pull/7080))
 - Fix match patterns that are sequences of more than one expression ([PR #7081](https://github.com/ponylang/ponyc/pull/7081))
 - Only accept a tuple as `Any` when each of its elements is ([PR #7084](https://github.com/ponylang/ponyc/pull/7084))
+- Fix compiler crash on `as` with a tuple of only `_` ([PR #7086](https://github.com/ponylang/ponyc/pull/7086))
 
 ### Added
 
