@@ -2224,3 +2224,7 @@ end
 
 A match with one case that is a sequence ending in `true` and another that is a sequence ending in `false` used to fail with "match contains unreachable cases". It now compiles.
 
+## Update to LLVM 23.1.7
+
+We've updated the LLVM version used to build Pony from 23.1.3 to 23.1.7.
+
