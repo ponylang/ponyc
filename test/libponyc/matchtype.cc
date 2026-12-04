@@ -3061,3 +3061,63 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowConstraintReject)
     is_matchtype(type_of("cell_this_a"), type_of("cell_this_wrap_b"),
       NULL, &opt));
 }
+
+
+TEST_F(MatchTypeTest, TupleWithNosupertypeElementRejectedFromTopType)
+{
+  // A tuple can come out of a top type only if each element can. A
+  // \nosupertype\ type can't be a subtype of Any, so the tuple pattern can
+  // never match.
+  const char* src =
+    "class \\nosupertype\\ N\n"
+    "struct S\n"
+
+    "interface Test\n"
+    "  fun z(any: Any val, any_tag: Any tag, n_u32: (N val, U32 val),\n"
+    "    s_u32: (String val, U32 val), st_n: (S val, N val),\n"
+    "    rf_n: (String ref, N ref))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("any"), type_of("n_u32"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("any"), type_of("s_u32"), NULL, &opt));
+
+  // The element that can never match decides the result, even when an earlier
+  // element would give a descriptor or capability denial.
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("any"), type_of("st_n"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("any_tag"), type_of("rf_n"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgTupleTopType)
+{
+  // A tuple type argument could equal a type parameter constrained by a top
+  // type only if each of its elements could be a subtype of that top type.
+  const char* src =
+    "class \\nosupertype\\ N\n"
+    "class val Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[X: Any val, Y: (Any val | None), A]\n"
+    "    (box_x: Box[X], box_y: Box[Y], box_a_u32: Box[(A, U32)],\n"
+    "     box_n_a: Box[(N val, A)], box_u32_a_u32: Box[(U32, (A, U32))])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_x"), type_of("box_a_u32"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_x"), type_of("box_n_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_x"), type_of("box_u32_a_u32"), NULL, &opt));
+
+  // A union constraint that holds the top type.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_y"), type_of("box_a_u32"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_y"), type_of("box_n_a"), NULL, &opt));
+}

@@ -1,0 +1,3 @@
+main.pony:6:20: right side must be a subtype of left side
+    main.pony:6:24: (@{(U32): U32} val, U32 val^) is not a subtype of Any val^: the element @{(U32): U32} val is not a subtype of Any val^
+    main.pony:5:13: @{(U32): U32} val is not a subtype of Any val^: their bareness differ
