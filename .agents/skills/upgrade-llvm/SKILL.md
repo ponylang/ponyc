@@ -65,7 +65,7 @@ git -C lib/llvm/src checkout llvmorg-XX.Y.Z
 submodule, including a patch you rebased by hand. Save that work outside the
 tree first.
 
-### 3. Update `LLVM_DESIRED_HASH`
+### 3. Update the LLVM revision and Nix source hash
 
 Get the new commit hash:
 
@@ -74,6 +74,17 @@ git -C lib/llvm/src rev-parse HEAD
 ```
 
 Set `LLVM_DESIRED_HASH` in `lib/CMakeLists.txt` to this value.
+
+The Nix package reads that revision from CMake and fetches its own copy of
+LLVM. Compute the hash of the unpacked GitHub source tree for the new revision:
+
+```bash
+revision=$(git -C lib/llvm/src rev-parse HEAD)
+nix --extra-experimental-features nix-command store prefetch-file --unpack --json \
+  "https://github.com/llvm/llvm-project/archive/${revision}.tar.gz"
+```
+
+Set `hash` in the `llvm` block of `nix/sources.nix` to the `hash` from the JSON output.
 
 ### 4. Check the patches
 
@@ -106,7 +117,7 @@ git -C lib/llvm/src apply --reverse --check -p 1 --ignore-whitespace \
 ### 5. Commit the submodule pointer
 
 ```bash
-git add lib/llvm/src lib/CMakeLists.txt
+git add lib/llvm/src lib/CMakeLists.txt nix/sources.nix
 git commit -m "Upgrade LLVM AA.B.C -> XX.Y.Z"
 ```
 
@@ -159,6 +170,10 @@ This is narrower than what the PR will run: CI runs `ci-core` in both debug and
 release on Linux, macOS, and Windows, and separately builds and runs
 `pony-compiler-tests`. A failure that only shows up in one config, or on one
 platform, will not appear here.
+
+The Nix package has a separate [build and installed-tool check](../../../BUILD.md#nix-and-nixos).
+To run it on the upgrade branch in CI, dispatch the `Nix package` workflow with
+the branch as its `ref` input.
 
 To reproduce a tier-3 BSD or i386 failure, the `create-dragonfly-dev-env`,
 `create-freebsd-dev-env`, `create-openbsd-dev-env`, and `create-i386-dev-env`
@@ -299,6 +314,7 @@ is removed. Re-check this table against the new headers as part of the upgrade.
 ## Files typically modified
 
 - `lib/CMakeLists.txt` — `LLVM_DESIRED_HASH`, `PATCHES_DESIRED_HASH`
+- `nix/sources.nix` — hash of the unpacked LLVM source tree
 - `lib/llvm/patches/` — patch files, added or removed
 - `.release-notes/` — the release note
 - `src/libponyc/codegen/genoperator.c` — constant expression replacements

@@ -9,7 +9,7 @@ in {
     owner = "llvm";
     repo = "llvm-project";
     rev = revision;
-    hash = "sha256-+e5YvYEbCvvEQbLVIQP5hwPp4tEk6EB270bSEMKv0t4=";
+    hash = "sha256-ludWHa9zIF44LOKUfviLpsiYQ19V+EUH9Q2qDhD4KXk=";
   };
   benchmark = pkgs.fetchurl {
     url = "https://github.com/google/benchmark/archive/v1.9.5.tar.gz";
