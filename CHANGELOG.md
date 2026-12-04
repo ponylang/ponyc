@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `DoNotOptimise.observe` not keeping writes ([PR #7099](https://github.com/ponylang/ponyc/pull/7099))
 - Fix ponyc merging runtime bitcode built for another target ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
 - Fix macOS programs built for a darwin target triple ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
 - Fix object literals and lambdas that use consumed variables or variables with no value ([PR #7029](https://github.com/ponylang/ponyc/pull/7029))
