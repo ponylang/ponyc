@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <string>
 #include <platform.h>
 #include <ast/astbuild.h>
 #include <type/alias.h>
@@ -3120,4 +3121,317 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTupleTopType)
     is_matchtype(type_of("box_y"), type_of("box_a_u32"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("box_y"), type_of("box_n_a"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgNominalWithTypeParamVsInterface)
+{
+  // Whether Bar[A] provides an interface can depend on how A reifies, so it
+  // could equal a type parameter constrained by that interface. No
+  // reification of A makes Wrap[A] a subtype of the primitive constraint U32.
+  const char* src =
+    "interface HasM\n"
+    "  fun m(): U32 ?\n"
+    "class Bar[T]\n"
+    "  fun m(): T ? => error\n"
+    "class Wrap[T]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[X: HasM, Y: U32, A]\n"
+    "    (box_x: Box[X], box_y: Box[Y], box_bar_a: Box[Bar[A]],\n"
+    "     box_wrap_a: Box[Wrap[A]])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_x"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_y"), type_of("box_wrap_a"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgNominalWithTypeParamVsConstraint)
+{
+  // Bar[A] could be a subtype of a trait its class provides, of Bar with type
+  // arguments A could unify with, and of an interface. A union constraint
+  // needs one such member and an intersection needs every member.
+  const char* src =
+    "interface HasM\n"
+    "  fun m(): U32 ?\n"
+    "interface HasN\n"
+    "  fun n(): U32 ?\n"
+    "trait Tr[T]\n"
+    "trait Tr2[T] is Tr[T]\n"
+    "class Bar[T] is Tr2[T]\n"
+    "  fun m(): T ? => error\n"
+    "  fun n(): T ? => error\n"
+    "class Bar2[T]\n"
+    "class Swap[T, U] is Tr[U]\n"
+    "class Wrap[T]\n"
+    "class Box[T]\n"
+    "type HM is HasM\n"
+    "type WU is Wrap[U32]\n"
+
+    "interface Test\n"
+    "  fun z[Xt: Tr[U32], Xb: Bar[U32], Xi: (HasM & HasN), Xu: (HasM | HasN),\n"
+    "    Xm: HasM, Xiw: (HasM & Wrap[U32]), Xuw: (Wrap[U32] | HasM),\n"
+    "    Xua: (HM | U8), Xun: (Wrap[U32] | U8), Xwa: (WU | U8), Y: HasN,\n"
+    "    Xy: (Y & HasM), Z, Xz: (Z | Wrap[U32]), W: Wrap[U32], Xw: (W | U8),\n"
+    "    A]\n"
+    "    (box_xt: Box[Xt], box_xb: Box[Xb], box_xi: Box[Xi], box_xu: Box[Xu],\n"
+    "     box_xm: Box[Xm], box_xiw: Box[Xiw], box_xuw: Box[Xuw],\n"
+    "     box_xun: Box[Xun], box_xwa: Box[Xwa], box_xy: Box[Xy],\n"
+    "     box_xz: Box[Xz], box_xw: Box[Xw],\n"
+    "     box_swap_wrap_u32: Box[Swap[Wrap[A], U32]],\n"
+    "     box_swap_u32_wrap: Box[Swap[U32, Wrap[A]]],\n"
+    "     box_xua: Box[Xua], box_bar_a: Box[Bar[A]],\n"
+    "     box_wrap_a: Box[Wrap[A]], box_bar_wrap_a: Box[Bar[Wrap[A]]],\n"
+    "     box_bar2_a: Box[Bar2[A]], box_tr_a: Box[Tr[A]],\n"
+    "     box_tr_wrap_a: Box[Tr[Wrap[A]]])";
+
+  TEST_COMPILE(src);
+
+  // A trait the class provides through another trait, and one it doesn't.
+  // Bar[Wrap[A]] provides only Tr[Wrap[A]], which can never be Tr[U32].
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xt"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xt"), type_of("box_bar_wrap_a"), NULL, &opt));
+
+  // Swap[T, U] provides Tr[U], so only its second type argument meets Tr's.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xt"), type_of("box_swap_wrap_u32"), NULL,
+      &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xt"), type_of("box_swap_u32_wrap"), NULL,
+      &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xt"), type_of("box_wrap_a"), NULL, &opt));
+
+  // The same trait or class, with type arguments that could and couldn't
+  // unify, and a different class.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xt"), type_of("box_tr_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xt"), type_of("box_tr_wrap_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xb"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xb"), type_of("box_bar_wrap_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xb"), type_of("box_wrap_a"), NULL, &opt));
+
+  // Intersections need every member; unions need one.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xi"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xiw"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xu"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xuw"), type_of("box_bar_a"), NULL, &opt));
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xun"), type_of("box_bar_a"), NULL, &opt));
+
+  // A type alias inside a union constraint.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xua"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xwa"), type_of("box_bar_a"), NULL, &opt));
+
+  // A type parameter inside the constraint is replaced by its own
+  // constraint.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xy"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xz"), type_of("box_bar_a"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_xw"), type_of("box_bar_a"), NULL, &opt));
+
+  // Against an interface constraint, a nominal type with a type parameter is
+  // accepted without checking the interface's methods, even when no
+  // reification provides them. The runtime check then never matches.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_xm"), type_of("box_bar2_a"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgUnconstrainedIntersectionArm)
+{
+  // An unconstrained type parameter arm admits any type. A constrained arm
+  // admits only what its constraint does.
+  const char* src =
+    "interface Empty\n"
+    "class C\n"
+    "class D\n"
+    "class Box[T]\n"
+
+    "interface HasM\n"
+    "  fun m(): U32 ?\n"
+    "class Bar[T]\n"
+    "  fun m(): T ? => error\n"
+
+    "interface Test\n"
+    "  fun z[A, B: D, X: HasM, T]\n"
+    "    (box_c: Box[C], box_a_empty: Box[(A & Empty)],\n"
+    "     box_b_empty: Box[(B & Empty)], box_a_hasm: Box[(A & HasM)],\n"
+    "     box_bar_t: Box[Bar[T]], box_x_empty: Box[(X & Empty)])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_c"), type_of("box_a_empty"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_c"), type_of("box_b_empty"), NULL, &opt));
+
+  // The unconstrained arm admits C, but the HasM arm doesn't.
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_c"), type_of("box_a_hasm"), NULL, &opt));
+
+  // A constrained arm admits a type that could be a subtype of its
+  // constraint.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_bar_t"), type_of("box_x_empty"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgIntersectionArmVsTypeParamOperand)
+{
+  // With B = U32 and A = Bar[U32], Bar[B] inhabits (A & Tr[U32]).
+  const char* src =
+    "trait Tr[T]\n"
+    "class Bar[T] is Tr[T]\n"
+    "class Wrap[T]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[A, B]\n"
+    "    (box_bar_b: Box[Bar[B]], box_wrap_b: Box[Wrap[B]],\n"
+    "     box_a_tr: Box[(A & Tr[U32])])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_bar_b"), type_of("box_a_tr"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_wrap_b"), type_of("box_a_tr"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughBinding)
+{
+  // A binds to Bar[B] and then B to Bar[A], which needs an infinite type. The
+  // occurs check looks through A's binding, so this rejects instead of
+  // recursing without end. Looking through a binding that has no cycle still
+  // accepts.
+  const char* src =
+    "class Bar[T]\n"
+    "class Foo[P, Q, R]\n"
+
+    "interface Test\n"
+    "  fun z[A, B, C]\n"
+    "    (operand: Foo[Bar[B], Bar[A], B], pattern: Foo[A, B, A],\n"
+    "     ok_operand: Foo[U8, Bar[B], Bar[U8]], ok_pattern: Foo[B, A, A],\n"
+    "     union_operand: Foo[(B | U8), (A | U8), Bar[A]],\n"
+    "     union_pattern: Foo[A, B, C],\n"
+    "     union_operand2: Foo[(B | U8), (A | U8), U16])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("operand"), type_of("pattern"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("ok_operand"), type_of("ok_pattern"), NULL, &opt));
+
+  // A and B reach each other through union arms. typeargs_could_unify doesn't
+  // bind the type parameter that would close the cycle, so both checks end.
+  // With A bound to (B | U8), A can never equal U16.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("union_operand"), type_of("union_pattern"), NULL,
+      &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("union_operand2"), type_of("pattern"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgSelfReferentialConstraint)
+{
+  // Checking Node[Y] against X's constraint unifies Y with Node[X], which
+  // checks Node[X] against Y's constraint, and so on. Past a fixed depth the
+  // check returns true, which leaves the decision to the runtime check.
+  const char* src =
+    "class Node[T]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[X: Node[Node[X]], Y: Node[Node[Y]]]\n"
+    "    (box_x: Box[X], box_node_y: Box[Node[Y]])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_x"), type_of("box_node_y"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgSelfReferentialIntersectionConstraint)
+{
+  // Each intersection member recurses like the single constraint above, so
+  // the work grows with every level. The check stops after a fixed number of
+  // calls and leaves the decision to the runtime check.
+  const char* src =
+    "class Node[T]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[\n"
+    "    X: (Node[Node[X]] & Node[Node[X]] & Node[Node[X]]),\n"
+    "    Y: (Node[Node[Y]] & Node[Node[Y]] & Node[Node[Y]])]\n"
+    "    (box_x: Box[X], box_node_y: Box[Node[Y]])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_x"), type_of("box_node_y"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughSharedBindings)
+{
+  // Each Ai binds to (A(i-1) | Bar[A(i-1), A(i-1), A(i-1)]), so the bindings
+  // share their type parameters, and the walk reaches each one both inside
+  // and outside a nominal. The occurs check walks each binding once. Without
+  // that, the walk at position n visits about 3^n nodes and this test
+  // doesn't finish.
+  const size_t n = 100;
+  std::string params;
+  std::string pattern = "U8";
+
+  for(size_t i = 1; i <= n; i++)
+  {
+    if(i > 1)
+    {
+      params += ", ";
+      std::string prev = "A" + std::to_string(i - 1);
+      pattern += ", (" + prev + " | Bar[" + prev + ", " + prev + ", " + prev +
+        "])";
+    }
+
+    params += "A" + std::to_string(i);
+  }
+
+  std::string src =
+    "class Bar[Q0, Q1, Q2]\n"
+    "class Foo[" + params + "]\n"
+
+    "interface Test\n"
+    "  fun z[" + params + "]\n"
+    "    (operand: Foo[" + params + "], pattern: Foo[" + pattern + "])";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("operand"), type_of("pattern"), NULL, &opt));
 }

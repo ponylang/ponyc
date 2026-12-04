@@ -10,6 +10,7 @@
 #include "alias.h"
 #include "../ast/astbuild.h"
 #include "../../libponyrt/mem/pool.h"
+#include <string.h>
 
 // Substitution tracked across a single match_typeargs_pairwise walk. When
 // the same type parameter appears in more than one position of the two
@@ -775,28 +776,55 @@ static bool contains_typeparam(ast_t* ast)
   return false;
 }
 
-// Does the type parameter identified by tp_def appear anywhere inside
-// other's structure, under a generative type constructor (a nominal,
-// a tuple, or an arrow)?
-//
-// A pair like A vs Wrap[A] cannot unify: no substitution for A satisfies
-// A = Wrap[A] without an infinite type. Direct occurrences in a union or
-// intersection arm do NOT count — A vs (A | U8) is satisfied by any
-// reification with U8 ⊆ A (e.g. A = (U8 | I32) makes (A | U8) = A).
-// under_wrapper becomes true when the walk descends into a generative
-// constructor. Canonicalizes each typeparamref def through typeparam_root
-// — a raw def pointer may be one layer in a chain built by
-// collect_type_params.
-static bool typeparam_occurs_in(ast_t* tp_def, ast_t* other,
-  bool under_wrapper)
+// The bindings the walk has already looked through, one byte per subst
+// entry: bit 1 for a walk with under_wrapper false, bit 2 for true. subst can
+// share a binding between several type parameters, and walking it again finds
+// nothing new, because the walk returns as soon as it finds tp_def. A walk
+// with under_wrapper true finds everything one with false would, so it covers
+// both.
+typedef struct
+{
+  uint8_t* seen;
+  size_t len;
+} occurs_visited_t;
+
+static bool occurs_seen(occurs_visited_t* v, size_t index, bool under_wrapper)
+{
+  uint8_t bit = under_wrapper ? 2 : 1;
+
+  if((v->seen[index] & (bit | 2)) != 0)
+    return true;
+
+  v->seen[index] |= bit;
+  return false;
+}
+
+static bool typeparam_occurs_in_walk(subst_t* subst, occurs_visited_t* v,
+  ast_t* tp_def, ast_t* other, bool under_wrapper)
 {
   if(ast_id(other) == TK_TYPEPARAMREF)
   {
-    if(!under_wrapper)
+    ast_t* other_def = typeparam_root((ast_t*)ast_data(other));
+
+    if(other_def == tp_def)
+      return under_wrapper;
+
+    if(subst == NULL)
       return false;
 
-    ast_t* other_def = typeparam_root((ast_t*)ast_data(other));
-    return other_def == tp_def;
+    for(size_t i = 0; i < subst->len; i++)
+    {
+      if(subst->entries[i].def != other_def)
+        continue;
+
+      if(occurs_seen(v, i, under_wrapper))
+        return false;
+
+      return typeparam_occurs_in_walk(subst, v, tp_def,
+        subst->entries[i].type, under_wrapper);
+    }
+
+    return false;
   }
 
   if(ast_id(other) == TK_TYPEALIASREF)
@@ -805,7 +833,8 @@ static bool typeparam_occurs_in(ast_t* tp_def, ast_t* other,
     if(unfolded == NULL)
       return false;
 
-    bool r = typeparam_occurs_in(tp_def, unfolded, under_wrapper);
+    bool r = typeparam_occurs_in_walk(subst, v, tp_def, unfolded,
+      under_wrapper);
     if(unfolded != other)
       ast_free_unattached(unfolded);
     return r;
@@ -818,13 +847,51 @@ static bool typeparam_occurs_in(ast_t* tp_def, ast_t* other,
   ast_t* child = ast_child(other);
   while(child != NULL)
   {
-    if(typeparam_occurs_in(tp_def, child, descend_wrapped))
+    if(typeparam_occurs_in_walk(subst, v, tp_def, child, descend_wrapped))
       return true;
 
     child = ast_sibling(child);
   }
 
   return false;
+}
+
+// Does the type parameter identified by tp_def appear anywhere inside
+// other's structure, under a generative type constructor (a nominal,
+// a tuple, or an arrow)?
+//
+// A pair like A vs Wrap[A] cannot unify: no substitution for A satisfies
+// A = Wrap[A] without an infinite type. Direct occurrences in a union or
+// intersection arm do NOT count — A vs (A | U8) is satisfied by any
+// reification with U8 ⊆ A (e.g. A = (U8 | I32) makes (A | U8) = A).
+// under_wrapper becomes true when the walk descends into a generative
+// constructor. Canonicalizes each typeparamref def through typeparam_root
+// — a raw def pointer may be one layer in a chain built by
+// collect_type_params. A type parameter that subst already binds is looked
+// through to its binding, so A vs Bar[B] with B bound to Bar[A] also counts.
+// The lookup through bindings ends because subst never holds a cycle:
+// typeargs_could_unify doesn't bind a type parameter that this walk, started
+// with under_wrapper set, finds anywhere in the other side.
+static bool typeparam_occurs_in(subst_t* subst, ast_t* tp_def, ast_t* other,
+  bool under_wrapper)
+{
+  occurs_visited_t visited;
+  visited.len = (subst != NULL) ? subst->len : 0;
+  visited.seen = NULL;
+
+  if(visited.len > 0)
+  {
+    visited.seen = (uint8_t*)ponyint_pool_alloc_size(visited.len);
+    memset(visited.seen, 0, visited.len);
+  }
+
+  bool r = typeparam_occurs_in_walk(subst, &visited, tp_def, other,
+    under_wrapper);
+
+  if(visited.seen != NULL)
+    ponyint_pool_free_size(visited.len, visited.seen);
+
+  return r;
 }
 
 static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
@@ -913,6 +980,176 @@ static bool constraints_could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
   return true;
 }
 
+static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
+  pass_opt_t* opt);
+
+// Could some reification of the type parameters in the nominal type sub make
+// it a subtype of super, ignoring capabilities?
+//   - An interface: true. Whether sub provides it can depend on how its type
+//     parameters reify.
+//   - The same entity with type arguments: true if each pair of type
+//     arguments could unify.
+//   - A trait with type arguments: true if a trait that sub's entity
+//     provides, reified with sub's type arguments, could be a subtype of it.
+//   - Another entity with type arguments: false.
+//   - A union needs one member that could, and an intersection needs every
+//     member.
+//   - A type alias is unfolded first, and a type parameter is replaced by its
+//     constraint. An unconstrained type parameter: true.
+// The same-entity case unifies in a fresh subst, so bindings made at other
+// type-argument positions don't constrain it.
+// Any other super, such as a class or trait with no type arguments, gets the
+// plain subtype check.
+static bool nominal_with_typeparams_could_be_subtype_impl(ast_t* sub,
+  ast_t* super, pass_opt_t* opt);
+
+// A self-referential constraint, such as X: Node[Node[X]], can make the
+// same-entity case recurse through typeargs_could_unify without end, and an
+// intersection of such constraints multiplies the work at each level. Past a
+// fixed depth, or a fixed number of calls for one outermost query, the answer
+// is true, which leaves the decision to the runtime check.
+#define COULD_BE_SUBTYPE_DEPTH_LIMIT 32
+#define COULD_BE_SUBTYPE_CALL_LIMIT 1024
+static __pony_thread_local size_t could_be_subtype_depth = 0;
+static __pony_thread_local size_t could_be_subtype_calls = 0;
+
+static bool nominal_with_typeparams_could_be_subtype(ast_t* sub,
+  ast_t* super, pass_opt_t* opt)
+{
+  if(could_be_subtype_depth == 0)
+    could_be_subtype_calls = 0;
+
+  if((could_be_subtype_depth >= COULD_BE_SUBTYPE_DEPTH_LIMIT) ||
+    (could_be_subtype_calls >= COULD_BE_SUBTYPE_CALL_LIMIT))
+    return true;
+
+  could_be_subtype_depth++;
+  could_be_subtype_calls++;
+  bool r = nominal_with_typeparams_could_be_subtype_impl(sub, super, opt);
+  could_be_subtype_depth--;
+  return r;
+}
+
+static bool nominal_with_typeparams_could_be_subtype_impl(ast_t* sub,
+  ast_t* super, pass_opt_t* opt)
+{
+  switch(ast_id(super))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* sub_def = (ast_t*)ast_data(sub);
+      ast_t* def = (ast_t*)ast_data(super);
+      ast_t* typeargs = ast_childidx(super, 2);
+
+      if((def == NULL) || (sub_def == NULL))
+        break;
+
+      if(ast_id(def) == TK_INTERFACE)
+        return true;
+
+      if(ast_id(typeargs) == TK_NONE)
+        break;
+
+      if(sub_def != def)
+      {
+        if(ast_id(def) != TK_TRAIT)
+          return false;
+
+        // Reify each trait sub's entity provides with sub's type arguments,
+        // and check that trait against super.
+        AST_GET_CHILDREN(sub_def, sub_id, sub_typeparams, sub_cap,
+          sub_provides);
+        ast_t* sub_typeargs = ast_childidx(sub, 2);
+
+        for(ast_t* p = ast_child(sub_provides); p != NULL;
+          p = ast_sibling(p))
+        {
+          if(ast_id(p) != TK_NOMINAL)
+            continue;
+
+          ast_t* r = reify(p, sub_typeparams, sub_typeargs, opt, true);
+          if(r == NULL)
+            continue;
+
+          bool ok = nominal_with_typeparams_could_be_subtype(r, super, opt);
+          if(r != p)
+            ast_free_unattached(r);
+
+          if(ok)
+            return true;
+        }
+
+        return false;
+      }
+
+      subst_t subst;
+      subst_init(&subst);
+      bool ok = true;
+      ast_t* a = ast_child(ast_childidx(sub, 2));
+      ast_t* b = ast_child(typeargs);
+
+      while(ok && (a != NULL) && (b != NULL))
+      {
+        ok = typeargs_could_unify(&subst, a, b, opt);
+        a = ast_sibling(a);
+        b = ast_sibling(b);
+      }
+
+      subst_free(&subst);
+      return ok;
+    }
+
+    case TK_UNIONTYPE:
+      for(ast_t* member = ast_child(super);
+        member != NULL;
+        member = ast_sibling(member))
+      {
+        if(nominal_with_typeparams_could_be_subtype(sub, member, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* member = ast_child(super);
+        member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!nominal_with_typeparams_could_be_subtype(sub, member, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(super);
+      if(unfolded == NULL)
+        return false;
+
+      bool r = nominal_with_typeparams_could_be_subtype(sub, unfolded, opt);
+      if(unfolded != super)
+        ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* upper = typeparam_upper(super);
+      if(upper == NULL)
+        return true;
+
+      bool r = nominal_with_typeparams_could_be_subtype(sub, upper, opt);
+      ast_free_unattached(upper);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return is_subtype_ignore_cap(sub, super, NULL, opt);
+}
+
 // Could some reification of the type parameters in sub make sub a subtype of
 // super, ignoring capabilities? A wrong true answer only leaves the decision
 // to the runtime check, so the cases below over-approximate.
@@ -921,15 +1158,17 @@ static bool constraints_could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
 //     super (see constraints_could_overlap). An unconstrained type parameter
 //     always could.
 //   - A union could only if each of its members could.
+//   - A nominal type that contains a type parameter: see
+//     nominal_with_typeparams_could_be_subtype.
 //   - An intersection or arrow that contains a type parameter anywhere
 //     could. The function returns true without checking its other members.
 //   - A tuple could be a subtype of a union if it could be a subtype of one of
 //     its members, and of a top type only if each of its elements could.
 //   - A type alias is unfolded first.
 //
-// Nominal types, and tuples against any other super, get a plain subtype
-// check, even when their type arguments contain type parameters. That check
-// can return false for a type that some reification would make a subtype.
+// A tuple against any other super gets a plain subtype check, even when its
+// elements contain type parameters. That check can return false for a type
+// that some reification would make a subtype.
 static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
   pass_opt_t* opt)
 {
@@ -958,6 +1197,11 @@ static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
 
       return true;
     }
+
+    case TK_NOMINAL:
+      if(contains_typeparam(sub))
+        return nominal_with_typeparams_could_be_subtype(sub, super, opt);
+      break;
 
     case TK_ISECTTYPE:
     case TK_ARROW:
@@ -1062,21 +1306,34 @@ static bool every_arm_could_unify(subst_t* subst, ast_t* compound, ast_t* other,
   return true;
 }
 
-// True if `other` is a subtype of every arm of `compound` (an
-// intersection). Used for intersection-vs-non-compound: an intersection
-// `(X & Y & ...)` could reify to a runtime type equal to `other` iff
-// `other` is an inhabitant, i.e. a subtype of every arm.
-// is_subtype_ignore_cap handles typeparam arms by checking against their
-// constraints, so a typeparam arm A accepts `other` iff `other` is
-// admitted by A's constraint.
-static bool other_is_subtype_of_every_arm(ast_t* compound, ast_t* other,
+// Could `other` satisfy the constraint of the type parameter tp? An
+// unconstrained tp admits every type.
+static bool could_satisfy_constraint(ast_t* other, ast_t* tp, pass_opt_t* opt)
+{
+  ast_t* upper = typeparam_upper(tp);
+  if(upper == NULL)
+    return true;
+
+  bool ok = could_be_subtype_ignore_cap(other, upper, opt);
+  ast_free_unattached(upper);
+  return ok;
+}
+
+// True if `other` could inhabit every arm of the intersection `compound`, so
+// the intersection could reify to `other`.
+static bool other_could_inhabit_every_arm(ast_t* compound, ast_t* other,
   pass_opt_t* opt)
 {
   ast_t* arm = ast_child(compound);
   while(arm != NULL)
   {
-    if(!is_subtype_ignore_cap(other, arm, NULL, opt))
+    if(ast_id(arm) == TK_TYPEPARAMREF)
+    {
+      if(!could_satisfy_constraint(other, arm, opt))
+        return false;
+    } else if(!could_be_subtype_ignore_cap(other, arm, opt)) {
       return false;
+    }
 
     arm = ast_sibling(arm);
   }
@@ -1110,8 +1367,8 @@ static bool other_is_subtype_of_every_arm(ast_t* compound, ast_t* other,
 //     to reify equal to W (union collapse).
 //   - Intersection vs non-compound: `(X & Y & ...) = W` requires W to be
 //     a subtype of every arm (so W inhabits the intersection). A
-//     typeparam arm accepts W iff W is admitted by the arm's constraint,
-//     which is_subtype_ignore_cap already models.
+//     typeparam arm accepts W if W could satisfy the arm's constraint
+//     (see other_could_inhabit_every_arm).
 //
 // Residual gap: a typeparam bound inside a compound arm doesn't constrain
 // positions outside the compound. Fully closing that requires backtracking
@@ -1171,7 +1428,7 @@ static bool compound_types_could_unify(subst_t* subst, ast_t* a, ast_t* b,
   if(ast_id(compound) == TK_UNIONTYPE)
     return every_arm_could_unify(subst, compound, other, opt);
 
-  return other_is_subtype_of_every_arm(compound, other, opt);
+  return other_could_inhabit_every_arm(compound, other, opt);
 }
 
 // Two single-method interfaces with different def pointers can still be
@@ -1314,11 +1571,14 @@ cleanup:
 //     reification, could satisfy the parameter's constraint, ignoring caps
 //     (see could_be_subtype_ignore_cap); an unconstrained parameter unifies
 //     with anything. The parameter's def must not appear inside a generative
-//     constructor on the other side (occurs check): no reification satisfies
-//     A = f(A) without an infinite type. Occurrences in a union or
-//     intersection arm are not generative — A vs (A | U8) can unify. If the
-//     parameter is already bound in subst, the recorded binding must in turn
-//     unify with the other side; on a miss we record the binding.
+//     constructor on the other side, looking through bindings already in
+//     subst (occurs check): no reification satisfies A = f(A) without an
+//     infinite type. Occurrences in a union or intersection arm are not
+//     generative — A vs (A | U8) can unify. If the parameter is already bound
+//     in subst, the recorded binding must in turn unify with the other side.
+//     On a miss we record the binding, unless the parameter appears anywhere
+//     in the other side through subst; then we accept without binding, so
+//     subst never holds a cycle.
 //   - two type parameters unify when either side is bound in subst and its
 //     binding unifies with the other side, or when neither side is bound
 //     and their constraints share any common inhabitant (see
@@ -1411,21 +1671,20 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
     ast_t* other = a_tp ? b : a;
 
     ast_t* tp_def = typeparam_root((ast_t*)ast_data(tp));
-    if(typeparam_occurs_in(tp_def, other, false))
+    if(typeparam_occurs_in(subst, tp_def, other, false))
       return false;
 
     ast_t* bound = subst_lookup(subst, tp_def);
     if(bound != NULL)
       return typeargs_could_unify(subst, bound, other, opt);
 
-    ast_t* upper = typeparam_upper(tp);
-    if(upper != NULL)
-    {
-      bool ok = could_be_subtype_ignore_cap(other, upper, opt);
-      ast_free_unattached(upper);
-      if(!ok)
-        return false;
-    }
+    if(!could_satisfy_constraint(other, tp, opt))
+      return false;
+
+    // Binding tp to a type that reaches tp through a union or intersection
+    // would put a cycle in subst, so leave it unbound and accept.
+    if(typeparam_occurs_in(subst, tp_def, other, true))
+      return true;
 
     subst_bind(subst, tp_def, other);
     return true;
