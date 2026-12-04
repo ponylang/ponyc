@@ -1204,6 +1204,27 @@ else()
             -DPONY_SSL_LIB_DIR=${PONY_SSL_LIB_DIR}
             -P ${CMAKE_SOURCE_DIR}/cmake/RunStdlibTest.cmake)
 
+    # The stdlib tests, with each registered package compiled as its own
+    # program. Each compile needs about half the peak memory of the combined
+    # program.
+    add_test(NAME stdlib-per-package
+        COMMAND ${CMAKE_COMMAND}
+            -DPONYC=$<TARGET_FILE:ponyc>
+            -DSTDLIB_SRC=${CMAKE_SOURCE_DIR}/packages/stdlib
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -DBUILD_NAME=stdlib-per-package
+            -DPONY_SSL_FLAG=${PONY_SSL_FLAG}
+            -DPONY_SSL_LIB_DIR=${PONY_SSL_LIB_DIR}
+            -DPER_PACKAGE=ON
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunStdlibTest.cmake)
+
+    add_test(NAME stdlib-wrapper-runs-each-package
+        COMMAND ${CMAKE_COMMAND}
+            -DPONYC=$<TARGET_FILE:ponyc>
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunStdlibPerPackageCheck.cmake)
+
     add_test(NAME examples
         COMMAND ${CMAKE_COMMAND}
             -DPONYC=$<TARGET_FILE:ponyc>
@@ -1307,7 +1328,7 @@ else()
         full-program-runner-rejects-broken-config
         full-program-runner-checks-expectations
         test-wrapper-reads-lldb-status
-        stdlib validate-grammar
+        stdlib stdlib-wrapper-runs-each-package validate-grammar
         PROPERTIES LABELS ci-core)
     set_tests_properties(inherit-programs
         mutation-runtime mutation-monomorphization
@@ -1319,6 +1340,8 @@ else()
         PROPERTIES LABELS "ci-core;tracing")
     set_tests_properties(stdlib
         PROPERTIES TIMEOUT 1800)
+    set_tests_properties(stdlib-per-package
+        PROPERTIES TIMEOUT 7200)
 
     # Binaries. ponyc, ponyc-compiler and ponylink are executable targets and
     # must be installed together: ponyc starts ponyc-compiler from its own
