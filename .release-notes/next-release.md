@@ -2375,3 +2375,20 @@ On Linux and the BSDs, `Directory.entries` leaked a file descriptor each time it
 
 You can now build ponyc from a source archive or a Git checkout. The libraries build downloads the pinned LLVM release archive and verifies its SHA-256 before applying Pony’s patches. If you built the libraries before this change, rerun `cmake -P lib/build-libs.cmake` once to install the compiler-rt sources. To develop a patch or bisect LLVM, run `cmake -DPONYC_LLVM_SOURCE_DIR=/path/to/llvm-project -P lib/build-libs.cmake`.
 
+## Fix sending a union of tuples to a behaviour that takes a tuple
+
+ponyc failed with "Module verification failed: Invalid operand types for ICmp instruction" when a program sent a value whose type is a union of tuples to a behaviour whose parameter is a tuple. The same happened when such a value was an element of a tuple argument. These programs now compile and run.
+
+```pony
+primitive Make
+  fun apply(): ((U8, String val) | (U8, Array[U8] val)) =>
+    (1, "a")
+
+actor Receiver
+  be take(t: (U8, Any val)) => None
+
+actor Main
+  new create(env: Env) =>
+    Receiver.take(Make())
+```
+
