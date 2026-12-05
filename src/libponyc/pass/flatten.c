@@ -9,6 +9,52 @@
 #include "../type/viewpoint.h"
 #include "ponyassert.h"
 
+// The name of a type parameter whose capability has a recorded change, in a
+// position of `type` that gives a value's or a type argument's capability, or
+// NULL if there is none. Nested aliases are unfolded. A nominal type's type
+// arguments are types of their own, so they aren't searched.
+static const char* converted_typeparam_name(ast_t* type)
+{
+  // PASS_TYPEALIAS_RECURSION rejects alias-only cycles, so this ends.
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return cap_series_empty(type) ? NULL : ast_name(ast_child(type));
+
+    case TK_NOMINAL:
+    case TK_CAPENTRY:
+      return NULL;
+
+    case TK_TYPEALIASREF:
+    {
+      if(!type_has_typeparamref(ast_childidx(type, 1)))
+        return NULL;
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      const char* name = converted_typeparam_name(unfolded);
+      ast_free_unattached(unfolded);
+      return name;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    const char* name = converted_typeparam_name(child);
+
+    if(name != NULL)
+      return name;
+  }
+
+  return NULL;
+}
+
 static void flatten_typeexpr_element(ast_t* type, ast_t* elem, token_id id)
 {
   if(ast_id(elem) != id)
@@ -527,14 +573,39 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
     case TK_TYPEALIASREF:
     {
       AST_GET_CHILDREN(ast, id, typeargs, cap, eph);
+      bool in_constraint = (options->check.frame->constraint != NULL) ||
+        (options->check.frame->iftype_constraint != NULL);
 
-      if(ast_id(cap) != TK_NONE)
+      // An iftype condition's supertype is also copied into the narrowed
+      // type parameter's constraint. The written supertype is checked where
+      // it is written, so skip the copy and report each error once. A method
+      // guard's supertype is visited only as the narrowed constraint copied
+      // from it, so it is checked there.
+      ast_t* constraint = options->check.frame->constraint;
+      bool in_iftype = options->check.frame->iftype_constraint != NULL;
+
+      if((constraint != NULL) && !in_iftype)
+      {
+        ast_t* store = ast_parent(ast_parent(constraint));
+        ast_t* owner = (store != NULL) ? ast_parent(store) : NULL;
+
+        if((owner != NULL) && (ast_id(owner) == TK_IFTYPE))
+          break;
+
+        if((owner != NULL) && (ast_id(owner) == TK_IFTYPEGUARD))
+          in_iftype = true;
+      }
+
+      // An alias body names only the alias's own type parameters, so in a
+      // constraint only type arguments with a type parameter need checking.
+      if((ast_id(cap) != TK_NONE) ||
+        (in_constraint && type_has_typeparamref(typeargs)))
       {
         ast_t* unfolded = typealias_unfold(ast);
 
         if(unfolded != NULL)
         {
-          if(ast_id(unfolded) == TK_TUPLETYPE)
+          if((ast_id(cap) != TK_NONE) && (ast_id(unfolded) == TK_TUPLETYPE))
           {
             ast_error(options->check.errors, cap,
               "can't apply a capability to a tuple type alias");
@@ -544,15 +615,49 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
             return AST_ERROR;
           }
 
-          const char* typeparam = typealias_cap_typeparam_name(unfolded);
+          const char* typeparam = (ast_id(cap) != TK_NONE) ?
+            typealias_cap_typeparam_name(unfolded) : NULL;
+          const char* converted = in_constraint ?
+            converted_typeparam_name(unfolded) : NULL;
           ast_free_unattached(unfolded);
 
-          if(typeparam != NULL)
+          // A capability on an alias to a type parameter changes the value's
+          // capability, and the change is recorded. A capability set is not
+          // a change to one capability, so it has no meaning there.
+          if((typeparam != NULL) && is_cap_set(ast_id(cap)))
           {
             ast_error(options->check.errors, cap,
               "can't specify a capability for an alias to a type parameter");
             ast_error_continue(options->check.errors, ast,
-              "the capability would apply to type parameter '%s'", typeparam);
+              "the capability would apply to type parameter '%s', and a "
+              "capability set can't change a type parameter's capability",
+              typeparam);
+            return AST_ERROR;
+          }
+
+          // A constraint states what a type argument can be. A change to the
+          // value's capability can't appear there.
+          if(converted != NULL)
+          {
+            ast_t* at = (ast_id(cap) != TK_NONE) ? cap : ast;
+
+            if(in_iftype)
+              ast_error(options->check.errors, at,
+                "can't specify a capability for an alias to a type parameter "
+                "in an iftype condition");
+            else
+              ast_error(options->check.errors, at,
+                "can't specify a capability for an alias to a type parameter "
+                "in a constraint");
+            if(ast_id(cap) != TK_NONE)
+              ast_error_continue(options->check.errors, ast,
+                "the capability would apply to type parameter '%s'",
+                converted);
+            else
+              ast_error_continue(options->check.errors, ast,
+                "the alias's definition gives type parameter '%s' a "
+                "capability", converted);
+
             return AST_ERROR;
           }
         }
