@@ -81,8 +81,8 @@
   "                   pointer width in bits (at most 63 on 64-bit).\n" \
   "                   Defaults to 2^14.\n" \
   "  --ponygcfactor   After GC, an actor will next be GC'd at a heap memory\n" \
-  "                   usage N times its current value. This is a floating\n" \
-  "                   point value. Defaults to 2.0.\n" \
+  "                   usage N times its current value. This is a finite\n" \
+  "                   number of at least 1.0. Defaults to 2.0.\n" \
   "  --ponymemoryprofile\n" \
   "                   Trade the allocator's resident memory against throughput\n" \
   "                   on a scale from 1 to 10: 1 returns freed memory quickly\n" \

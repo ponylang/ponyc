@@ -1,0 +1,1 @@
+--ponygcfactor must be a finite number of at least 1.0

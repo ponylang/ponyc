@@ -7,6 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <math.h>
+#include <stdint.h>
+
 #define CHUNK_T_SIZE 32
 #define CHUNK_T_ALLOC 32
 #define SMALL_CHUNK_BLOCK_SIZE 1024
@@ -206,3 +209,90 @@ TEST(Heap, Init)
   ponyint_pool_free_size(1024, actor);
 #endif
 }
+
+// The heap's next GC threshold after a collection that leaves `used` bytes in
+// use, with the given next GC factor.
+#define INITIAL_GC_EXPONENT 0
+
+static size_t next_gc_after_collection(double factor, size_t used)
+{
+#ifdef USE_RUNTIMESTATS
+  pony_actor_t* actor = (pony_actor_t*)ponyint_pool_alloc_size(1024);
+  memset(actor, 0, 1024);
+#endif
+
+  ponyint_heap_setinitialgc(INITIAL_GC_EXPONENT);
+  ponyint_heap_setnextgcfactor(factor);
+
+  heap_t heap;
+  ponyint_heap_init(&heap);
+
+  ponyint_heap_startgc(&heap
+#ifdef USE_RUNTIMESTATS
+  , actor);
+#else
+  );
+#endif
+
+  ponyint_heap_used(&heap, used);
+
+  ponyint_heap_endgc(&heap, 0
+#ifdef USE_RUNTIMESTATS
+  , actor);
+#else
+  );
+#endif
+
+  size_t next_gc = heap.next_gc;
+  ponyint_heap_destroy(&heap);
+
+  // Restore the initial values of heap_initialgc (2^14) and
+  // heap_nextgc_factor (2.0) in heap.c for later tests.
+  ponyint_heap_setinitialgc(14);
+  ponyint_heap_setnextgcfactor(2.0);
+
+#ifdef USE_RUNTIMESTATS
+  ponyint_pool_free_size(1024, actor);
+#endif
+
+  return next_gc;
+}
+
+TEST(Heap, NextGcFactorScalesUsedMemory)
+{
+  ASSERT_EQ((size_t)3072, next_gc_after_collection(3.0, 1024));
+}
+
+TEST(Heap, NextGcFactorNanActsAsOne)
+{
+  ASSERT_EQ((size_t)1024, next_gc_after_collection(nan(""), 1024));
+}
+
+TEST(Heap, NextGcFactorBelowOneActsAsOne)
+{
+  ASSERT_EQ((size_t)1024, next_gc_after_collection(0.5, 1024));
+}
+
+TEST(Heap, NextGcSaturatesForInfiniteFactor)
+{
+  ASSERT_EQ(SIZE_MAX, next_gc_after_collection(INFINITY, 1024));
+}
+
+TEST(Heap, NextGcSaturatesWhenTheProductOverflows)
+{
+  ASSERT_EQ(SIZE_MAX, next_gc_after_collection(1e300, 1024));
+}
+
+TEST(Heap, NextGcForInfiniteFactorAndEmptyHeapIsTheInitialThreshold)
+{
+  ASSERT_EQ((size_t)1 << INITIAL_GC_EXPONENT,
+    next_gc_after_collection(INFINITY, 0));
+}
+
+#if SIZE_MAX > UINT32_MAX
+TEST(Heap, NextGcSaturatesAtExactlyTwoToThe64)
+{
+  // 1024 * 2^54 is 2^64, one more than SIZE_MAX.
+  ASSERT_EQ(SIZE_MAX, next_gc_after_collection(ldexp(1.0, 54), 1024));
+}
+#endif

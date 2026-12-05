@@ -79,7 +79,8 @@ struct RuntimeOptions
   var ponygcfactor: F64 = 2.0
     """
     After GC, an actor will next be GC'd at a heap memory usage N times its
-    current value. This is a floating point value. Defaults to 2.0.
+    current value. This is a floating point value. Defaults to 2.0. A value
+    below 1.0, or NaN, is treated as 1.0.
     """
 
   var ponynoyield: Bool = false

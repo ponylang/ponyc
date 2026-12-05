@@ -4,6 +4,7 @@
 #include "../actor/actor.h"
 #include "ponyassert.h"
 #include <string.h>
+#include <float.h>
 
 #include <platform.h>
 
@@ -712,8 +713,14 @@ void ponyint_heap_setinitialgc(size_t size)
 
 void ponyint_heap_setnextgcfactor(double factor)
 {
-  if(factor < 1.0)
+  // NaN fails this test too.
+  if(!(factor >= 1.0))
     factor = 1.0;
+
+  // Infinity times an empty heap is NaN. The clamp keeps an empty heap's next
+  // GC at the initial threshold.
+  if(factor > DBL_MAX)
+    factor = DBL_MAX;
 
   heap_nextgc_factor = factor;
 }
@@ -1447,7 +1454,10 @@ bool ponyint_heap_endgc(heap_t* heap, uint64_t num_actor_references_deleted
   if(heap->next_gc == 0)
     return false;
 
-  size_t next_gc = (size_t)((double)heap->used * heap_nextgc_factor);
+  // On 64-bit targets (double)SIZE_MAX rounds up to 2^64, so only a strict
+  // comparison guards the conversion.
+  double scaled = (double)heap->used * heap_nextgc_factor;
+  size_t next_gc = (scaled < (double)SIZE_MAX) ? (size_t)scaled : SIZE_MAX;
 
   if(next_gc < heap_initialgc)
     next_gc = heap_initialgc;

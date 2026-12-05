@@ -1,0 +1,1 @@
+--ponygcfactor=0.5
