@@ -157,6 +157,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix sending a union of tuples to a behaviour that takes a tuple ([PR #7140](https://github.com/ponylang/ponyc/pull/7140))
 - Fix `\noalloc\` checks and chained calls for generic methods ([PR #7149](https://github.com/ponylang/ponyc/pull/7149))
 - Fix `--ponygcfactor` accepting NaN, infinity, and malformed numbers ([PR #7154](https://github.com/ponylang/ponyc/pull/7154))
+- Record the SDK version in macOS programs ([PR #7158](https://github.com/ponylang/ponyc/pull/7158))
 
 ### Added
 
