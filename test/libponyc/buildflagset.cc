@@ -112,6 +112,37 @@ TEST_F(BuildFlagSetTest, PlatformOS)
   buildflagset_free(set);
 }
 
+TEST_F(BuildFlagSetTest, PlatformArch)
+{
+  buildflagset_t* set = buildflagset_create();
+  ASSERT_NE((void*)NULL, set);
+
+  buildflagset_add(set, stringtab(tab, "riscv"));
+
+  // riscv is one of the mutually exclusive architectures, so enumerating it
+  // also gives an x86 config.
+  bool had_riscv = false;
+  bool had_x86 = false;
+
+  buildflagset_startenum(set);
+
+  while(buildflagset_next(set))
+  {
+    const char* p = buildflagset_print(set);
+
+    if(strcmp(p, "riscv") == 0)
+      had_riscv = true;
+
+    if(strcmp(p, "x86") == 0)
+      had_x86 = true;
+  }
+
+  ASSERT_TRUE(had_riscv);
+  ASSERT_TRUE(had_x86);
+
+  buildflagset_free(set);
+}
+
 TEST_F(BuildFlagSetTest, MultipleFlags)
 {
   buildflagset_t* set = buildflagset_create();
