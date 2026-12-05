@@ -1500,6 +1500,17 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   ast_t* pattern_type = deferred_reify(c->frame->reify, ast_type(pattern),
     c->opt);
 
+  if(ast_id(pattern_type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(pattern_type);
+
+    if(unfolded != NULL)
+    {
+      ast_free_unattached(pattern_type);
+      pattern_type = unfolded;
+    }
+  }
+
   if(ast_id(pattern_type) == TK_NOMINAL)
   {
     AST_GET_CHILDREN(pattern_type, module, id);

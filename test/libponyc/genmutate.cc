@@ -1196,6 +1196,28 @@ TEST_F(GenMutateCodegenTest, MatchPatternRorOnly)
 }
 
 
+TEST_F(GenMutateCodegenTest, MatchPatternAliasTypeRor)
+{
+  // A value pattern whose type is an alias of a number is compared inline,
+  // like one of the number's own type, so it is a mutation site.
+  const char* src =
+    "type MyU is U64\n"                // line 1
+    "actor Main\n"                     // line 2
+    "  new create(env: Env) =>\n"      // line 3
+    "    let y: MyU = 5\n"             // line 4
+    "    let three: MyU = 3\n"         // line 5
+    "    match y\n"                    // line 6
+    "    | three => None\n"            // line 7, pattern at col 7
+    "    end\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_ROR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_TRUE(has_mutant_at(7, 7, "ror", "eq", "ne"));
+}
+
+
 TEST_F(GenMutateCodegenTest, MatchPatternCrBoundary)
 {
   const char* src =
