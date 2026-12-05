@@ -155,6 +155,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false "this pattern can never match" for type arguments that hold type parameters ([PR #7097](https://github.com/ponylang/ponyc/pull/7097))
 - Fix file descriptor leak in Directory.entries ([PR #7107](https://github.com/ponylang/ponyc/pull/7107))
 - Fix sending a union of tuples to a behaviour that takes a tuple ([PR #7140](https://github.com/ponylang/ponyc/pull/7140))
+- Fix `\noalloc\` checks and chained calls for generic methods ([PR #7149](https://github.com/ponylang/ponyc/pull/7149))
 
 ### Added
 
