@@ -2375,8 +2375,6 @@ On Linux and the BSDs, `Directory.entries` leaked a file descriptor each time it
 
 You can now build ponyc from a source archive or a Git checkout. The libraries build downloads the pinned LLVM release archive and verifies its SHA-256 before applying Pony’s patches. If you built the libraries before this change, rerun `cmake -P lib/build-libs.cmake` once to install the compiler-rt sources. To develop a patch or bisect LLVM, run `cmake -DPONYC_LLVM_SOURCE_DIR=/path/to/llvm-project -P lib/build-libs.cmake`.
 
-||||||| parent of c3686fb56 (Fix capability changes lost on values of a type parameter's type)
-
 ## Fix capability changes lost on values of a type parameter's type
 
 `ponyc` accepted some generic code that broke Pony's reference capability guarantees. When a value's type was a type parameter, these operations changed the value's capability during type checking:
