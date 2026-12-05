@@ -302,12 +302,11 @@ EOF
 
 Run from your ponyc checkout. Exclude the top-level `build/` (host artifacts; the VM builds
 its own — this `--exclude` is a deliberate divergence from CI, whose fresh checkout has none
-to skip). Keep `.git` (CMake runs `git rev-parse`). The vendored LLVM submodule under
-`lib/llvm/src` IS transferred — the VM needs it for the libs build.
+to skip). Keep `.git` (CMake runs `git rev-parse`). The VM downloads the pinned LLVM archive when it builds the libraries.
 
 ```sh
 VMDIR=~/vms/openbsd-7.9
-rsync -az --exclude='/build' \
+rsync -az --exclude='/build' --exclude='/lib/llvm/src/' --exclude='/.git/modules/lib/llvm/src/' \
   -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i $VMDIR/vm_key -p 2222" \
   "$(git rev-parse --show-toplevel)/" openbsd@localhost:/build/ponyc/
 ```

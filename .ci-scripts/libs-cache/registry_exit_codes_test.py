@@ -20,12 +20,16 @@ import http.server
 import io
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+from unittest.mock import patch
+
+import registry
 
 from common import EXIT_MISS
 
@@ -320,7 +324,28 @@ def test_skip_on_miss_skips_only_a_miss(server, url):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-TESTS = [test_primitives, test_import_failure_is_not_a_miss,
+def test_archive_keeps_builtins_in_installation(server, url):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        builtins = root / 'build/libs/share/pony/compiler-rt-builtins'
+        builtins.mkdir(parents=True)
+        (builtins / 'crtbegin.c').write_bytes(b'installed')
+        # A developer can still have the old submodule checkout on disk.
+        old = root / 'lib/llvm/src/compiler-rt/lib/builtins'
+        old.mkdir(parents=True)
+        (old / 'crtbegin.c').write_bytes(b'old')
+        with patch.object(registry, 'repo_root', return_value=tmp):
+            data = registry.build_archive()
+        with tempfile.TemporaryDirectory() as destination:
+            with patch.object(registry, 'repo_root', return_value=destination):
+                registry.extract_archive(data)
+            restored = Path(destination)
+            check('restored builtins', (restored / builtins.relative_to(root)
+                  / 'crtbegin.c').read_bytes(), b'installed')
+            check('archived old source checkout', (restored / 'lib').exists(), False)
+
+
+TESTS = [test_archive_keeps_builtins_in_installation, test_primitives, test_import_failure_is_not_a_miss,
          test_usage_error_is_not_a_miss, test_skip_on_miss_skips_only_a_miss]
 
 

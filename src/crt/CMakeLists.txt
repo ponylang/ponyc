@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25 FATAL_ERROR)
 
 project(ponyc_crt LANGUAGES C)
 
-set(CRT_SRC_DIR ${CMAKE_SOURCE_DIR}/lib/llvm/src/compiler-rt/lib/builtins)
+set(CRT_SRC_DIR ${CMAKE_SOURCE_DIR}/build/libs/share/pony/compiler-rt-builtins)
 set(CRT_COMMON_FLAGS -DCRT_HAS_INITFINI_ARRAY -DEH_USE_FRAME_REGISTRY)
 
 # CMAKE_C_FLAGS carries cross-compilation flags (--target=, --sysroot=, etc.)

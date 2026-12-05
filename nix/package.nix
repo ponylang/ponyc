@@ -35,10 +35,8 @@ in common.stdenv.mkDerivation {
 
   configurePhase = ''
     runHook preConfigure
-    mkdir -p build lib/llvm/src/compiler-rt/lib
+    mkdir -p build
     ln -s ${libs} build/libs
-    ln -s ${libs}/share/pony/compiler-rt-builtins \
-      lib/llvm/src/compiler-rt/lib/builtins
     cmake --preset x86-64-release \
       -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
       -DCMAKE_INSTALL_PREFIX="$out"

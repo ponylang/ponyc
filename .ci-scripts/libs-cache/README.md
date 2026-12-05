@@ -1,9 +1,7 @@
 # The libs cache
 
 ponyc vendors LLVM, LLD, and clang, and building them from source takes hours.
-CI caches the built artifact — `build/libs` plus
-`lib/llvm/src/compiler-rt/lib/builtins` — as a GHCR OCI artifact rather than in
-the GitHub Actions cache.
+CI stores `build/libs`, including the compiler-rt builtins sources, as a GHCR OCI artifact.
 
 None of that caching lives in the build. `cmake -P lib/build-libs.cmake` knows
 only how to *build* libs. Every bit of cache logic lives in the scripts in this

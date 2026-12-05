@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.25 FATAL_ERROR)
 
 file(STRINGS "../VERSION" PONYC_PROJECT_VERSION)
 project(ponyclibs VERSION ${PONYC_PROJECT_VERSION} LANGUAGES C CXX)
@@ -75,161 +75,14 @@ ExternalProject_Add(googletest
     CMAKE_ARGS -DCMAKE_BUILD_TYPE=${PONYC_LIBS_BUILD_TYPE} -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX} ${PONYC_LIBS_COMPILER_ARGS} -DCMAKE_CXX_FLAGS=${PONY_PIC_FLAG} -Dgtest_force_shared_crt=ON --no-warn-unused-cli
 )
 
-find_package(Git)
+include(llvm/prepare.cmake)
+ponyc_llvm_source(llvm_source)
 
-set(LLVM_DESIRED_HASH "6532c21545b74e8dbc62183785d397da73e2442e")
-set(PATCHES_DESIRED_HASH "6d075ed2a24c486433985dcd7e9d263a1c4024196310e5eb70cd4faeea9a2067")
-
-if(GIT_FOUND)
-    if(EXISTS "${PROJECT_SOURCE_DIR}/../.git")
-        # Update submodules as needed
-        option(GIT_SUBMODULE "Check submodules during build" ON)
-        if(GIT_SUBMODULE)
-            message(STATUS "Updating submodules...")
-
-            # The submodule clone (github.com/llvm/llvm-project, one of the
-            # largest repos on GitHub) is anonymous by default. GitHub throttles
-            # unauthenticated git operations, so on a cold CI cache -- when many
-            # platforms clone at once -- the clone can fail with HTTP 429. When a
-            # GITHUB_TOKEN is present in the environment, rewrite github.com URLs
-            # to carry it so the clone authenticates and is billed to the token's
-            # higher rate-limit bucket instead of the shared anonymous-per-IP
-            # one. The rewrite goes through git's config-via-environment
-            # (GIT_CONFIG_*): this file never writes the token to a command line,
-            # to .gitmodules, or to on-disk git config. (git's own https helper
-            # still carries the rewritten URL in its subprocess argv, so the
-            # token is briefly visible to `ps` on this runner -- inherent to
-            # embedding a credential in a URL.)
-            #
-            # A build with no GITHUB_TOKEN -- the usual developer machine -- adds
-            # no rewrite and clones just as it would without this change. If a
-            # developer does export GITHUB_TOKEN, this rewrite takes precedence
-            # over a github.com URL rewrite of their own (e.g. an SSH `insteadOf`)
-            # and forces an authenticated HTTPS clone. CI configures no such
-            # rewrite.
-            set(_llvm_clone_auth FALSE)
-            if(NOT "$ENV{GITHUB_TOKEN}" STREQUAL "")
-                set(ENV{GIT_CONFIG_COUNT} "1")
-                set(ENV{GIT_CONFIG_KEY_0} "url.https://x-access-token:$ENV{GITHUB_TOKEN}@github.com/.insteadOf")
-                set(ENV{GIT_CONFIG_VALUE_0} "https://github.com/")
-                set(_llvm_clone_auth TRUE)
-            endif()
-
-            # Retry the clone: a 429 is transient. `git submodule update --init`
-            # is safe to re-run -- a failed fetch leaves the submodule
-            # un-updated, and the next attempt refetches -- so try up to three
-            # times with backoff instead of failing the whole build on the first
-            # blip. This retry wraps every build, authenticated or not. No jitter
-            # -- not worth the complexity for two retries.
-            set(_llvm_clone_delays 5 20)
-            foreach(_attempt RANGE 1 3)
-                execute_process(COMMAND ${GIT_EXECUTABLE} submodule update --init --recursive --depth 1
-                                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                                RESULT_VARIABLE git_submod_result)
-                if(git_submod_result EQUAL "0")
-                    break()
-                endif()
-                if(_attempt LESS 3)
-                    math(EXPR _delay_idx "${_attempt} - 1")
-                    list(GET _llvm_clone_delays ${_delay_idx} _delay)
-                    message(STATUS "git submodule update failed (${git_submod_result}); retrying in ${_delay}s...")
-                    execute_process(COMMAND ${CMAKE_COMMAND} -E sleep ${_delay})
-                endif()
-            endforeach()
-
-            # Clear the auth env before the git calls below (submodule status,
-            # and the patch apply further down). The insteadOf rewrite only
-            # touches github.com URLs, so those local git operations are
-            # unaffected either way; this is tidiness.
-            if(_llvm_clone_auth)
-                unset(ENV{GIT_CONFIG_COUNT})
-                unset(ENV{GIT_CONFIG_KEY_0})
-                unset(ENV{GIT_CONFIG_VALUE_0})
-            endif()
-
-            #message("git_submod_result ${git_submod_result}")
-            if(NOT git_submod_result EQUAL "0")
-                message(FATAL_ERROR "git submodule update --init --recursive --depth 1 failed with ${git_submod_result}, please checkout submodules")
-            endif()
-
-            # we check to make sure the submodule hash matches
-            # the reason the submodule hash is in this file is to be able to use this file as a key for caching the libs in CI
-            execute_process(COMMAND ${GIT_EXECUTABLE} submodule status
-                            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                            OUTPUT_VARIABLE git_submod_output)
-            #message("git_submod_output ${git_submod_output}")
-            string(FIND "${git_submod_output}" "${LLVM_DESIRED_HASH}" LLVM_SUBMOD_POS)
-            if(LLVM_SUBMOD_POS EQUAL "-1")
-                message(FATAL_ERROR "Expecting the lib/llvm/src submodule to be at hash '${LLVM_DESIRED_HASH}'; found '${git_submod_output}'; update the LLVM_DESIRED_HASH variable in lib/CMakeLists.txt if you've updated the submodule.")
-            endif()
-        endif()
-    endif()
-
-    # Apply patches
-    message("Applying patches...")
-    file(GLOB PONY_LLVM_PATCHES "${PROJECT_SOURCE_DIR}/llvm/patches/*.diff")
-
-    # check to see if the patch hashes match
-    message("Checking patches ${PONY_LLVM_PATCHES}")
-    set(PATCHES_ACTUAL_HASH "needed_if_no_patches")
-    foreach (PATCH ${PONY_LLVM_PATCHES})
-        file(STRINGS ${PATCH} patch_file NEWLINE_CONSUME)
-        string(REPLACE "\n" " " patch_file "${patch_file}")
-        string(SHA256 patch_file_hash "${patch_file}")
-        string(CONCAT PATCHES_ACTUAL_HASH ${PATCHES_ACTUAL_HASH} ${patch_file_hash})
-    endforeach()
-    string(SHA256 PATCHES_ACTUAL_HASH ${PATCHES_ACTUAL_HASH})
-    if(NOT PATCHES_ACTUAL_HASH MATCHES "${PATCHES_DESIRED_HASH}")
-        message(FATAL_ERROR "Patch hash actual '${PATCHES_ACTUAL_HASH}' does not match desired '${PATCHES_DESIRED_HASH}'")
-    endif()
-
-    foreach (PATCH ${PONY_LLVM_PATCHES})
-        message("  Checking ${PATCH}")
-        execute_process(COMMAND ${GIT_EXECUTABLE} apply --check -p 1 --ignore-whitespace --whitespace=nowarn ${PATCH}
-                        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/llvm/src"
-                        ERROR_VARIABLE _err_out
-                        RESULT_VARIABLE git_apply_check_result)
-        if(git_apply_check_result EQUAL "0")
-            message("    Applying ${PATCH}")
-            execute_process(COMMAND ${GIT_EXECUTABLE} apply -p 1 --ignore-whitespace --whitespace=nowarn ${PATCH}
-                            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/llvm/src"
-                            RESULT_VARIABLE git_apply_result)
-            if(NOT git_apply_result EQUAL "0")
-                message(FATAL_ERROR "Unable to apply ${PATCH}")
-            endif()
-        else()
-            # The forward check failed. That means either the patch is
-            # already applied, or `git apply` could not evaluate it at all.
-            # The latter happens when lib/llvm/src has a dangling submodule
-            # gitlink: a `.git` file pointing at a `.git/modules/...` target
-            # that isn't present (e.g. the tree was copied or rsynced without
-            # the parent's `.git/modules`). In that case `git apply` aborts
-            # with "fatal: not a git repository" and a non-zero exit. Note
-            # this loop runs unconditionally inside `if(GIT_FOUND)`, even when
-            # the `EXISTS ../.git` submodule-update guard above is false, so
-            # the dangling-gitlink tree reaches this point unchecked.
-            #
-            # Distinguish the two with a reverse check: if the patch
-            # reverse-applies cleanly it is genuinely in the tree and we skip
-            # it; otherwise fail loudly rather than silently build an
-            # unpatched source tree.
-            execute_process(COMMAND ${GIT_EXECUTABLE} apply --reverse --check -p 1 --ignore-whitespace --whitespace=nowarn ${PATCH}
-                            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/llvm/src"
-                            ERROR_VARIABLE _reverse_err_out
-                            RESULT_VARIABLE git_apply_reverse_check_result)
-            if(git_apply_reverse_check_result EQUAL "0")
-                message("    Already applied ${PATCH}")
-            else()
-                message(FATAL_ERROR "Unable to apply or verify ${PATCH}.\n"
-                        "The patch does not apply and is not already applied; the source tree may be missing its git metadata (e.g. a dangling submodule gitlink).\n"
-                        "Forward check error:\n${_err_out}\n"
-                        "Reverse check error:\n${_reverse_err_out}")
-            endif()
-        endif()
-    endforeach()
-else()
-    message(FATAL_ERROR "Git not found!")
+if(DEFINED PONYC_CONFIGURED_LLVM_SOURCE AND NOT PONYC_CONFIGURED_LLVM_SOURCE STREQUAL llvm_source)
+    message(FATAL_ERROR "Choose a separate libraries build directory for ${llvm_source}.")
 endif()
+set(PONYC_CONFIGURED_LLVM_SOURCE "${llvm_source}" CACHE INTERNAL "LLVM source for this build directory")
+set(llvm_binary "${CMAKE_CURRENT_BINARY_DIR}/llvm-build")
 
 message("Building targets: ${LLVM_TARGETS_TO_BUILD}")
 
@@ -309,8 +162,8 @@ set(CLANG_TOOL_CLANG_FUZZER_BUILD OFF CACHE BOOL "ponyc: skip the unused clang-f
 add_library(PonyLTO STATIC ponylto_stub.cc)
 set_target_properties(PonyLTO PROPERTIES CXX_STANDARD 17)
 target_include_directories(PonyLTO PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/llvm/src/llvm/include
-    ${CMAKE_BINARY_DIR}/llvm/src/llvm/include
+    "${llvm_source}/llvm/include"
+    "${llvm_binary}/include"
 )
 set_property(GLOBAL APPEND PROPERTY LLVM_STATIC_EXTENSIONS PonyLTO)
 set_property(GLOBAL APPEND PROPERTY LLVM_EXPORTS PonyLTO)
@@ -318,4 +171,7 @@ install(TARGETS PonyLTO
     EXPORT LLVMExports
     ARCHIVE DESTINATION lib COMPONENT PonyLTO)
 
-add_subdirectory(llvm/src/llvm)
+add_subdirectory("${llvm_source}/llvm" "${llvm_binary}")
+
+install(DIRECTORY "${llvm_source}/compiler-rt/lib/builtins/"
+    DESTINATION share/pony/compiler-rt-builtins)

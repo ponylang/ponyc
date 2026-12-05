@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Docker registry v2 client for the libs-cache artifacts (shared support lib).
 
-The prebuilt vendored LLVM (`build/libs` plus
-`lib/llvm/src/compiler-rt/lib/builtins`) is cached as a single-blob GHCR OCI
+The prebuilt libraries in `build/libs` are cached as a single-blob GHCR OCI
 artifact. This module pushes that tree, pulls it back, and checks for it via the
 registry v2 API directly so the same code path works on every platform without
 the `oras` CLI. It mirrors the registry plumbing in `release/ghcr_nightly.py`.
@@ -53,14 +52,6 @@ IMAGE_RE = re.compile(r'^ghcr\.io/ponylang/ponyc-ci-(.+):(\d{8})$')
 ARCH_HELP = ('architecture to name the package for, instead of this machine\'s '
              '(for host-side steps acting on a package that a VM of another '
              'architecture builds)')
-
-# Paths (relative to the repo root) that make up the cached artifact. These are
-# exactly what the old `actions/cache` step stored.
-CACHED_PATHS = [
-    'build/libs',
-    'lib/llvm/src/compiler-rt/lib/builtins',
-]
-
 
 def repo_root():
     # This module lives at .ci-scripts/libs-cache/registry.py, so the repo root
@@ -223,15 +214,14 @@ def get_blob(repo, digest, token):
 
 
 def build_archive():
-    """Tar+gzip the cached paths into in-memory bytes (arcnames repo-relative)."""
+    """Archive the installed libraries with paths relative to the repo root."""
     root = repo_root()
-    present = [p for p in CACHED_PATHS if os.path.exists(os.path.join(root, p))]
-    if 'build/libs' not in present:
+    libs = os.path.join(root, 'build/libs')
+    if not os.path.isdir(libs):
         die("build/libs does not exist; nothing to push. Build libs first.")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w:gz') as tar:
-        for path in present:
-            tar.add(os.path.join(root, path), arcname=path)
+        tar.add(libs, arcname='build/libs')
     return buf.getvalue()
 
 

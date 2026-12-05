@@ -9,13 +9,6 @@ common.stdenv.mkDerivation {
   dontMoveLib64 = true;
   enableParallelBuilding = true;
 
-  postUnpack = ''
-    mkdir -p "$sourceRoot/lib/llvm"
-    cp -R ${sources.llvm} "$sourceRoot/lib/llvm/src"
-    chmod -R u+w "$sourceRoot/lib/llvm/src"
-    find "$sourceRoot/lib/llvm/src" -name .git -type f -delete
-  '';
-
   configurePhase = ''
     runHook preConfigure
     runHook postConfigure
@@ -26,6 +19,7 @@ common.stdenv.mkDerivation {
     cmake -DJOBS="$NIX_BUILD_CORES" \
       -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
       -DCMAKE_INSTALL_PREFIX="$out" \
+      -DPONYC_LLVM_ARCHIVE=${sources.llvm} \
       -DPONYC_GBENCHMARK_URL=${sources.benchmark} \
       -DPONYC_GOOGLETEST_URL=${sources.googletest} \
       -P lib/build-libs.cmake
@@ -34,9 +28,6 @@ common.stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p "$out/share/pony"
-    cp -R lib/llvm/src/compiler-rt/lib/builtins \
-      "$out/share/pony/compiler-rt-builtins"
     runHook postInstall
   '';
 
