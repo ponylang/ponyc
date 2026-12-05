@@ -5,7 +5,81 @@
 #include "genname.h"
 #include "gentagged.h"
 #include "gentype.h"
+#include "../type/reify.h"
+#include "../type/subtype.h"
+#include "../type/typealias.h"
 #include "ponyassert.h"
+
+static reach_type_t* isect_member_machine_word(compile_t* c, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      if(!is_machine_word(type))
+        return NULL;
+
+      reach_type_t* t = reach_type(c->reach, type, c->opt);
+      pony_assert(t != NULL);
+      return t;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      reach_type_t* t = isect_member_machine_word(c, unfolded);
+      ast_free_unattached(unfolded);
+      return t;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        reach_type_t* t = isect_member_machine_word(c, child);
+
+        if(t != NULL)
+          return t;
+      }
+
+      return NULL;
+    }
+
+    default: {}
+  }
+
+  return NULL;
+}
+
+reach_type_t* gen_boxed_machine_word(compile_t* c, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      reach_type_t* t = gen_boxed_machine_word(c, unfolded);
+      ast_free_unattached(unfolded);
+      return t;
+    }
+
+    case TK_ISECTTYPE:
+      return isect_member_machine_word(c, type);
+
+    default: {}
+  }
+
+  return NULL;
+}
 
 LLVMValueRef gen_box(compile_t* c, ast_t* type, LLVMValueRef value)
 {
@@ -44,7 +118,11 @@ LLVMValueRef gen_unbox(compile_t* c, ast_t* type, LLVMValueRef object)
   if(LLVMGetTypeKind(l_type) != LLVMPointerTypeKind)
     return object;
 
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
+  reach_type_t* t = gen_boxed_machine_word(c, type);
+
+  if(t == NULL)
+    t = reach_type(c->reach, type, c->opt);
+
   pony_assert(t != NULL);
   compile_type_t* c_t = (compile_type_t*)t->c_type;
 
@@ -95,4 +173,31 @@ LLVMValueRef gen_unbox(compile_t* c, ast_t* type, LLVMValueRef object)
   LLVMValueRef value = LLVMBuildLoad2(c->builder, c_t->mem_type, value_ptr, "");
 
   return gen_assign_cast(c, c_t->use_type, value, t->ast_cap);
+}
+
+bool gen_is_known_object(compile_t* c, ast_t* type)
+{
+  return is_known(type) && (gen_boxed_machine_word(c, type) == NULL);
+}
+
+LLVMValueRef gen_unbox_machine_word(compile_t* c, ast_t* ast,
+  LLVMValueRef value)
+{
+  if((value <= GEN_NOTNEEDED) ||
+    (LLVMGetTypeKind(LLVMTypeOf(value)) != LLVMPointerTypeKind))
+    return value;
+
+  ast_t* type = deferred_reify(c->frame->reify, ast_type(ast), c->opt);
+  reach_type_t* t = gen_boxed_machine_word(c, type);
+
+  if(t != NULL)
+    value = gen_unbox(c, t->ast_cap, value);
+
+  ast_free_unattached(type);
+  return value;
+}
+
+LLVMValueRef gen_expr_unboxed(compile_t* c, ast_t* ast)
+{
+  return gen_unbox_machine_word(c, ast, gen_expr(c, ast));
 }

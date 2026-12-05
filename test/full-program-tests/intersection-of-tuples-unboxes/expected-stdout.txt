@@ -1,0 +1,6 @@
+inferred 1a
+typed 1a
+mixed 2b
+alias 3c
+first 4d
+second e5

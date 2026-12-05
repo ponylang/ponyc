@@ -1,6 +1,7 @@
 #include "genmutate.h"
 #include "../pass/traits.h"
 #include "codegen.h"
+#include "genbox.h"
 #include "genexpr.h"
 #include "genoperator.h"
 #include "genreference.h"
@@ -498,7 +499,7 @@ LLVMValueRef mutate_binop(compile_t* c, ast_t* ast,
   pony_assert(count > 0);
 
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -691,7 +692,7 @@ LLVMValueRef mutate_divrem(compile_t* c, ast_t* ast,
   ast_free_unattached(type);
 
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;

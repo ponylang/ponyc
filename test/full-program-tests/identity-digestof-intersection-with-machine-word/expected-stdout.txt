@@ -1,0 +1,15 @@
+u64 digestof 7
+u64 is same type true
+u64 is Any val true
+u64 Any val is true
+u64 is value true
+u32 digestof 5
+u32 is same type true
+u32 is Any val true
+u32 is value true
+u32 different false
+alias digestof 7
+alias is true
+nested digestof 7
+nested is true
+different false

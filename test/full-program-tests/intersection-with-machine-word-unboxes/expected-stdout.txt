@@ -1,0 +1,18 @@
+local 7
+param 7
+tuple 7
+field 7
+array 7
+generic 7
+generic inferred 7
+return 7
+generic return 7
+branch 7
+match 7
+alias 8
+alias member 9
+nested 10
+float 1.5
+bool true
+behaviour 11
+behaviour tuple 11

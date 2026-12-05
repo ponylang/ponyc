@@ -1213,9 +1213,46 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   }
 }
 
-bool gentrace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type)
+// A cast to a machine word or a tuple unboxes a union or an intersection
+// source, so the value is traced as the destination type. Both types must have
+// their type aliases unfolded.
+static ast_t* traced_source_type(ast_t* src_type, ast_t* dst_type)
 {
-  switch(trace_type(src_type, c))
+  switch(ast_id(src_type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      break;
+
+    default:
+      return src_type;
+  }
+
+  if((ast_id(dst_type) == TK_TUPLETYPE) || is_machine_word(dst_type))
+    return dst_type;
+
+  return src_type;
+}
+
+// Both types must have their type aliases unfolded.
+static trace_t trace_method_for(compile_t* c, ast_t* src_type,
+  ast_t* dst_type)
+{
+  trace_t trace_method = trace_type(src_type, c);
+
+  if(src_type != dst_type)
+  {
+    trace_method = trace_type_dst_cap(trace_method, trace_type(dst_type, c),
+      src_type);
+  }
+
+  return trace_method;
+}
+
+// Both types must have their type aliases unfolded.
+static bool trace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type)
+{
+  switch(trace_method_for(c, src_type, dst_type))
   {
     case TRACE_NONE:
       pony_assert(0);
@@ -1223,30 +1260,13 @@ bool gentrace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type)
 
     case TRACE_MACHINE_WORD:
     {
-      ast_t* check_type = dst_type;
-      ast_t* unfolded = NULL;
-
-      if(ast_id(check_type) == TK_TYPEALIASREF)
+      if(ast_id(dst_type) == TK_NOMINAL)
       {
-        unfolded = typealias_unfold(check_type);
-        check_type = unfolded;
-      }
-
-      if((check_type != NULL) && (ast_id(check_type) == TK_NOMINAL))
-      {
-        ast_t* def = (ast_t*)ast_data(check_type);
+        ast_t* def = (ast_t*)ast_data(dst_type);
 
         if(ast_id(def) == TK_PRIMITIVE)
-        {
-          if(unfolded != NULL)
-            ast_free_unattached(unfolded);
-
           return false;
-        }
       }
-
-      if(unfolded != NULL)
-        ast_free_unattached(unfolded);
 
       return true;
     }
@@ -1256,63 +1276,24 @@ bool gentrace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type)
 
     case TRACE_TUPLE:
     {
-      // Unfold type aliases so the child iteration sees concrete tuple
-      // elements rather than the alias ref's children (TK_ID, typeargs,
-      // cap, eph). Without this, a tuple-aliased operand causes the loop
-      // to walk the wrong children and trip the trailing assertion.
-      // Note: although `trace_type` handles TK_TYPEALIASREF recursively
-      // and returned TRACE_TUPLE above, it takes src_type by value and
-      // doesn't mutate the caller's pointer, so src_type and dst_type
-      // here are still the original (possibly alias) ASTs.
-      ast_t* src_unfolded = NULL;
-      ast_t* dst_unfolded = NULL;
+      // trace_method_for gives TRACE_TUPLE only when both types are tuples.
+      pony_assert(ast_id(src_type) == TK_TUPLETYPE);
+      pony_assert(ast_id(dst_type) == TK_TUPLETYPE);
 
-      if(ast_id(src_type) == TK_TYPEALIASREF)
+      ast_t* src_child = ast_child(src_type);
+      ast_t* dst_child = ast_child(dst_type);
+
+      while((src_child != NULL) && (dst_child != NULL))
       {
-        src_unfolded = typealias_unfold(src_type);
-        if(src_unfolded != NULL)
-          src_type = src_unfolded;
+        if(gentrace_needed(c, src_child, dst_child))
+          return true;
+
+        src_child = ast_sibling(src_child);
+        dst_child = ast_sibling(dst_child);
       }
 
-      if(ast_id(dst_type) == TK_TYPEALIASREF)
-      {
-        dst_unfolded = typealias_unfold(dst_type);
-        if(dst_unfolded != NULL)
-          dst_type = dst_unfolded;
-      }
-
-      bool result;
-      if(ast_id(dst_type) == TK_TUPLETYPE)
-      {
-        result = false;
-        ast_t* src_child = ast_child(src_type);
-        ast_t* dst_child = ast_child(dst_type);
-        while((src_child != NULL) && (dst_child != NULL))
-        {
-          if(gentrace_needed(c, src_child, dst_child))
-          {
-            result = true;
-            break;
-          }
-          src_child = ast_sibling(src_child);
-          dst_child = ast_sibling(dst_child);
-        }
-        // The assert only holds when the loop ran to completion. If we
-        // broke early with `result = true`, src_child and dst_child
-        // point to the element that needs tracing, not NULL.
-        if(!result)
-          pony_assert(src_child == NULL && dst_child == NULL);
-      } else {
-        // This is a boxed tuple. We'll have to trace the box anyway.
-        result = true;
-      }
-
-      if(src_unfolded != NULL)
-        ast_free_unattached(src_unfolded);
-      if(dst_unfolded != NULL)
-        ast_free_unattached(dst_unfolded);
-
-      return result;
+      pony_assert((src_child == NULL) && (dst_child == NULL));
+      return false;
     }
 
     default:
@@ -1320,6 +1301,38 @@ bool gentrace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type)
   }
 
   return true;
+}
+
+bool gentrace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type)
+{
+  ast_t* src_unfolded = NULL;
+  ast_t* dst_unfolded = NULL;
+
+  if(ast_id(src_type) == TK_TYPEALIASREF)
+  {
+    src_unfolded = typealias_unfold(src_type);
+
+    if(src_unfolded != NULL)
+      src_type = src_unfolded;
+  }
+
+  if(ast_id(dst_type) == TK_TYPEALIASREF)
+  {
+    dst_unfolded = typealias_unfold(dst_type);
+
+    if(dst_unfolded != NULL)
+      dst_type = dst_unfolded;
+  }
+
+  bool result = trace_needed(c, traced_source_type(src_type, dst_type),
+    dst_type);
+
+  if(src_unfolded != NULL)
+    ast_free_unattached(src_unfolded);
+  if(dst_unfolded != NULL)
+    ast_free_unattached(dst_unfolded);
+
+  return result;
 }
 
 void gentrace_prototype(compile_t* c, reach_type_t* t)
@@ -1379,12 +1392,8 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
       dst_type = dst_unfolded;
   }
 
-  trace_t trace_method = trace_type(src_type, c);
-  if(src_type != dst_type)
-  {
-    trace_method = trace_type_dst_cap(trace_method, trace_type(dst_type, c),
-      src_type);
-  }
+  src_type = traced_source_type(src_type, dst_type);
+  trace_t trace_method = trace_method_for(c, src_type, dst_type);
 
   switch(trace_method)
   {

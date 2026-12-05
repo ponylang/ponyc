@@ -265,18 +265,19 @@ static LLVMValueRef assign_to_tuple(compile_t* c, LLVMTypeRef l_type,
   return result;
 }
 
-static LLVMValueRef assign_union_to_tuple(compile_t* c, LLVMTypeRef l_type,
+static LLVMValueRef assign_boxed_to_tuple(compile_t* c, LLVMTypeRef l_type,
   LLVMValueRef r_value, ast_t* type)
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);
-  pony_assert(t->underlying == TK_UNIONTYPE);
+  pony_assert((t->underlying == TK_UNIONTYPE) ||
+    (t->underlying == TK_ISECTTYPE));
 
   LLVMValueRef r_desc = gendesc_fetch(c, r_value);
   LLVMValueRef r_typeid = gendesc_typeid(c, r_desc);
 
   LLVMBasicBlockRef unreachable_block = codegen_block(c, "unreachable");
-  LLVMBasicBlockRef post_block = codegen_block(c, "assign_union_tuple_post");
+  LLVMBasicBlockRef post_block = codegen_block(c, "assign_boxed_tuple_post");
   LLVMValueRef type_switch = LLVMBuildSwitch(c->builder, r_typeid,
     unreachable_block, 0);
 
@@ -290,7 +291,7 @@ static LLVMValueRef assign_union_to_tuple(compile_t* c, LLVMTypeRef l_type,
   {
     pony_assert(sub->underlying == TK_TUPLETYPE);
 
-    LLVMBasicBlockRef sub_block = codegen_block(c, "assign_union_tuple_sub");
+    LLVMBasicBlockRef sub_block = codegen_block(c, "assign_boxed_tuple_sub");
     LLVMAddCase(type_switch, LLVMConstInt(c->i32, sub->type_id, false),
       sub_block);
     LLVMPositionBuilderAtEnd(c->builder, sub_block);
@@ -379,7 +380,7 @@ LLVMValueRef gen_assign_cast(compile_t* c, LLVMTypeRef l_type,
         if(ast_id(type) == TK_TUPLETYPE)
           r_value = gen_unbox(c, type, r_value);
         else
-          return assign_union_to_tuple(c, l_type, r_value, type);
+          return assign_boxed_to_tuple(c, l_type, r_value, type);
 
         pony_assert(LLVMGetTypeKind(LLVMTypeOf(r_value)) == LLVMStructTypeKind);
       }

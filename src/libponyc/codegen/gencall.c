@@ -1,4 +1,5 @@
 #include "gencall.h"
+#include "genbox.h"
 #include "gengc.h"
 #include "genmutate.h"
 #include "genoperator.h"
@@ -1810,6 +1811,17 @@ static LLVMValueRef cast_ffi_arg(compile_t* c, ffi_decl_t* decl, ast_t* ast,
   return NULL;
 }
 
+// A machine word parameter takes the number, not the box that holds it.
+static LLVMValueRef gen_ffi_arg(compile_t* c, ast_t* arg, LLVMTypeRef param)
+{
+  LLVMValueRef value = gen_expr(c, arg);
+
+  if(LLVMGetTypeKind(param) == LLVMPointerTypeKind)
+    return value;
+
+  return gen_unbox_machine_word(c, arg, value);
+}
+
 LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, id, typeargs, args, named_args, can_err);
@@ -1927,7 +1939,8 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
     for(int i = 0; i < count; i++)
     {
-      f_args[i + arg_offset] = gen_expr(c, arg);
+      f_args[i + arg_offset] = gen_ffi_arg(c, arg,
+        f_params[i + arg_offset]);
 
       f_args[i + arg_offset] = cast_ffi_arg(c, NULL, ast,
         f_args[i + arg_offset], f_params[i + arg_offset], "parameters");
@@ -2172,7 +2185,10 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
   for(int i = 0; i < count; i++)
   {
-    f_args[i] = gen_expr(c, arg);
+    if(vararg)
+      f_args[i] = gen_expr(c, arg);
+    else
+      f_args[i] = gen_ffi_arg(c, arg, f_params[i]);
 
     if(!vararg)
       f_args[i] = cast_ffi_arg(c, ffi_decl, ast, f_args[i], f_params[i],

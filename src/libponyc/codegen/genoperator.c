@@ -56,7 +56,7 @@ static LLVMValueRef make_binop(compile_t* c, ast_t* left, ast_t* right,
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -218,7 +218,7 @@ static LLVMValueRef make_divrem(compile_t* c, ast_t* left, ast_t* right,
   ast_free_unattached(type);
 
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -300,7 +300,7 @@ static LLVMValueRef make_cmp(compile_t* c, ast_t* left, ast_t* right,
   ast_free_unattached(type);
 
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   LLVMValueRef result =
     make_cmp_value(c, sign, l_value, r_value, cmp_f, cmp_si, cmp_ui, safe);
@@ -359,7 +359,7 @@ static LLVMValueRef make_short_circuit(compile_t* c, ast_t* left, ast_t* right,
 
     // Non-deciding constant, BOR disabled: just evaluate the right side.
     if(!do_bor)
-      return gen_expr(c, right);
+      return gen_expr_unboxed(c, right);
   }
 
   if(!do_bor)
@@ -376,7 +376,7 @@ static LLVMValueRef make_short_circuit(compile_t* c, ast_t* left, ast_t* right,
       LLVMBuildCondBr(c->builder, l_value, post_block, right_block);
 
     LLVMPositionBuilderAtEnd(c->builder, right_block);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
     if(r_value == NULL)
       return NULL;
@@ -416,7 +416,7 @@ static LLVMValueRef make_short_circuit(compile_t* c, ast_t* left, ast_t* right,
 
   // Don't write left_exit's terminator yet — it depends on fire.
   LLVMPositionBuilderAtEnd(c->builder, sc_right);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if(r_value == NULL)
     return NULL;
@@ -1259,7 +1259,7 @@ LLVMValueRef gen_shl(compile_t* c, ast_t* left, ast_t* right, bool safe)
   ast_free_unattached(type);
 
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -1359,7 +1359,7 @@ LLVMValueRef gen_shr(compile_t* c, ast_t* left, ast_t* right, bool safe)
   ast_free_unattached(type);
 
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -1488,7 +1488,7 @@ LLVMValueRef gen_and(compile_t* c, ast_t* left, ast_t* right)
 
   ast_t* mutate_ast = c->frame->mutate_ast;
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -1536,7 +1536,7 @@ LLVMValueRef gen_or(compile_t* c, ast_t* left, ast_t* right)
 
   ast_t* mutate_ast = c->frame->mutate_ast;
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -1594,7 +1594,7 @@ LLVMValueRef gen_xor(compile_t* c, ast_t* left, ast_t* right)
       LLVMBasicBlockRef xor_post = codegen_block(c, "xor_post");
 
       LLVMPositionBuilderAtEnd(c->builder, xor_right);
-      LLVMValueRef r_value = gen_expr(c, right);
+      LLVMValueRef r_value = gen_expr_unboxed(c, right);
       if(r_value == NULL)
         return NULL;
 
@@ -1691,7 +1691,7 @@ LLVMValueRef gen_xor(compile_t* c, ast_t* left, ast_t* right)
   }
 
   LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
   if((l_value == NULL) || (r_value == NULL))
     return NULL;
@@ -1844,7 +1844,7 @@ LLVMValueRef gen_eq(compile_t* c, ast_t* left, ast_t* right, bool safe)
     ast_free_unattached(type);
 
     LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
     if((l_value == NULL) || (r_value == NULL))
       return NULL;
@@ -1971,7 +1971,7 @@ LLVMValueRef gen_ne(compile_t* c, ast_t* left, ast_t* right, bool safe)
     ast_free_unattached(type);
 
     LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
     if((l_value == NULL) || (r_value == NULL))
       return NULL;
@@ -2024,7 +2024,7 @@ LLVMValueRef gen_lt(compile_t* c, ast_t* left, ast_t* right, bool safe)
     ast_free_unattached(type);
 
     LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
     if((l_value == NULL) || (r_value == NULL))
       return NULL;
@@ -2073,7 +2073,7 @@ LLVMValueRef gen_le(compile_t* c, ast_t* left, ast_t* right, bool safe)
     ast_free_unattached(type);
 
     LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
     if((l_value == NULL) || (r_value == NULL))
       return NULL;
@@ -2122,7 +2122,7 @@ LLVMValueRef gen_ge(compile_t* c, ast_t* left, ast_t* right, bool safe)
     ast_free_unattached(type);
 
     LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
     if((l_value == NULL) || (r_value == NULL))
       return NULL;
@@ -2171,7 +2171,7 @@ LLVMValueRef gen_gt(compile_t* c, ast_t* left, ast_t* right, bool safe)
     ast_free_unattached(type);
 
     LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_expr_unboxed(c, right);
 
     if((l_value == NULL) || (r_value == NULL))
       return NULL;

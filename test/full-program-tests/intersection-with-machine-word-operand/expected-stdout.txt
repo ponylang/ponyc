@@ -1,0 +1,20 @@
+add 8
+div 4
+rem 2
+compare true
+shl 128
+shr 2
+bit and 5
+bit or 15
+bit xor 2
+generic 8
+left 8
+constant and true
+and true
+or true
+xor false
+short circuit false
+ffi I32 3
+ffi I64 7
+ffi F64 2
+ffi object 0

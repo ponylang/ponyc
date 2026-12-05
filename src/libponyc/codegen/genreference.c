@@ -492,7 +492,7 @@ static LLVMValueRef gen_digestof_value(compile_t* c, ast_t* type,
     }
 
     case LLVMPointerTypeKind:
-      if(!is_known(type))
+      if(!gen_is_known_object(c, type))
       {
         reach_type_t* t = reach_type(c->reach, type, c->opt);
         int sub_kind = subtype_kind(t);

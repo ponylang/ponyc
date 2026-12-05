@@ -854,8 +854,8 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
       if(LLVMGetTypeKind(r_type) != LLVMPointerTypeKind)
         return gen_is_value(c, right_type, left_type, r_value, l_value);
 
-      bool left_known = is_known(left_type);
-      bool right_known = !right_null && is_known(right_type);
+      bool left_known = gen_is_known_object(c, left_type);
+      bool right_known = !right_null && gen_is_known_object(c, right_type);
       reach_type_t* r_left = reach_type(c->reach, left_type, c->opt);
       reach_type_t* r_right = !right_null ?
         reach_type(c->reach, right_type, c->opt) : NULL;
