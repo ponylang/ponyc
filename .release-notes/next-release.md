@@ -2367,3 +2367,7 @@ DoNotOptimise.observe()
 ```
 
 Both writes now stay. Reads of an object after you pass it to `DoNotOptimise.apply` also stay: the compiler no longer reuses a value that it read before the call.
+## Fix file descriptor leak in Directory.entries
+
+On Linux and the BSDs, `Directory.entries` leaked a file descriptor each time it failed to open the directory listing after it opened the directory itself. The usual cause of that failure is running out of memory. Each failed call kept one descriptor open for the life of the program. `Directory.entries` now closes the descriptor before it raises an error.
+
