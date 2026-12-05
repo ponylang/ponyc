@@ -12,9 +12,9 @@
 # thing under test: a broken splice shows up as undefined sanitizer symbols at
 # link time, not as a runtime surprise.
 #
-# ASAN_OPTIONS/UBSAN_OPTIONS are exported for the build too, not just the run,
-# because the instrumented ponyc executes during its own build (compiling the
-# tools). detect_leaks=0 matches the Linux weekly and sidesteps FreeBSD's
+# This script runs the instrumented ponyc itself, outside the build, and adds
+# the llvm-symbolizer path, so it still exports ASAN_OPTIONS and UBSAN_OPTIONS.
+# detect_leaks=0 matches the Linux weekly and sidesteps FreeBSD's
 # spotty LeakSanitizer support. detect_container_overflow=0 is FreeBSD-specific:
 # the base system C++ runtime is libc++, whose container annotations produce
 # false-positive container-overflow reports when the instrumented ponyc shares

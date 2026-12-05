@@ -208,6 +208,15 @@ if(PONY_USE_ADDRESS_SANITIZER)
     list(APPEND PONY_SANITIZERS_ENABLED "address")
     list(APPEND PONY_RUNTIME_DEFINES -DUSE_ADDRESS_SANITIZER)
     add_link_options(-DUSE_ADDRESS_SANITIZER)
+
+    # Keep in step with the ASAN_OPTIONS table in BUILD.md's sanitizers section,
+    # which gives the reason for each option. If they differ, BUILD.md tells
+    # users to set different options from the ones the build uses.
+    if(APPLE OR (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD"))
+        set(PONY_ASAN_DEFAULT_OPTIONS "detect_leaks=0:detect_container_overflow=0")
+    else()
+        set(PONY_ASAN_DEFAULT_OPTIONS "detect_leaks=0")
+    endif()
 endif()
 
 if(PONY_USE_UNDEFINED_BEHAVIOR_SANITIZER)
@@ -956,6 +965,8 @@ else()
     enable_testing()
 
     add_test(NAME check-version COMMAND $<TARGET_FILE:ponyc> --version)
+    # The runtime's own tests run without ponyc's ASAN_OPTIONS defaults; see the
+    # list of excluded tests where the defaults are set below.
     add_test(NAME libponyrt.tests
         COMMAND ${CMAKE_COMMAND} -DBIN=$<TARGET_FILE:libponyrt.tests>
             -DARGS=--gtest_shuffle -DGTEST=ON
@@ -1132,6 +1143,11 @@ else()
             -DRUNNER=${_full_program_runner}
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -P ${CMAKE_SOURCE_DIR}/cmake/RunBrokenConfig.cmake)
+
+    add_test(NAME asan-options-wrapper
+        COMMAND ${CMAKE_COMMAND}
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunAsanOptionsCheck.cmake)
 
     add_test(NAME test-wrapper-reads-lldb-status
         COMMAND ${CMAKE_COMMAND}
@@ -1327,7 +1343,7 @@ else()
     set_tests_properties(full-programs midbehavior-gc noalloc-link
         full-program-runner-rejects-broken-config
         full-program-runner-checks-expectations
-        test-wrapper-reads-lldb-status
+        test-wrapper-reads-lldb-status asan-options-wrapper
         stdlib stdlib-wrapper-runs-each-package validate-grammar
         PROPERTIES LABELS ci-core)
     set_tests_properties(inherit-programs
@@ -1342,6 +1358,19 @@ else()
         PROPERTIES TIMEOUT 1800)
     set_tests_properties(stdlib-per-package
         PROPERTIES TIMEOUT 7200)
+
+    # The runtime's C++ tests get none of the defaults: they don't run ponyc and
+    # don't link LLVM, so they keep LeakSanitizer and have no container-overflow
+    # false positive to suppress. This reaches only the tests registered above
+    # it. It prepends the same way as
+    # cmake/AsanOptions.cmake does for the build; when ASAN_OPTIONS is unset it
+    # leaves a trailing ':', which AddressSanitizer accepts.
+    if(PONY_ASAN_DEFAULT_OPTIONS)
+        get_property(_pony_tests DIRECTORY PROPERTY TESTS)
+        list(REMOVE_ITEM _pony_tests libponyrt.tests libponyrt.noscript)
+        set_property(TEST ${_pony_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "ASAN_OPTIONS=string_prepend:${PONY_ASAN_DEFAULT_OPTIONS}:")
+    endif()
 
     # Binaries. ponyc, ponyc-compiler and ponylink are executable targets and
     # must be installed together: ponyc starts ponyc-compiler from its own
