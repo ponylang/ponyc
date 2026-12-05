@@ -1346,3 +1346,719 @@ TEST_F(CapSeriesTest, LowerViewOnSetStartSplitMemberIsNotVal)
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
+
+
+// Capabilities on type aliases to type parameters.
+
+// ponylang/ponyc#6989: `Id[A] tag` as a trait's type argument makes `cast`
+// return a `tag`, so the result can't be used as a `ref`.
+TEST_F(CapSeriesTest, Issue6989CastThroughTagAliasRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class Foo\n"
+    "  var n: U64 = 0\n"
+    "  fun ref set(v: U64) => n = v\n"
+    "  fun val get(): U64 => n\n"
+    "trait T1[P: Any tag]\n"
+    "  fun cast(x: P): P! => x\n"
+    "class C[A: Any #any] is T1[Id[A] tag]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: Foo val = recover Foo end\n"
+    "    let c: C[Foo ref] box = C[Foo ref]\n"
+    "    let r: Foo ref = c.cast(f)\n"
+    "    r.set(42)\n";
+
+  TEST_ERRORS_1(src,
+    "right side must be a subtype of left side");
+}
+
+// ponylang/ponyc#6989: `ref->Id[A] ref` reifies to `Foo ref` for
+// `Mutator[Foo val]`, so a `Foo val` can't be passed.
+TEST_F(CapSeriesTest, Issue6989MutateThroughRefAliasRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "trait TMut\n"
+    "  fun ref set(v: U64)\n"
+    "  fun val get(): U64\n"
+    "class Foo is TMut\n"
+    "  var n: U64 = 0\n"
+    "  fun ref set(v: U64) => n = v\n"
+    "  fun val get(): U64 => n\n"
+    "class Mutator[A: TMut #any]\n"
+    "  fun mutate(x: ref->Id[A] ref) => x.set(42)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: Foo val = recover Foo end\n"
+    "    let m: Mutator[Foo val] box = Mutator[Foo val]\n"
+    "    m.mutate(f)\n";
+
+  TEST_ERRORS_1(src,
+    "argument not assignable to parameter");
+}
+
+// ponylang/ponyc#6989: `ref->Id[A] val` reifies to `Foo val` for
+// `Recv[Foo ref]`, so a `Foo ref` can't be sent.
+TEST_F(CapSeriesTest, Issue6989SendRefThroughValAliasRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class Foo\n"
+    "actor Recv[A: Any #any]\n"
+    "  be recv(x: ref->Id[A] val) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: Foo ref = Foo\n"
+    "    Recv[Foo ref].recv(f)\n";
+
+  TEST_ERRORS_1(src,
+    "argument not assignable to parameter");
+}
+
+// A constraint states what a type argument can be, so it can't hold a
+// change to a value's capability.
+TEST_F(CapSeriesTest, AliasCapInConstraintRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A iso, U: Id[T] val](u: U) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in a constraint");
+}
+
+// The iftype condition is checked where it is written, and the error is
+// reported once.
+TEST_F(CapSeriesTest, AliasCapInIftypeConditionRejectedOnce)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #any, U: A #any](x: T) =>\n"
+    "    iftype U <: (Id[T] tag | None) then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in an "
+    "iftype condition");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_EQ(5u, errormsg->line);
+  ASSERT_EQ(24u, errormsg->pos);
+  ASSERT_NE((void*)NULL, errormsg->frame);
+  ASSERT_STREQ("the capability would apply to type parameter 'T'",
+    errormsg->frame->msg);
+}
+
+// An alias with no capability where it is used can still apply one: here
+// TagId[T] is Id[T] tag.
+TEST_F(CapSeriesTest, AliasCapFromAliasBodyInConstraintRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type TagId[X] is Id[X] tag\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A iso, U: TagId[T]]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in a constraint");
+}
+
+TEST_F(CapSeriesTest, AliasCapFromAliasBodyInIftypeConditionRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type TagId[X] is Id[X] tag\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #any, U: A #any]() =>\n"
+    "    iftype U <: (TagId[T] | None) then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in an "
+    "iftype condition");
+}
+
+// A case split of `T: A #read` keeps the `val` from the alias on each case.
+TEST_F(CapSeriesTest, CaseSplitKeepsAliasCap)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "  var n: U64 = 7\n"
+    "class C[T: A #read]\n"
+    "  var f: Id[T] val\n"
+    "  new create(f': Id[T] val) => f = f'\n"
+    "  fun box get(): A val => f\n";
+
+  TEST_COMPILE(src);
+}
+
+// The `val` from the alias stays `val` on every case of the split.
+TEST_F(CapSeriesTest, CaseSplitAliasValIsNotRef)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "  var n: U64 = 7\n"
+    "class C[T: A #read]\n"
+    "  var f: Id[T] val\n"
+    "  new create(f': Id[T] val) => f = f'\n"
+    "  fun box get(): A ref => f\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "function body isn't the result type");
+}
+
+// ponylang/ponyc#6989 through a union alias.
+TEST_F(CapSeriesTest, Issue6989MutatorUnionAliasRejected)
+{
+  const char* src =
+    "type U[X] is (X | None)\n"
+    "class Foo\n"
+    "  var n: U64 = 0\n"
+    "  fun ref set(v: U64) => n = v\n"
+    "class Mutator[A: Any #any]\n"
+    "  fun mutate(x: U[A] ref) => match x | let f: Foo ref => f.set(42) end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: Foo val = recover Foo end\n"
+    "    Mutator[Foo val].mutate(f)\n";
+
+  TEST_ERRORS_1(src,
+    "argument not assignable to parameter");
+}
+
+// ponylang/ponyc#6989 through an alias nested in another alias.
+TEST_F(CapSeriesTest, Issue6989MutatorNestedAliasRejected)
+{
+  const char* src =
+    "type Inner[X] is (X | U8)\n"
+    "type Outer[X] is Inner[X]\n"
+    "class Foo\n"
+    "  var n: U64 = 0\n"
+    "  fun ref set(v: U64) => n = v\n"
+    "class Mutator[A: Any #any]\n"
+    "  fun mutate(x: Outer[A] ref) => match x | let f: Foo ref => f.set(42) end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: Foo val = recover Foo end\n"
+    "    Mutator[Foo val].mutate(f)\n";
+
+  TEST_ERRORS_1(src,
+    "argument not assignable to parameter");
+}
+
+// ponylang/ponyc#6989 with `A: Any tag`. The constraint `tag` also accepts
+// `Foo ref`, so the alias's `tag` is recorded even though it matches the
+// constraint.
+TEST_F(CapSeriesTest, Issue6989CastOnTagConstraintRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class Foo\n"
+    "  var n: U64 = 0\n"
+    "  fun ref set(v: U64) => n = v\n"
+    "trait T1[P: Any tag]\n"
+    "  fun cast(x: P): P! => x\n"
+    "class C[A: Any tag] is T1[Id[A] tag]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: Foo val = recover Foo end\n"
+    "    let c: C[Foo ref] box = C[Foo ref]\n"
+    "    let r: Foo ref = c.cast(f)\n"
+    "    r.set(42)\n";
+
+  TEST_ERRORS_1(src,
+    "right side must be a subtype of left side");
+}
+
+// A capability set on an alias to a type parameter, in an iftype condition,
+// is reported once.
+TEST_F(CapSeriesTest, AliasSetCapInIftypeConditionRejectedOnce)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A, B]() => iftype B <: (Id[A] #read | None) then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, errormsg->frame);
+  ASSERT_STREQ("the capability would apply to type parameter 'A', and a "
+    "capability set can't change a type parameter's capability",
+    errormsg->frame->msg);
+}
+
+// A capability set on an alias to a type parameter, in a constraint.
+TEST_F(CapSeriesTest, AliasSetCapInConstraintRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[T, U: Id[T] #read]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_EQ(3u, errormsg->line);
+  ASSERT_EQ(21u, errormsg->pos);
+  ASSERT_NE((void*)NULL, errormsg->frame);
+  ASSERT_STREQ("the capability would apply to type parameter 'T', and a "
+    "capability set can't change a type parameter's capability",
+    errormsg->frame->msg);
+}
+
+// An alias capability equal to the type parameter's constraint is still a
+// recorded change, so it is rejected in a constraint too.
+TEST_F(CapSeriesTest, AliasSameCapInConstraintRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A iso, U: Id[T] iso]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in a constraint");
+}
+
+TEST_F(CapSeriesTest, CaseSplitAliasCapNotAppliedToOtherOccurrence)
+{
+  // y is val, but the result of y.get() is val->T, which for T = S tag is a
+  // tag, not a val.
+  const char* src =
+    "interface Box[X]\n"
+    "  fun box get(): this->X\n"
+    "type Id[Y] is Y\n"
+    "primitive P\n"
+    "  fun f[T: Box[T] #send](y: Id[T] val): Id[T] val =>\n"
+    "    y.get()";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// A type argument with a recorded change is the constraint of another type
+// parameter: Y: X with X = Id[U] val accepts an A val.
+TEST_F(CapSeriesTest, ReifiedConstraintWithRecordedChange)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "class Bx[X: Any #read]\n"
+    "  fun m[Y: X](y: Y): U64 => 1\n"
+    "class W[U: A #read]\n"
+    "  fun go(b: Bx[Id[U] val], a: A val): U64 => b.m[A val](a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    W[A ref].go(Bx[A val], recover val A end)\n";
+
+  TEST_COMPILE(src);
+}
+
+// T2 specialises T1 with Id[A] tag, a tag for every type argument, so T1's
+// guard on U32 val can't match and T2's guard doesn't shadow it. With Id[A],
+// which is A itself, it does.
+TEST_F(CapSeriesTest, GuardOnAliasCapSubjectNotShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A] is T1[Id[A] tag]\n"
+    "  fun foo(): U32 iftype A <: Any val\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// In generic code too, V[T] ref is box->(T ref), so a box method can return
+// its field as one.
+TEST_F(CapSeriesTest, AliasCapUnderViewOnTypeParamKeepsViewpoint)
+{
+  const char* src =
+    "class A\n"
+    "type V[X] is box->X\n"
+    "class C[T: A val]\n"
+    "  let f: T\n"
+    "  new create(f': T) => f = f'\n"
+    "  fun box get(): V[T] ref => f\n";
+
+  TEST_COMPILE(src);
+}
+
+// With a type parameter on the viewpoint's left, the viewpoint stays for
+// every type argument, so a val receiver's field can't come back as a ref.
+TEST_F(CapSeriesTest, AliasCapUnderTypeParamViewNotRefForVal)
+{
+  const char* src =
+    "type W[A, X] is A->X\n"
+    "class Foo\n"
+    "  fun ref m() => None\n"
+    "class Bar\n"
+    "  var f: Foo ref = Foo\n"
+    "primitive P\n"
+    "  fun g[Y: Bar #read](y: Y): W[Y, Foo ref] ref => y.f\n"
+    "  fun h(b: Bar val) => g[Bar val](b).m()\n";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(CapSeriesTest, AliasCapUnderTypeParamViewReadOnlyAllowed)
+{
+  const char* src =
+    "type W[A, X] is A->X\n"
+    "class Foo\n"
+    "class Bar\n"
+    "  var f: Foo ref = Foo\n"
+    "primitive P\n"
+    "  fun g[Y: Bar #read](y: Y) =>\n"
+    "    let w: W[Y, Foo ref] box = y.f\n"
+    "    let z: Y->Foo box = w\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, AliasCapOnViewedTypeParamThroughNestedAliasRejected)
+{
+  const char* src =
+    "class A\n"
+    "type Id[X] is X\n"
+    "type V[X] is box->X\n"
+    "primitive P[T: A ref]\n"
+    "  fun mk(t: T): Id[V[T]] iso^ => t\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// Unfolding a recursive alias that applies a capability to itself ends.
+TEST_F(CapSeriesTest, RecursiveAliasWithCapCompiles)
+{
+  const char* src =
+    "type K[X] is (X | Array[K[X] val])\n"
+    "interface Named\n"
+    "  fun name(): U32\n"
+    "class C[A: Named #any]\n"
+    "  fun f(x: K[A] val) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, GuardOnAliasSubjectWithoutCapShadowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+    "trait T2[A] is T1[Id[A]]\n"
+    "  fun foo(): U32 iftype A <: Any val\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// A viewpoint written in the alias body applies on top of the alias's
+// capability: V[A val] ref is box->(A ref), which is A box.
+TEST_F(CapSeriesTest, AliasCapUnderConcreteViewKeepsViewpoint)
+{
+  const char* src =
+    "class A\n"
+    "type V[X] is box->X\n"
+    "primitive P\n"
+    "  fun f(a: V[A val] ref): A box => a\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, AliasCapUnderConcreteViewIsNotRef)
+{
+  const char* src =
+    "class A\n"
+    "type V[X] is box->X\n"
+    "primitive P\n"
+    "  fun f(a: V[A val] ref): A ref => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// An arrow type argument reaches an alias capability at reification. G's
+// parameter is Id[X] iso; with X = box->T it is T iso, which a val isn't.
+TEST_F(CapSeriesTest, AliasCapOnArrowTypeArgRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "primitive G[X: A #any]\n"
+    "  fun iso_of(x: Id[X] iso): A iso^ => consume x\n"
+    "primitive Sneak\n"
+    "  fun go[T: A val](v: T): A iso^ => G[box->T].iso_of(v)\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+// An alias nested in another alias still applies its capability to the type
+// parameter, so it is rejected in a constraint and an iftype condition.
+TEST_F(CapSeriesTest, NestedAliasCapInConstraintRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Wrap[X] is (Id[X] val | None)\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A iso, U: Wrap[T]](u: U) => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in a "
+    "constraint");
+}
+
+TEST_F(CapSeriesTest, NestedAliasCapInIftypeConditionRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Wrap[X] is (Id[X] val | None)\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #any, U: A #any]() =>\n"
+    "    iftype U <: Wrap[T] then None end\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in an "
+    "iftype condition");
+}
+
+// In a nominal type's type arguments, the alias is a value's type, as in any
+// other type position.
+TEST_F(CapSeriesTest, AliasCapInConstraintTypeArgAllowed)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A ref, U: Array[Id[T] val] ref](u: U) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+// A viewpoint in a type argument is reduced first, and the alias's
+// capability replaces what it gives, so Id[this->T] ref is T ref for every
+// receiver. A box method can't return its field as one.
+TEST_F(CapSeriesTest, AliasCapOnThisViewTypeArgReplacesViewpoint)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "class C[T: A ref]\n"
+    "  let f: T\n"
+    "  new create(f': T) => f = consume f'\n"
+    "  fun box get(): Id[this->T] ref => f\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasCapOnConcreteThisViewTypeArgReplacesViewpoint)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class Foo\n"
+    "class Bar\n"
+    "  var f: Foo ref = Foo\n"
+    "  fun box h(): Id[this->Foo ref] ref => f\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// A receiver check builds the capability it needs on the alias's unfolded
+// type, so a viewpoint in the alias doesn't weaken it.
+TEST_F(CapSeriesTest, ReceiverCheckThroughAliasNeedsRef)
+{
+  const char* src =
+    "type W[A, X] is A->X\n"
+    "class Foo\n"
+    "  fun ref m() => None\n"
+    "class Bar\n"
+    "  var f: Foo ref = Foo\n"
+    "primitive P\n"
+    "  fun g[Y: Bar #read](y: Y) =>\n"
+    "    let w: W[Y, Foo ref] ref = y.f\n"
+    "    w.m()\n";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+// A method guard's condition gets the iftype wording.
+TEST_F(CapSeriesTest, AliasCapInMethodGuardRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "trait T1[R, Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype R <: (Id[Q] val | None) => 1\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in an "
+    "iftype condition");
+}
+
+// Unfolding an alias nested in a use of the same alias reaches the alias
+// again with other type arguments, which isn't a cycle.
+TEST_F(CapSeriesTest, NestedUseOfSameAliasCompiles)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Id2[X] is Id[X]\n"
+    "class G[A: Any #any]\n"
+    "  fun f(x: Id[Id[A]]) => None\n"
+    "  fun g(x: Id[Id2[A]]) => None\n"
+    "  fun h(x: Id[Id[A]] tag) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+// Without a written capability, the note says where the capability comes
+// from.
+TEST_F(CapSeriesTest, AliasBodyCapInConstraintNamesDefinition)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type W[X] is Id[X] val\n"
+    "primitive P\n"
+    "  fun f[T, U: W[T]]() => None\n";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter in a "
+    "constraint");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, errormsg->frame);
+  ASSERT_STREQ("the alias's definition gives type parameter 'T' a capability",
+    errormsg->frame->msg);
+}
+
+// The constraint check reaches a type parameter however deeply aliases nest.
+static std::string deep_alias(int levels)
+{
+  std::string t = "W";
+
+  for(int i = 0; i < levels; i++)
+    t = "L[" + t + "]";
+
+  return t;
+}
+
+TEST_F(CapSeriesTest, DeeplyNestedAliasCapInConstraintRejected)
+{
+  std::string src =
+    "type L[X] is (X | None)\n"
+    "primitive C\n"
+    "  fun go[W: Any #any, V: " + deep_alias(20) + " val]() => None\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't specify a capability for an alias to a type parameter in a "
+    "constraint");
+}
+
+// A type alias's capability on a tuple type argument applies to each
+// element, as any recorded change does. A tuple written in the alias body
+// keeps its elements' capabilities.
+static const char* const tuple_generic =
+  "type Id[X] is X\n"
+  "class Foo\n"
+  "class G[X: Any #any]\n"
+  "  new create() => None\n"
+  "  fun f(x: Id[X] val): Any val => x\n";
+
+TEST_F(CapSeriesTest, AliasCapAppliesToEachTupleElement)
+{
+  std::string src = std::string(tuple_generic) +
+    "primitive P\n"
+    "  fun g(a: Foo val, b: Foo val): Any val =>\n"
+    "    G[(Foo ref, Foo ref)].f((a, b))\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(CapSeriesTest, AliasCapOnTupleElementsRejectsRefArgument)
+{
+  std::string src = std::string(tuple_generic) +
+    "primitive P\n"
+    "  fun g(a: Foo ref, b: Foo ref): Any val =>\n"
+    "    G[(Foo ref, Foo ref)].f((a, b))\n";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+}
+
+TEST_F(CapSeriesTest, AliasCapOnTupleInAliasBodyLeavesElements)
+{
+  const char* src =
+    "class Foo\n"
+    "type P is ((Foo ref, Foo ref) | None)\n"
+    "primitive Q\n"
+    "  fun g(f: Foo ref): P val => (f, f)\n";
+
+  TEST_COMPILE(src);
+}
+
+// The capability applies to an actor element too: with Z = (USize, Actr tag),
+// Id[Z] val is (USize val, Actr val), which an Actr tag isn't.
+TEST_F(CapSeriesTest, AliasCapOnTupleWithActorElement)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "actor Actr\n"
+    "primitive P\n"
+    "  fun f[Z: Any tag](x: Id[Z] val) => None\n"
+    "  fun g(a: Actr tag) => f[(USize, Actr tag)]((1, a))\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+// Two aliases with the same name in different packages are different
+// references, so unfolding one through the other isn't a cycle.
+TEST_F(CapSeriesTest, SameNamedAliasesFromTwoPackagesAreNotACycle)
+{
+  add_module("c", "type Id[X] is X");
+  add_module("a", "use \"c\"\ntype Z is Id[Q]\ntype Q is (U8, U8)");
+
+  const char* src =
+    "use \"c\"\n"
+    "use a = \"a\"\n"
+    "type Q is a.Z\n"
+    "primitive P\n"
+    "  fun f(): Id[Q] => (1, 2)\n";
+
+  TEST_COMPILE(src);
+}
+

@@ -2059,15 +2059,15 @@ ponyc now skips a `libponyrt.bc` built for a different architecture or OS than t
 ## Fix macOS programs built for a darwin target triple
 
 When you passed a darwin target triple, such as `--triple arm64-apple-darwin22.0.0`, ponyc linked the program as if the Darwin version were the macOS version, so the program recorded macOS 22.0 as the oldest macOS it runs on. ponyc now links for the macOS version that the Darwin version maps to, macOS 13.0 in this example.
-## Reject capability overrides on type aliases to type parameters
+## Apply capability overrides on type aliases to type parameters
 
 A capability written where you use a type alias is a capability override, such as `Id[A] tag` with `type Id[X] is X`. Such an override can apply to a type parameter. `ponyc` accepted that. It type-checked generic code with the written capability, but the code ran with the type argument's capability. So code could mutate a `val` object, read fields through a `tag`, or send a `ref` to another actor.
 
-`ponyc` now rejects a capability override on a use of a type alias when the capability would apply to a type parameter. The error covers an alias whose body is a type parameter, a union or intersection with a type parameter member, a type parameter on the right side of an arrow, and the same positions in nested aliases. The error is `can't specify a capability for an alias to a type parameter`. A `^` or `!` with no capability, such as `Id[A]^` or `Id[A]!`, is still allowed. So is a capability that applies to a class, actor, or other named type, such as `Id[Foo ref] val`, or `Bx[A] val` with `type Bx[X] is Box[X]`, where the capability applies to `Box`.
+`ponyc` now applies such an override to the type argument, both when it type-checks the generic code and when it compiles it. With `type Id[X] is X`, a parameter `x: Id[A] tag` is a `tag` for every type argument, and a parameter `x: Id[A] ref` is a `ref` for every type argument. The override also applies at call sites. For example, with `class Mutator[A: TMut #any]` and `fun mutate(x: ref->Id[A] ref)`, a call to `Mutator[Foo val].mutate` with a `Foo val` argument compiled and let `mutate` change a `val` object. That call is now rejected, because the parameter is a `ref`. When the alias has a viewpoint, such as `V[T] ref` with `type V[X] is box->X`, the viewpoint applies on top of the override: `V[T] ref` is `box->(T ref)`. When a type parameter's type argument is a tuple, the override applies to each element. For example, if `class G[A: Any #any]` has a parameter of type `Id[A] val`, then in `G[(Foo ref, Foo ref)]` that parameter is a `(Foo val, Foo val)`. The same holds for a tuple type argument written directly, when the alias body isn't itself a tuple: with `type U[X] is (X | None)`, `U[(Foo ref, Foo ref)] val` is `((Foo val, Foo val) | None)`, where it used to leave the elements as `Foo ref`.
 
-`ponyc` also rejects a capability override inside a type alias definition, such as `type V[X] is Id[X] val`, even if you only use `V` with types that aren't type parameters. Write the capability where you use the alias instead, such as `V[Foo ref] val` with `type V[X] is Id[X]`.
+`ponyc` now rejects such an override where it applies to a type parameter in a constraint or an `iftype` condition, as in `U: Id[T] val`. Inside a nominal type's type arguments, as in `U: Array[Id[T] val]`, the override is a value's type and is accepted. A capability set, such as `fun f[T, U: Id[T] #read]`, gives `can't specify a capability for an alias to a type parameter`. A single capability, such as `fun f[T: Foo iso, U: Id[T] val]`, gives `can't specify a capability for an alias to a type parameter in a constraint`, or `... in an iftype condition` in an `iftype` condition.
 
-If the type parameter's constraint already gives it the capability, such as `Id[A] val` with `A: Any val`, delete the override. Otherwise, if a generic type or method no longer compiles, put the capability in the type parameter's constraint instead:
+To keep such a type or method compiling, remove the type parameter whose constraint has the override, and write the alias with its capability where you used that parameter. Code that names the type or calls the method then passes one fewer type argument:
 
 Before:
 
@@ -2076,15 +2076,17 @@ type Id[X] is X
 
 trait T1[P: Any tag]
 
-class C[A: Any #any] is T1[Id[A] tag]
+class C[A: Any #any, B: Id[A] val] is T1[B]
 ```
 
 After:
 
 ```pony
+type Id[X] is X
+
 trait T1[P: Any tag]
 
-class C[A: Any tag] is T1[A]
+class C[A: Any #any] is T1[Id[A] val]
 ```
 
 ## Fix object literals and lambdas that use consumed variables or variables with no value
@@ -2515,3 +2517,44 @@ fun f[T: A ref]() =>
 ```
 
 After, declare the constructor `new ref make()` if callers need a `ref`.
+
+## Apply a type alias's capability under the viewpoint in the alias
+
+A capability written on a type alias whose body is a viewpoint, such as `V[Foo val] ref` with `type V[X] is box->X`, used to replace what the viewpoint gave. So `V[Foo val] ref` was `Foo ref`, while generic code saw the viewpoint whenever a type argument was a type parameter. The meaning of the alias changed with its type arguments. With a type parameter on the left of the viewpoint, as in `W[Y, Foo ref] ref` with `type W[A, X] is A->X`, generic code could return a field of a `val` object as a `ref`.
+
+The capability now applies to what the alias names, and the viewpoint applies on top of it, whatever the type argument is. `V[Foo val] ref` is `box->(Foo ref)`, which is `Foo box`, and `V[Foo iso] iso` is `box->(Foo iso)`, which is `Foo tag`. Code that relied on the capability replacing the viewpoint, such as using `V[Foo val] ref` as a `ref` or `V[Foo iso] iso` as an `iso`, no longer compiles. A method call on a value of such a type now requires the capability that the alias gives, viewpoint included.
+
+Before:
+
+```pony
+type V[X] is box->X
+
+class Foo
+
+primitive P
+  fun f(a: V[Foo val] ref): Foo ref => a
+```
+
+After:
+
+```pony
+type V[X] is box->X
+
+class Foo
+
+primitive P
+  fun f(a: V[Foo val] ref): Foo box => a
+```
+
+A viewpoint in a type argument still works as before: the alias's capability replaces what it gives. `Id[box->Foo ref] iso` is `Foo iso`.
+
+## Fix type alias capabilities that let a `box` method mutate its fields
+
+With `type Id[X] is X`, a method `fun box h(): Id[this->Foo ref] ref => f` compiled and returned the field `f` as a `ref`, even when called on a `val` object. A local `let w: Id[this->Foo ref] ref = f` in a `box` method could call `ref` methods on `w` in the same way. Both let a program mutate a `val` object.
+
+`Id[this->Foo ref] ref` is now `Foo ref` inside the method as well as for its callers, so `ponyc` rejects returning or assigning a `box` field as one.
+
+## Fix a compiler crash on a type alias nested in a use of the same alias
+
+With `type Id[X] is X`, a type such as `Id[Id[U8]]` or `Id[Id[A]] val` crashed `ponyc` with `compiler internal error: PASS_TYPEALIAS_RECURSION let an alias-only cycle through`. These types are valid, and `ponyc` now compiles them.
+

@@ -11,9 +11,8 @@
 #include <string.h>
 
 // typealias_cap_typeparam_name must visit every position this writes a
-// capability to. If it misses one, the flatten pass accepts a capability on an
-// alias to a type parameter, and that capability is then applied to the type
-// parameter, through a viewpoint where the alias has one, which is unsound.
+// capability to. If it misses one, the flatten pass accepts a capability set
+// on an alias to a type parameter, which can't be recorded as a change.
 static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
   ast_t* pos)
 {
@@ -21,25 +20,19 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-    {
-      for(ast_t* child = ast_child(type);
-        child != NULL;
+      for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-      {
         apply_cap_to_type(child, tcap, teph, pos);
-      }
-
       return;
-    }
 
     case TK_TUPLETYPE:
-      // A tuple's capability is derived from its element capabilities,
-      // not imposed from outside. Leave element caps unchanged.
+      // A tuple written in the alias body keeps its elements' capabilities.
+      // A tuple type argument gets the capability on each element, when
+      // reification replays it on the type parameter.
       return;
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
       // The alias's capability is a change to the type it names.
       if(tcap != TK_NONE)
         type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE,
@@ -49,10 +42,8 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
         type_set_eph(type, teph);
 
       return;
-    }
 
     case TK_TYPEALIASREF:
-    {
       // An alias reference never holds recorded changes: it is unfolded
       // before any change is made to it. Its capability is where it starts.
       if(tcap != TK_NONE)
@@ -62,9 +53,14 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
         type_set_eph(type, teph);
 
       return;
-    }
 
     case TK_ARROW:
+      // A viewpoint written in the alias body applies on top of the
+      // capability, as it does on a type parameter with a written
+      // capability, so the result doesn't depend on what a type argument
+      // makes the viewpoint's left side. A viewpoint in a type argument is
+      // reduced first, and the capability replaces what it gives
+      // (typeparam_apply_series).
       apply_cap_to_type(ast_childidx(type, 1), tcap, teph, pos);
       return;
 
@@ -84,16 +80,26 @@ static ast_t* unfold_one(ast_t* typealiasref)
   ast_t* alias = ast_child(provides);
   pony_assert(alias != NULL);
 
-  ast_t* r_alias = reify(alias, typeparams, typeargs, NULL, true);
-
-  if(r_alias == NULL)
-    return NULL;
-
   token_id tcap = ast_id(cap);
   token_id teph = ast_id(eph);
 
+  // The capability applies to the alias body before reification. A type
+  // parameter in the body records it as a change, and reification replays
+  // the change on the type argument, applying it to each element when the
+  // type argument is a tuple, as it does for any other change. A tuple
+  // written in the body keeps its elements' capabilities.
+  ast_t* body = alias;
+
   if((tcap != TK_NONE) || (teph != TK_NONE))
-    apply_cap_to_type(r_alias, tcap, teph, cap);
+  {
+    body = ast_dup(alias);
+    apply_cap_to_type(body, tcap, teph, cap);
+  }
+
+  ast_t* r_alias = reify(body, typeparams, typeargs, NULL, true);
+
+  if(body != alias)
+    ast_free_unattached(body);
 
   return r_alias;
 }
@@ -142,17 +148,58 @@ static void stamp_private_types(ast_t* type, ast_t* typealiasref)
   }
 }
 
+// Whether two types are written the same: the same tokens, names,
+// definitions and children.
+static bool same_tree(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  if((ast_id(a) == TK_ID) && (ast_name(a) != ast_name(b)))
+    return false;
+
+  // The same name can refer to different definitions in different packages.
+  switch(ast_id(a))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    default: {}
+  }
+
+  ast_t* ca = ast_child(a);
+  ast_t* cb = ast_child(b);
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!same_tree(ca, cb))
+      return false;
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  return (ca == NULL) && (cb == NULL);
+}
+
 ast_t* typealias_unfold(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
 
+  // Each alias reference this unfold has reached. A cycle reaches the same
+  // definition with the same type arguments. A nested use of the same alias,
+  // as in `Id[Id[A]]`, reaches it with other type arguments.
   size_t v_cap = VISITED_INITIAL_CAP;
   size_t v_count = 0;
   ast_t** visited = (ast_t**)ponyint_pool_alloc_size(v_cap * sizeof(ast_t*));
 
-  // Seed the visited set with the input's def so a self-cycle is
-  // caught on the first re-encounter.
-  visited[v_count++] = (ast_t*)ast_data(typealiasref);
+  // Seed the visited set with the input so a self-cycle is caught on the
+  // first re-encounter.
+  visited[v_count++] = ast_dup(typealiasref);
 
   ast_t* r_alias = unfold_one(typealiasref);
 
@@ -167,12 +214,13 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   {
     ast_t* def = (ast_t*)ast_data(r_alias);
 
-    // Have we seen this def before on this unfold? If so, an alias-
+    // Have we seen this reference before on this unfold? If so, an alias-
     // only cycle escaped PASS_TYPEALIAS_RECURSION — a compiler bug.
     bool cycle = false;
     for(size_t i = 0; i < v_count; i++)
     {
-      if(visited[i] == def)
+      if((ast_data(visited[i]) == def) &&
+        same_tree(ast_childidx(visited[i], 1), ast_childidx(r_alias, 1)))
       {
         cycle = true;
         break;
@@ -206,12 +254,15 @@ ast_t* typealias_unfold(ast_t* typealiasref)
       visited = new_visited;
       v_cap = new_cap;
     }
-    visited[v_count++] = def;
+    visited[v_count++] = ast_dup(r_alias);
 
     ast_t* next = unfold_one(r_alias);
     ast_free_unattached(r_alias);
     r_alias = next;
   }
+
+  for(size_t i = 0; i < v_count; i++)
+    ast_free(visited[i]);
 
   ponyint_pool_free_size(v_cap * sizeof(ast_t*), visited);
 
