@@ -12,7 +12,8 @@
 #     ponyc doesn't merge the bitcode, which is built for a newer macOS, and
 #     the warning comes from libponyrt.a.
 #   - For a darwin triple, ponyc links for the macOS version it maps to, not
-#     for the Darwin version.
+#     for the Darwin version, and merging the runtime bitcode, which names
+#     the same macOS in macosx form, gives no triple warning.
 #   - With --sysroot naming an SDK at another path than the default one, the
 #     link uses that SDK for -syslibroot and its usr/lib, and the program runs.
 #   - The link records the SDK version from the SDK's SDKSettings.json. With
@@ -106,7 +107,7 @@ if(NOT _arch STREQUAL "")
 
     # The Darwin version that llvm::Triple::getMacOSXVersion maps to this
     # macOS version: macOS 11 to 15 are Darwin 20 to 24, macOS 26 and 27 are
-    # Darwin 25 and 26, and from 27 on the two numbers are the same.
+    # Darwin 25 and 26, and from 28 on the two numbers are the same.
     if(_major LESS 26)
         math(EXPR _darwin_major "${_major} + 9")
     elseif(_major LESS 28)
@@ -123,6 +124,10 @@ if(NOT _arch STREQUAL "")
             "expected -platform_version macos ${_major}.x:\n${_text}")
     elseif(_text MATCHES "${_version_warning}")
         fail(darwin_target "linker version warning:\n${_text}")
+    elseif(RUNTIME_BITCODE AND (NOT _text MATCHES "${_merging}"))
+        fail(darwin_target "the runtime bitcode wasn't merged:\n${_text}")
+    elseif(_text MATCHES "different target triples")
+        fail(darwin_target "triple warning from the runtime merge:\n${_text}")
     endif()
 endif()
 
