@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - '.ci-scripts/**'
+      - 'lib/build-libs.cmake'
+      - 'lib/CMakePresets.json'
+      - 'lib/llvm/prepare.cmake'
       - '.ci-dockerfiles/**'
       - '.github/workflows/**'
 

@@ -9,7 +9,7 @@
     {
       "name": "libs-base",
       "hidden": true,
-      "binaryDir": "${sourceDir}/../build/build_libs",
+      "binaryDir": "${sourceDir}/../build/build_libs/pinned",
       "cacheVariables": {
         "CMAKE_INSTALL_PREFIX": "${sourceDir}/../build/libs",
         "CMAKE_BUILD_TYPE": "Release",

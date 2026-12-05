@@ -73,87 +73,37 @@ cd /home/pi/code/ponylang/ponyc
 git fetch origin
 git checkout main
 git pull origin main
-git submodule update --init lib/llvm/src
 git log --oneline -3
-git -C lib/llvm/src rev-parse HEAD
 ENDSSH
 ```
 
-Confirm the log shows the expected HEAD of main, and the submodule hash matches
-`LLVM_DESIRED_HASH` in `lib/CMakeLists.txt`.
+Confirm the log shows the expected HEAD of main.
 
 ## Step 3 — ensure LLVM is built and current
 
-LLVM is "current" when all three of these are true:
-
-1. The submodule at `lib/llvm/src` is at the commit specified by `LLVM_DESIRED_HASH`
-   in `lib/CMakeLists.txt`.
-2. The patches in `lib/llvm/patches/` have the hash specified by
-   `PATCHES_DESIRED_HASH` in `lib/CMakeLists.txt`.
-3. `build/libs/` exists and contains the LLVM built from that source with those
-   patches applied (subdirectories `lib/`, `bin/`, `include/`).
-
-### Check the submodule hash
+Run the libraries build after syncing the checkout. CMake verifies the pinned
+archive and prepares fresh sources if the archive or patches changed. An
+existing build can reuse its compiled objects. If a rebuild is likely, use the
+detached command below.
 
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cd /home/pi/code/ponylang/ponyc
-echo "desired: $(grep 'set(LLVM_DESIRED_HASH' lib/CMakeLists.txt | grep -oP '(?<=")[^"]+(?=")')"
-echo "actual:  $(git -C lib/llvm/src rev-parse HEAD)"
+cmake -DJOBS=2 -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -P lib/build-libs.cmake
 ENDSSH
 ```
 
-These must match. If they don't, `git submodule update --init` in step 2 didn't work
-— re-run it, or investigate why the submodule is at the wrong commit.
+### Detached build
 
-### Check whether build artifacts exist
-
-```bash
-ssh pi@pony-rpi4-32 bash -c '"ls /home/pi/code/ponylang/ponyc/build/libs/lib/ 2>/dev/null | head -3 || echo NO_LIBS"'
-```
-
-If `NO_LIBS`, a full rebuild is needed (8+ hours on the RPi — see "Full rebuild"
-below).
-
-### Validate the built LLVM against current source and patches
-
-Even when `build/libs/` exists and the submodule hash matches, the built LLVM might
-be stale — the patches could have changed, or the build could be left over from a
-different branch. Run `lib/build-libs.cmake` to validate everything. It checks both
-`LLVM_DESIRED_HASH` and `PATCHES_DESIRED_HASH` internally, resets the submodule
-source tree, applies the current patches, and does an incremental build. If the source
-and patches haven't changed, the build step is a no-op (minutes, not hours).
-
-```bash
-ssh pi@pony-rpi4-32 bash << 'ENDSSH'
-cd /home/pi/code/ponylang/ponyc
-cmake -DJOBS=2 -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -P lib/build-libs.cmake 2>&1
-ENDSSH
-```
-
-Three outcomes:
-
-- **Completes with no errors** → LLVM is current, proceed to step 4.
-- **Fails with a hash mismatch** (`Patch hash actual '...' does not match
-  desired '...'`) → the patches changed since the last build. Do a full rebuild
-  (see below).
-- **Fails with a submodule hash error** → the submodule is wrong. Re-run
-  `git submodule update --init lib/llvm/src` in step 2 and try again.
-
-If this step takes more than a few minutes, it is doing a real rebuild — detach it
-(see "Full rebuild" below) and poll.
-
-### Full rebuild
-
-When a clean LLVM build is needed (no `build/libs/`, or a hash mismatch), remove
-the old build artifacts and rebuild from scratch. This takes 8+ hours on the RPi.
+Use the same incremental build command in a detached session for a long rebuild.
+For an intentional clean build, remove `build/libs` and `build/build_libs` first.
+A clean build takes 8+ hours on the RPi.
 
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
 cat > /home/pi/run-libs-build.sh << 'SCRIPT'
 #!/bin/bash
 cd /home/pi/code/ponylang/ponyc
-rm -rf build/libs build/build_libs
 cmake -DJOBS=2 -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -P lib/build-libs.cmake > /home/pi/libs-build.log 2>&1
 echo "LIBS_BUILD_EXIT_CODE=$?" >> /home/pi/libs-build.log
 SCRIPT

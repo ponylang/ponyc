@@ -22,6 +22,7 @@ tmp.longline
 .vs/
 CppProperties.json
 build/
+/lib/llvm/src/
 work/
 output/
 # CI stress-test marker: resolve_libs_cache.py --skip-on-miss writes this on a

@@ -22,6 +22,8 @@
               "lib/build-libs.cmake"
               "lib/ponylto_stub.cc"
               "lib/llvm"
+              "lib/llvm/source.json"
+              "lib/llvm/prepare.cmake"
               "lib/llvm/patches"
             ]
             || pkgs.lib.hasPrefix "lib/llvm/patches/" relative;

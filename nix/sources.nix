@@ -1,15 +1,10 @@
 { pkgs, libsSource }:
 let
-  definitions = builtins.readFile (libsSource + "/lib/CMakeLists.txt");
-  revision = builtins.head (builtins.match
-    ".*set\\(LLVM_DESIRED_HASH \"([0-9a-f]+)\"\\).*" definitions);
+  pin = builtins.fromJSON (builtins.readFile (libsSource + "/lib/llvm/source.json"));
 in {
-  llvmRevision = revision;
-  llvm = pkgs.fetchFromGitHub {
-    owner = "llvm";
-    repo = "llvm-project";
-    rev = revision;
-    hash = "sha256-ludWHa9zIF44LOKUfviLpsiYQ19V+EUH9Q2qDhD4KXk=";
+  llvmRevision = pin.revision;
+  llvm = pkgs.fetchurl {
+    inherit (pin) url sha256;
   };
   benchmark = pkgs.fetchurl {
     url = "https://github.com/google/benchmark/archive/v1.9.5.tar.gz";

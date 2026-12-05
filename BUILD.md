@@ -9,9 +9,7 @@ First of all, you need a compiler with decent C11 support. We officially support
 
 You also need [CMake](https://cmake.org/download/) version 3.25 or higher. You also need a version of [Python 3](https://www.python.org/downloads/) installed; it's required in order to build LLVM. On Unix systems, you need the zlib development headers and library installed (e.g. `zlib-dev`, `zlib1g-dev`, or `zlib-devel` depending on your distribution). You also need an SSL development library — either OpenSSL or LibreSSL — because the standard library's `net` package requires it. CMake detects the installed library and version automatically at configure time. If it can't find your SSL installation (for example, a keg-only Homebrew formula on macOS, or a non-standard install path), point CMake at it with `-DOPENSSL_ROOT_DIR=/path/to/ssl` at the configure step.
 
-## Clone this repository
-
-The direct CMake build uses git submodules, so build from a checked out clone of this repository. The [Nix package](#nix-and-nixos) can also be built from a source archive without Git metadata.
+You can build from a Git checkout or a ponyc source archive. Install Git so the build can apply Pony’s LLVM patches.
 
 ## Build Steps
 
@@ -19,7 +17,7 @@ The build system uses CMake. Configuration presets in `CMakePresets.json` set up
 
 The build is divided into several stages:
 
-- Build the vendored LLVM libraries that are included in the `lib/llvm/src` Git submodule by running `cmake -P lib/build-libs.cmake`.  This stage only needs to be run once the first time you build (or if the vendored LLVM submodule changes, or if you delete the `build` directory).
+- Run `cmake -P lib/build-libs.cmake` to download the pinned LLVM source archive, verify its SHA-256, apply Pony’s patches, and install the libraries under `build/libs`. Rerun this step when the archive, patches, or libraries build settings change, or when you remove the libraries.
   - This can take a while. To use more cores, pass `-DJOBS=6`, replacing `6` with the number of CPU cores available (LLVM is memory-hungry, so keep it modest).  Note, This argument will be ignored if it is not placed before the "Process" (-P) flag: `cmake -DJOBS=6 -P lib/build-libs.cmake`.
 
 - `cmake --preset release` to configure the build directory.  Use `cmake --preset debug` for a debug build.
@@ -38,6 +36,18 @@ cmake --preset release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 ```
 
 The libs build (`cmake -P lib/build-libs.cmake`) takes the same `-DCMAKE_C_COMPILER`/`-DCMAKE_CXX_COMPILER` flags — one spelling overrides the compiler for either step. You don't need to rebuild the libraries to switch the ponyc compiler; the ones built by the default (Clang) libs build work with a GCC ponyc build. Pass the override to the libs build on platforms that need a non-default compiler for the vendored LLVM: 32-bit Raspbian, DragonFly BSD, and the Nix development environment. See those sections for the commands.
+
+If you previously built LLVM from the submodule, rerun `cmake -P lib/build-libs.cmake` once to install the compiler-rt sources used by ponyc.
+
+### Working on LLVM
+
+To edit LLVM or bisect upstream commits, use a separate llvm-project checkout. Apply the Pony patches you need from `lib/llvm/patches/` in that checkout. Pass the root directory containing `llvm/`, `clang/`, and `lld/`:
+
+```bash
+cmake -DPONYC_LLVM_SOURCE_DIR=/path/to/llvm-project -P lib/build-libs.cmake
+```
+
+CMake uses that checkout as-is. Rerun the command after each edit or checkout. Omit the override to install the pinned libraries again. After switching LLVM sources, reconfigure and rebuild ponyc, for example with `cmake --preset debug` followed by `cmake --build --preset debug`. If you already have the pinned archive on disk, pass `-DPONYC_LLVM_ARCHIVE=/path/to/archive` to use it with the same checksum and patches.
 
 ## Nix and NixOS
 
@@ -69,7 +79,7 @@ nix profile install .#ponyc --no-update-lock-file
 ponyc --version
 ```
 
-The package includes `ponyc`, `pony-lsp`, `pony-lint`, `pony-doc`, `pony-dep`, and `pony-agent-server`. You can run these commands outside `nix develop`; no external `LD_LIBRARY_PATH` setting is required. The package build uses a locked LLVM archive, independently of the LLVM submodule in your checkout.
+The package includes `ponyc`, `pony-lsp`, `pony-lint`, `pony-doc`, `pony-dep`, and `pony-agent-server`. You can run these commands outside `nix develop`; no external `LD_LIBRARY_PATH` setting is required. The package and direct CMake builds use the LLVM archive pinned in `lib/llvm/source.json`.
 
 ### Install on NixOS
 
@@ -125,10 +135,9 @@ This provides build dependencies without building LLVM or ponyc. It does not run
 
 Use GCC for both the vendored libraries and ponyc. The Unix CMake presets default to Clang, whose Nix wrapper cannot find the static GCC `libstdc++.a` needed by this build.
 
-Initialize the LLVM submodule and build the vendored libraries:
+Build the vendored libraries:
 
 ```bash
-git submodule update --init lib/llvm/src
 export CMAKE_BUILD_PARALLEL_LEVEL=2
 cmake -DJOBS=2 -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -P lib/build-libs.cmake
 ```
@@ -165,7 +174,7 @@ cmake --build --preset x86-64-release
 
 The CMake configuration directories are `build/build_x86-64-debug` and `build/build_x86-64-release`. The binaries are in `build/debug` and `build/release`.
 
-These builds use the LLVM submodule in your checkout. The Nix package uses the separately pinned archive in `nix/sources.nix`; local submodule changes do not change the package build. Local Git flake builds include edits to tracked files. Stage new files with `git add` before building the package so Nix includes them.
+Local Git flake builds include edits to tracked files. Stage new files with `git add` before building the package so Nix includes them.
 
 To check the Nix package and its installed commands:
 
@@ -191,7 +200,7 @@ The committed `flake.lock` pins the development and package environment. Routine
 nix flake update
 ```
 
-Inspect the lock diff. If the pinned LLVM source identity changes, regenerate the affected fixed-source hashes with Nix as well. Commit the lock file and affected hashes together.
+Inspect the diff and commit the updated lock file. The LLVM archive pin lives in `lib/llvm/source.json`.
 
 After an update, enter the development environment again and repeat the contributor builds, core tests in both Pony code generation modes, tool tests, package build, and `nix flake check` above. Check that the installed commands and generated programs still work with their runtime closure, and verify cache restoration with the updated environment. Changes to the environment definitions, lock file, or bootstrap invalidate the Nix archive cache key; do not assume the previous archive will be reused. CI uses `--no-update-lock-file` and does not update the lock during builds.
 
@@ -205,8 +214,6 @@ cmake --build --preset release
 sudo cmake --install build/build_release
 ```
 
-Note that you only need to run `cmake -P lib/build-libs.cmake` once the first time you build (or if the version of LLVM in the `lib/llvm/src` Git submodule changes).
-
 ## OpenBSD
 
 ```bash
@@ -216,8 +223,6 @@ cmake --preset release
 cmake --build --preset release
 doas cmake --install build/build_release
 ```
-
-Note that you only need to run `cmake -P lib/build-libs.cmake` once the first time you build (or if the version of LLVM in the `lib/llvm/src` Git submodule changes).
 
 ### Unsupported OpenBSD build options
 
@@ -241,8 +246,6 @@ cmake --preset release -DCMAKE_C_COMPILER=/usr/local/bin/gcc13 -DCMAKE_CXX_COMPI
 cmake --build --preset release
 sudo cmake --install build/build_release
 ```
-
-Note that you only need to run `cmake -P lib/build-libs.cmake` once the first time you build (or if the version of LLVM in the `lib/llvm/src` Git submodule changes).
 
 ### Unsupported DragonFly BSD build options
 
@@ -280,8 +283,6 @@ Raspbian 64-bit | cmake, clang, libssl-dev, zlib1g-dev
 Rocky | clang, cmake, diffutils, libatomic, libstdc++-static, make, openssl-devel, zlib-devel
 Ubuntu | clang, cmake, libssl-dev, make, zlib1g-dev
 Void | clang, cmake, make, libatomic, libatomic-devel, openssl-devel, zlib-devel
-
-Note that you only need to run `cmake -P lib/build-libs.cmake` once the first time you build (or if the version of LLVM in the `lib/llvm/src` Git submodule changes).
 
 ### 32-bit Raspbian
 
@@ -332,8 +333,6 @@ cmake --build --preset release
 sudo cmake --install build/build_release
 ```
 
-Note that you only need to run `cmake -P lib/build-libs.cmake` once the first time you build (or if the version of LLVM in the `lib/llvm/src` Git submodule changes).
-
 ## Windows
 
 Building on Windows requires the following:
@@ -359,8 +358,6 @@ cmake --build --preset windows-x86-64-release
 The Visual Studio generator is multi-config, so one `cmake --preset windows-x86-64` configures the build and you pick debug or release at build time: `cmake --build --preset windows-x86-64-debug` or `windows-x86-64-release`.
 
 Following building, to make `ponyc.exe` globally available, add it to your `PATH` either by using Advanced System Settings->Environment Variables to extend `PATH` or by running this in PowerShell: `[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';<ponyc repo>\build\release', 'User')`
-
-Note that you only need to run `cmake -P lib/build-libs.cmake` once the first time you build (or if the version of LLVM in the `lib/llvm/src` Git submodule changes).
 
 ### ARM64 Windows
 

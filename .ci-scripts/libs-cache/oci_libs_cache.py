@@ -2,8 +2,7 @@
 """Resolve the MAIN libs cache (`ponyc-libs-cache`) package and run a
 push/pull/exists/package-name against it.
 
-Building the vendored LLVM is slow, so CI caches the built `build/libs` (plus
-`lib/llvm/src/compiler-rt/lib/builtins`) keyed on the inputs that determine the
+Building the vendored LLVM is slow, so CI caches `build/libs` keyed on the inputs that determine the
 build. This is the entry point for the main cache: it assembles the GHCR package
 name and hands it to the shared registry-v2 client in `registry.py`.
 

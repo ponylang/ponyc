@@ -397,18 +397,14 @@ EOF
 
 ### 6. Rsync the ponyc checkout in (exclude the host `build/`)
 
-Exclude the top-level `build/` (host artifacts; the VM builds its own). The anchored
-`/build` pattern matters: an unanchored `build/` would also drop directories named `build`
-inside the LLVM submodule, leaving it with missing files. Keep `.git`: `lib/CMakeLists.txt`
-runs `git submodule` and `git apply` (for the LLVM patches) in the VM. The vendored LLVM
-submodule under `lib/llvm/src` IS transferred; the VM needs it for the libs build.
+Exclude the top-level `build/` (host artifacts; the VM builds its own). Keep `.git` so CMake can include the commit in the ponyc version. The VM downloads the pinned LLVM archive.
 `--delete` removes files from the VM's copy that you deleted or renamed on the host (Pony
 compiles every `.pony` file in a package directory, so a stale one changes the build). It
 doesn't touch the excluded `/build`.
 
 ```sh
 VMDIR=~/vms/i386-alpine; SSH_PORT=2232; PONYC=~/code/ponyc
-rsync -az --delete --exclude='/build' \
+rsync -az --delete --exclude='/build' --exclude='/lib/llvm/src/' --exclude='/.git/modules/lib/llvm/src/' \
   -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=60 -i $VMDIR/vm_key -p $SSH_PORT" \
   "$PONYC/" pony@127.0.0.1:/build/ponyc/
 ```
@@ -423,9 +419,7 @@ step that takes hours. Run it detached, then poll the log until it ends with
 is its own process and they share the 3500M of RAM and the swap, so higher parallelism is
 the first thing to suspect on a libs out-of-memory. If the build is interrupted (a VM
 stop, an ssh drop that the detached run should survive anyway), re-running this block
-resumes it. Re-run it too, after Step 6's `rsync`, whenever the LLVM submodule,
-`lib/CMakePresets.json`, `CMakeLists.txt`, `lib/CMakeLists.txt`, `lib/build-libs.cmake` or
-`lib/llvm/patches/` changes; those are the files CI hashes to decide when to rebuild it.
+resumes it. Re-run it too, after Step 6's `rsync`, whenever the LLVM archive pin, patches, or libraries build inputs change.
 
 ```sh
 VMDIR=~/vms/i386-alpine; SSH_PORT=2232

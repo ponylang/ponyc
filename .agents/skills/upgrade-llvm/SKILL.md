@@ -1,38 +1,14 @@
 ---
 name: upgrade-llvm
-description: Load when upgrading the vendored LLVM submodule in ponyc. Covers the per-version commit strategy, submodule mechanics, patch handling, hash updates, and common API migration patterns.
+description: Load when upgrading the vendored LLVM release archive in ponyc. Covers the per-version commit strategy, the shared CMake and Nix archive pin, downstream patches, and common API migration patterns.
 disable-model-invocation: false
 ---
 
 # Upgrading the vendored LLVM in ponyc
 
-ponyc vendors LLVM as a submodule at `lib/llvm/src`, pinned by hash in
-`lib/CMakeLists.txt` and patched from `lib/llvm/patches/`. Upgrading it means
-moving the pin, re-checking the patches, fixing whatever LLVM removed or
-changed under `src/libponyc/codegen/`, and rebuilding LLVM from source.
-
-Run every command from the repo root.
-
-## Gotchas that will bite you (read first)
-
-- **The submodule is a shallow clone.** `lib/CMakeLists.txt` clones it with
-  `--depth 1` and fetches no tags. A plain `git fetch origin tag llvmorg-XX.Y.Z`
-  deepens it to the whole of llvm-project's history up to that tag. Pass
-  `--depth 1`.
-- **A patch that fails the forward check has not necessarily been upstreamed.**
-  The forward check also fails when the patch is already applied to the tree,
-  and when `git apply` cannot read the tree at all. Work through step 4 before
-  you delete anything.
-- **Don't `rm -rf build`.** That directory holds every configured build tree,
-  not just LLVM's. The vendored LLVM builds in `build/build_libs` and installs
-  to `build/libs`; remove only those two.
-- **Stage the submodule pointer before you build.** `cmake -P
-  lib/build-libs.cmake` runs `git submodule update --init`, which resets
-  `lib/llvm/src` to the recorded pointer. A pointer change that exists only in
-  the working tree is lost.
-- **ponyc still builds when an intrinsic's signature changes.** The failure
-  comes later, when ponyc compiles a Pony program, so run the tests and not
-  just the build.
+CMake and Nix use the llvm-project archive in `lib/llvm/source.json`.
+Pony's patches live in `lib/llvm/patches/`. Run the commands from the ponyc
+repo root unless a command names a separate LLVM checkout.
 
 ## Strategy
 
@@ -51,111 +27,64 @@ version you move through.
 
 Branch off `main`.
 
-### 2. Update the submodule
+### 2. Select the upstream release
+
+Use the full `llvm-project-XX.Y.Z.src.tar.xz` asset from the LLVM release.
+The build consumes LLVM, Clang, LLD, and compiler-rt from the same tree.
+Get the asset URL and published SHA-256, and resolve the release tag to its
+commit (the `^{}` entry for an annotated tag):
 
 ```bash
-# Discard any patches applied to the tree
-git -C lib/llvm/src checkout -- .
-# Fetch and check out the new tag, keeping the clone shallow
-git -C lib/llvm/src fetch --depth 1 origin tag llvmorg-XX.Y.Z
-git -C lib/llvm/src checkout llvmorg-XX.Y.Z
+version=XX.Y.Z
+gh release view "llvmorg-${version}" -R llvm/llvm-project --json assets \
+  --jq ".assets[] | select(.name == \"llvm-project-${version}.src.tar.xz\") | {url, digest}"
+git ls-remote https://github.com/llvm/llvm-project "refs/tags/llvmorg-${version}" "refs/tags/llvmorg-${version}^{}"
 ```
 
-`git checkout -- .` throws away every modification to a tracked file in the
-submodule, including a patch you rebased by hand. Save that work outside the
-tree first.
+### 3. Update the shared pin
 
-### 3. Update the LLVM revision and Nix source hash
-
-Get the new commit hash:
-
-```bash
-git -C lib/llvm/src rev-parse HEAD
-```
-
-Set `LLVM_DESIRED_HASH` in `lib/CMakeLists.txt` to this value.
-
-The Nix package reads that revision from CMake and fetches its own copy of
-LLVM. Compute the hash of the unpacked GitHub source tree for the new revision:
-
-```bash
-revision=$(git -C lib/llvm/src rev-parse HEAD)
-nix --extra-experimental-features nix-command store prefetch-file --unpack --json \
-  "https://github.com/llvm/llvm-project/archive/${revision}.tar.gz"
-```
-
-Set `hash` in the `llvm` block of `nix/sources.nix` to the `hash` from the JSON output.
+Set `url`, `sha256` (64 hexadecimal digits), and `revision` in
+`lib/llvm/source.json`. Both builds verify the downloaded archive bytes.
+The Nix libraries package also exposes the upstream commit as `llvmRevision`.
 
 ### 4. Check the patches
 
-The build applies every `.diff` in `lib/llvm/patches/`, so check each one.
-Run the same check the build runs, with the same flags:
+Configure the libraries against the new archive. Use the appropriate Windows
+libraries preset on Windows.
 
 ```bash
-git -C lib/llvm/src apply --check -p 1 --ignore-whitespace --whitespace=nowarn \
-  ../patches/<patch>.diff
+cmake --preset libs -S lib
 ```
 
-If that fails, run the reverse check before concluding anything:
+CMake extracts fresh source when the archive or patches change and applies
+the diffs in filename order. If a patch fails, inspect the affected code at
+the new release in a separate LLVM checkout. Remove a patch if upstream now
+implements its fix. Otherwise rebase it and replace the diff. Rerun configure
+to verify the complete patch set against the pinned archive.
 
-```bash
-git -C lib/llvm/src apply --reverse --check -p 1 --ignore-whitespace \
-  --whitespace=nowarn ../patches/<patch>.diff
-```
+To develop a patch, apply the preceding diffs to your checkout and stage that
+baseline. Edit the affected files, test with the local checkout override in
+[BUILD.md](../../../BUILD.md#working-on-llvm), and save the unstaged diff for
+the patch. Preserve the explanation at the top of an existing patch.
 
-- Forward check passes: the patch still applies. Keep it.
-- Forward fails, reverse passes: the change is already in the tree. On a tree
-  you reset in step 2, LLVM upstreamed it, so delete the patch file. On a tree
-  you did not reset, an earlier build applied it — reset and check again.
-- Both fail: either LLVM moved the code the patch touches, or `git apply` could
-  not read the tree. In the second case `git apply` reports `fatal: not a git
-  repository`, which comes from a dangling submodule gitlink — a `.git` file
-  pointing at a `.git/modules/...` target that isn't there, left behind when
-  the tree was copied or rsynced without the parent's `.git/modules`.
-  Otherwise, rebase the patch onto the new source rather than deleting it.
+### 5. Commit the upgrade
 
-### 5. Commit the submodule pointer
-
-```bash
-git add lib/llvm/src lib/CMakeLists.txt nix/sources.nix
-git commit -m "Upgrade LLVM AA.B.C -> XX.Y.Z"
-```
-
-`cmake -P lib/build-libs.cmake` resets the submodule to the pointer recorded in
-the index, so stage this before step 6 or the new pointer is lost. Amend this
-commit as the next two steps produce changes.
+Commit `lib/llvm/source.json`, any patch changes, and the corresponding ponyc
+changes for this version together.
 
 ### 6. Build, and fix what breaks
 
 ```bash
-rm -rf build/libs build/build_libs         # Drop the old LLVM; the next command rebuilds it
-cmake -DJOBS=<n> -P lib/build-libs.cmake   # Build LLVM; see BUILD.md for picking <n>
-cmake --preset release                     # Configure the ponyc build
-cmake --build --preset release             # Build ponyc
+cmake -DJOBS=<n> -P lib/build-libs.cmake
+cmake --preset release
+cmake --build --preset release
 ```
 
-`JOBS` defaults to 4. BUILD.md says to pass your own core count and keep it
-modest, because LLVM is memory-hungry. On Windows use the Windows presets
-(BUILD.md).
-
-Two kinds of failure come out of this step.
-
-**A patch-hash mismatch**, if you added, removed, or edited a patch file in
-step 4. The lib configure step prints both hashes and stops:
-
-```
-Patch hash actual '<actual>' does not match desired '<desired>'
-```
-
-Copy `<actual>` into `PATCHES_DESIRED_HASH` in `lib/CMakeLists.txt`. The hash
-is a SHA256 over the seed string `needed_if_no_patches` and the SHA256 of each
-patch file's text with newlines squashed to spaces, which is awkward to
-reproduce in a shell — let CMake compute it. If no patches remain at all, the
-value is `SHA256("needed_if_no_patches")` =
-`3e16c097794cb669a8f6a0bd7600b440205ac5c29a6135750c2e83263eb16a95`.
-
-**Compile errors**, from LLVM APIs that were removed or changed. See "Common
-migration patterns" below. Fix them, amend the commit, and build again.
+Use the default LLVM source for this check so the build exercises the archive
+and the committed patches. See BUILD.md for platform presets and parallelism.
+Fix compile errors from LLVM API changes and amend the upgrade commit.
+A change to an intrinsic can still compile and fail later when ponyc emits
+a Pony program. Run the tests in step 7.
 
 ### 7. Run the tests
 
@@ -313,8 +242,7 @@ is removed. Re-check this table against the new headers as part of the upgrade.
 
 ## Files typically modified
 
-- `lib/CMakeLists.txt` — `LLVM_DESIRED_HASH`, `PATCHES_DESIRED_HASH`
-- `nix/sources.nix` — hash of the unpacked LLVM source tree
+- `lib/llvm/source.json` — release archive URL, SHA-256 and upstream commit
 - `lib/llvm/patches/` — patch files, added or removed
 - `.release-notes/` — the release note
 - `src/libponyc/codegen/genoperator.c` — constant expression replacements

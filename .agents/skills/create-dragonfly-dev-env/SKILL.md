@@ -318,12 +318,11 @@ $SSH /bin/sh < "$(git rev-parse --show-toplevel)/.ci-scripts/bsd/dragonfly-insta
 ### 9. Rsync the ponyc checkout in (exclude the host `build/`)
 
 Run from your ponyc checkout. Exclude the top-level `build/` (host artifacts; the VM
-builds its own). Keep `.git` (CMake runs `git rev-parse`). The vendored LLVM submodule
-under `lib/llvm/src` IS transferred — the VM needs it for the libs build.
+builds its own). Keep `.git` (CMake runs `git rev-parse`). The VM downloads the pinned LLVM archive when it builds the libraries.
 
 ```sh
 VMDIR=~/vms/dragonfly-6.4.2
-rsync -az --exclude='/build' \
+rsync -az --exclude='/build' --exclude='/lib/llvm/src/' --exclude='/.git/modules/lib/llvm/src/' \
   -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i $VMDIR/vm_key -p 2222" \
   "$(git rev-parse --show-toplevel)/" root@localhost:/build/ponyc/
 ```
