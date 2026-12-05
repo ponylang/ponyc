@@ -90,26 +90,26 @@ actor Main
   new create(env: Env) => env.out.print(C.f())
 ```
 
-#### A local in a field initialiser is visible only in that initialiser
+#### A local declared in a sub-expression is visible only in that sub-expression
 
-Each field initialiser is its own scope. This applies to the fields of classes, actors, structs, and object literals.
+Each sub-expression sequence is its own scope. A local declared inside it ends where that sub-expression ends, and code outside can't use it.
 
-A local that a field initialiser declares ends at the end of that initialiser. Other field initialisers can't use the local. Constructors and methods can't use it. A constructor parameter or local can have the same name.
+This covers parenthesized sequences, call and named arguments, tuple elements, field initialisers (in classes, actors, structs, and object literals), lambda capture values, default arguments, `for` iterators, `with` initialisers, and `if`, `while`, `repeat`, and `match` conditions, operands, and guards.
 
-A field initialiser can use a field above it, because that field already has a value. This compiles and prints "2":
+It doesn't apply to binding forms that introduce names for an enclosing block: tuple destructuring (`(let a, let b) = f()`), `match` pattern captures (`| let s: String =>` or `| (let a: U8, let b: U8) =>`), `for` variables, and `with` variables. Value patterns in a `match` are expressions, so sub-expressions inside them follow this rule.
+
+This rule scopes names, not effects. Consuming or assigning an outer variable inside a sub-expression still takes effect outside it. Once a sub-expression ends, later code and sibling sub-expressions can reuse the name, though a sub-expression still can't shadow a local or parameter from an enclosing scope. (A field initialiser isn't nested inside a constructor or method, so a constructor or method can use the same name, and a field initialiser can still read fields declared above it.)
+
+In `Main`, `z` ends at the closing parenthesis, so `ponyc` reports "can't find declaration of 'z'":
 
 ```pony
-class A
-  let _a: U8 = 1
-  let _b: U8 = _a + 1
-  new create() => None
-  fun b(): U8 => _b
-
 actor Main
-  new create(env: Env) => env.out.print(A.b().string())
+  new create(env: Env) =>
+    let a = (let z: U8 = 1; z)
+    env.out.print(z.string())
 ```
 
-In `Foo`, the local `x` ends at the end of the initialiser of `y`. The initialiser of `z` can't use `x`, so `ponyc` reports "can't find declaration of 'x'":
+In `Foo`, `x` ends at the end of `y`'s initialiser, so `z` can't use `x`:
 
 ```pony
 class Foo

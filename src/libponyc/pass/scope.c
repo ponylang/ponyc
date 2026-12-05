@@ -816,11 +816,11 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
 }
 
 // A field initialiser of an object literal is its own scope: a local it
-// declares is visible only in it ("A local in a field initialiser is visible
-// only in that initialiser", design/PONY_LANGUAGE_DESIGN.md). A lambda's
-// capture value is a field initialiser of the lambda's literal, so the same
-// holds. It runs where the literal is written, so the scope is inside the
-// enclosing scope. For an object literal, the later passes run on the
+// declares is visible only in it ("A local declared in a sub-expression is
+// visible only in that sub-expression", design/PONY_LANGUAGE_DESIGN.md). A
+// lambda's capture value is a field initialiser of the lambda's literal, so
+// the same holds. It runs where the literal is written, so the scope is inside
+// the enclosing scope. For an object literal, the later passes run on the
 // initialiser when the refer pass reaches the literal (refer_object). A
 // capture value goes through the passes with the rest of the lambda.
 //
