@@ -2062,7 +2062,7 @@ TEST_F(CapSeriesTest, SameNamedAliasesFromTwoPackagesAreNotACycle)
   TEST_COMPILE(src);
 }
 
-// regression for #7147: a receiver whose type is a viewpoint can be a tag,
+// ponylang/ponyc#7147: a receiver whose type is a viewpoint can be a tag,
 // such as box->Z with Z an iso, and a field can't be read through a tag.
 TEST_F(CapSeriesTest, FieldReadThroughViewOfIsoTypeParamRejected)
 {
@@ -2096,5 +2096,43 @@ TEST_F(CapSeriesTest, FieldReadThroughReadableViewAllowed)
     "  fun box h(b: box->Z, c: this->Foo ref): U8 => b.v + c.v\n";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, FieldReadThroughAliasToViewOfIsoRejected)
+{
+  const char* src =
+    "type V[X] is box->X\n"
+    "class Foo\n"
+    "  var v: U8 = 7\n"
+    "class C[Z: Foo iso]\n"
+    "  fun box h(b: V[Z]): U8 => b.v\n";
+
+  TEST_ERRORS_1(src, "can't read a field through V[Z iso]");
+}
+
+TEST_F(CapSeriesTest, FieldReadThroughViewOfSendTypeParamRejected)
+{
+  // box->Z with Z #send has no single upper bound, and Z can be an iso.
+  const char* src =
+    "class Foo\n"
+    "  var v: U8 = 7\n"
+    "class C[Z: Foo #send]\n"
+    "  fun box h(b: box->Z): U8 => b.v\n";
+
+  TEST_ERRORS_1(src, "can't read a field through box->Z #send");
+}
+
+// In a box method an iso field is a tag, so its fields can't be read, though
+// the read is safe. ponylang/ponyc#7152 tracks accepting it.
+TEST_F(CapSeriesTest, FieldReadThroughIsoFieldInBoxMethodRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  var v: U8 = 7\n"
+    "class C\n"
+    "  var f: Foo iso = Foo\n"
+    "  fun box h(): U8 => f.v\n";
+
+  TEST_ERRORS_1(src, "can't read a field through this->Foo iso");
 }
 
