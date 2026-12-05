@@ -8,7 +8,10 @@
 #   - for another architecture or another OS, ponyc skips it and merges
 #     nothing;
 #   - for another architecture with a libponyrt.bc for that architecture later
-#     on the search path (--path), ponyc skips the first and merges that one.
+#     on the search path (--path), ponyc skips the first and merges that one;
+#   - for a runtime ponyc accepts but LLVM's triple comparison doesn't (a gnu
+#     runtime for a musl program), the merge gives no triple warning and the
+#     program keeps its own triple.
 #
 # Args (passed with -D): PONYC (the ponyc driver), WORKDIR (a scratch dir the
 # fixture is generated under), HOST_TRIPLE (the target ponyc builds for by
@@ -106,6 +109,42 @@ else()
     elseif((NOT _text MATCHES "${_skipping}") OR (NOT _text MATCHES "${_merging}"))
         fail(search
             "expected the host runtime skipped and the one on --path merged:\n${_text}")
+    endif()
+endif()
+
+# ponyc accepts a gnu runtime for a musl program, because LLVM labels a musl
+# host's runtime gnu. LLVM's linker calls the two triples incompatible.
+set(_gnu_triple ${_other_arch}-unknown-linux-gnu)
+set(_musl_triple ${_other_arch}-unknown-linux-musl)
+file(MAKE_DIRECTORY "${_fixture}/gnu")
+file(WRITE "${_fixture}/gnu/libponyrt.ll"
+    "target triple = \"${_gnu_triple}\"\n")
+execute_process(
+    COMMAND "${LLVM_AS}" "${_fixture}/gnu/libponyrt.ll"
+        -o "${_fixture}/gnu/libponyrt.bc"
+    RESULT_VARIABLE _as_rc
+    ERROR_VARIABLE _as_err)
+
+if(NOT _as_rc EQUAL 0)
+    fail(gnu-stand-in "llvm-as failed:\n${_as_err}")
+else()
+    file(REMOVE_RECURSE "${_fixture}/out")
+    compile_ir(--triple ${_musl_triple} --path "${_fixture}/gnu")
+    file(GLOB _ir_files "${_fixture}/out/*.ll")
+    set(_ir "")
+    if(_ir_files)
+        list(GET _ir_files 0 _ir_file)
+        file(READ "${_ir_file}" _ir)
+    endif()
+
+    if(NOT _rc EQUAL 0)
+        fail(gnu-into-musl "ponyc exited with ${_rc}:\n${_text}")
+    elseif(NOT _text MATCHES "${_merging}")
+        fail(gnu-into-musl "expected the gnu runtime to be merged:\n${_text}")
+    elseif(_text MATCHES "different target triples")
+        fail(gnu-into-musl "triple warning from the runtime merge:\n${_text}")
+    elseif(NOT _ir MATCHES "target triple = \"${_musl_triple}\"")
+        fail(gnu-into-musl "expected the IR to keep ${_musl_triple}:\n${_ir}")
     endif()
 endif()
 

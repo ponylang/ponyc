@@ -879,6 +879,12 @@ bool codegen_merge_runtime_bitcode(compile_t* c)
 
   errors_t* errors = c->opt->check.errors;
 
+  // target_runtime_matches accepted the runtime for this target, so compile
+  // it for the program's triple. LLVM's own triple comparison differs: it
+  // warns on accepted pairs such as macosx13.0.0 and darwin22.0.0, which name
+  // the same macOS.
+  LLVMSetTarget(runtime, c->opt->triple);
+
   // runtime is freed by the function.
   if(LLVMLinkModules2(c->module, runtime))
   {
