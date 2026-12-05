@@ -251,7 +251,21 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
     if(!coerce_literals(&value, NULL, opt))
       return false;
 
-    type = alias(ast_type(value), opt);
+    // The type becomes a field's type in the lambda's object, where `this`
+    // is the lambda. A viewpoint of `this` in it means the enclosing method's
+    // receiver, so it takes that receiver's capability.
+    // The lambda's constructor call still checks the value against it.
+    ast_t* v_type = ast_type(value);
+    ast_t* this_cap = ast_from(v_type, cap_for_this(&opt->check));
+    ast_t* r_type = viewpoint_replacethis(v_type, this_cap, true, opt);
+    ast_free_unattached(this_cap);
+    type = alias(r_type, opt);
+
+    if(type != r_type)
+      ast_free_unattached(r_type);
+
+    if(type == NULL)
+      return false;
   } else {
     // Type given, infer literals
     if(!coerce_literals(&value, type, opt))
