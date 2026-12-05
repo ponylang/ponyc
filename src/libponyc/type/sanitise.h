@@ -43,8 +43,9 @@ void own_collected_typeparams(ast_t* params);
 void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_opt_t* opt);
 
 /** Produce a copy of the given type that is safe to use in an internally
-* created AST that will be run through passes again: the copy's pass flags are
-* cleared. Type parameter and type alias references keep the definitions they
+* created AST that will be run through passes again: the copy is recorded as
+* past the syntax pass, so the passes after it run on it where it is placed.
+* Type parameter and type alias references keep the definitions they
 * refer to; an anonymous type that receives the copy points the type parameter
 * references at its own parameters.
 */
