@@ -33,6 +33,42 @@ bool isGcFinishRoots(const Function* callee)
   return callee != nullptr && callee->hasFnAttribute(PONY_ATTR_GC_FINISH_ROOTS);
 }
 
+bool isGcCollectionEnd(const Function* callee)
+{
+  return callee != nullptr &&
+    (isGcFinishRoots(callee) || callee->getName() == "ponyint_gc_finish");
+}
+
+bool isGcPoll(const Function* callee)
+{
+  return callee != nullptr && callee->getName() == "ponyint_gc_poll";
+}
+
+bool isAllocationFunction(const Function* callee)
+{
+  static const char* const names[] = {
+    "pony_alloc",
+    "pony_alloc_small",
+    "pony_alloc_large",
+    "pony_alloc_small_shared_start",
+    "pony_alloc_large_shared_start",
+    "pony_alloc_final",
+    "pony_alloc_small_final",
+    "pony_alloc_large_final",
+    "pony_realloc",
+    "pony_alloc_msg",
+    "pony_create",
+  };
+  if(callee == nullptr)
+    return false;
+  for(const char* name : names)
+  {
+    if(callee->getName() == name)
+      return true;
+  }
+  return false;
+}
+
 static bool can_allocate(Function* root, bool early,
   SmallPtrSetImpl<Function*>& allocation_free)
 {

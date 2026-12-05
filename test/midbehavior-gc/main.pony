@@ -36,6 +36,11 @@ actor \nodoc\ Main
     | "unwind" => _Unwinder
     | "result" => _Returner
     | "union-result" => _UnionResult
+    | "loop-entry" => _LoopEntry
+    | "nested-loop-entry" => _NestedLoopEntry
+    | "allocating-outer-loop" => _AllocatingOuterLoop
+    | "rootless-loop-entry" => _RootlessLoopEntry
+    | "allocating-loop-entry" => _AllocatingLoopEntry
     | "stack-iterator" => _StackIterator
     | "reassigned-field" => _ReassignedField
     | "nested-stack-objects" => _NestedStackObjects

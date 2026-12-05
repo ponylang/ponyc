@@ -149,6 +149,46 @@ foreach(mode debug release)
     file(REMOVE "${trace}")
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            loop-entry --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _LoopEntry _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            nested-loop-entry --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _NestedLoopEntry _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            allocating-outer-loop --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _AllocatingOuterLoop _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            rootless-loop-entry --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _RootlessLoopEntry _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            allocating-loop-entry --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _AllocatingLoopEntry _run TRUE TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
             stack-iterator --ponymaxthreads=1 --ponynoscale
             --ponytracingcategories=actor_behavior,actor_gc
         WORKING_DIRECTORY "${dir}"

@@ -1,4 +1,5 @@
 #include "noalloc_check.h"
+#include "gc_calls.h"
 #include "../common/lto_attributes.h"
 
 #include <llvm/IR/DiagnosticInfo.h>
@@ -9,34 +10,6 @@
 using namespace llvm;
 
 namespace {
-
-static const char* const alloc_names[] = {
-  "pony_alloc",
-  "pony_alloc_small",
-  "pony_alloc_large",
-  "pony_alloc_small_shared_start",
-  "pony_alloc_large_shared_start",
-  "pony_alloc_final",
-  "pony_alloc_small_final",
-  "pony_alloc_large_final",
-  "pony_realloc",
-  "pony_alloc_msg",
-  "pony_create",
-};
-
-static constexpr size_t alloc_names_count =
-  sizeof(alloc_names) / sizeof(alloc_names[0]);
-
-static bool is_alloc_function(StringRef name)
-{
-  for(size_t i = 0; i < alloc_names_count; i++)
-  {
-    if(name == alloc_names[i])
-      return true;
-  }
-
-  return false;
-}
 
 // Runtime functions that never allocate on the Pony heap. Without runtime
 // bitcode they are declarations, which would otherwise count as FFI calls.
@@ -129,7 +102,7 @@ static bool check_function(Function &F,
         return true;
       }
 
-      if(is_alloc_function(callee->getName()))
+      if(pony::isAllocationFunction(callee))
       {
         found.call = CB;
         found.description = user_facing_name(callee->getName());
