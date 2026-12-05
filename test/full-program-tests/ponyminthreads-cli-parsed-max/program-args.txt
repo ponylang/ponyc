@@ -1,0 +1,2 @@
+--ponymaxthreads=1
+--ponyminthreads=4294967295

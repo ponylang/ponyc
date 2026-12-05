@@ -1,0 +1,1 @@
+--ponyprintstatsinterval=4294967296

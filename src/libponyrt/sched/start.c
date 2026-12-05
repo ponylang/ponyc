@@ -242,7 +242,13 @@ void Main_runtime_override_defaults_oo(options_t* opt);
 #endif
 
 static const char* arg_name(const int id) {
-  return args[id].long_opt;
+  for(const opt_arg_t* arg = args; arg->long_opt != NULL; arg++)
+  {
+    if(arg->id == (uint32_t)id)
+      return arg->long_opt;
+  }
+
+  return "";
 }
 
 // The exit code for a rejected runtime option. A negative code is not the same
@@ -256,37 +262,69 @@ static void err_out(int id, const char* msg) {
   exit(BAD_OPTION_EXIT_CODE);
 }
 
-static int parse_uint(uint32_t* target, int min, const char *value) {
-  int v = atoi(value);
-  if (v < (min < 0 ? 0 : min)) {
+// Parse a whole decimal number, allowing whitespace around it. Exits with an
+// error for the option when the value isn't a whole number or is larger than
+// max. Returns 1 when the value is below min, so the caller can report its own
+// minimum; otherwise stores the value and returns 0.
+static int parse_whole(int id, uint64_t* target, uint64_t min, uint64_t max,
+  const char *value) {
+  const char* p = value;
+  while (isspace((unsigned char)*p))
+    p++;
+
+  // strtoull would wrap a negative value, so read the sign here.
+  bool negative = (*p == '-');
+  if (negative || (*p == '+'))
+    p++;
+
+  if (!isdigit((unsigned char)*p))
+    err_out(id, "must be a whole number");
+
+  char* end;
+  errno = 0;
+  unsigned long long v = strtoull(p, &end, 10);
+  const char* rest = end;
+  while (isspace((unsigned char)*rest))
+    rest++;
+
+  if (*rest != '\0')
+    err_out(id, "must be a whole number");
+
+  // A negative number is below any min, except that -0 is 0.
+  if (negative && (v != 0))
     return 1;
-  }
-  *target = v;
+
+  if ((errno == ERANGE) || (v > max))
+    err_out(id, "is too large");
+
+  if (v < min)
+    return 1;
+
+  *target = (uint64_t)v;
+  return 0;
+}
+
+static int parse_uint(int id, uint32_t* target, int min, const char *value) {
+  uint64_t v;
+  if (parse_whole(id, &v, (uint64_t)(min < 0 ? 0 : min), UINT32_MAX, value))
+    return 1;
+  *target = (uint32_t)v;
   return 0;
 }
 
 #if defined(USE_SYSTEMATIC_TESTING)
-static int parse_uint64(uint64_t* target, uint64_t min, const char *value) {
-#if defined(PLATFORM_IS_WINDOWS)
-  uint64_t v = _strtoui64(value, NULL, 10);
-#else
-  uint64_t v = strtoull(value, NULL, 10);
-#endif
-
-  if (v < min) {
-    return 1;
-  }
-  *target = v;
-  return 0;
+static int parse_uint64(int id, uint64_t* target, uint64_t min,
+  const char *value) {
+  return parse_whole(id, target, min, UINT64_MAX, value);
 }
 #endif
 
-static int parse_size(size_t* target, int min, const char *value) {
-  int v = atoi(value);
-  if (v < (min < 0 ? 0 : min)) {
+static int parse_size(int id, size_t* target, int min, size_t max,
+  const char *value) {
+  uint64_t v;
+  if (parse_whole(id, &v, (uint64_t)(min < 0 ? 0 : min), max, value))
     return 1;
-  }
-  *target = v;
+  *target = (size_t)v;
   return 0;
 }
 
@@ -316,23 +354,23 @@ static int parse_opts(int argc, char** argv, options_t* opt)
   {
     switch(id)
     {
-      case OPT_MAXTHREADS: if(parse_uint(&opt->threads, 1, s.arg_val)) err_out(id, "can't be less than 1"); break;
-      case OPT_MINTHREADS: if(parse_uint(&opt->min_threads, 0, s.arg_val)) err_out(id, "can't be less than 0"); minthreads_set = true; break;
+      case OPT_MAXTHREADS: if(parse_uint(id, &opt->threads, 1, s.arg_val)) err_out(id, "can't be less than 1"); break;
+      case OPT_MINTHREADS: if(parse_uint(id, &opt->min_threads, 0, s.arg_val)) err_out(id, "can't be less than 0"); minthreads_set = true; break;
       case OPT_NOSCALE: opt->noscale = true; break;
       case OPT_SUSPENDTHRESHOLD:
-        if(parse_uint(&opt->thread_suspend_threshold, 1, s.arg_val))
+        if(parse_uint(id, &opt->thread_suspend_threshold, 1, s.arg_val))
           err_out(id, "can't be less than 1");
         if(opt->thread_suspend_threshold > 1000)
           err_out(id, "can't be more than 1000");
         break;
       case OPT_CDINTERVAL:
-        if(parse_uint(&opt->cd_detect_interval, 10, s.arg_val))
+        if(parse_uint(id, &opt->cd_detect_interval, 10, s.arg_val))
           err_out(id, "can't be less than 10");
         if(opt->cd_detect_interval > 1000)
           err_out(id, "can't be more than 1000");
         break;
       case OPT_GCINITIAL:
-        if(parse_size(&opt->gc_initial, 0, s.arg_val))
+        if(parse_size(id, &opt->gc_initial, 0, SIZE_MAX, s.arg_val))
           err_out(id, "can't be less than 0");
         // gc_initial is the exponent N in a 2^N byte GC threshold; the runtime
         // computes `(size_t)1 << N`, which is undefined once N reaches the bit
@@ -354,23 +392,27 @@ static int parse_opts(int argc, char** argv, options_t* opt)
       case OPT_PIN: opt->pin = true; break;
       case OPT_PINASIO: opt->pinasio = true; break;
       case OPT_PINPAT: opt->pinpat = true; break;
-      case OPT_STATSINTERVAL: if(parse_uint(&opt->stats_interval, 1, s.arg_val)) err_out(id, "can't be less than 1 second"); break;
+      case OPT_STATSINTERVAL: if(parse_uint(id, &opt->stats_interval, 1, s.arg_val)) err_out(id, "can't be less than 1 second"); break;
       case OPT_MEMORYPROFILE:
-        if(parse_uint(&opt->memory_profile, 1, s.arg_val))
+        if(parse_uint(id, &opt->memory_profile, 1, s.arg_val))
           err_out(id, "must be between 1 and 10");
         if(opt->memory_profile > 10)
           err_out(id, "must be between 1 and 10");
         break;
       case OPT_VERSION: opt->version = true; break;
 #if defined(USE_SYSTEMATIC_TESTING)
-      case OPT_SYSTEMATIC_TESTING_SEED: if(parse_uint64(&opt->systematic_testing_seed, 1, s.arg_val)) err_out(id, "can't be less than 1"); break;
+      case OPT_SYSTEMATIC_TESTING_SEED: if(parse_uint64(id, &opt->systematic_testing_seed, 1, s.arg_val)) err_out(id, "can't be less than 1"); break;
 #endif
       case OPT_PONYHELP: opt->ponyhelp = true; break;
       case OPT_TRACING_FORMAT: opt->tracing_format = s.arg_val; break;
       case OPT_TRACING_OUTPUT: opt->tracing_output = s.arg_val; break;
       case OPT_TRACING_ENABLED_CATEGORIES_PATTERNS: opt->tracing_enabled_categories_patterns = s.arg_val; break;
       case OPT_TRACING_MODE: opt->tracing_mode = s.arg_val; break;
-      case OPT_TRACING_FLIGHT_RECORDER_EVENTS_SIZE: if(parse_size(&opt->tracing_flight_recorder_events_size, 1, s.arg_val)) err_out(id, "can't be less than 1"); break;
+      case OPT_TRACING_FLIGHT_RECORDER_EVENTS_SIZE:
+        if(parse_size(id, &opt->tracing_flight_recorder_events_size, 1,
+          ponyint_tracing_max_flight_recorder_events(), s.arg_val))
+          err_out(id, "can't be less than 1");
+        break;
       case OPT_TRACING_FLIGHT_RECORDER_HANDLE_TERM_INT: opt->tracing_flight_recorder_handle_term_int = true; break;
       case OPT_PINTRACING: opt->pintracing = true; break;
 
@@ -476,6 +518,15 @@ PONY_API int pony_init(int argc, char** argv)
         printf("%s\n", PONY_VERSION_STR);
 #endif
     exit(0);
+  }
+
+  // The command line rejected a flight recorder size above the limit at parse;
+  // this rejects one set through RuntimeOptions.
+  if(opt.tracing_flight_recorder_events_size >
+    ponyint_tracing_max_flight_recorder_events())
+  {
+    printf("ponytracingflightrecorderbuffer is too large\n");
+    exit(BAD_OPTION_EXIT_CODE);
   }
 
   // Apply the memory-profile dial (1-10), after both the override and the

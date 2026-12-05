@@ -45,6 +45,7 @@
   "  --ponytracingflightrecorderbuffer\n" \
   "                   Number of events to buffer per-thread in flight recorder mode\n" \
   "                   (will be rounded up to the nearest power of 2; min allowed is 1)\n" \
+  "                   Max allowed is 2^60 on 64-bit and 2^29 on 32-bit.\n" \
   "                   Defaults to 16384.\n" \
   "  --ponytracingflightrecorderhandletermint\n" \
   "                   Also trap on SIGINT (Ctrl-C) and SIGTERM in flight recorder mode.\n" \
