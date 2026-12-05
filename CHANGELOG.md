@@ -182,6 +182,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when assigning a type-parameter field read through a receiver that isn't `ref` ([PR #7217](https://github.com/ponylang/ponyc/pull/7217))
 - Fix bare types being accepted as union or intersection types ([PR #7218](https://github.com/ponylang/ponyc/pull/7218))
 - Fix `break` and `continue` in a loop's condition ([PR #7233](https://github.com/ponylang/ponyc/pull/7233))
+- Fix capability changes lost on values of a type parameter's type ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 
 ### Added
 
@@ -226,6 +227,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Update to LLVM 23.1.7 ([PR #7083](https://github.com/ponylang/ponyc/pull/7083))
 - Build LLVM from a source archive ([PR #7106](https://github.com/ponylang/ponyc/pull/7106))
 - Reject out-of-range runtime options set through RuntimeOptions ([PR #7183](https://github.com/ponylang/ponyc/pull/7183))
+- Check generic code against every capability a type parameter's value can have ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 
 ## [0.78.2] - 2026-11-12
 
