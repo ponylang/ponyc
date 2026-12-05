@@ -2460,3 +2460,9 @@ Before, this printed `risky ran`. Now it prints nothing. The right side of `and`
 
 Operators on a value whose type is an alias of a number or `Bool` also evaluated the right operand before the left one, the reverse of the type the alias names. With `var x: MyI = 1` and `type MyI is I32`, `x + (x = 5)` gave `6` instead of `2`. These operators now evaluate the left operand first, the same as for the type the alias names.
 
+## Fix `Platform.riscv()` and `ifdef riscv`
+
+`Platform.riscv()` failed to compile with "unimplemented compile intrinsic", and `ifdef riscv` was rejected with `"riscv" is not a valid platform flag`, on every target. Both now work: they are true when compiling for a RISC-V target and false otherwise, like `Platform.x86()` and `Platform.arm()`.
+
+Because `riscv` is now a platform flag, it can no longer be used as a user build flag, as `x86` and `arm` already cannot: `ifdef "riscv"` now fails with `"riscv" is not a valid user build flag`.
+
