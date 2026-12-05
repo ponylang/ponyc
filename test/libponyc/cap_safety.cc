@@ -596,3 +596,69 @@ TEST_F(CapSafetyTest, ViewpointHintAbsentForGenericValClassConstructor)
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+TEST_F(CapSafetyTest, ReceiverErrorThroughTagViewpoint)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun ref bar() => None\n"
+    "  fun f(x: tag->Foo ref) => x.bar()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: tag->Foo ref",
+    "target type: Foo ref",
+    "tag->Foo ref is not a subtype of Foo ref",
+    "you are trying to change state in a box function",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ReceiverErrorThroughTypeParameterViewpoint)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun box show(): None\n"
+    "class Foo\n"
+    "  fun foo[Y, Z: Show #read](y: Y->Z) => y.show()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Y #any->Z #read",
+    "target type: Z box",
+    "Y #any->Z #read is not a subtype of Z box",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ReceiverErrorThroughThisViewpointShowsUpperBound)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun ref bar() => None\n"
+    "  fun box f() => this.bar()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: this->Foo ref (which becomes 'Foo box' in this context)",
+    "target type: Foo ref",
+    "Foo box is not a subtype of Foo ref",
+    "you are trying to change state in a box function",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
