@@ -15,6 +15,9 @@
 #     for the Darwin version.
 #   - With --sysroot naming an SDK at another path than the default one, the
 #     link uses that SDK for -syslibroot and its usr/lib, and the program runs.
+#   - The link records the SDK version from the SDK's SDKSettings.json. With
+#     an SDK whose SDKSettings.json is missing or can't be parsed, it records
+#     the deployment target.
 #   - With --sysroot naming a directory that is not an SDK, ponyc fails and
 #     names the missing directory. The fixture has no C shims, so the error
 #     comes from the link.
@@ -58,6 +61,11 @@ string(REGEX MATCH " -arch ([^ ]+) " _arch_match "${_text}")
 set(_arch "${CMAKE_MATCH_1}")
 string(REGEX MATCH " -syslibroot ([^ ]+) " _sdk_match "${_text}")
 set(_default_sdk "${CMAKE_MATCH_1}")
+string(REGEX MATCH " -platform_version macos ([^ ]+) ([^ ]+) " _pv_match
+    "${_text}")
+set(_min_version "${CMAKE_MATCH_1}")
+set(_sdk_version "${CMAKE_MATCH_2}")
+set(_default_text "${_text}")
 
 if(NOT _rc EQUAL 0)
     fail(default_target "ponyc exited with ${_rc}:\n${_text}")
@@ -143,6 +151,98 @@ if(NOT _default_sdk STREQUAL "")
                 "the program exited with ${_run_rc} and printed '${_run_out}${_run_err}'")
         endif()
     endif()
+endif()
+
+if(NOT _default_sdk STREQUAL "")
+    # The version SDKSettings.json names, padded to three components the way
+    # ponyc passes it. The program's LC_BUILD_VERSION shows the same version.
+    set(_settings_version "")
+    if(NOT EXISTS "${_default_sdk}/SDKSettings.json")
+        fail(sdk_version "${_default_sdk} has no SDKSettings.json")
+    else()
+        file(READ "${_default_sdk}/SDKSettings.json" _settings)
+        string(JSON _settings_version ERROR_VARIABLE _json_error
+            GET "${_settings}" Version)
+        if(_json_error)
+            fail(sdk_version
+                "${_default_sdk}/SDKSettings.json has no Version: ${_json_error}")
+            set(_settings_version "")
+        endif()
+    endif()
+
+    if(NOT _settings_version STREQUAL "")
+        string(REPLACE "." ";" _parts "${_settings_version}")
+        list(APPEND _parts 0 0)
+        list(SUBLIST _parts 0 3 _parts)
+        list(JOIN _parts "." _expected_sdk_version)
+        list(GET _parts 0 _sdk_major)
+        list(GET _parts 1 _sdk_minor)
+
+        execute_process(
+            COMMAND otool -l "${_fixture}/out/default_target"
+            OUTPUT_VARIABLE _load_commands
+            ERROR_VARIABLE _otool_err)
+
+        if(NOT _sdk_version STREQUAL _expected_sdk_version)
+            fail(sdk_version "expected SDK version ${_expected_sdk_version} "
+                "from ${_default_sdk}/SDKSettings.json, got "
+                "'${_sdk_version}':\n${_default_text}")
+        elseif(NOT _load_commands MATCHES " sdk ${_sdk_major}\\.${_sdk_minor}")
+            fail(sdk_version "expected LC_BUILD_VERSION sdk "
+                "${_sdk_major}.${_sdk_minor}:\n${_load_commands}${_otool_err}")
+        endif()
+    endif()
+
+    # An SDK with the default SDK's contents and settings that name a version
+    # no installed SDK has, so the link must take it from this SDK's file.
+    set(_versioned_sdk "${_fixture}/versioned_sdk")
+    file(MAKE_DIRECTORY "${_versioned_sdk}")
+    file(CREATE_LINK "${_default_sdk}/usr" "${_versioned_sdk}/usr" SYMBOLIC)
+    file(CREATE_LINK "${_default_sdk}/System" "${_versioned_sdk}/System"
+        SYMBOLIC)
+    file(WRITE "${_versioned_sdk}/SDKSettings.json"
+        "{\"Version\":\"99.1.2\",\"MaximumDeploymentTarget\":\"99.1.99\","
+        "\"CanonicalName\":\"macosx99.1\"}")
+    build(versioned_sdk -V 3 --sysroot=${_versioned_sdk})
+
+    if(NOT _rc EQUAL 0)
+        fail(versioned_sdk "ponyc exited with ${_rc}:\n${_text}")
+    elseif(NOT _text MATCHES " -platform_version macos [^ ]+ 99\\.1\\.2 ")
+        fail(versioned_sdk "expected SDK version 99.1.2:\n${_text}")
+    endif()
+
+    # SDKs with the default SDK's contents and no usable SDKSettings.json:
+    # one without the file, and one whose file doesn't parse as SDK settings.
+    string(REPLACE "." "\\." _min_version_re "${_min_version}")
+    foreach(_case bare_sdk bad_settings_sdk)
+        set(_case_sdk "${_fixture}/${_case}")
+        file(MAKE_DIRECTORY "${_case_sdk}")
+        file(CREATE_LINK "${_default_sdk}/usr" "${_case_sdk}/usr" SYMBOLIC)
+        file(CREATE_LINK "${_default_sdk}/System" "${_case_sdk}/System"
+            SYMBOLIC)
+
+        if(_case STREQUAL "bad_settings_sdk")
+            file(WRITE "${_case_sdk}/SDKSettings.json" "{}")
+        endif()
+
+        build(${_case} -V 3 --sysroot=${_case_sdk})
+
+        # Only a file that doesn't parse gets a warning; a missing file is
+        # an ordinary SDK layout.
+        string(FIND "${_text}" "SDKSettings.json is not valid" _warned)
+
+        if(NOT _rc EQUAL 0)
+            fail(${_case} "ponyc exited with ${_rc}:\n${_text}")
+        elseif(NOT _text MATCHES
+            " -platform_version macos ${_min_version_re} ${_min_version_re} ")
+            fail(${_case}
+                "expected the SDK version to be ${_min_version}:\n${_text}")
+        elseif((_case STREQUAL "bad_settings_sdk") AND (_warned EQUAL -1))
+            fail(${_case} "expected an invalid-settings warning:\n${_text}")
+        elseif((_case STREQUAL "bare_sdk") AND (NOT _warned EQUAL -1))
+            fail(${_case} "unexpected invalid-settings warning:\n${_text}")
+        endif()
+    endforeach()
 endif()
 
 file(MAKE_DIRECTORY "${_fixture}/notsdk")

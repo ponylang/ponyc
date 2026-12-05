@@ -49,6 +49,8 @@
 #  include <sys/wait.h>
 #  include <dirent.h>
 #  include <spawn.h>
+#  include <clang/Basic/DarwinSDKInfo.h>
+#  include <llvm/Support/VirtualFileSystem.h>
 #  include <llvm/TargetParser/Triple.h>
 #endif
 
@@ -2213,6 +2215,16 @@ static const char* macho_arch_name(compile_t* c)
   }
 }
 
+// A version in the three-component form -platform_version takes.
+static const char* macho_version_string(compile_t* c,
+  const llvm::VersionTuple& ver)
+{
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%u.%u.%u", ver.getMajor(),
+    ver.getMinor().value_or(0), ver.getSubminor().value_or(0));
+  return stringtab(c->opt->strtab, buf);
+}
+
 static const char* macho_platform_version(compile_t* c)
 {
   llvm::Triple triple(c->opt->triple);
@@ -2226,13 +2238,33 @@ static const char* macho_platform_version(compile_t* c)
   llvm::VersionTuple ver;
   if(!triple.getMacOSXVersion(ver))
     return NULL;
-  unsigned major = ver.getMajor();
-  unsigned minor = ver.getMinor().value_or(0);
-  unsigned micro = ver.getSubminor().value_or(0);
 
-  char buf[32];
-  snprintf(buf, sizeof(buf), "%u.%u.%u", major, minor, micro);
-  return stringtab(c->opt->strtab, buf);
+  return macho_version_string(c, ver);
+}
+
+// The SDK version recorded in the program. System libraries compare it at
+// run time to select behaviors. Like clang, use the deployment target when
+// the SDK has no valid SDKSettings.json: with 0.0.0, every such comparison
+// selects the oldest behavior.
+static const char* macho_sdk_version(compile_t* c, const char* sdk_root,
+  const char* platform_ver)
+{
+  auto info = clang::parseDarwinSDKInfo(*llvm::vfs::getRealFileSystem(),
+    sdk_root);
+
+  if(!info)
+  {
+    llvm::consumeError(info.takeError());
+    fprintf(stderr,
+      "Warning: %s/SDKSettings.json is not valid SDK settings; recording the"
+      " deployment target %s as the SDK version.\n", sdk_root, platform_ver);
+    return platform_ver;
+  }
+
+  if(!info->has_value())
+    return platform_ver;
+
+  return macho_version_string(c, (*info)->getVersion());
 }
 
 static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
@@ -2283,7 +2315,7 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
   args.push_back("-platform_version");
   args.push_back("macos");
   args.push_back(platform_ver);
-  args.push_back("0.0.0");
+  args.push_back(macho_sdk_version(c, sdk_root, platform_ver));
 
   // Without a syslibroot, lld resolves libSystem's re-exported libraries,
   // such as /usr/lib/system/libsystem_kernel.dylib, on the disk of the machine
