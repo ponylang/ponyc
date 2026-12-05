@@ -487,6 +487,7 @@ class \nodoc\ iso _TestUDPEcho is UnitTest
   End-to-end UDP echo: one socket sends to another, the other echoes back.
   """
   fun name(): String => "net/UDPEcho"
+  fun exclusion_group(): String => "net/udp"
 
   fun apply(h: TestHelper) =>
     h.long_test(5_000_000_000)

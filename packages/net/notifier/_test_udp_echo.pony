@@ -7,6 +7,7 @@ class \nodoc\ iso _TestNotifierUDPEcho is UnitTest
   the other echoes back.
   """
   fun name(): String => "net/notifier/UDPEcho"
+  fun exclusion_group(): String => "net/udp"
 
   fun apply(h: TestHelper) =>
     h.long_test(5_000_000_000)

@@ -12,6 +12,7 @@ class \nodoc\ iso _TestMulticastSockopt is UnitTest
   value.
   """
   fun name(): String => "net/MulticastSockopt"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(5_000_000_000)
@@ -79,6 +80,7 @@ class \nodoc\ iso _TestMulticastIP4 is UnitTest
   delivered (routeless or multicast-incapable host).
   """
   fun name(): String => "net/MulticastIP4"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)
@@ -208,6 +210,7 @@ class \nodoc\ iso _TestMulticastIP6 is UnitTest
   route.
   """
   fun name(): String => "net/MulticastIP6"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     let auth = DNSAuth(h.env.root)
@@ -416,6 +419,7 @@ class \nodoc\ iso _TestMulticastConvenienceSockopt is UnitTest
   to verify the correct protocol level and option constant are wired.
   """
   fun name(): String => "net/MulticastConvenienceSockopt"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(5_000_000_000)
@@ -472,6 +476,7 @@ class \nodoc\ iso _TestMulticastConvenienceSockoptV6 is UnitTest
   Round-trip IPv6 multicast options: hops, loopback, interface index.
   """
   fun name(): String => "net/MulticastConvenienceSockoptV6"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     let auth = DNSAuth(h.env.root)
@@ -546,6 +551,7 @@ class \nodoc\ iso _TestMulticastConvenienceErrors is UnitTest
   on a socket that is not open.
   """
   fun name(): String => "net/MulticastConvenienceErrors"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(5_000_000_000)
@@ -597,6 +603,7 @@ class \nodoc\ iso _TestMulticastConvenienceJoinV4 is UnitTest
   send to the group, receive back.
   """
   fun name(): String => "net/MulticastConvenienceJoinV4"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)
