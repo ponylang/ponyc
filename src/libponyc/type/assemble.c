@@ -480,10 +480,10 @@ static ast_t* write_cap_and_ephemeral(ast_t* type, token_id cap,
     case TK_TYPEALIASREF:
     {
       // An alias reference holds no recorded changes. A change to a value of
-      // its type is recorded on the types it unfolds to. A type built for a
-      // check (CAPENTRY_NEED) states where it starts, as `cap`.
-      if((write == CAP_WRITE_CONVERT) && (kind != CAPENTRY_NEED) &&
-        (cap != TK_NONE))
+      // its type, or a type built for a check (CAPENTRY_NEED), is written on
+      // the types it unfolds to, so a viewpoint in the alias body is handled
+      // as it is without the alias.
+      if((write == CAP_WRITE_CONVERT) && (cap != TK_NONE))
       {
         ast_t* unfolded = typealias_unfold(type);
 

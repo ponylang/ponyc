@@ -146,7 +146,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix consumed-field parent check allowing iso duplication and falsely rejecting unrelated fields ([PR #6993](https://github.com/ponylang/ponyc/pull/6993))
 - Fix unsound consume capability conversions on aliased references ([PR #7011](https://github.com/ponylang/ponyc/pull/7011))
 - Fix subtyping of intersections with `\nosupertype\`, struct, or bare lambda members ([PR #7022](https://github.com/ponylang/ponyc/pull/7022))
-- Reject capability overrides on type aliases to type parameters ([PR #7048](https://github.com/ponylang/ponyc/pull/7048))
+- Apply capability overrides on type aliases to type parameters ([PR #7048](https://github.com/ponylang/ponyc/pull/7048))
 - Fix `break` computing its value after the `then` clauses run ([PR #7076](https://github.com/ponylang/ponyc/pull/7076))
 - Fix a compiler crash, a hang, and a rejected valid program with type aliases ([PR #7080](https://github.com/ponylang/ponyc/pull/7080))
 - Fix match patterns that are sequences of more than one expression ([PR #7081](https://github.com/ponylang/ponyc/pull/7081))
@@ -155,6 +155,8 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false "this pattern can never match" for type arguments that hold type parameters ([PR #7097](https://github.com/ponylang/ponyc/pull/7097))
 - Fix file descriptor leak in Directory.entries ([PR #7107](https://github.com/ponylang/ponyc/pull/7107))
 - Fix capability changes lost on values of a type parameter's type ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
+- Fix type alias capabilities that let a `box` method mutate its fields ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))
+- Fix a compiler crash on a type alias nested in a use of the same alias ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))
 
 ### Added
 
@@ -199,6 +201,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Update to LLVM 23.1.7 ([PR #7083](https://github.com/ponylang/ponyc/pull/7083))
 - Build LLVM from a source archive ([PR #7106](https://github.com/ponylang/ponyc/pull/7106))
 - Check generic code against every capability a type parameter's value can have ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
+- Apply a type alias's capability under the viewpoint in the alias ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))
 
 ## [0.78.2] - 2026-11-12
 
