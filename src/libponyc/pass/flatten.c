@@ -107,28 +107,30 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
   return AST_OK;
 }
 
-static bool constraint_contains_tuple(ast_t* type)
+// Whether a constraint holds a type of kind `id` (a tuple or an arrow) as
+// the constraint, as a union or intersection member, or behind a type alias.
+// The syntax pass rejects one written in a constraint, but can't see one that
+// arrives through a type alias.
+static bool constraint_contains(ast_t* type, token_id id)
 {
+  if(ast_id(type) == id)
+    return true;
+
   switch(ast_id(type))
   {
-    case TK_TUPLETYPE:
-    {
-      return true;
-    }
-
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
       // Recurse into every member. Members can themselves be unions,
       // intersections (a constraint isn't fully flattened when this runs
       // during the visit of a contained typeparamref) or type aliases, so we
-      // must descend each one rather than scanning a single level. A tuple in
-      // any member of an intersection still makes the constraint contain a
-      // tuple, so intersections descend the same way unions do.
+      // must descend each one rather than scanning a single level. A tuple or
+      // an arrow in any member of an intersection still makes the constraint
+      // contain one, so intersections descend the same way unions do.
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(constraint_contains_tuple(child))
+        if(constraint_contains(child, id))
           return true;
       }
 
@@ -142,7 +144,7 @@ static bool constraint_contains_tuple(ast_t* type)
       if(unfolded == NULL)
         return false;
 
-      bool r = constraint_contains_tuple(unfolded);
+      bool r = constraint_contains(unfolded, id);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -313,10 +315,20 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
   // the one used in syntax.
   ast_t* constraint = typeparam_constraint(ast);
   if(constraint != NULL
-    && constraint_contains_tuple(constraint))
+    && constraint_contains(constraint, TK_TUPLETYPE))
   {
     ast_error(opt->check.errors, constraint,
       "constraint contains a tuple; tuple types can't be used as type constraints");
+    return AST_ERROR;
+  }
+
+  // An arrow in a type alias reaches a constraint the same way.
+  if(constraint != NULL
+    && constraint_contains(constraint, TK_ARROW))
+  {
+    ast_error(opt->check.errors, constraint,
+      "constraint contains an arrow type; arrow types can't be used as type "
+      "constraints");
     return AST_ERROR;
   }
 
