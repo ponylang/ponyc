@@ -15,7 +15,9 @@
 #include "../tracing/tracing.h"
 #include "ponyassert.h"
 #include "create_file.h"
+#include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -289,8 +291,14 @@ static int parse_size(size_t* target, int min, const char *value) {
 }
 
 static int parse_udouble(double* target, double min, const char *value) {
-  double v = atof(value);
-  if (v < (min < 0 ? 0 : min)) {
+  char* end;
+  double v = strtod(value, &end);
+  // strtod skips leading whitespace; allow trailing whitespace too.
+  const char* rest = end;
+  while (isspace((unsigned char)*rest))
+    rest++;
+  if ((end == value) || (*rest != '\0') || !isfinite(v) ||
+    (v < (min < 0 ? 0 : min))) {
     return 1;
   }
   *target = v;
@@ -340,7 +348,7 @@ static int parse_opts(int argc, char** argv, options_t* opt)
           err_out(id, msg);
         }
         break;
-      case OPT_GCFACTOR: if(parse_udouble(&opt->gc_factor, 1.0, s.arg_val)) err_out(id, "can't be less than 1.0"); break;
+      case OPT_GCFACTOR: if(parse_udouble(&opt->gc_factor, 1.0, s.arg_val)) err_out(id, "must be a finite number of at least 1.0"); break;
       case OPT_NOYIELD: opt->noyield = true; break;
       case OPT_NOBLOCK: opt->noblock = true; break;
       case OPT_PIN: opt->pin = true; break;
