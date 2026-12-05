@@ -166,21 +166,6 @@ private:
 };
 
 
-// macOS-to-macOS builds resolve headers through the SDK, which serves
-// every arch, so an arm64 mac building x86_64-apple-macosx (arch-cross by
-// is_cross_compiling) needs no cross-toolchain sysroot. Both the shim
-// headers and the MachO link take the SDK from macos_sdk_root instead.
-static bool c_is_mac_on_mac(pass_opt_t* opt)
-{
-  char* default_triple_str = LLVMGetDefaultTargetTriple();
-  llvm::Triple target(opt->triple);
-  llvm::Triple host(default_triple_str);
-  LLVMDisposeMessage(default_triple_str);
-
-  return target.isMacOSX() && host.isMacOSX();
-}
-
-
 // Locate clang's resource directory (builtin headers such as stddef.h).
 // It ships at a known offset from the ponyc binary: ../lib/clang/<major>
 // in an installation (see the CMake install rules), or
@@ -227,15 +212,16 @@ static const char* clang_resource_dir(pass_opt_t* opt, errors_t* errors)
 
 // The sysroot the shim compile resolves system headers against. Shares the
 // meaning of the link-side sysroot (genexe.cc resolve_sysroot): --sysroot
-// when given, the host root for native builds. A macOS target takes its
-// headers from macos_sdk_root, as its link does. A cross build without
+// when given, the host root for native builds. A macOS target, on any
+// host, takes its headers from macos_sdk_root, as its link does, and never
+// uses a cross-toolchain sysroot. A cross build without
 // --sysroot probes the cross-toolchain locations the link side probes.
 static const char* c_shim_sysroot(pass_opt_t* opt, errors_t* errors)
 {
   if(opt->sysroot != NULL && opt->sysroot[0] != '\0')
     return stringtab(opt->strtab, opt->sysroot);
 
-  if(!is_cross_compiling(opt) || c_is_mac_on_mac(opt))
+  if(!is_cross_compiling(opt) || target_is_macosx(opt->triple))
     return "";
 
 #ifdef PLATFORM_IS_POSIX_BASED

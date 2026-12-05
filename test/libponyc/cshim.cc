@@ -963,6 +963,42 @@ TEST_F(CShimTest, MacosShimRejectsSysrootWithoutLibraries)
 }
 #endif
 
+#ifdef PLATFORM_IS_LINUX
+TEST_F(CShimTest, MacosShimWithoutSysrootLooksForMacosSdk)
+{
+  // A macOS target's shim headers come from the macOS SDK on every host, the
+  // same SDK its link uses. A Linux host has none, so with no --sysroot the
+  // shim compile reports the missing SDK, not a missing cross-toolchain.
+  const char* fixture = "cshim_fixture_macos_no_sysroot";
+  const char* names[] = {"dummy.pony", "good.c", NULL};
+  const char* contents[] = {
+    "primitive ShimPkg\n",
+    "int shim_mac(void) { return 1; }\n",
+    NULL};
+
+  DO(write_fixture(fixture, names, contents));
+  module_add_magic_path("shimpkg", fixture, &opt);
+
+  // opt.triple is LLVM-owned (codegen_pass_cleanup disposes it), so swap
+  // in an LLVM-allocated copy and restore the original afterwards.
+  char* saved_triple = opt.triple;
+  opt.triple = LLVMCreateMessage("arm64-apple-macosx14.0.0");
+
+  const char* src =
+    "use \"shimpkg\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {"could not find the macOS SDK", NULL};
+  DO(test_expected_errors(src, "c", errs));
+
+  LLVMDisposeMessage(opt.triple);
+  opt.triple = saved_triple;
+
+  remove_fixture(fixture, names);
+}
+#endif
+
 TEST_F(CShimTest, CrossCompileDefaultsCpuToTargetGeneric)
 {
   // Regression: codegen_pass_init must not default opt->cpu to the build host's
