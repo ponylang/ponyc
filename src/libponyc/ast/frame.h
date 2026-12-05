@@ -44,9 +44,6 @@ typedef struct typecheck_stats_t
   size_t default_caps_count;
 } typecheck_stats_t;
 
-// _Typecheck (tools/lib/ponylang/pony_compiler/pony_compiler/errors.pony)
-// mirrors this struct field for field. If the two differ, the Pony tools read
-// the wrong fields of typecheck_t and of every pass_opt_t field after `check`.
 typedef struct typecheck_t
 {
   typecheck_frame_t* frame;

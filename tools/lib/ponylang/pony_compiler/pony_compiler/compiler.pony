@@ -30,14 +30,12 @@ primitive Compiler
     It is commonly used with PonyPath, extracting the
     PONYPATH environment variable.
     """
-    let pass_opt = _PassOpt.create()
-    @pass_opt_init(pass_opt)
-    pass_opt.verbosity = verbosity()
-    pass_opt.limit = limit()
-    pass_opt.release = release
+    let pass_opt = @pass_opt_new()
+    @pass_opt_set_verbosity(pass_opt, verbosity())
+    @pass_opt_set_limit(pass_opt, limit())
+    @pass_opt_set_release(pass_opt, release)
     for user_flag in user_flags.values() do
-      @define_userflag(
-        pass_opt.userflags, user_flag.cstring())
+      @define_userflag(@pass_opt_user_flags(pass_opt), user_flag.cstring())
     end
 
     @codegen_pass_init(pass_opt)
@@ -60,8 +58,7 @@ primitive Compiler
     let res =
         if program_ast.is_null() then
           try
-            let errors = pass_opt.check.errors()?
-            errors.extract()
+            _Errors.extract(@pass_opt_errors(pass_opt))?
           else
             recover val
               [ Error.message(
@@ -70,19 +67,12 @@ primitive Compiler
             end
           end
         else
-          let p =
-            Program.create(
-              AST(program_ast, pass_opt.strtab))
-          // Hand the interned-string table to the
-          // Program (it frees it in _final). Detach it
-          // from the pass_opt so pass_opt_done below
-          // does not free it while the returned AST
-          // still references its strings.
-          pass_opt.strtab = Pointer[_StrTable]
-          p
+          // The Program frees the string table in its _final, so take it
+          // before pass_opt_free below.
+          Program.create(AST(program_ast, @pass_opt_take_strtab(pass_opt)))
         end
 
     @module_done(pass_opt)
     @codegen_pass_cleanup(pass_opt)
-    @pass_opt_done(pass_opt)
+    @pass_opt_free(pass_opt)
     res

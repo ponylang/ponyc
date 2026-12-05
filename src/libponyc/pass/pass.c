@@ -177,6 +177,65 @@ void pass_opt_done(pass_opt_t* options)
 }
 
 
+pass_opt_t* pass_opt_new(void)
+{
+  pass_opt_t* options = POOL_ALLOC(pass_opt_t);
+  pass_opt_init(options);
+  return options;
+}
+
+
+void pass_opt_free(pass_opt_t* options)
+{
+  pass_opt_done(options);
+  POOL_FREE(pass_opt_t, options);
+}
+
+
+void pass_opt_set_limit(pass_opt_t* options, pass_id limit)
+{
+  options->limit = limit;
+}
+
+
+void pass_opt_set_verbosity(pass_opt_t* options, verbosity_level verbosity)
+{
+  options->verbosity = verbosity;
+}
+
+
+void pass_opt_set_release(pass_opt_t* options, bool release)
+{
+  options->release = release;
+}
+
+
+userflags_t* pass_opt_user_flags(pass_opt_t* options)
+{
+  return options->user_flags;
+}
+
+
+errors_t* pass_opt_errors(pass_opt_t* options)
+{
+  return options->check.errors;
+}
+
+
+strtable_t* pass_opt_strtab(pass_opt_t* options)
+{
+  return options->strtab;
+}
+
+
+strtable_t* pass_opt_take_strtab(pass_opt_t* options)
+{
+  strtable_t* strtab = options->strtab;
+  options->strtab = NULL;
+  return strtab;
+}
+
+
 // Check whether we have reached the maximum pass we should currently perform.
 // We check against both the specified last pass and the limit set in the
 // options, if any.

@@ -1,2 +1,2 @@
-use @codegen_pass_init[Bool](opt: _PassOpt)
-use @codegen_pass_cleanup[None](opt: _PassOpt)
+use @codegen_pass_init[Bool](opt: Pointer[_PassOpt] tag)
+use @codegen_pass_cleanup[None](opt: Pointer[_PassOpt] tag)

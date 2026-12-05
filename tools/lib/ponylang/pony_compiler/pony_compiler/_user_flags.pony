@@ -16,5 +16,5 @@ use @clear_userflags[None](
 
 primitive _UserFlags
   """
-  Stub for the C-level userflags_t struct.
+  Opaque handle to libponyc's userflags_t.
   """

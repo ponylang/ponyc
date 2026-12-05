@@ -1,40 +1,5 @@
-use @errors_alloc[NullablePointer[_Errors]]()
-use @errors_free[None](errors: _Errors)
-use @errors_print[None](errors: _Errors)
-use @errors_get_first[NullablePointer[_ErrorMsg]](errors: _Errors)
-use @errors_get_count[USize](errors: _Errors)
-
-struct _TypecheckFrame
-  var module: Pointer[_AST] val = module.create()
-  var file: Pointer[_AST] val = file.create()
-  var ttype: Pointer[_AST] val = ttype.create()
-  var constraint: Pointer[_AST] val = constraint.create()
-  var provides: Pointer[_AST] val = provides.create()
-  var method: Pointer[_AST] val = method.create()
-  var def_arg: Pointer[_AST] val = def_arg.create()
-  var method_body: Pointer[_AST] val = method_body.create()
-  var method_params: Pointer[_AST] val = method_params.create()
-  var method_type: Pointer[_AST] val = method_type.create()
-  var ffi_type: Pointer[_AST] val = ffi_type.create()
-  var as_type: Pointer[_AST] val = as_type.create()
-  var the_case: Pointer[_AST] val = the_case.create()
-  var pattern: Pointer[_AST] val = pattern.create()
-  var loop: Pointer[_AST] val = loop.create()
-  var loop_cond: Pointer[_AST] val = loop_cond.create()
-  var loop_body: Pointer[_AST] val = loop_body.create()
-  var loop_else: Pointer[_AST] val = loop_else.create()
-  var try_expr: Pointer[_AST] val = try_expr.create()
-  var rrecover: Pointer[_AST] val = rrecover.create()
-  var ifdef_cond: Pointer[_AST] val = ifdef_cond.create()
-  var ifdef_clause: Pointer[_AST] val = ifdef_clause.create()
-  var iftype_constraint: Pointer[_AST] val =
-    iftype_constraint.create()
-  var iftype_body: Pointer[_AST] val = iftype_body.create()
-  var prev: NullablePointer[_TypecheckFrame] ref = prev.none()
-
-struct _TypecheckStats
-  var names_count: USize = 0
-  var default_caps_count: USize = 0
+use @errors_get_first[NullablePointer[_ErrorMsg] val](
+  errors: Pointer[_Errors] tag)
 
 class val Error
   """
@@ -113,6 +78,8 @@ class val Error
   fun has_file_context(): Bool =>
     (file isnt None) and (position > Position.min())
 
+// Copies the layout of errormsg_t (src/libponyc/ast/error.h) field for field.
+// If the two differ, the Pony tools read the wrong fields of each error.
 struct val _ErrorMsg
   var file: Pointer[U8] val =
     recover val file.create() end
@@ -125,23 +92,17 @@ struct val _ErrorMsg
   var frame: NullablePointer[_ErrorMsg] val = frame.none()
   var next: NullablePointer[_ErrorMsg] val = next.none()
 
-struct _FILE
+primitive _Errors
   """
-  STUB
+  Opaque handle to libponyc's errors_t.
   """
-
-struct _Errors
-  var head: NullablePointer[_ErrorMsg] val = head.none()
-  var tail: NullablePointer[_ErrorMsg] val = tail.none()
-  var count: USize = 0
-  var immediate_report: Bool = false
-  var output_stream: Pointer[I32] =
-    output_stream.create()
-
-  fun ref extract(): Array[Error] val =>
-    let errs =
-      recover trn Array[Error].create(this.count) end
-    var msg_ptr: NullablePointer[_ErrorMsg] val = head
+  fun extract(errors: Pointer[_Errors] tag): Array[Error] val ? =>
+    """
+    Copy out every error in `errors`. Raises an error if `errors` is null.
+    """
+    if errors.is_null() then error end
+    let errs = recover trn Array[Error] end
+    var msg_ptr: NullablePointer[_ErrorMsg] val = @errors_get_first(errors)
     while not msg_ptr.is_none() do
       try
         let msg: _ErrorMsg val = msg_ptr()?
@@ -150,23 +111,3 @@ struct _Errors
       end
     end
     consume errs
-
-struct _Typecheck
-  """
-  Typecheck state. Mirrors typecheck_t (src/libponyc/ast/frame.h) field for
-  field. If the two differ, the tools read the wrong fields of this struct and
-  of every _PassOpt field after `check`.
-  """
-  var frame: NullablePointer[_TypecheckFrame] ref
-  embed stats: _TypecheckStats
-  var errors: NullablePointer[_Errors]
-  var expr_fatal: Bool
-
-  new create() =>
-    """
-    No allocation.
-    """
-    frame = NullablePointer[_TypecheckFrame].none()
-    stats = _TypecheckStats.create()
-    errors = NullablePointer[_Errors].none()
-    expr_fatal = false

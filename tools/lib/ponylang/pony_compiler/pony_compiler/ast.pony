@@ -61,8 +61,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   // Interned-string table of the compilation this node belongs to. Needed to
   // intern query names (for ast_get / has_annotation) into the same table the
   // AST was built with, so pointer-identity lookups match. Travels with the
-  // node through navigation. Must stay valid as long as this AST is used, which
-  // the owning Program/CompileSession guarantees by keeping its pass_opt alive.
+  // node through navigation. Must stay valid as long as this AST is used. The
+  // owning Program frees the table in its _final.
   let strtab: Pointer[_StrTable] tag
 
   new val create(ast': Pointer[_AST] val, strtab': Pointer[_StrTable] tag) =>

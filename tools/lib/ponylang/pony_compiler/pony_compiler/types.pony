@@ -1,10 +1,10 @@
-use @sendable[Bool](type_ast: Pointer[_AST] box, opt: _PassOpt box)
+use @sendable[Bool](type_ast: Pointer[_AST] box, opt: Pointer[_PassOpt] tag)
 use @is_subtype_for_defs[Bool](
   sub_def: Pointer[_AST] box,
   sub_cap: I32,
   super_def: Pointer[_AST] box,
   super_cap: I32,
-  opt: _PassOpt box)
+  opt: Pointer[_PassOpt] tag)
 
 primitive Types
   """

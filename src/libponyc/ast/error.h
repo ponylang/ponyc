@@ -35,6 +35,9 @@ PONY_EXTERN_C_BEGIN
 
 typedef struct errors_t errors_t;
 
+// _ErrorMsg (tools/lib/ponylang/pony_compiler/pony_compiler/errors.pony)
+// copies this layout field for field. If the two differ, the Pony tools read
+// the wrong fields of each error.
 typedef struct errormsg_t
 {
   const char* file;

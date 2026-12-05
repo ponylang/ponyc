@@ -295,14 +295,6 @@ typedef struct pass_timers_t pass_timers_t;
 typedef struct link_job_t link_job_t;
 
 /** Pass options.
- *
- * Any field change here must be mirrored in _PassOpt (pass.pony), through which
- * the Pony tools reach these options over FFI. Adding, removing, or reordering
- * a field -- even a bool that lands in existing padding -- shifts every offset
- * below it, and the tools then read garbage. Add a new field at the end, where
- * it moves nothing above it. typecheck_t (frame.h) is embedded here as
- * `check`, so its fields, which _Typecheck (errors.pony) mirrors, are part of
- * this layout too: a field added to it shifts every field after `check`.
  */
 typedef struct pass_opt_t
 {
@@ -359,8 +351,9 @@ typedef struct pass_opt_t
 
   // Interned-string table for this compilation. Owns every interned string
   // produced while this pass_opt is live (lexer identifiers, scope names,
-  // module paths, generated names, ...). Created in pass_opt_init and freed in
-  // pass_opt_done, so it must outlive any AST or symtab built under this opt.
+  // module paths, generated names, ...). Created in pass_opt_init. pass_opt_done
+  // frees it unless pass_opt_take_strtab detached it first. It must outlive any
+  // AST or symtab built under this opt.
   strtable_t* strtab;
 
   // Per-module, per-pass timing context for --pass-timings and
@@ -437,6 +430,34 @@ void pass_opt_init(pass_opt_t* options);
 /** Finish with pass options.
  */
 void pass_opt_done(pass_opt_t* options);
+
+/** Allocate and initialise pass options. Free them with pass_opt_free.
+ */
+pass_opt_t* pass_opt_new(void);
+
+/** Finish with and free pass options from pass_opt_new.
+ */
+void pass_opt_free(pass_opt_t* options);
+
+void pass_opt_set_limit(pass_opt_t* options, pass_id limit);
+
+void pass_opt_set_verbosity(pass_opt_t* options, verbosity_level verbosity);
+
+void pass_opt_set_release(pass_opt_t* options, bool release);
+
+// pass_opt_user_flags, pass_opt_errors and pass_opt_strtab return pointers that
+// the options own. Each pointer stays valid until pass_opt_free, except that
+// pass_opt_take_strtab moves ownership of the string table to the caller.
+userflags_t* pass_opt_user_flags(pass_opt_t* options);
+
+errors_t* pass_opt_errors(pass_opt_t* options);
+
+strtable_t* pass_opt_strtab(pass_opt_t* options);
+
+/** Return the interned-string table and detach it from the options, so
+ * pass_opt_done doesn't free it. The caller frees it with stringtab_free.
+ */
+strtable_t* pass_opt_take_strtab(pass_opt_t* options);
 
 /** Apply the per file passes to the given source.
  * Returns true on success, false on failure.
