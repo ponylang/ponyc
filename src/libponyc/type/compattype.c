@@ -9,11 +9,15 @@ static bool is_nominal_compat_nominal(ast_t* a, ast_t* b, bool allow_ephemeral)
   // k1 ~ k2
   // ---
   // N1 k1 ~ N2 k2
-  AST_GET_CHILDREN(a, a_pkg, a_id, a_typeparams, a_cap, a_eph);
-  AST_GET_CHILDREN(b, b_pkg, b_id, b_typeparams, b_cap, b_eph);
+  AST_GET_CHILDREN(a, a_pkg, a_id, a_typeparams);
+  token_id a_cap = type_cap(a);
+  token_id a_eph = type_eph(a);
+  AST_GET_CHILDREN(b, b_pkg, b_id, b_typeparams);
+  token_id b_cap = type_cap(b);
+  token_id b_eph = type_eph(b);
 
-  return is_cap_compat_cap(ast_id(a_cap), ast_id(a_eph),
-    ast_id(b_cap), ast_id(b_eph), allow_ephemeral);
+  return is_cap_compat_cap(a_cap, a_eph,
+    b_cap, b_eph, allow_ephemeral);
 }
 
 static bool is_nominal_compat_typeparam(ast_t* a, ast_t* b,
@@ -22,11 +26,15 @@ static bool is_nominal_compat_typeparam(ast_t* a, ast_t* b,
   // k1 ~ k2
   // ---
   // N1 k1 ~ A2 k2
-  AST_GET_CHILDREN(a, a_pkg, a_id, a_typeparams, a_cap, a_eph);
-  AST_GET_CHILDREN(b, b_id, b_cap, b_eph);
+  AST_GET_CHILDREN(a, a_pkg, a_id, a_typeparams);
+  token_id a_cap = type_cap(a);
+  token_id a_eph = type_eph(a);
+  AST_GET_CHILDREN(b, b_id);
+  token_id b_cap = type_cap(b);
+  token_id b_eph = type_eph(b);
 
-  return is_cap_compat_cap(ast_id(a_cap), ast_id(a_eph),
-    ast_id(b_cap), ast_id(b_eph), allow_ephemeral);
+  return is_cap_compat_cap(a_cap, a_eph,
+    b_cap, b_eph, allow_ephemeral);
 }
 
 static bool is_typeparam_compat_typeparam(ast_t* a, ast_t* b,
@@ -35,11 +43,15 @@ static bool is_typeparam_compat_typeparam(ast_t* a, ast_t* b,
   // k1 ~ k2
   // ---
   // A1 k1 ~ A2 k2
-  AST_GET_CHILDREN(a, a_id, a_cap, a_eph);
-  AST_GET_CHILDREN(b, b_id, b_cap, b_eph);
+  AST_GET_CHILDREN(a, a_id);
+  token_id a_cap = type_cap(a);
+  token_id a_eph = type_eph(a);
+  AST_GET_CHILDREN(b, b_id);
+  token_id b_cap = type_cap(b);
+  token_id b_eph = type_eph(b);
 
-  return is_cap_compat_cap(ast_id(a_cap), ast_id(a_eph),
-    ast_id(b_cap), ast_id(b_eph), allow_ephemeral);
+  return is_cap_compat_cap(a_cap, a_eph,
+    b_cap, b_eph, allow_ephemeral);
 }
 
 // Grammar for arrow compatibility rules below:

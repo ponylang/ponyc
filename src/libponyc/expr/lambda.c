@@ -261,7 +261,7 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
     // discarded.
     if(is_dontcare)
     {
-      ast_t* p_type = consume_type(type, TK_NONE, false, opt);
+      ast_t* p_type = consume_type(type, TK_NONE, false, NULL, opt);
       ast_t* v_type = ast_type(value);
       errorframe_t info = NULL;
       errorframe_t frame = NULL;
@@ -352,8 +352,11 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
         )
         fun_def = reify_method_def(fun_def, typeparams, typeargs, opt);
 
-      // Return the object cap and the method definition.
-      *obj_caps = astlist_push(*obj_caps, ast_childidx(ast, 3));
+      // Return the object's capability after its recorded changes, as a new
+      // node outside any tree, and the method definition.
+      ast_t* obj_cap = ast_from(type_cap_pos(ast), type_cap(ast));
+      ast_set_scope(obj_cap, NULL);
+      *obj_caps = astlist_push(*obj_caps, obj_cap);
       *fun_defs = astlist_push(*fun_defs, fun_def);
       break;
     }
@@ -376,14 +379,10 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 
       if(unfolded != NULL)
       {
-        // Recurse into temporary local lists. The recursion may store
-        // pointers into the unfolded tree in obj_caps (the obj_cap at
-        // child 3 of any TK_NOMINAL found inside the unfolded result).
-        // We dup those pointers before freeing the unfolded tree so the
-        // caller doesn't hold dangling references. fun_defs entries
-        // point to permanent type definitions (via ast_data) or are
-        // freshly allocated by reify_method_def, so they don't need
-        // duping.
+        // Recurse into temporary local lists. The obj_caps entries are new
+        // nodes outside the unfolded tree, so they outlive it. fun_defs
+        // entries point to permanent type definitions (via ast_data) or are
+        // freshly allocated by reify_method_def.
         astlist_t* local_fun_defs = NULL;
         astlist_t* local_obj_caps = NULL;
         find_possible_fun_defs(opt, unfolded, &local_fun_defs,
@@ -395,12 +394,7 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
         {
           *fun_defs = astlist_push(*fun_defs, astlist_data(fd));
 
-          // ast_dup copies the scope pointer from the original's parent
-          // (which is inside the unfolded tree we're about to free).
-          // Clear it to avoid a dangling scope reference.
-          ast_t* dup_cap = ast_dup(astlist_data(oc));
-          ast_set_scope(dup_cap, NULL);
-          *obj_caps = astlist_push(*obj_caps, dup_cap);
+          *obj_caps = astlist_push(*obj_caps, astlist_data(oc));
 
           fd = astlist_next(fd);
           oc = astlist_next(oc);
@@ -576,13 +570,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     ast_free_unattached(fun_def);
   }
 
-  // Free any owned obj_cap entries remaining in the list. For caps from
-  // the TK_TYPEALIASREF path these are owned dups; consumed caps (moved
-  // into the tree by ast_replace) have a parent, so ast_free_unattached
-  // is a no-op. For caps from permanent AST nominals they also have a
-  // parent. This handles all list sizes uniformly: the == 1 case (where
-  // ast_replace may or may not have consumed the cap), the > 1 case
-  // (surviving candidates after filtering), and the 0 case (no-op).
+  // Free the obj_cap nodes that ast_replace did not move into the tree.
+  // ast_free_unattached leaves a node that has a parent alone.
   for(astlist_t* oc = possible_obj_caps; oc != NULL;
     oc = astlist_next(oc))
   {

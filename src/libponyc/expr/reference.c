@@ -179,7 +179,7 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
       return false;
 
     ast_t* declared_type = type;
-    type = consume_type(type, TK_NONE, false, opt);
+    type = consume_type(type, TK_NONE, false, NULL, opt);
     errorframe_t err = NULL;
     errorframe_t err2 = NULL;
 
@@ -637,10 +637,12 @@ bool expr_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// Returns type with cap tag and no ephemeral. Frees type unless it is attached.
-static ast_t* replace_with_tag(ast_t* type)
+// Returns type with cap tag and no ephemeral, recording the change at `pos`.
+// Frees type unless it is attached.
+static ast_t* replace_with_tag(ast_t* type, ast_t* pos)
 {
-  ast_t* tag_type = set_cap_and_ephemeral(type, TK_TAG, TK_NONE);
+  ast_t* tag_type = convert_cap_and_ephemeral(type, TK_TAG, TK_NONE,
+    CAPENTRY_RECOVER_OUTER, pos);
   ast_free_unattached(type);
   return tag_type;
 }
@@ -655,7 +657,7 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
 {
   if(is_method_return(&opt->check, ast))
   {
-    ast_t* r_type = consume_type(type, TK_NONE, false, opt);
+    ast_t* r_type = consume_type(type, TK_NONE, false, NULL, opt);
 
     if(r_type == NULL)
     {
@@ -665,7 +667,7 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
       // the local's declaration or the assignment to it, and verify rejects
       // the parameter. Keep the unconsumed type so that one of those errors
       // is reported.
-      ast_t* d_type = consume_type(declared, TK_NONE, false, opt);
+      ast_t* d_type = consume_type(declared, TK_NONE, false, NULL, opt);
 
       if(d_type == NULL)
       {
@@ -725,7 +727,7 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
       {
         ast_t* parent = ast_parent(ast);
         if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
-          type = replace_with_tag(type);
+          type = replace_with_tag(type, ast);
 
         if(ast_id(ast) == TK_VARREF)
         {
@@ -772,7 +774,7 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
   {
     ast_t* parent = ast_parent(ast);
     if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
-      type = replace_with_tag(type);
+      type = replace_with_tag(type, ast);
   }
 
   // Get the type of the parameter and attach it to our reference.
@@ -1071,7 +1073,7 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
     // If it's not considered okay to be incomplete, set the refcap to TK_TAG.
     if(!incomplete_ok)
     {
-      ast_t* tag_type = set_cap_and_ephemeral(nominal, TK_TAG, TK_NONE);
+      ast_t* tag_type = set_start_cap_and_ephemeral(nominal, TK_TAG, TK_NONE);
       ast_setflag(tag_type, AST_FLAG_INCOMPLETE);
       ast_replace(&nominal, tag_type);
     }

@@ -5,6 +5,7 @@
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include "cap.h"
 #include <limits.h>
 #include <string.h>
 
@@ -201,11 +202,11 @@ static void fingerprint_node(ast_t* node)
   {
     case TK_NOMINAL:
     {
+      // Subtype results for a concrete type depend only on its capability after
+      // its recorded changes, not on how it got there.
       scratch_append_ptr(ast_data(node));
-      ast_t* cap = ast_childidx(node, 3);
-      ast_t* eph = ast_childidx(node, 4);
-      scratch_append_u32((uint32_t)ast_id(cap));
-      scratch_append_u32((uint32_t)ast_id(eph));
+      scratch_append_u32((uint32_t)type_cap(node));
+      scratch_append_u32((uint32_t)type_eph(node));
 
       // Type arguments live as children of the typeargs sub-node at
       // index 2; that sub-node is TK_TYPEARGS when present and
@@ -230,10 +231,8 @@ static void fingerprint_node(ast_t* node)
     case TK_TYPEALIASREF:
     {
       scratch_append_ptr(ast_data(node));
-      ast_t* cap = ast_childidx(node, 2);
-      ast_t* eph = ast_childidx(node, 3);
-      scratch_append_u32((uint32_t)ast_id(cap));
-      scratch_append_u32((uint32_t)ast_id(eph));
+      scratch_append_u32((uint32_t)type_start_cap(node));
+      scratch_append_u32((uint32_t)type_eph(node));
 
       ast_t* typeargs = ast_childidx(node, 1);
       ast_t* arg = ast_child(typeargs);
@@ -252,11 +251,12 @@ static void fingerprint_node(ast_t* node)
 
     case TK_TYPEPARAMREF:
     {
+      // Subtype results for a type parameter depend on where it starts and on
+      // each recorded change, because a type argument replaces the start.
       scratch_append_ptr(ast_data(node));
-      ast_t* cap = ast_childidx(node, 1);
-      ast_t* eph = ast_childidx(node, 2);
-      scratch_append_u32((uint32_t)ast_id(cap));
-      scratch_append_u32((uint32_t)ast_id(eph));
+      scratch_append_u32((uint32_t)type_start_cap(node));
+      scratch_append_u32((uint32_t)type_eph(node));
+      cap_series_fingerprint(node, scratch_append_u32);
       return;
     }
 

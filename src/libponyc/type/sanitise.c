@@ -3,6 +3,7 @@
 #include "../ast/astbuild.h"
 #include "../pass/pass.h"
 #include "ponyassert.h"
+#include "cap.h"
 
 
 // Collect the given type parameter
@@ -166,15 +167,19 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
   ast_t* type = *astp;
   pony_assert(type != NULL);
 
+  // A recorded capability change is not source and no pass processes it.
+  if(ast_id(type) == TK_CAPENTRY)
+    return;
+
   ast_clearflag(type, AST_FLAG_PASS_MASK);
 
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
-    // The capability and ephemerality are worked out again from the
-    // parameter's constraint, as for a type parameter named in source.
-    AST_GET_CHILDREN(type, id, cap, eph);
-    ast_replace(&cap, ast_from(cap, TK_NONE));
-    ast_replace(&eph, ast_from(eph, TK_NONE));
+    // The start capability and ephemerality are worked out again from the
+    // parameter's constraint, as for a type parameter named in source. The
+    // recorded changes stay.
+    type_set_start_cap(type, TK_NONE);
+    type_set_eph(type, TK_NONE);
     ast_clearflag(ast_child(type), AST_FLAG_PASS_MASK);
     return;
   }

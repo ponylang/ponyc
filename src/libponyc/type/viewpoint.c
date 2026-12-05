@@ -57,9 +57,7 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
 
     case TK_NOMINAL:
     {
-      ast_t* cap = cap_fetch(r_type);
-
-      switch(ast_id(cap))
+      switch(type_cap(r_type))
       {
         case TK_ISO:
         case TK_TRN:
@@ -94,9 +92,7 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      ast_t* cap = cap_fetch(l_type);
-
-      switch(ast_id(cap))
+      switch(type_cap(l_type))
       {
         case TK_REF:
           // ref->T = T
@@ -252,11 +248,8 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      ast_t* left_cap = cap_fetch(left);
-      ast_t* left_eph = ast_sibling(left_cap);
-
-      l_cap = ast_id(left_cap);
-      l_eph = ast_id(left_eph);
+      l_cap = type_cap(left);
+      l_eph = type_eph(left);
       break;
     }
 
@@ -286,11 +279,9 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
       return NULL;
   }
 
-  ast_t* right_cap = cap_fetch(r_right);
-  ast_t* right_eph = ast_sibling(right_cap);
-
-  token_id r_cap = ast_id(right_cap);
-  token_id r_eph = ast_id(right_eph);
+  token_id r_cap = type_cap(r_right);
+  token_id r_eph = type_eph(r_right);
+  token_id in_eph = r_eph;
 
   // No result: left side could be a tag.
   if(!cap_view_upper(l_cap, l_eph, &r_cap, &r_eph))
@@ -301,7 +292,9 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
     return NULL;
   }
 
-  ast_t* rr_right = set_cap_and_ephemeral(r_right, r_cap, r_eph);
+  ast_t* rr_right = ast_dup(r_right);
+  type_view(rr_right, CAPENTRY_VIEW_UPPER, r_cap, r_eph, l_cap, l_eph, in_eph,
+    type);
 
   if(r_right != right)
     ast_free_unattached(r_right);
@@ -372,11 +365,8 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      ast_t* left_cap = cap_fetch(left);
-      ast_t* left_eph = ast_sibling(left_cap);
-
-      l_cap = ast_id(left_cap);
-      l_eph = ast_id(left_eph);
+      l_cap = type_cap(left);
+      l_eph = type_eph(left);
       break;
     }
 
@@ -406,11 +396,9 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
       return NULL;
   }
 
-  ast_t* right_cap = cap_fetch(r_right);
-  ast_t* right_eph = ast_sibling(right_cap);
-
-  token_id r_cap = ast_id(right_cap);
-  token_id r_eph = ast_id(right_eph);
+  token_id r_cap = type_cap(r_right);
+  token_id r_eph = type_eph(r_right);
+  token_id in_eph = r_eph;
 
   // No result: left side could be a tag.
   if(!cap_view_lower(l_cap, l_eph, &r_cap, &r_eph))
@@ -421,7 +409,9 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
     return NULL;
   }
 
-  ast_t* rr_right = set_cap_and_ephemeral(r_right, r_cap, r_eph);
+  ast_t* rr_right = ast_dup(r_right);
+  type_view(rr_right, CAPENTRY_VIEW_LOWER, r_cap, r_eph, l_cap, l_eph, in_eph,
+    type);
 
   if(r_right != right)
     ast_free_unattached(r_right);
@@ -456,13 +446,14 @@ static void replace_type(ast_t** astp, ast_t* target, ast_t* with, pass_opt_t* o
 
       case TK_TYPEPARAMREF:
       {
-        // Match by capability constraint and typeparam_root (lambda-copied
-        // defs, #2820) so concretized occurrences (e.g. T val) stay unchanged.
+        // Match by start capability and typeparam_root (lambda-copied
+        // defs, #2820) so occurrences already split (e.g. T val) stay
+        // unchanged.
         ast_t* target_def = (ast_t*)ast_data(target);
         ast_t* left_def = (ast_t*)ast_data(ast);
-        AST_GET_CHILDREN(ast, id, cap, eph);
+        token_id eph = type_eph(ast);
 
-        if(ast_id(cap) == ast_id(ast_childidx(target, 1)))
+        if(type_start_cap(ast) == type_start_cap(target))
         {
           ast_t* left_root = typeparam_root(left_def);
 
@@ -470,11 +461,11 @@ static void replace_type(ast_t** astp, ast_t* target, ast_t* with, pass_opt_t* o
           {
             ast_t* a_with = with;
 
-            switch(ast_id(eph))
+            switch(eph)
             {
               case TK_EPHEMERAL:
               {
-                ast_t* c_with = consume_type(with, TK_NONE, true, opt);
+                ast_t* c_with = consume_type(with, TK_NONE, true, NULL, opt);
                 if (c_with != NULL)
                 {
                   a_with = c_with;
@@ -495,6 +486,10 @@ static void replace_type(ast_t** astp, ast_t* target, ast_t* with, pass_opt_t* o
             if((ast_id(a_with) == TK_TYPEPARAMREF) &&
               (typeparam_root((ast_t*)ast_data(a_with)) == left_root))
               ast_setdata(a_with, left_def);
+
+            // The occurrence's recorded changes apply on top of the split.
+            if((ast_id(a_with) == TK_TYPEPARAMREF) && !cap_series_empty(ast))
+              cap_series_append(a_with, ast);
 
             ast_replace(astp, a_with);
           }
@@ -545,8 +540,13 @@ ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate, pass_opt_t
 static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref,
   pass_opt_t* opt, token_id cap)
 {
-  // Pass TK_NONE because replace_type applies each occurrence's ^/! modifier.
-  ast_t* r_tp = set_cap_and_ephemeral(typeparamref, cap, TK_NONE);
+  // The split states only what the type argument is. Each occurrence keeps
+  // its own recorded changes and ^/! modifier, which replace_type applies on
+  // top.
+  ast_t* r_tp = ast_dup(typeparamref);
+  type_clear_changes(r_tp);
+  type_set_start_cap(r_tp, cap);
+  type_set_eph(r_tp, TK_NONE);
   ast_t* r_type = viewpoint_replace(type, typeparamref, r_tp, true, opt);
   ast_free_unattached(r_tp);
   ast_append(tuple, r_type);
@@ -555,9 +555,9 @@ static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref,
 ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  ast_t* cap = ast_childidx(typeparamref, 1);
-
-  switch(ast_id(cap))
+  // A case split enumerates what the type argument's capability can be,
+  // which is the start.
+  switch(type_start_cap(typeparamref))
   {
     case TK_ISO:
     case TK_TRN:

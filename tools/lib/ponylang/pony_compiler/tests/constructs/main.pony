@@ -117,3 +117,8 @@ class CrossFileRefs
 primitive CrossFileChain
   fun apply() =>
     Greeter.create("test").greet("world")
+
+primitive ConsumeVal
+  fun apply(x: String iso): String val =>
+    let y = consume val x
+    y

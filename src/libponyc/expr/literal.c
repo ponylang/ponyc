@@ -11,6 +11,7 @@
 #include "../ast/token.h"
 #include "../ast/stringtab.h"
 #include "ponyassert.h"
+#include "../type/cap.h"
 #include <string.h>
 
 
@@ -216,8 +217,8 @@ static int uifset_simple_type(pass_opt_t* opt, ast_t* type)
   for(int i = 0; i < UIF_COUNT; i++)
   {
     ast_t* uif = type_builtin(opt, type, _str_uif_types[i].name);
-    ast_setid(ast_childidx(uif, 3), TK_VAL);
-    ast_setid(ast_childidx(uif, 4), TK_EPHEMERAL);
+    type_set_start_cap(uif, TK_VAL);
+    type_set_eph(uif, TK_EPHEMERAL);
 
     if(is_subtype(uif, type, NULL, opt))
       set |= (1 << i);
@@ -254,7 +255,7 @@ static int uifset_formal_param(pass_opt_t* opt, ast_t* type_param_ref,
 
   ast_t* number = type_builtin(opt, type_param, "Number");
   ast_t* real = type_builtin_args(opt, type_param, "Real", typeargs);
-  ast_setid(ast_childidx(real, 3), TK_BOX);
+  type_set_start_cap(real, TK_BOX);
 
   bool is_real = is_subtype(constraint, real, NULL, opt);
   bool is_number = is_subtype(constraint, number, NULL, opt);

@@ -656,7 +656,8 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
     ok = false;
   }
 
-  ast_t* r_type = set_cap_and_ephemeral(pattern_type, ast_id(cap), TK_EPHEMERAL);
+  ast_t* r_type = convert_cap_and_ephemeral(pattern_type, ast_id(cap),
+    TK_EPHEMERAL, CAPENTRY_NEED, pattern);
   errorframe_t info = NULL;
 
   if(!is_subtype(pattern_type, r_type, &info, opt))
@@ -720,14 +721,11 @@ static bool capture_needs_ephemeral(ast_t* type)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      ast_t* cap = cap_fetch(type);
-      ast_t* eph = ast_sibling(cap);
-
       // Already aliased or ephemeral — aliasing won't change this type.
-      if(ast_id(eph) != TK_NONE)
+      if(type_eph(type) != TK_NONE)
         return false;
 
-      switch(ast_id(cap))
+      switch(type_cap(type))
       {
         case TK_ISO:
         case TK_TRN:
@@ -789,8 +787,7 @@ static bool type_is_ephemeral(ast_t* type)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      ast_t* eph = ast_sibling(cap_fetch(type));
-      return ast_id(eph) == TK_EPHEMERAL;
+      return type_eph(type) == TK_EPHEMERAL;
     }
 
     case TK_UNIONTYPE:

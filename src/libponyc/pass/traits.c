@@ -16,6 +16,7 @@
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include "../type/cap.h"
 #include <string.h>
 
 
@@ -403,6 +404,7 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
     }
 
     case TK_INT:     return lexint_cmp(ast_int(sig_a), ast_int(sig_b)) == 0;
+    case TK_CAPENTRY: return cap_entry_same(sig_a, sig_b);
     case TK_FLOAT:   return ast_float(sig_a) == ast_float(sig_b);
 
     case TK_IFTYPEGUARD:
@@ -492,15 +494,12 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
       if(comparison == COMPARE_GUARDS && a_id == TK_NOMINAL)
       {
         // The resolved definition identifies the nominal type. The written
-        // module qualifier is only used in diagnostics.
-        for(size_t i = 2; i < 5; i++)
-        {
-          if(!compare_nodes(pairs, ast_childidx(sig_a, i),
-            ast_childidx(sig_b, i), COMPARE_GUARDS))
-            return false;
-        }
-
-        return true;
+        // module qualifier is only used in diagnostics. A concrete type's
+        // capability is the one its recorded changes give.
+        return compare_nodes(pairs, ast_childidx(sig_a, 2),
+            ast_childidx(sig_b, 2), COMPARE_GUARDS) &&
+          (type_cap(sig_a) == type_cap(sig_b)) &&
+          (type_eph(sig_a) == type_eph(sig_b));
       }
 
       break;
@@ -2612,7 +2611,7 @@ static ast_t* entity_typed(ast_t* type, ast_t* entity, ast_t* at,
     return type_for_class(opt, entity, at, TK_VAL, TK_NONE, true);
 
   ast_t* concrete = type_for_class(opt, entity, at,
-    ast_id(ast_childidx(nominal, 3)), ast_id(ast_childidx(nominal, 4)), true);
+    type_cap(nominal), type_eph(nominal), true);
 
   if(nominal == type)
     return concrete;
