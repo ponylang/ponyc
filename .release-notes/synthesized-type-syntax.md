@@ -1,0 +1,3 @@
+## Fix false syntax errors in lambdas and partial application
+
+Two kinds of valid program failed with a syntax error that pointed at correct code. A lambda inside an `iftype` body that captured a value whose type parameter had a capability set in its constraint, such as `T: A #share`, failed with `a capability set can only appear in a type constraint`. A partial application of a method whose parameter or return type is a type alias with a capability, such as `this~g()` where `g` takes `x: Id[A] val`, failed with `a type cannot be only a capability`. In both, `ponyc` checked a type it had built itself as if you had written it. Both now compile.

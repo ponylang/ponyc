@@ -154,8 +154,9 @@ void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_
 }
 
 
-// Sanitise the given type (sub)AST, which has already been copied: clear its
-// pass flags so the passes run on it again where it is placed. Type parameter
+// Sanitise the given type (sub)AST, which has already been copied: record it
+// as past the syntax pass, so the passes after it run on it again where it is
+// placed. Type parameter
 // and type alias references keep the definition they refer to; the type can
 // be placed in a type whose own scope gives their names another meaning, and
 // the anonymous type that receives a type parameter reference points it at
@@ -171,7 +172,10 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
   if(ast_id(type) == TK_CAPENTRY)
     return;
 
-  ast_clearflag(type, AST_FLAG_PASS_MASK);
+  // A type the compiler builds can hold forms source can't, such as a
+  // capability set from a narrowed constraint or a capability on a type alias
+  // reference.
+  ast_pass_record(type, PASS_SYNTAX);
 
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
@@ -180,7 +184,7 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
     // recorded changes stay.
     type_set_start_cap(type, TK_NONE);
     type_set_eph(type, TK_NONE);
-    ast_clearflag(ast_child(type), AST_FLAG_PASS_MASK);
+    ast_pass_record(ast_child(type), PASS_SYNTAX);
     return;
   }
 
