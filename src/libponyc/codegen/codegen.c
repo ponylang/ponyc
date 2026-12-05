@@ -154,7 +154,15 @@ static LLVMTargetMachineRef make_machine(pass_opt_t* opt)
 // The rule does not count the write that a failed assertion makes to stderr:
 // the runtime function does not return after it, so no code in the module
 // reads memory after that write.
-static void set_runtime_attrs(compile_t* c)
+//
+// Never mark a function that can allocate as read-only. UnswitchPolledLoops
+// (src/libponylto/unswitch_polled_loops.cc) rejects a call to an allocation
+// function by its name, but it accepts a call to any other read-only function,
+// and LLVM can infer that a function is read-only when it writes no memory and
+// calls only read-only functions. So a loop that polls and calls a function
+// that can allocate could get a copy without its poll, and that copy never
+// collects.
+void codegen_set_runtime_attrs(compile_t* c)
 {
   unsigned int ptr_size = target_is_ilp32(c->opt->triple) ? 4 : 8;
 
@@ -644,7 +652,7 @@ static void init_runtime_decls(compile_t* c)
   type = LLVMFunctionType(c->i32, params, 1, false);
   value = LLVMAddFunction(c->module, "puts", type);
 
-  set_runtime_attrs(c);
+  codegen_set_runtime_attrs(c);
 }
 
 static void init_runtime(compile_t* c)
@@ -878,7 +886,7 @@ bool codegen_merge_runtime_bitcode(compile_t* c)
     return false;
   }
 
-  set_runtime_attrs(c);
+  codegen_set_runtime_attrs(c);
 
   c->runtime_bitcode_merged = true;
   return true;

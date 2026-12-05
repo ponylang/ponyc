@@ -272,6 +272,10 @@ typedef struct compile_t
   callback_map_t c_callbacks;
 } compile_t;
 
+// Gives the runtime functions in c->module the attributes that the runtime
+// guarantees but clang can't infer from its C source.
+void codegen_set_runtime_attrs(compile_t* c);
+
 bool codegen_merge_runtime_bitcode(compile_t* c);
 
 bool codegen_llvm_init();

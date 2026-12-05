@@ -4,12 +4,15 @@
 #include "inline_remaining_alloc.h"
 #include "noalloc_check.h"
 #include "ponylto_plugin.h"
+#include "unswitch_polled_loops.h"
 
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Plugins/PassPlugin.h>
+
+#include <memory>
 
 using namespace llvm;
 
@@ -39,11 +42,33 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
     LLVM_VERSION_STRING,
     [](PassBuilder &PB)
     {
+      // The vectorizer-start callbacks don't receive the LTO phase, and the
+      // ThinLTO and per-module pipelines also call them. Only the full-LTO
+      // pipeline calls the full-LTO early callbacks, and it calls them before
+      // the vectorizer-start callbacks. So this flag is set when this
+      // PassBuilder builds a full-LTO pipeline, and nothing clears it. lld
+      // makes a new PassBuilder for each pipeline it builds, so the flag can't
+      // reach another pipeline.
+      auto full_lto = std::make_shared<bool>(false);
       PB.registerFullLinkTimeOptimizationEarlyEPCallback(
-        [](ModulePassManager &PM, OptimizationLevel Level)
+        [full_lto](ModulePassManager &PM, OptimizationLevel Level)
         {
+          *full_lto = true;
           if(Level != OptimizationLevel::O0)
             PM.addPass(pony::OptimizeGcCalls(true));
+        });
+      // The full-LTO pipeline doesn't unswitch loops. ThinLTO's post-link
+      // pipeline already unswitches loops. It doesn't apply the call rule. It
+      // relies on the rule above codegen_set_runtime_attrs
+      // (src/libponyc/codegen/codegen.c): the memory attribute of an
+      // allocation function must allow its write to the actor's heap.
+      // The full-LTO pipeline calls no vectorizer-start callback at O0 or O1,
+      // so this adds the pass only at O2 and above.
+      PB.registerVectorizerStartEPCallback(
+        [full_lto](FunctionPassManager &PM, OptimizationLevel)
+        {
+          if(*full_lto)
+            PM.addPass(pony::UnswitchPolledLoops());
         });
       PB.registerPipelineEarlySimplificationEPCallback(
         [](ModulePassManager &PM, OptimizationLevel Level,

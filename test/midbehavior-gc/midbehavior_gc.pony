@@ -13,6 +13,18 @@ refers to, when the loop replaces the array in that object's field, when only a
 second object refers to that object, or when that object is embedded in another
 one.
 
+In loops in which nothing can allocate, entered when a collection is due:
+objects that the loop reaches only through a variable it updates. The loop runs
+on its own, inside a loop that doesn't allocate, or inside a loop that
+allocates. A loop that reaches no object is checked as well. In an optimized
+build, such a loop can have a copy without its poll, which runs when no
+collection is due on entry to the loop. Only a ponyc from the release preset
+makes that copy: the runtime of the debug preset checks its asserts before the
+heap test of the poll.
+
+In a loop that allocates, entered when no collection is due: that the loop's
+poll collects once the actor's heap grows past its next collection threshold.
+
 Also checks objects with finalizers, objects sent to or received from other
 actors, and the children of a shared `val` that a message also carries as a
 `tag`. It also checks that an actor collects during a loop that calls the

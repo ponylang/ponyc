@@ -18,7 +18,9 @@
 #include <gc_calls.h>
 #include <heap_to_stack.h>
 #include <ponylto_plugin.h>
+#include <unswitch_polled_loops.h>
 
+#include "polled_loops.h"
 #include "util.h"
 
 #include "llvm_config_begin.h"
@@ -34,8 +36,11 @@
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/IRReader/IRReader.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/Plugins/PassPlugin.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -322,15 +327,22 @@ protected:
 
   // Runs the post-link pipeline that `lto` selects at O3, for the target of
   // `machine`, with libponylto's passes registered, as lld runs them for a
-  // release build, and skips CopyStackRoots when `copies` says so. Verifies the
-  // module after each run of OptimizeGcCalls. If it doesn't verify, skips the
-  // optional passes that remain, which can crash on invalid IR, and returns
-  // false.
+  // release build, and skips CopyStackRoots when `copies` says so. Sets
+  // `unswitched` to whether UnswitchPolledLoops ran. Verifies the module after
+  // each run of OptimizeGcCalls. If it doesn't verify, skips the optional
+  // passes that remain, which can crash on invalid IR, and returns false.
   static bool run_post_link(llvm::Module& module, llvm::TargetMachine* machine,
-    Lto lto, RootCopies copies)
+    Lto lto, RootCopies copies, bool* unswitched)
   {
     bool valid = true;
+    *unswitched = false;
     llvm::PassInstrumentationCallbacks callbacks;
+    callbacks.registerBeforeNonSkippedPassCallback(
+      [&](llvm::StringRef pass, llvm::Any)
+      {
+        if(pass.contains("UnswitchPolledLoops"))
+          *unswitched = true;
+      });
     callbacks.registerShouldRunOptionalPassCallback(
       [&](llvm::StringRef pass, llvm::Any)
       {
@@ -370,9 +382,10 @@ protected:
   // `prepare`, if it is set, with the module before the pipeline. Checks that
   // the module verifies before the pipeline, after each run of OptimizeGcCalls
   // and after the pipeline. Then calls `inspect` with the module and the
-  // pipeline. The ThinLTO pipeline runs on this one module. With only the main
-  // module, it models no imports from other modules. With all of them, it
-  // models the import of every function.
+  // pipeline, after setting `unswitched` to whether UnswitchPolledLoops ran.
+  // The ThinLTO pipeline runs on this one module. With only the main module, it
+  // models no imports from other modules. With all of them, it models the
+  // import of every function.
   void post_link(const char* src,
     const std::function<void(llvm::Module&, Lto)>& inspect,
     RootCopies copies = RootCopies::made, Modules modules = Modules::main,
@@ -396,7 +409,7 @@ protected:
       if(prepare != nullptr)
         prepare(*module);
       ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
-      ASSERT_TRUE(run_post_link(*module, machine, lto, copies))
+      ASSERT_TRUE(run_post_link(*module, machine, lto, copies, &unswitched))
         << "the module doesn't verify after OptimizeGcCalls";
       ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
       inspect(*module, lto);
@@ -438,22 +451,30 @@ protected:
     DO(post_link(src, inspect, RootCopies::made, Modules::all));
   }
 
-  // Sets `src` to the file `name`, read from test/midbehavior-gc, and an actor
-  // Main that creates the actor `actor`. The midbehavior-gc package declares
-  // the modes' FFI functions in main.pony, so `src` declares them too. The
-  // modes use Array.init and USize arithmetic, which the test builtin package
-  // doesn't have, so this also sets the builtin package to the standard one.
-  void midbehavior_mode(const char* name, const char* actor, std::string* src)
+  // Whether UnswitchPolledLoops ran in the last post-link pipeline.
+  bool unswitched = false;
+
+  // Sets `src` to the files `names`, read from test/midbehavior-gc, and an
+  // actor Main that creates the actor `actor`. The midbehavior-gc package
+  // declares the modes' FFI functions in main.pony, so `src` declares them too.
+  // The modes use Array.init and USize arithmetic, which the test builtin
+  // package doesn't have, so this also sets the builtin package to the standard
+  // one.
+  void midbehavior_mode(const std::vector<const char*>& names,
+    const char* actor, std::string* src)
   {
-    std::ifstream file(std::string(PONY_SOURCE_DIR) + "/test/midbehavior-gc/" +
-      name);
-    ASSERT_TRUE(file.is_open()) << name;
     std::stringstream text;
-    text << file.rdbuf();
+    for(const char* name : names)
+    {
+      std::ifstream file(std::string(PONY_SOURCE_DIR) +
+        "/test/midbehavior-gc/" + name);
+      ASSERT_TRUE(file.is_open()) << name;
+      text << file.rdbuf() << "\n";
+    }
     *src = "use @pony_exitcode[None](code: I32)\n"
       "use @pony_ctx[Pointer[None]]()\n"
       "use @pony_triggergc[None](ctx: Pointer[None])\n" + text.str() +
-      "\nactor Main\n  new create(env: Env) => " + actor + "\n";
+      "actor Main\n  new create(env: Env) => " + actor + "\n";
     set_builtin(nullptr);
   }
 
@@ -1680,8 +1701,8 @@ TEST_F(CodegenOptimisationTest,
   // actor's heap through ctx->current, or runtime globals. pony_get_exitcode
   // reads a global with an acquire load, which orders other memory accesses.
   // A narrower memory attribute needs a reason at its block in
-  // set_runtime_attrs and an entry in `narrow`, so these declarations must
-  // have no memory attribute.
+  // codegen_set_runtime_attrs and an entry in `narrow`, so these declarations
+  // must have no memory attribute.
   const char* unknown[] = {"pony_alloc", "pony_alloc_small", "pony_alloc_large",
     "pony_realloc", "pony_alloc_final", "pony_alloc_small_final",
     "pony_alloc_large_final", "pony_alloc_small_shared_start",
@@ -4108,7 +4129,7 @@ TEST_F(CodegenOptimisationTest, PostLinkKeepsTheObjectsOfTheStackObjectModes)
   {
     SCOPED_TRACE(c.actor);
     std::string src;
-    DO(midbehavior_mode(c.file, c.actor, &src));
+    DO(midbehavior_mode({c.file}, c.actor, &src));
     auto inspect = [&](llvm::Module& module, Lto)
     {
       llvm::Function* fn = module.getFunction(c.function);
@@ -4121,4 +4142,625 @@ TEST_F(CodegenOptimisationTest, PostLinkKeepsTheObjectsOfTheStackObjectModes)
     };
     DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all));
   }
+}
+
+// A behavior that hashes the bytes of an array, which stays live across the
+// loop, so the loop's poll has a root. The hash is a recurrence that the
+// vectorizer doesn't take.
+static const char* const rooted_hash_loop =
+  "use @pony_exitcode[None](code: I32)\n"
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    hash(recover val Array[U8].init('a', env.args.size() * 64) end)\n"
+  "  be hash(data: Array[U8] val) =>\n"
+  "    var h: U64 = 0\n"
+  "    var i: USize = 0\n"
+  "    while i < data.size() do\n"
+  "      try h = (h * 31) + data(i)?.u64() end\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "    @pony_exitcode(h.i32())\n";
+
+// A behavior with a loop over numbers only, so the loop's poll has no roots.
+// The recurrence has no closed form, the vectorizer doesn't take it, and the
+// trip count is a parameter, so LLVM can't unroll the loop fully.
+static const char* const rootless_loop =
+  "use @pony_exitcode[None](code: I32)\n"
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    run(env.args.size())\n"
+  "  be run(n: USize) =>\n"
+  "    var s: U64 = 0\n"
+  "    var i: USize = 0\n"
+  "    while i < n do\n"
+  "      s = s + (i.u64() xor (s >> 3))\n"
+  "      i = i + 1\n"
+  "    end\n"
+  "    @pony_exitcode(s.i32())\n";
+
+// A heap test: the compare of two fields of one object, at `first` and
+// `second`, with the predicate that holds when no collection is due.
+struct HeapTest
+{
+  int64_t first;
+  int64_t second;
+  llvm::CmpInst::Predicate no_collection;
+};
+
+// The offsets of the fields that the heap test of the stand-in poll reads: the
+// bytes that the actor's heap uses, and the threshold for its next collection.
+static const int64_t stand_in_used = 16;
+static const int64_t stand_in_next = 24;
+static const HeapTest stand_in_heap_test{stand_in_used, stand_in_next,
+  llvm::CmpInst::ICMP_ULE};
+
+// Stands in for the runtime's ponyint_gc_poll, which the module of a post-link
+// test only declares: a heap test on loads from the context, then a call that
+// stands in for the rest of the poll.
+static void define_stand_in_poll(llvm::Module& module)
+{
+  std::string ir = R"(
+    declare ptr @begin_mark_stand_in(ptr, ptr)
+    define ptr @ponyint_gc_poll(ptr %ctx, ptr %frame) {
+    entry:
+      %current = getelementptr inbounds i8, ptr %ctx, i64 8
+      %actor = load ptr, ptr %current
+      %used.field = getelementptr inbounds i8, ptr %actor, i64 )" +
+    std::to_string(stand_in_used) + R"(
+      %used = load i64, ptr %used.field
+      %next.field = getelementptr inbounds i8, ptr %actor, i64 )" +
+    std::to_string(stand_in_next) + R"(
+      %next = load i64, ptr %next.field
+      %grown = icmp ugt i64 %used, %next
+      br i1 %grown, label %mark, label %idle
+    mark:
+      %marking = call ptr @begin_mark_stand_in(ptr %ctx, ptr %frame)
+      ret ptr %marking
+    idle:
+      ret ptr null
+    }
+  )";
+  // The module's context discards value names and so can't read IR text. Parse
+  // the text in a context of its own and move it across as bitcode.
+  llvm::LLVMContext text_context;
+  llvm::SMDiagnostic diagnostic;
+  auto text = llvm::parseAssemblyString(ir, diagnostic, text_context);
+  ASSERT_NE(nullptr, text) << diagnostic.getMessage().str();
+  std::string bitcode;
+  llvm::raw_string_ostream out(bitcode);
+  llvm::WriteBitcodeToFile(*text, out);
+  out.flush();
+  auto poll = llvm::parseBitcodeFile(
+    llvm::MemoryBufferRef(bitcode, "stand_in_poll"), module.getContext());
+  ASSERT_TRUE(bool(poll)) << llvm::toString(poll.takeError());
+  (*poll)->setDataLayout(module.getDataLayout());
+  (*poll)->setTargetTriple(module.getTargetTriple());
+  ASSERT_FALSE(llvm::Linker::linkModules(module, std::move(*poll)));
+}
+
+// The function in `module` whose name starts with `prefix`, that has a loop
+// that polls.
+static llvm::Function* function_with_polled_loop(llvm::Module& module,
+  const char* prefix)
+{
+  for(auto& fn : module)
+  {
+    if(fn.isDeclaration() || !fn.getName().starts_with(prefix))
+      continue;
+    for(const PolledLoop& loop : polled_loops_of(fn))
+      if(loop.polls())
+        return &fn;
+  }
+  return nullptr;
+}
+
+// The value that `value` copies through any number of freezes.
+static llvm::Value* through_freeze(llvm::Value* value)
+{
+  while(auto* freeze = llvm::dyn_cast<llvm::FreezeInst>(value))
+    value = freeze->getOperand(0);
+  return value;
+}
+
+// The compare whose branch selects whether `loop` runs, and the predicate that
+// holds when the program goes on toward the loop.
+struct EntryCompare
+{
+  llvm::ICmpInst* compare = nullptr;
+  llvm::CmpInst::Predicate toward_loop = llvm::CmpInst::BAD_ICMP_PREDICATE;
+};
+
+// The compare is the condition of the first conditional branch on the way into
+// `loop`, through any freezes. The way in starts at the loop's one predecessor
+// outside the loop and goes back through blocks that each have one
+// predecessor.
+static EntryCompare entry_compare(llvm::Loop* loop)
+{
+  llvm::BasicBlock* from = loop->getHeader();
+  for(llvm::BasicBlock* pred = loop->getLoopPredecessor(); pred != nullptr;
+    from = pred, pred = pred->getSinglePredecessor())
+  {
+    auto* branch = llvm::dyn_cast<llvm::CondBrInst>(pred->getTerminator());
+    if(branch == nullptr)
+      continue;
+    EntryCompare entry;
+    entry.compare = llvm::dyn_cast<llvm::ICmpInst>(
+      through_freeze(branch->getCondition()));
+    if(entry.compare != nullptr)
+      entry.toward_loop = branch->getSuccessor(0) == from ?
+        entry.compare->getPredicate() :
+        entry.compare->getInversePredicate();
+    return entry;
+  }
+  return {};
+}
+
+// When `value` is a plain load of a field of an object, returns the object
+// and sets `*offset` to the field's offset. Returns null otherwise.
+static const llvm::Value* loaded_field(llvm::Value* value, int64_t* offset,
+  const llvm::DataLayout& layout)
+{
+  auto* load = llvm::dyn_cast<llvm::LoadInst>(value);
+  if(load == nullptr || !load->isSimple())
+    return nullptr;
+  *offset = 0;
+  return llvm::GetPointerBaseWithConstantOffset(load->getPointerOperand(),
+    *offset, layout);
+}
+
+// Whether `value` is a plain load of the field at `offset` of `*object`. Sets
+// `*object` when it is null.
+static bool loads_field(llvm::Value* value, int64_t offset,
+  const llvm::Value** object, const llvm::DataLayout& layout)
+{
+  int64_t found = 0;
+  const llvm::Value* base = loaded_field(value, &found, layout);
+  if(base == nullptr || found != offset ||
+    (*object != nullptr && *object != base))
+    return false;
+  *object = base;
+  return true;
+}
+
+// Whether `compare`, with the predicate `predicate`, is `test` with the
+// predicate that holds when no collection is due.
+static bool is_no_collection_compare(llvm::ICmpInst* compare,
+  llvm::CmpInst::Predicate predicate, const HeapTest& test,
+  const llvm::DataLayout& layout)
+{
+  llvm::Value* first = compare->getOperand(0);
+  llvm::Value* second = compare->getOperand(1);
+  const llvm::Value* object = nullptr;
+  if(!loads_field(first, test.first, &object, layout))
+  {
+    std::swap(first, second);
+    predicate = llvm::CmpInst::getSwappedPredicate(predicate);
+  }
+  object = nullptr;
+  return loads_field(first, test.first, &object, layout) &&
+    loads_field(second, test.second, &object, layout) &&
+    predicate == test.no_collection;
+}
+
+// Whether the heap test `test` selects `loop`, and `loop` runs when no
+// collection is due.
+static bool entered_when_no_collection_is_due(llvm::Loop* loop,
+  const HeapTest& test, const llvm::DataLayout& layout)
+{
+  EntryCompare entry = entry_compare(loop);
+  return entry.compare != nullptr && is_no_collection_compare(entry.compare,
+    entry.toward_loop, test, layout);
+}
+
+// Checks the result of a post-link pipeline on a function `fn` with a loop
+// that polls. In full LTO, `fn` has a copy of a loop without its poll, with
+// runtime unrolling turned off, which runs when the heap test `test` finds
+// that no collection is due. ThinLTO's pipeline doesn't run
+// UnswitchPolledLoops and turns off runtime unrolling on no loop of `fn`.
+// Neither leaves the pass's tag.
+static void expect_copy_only_in_full_lto(llvm::Module& module, bool full_lto,
+  bool unswitched, llvm::Function* fn, const HeapTest& test)
+{
+  ASSERT_NE(nullptr, fn);
+  EXPECT_FALSE(polled_loop_tag_left(module));
+  llvm::DominatorTree dominators(*fn);
+  llvm::LoopInfo info(dominators);
+  bool copy = false;
+  for(llvm::Loop* loop : info.getLoopsInPreorder())
+  {
+    PolledLoop facts = polled_loop_facts(loop, info);
+    if(facts.polls() || !full_lto)
+      EXPECT_FALSE(facts.runtime_unroll_disabled);
+    if(!facts.polls() && facts.runtime_unroll_disabled)
+    {
+      copy = true;
+      EXPECT_TRUE(entered_when_no_collection_is_due(loop, test,
+        module.getDataLayout()));
+    }
+  }
+  EXPECT_EQ(full_lto, unswitched);
+  EXPECT_EQ(full_lto, copy);
+}
+
+// The number of conditional branches in each loop of `fn` that doesn't poll
+// and has runtime unrolling turned off.
+static std::vector<size_t> branches_in_copies(llvm::Function& fn)
+{
+  llvm::DominatorTree dominators(fn);
+  llvm::LoopInfo info(dominators);
+  std::vector<size_t> counts;
+  for(llvm::Loop* loop : info.getLoopsInPreorder())
+  {
+    PolledLoop facts = polled_loop_facts(loop, info);
+    if(facts.polls() || !facts.runtime_unroll_disabled)
+      continue;
+    size_t branches = 0;
+    for(llvm::BasicBlock* block : loop->blocks())
+      branches += llvm::isa<llvm::CondBrInst>(block->getTerminator());
+    counts.push_back(branches);
+  }
+  return counts;
+}
+
+TEST_F(CodegenOptimisationTest,
+  PostLinkGivesAPolledLoopACopyWithoutRuntimeUnrolling)
+{
+  // Modules::all links the builtin package's module, which defines the Array
+  // methods that the loop calls, so that LLVM can inline them. In full LTO,
+  // the copy has no bounds check: its only conditional branch leaves the loop.
+  set_builtin(nullptr);
+  auto inspect = [&](llvm::Module& module, Lto lto)
+  {
+    llvm::Function* fn = function_with_polled_loop(module, "Main_");
+    expect_copy_only_in_full_lto(module, lto == Lto::full, unswitched, fn,
+      stand_in_heap_test);
+    if(fn != nullptr)
+      for(size_t branches : branches_in_copies(*fn))
+        EXPECT_EQ(1u, branches);
+  };
+  DO(post_link(rooted_hash_loop, inspect, RootCopies::made, Modules::all,
+    define_stand_in_poll));
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkGivesARootlessPolledLoopACopy)
+{
+  set_builtin(nullptr);
+  auto inspect = [&](llvm::Module& module, Lto lto)
+  {
+    llvm::Function* fn = function_with_polled_loop(module, "Main_");
+    ASSERT_NE(nullptr, fn);
+    // The loop's poll has no roots: it calls ponyint_gc_finish directly.
+    for(const PolledLoop& loop : polled_loops_of(*fn))
+      EXPECT_FALSE(loop.finishing_call);
+    expect_copy_only_in_full_lto(module, lto == Lto::full, unswitched, fn,
+      stand_in_heap_test);
+  };
+  DO(post_link(rootless_loop, inspect, RootCopies::made, Modules::all,
+    define_stand_in_poll));
+}
+
+// Expects `fn` to have a loop without a poll, with runtime unrolling turned
+// off, which runs when the heap test `test` finds that no collection is due.
+// The vectorizer also turns off runtime unrolling on the loops that it makes.
+static void expect_copy_of_polled_loop(llvm::Module& module, llvm::Function* fn,
+  const HeapTest& test)
+{
+  ASSERT_NE(nullptr, fn);
+  EXPECT_FALSE(polled_loop_tag_left(module));
+  llvm::DominatorTree dominators(*fn);
+  llvm::LoopInfo info(dominators);
+  bool copy = false;
+  for(llvm::Loop* loop : info.getLoopsInPreorder())
+  {
+    PolledLoop facts = polled_loop_facts(loop, info);
+    copy |= !facts.polls() && facts.runtime_unroll_disabled &&
+      entered_when_no_collection_is_due(loop, test, module.getDataLayout());
+  }
+  EXPECT_TRUE(copy);
+}
+
+// A midbehavior-gc loop mode with a loop that can't allocate: the files that
+// it needs, its actor, and the function of its _run.
+struct LoopMode
+{
+  std::vector<const char*> files;
+  const char* actor;
+  const char* function;
+};
+
+static const LoopMode loop_modes_with_a_copy[] = {
+  {{"_link.pony", "_loop_entry.pony"}, "_LoopEntry", "_LoopEntry_tag__run_o"},
+  {{"_link.pony", "_nested_loop_entry.pony"}, "_NestedLoopEntry",
+    "_NestedLoopEntry_tag__run_o"},
+  {{"_link.pony", "_allocating_outer_loop.pony"}, "_AllocatingOuterLoop",
+    "_AllocatingOuterLoop_tag__run_o"},
+  {{"_rootless_loop_entry.pony"}, "_RootlessLoopEntry",
+    "_RootlessLoopEntry_tag__run_o"}};
+
+TEST_F(CodegenOptimisationTest,
+  PostLinkGivesACopyInEachLoopModeWithALoopThatCantAllocate)
+{
+  // In full LTO, a loop of each mode's _run gets a copy without its poll.
+  for(const LoopMode& mode : loop_modes_with_a_copy)
+  {
+    SCOPED_TRACE(mode.actor);
+    std::string src;
+    DO(midbehavior_mode(mode.files, mode.actor, &src));
+    auto inspect = [&](llvm::Module& module, Lto lto)
+    {
+      if(lto != Lto::full)
+        return;
+      EXPECT_TRUE(unswitched);
+      expect_copy_of_polled_loop(module, module.getFunction(mode.function),
+        stand_in_heap_test);
+    };
+    DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all,
+      define_stand_in_poll));
+  }
+}
+
+// Adds the message of each error that `info` reports to the vector of strings
+// at `errors`.
+static void collect_errors(const llvm::DiagnosticInfo* info, void* errors)
+{
+  if(info->getSeverity() != llvm::DS_Error)
+    return;
+  std::string message;
+  llvm::raw_string_ostream stream(message);
+  llvm::DiagnosticPrinterRawOStream printer(stream);
+  info->print(printer);
+  static_cast<std::vector<std::string>*>(errors)->push_back(message);
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkReportsAFalseNoallocInAPolledLoop)
+{
+  // UnswitchPolledLoops accepts a call to a function marked \noalloc\ in a
+  // loop that polls. _Make.array is marked \noalloc\ but allocates the array
+  // that it returns. The pipeline that runs UnswitchPolledLoops must report
+  // that as an error, which fails the link.
+  const char* src =
+    "use @pony_exitcode[None](code: I32)\n"
+    "primitive _Make\n"
+    "  fun \\noinline, noalloc\\ array(x: U64): Array[U64] =>\n"
+    "    Array[U64].init(x, 8)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(env.args.size())\n"
+    "  be run(n: USize) =>\n"
+    "    var s: U64 = 0\n"
+    "    var i: USize = 0\n"
+    "    while i < n do\n"
+    "      s = s + _Make.array(i.u64()).size().u64()\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    @pony_exitcode(s.i32())\n";
+  set_builtin(nullptr);
+  std::vector<std::string> errors;
+  auto prepare = [&](llvm::Module& module)
+  {
+    errors.clear();
+    module.getContext().setDiagnosticHandlerCallBack(collect_errors, &errors);
+    define_stand_in_poll(module);
+  };
+  auto inspect = [&](llvm::Module& module, Lto lto)
+  {
+    module.getContext().setDiagnosticHandlerCallBack(nullptr, nullptr);
+    if(lto != Lto::full)
+      return;
+    EXPECT_TRUE(unswitched);
+    bool reported = false;
+    for(const std::string& error : errors)
+      reported |= error.find("_Make") != std::string::npos &&
+        error.find("noalloc") != std::string::npos;
+    EXPECT_TRUE(reported);
+  };
+  DO(post_link(src, inspect, RootCopies::made, Modules::all, prepare));
+}
+
+#if PONY_RUNTIME_BITCODE
+// The facts that PostLinkGivesACopyWithTheRealRuntimePoll reads from
+// ponyint_gc_poll in the runtime's bitcode.
+struct RuntimePoll
+{
+  // Whether ponyint_gc_poll calls ponyint_assert_fail.
+  bool asserts = false;
+  // Whether the first conditional branch of ponyint_gc_poll is a heap test: a
+  // compare of two fields of one object, with one side on which the poll
+  // returns null. When it is, `heap_test` is that compare.
+  bool has_heap_test = false;
+  HeapTest heap_test{0, 0, llvm::CmpInst::BAD_ICMP_PREDICATE};
+};
+
+// Whether a function returns null when it goes from `from` to `to` and then
+// on through unconditional branches.
+static bool returns_null(llvm::BasicBlock* from, llvm::BasicBlock* to)
+{
+  for(size_t steps = 0; steps < 16; steps++)
+  {
+    auto* jump = llvm::dyn_cast<llvm::UncondBrInst>(to->getTerminator());
+    if(jump == nullptr)
+      break;
+    from = to;
+    to = jump->getSuccessor();
+  }
+  auto* ret = llvm::dyn_cast<llvm::ReturnInst>(to->getTerminator());
+  if(ret == nullptr || ret->getReturnValue() == nullptr)
+    return false;
+  llvm::Value* value = ret->getReturnValue();
+  if(auto* phi = llvm::dyn_cast<llvm::PHINode>(value))
+  {
+    int index = phi->getBasicBlockIndex(from);
+    value = index < 0 ? nullptr : phi->getIncomingValue(index);
+  }
+  return llvm::isa_and_nonnull<llvm::ConstantPointerNull>(value);
+}
+
+// Reads the facts of RuntimePoll from ponyint_gc_poll in the runtime's
+// bitcode.
+static void read_runtime_poll(RuntimePoll* facts)
+{
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic diagnostic;
+  auto runtime = llvm::getLazyIRFileModule(PONY_RUNTIME_BITCODE_PATH,
+    diagnostic, context);
+  ASSERT_NE(nullptr, runtime) << PONY_RUNTIME_BITCODE_PATH << ": "
+    << diagnostic.getMessage().str();
+  llvm::Function* poll = runtime->getFunction("ponyint_gc_poll");
+  ASSERT_NE(nullptr, poll);
+  llvm::Error error = poll->materialize();
+  ASSERT_FALSE(bool(error)) << llvm::toString(std::move(error));
+  for(auto& block : *poll)
+    for(auto& inst : block)
+      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+        if(call->getCalledFunction() != nullptr &&
+          call->getCalledFunction()->getName() == "ponyint_assert_fail")
+          facts->asserts = true;
+  const llvm::DataLayout& layout = runtime->getDataLayout();
+  for(auto& block : *poll)
+  {
+    auto* branch = llvm::dyn_cast<llvm::CondBrInst>(block.getTerminator());
+    if(branch == nullptr)
+      continue;
+    auto* compare = llvm::dyn_cast<llvm::ICmpInst>(branch->getCondition());
+    if(compare == nullptr)
+      return;
+    int64_t offsets[2];
+    const llvm::Value* object = nullptr;
+    for(unsigned i = 0; i < 2; i++)
+    {
+      const llvm::Value* base = loaded_field(compare->getOperand(i),
+        &offsets[i], layout);
+      if(base == nullptr || (object != nullptr && object != base))
+        return;
+      object = base;
+    }
+    for(unsigned side = 0; side < 2; side++)
+    {
+      if(!returns_null(&block, branch->getSuccessor(side)))
+        continue;
+      facts->has_heap_test = true;
+      facts->heap_test = {offsets[0], offsets[1], side == 0 ?
+        compare->getPredicate() : compare->getInversePredicate()};
+    }
+    return;
+  }
+}
+
+// Links the runtime's bitcode into `module` and runs codegen_set_runtime_attrs
+// and codegen_stamp_target_attrs on it, as ponyc does when it finds
+// libponyrt.bc. The bitcode is built for its own CPU and features, and LLVM
+// doesn't inline a function into a caller whose features don't include its
+// features.
+static void link_runtime(llvm::Module& module, compile_t* c)
+{
+  llvm::SMDiagnostic diagnostic;
+  auto runtime = llvm::parseIRFile(PONY_RUNTIME_BITCODE_PATH, diagnostic,
+    module.getContext());
+  ASSERT_NE(nullptr, runtime) << PONY_RUNTIME_BITCODE_PATH << ": "
+    << diagnostic.getMessage().str();
+  runtime->setDataLayout(module.getDataLayout());
+  runtime->setTargetTriple(module.getTargetTriple());
+  ASSERT_FALSE(llvm::Linker::linkModules(module, std::move(runtime)));
+  // Both functions read the module and the context from `c`, and
+  // codegen_stamp_target_attrs reads the per-module states when there are
+  // any.
+  compile_t linked = *c;
+  linked.context = llvm::wrap(&module.getContext());
+  linked.module = llvm::wrap(&module);
+  linked.per_module_count = 0;
+  codegen_set_runtime_attrs(&linked);
+  codegen_stamp_target_attrs(&linked);
+}
+#endif
+
+// Expects that `module` has a function for which pony::isAllocationFunction
+// holds, and that no such function only reads memory.
+static void expect_no_read_only_allocation_function(llvm::Module& module)
+{
+  size_t allocation_functions = 0;
+  for(llvm::Function& fn : module)
+  {
+    if(!pony::isAllocationFunction(&fn))
+      continue;
+    allocation_functions++;
+    EXPECT_FALSE(fn.onlyReadsMemory()) << fn.getName().str();
+  }
+  EXPECT_GE(allocation_functions, 1u);
+}
+
+TEST_F(CodegenOptimisationTest, MarksNoAllocationFunctionReadOnly)
+{
+  // UnswitchPolledLoops accepts a call to a function that only reads memory.
+  // LLVM can infer that a function is read-only when it writes no memory and
+  // calls only read-only functions. So a read-only allocation function could
+  // let a loop that allocates get a copy without its poll.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+  TEST_COMPILE(src);
+  llvm::Module& module = *llvm::unwrap(compile->module);
+  {
+    SCOPED_TRACE("the program's module");
+    expect_no_read_only_allocation_function(module);
+  }
+#if PONY_RUNTIME_BITCODE
+  {
+    SCOPED_TRACE("linked with the runtime's bitcode");
+    ASSERT_NO_FATAL_FAILURE(link_runtime(module, compile));
+    expect_no_read_only_allocation_function(module);
+  }
+#endif
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkGivesACopyWithTheRealRuntimePoll)
+{
+#if !PONY_RUNTIME_BITCODE
+  GTEST_SKIP() << "this build makes no runtime bitcode";
+#else
+  RuntimePoll runtime_poll;
+  ASSERT_NO_FATAL_FAILURE(read_runtime_poll(&runtime_poll));
+  if(runtime_poll.asserts)
+  {
+    GTEST_SKIP() << "the runtime bitcode keeps its asserts, and in "
+      "ponyint_gc_poll they come before the heap test";
+  }
+  ASSERT_TRUE(runtime_poll.has_heap_test);
+  // UnswitchPolledLoops makes a copy only while the heap test is the first
+  // branch of ponyint_gc_poll, as a compare of two plain loads. This test runs
+  // the full-LTO pipeline on programs linked with the runtime's bitcode.
+  auto prepare = [&](llvm::Module& module)
+  {
+    link_runtime(module, compile);
+  };
+  {
+    SCOPED_TRACE("rooted_hash_loop");
+    set_builtin(nullptr);
+    auto inspect = [&](llvm::Module& module, Lto lto)
+    {
+      if(lto != Lto::full)
+        return;
+      expect_copy_only_in_full_lto(module, true, unswitched,
+        function_with_polled_loop(module, "Main_"), runtime_poll.heap_test);
+    };
+    DO(post_link(rooted_hash_loop, inspect, RootCopies::made, Modules::all,
+      prepare));
+  }
+  for(const LoopMode& mode : loop_modes_with_a_copy)
+  {
+    SCOPED_TRACE(mode.actor);
+    std::string src;
+    DO(midbehavior_mode(mode.files, mode.actor, &src));
+    auto inspect = [&](llvm::Module& module, Lto lto)
+    {
+      if(lto != Lto::full)
+        return;
+      EXPECT_TRUE(unswitched);
+      expect_copy_of_polled_loop(module, module.getFunction(mode.function),
+        runtime_poll.heap_test);
+    };
+    DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all,
+      prepare));
+  }
+#endif
 }
