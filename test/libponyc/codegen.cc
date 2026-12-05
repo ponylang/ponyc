@@ -10,8 +10,9 @@
 #include <codegen/genopt.h>
 #include <ast/error.h>
 
-#ifdef PLATFORM_IS_LINUX
+#ifdef PLATFORM_IS_POSIX_BASED
 #include <llvm-c/Core.h>
+#include <climits>
 #include <string>
 #include <cstdio>
 #include <sys/stat.h>
@@ -1551,7 +1552,7 @@ TEST_F(CodegenTest, ShiftLeft128BitExact2to64)
 }
 
 
-#ifdef PLATFORM_IS_LINUX
+#ifdef PLATFORM_IS_POSIX_BASED
 
 namespace
 {
@@ -1567,6 +1568,96 @@ namespace
     }
   }
 
+  int rm_entry(const char* path, const struct stat*, int, struct FTW*)
+  {
+    remove(path);
+    return 0;
+  }
+
+  void remove_tree(const std::string& base)
+  {
+    nftw(base.c_str(), rm_entry, 16, FTW_DEPTH | FTW_PHYS);
+  }
+}
+
+// An explicit --sysroot with usr/lib and usr/include is the macOS SDK. One that
+// lacks either is an error, not a fallback to the local SDK.
+TEST_F(CodegenTest, MacosSdkRootChecksSysroot)
+{
+  std::vector<std::string> roots;
+  struct Cleanup
+  {
+    pass_opt_t* opt;
+    std::vector<std::string>* roots;
+    ~Cleanup()
+    {
+      opt->sysroot = NULL;
+      for(const std::string& root : *roots)
+        remove_tree(root);
+    }
+  } cleanup{&opt, &roots};
+
+  char sdk_tmpl[] = "/tmp/ponyc_macos_sdk_XXXXXX";
+  char no_lib_tmpl[] = "/tmp/ponyc_macos_no_lib_XXXXXX";
+  char no_include_tmpl[] = "/tmp/ponyc_macos_no_include_XXXXXX";
+  ASSERT_NE(mkdtemp(sdk_tmpl), nullptr);
+  ASSERT_NE(mkdtemp(no_lib_tmpl), nullptr);
+  ASSERT_NE(mkdtemp(no_include_tmpl), nullptr);
+  std::string sdk = sdk_tmpl;
+  std::string no_lib = no_lib_tmpl;
+  std::string no_include = no_include_tmpl;
+  roots.push_back(sdk);
+  roots.push_back(no_lib);
+  roots.push_back(no_include);
+
+  mkdir_p(sdk + "/usr/lib");
+  mkdir_p(sdk + "/usr/include");
+  mkdir_p(no_lib + "/usr/include");
+  mkdir_p(no_include + "/usr/lib");
+
+  errors_t* errors = opt.check.errors;
+
+  opt.sysroot = const_cast<char*>(sdk.c_str());
+  const char* root = macos_sdk_root(&opt, errors);
+  ASSERT_NE(root, nullptr);
+  EXPECT_EQ(sdk, root);
+  EXPECT_EQ(errors_get_count(errors), 0u);
+
+  // A sysroot longer than any path the SDK check can build.
+  std::string too_long(PATH_MAX, 'x');
+
+  // The error names the sysroot, except for one too long to fit in it.
+  struct Bad { std::string root; const char* expected; bool names_root; };
+  Bad bad[] = {
+    { no_lib, "is not a macOS SDK: it has no usr/lib directory", true },
+    { no_include, "is not a macOS SDK: it has no usr/include directory",
+      true },
+    { too_long, "sysroot is too long", false },
+  };
+  for(const Bad& entry : bad)
+  {
+    SCOPED_TRACE(entry.expected);
+    size_t before = errors_get_count(errors);
+    opt.sysroot = const_cast<char*>(entry.root.c_str());
+    EXPECT_EQ(macos_sdk_root(&opt, errors), nullptr);
+    ASSERT_EQ(errors_get_count(errors), before + 1);
+
+    errormsg_t* e = errors_get_first(errors);
+    for(size_t i = 0; i < before; i++)
+      e = e->next;
+    std::string msg = e->msg;
+    if(entry.names_root)
+      EXPECT_NE(msg.find(entry.root), std::string::npos) << msg;
+    EXPECT_NE(msg.find(entry.expected), std::string::npos) << msg;
+  }
+}
+
+#endif
+
+#ifdef PLATFORM_IS_LINUX
+
+namespace
+{
   // Create an empty libc.so.6 under <base><subdir> -- the glibc marker the
   // fingerprint looks for. Its contents are never read, only its presence.
   bool put_libc_so_6(const std::string& base, const char* subdir)
@@ -1580,17 +1671,6 @@ namespace
     return true;
   }
 
-  int rm_entry(const char* path, const struct stat*, int, struct FTW*)
-  {
-    remove(path);
-    return 0;
-  }
-
-  void remove_tree(const std::string& base)
-  {
-    nftw(base.c_str(), rm_entry, 16, FTW_DEPTH | FTW_PHYS);
-  }
-
   // Replace opt->triple, keeping it an LLVM-owned string so TearDown's codegen
   // cleanup frees it exactly once however the test exits.
   void set_triple(pass_opt_t* opt, const char* triple)
@@ -1598,6 +1678,24 @@ namespace
     LLVMDisposeMessage(opt->triple);
     opt->triple = LLVMCreateMessage(triple);
   }
+}
+
+// An empty --sysroot means no --sysroot, so the SDK comes from xcrun or the
+// CommandLineTools SDK. A Linux host has neither, so the result is the
+// not-found error, not the host root.
+TEST_F(CodegenTest, MacosSdkRootEmptySysrootFindsNoSdkOnLinux)
+{
+  char empty[] = "";
+  opt.sysroot = empty;
+  errors_t* errors = opt.check.errors;
+  const char* root = macos_sdk_root(&opt, errors);
+  opt.sysroot = NULL;
+
+  EXPECT_EQ(root, nullptr);
+  ASSERT_EQ(errors_get_count(errors), 1u);
+  std::string msg = errors_get_first(errors)->msg;
+  EXPECT_NE(msg.find("could not find the macOS SDK"), std::string::npos)
+    << msg;
 }
 
 // target_libc_is_musl decides the target C library. With no explicit triple it

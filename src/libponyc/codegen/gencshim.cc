@@ -168,8 +168,8 @@ private:
 
 // macOS-to-macOS builds resolve headers through the SDK, which serves
 // every arch, so an arm64 mac building x86_64-apple-macosx (arch-cross by
-// is_cross_compiling) needs no sysroot — the same way the MachO link path
-// never consults resolve_sysroot.
+// is_cross_compiling) needs no cross-toolchain sysroot. Both the shim
+// headers and the MachO link take the SDK from macos_sdk_root instead.
 static bool c_is_mac_on_mac(pass_opt_t* opt)
 {
   char* default_triple_str = LLVMGetDefaultTargetTriple();
@@ -227,10 +227,9 @@ static const char* clang_resource_dir(pass_opt_t* opt, errors_t* errors)
 
 // The sysroot the shim compile resolves system headers against. Shares the
 // meaning of the link-side sysroot (genexe.cc resolve_sysroot): --sysroot
-// when given, the host root for native builds. The link side additionally
-// probes cross-toolchain locations for a usable libc; replicating that here
-// is deferred until cross-compiled shims have a real user, so a cross build
-// without --sysroot is an error.
+// when given, the host root for native builds. A macOS target takes its
+// headers from macos_sdk_root, as its link does. A cross build without
+// --sysroot probes the cross-toolchain locations the link side probes.
 static const char* c_shim_sysroot(pass_opt_t* opt, errors_t* errors)
 {
   if(opt->sysroot != NULL && opt->sysroot[0] != '\0')
@@ -315,28 +314,10 @@ static bool add_system_include_args(pass_opt_t* opt, const char* sysroot,
       "supported from a Windows host");
     return false;
 #else
-    // An explicit --sysroot (a cross build, or an unusual native setup)
-    // takes precedence over probing for a local SDK, whose headers would
-    // be the wrong ones.
-    if(sysroot[0] != '\0')
-    {
-      if(push_isystem(opt, args, errors, "-internal-isystem", sysroot,
-        "/usr/include"))
-        return true;
-
-      errorf(errors, NULL, "sysroot '%s' has no usr/include directory",
-        sysroot);
-      return false;
-    }
-
-    const char* sdk_root = find_macos_sdk_root(opt->strtab);
+    const char* sdk_root = macos_sdk_root(opt, errors);
 
     if(sdk_root == NULL)
-    {
-      errorf(errors, NULL, "could not find the macOS SDK\n"
-        "  Install Xcode or CommandLineTools");
       return false;
-    }
 
     if(push_isystem(opt, args, errors, "-internal-isystem", sdk_root,
       "/usr/include"))

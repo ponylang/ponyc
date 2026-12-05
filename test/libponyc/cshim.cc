@@ -916,6 +916,53 @@ TEST_F(CShimTest, CrossCompiledShimRequiresSysroot)
   remove_fixture(fixture, names);
 }
 
+#ifndef PLATFORM_IS_WINDOWS
+TEST_F(CShimTest, MacosShimRejectsSysrootWithoutLibraries)
+{
+  // A macOS shim takes its headers from the SDK the link uses, so a
+  // --sysroot with headers but no usr/lib is rejected before any shim
+  // compiles, instead of compiling against headers the link can't match.
+  const char* fixture = "cshim_fixture_macos_sysroot";
+  const char* names[] = {"dummy.pony", "good.c", NULL};
+  const char* contents[] = {
+    "primitive ShimPkg\n",
+    "int shim_mac(void) { return 1; }\n",
+    NULL};
+
+  DO(write_fixture(fixture, names, contents));
+  module_add_magic_path("shimpkg", fixture, &opt);
+
+  const char* sysroot = "cshim_fixture_macos_sysroot_headers";
+  ASSERT_EQ(0, mkdir_fixture(sysroot));
+  ASSERT_EQ(0, mkdir_fixture("cshim_fixture_macos_sysroot_headers/usr"));
+  ASSERT_EQ(0,
+    mkdir_fixture("cshim_fixture_macos_sysroot_headers/usr/include"));
+
+  // opt.triple is LLVM-owned (codegen_pass_cleanup disposes it), so swap
+  // in an LLVM-allocated copy and restore the original afterwards.
+  char* saved_triple = opt.triple;
+  opt.triple = LLVMCreateMessage("arm64-apple-macosx14.0.0");
+  opt.sysroot = const_cast<char*>(sysroot);
+
+  const char* src =
+    "use \"shimpkg\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {"is not a macOS SDK: it has no usr/lib", NULL};
+  DO(test_expected_errors(src, "c", errs));
+
+  opt.sysroot = NULL;
+  LLVMDisposeMessage(opt.triple);
+  opt.triple = saved_triple;
+
+  remove_dir("cshim_fixture_macos_sysroot_headers/usr/include");
+  remove_dir("cshim_fixture_macos_sysroot_headers/usr");
+  remove_dir(sysroot);
+  remove_fixture(fixture, names);
+}
+#endif
+
 TEST_F(CShimTest, CrossCompileDefaultsCpuToTargetGeneric)
 {
   // Regression: codegen_pass_init must not default opt->cpu to the build host's

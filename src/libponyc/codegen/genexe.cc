@@ -2082,20 +2082,40 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   return linked;
 }
 
-static bool is_macos_sdk_root(const char* root)
+// The first of usr/lib and usr/include that is not a directory under `root`,
+// or NULL when both are, which makes `root` a macOS SDK. A path too long to
+// build counts as missing; set `too_long` to tell that case apart.
+static const char* macos_sdk_missing_dir(const char* root, bool* too_long)
 {
+  const char* dirs[] = { "usr/lib", "usr/include" };
   char path[PATH_MAX];
   struct stat st;
+  *too_long = false;
 
-  snprintf(path, sizeof(path), "%s/usr/lib", root);
-  if((stat(path, &st) != 0) || !S_ISDIR(st.st_mode))
-    return false;
+  for(size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+  {
+    int written = snprintf(path, sizeof(path), "%s/%s", root, dirs[i]);
 
-  snprintf(path, sizeof(path), "%s/usr/include", root);
-  return (stat(path, &st) == 0) && S_ISDIR(st.st_mode);
+    if((written < 0) || ((size_t)written >= sizeof(path)))
+    {
+      *too_long = true;
+      return dirs[i];
+    }
+
+    if((stat(path, &st) != 0) || !S_ISDIR(st.st_mode))
+      return dirs[i];
+  }
+
+  return NULL;
 }
 
-const char* find_macos_sdk_root(strtable_t* strtab)
+static bool is_macos_sdk_root(const char* root)
+{
+  bool too_long;
+  return macos_sdk_missing_dir(root, &too_long) == NULL;
+}
+
+static const char* find_macos_sdk_root(strtable_t* strtab)
 {
   // Cache the discovered path as a raw string (not interned) so the expensive
   // xcrun probe runs only once per process, but intern into the caller's table
@@ -2147,6 +2167,38 @@ const char* find_macos_sdk_root(strtable_t* strtab)
   }
 
   return NULL;
+}
+
+const char* macos_sdk_root(pass_opt_t* opt, errors_t* errors)
+{
+  if(opt->sysroot != NULL && opt->sysroot[0] != '\0')
+  {
+    bool too_long;
+    const char* missing = macos_sdk_missing_dir(opt->sysroot, &too_long);
+
+    if(missing == NULL)
+      return stringtab(opt->strtab, opt->sysroot);
+
+    if(too_long)
+    {
+      // The fixed text goes first: errorf cuts a message at 1024 bytes.
+      errorf(errors, NULL, "sysroot is too long: '%s'", opt->sysroot);
+    } else {
+      errorf(errors, NULL, "sysroot '%s' is not a macOS SDK: it has no %s "
+        "directory", opt->sysroot, missing);
+    }
+
+    return NULL;
+  }
+
+  const char* sdk_root = find_macos_sdk_root(opt->strtab);
+
+  if(sdk_root == NULL)
+    errorf(errors, NULL,
+      "could not find the macOS SDK\n"
+      "  Install Xcode or CommandLineTools, or pass --sysroot=<SDK path>");
+
+  return sdk_root;
 }
 
 static const char* macho_arch_name(compile_t* c)
@@ -2215,14 +2267,9 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
     return false;
   }
 
-  const char* sdk_root = find_macos_sdk_root(c->opt->strtab);
+  const char* sdk_root = macos_sdk_root(c->opt, errors);
   if(sdk_root == NULL)
-  {
-    errorf(errors, NULL,
-      "could not find the macOS SDK\n"
-      "  Install Xcode or CommandLineTools");
     return false;
-  }
 
   // Build argument vector.
   std::vector<const char*> args;
