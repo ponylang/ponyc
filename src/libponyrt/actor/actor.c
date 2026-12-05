@@ -1244,7 +1244,8 @@ void ponyint_sendi_inject(pony_actor_t* to, uint32_t id, intptr_t i)
 // allocations to the stack. With -O2 bitcode the CGSCC inliner would inline
 // these before HeapToStack runs, removing the call sites HeapToStack needs.
 // noinline preserves them through the inliner; InlineRemainingAllocPass
-// (plugin.cc) strips it afterward and inlines the surviving calls.
+// (inline_remaining_alloc.cc) strips it afterward and inlines the surviving
+// calls.
 PONY_API PONY_NOINLINE
 void* pony_alloc(pony_ctx_t* ctx, size_t size)
 {
