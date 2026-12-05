@@ -2143,16 +2143,51 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
+// Two references to the same type parameter hold the same type argument, so
+// they have the same capability. An iftype narrows a type parameter's
+// capability set, and a case split gives one capability of it. When every
+// capability the sub can have is one the super can have, with ephemerality
+// that fits for that capability, the sub is a subtype.
+static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super)
+{
+  token_id sub_caps[6];
+  token_id super_caps[6];
+  int sub_count = cap_set_members(type_cap(sub), sub_caps);
+  int super_count = cap_set_members(type_cap(super), super_caps);
+
+  if(sub_count == 0)
+    return false;
+
+  for(int i = 0; i < sub_count; i++)
+  {
+    bool found = false;
+
+    for(int j = 0; !found && (j < super_count); j++)
+      found = (sub_caps[i] == super_caps[j]);
+
+    if(!found || !is_cap_sub_cap_bound(sub_caps[i], type_eph(sub),
+      sub_caps[i], type_eph(super)))
+      return false;
+  }
+
+  return true;
+}
+
 // Both references stand for the same type argument. Without recorded
-// changes on either side, the plain capability check for a shared type
-// argument applies.
-// Otherwise, for each capability the type argument can have, replay both
+// changes on either side, a narrower capability set fits first, and
+// otherwise the plain capability check for a shared type argument applies.
+// With changes, for each capability the type argument can have, replay both
 // sides' changes from it and compare the results.
 static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   if(cap_series_empty(sub) && cap_series_empty(super))
+  {
+    if((check_cap == CHECK_CAP_BOUND) && same_typeparam_caps_fit(sub, super))
+      return true;
+
     return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
+  }
 
   if(check_cap == CHECK_CAP_IGNORE)
     return true;
