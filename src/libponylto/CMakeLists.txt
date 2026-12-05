@@ -7,6 +7,7 @@ add_library(libponylto STATIC
     gc_calls.cc
     gc_maps.cc
     heap_to_stack.cc
+    inline_remaining_alloc.cc
     noalloc_check.cc
     plugin.cc
 )
