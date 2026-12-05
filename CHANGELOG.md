@@ -161,6 +161,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash on a receiver error through a `tag` viewpoint ([PR #7161](https://github.com/ponylang/ponyc/pull/7161))
 - Stop the LLVM target triple warning with a darwin `--triple` ([PR #7163](https://github.com/ponylang/ponyc/pull/7163))
 - Fix `and` and `or` not short-circuiting on an alias of `Bool` ([PR #7164](https://github.com/ponylang/ponyc/pull/7164))
+- Fix `Platform.riscv()` and `ifdef riscv` ([PR #7170](https://github.com/ponylang/ponyc/pull/7170))
 
 ### Added
 
