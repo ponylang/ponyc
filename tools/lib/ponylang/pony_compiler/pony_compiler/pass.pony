@@ -1,6 +1,19 @@
-use @pass_opt_init[None](options: _PassOpt)
-use @pass_opt_done[None](options: _PassOpt)
-use @ast_passes_program[Bool](program: Pointer[_AST] val, options: _PassOpt)
+use @pass_opt_new[Pointer[_PassOpt] tag]()
+use @pass_opt_free[None](options: Pointer[_PassOpt] tag)
+use @pass_opt_set_limit[None](options: Pointer[_PassOpt] tag, limit: I32)
+use @pass_opt_set_verbosity[None](
+  options: Pointer[_PassOpt] tag,
+  verbosity: I32)
+use @pass_opt_set_release[None](options: Pointer[_PassOpt] tag, release: Bool)
+use @pass_opt_user_flags[Pointer[_UserFlags] ref](
+  options: Pointer[_PassOpt] tag)
+use @pass_opt_errors[Pointer[_Errors] tag](options: Pointer[_PassOpt] tag)
+use @pass_opt_strtab[Pointer[_StrTable] tag](options: Pointer[_PassOpt] tag)
+use @pass_opt_take_strtab[Pointer[_StrTable] tag](
+  options: Pointer[_PassOpt] tag)
+use @ast_passes_program[Bool](
+  program: Pointer[_AST] val,
+  options: Pointer[_PassOpt] tag)
 
 type PassId is
   ( PassParse      | PassSyntax         | PassSugar
@@ -149,102 +162,13 @@ primitive PassAll
   """
   fun apply(): I32 => 19
 
-primitive _StrList
+primitive _StrTable
   """
-  STUB
-  """
-
-primitive _MagicPackage
-  """
-  STUB
+  Opaque handle to libponyc's strtable_t, the interned-string table.
   """
 
-primitive _Plugins
+primitive _PassOpt
   """
-  STUB
+  Opaque handle to libponyc's pass_opt_t. Read and set its fields with the
+  pass_opt_* functions.
   """
-
-struct _StrTable
-  """
-  Opaque mirror of libponyc's strtable_t (the interned-string table).
-  """
-
-struct _PassTimers
-  """
-  Opaque mirror of libponyc's pass_timers_t (the pass-timing context).
-  """
-
-struct _PassOpt
-  """
-  Layout mirror of libponyc's pass_opt_t (pass.h), reached over FFI.
-  The two must have identical memory layout: a field added, removed,
-  or reordered on either side shifts every offset below it, and this
-  side then reads garbage. Keep them in step.
-  """
-  var limit: I32 = PassParse()
-  var programm_pass: I32 = PassParse()
-  var release: Bool = false
-  var library: Bool = false
-  var staticbin: Bool = false
-  var pic: Bool = false
-  var print_stats: Bool = false
-  var verify: Bool = false
-  var strip_debug: Bool = false
-  var print_filenames: Bool = false
-  var check_tree: Bool = false
-  var lint_llvm: Bool = false
-  var verbosity: I32 = VerbosityQuiet()
-  var ast_print_width: USize = 0
-  var allow_test_symbols: Bool = false
-  var parse_trace: Bool = false
-  // Mirrors pass_opt_t.user_triple (pass.h).
-  var user_triple: Bool = false
-  var module_search_paths: Pointer[_StrList] =
-    module_search_paths.create()
-  var safe_packages: Pointer[_StrList] = safe_packages.create()
-  var magic_packages: Pointer[_MagicPackage] =
-    magic_packages.create()
-  var argv0: Pointer[U8] tag = argv0.create()
-  var all_args: Pointer[U8] val =
-    recover val all_args.create() end
-  var output: Pointer[U8] tag = output.create()
-  var bin_name: Pointer[U8] val =
-    recover val bin_name.create() end
-  var link_arch: Pointer[U8] ref = link_arch.create()
-  var sysroot: Pointer[U8] ref = sysroot.create()
-  // Mirrors pass_opt_t.llvm_args (pass.h), which is unconditional;
-  // this field must stay present in all builds to keep the struct
-  // layout matching C.
-  var llvm_args: Pointer[U8] val =
-    recover val llvm_args.create() end
-  var triple: Pointer[U8] ref = triple.create()
-  var abi: Pointer[U8] ref = abi.create()
-  var cpu: Pointer[U8] ref = cpu.create()
-  var features: Pointer[U8] ref = features.create()
-  embed check: _Typecheck = check.create()
-  var plugins: Pointer[_Plugins] ref = plugins.create()
-  var userflags: Pointer[_UserFlags] ref = userflags.create()
-    """
-    user-provided defines
-    """
-  // user-defined data for unit test callbacks
-  var data: Pointer[None] ref = data.create()
-  // Interned-string table for this compilation. Mirrors the strtab
-  // field of pass_opt_t (src/libponyc/pass/pass.h).
-  var strtab: Pointer[_StrTable] ref = strtab.create()
-  // Pass-timing context. Mirrors the timers field of pass_opt_t
-  // (src/libponyc/pass/pass.h). A layout placeholder: the Pony tools
-  // do not use it.
-  var timers: Pointer[_PassTimers] ref = timers.create()
-  var lib_search_paths: Pointer[_StrList] = lib_search_paths.create()
-  var fat_lto: Bool = true
-  var mutate: Bool = false
-  var mutate_operators: U8 = 0xFF
-  var mutate_scope_count: USize = 0
-  var mutate_scopes: Pointer[None] ref = mutate_scopes.create()
-  var defer_link: Bool = false
-  var pending_link: Pointer[None] ref = pending_link.create()
-  // Mirrors pass_opt_t.verify_flags_only (pass.h), set only during verify.
-  var verify_flags_only: Bool = false
-
-  new ref create() => None

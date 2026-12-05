@@ -2,23 +2,24 @@ use "files"
 
 class CompileSession
   """
-  Resumable compilation session that owns the `_PassOpt` lifecycle.
+  Resumable compilation session.
 
-  Unlike `Compiler.compile()`, which creates a pass_opt, calls `program_load`,
-  and immediately tears down the pass_opt, `CompileSession` preserves the
-  compilation state so it can be resumed to a higher pass level via
-  `continue_to()`. This enables workflows like: compile to `PassParse` to
-  inspect the AST, then continue to `PassExpr` to get type information.
+  Unlike `Compiler.compile()`, which discards the compilation state before it
+  returns, `CompileSession` keeps that state, so `continue_to()` can resume
+  compilation to a higher pass. This enables workflows like: compile to
+  `PassParse` to inspect the AST, then continue to `PassExpr` to get type
+  information.
 
-  Ownership: `CompileSession` owns the `_PassOpt`. `Program` owns the AST
+  Ownership: `CompileSession` owns the compilation state. `Program` owns the AST
   (freed in `Program._final()`). The session holds a reference to the
   `Program val` to prevent it from being GC'd while the session exists.
 
-  Callers must call `dispose()` when done to release the pass_opt resources.
-  Pony's `_final()` runs with a `box` receiver, which prevents passing the
-  `_PassOpt` struct to cleanup FFI functions that require `ref`.
+  Callers must call `dispose()` when done to free the compilation state. After
+  `dispose()`, `errors()` returns a single error that says the session was
+  disposed, `continue_to()` returns `false`, and `is_sendable()` and
+  `is_subtype()` return `false`.
   """
-  let _pass_opt: _PassOpt
+  var _pass_opt: Pointer[_PassOpt] tag
   var _program: (Program val | None)
   let _raw: Pointer[_AST] val
   var _disposed: Bool
@@ -32,17 +33,16 @@ class CompileSession
     verbosity: VerbosityLevel = VerbosityQuiet)
   =>
     """
-    Compile the source at `path` up to `limit`, retaining the pass_opt for
-    later resumption. Arguments mirror `Compiler.compile()`.
+    Compile the source at `path` up to `limit`, keeping the compilation state
+    for later resumption. Arguments mirror `Compiler.compile()`.
     """
     _disposed = false
-    _pass_opt = _PassOpt.create()
-    @pass_opt_init(_pass_opt)
-    _pass_opt.verbosity = verbosity()
-    _pass_opt.limit = limit()
-    _pass_opt.release = release
+    _pass_opt = @pass_opt_new()
+    @pass_opt_set_verbosity(_pass_opt, verbosity())
+    @pass_opt_set_limit(_pass_opt, limit())
+    @pass_opt_set_release(_pass_opt, release)
     for user_flag in user_flags.values() do
-      @define_userflag(_pass_opt.userflags, user_flag.cstring())
+      @define_userflag(@pass_opt_user_flags(_pass_opt), user_flag.cstring())
     end
 
     @codegen_pass_init(_pass_opt)
@@ -60,7 +60,7 @@ class CompileSession
       if _raw.is_null() then
         None
       else
-        Program.create(AST(_raw, _pass_opt.strtab))
+        Program.create(AST(_raw, @pass_opt_strtab(_pass_opt)))
       end
 
   fun program(): (Program val | None) =>
@@ -71,13 +71,17 @@ class CompileSession
 
   fun ref errors(): Array[Error] val =>
     """
-    Returns compilation errors from the pass_opt's typecheck state.
+    Returns the compilation errors.
 
     Useful when `program()` returns `None` or `continue_to()` fails.
     """
+    if _disposed then
+      return recover val
+        [Error.message("CompileSession.errors() was called after dispose().")]
+      end
+    end
     try
-      let errs = _pass_opt.check.errors()?
-      errs.extract()
+      _Errors.extract(@pass_opt_errors(_pass_opt))?
     else
       recover val
         [ Error.message(
@@ -92,8 +96,8 @@ class CompileSession
     Returns `true` on success, `false` on failure. On failure, call
     `errors()` to retrieve error details.
     """
-    if _raw.is_null() then return false end
-    _pass_opt.limit = limit()
+    if _disposed or _raw.is_null() then return false end
+    @pass_opt_set_limit(_pass_opt, limit())
     @ast_passes_program(_raw, _pass_opt)
 
   fun box is_sendable(type_ast: AST box): Bool =>
@@ -101,6 +105,7 @@ class CompileSession
     True when the given type is sendable (iso, val, or tag).
     Handles nominal, union, intersection, tuple, and arrow types.
     """
+    if _disposed then return false end
     @sendable(type_ast.raw, _pass_opt)
 
   fun box is_subtype(
@@ -116,27 +121,25 @@ class CompileSession
     Both definitions must be entity AST nodes (TK_CLASS, TK_ACTOR,
     TK_PRIMITIVE, TK_TRAIT, TK_INTERFACE, TK_STRUCT).
     """
+    if _disposed then return false end
     @is_subtype_for_defs(
       sub_def.raw, sub_cap, super_def.raw, super_cap, _pass_opt)
 
   fun ref dispose() =>
     """
-    Release pass_opt resources. Must be called when the session is no longer
-    needed. Safe to call multiple times.
+    Free the session's compilation state. Must be called when the session is
+    no longer needed. Safe to call multiple times.
     """
     if not _disposed then
       _disposed = true
       @module_done(_pass_opt)
       @codegen_pass_cleanup(_pass_opt)
-      // If a Program was produced, it owns the interned-string table and frees
-      // it in its _final, so detach it here before pass_opt_done so the table
-      // is not freed while the Program's AST still references its strings. (It
-      // is held by the AST until then; resumable passes (continue_to) needed it
-      // on the pass_opt, which is why this happens at dispose rather than at
-      // creation.) If compilation failed there is no Program to own it, so
-      // leave it attached and let pass_opt_done free it, else it would leak.
+      // A Program frees the string table in its _final, so take the table only
+      // when a Program exists. Take it here, not at creation, because
+      // continue_to still uses it. Without a Program, pass_opt_free frees it.
       match _program
-      | let _: Program val => _pass_opt.strtab = Pointer[_StrTable]
+      | let _: Program val => @pass_opt_take_strtab(_pass_opt)
       end
-      @pass_opt_done(_pass_opt)
+      @pass_opt_free(_pass_opt)
+      _pass_opt = Pointer[_PassOpt]
     end

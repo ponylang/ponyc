@@ -7,7 +7,7 @@ use "files"
 use @program_create[_Program]()
 use @program_free[None](program: _Program)
 use @program_load[Pointer[_AST] val](
-  path: Pointer[U8] tag, opt: _PassOpt)
+  path: Pointer[U8] tag, opt: Pointer[_PassOpt] tag)
 
 use @printf[None](s: Pointer[U8] tag, ...)
 
@@ -84,12 +84,8 @@ class val Program
     Module.create(this, module_ast)?
 
   fun _final() =>
-    // The Program owns both the AST and its
-    // interned-string table. The table is detached from
-    // the pass_opt at construction time (so
-    // pass_opt_done does not free it while the AST is
-    // still in use) and freed here, once the AST that
-    // references its interned strings is gone.
+    // The Program owns the AST and its interned-string table. Free the table
+    // after the AST, because the AST references its strings.
     if not ast.raw.is_null() then
       @ast_free(ast.raw)
     end

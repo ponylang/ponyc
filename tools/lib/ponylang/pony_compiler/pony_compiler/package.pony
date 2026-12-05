@@ -1,8 +1,8 @@
 // use "debug"
-use @module_init[Bool](opt: _PassOpt)
+use @module_init[Bool](opt: Pointer[_PassOpt] tag)
 use @module_add_paths[None](
-  paths: Pointer[U8] tag, opy: _PassOpt)
-use @module_done[None](opt: _PassOpt)
+  paths: Pointer[U8] tag, opt: Pointer[_PassOpt] tag)
+use @module_done[None](opt: Pointer[_PassOpt] tag)
 
 class val Module
   """
