@@ -13,6 +13,11 @@
 #     the warning comes from libponyrt.a.
 #   - For a darwin triple, ponyc links for the macOS version it maps to, not
 #     for the Darwin version.
+#   - With --sysroot naming an SDK at another path than the default one, the
+#     link uses that SDK for -syslibroot and its usr/lib, and the program runs.
+#   - With --sysroot naming a directory that is not an SDK, ponyc fails and
+#     names the missing directory. The fixture has no C shims, so the error
+#     comes from the link.
 #
 # Args (passed with -D): PONYC (the ponyc driver), WORKDIR (a scratch dir the
 # fixture is generated under), PONY_OSX_PLATFORM, RUNTIME_BITCODE (ON or OFF).
@@ -51,6 +56,8 @@ endmacro()
 build(default_target -V 3)
 string(REGEX MATCH " -arch ([^ ]+) " _arch_match "${_text}")
 set(_arch "${CMAKE_MATCH_1}")
+string(REGEX MATCH " -syslibroot ([^ ]+) " _sdk_match "${_text}")
+set(_default_sdk "${CMAKE_MATCH_1}")
 
 if(NOT _rc EQUAL 0)
     fail(default_target "ponyc exited with ${_rc}:\n${_text}")
@@ -109,6 +116,42 @@ if(NOT _arch STREQUAL "")
     elseif(_text MATCHES "${_version_warning}")
         fail(darwin_target "linker version warning:\n${_text}")
     endif()
+endif()
+
+if(NOT _default_sdk STREQUAL "")
+    # A link to the default SDK gives it a path that differs from the default,
+    # so the check works on a machine with only one SDK.
+    set(_sdk "${_fixture}/sdk")
+    file(CREATE_LINK "${_default_sdk}" "${_sdk}" SYMBOLIC)
+    build(sysroot_target -V 3 --sysroot=${_sdk})
+
+    if(NOT _rc EQUAL 0)
+        fail(sysroot_target "ponyc exited with ${_rc}:\n${_text}")
+    elseif(NOT _text MATCHES " -syslibroot ${_sdk} ")
+        fail(sysroot_target "expected -syslibroot ${_sdk}:\n${_text}")
+    elseif(NOT _text MATCHES " -L${_sdk}/usr/lib ")
+        fail(sysroot_target "expected -L${_sdk}/usr/lib:\n${_text}")
+    else()
+        execute_process(
+            COMMAND "${_fixture}/out/sysroot_target"
+            RESULT_VARIABLE _run_rc
+            OUTPUT_VARIABLE _run_out
+            ERROR_VARIABLE _run_err)
+
+        if((NOT _run_rc EQUAL 0) OR (NOT _run_out STREQUAL "linked\n"))
+            fail(sysroot_target
+                "the program exited with ${_run_rc} and printed '${_run_out}${_run_err}'")
+        endif()
+    endif()
+endif()
+
+file(MAKE_DIRECTORY "${_fixture}/notsdk")
+build(not_sdk_sysroot --sysroot=${_fixture}/notsdk)
+
+if(_rc EQUAL 0)
+    fail(not_sdk_sysroot "ponyc accepted a sysroot that is not an SDK:\n${_text}")
+elseif(NOT _text MATCHES "is not a macOS SDK: it has no usr/lib directory")
+    fail(not_sdk_sysroot "expected the not-an-SDK error:\n${_text}")
 endif()
 
 if(NOT _failures STREQUAL "")
