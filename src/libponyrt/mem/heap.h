@@ -170,11 +170,6 @@ void ponyint_heap_mark_slots(chunk_t* chunk, uint32_t slots, bool shallow);
  */
 void ponyint_heap_mark_shallow(chunk_t* chunk, void* p);
 
-/**
- * Forcibly free this address.
- */
-void ponyint_heap_free(chunk_t* chunk, void* p);
-
 bool ponyint_heap_endgc(heap_t* heap, uint64_t num_actor_references_deleted
 #ifdef USE_RUNTIMESTATS
   , pony_actor_t* actor);
