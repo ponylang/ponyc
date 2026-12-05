@@ -272,6 +272,20 @@ static void view_free(view_t* view)
   }
 }
 
+// The view of a destroyed actor can stay allocated after the detector releases
+// it, because other views may still refer to it. Leave it unblocked and
+// outside any perceived cycle, so that no later scan colors it or adds it to a
+// perceived cycle, and it holds no pointer to a perceived cycle that has been
+// freed. The view must be black, because an unblocked view must be black, and
+// the caller must already have removed it from the deferred set.
+static void view_detach(view_t* view)
+{
+  pony_assert(view->color == COLOR_BLACK);
+  pony_assert(!view->deferred);
+  view->perceived = NULL;
+  view->blocked = false;
+}
+
 static void view_release_outgoing(view_t* view)
 {
   size_t i = HASHMAP_BEGIN;
@@ -968,6 +982,7 @@ static void collect(pony_ctx_t* ctx, detector_t* d, perceived_t* per)
     view = members[k];
     ponyint_actor_destroy(view->actor, ACTOR_DESTROYED_CD_NORMAL);
     ponyint_viewmap_remove(&d->views, view);
+    view_detach(view);
     view_free(view);
   }
 
@@ -1017,6 +1032,7 @@ static void collect(pony_ctx_t* ctx, detector_t* d, perceived_t* per)
   {
     ponyint_actor_destroy(view->actor, ACTOR_DESTROYED_CD_NORMAL);
     ponyint_viewmap_remove(&d->views, view);
+    view_detach(view);
     view_free(view);
   }
 
@@ -1122,6 +1138,10 @@ static void block(detector_t* d, pony_ctx_t* ctx, pony_actor_t* actor,
 
     if (view != NULL)
     {
+      // A zombie's view is unblocked: maybe_unblock sends an unblock before
+      // the actor's reference count can reach 0.
+      pony_assert(!view->blocked);
+
       // remove from the deferred set
       if(view->deferred)
         ponyint_viewmap_remove(&d->deferred, view);
@@ -1134,6 +1154,7 @@ static void block(detector_t* d, pony_ctx_t* ctx, pony_actor_t* actor,
 
       // free the view on the actor
       ponyint_viewmap_remove(&d->views, view);
+      view_detach(view);
       view_free(view);
     }
 
