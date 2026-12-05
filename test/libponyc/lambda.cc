@@ -3938,3 +3938,39 @@ TEST_F(LambdaTest, LambdaBodyUsePointsAtLiteralInitLocalInSameBody)
     "'t' is declared here, and it is visible only in this field initialiser",
     4, 28));
 }
+
+// ponylang/ponyc#7126: in a box method, a capture's value can have a type
+// that depends on `this`. In the lambda, the field's type is the value's type
+// seen from the enclosing method's receiver.
+static const char* const capture_this_prefix =
+  "class Foo\n"
+  "  fun ref m() => None\n"
+  "class C\n"
+  "  let _f: Foo = Foo\n"
+  "  fun g(): U32 => 1\n";
+
+TEST_F(LambdaTest, CaptureFieldValueInBoxMethod)
+{
+  std::string src = std::string(capture_this_prefix) +
+    "  fun box a(): {(): U32} => {()(x = _f): U32 => 1}\n"
+    "  fun box b(): {(): U32} => {()(x = this): U32 => x.g()}\n"
+    "  fun box c(): {(): U32} => {()(x = (this, U32(1))): U32 => x._2}\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, PartialApplicationOfThisInBoxMethod)
+{
+  std::string src = std::string(capture_this_prefix) +
+    "  fun box a(): {(): U32} box => this~g()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, CaptureFieldValueInBoxMethodIsNotRef)
+{
+  std::string src = std::string(capture_this_prefix) +
+    "  fun box a(): {ref()} => {ref()(x = _f) => x.m()}\n";
+
+  TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+}
