@@ -1,0 +1,3 @@
+## Fix partial application of methods with `this->` parameter or result types
+
+Partial application of a method whose parameter or result type is a viewpoint of `this`, such as `fun box g(x: this->A box)`, failed when the receiver was a `ref` or a `box`. `c~g()` was rejected with `argument not assignable to parameter`, even though calling `c.g(a)` directly compiled. These now compile. In these cases the lambda that the partial application gives has a `ref` apply method. Where the viewpoint can't change the type, as with `this->A` when `A` is a `val` type, or with a `val` receiver, it still has a `box` apply method.

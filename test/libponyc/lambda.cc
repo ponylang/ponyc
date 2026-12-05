@@ -3938,3 +3938,82 @@ TEST_F(LambdaTest, LambdaBodyUsePointsAtLiteralInitLocalInSameBody)
     "'t' is declared here, and it is visible only in this field initialiser",
     4, 28));
 }
+
+// ponylang/ponyc#7160: a box apply method reads the stored receiver through
+// the lambda's own capability, so when a viewpoint of `this` in the method's
+// types would change that way, the apply method is ref.
+static const char* const papp_this_prefix =
+  "class A\n"
+  "class C\n"
+  "  let _a: A = A\n"
+  "  fun box g(x: this->A box) => None\n"
+  "  fun box r(): this->A => _a\n";
+
+TEST_F(LambdaTest, PartialApplicationOfThisViewParam)
+{
+  std::string src = std::string(papp_this_prefix) +
+    "  fun ref h(a: A box) =>\n"
+    "    let p = this~g()\n"
+    "    p(a)\n"
+    "    let q = this~r()\n"
+    "    let z: A box = q()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, PartialApplicationOfThisViewOnBoxReceiver)
+{
+  std::string src = std::string(papp_this_prefix) +
+    "primitive P\n"
+    "  fun h(c: C box, a: A box) =>\n"
+    "    let p = c~g()\n"
+    "    p(a)\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// A viewpoint of `this` over a val type doesn't change with the receiver, so
+// the apply method stays box.
+TEST_F(LambdaTest, PartialApplicationOfThisViewOfValTypeIsBox)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun h() =>\n"
+    "    let arr: Array[String] ref = Array[String]\n"
+    "    let f: {(USize): String ?} box = arr~apply()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationOfThisViewOnValReceiverIsBox)
+{
+  // A val receiver looks the same through any capability, so the apply
+  // method stays box.
+  std::string src = std::string(papp_this_prefix) +
+    "primitive P\n"
+    "  fun h(c: C val) =>\n"
+    "    let p: {(A val)} box = c~g()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, PartialApplicationOfThisViewOnOtherReceivers)
+{
+  std::string src = std::string(papp_this_prefix) +
+    "class D\n"
+    "  fun box g(x: this->A box) => None\n"
+    "  fun box k[X: Any val](x: this->A box, y: X) => None\n"
+    "primitive P\n"
+    "  fun t[T: C ref](c: T, a: A box) =>\n"
+    "    let p = c~g()\n"
+    "    p(a)\n"
+    "  fun u(c: (C ref | D ref), a: A box) =>\n"
+    "    let p = c~g()\n"
+    "    p(a)\n"
+    "  fun m(d: D ref, a: A box) =>\n"
+    "    let p = d~k[U8]()\n"
+    "    p(a, 1)\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
