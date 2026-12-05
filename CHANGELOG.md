@@ -156,6 +156,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix file descriptor leak in Directory.entries ([PR #7107](https://github.com/ponylang/ponyc/pull/7107))
 - Fix sending a union of tuples to a behaviour that takes a tuple ([PR #7140](https://github.com/ponylang/ponyc/pull/7140))
 - Fix `\noalloc\` checks and chained calls for generic methods ([PR #7149](https://github.com/ponylang/ponyc/pull/7149))
+- Fix `--ponygcfactor` accepting NaN, infinity, and malformed numbers ([PR #7154](https://github.com/ponylang/ponyc/pull/7154))
 
 ### Added
 
