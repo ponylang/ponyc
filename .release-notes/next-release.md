@@ -2371,3 +2371,7 @@ Both writes now stay. Reads of an object after you pass it to `DoNotOptimise.app
 
 On Linux and the BSDs, `Directory.entries` leaked a file descriptor each time it failed to open the directory listing after it opened the directory itself. The usual cause of that failure is running out of memory. Each failed call kept one descriptor open for the life of the program. `Directory.entries` now closes the descriptor before it raises an error.
 
+## Build LLVM from a source archive
+
+You can now build ponyc from a source archive or a Git checkout. The libraries build downloads the pinned LLVM release archive and verifies its SHA-256 before applying Pony’s patches. If you built the libraries before this change, rerun `cmake -P lib/build-libs.cmake` once to install the compiler-rt sources. To develop a patch or bisect LLVM, run `cmake -DPONYC_LLVM_SOURCE_DIR=/path/to/llvm-project -P lib/build-libs.cmake`.
+
