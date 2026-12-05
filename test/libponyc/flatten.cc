@@ -228,6 +228,75 @@ TEST_F(FlattenTest, TupleConstraintInNestedUnion)
   ASSERT_EQ(16, errormsg->pos);
 }
 
+// regression for #7148: an arrow in a type alias reaches a constraint that
+// the syntax pass checks only as written.
+static const char* const arrow_error =
+  "constraint contains an arrow type; arrow types can't be used as type "
+  "constraints";
+
+TEST_F(FlattenTest, ArrowConstraintInAlias)
+{
+  const char* src =
+    "type Bx[X] is box->X\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun g[T: Foo #any, U: Bx[T]](u: U) => None";
+
+  TEST_ERRORS_1(src, arrow_error);
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+
+  ASSERT_EQ(4, errormsg->line);
+  ASSERT_EQ(25, errormsg->pos);
+}
+
+TEST_F(FlattenTest, ArrowConstraintInUnion)
+{
+  const char* src =
+    "type Bx[X] is (box->X | None)\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun g[T: Foo #any, U: Bx[T]](u: U) => None";
+
+  TEST_ERRORS_1(src, arrow_error);
+}
+
+TEST_F(FlattenTest, ArrowConstraintInIsect)
+{
+  const char* src =
+    "type Bx[X] is (box->X & Foo)\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun g[T: Foo #any, U: Bx[T]](u: U) => None";
+
+  TEST_ERRORS_1(src, arrow_error);
+}
+
+TEST_F(FlattenTest, ArrowConstraintInIftypeCondition)
+{
+  const char* src =
+    "type Bx[X] is box->X\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[T: Foo #any, U: Foo #any](u: U) =>\n"
+    "    iftype U <: Bx[T] then None end";
+
+  TEST_ERRORS_1(src, arrow_error);
+}
+
+TEST_F(FlattenTest, ArrowInConstraintTypeArgAllowed)
+{
+  // A nominal type's type arguments are types of their own, so an arrow
+  // there is allowed, written or through an alias.
+  const char* src =
+    "type Bx[X] is box->X\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun g[T: Foo #any, U: Array[Bx[T]] ref](u: U) => None\n"
+    "  fun h[T: Foo #any, U: Array[box->T] ref](u: U) => None";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(FlattenTest, AliasCapOnTypeParamAllowed)
 {
   const char* src =
