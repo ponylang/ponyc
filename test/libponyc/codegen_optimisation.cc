@@ -632,6 +632,65 @@ TEST_F(CodegenOptimisationTest, MergeSendTracedProducesSendNext)
 }
 
 
+TEST_F(CodegenOptimisationTest, SendUnionOfTuplesWithNothingToTrace)
+{
+  // The union argument, and the union element of the tuple argument, are
+  // unboxed into the parameter's tuple before the send. Nothing in those
+  // tuples needs tracing, so neither send has a trace round.
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+
+    "primitive Make\n"
+    "  fun apply(): ((U8, P1) | (U8, P2)) => (3, P2)\n"
+
+    "actor Sink\n"
+    "  be take(t: (U8, (P1 | P2))) => None\n"
+    "  be take_nested(t: (U8, (U8, (P1 | P2)))) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = Sink\n"
+    "    s.take(Make())\n"
+    "    s.take_nested((U8(9), Make()))";
+
+  TEST_COMPILE(src);
+
+  size_t sends = 0;
+  size_t traces = 0;
+  for(auto& function : *llvm::unwrap(compile->module))
+  {
+    // Main's sender functions (*_send) trace its Env argument; the sends to
+    // Sink are in Main's other functions.
+    if(!function.getName().starts_with("Main_") ||
+      function.getName().ends_with("_send"))
+      continue;
+
+    for(auto& block : function)
+    {
+      for(auto& inst : block)
+      {
+        auto call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+        if((call == nullptr) || (call->getCalledFunction() == nullptr))
+          continue;
+
+        auto name = call->getCalledFunction()->getName();
+
+        if(name.starts_with("pony_sendv"))
+          sends++;
+        else if(name == "pony_gc_send")
+          traces++;
+      }
+    }
+  }
+
+  // Sink's constructor and the two behaviour calls.
+  ASSERT_EQ(sends, (size_t)3);
+  ASSERT_EQ(traces, (size_t)0);
+}
+
+
 TEST_F(CodegenOptimisationTest, HeapToStackStoreToAlloca)
 {
   // An object stored into a field of a stack-promoted parent should also

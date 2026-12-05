@@ -1,0 +1,7 @@
+union 1
+union 2
+alias 4
+union 4
+widened 5e
+union 6
+primitive 3 P2
