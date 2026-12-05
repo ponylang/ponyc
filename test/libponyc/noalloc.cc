@@ -317,6 +317,107 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocBeInterfaceError)
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
 }
 
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocGenericInterfaceError)
+{
+  const char* src =
+    "interface Runnable\n"
+    "  fun run[A](): U32\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(r: Runnable): U32 =>\n"
+    "    r.run[U8]()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocChainsNonNoAllocGenericInterfaceError)
+{
+  const char* src =
+    "interface Runnable\n"
+    "  fun run[A](): U32\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(r: Runnable) =>\n"
+    "    r.>run[U8]()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocInferredGenericError)
+{
+  const char* src =
+    "interface Runnable\n"
+    "  fun run[A](x: A): U32\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(r: Runnable): U32 =>\n"
+    "    r.run(U8(1))\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsNoAllocGenericTrait)
+{
+  const char* src =
+    "trait Runnable\n"
+    "  fun \\noalloc\\ run[A](): U32\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(r: Runnable): U32 =>\n"
+    "    r.run[U8]()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocGenericBeInterfaceError)
+{
+  const char* src =
+    "interface Notifiable\n"
+    "  be notify[A]()\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(n: Notifiable) =>\n"
+    "    n.notify[U8]()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocChainsNonNoAllocGenericBeInterfaceError)
+{
+  const char* src =
+    "interface Notifiable\n"
+    "  be notify[A]()\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(n: Notifiable) =>\n"
+    "    n.>notify[U8]()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
 // --- LTO pass tests ---
 
 static void noalloc_diag_handler(const llvm::DiagnosticInfo *DI, void *context)

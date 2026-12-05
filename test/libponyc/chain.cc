@@ -289,3 +289,20 @@ TEST_F(ChainTest, Chain_OnLiteralExpression)
 
   TEST_ERRORS_1(src, "can't do method chaining on a literal number");
 }
+
+TEST_F(ChainTest, Chain_GenericBehaviourHasReceiverType)
+{
+  const char* src =
+    "actor A\n"
+    "  be b[T]() => None\n"
+
+    "  fun tag apply() =>\n"
+    "    let x: A = this.>b[U8]()\n"
+    "    let y: A = this.>b[U8]().>b[U16]()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    A()";
+
+  DO(test_compile(src, "ir"));
+}

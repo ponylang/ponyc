@@ -455,3 +455,144 @@ TEST_F(CapSafetyTest, ViewpointHintAbsentForNonThisReturnType)
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForGenericNonThisReturnType)
+{
+  const char* src =
+    "class Item\n"
+    "primitive P\n"
+    "  fun id[A](x: A): A => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: Item iso = P.id[Item ref](Item)\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "Item ref is not a subtype of Item iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForInferredGenericNonThisReturnType)
+{
+  const char* src =
+    "class Item\n"
+    "primitive P\n"
+    "  fun id[A](x: A): A => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Item ref = Item\n"
+    "    let i: Item iso = P.id(r)\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "Item ref is not a subtype of Item iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintOnGenericMethodCallThroughVal)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  fun box get[A](): this->String ref => s\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C val = C\n"
+    "    let s: String ref = c.get[U8]()\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "viewpoint-adapts field and method types",
+    "String val is not a subtype of String ref",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForGenericMethodChain)
+{
+  const char* src =
+    "class C\n"
+    "  fun box get[A]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C val = C\n"
+    "    let x: C iso = c.>get[U8]()\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "C val is not a subtype of C iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForGenericConstructor)
+{
+  const char* src =
+    "actor A\n"
+    "  new create[T]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: A iso = A.create[U8]()\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "A tag^ is not a subtype of A iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForGenericBehaviourChain)
+{
+  const char* src =
+    "actor A\n"
+    "  be b[T]() => None\n"
+    "  fun tag apply() =>\n"
+    "    let x: A iso = this.>b[U8]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "A tag is not a subtype of A iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForGenericValClassConstructor)
+{
+  const char* src =
+    "class val C\n"
+    "  new val create[T]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: C iso = C.create[U8]()\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "C val^ is not a subtype of C iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}

@@ -1,0 +1,4 @@
+main.pony:8:23: right side must be a subtype of left side
+    main.pony:8:30: String ref is not a subtype of String iso^: ref is not a subcap of iso^
+main.pony:9:23: right side must be a subtype of left side
+    main.pony:9:30: String ref is not a subtype of String iso^: ref is not a subcap of iso^

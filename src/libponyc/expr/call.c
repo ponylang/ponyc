@@ -536,30 +536,24 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
   return true;
 }
 
+ast_t* method_ref_unqualified(ast_t* ref)
+{
+  ast_t* child = ast_child(ref);
+
+  if(ast_id(child) == ast_id(ref))
+    return child;
+
+  return ref;
+}
+
 static ast_t* method_receiver(ast_t* method)
 {
-  ast_t* receiver = ast_child(method);
-
-  // Dig through function qualification.
-  if((ast_id(receiver) == TK_FUNREF) || (ast_id(receiver) == TK_FUNAPP) ||
-     (ast_id(receiver) == TK_FUNCHAIN))
-    receiver = ast_child(receiver);
-
-  return receiver;
+  return ast_child(method_ref_unqualified(method));
 }
 
 static ast_t* method_receiver_type(ast_t* method)
 {
-  ast_t* receiver = ast_child(method);
-
-  // Dig through function qualification.
-  if((ast_id(receiver) == TK_FUNREF) || (ast_id(receiver) == TK_FUNAPP) ||
-     (ast_id(receiver) == TK_FUNCHAIN))
-    receiver = ast_child(receiver);
-
-  ast_t* r_type = ast_type(receiver);
-
-  return r_type;
+  return ast_type(method_receiver(method));
 }
 
 static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
@@ -935,7 +929,7 @@ static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
   if((enclosing != NULL) &&
     ast_has_annotation(enclosing, "noalloc", opt->strtab))
   {
-    ast_t* method_name = ast_childidx(lhs, 1);
+    ast_t* method_name = ast_childidx(method_ref_unqualified(lhs), 1);
     const char* name = ast_name(method_name);
     deferred_reification_t* callee =
       lookup_try(opt, lhs, r_type, name, true);
