@@ -713,7 +713,7 @@ static bool viewpoint_changed_cap(pass_opt_t* opt, ast_t* expr,
         (lhs_id != TK_FUNCHAIN) && (lhs_id != TK_BECHAIN))
         return true;
 
-      ast_t* method_name_node = ast_childidx(lhs, 1);
+      ast_t* method_name_node = ast_childidx(method_ref_unqualified(lhs), 1);
 
       if(method_name_node == NULL)
         return true;
