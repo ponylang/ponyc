@@ -2062,3 +2062,39 @@ TEST_F(CapSeriesTest, SameNamedAliasesFromTwoPackagesAreNotACycle)
   TEST_COMPILE(src);
 }
 
+// regression for #7147: a receiver whose type is a viewpoint can be a tag,
+// such as box->Z with Z an iso, and a field can't be read through a tag.
+TEST_F(CapSeriesTest, FieldReadThroughViewOfIsoTypeParamRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  var v: U8 = 7\n"
+    "class C[Z: Foo iso]\n"
+    "  fun box h(b: box->Z): U8 => b.v\n";
+
+  TEST_ERRORS_1(src, "can't read a field through box->Z iso");
+}
+
+TEST_F(CapSeriesTest, FieldReadThroughThisViewOfIsoRejected)
+{
+  // In a box method, this->Foo iso is a tag, which a caller can pass.
+  const char* src =
+    "class Foo\n"
+    "  var v: U8 = 7\n"
+    "class C\n"
+    "  fun box h(b: this->Foo iso): U8 => b.v\n";
+
+  TEST_ERRORS_1(src, "can't read a field through this->Foo iso");
+}
+
+TEST_F(CapSeriesTest, FieldReadThroughReadableViewAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  var v: U8 = 7\n"
+    "class C[Z: Foo ref]\n"
+    "  fun box h(b: box->Z, c: this->Foo ref): U8 => b.v + c.v\n";
+
+  TEST_COMPILE(src);
+}
+
