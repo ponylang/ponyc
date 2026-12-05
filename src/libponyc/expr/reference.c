@@ -258,6 +258,49 @@ static bool expr_contained_in_recover(ast_t* ast, ast_t* expected_recover)
 }
 
 
+// Whether a receiver whose type is a viewpoint, written or behind a type
+// alias, can be a tag. A viewpoint whose upper bound can't be computed can be.
+static bool receiver_can_be_tag(pass_opt_t* opt, ast_t* type)
+{
+  ast_t* unfolded = NULL;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return false;
+
+    type = unfolded;
+  }
+
+  bool can_be_tag = false;
+
+  if(ast_id(type) == TK_ARROW)
+  {
+    ast_t* upper = viewpoint_upper(type, opt);
+
+    // An alias on either side of the arrow can leave another arrow.
+    while((upper != NULL) && (ast_id(upper) == TK_ARROW))
+    {
+      ast_t* next = viewpoint_upper(upper, opt);
+      ast_free_unattached(upper);
+      upper = next;
+    }
+
+    if(upper == NULL)
+      can_be_tag = true;
+    else if(((ast_id(upper) == TK_NOMINAL) ||
+      (ast_id(upper) == TK_TYPEPARAMREF)) && (type_cap(upper) == TK_TAG))
+      can_be_tag = true;
+
+    ast_free_unattached(upper);
+  }
+
+  ast_free_unattached(unfolded);
+  return can_be_tag;
+}
+
 bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
 {
   AST_GET_CHILDREN(ast, left, right);
@@ -266,32 +309,19 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
   if(is_typecheck_error(l_type))
     return false;
 
+  // A receiver typed as a viewpoint can be a tag, such as box->Z with Z an
+  // iso. Any viewpoint of a val or tag field is that field's type, so the
+  // check on the adapted field type below can't see such a receiver.
+  if(receiver_can_be_tag(opt, l_type))
+  {
+    ast_error(opt->check.errors, ast, "can't read a field through %s",
+      ast_print_type(l_type, opt->strtab));
+    return false;
+  }
+
   AST_GET_CHILDREN(find, id, f_type, init);
 
   f_type = typeparam_current(opt, f_type, ast);
-
-  // A receiver whose type is a viewpoint can be a tag, such as box->Z with Z
-  // an iso. viewpoint_type adapts a field's type through the viewpoint's
-  // right side first, so for a val field the result isn't an arrow and the
-  // check below doesn't see the receiver.
-  if(ast_id(l_type) == TK_ARROW)
-  {
-    ast_t* l_upper = viewpoint_upper(l_type, opt);
-    bool readable = (l_upper != NULL) &&
-      (((ast_id(l_upper) != TK_NOMINAL) &&
-        (ast_id(l_upper) != TK_TYPEPARAMREF)) ||
-        (type_cap(l_upper) != TK_TAG));
-
-    if(l_upper != l_type)
-      ast_free_unattached(l_upper);
-
-    if(!readable)
-    {
-      ast_error(opt->check.errors, ast, "can't read a field through %s",
-        ast_print_type(l_type, opt->strtab));
-      return false;
-    }
-  }
 
   // Viewpoint adapted type of the field.
   ast_t* type = viewpoint_type(l_type, f_type, opt);
