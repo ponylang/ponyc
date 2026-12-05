@@ -147,7 +147,9 @@ class Directory
                 @ponyint_o_rdonly() or
                   @ponyint_o_directory() or
                   @ponyint_o_cloexec())
-            @ponyint_unix_fdopendir(fd)
+            let dir = @ponyint_unix_fdopendir(fd)
+            if dir.is_null() then @close(fd) end
+            dir
           else
             @ponyint_unix_opendir(path'.cstring())
           end
