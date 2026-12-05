@@ -18,6 +18,21 @@ bool isGcRootBorrow(const llvm::CallBase& call);
 // arguments are roots. A gc_finish_roots reads its roots only during the call.
 bool isGcFinishRoots(const llvm::Function* callee);
 
+// Whether a call to `callee` is an ending call: a call that ends a poll's
+// collection. A poll with roots ends it with a finishing call, and a poll
+// without roots calls ponyint_gc_finish directly (finish_with_roots in
+// src/libponyc/codegen/gengc.c). A poll makes its ending call only when
+// ponyint_gc_poll returns a context.
+bool isGcCollectionEnd(const llvm::Function* callee);
+
+// Whether `callee` is ponyint_gc_poll, the runtime function that a poll calls
+// first. It returns a context when the poll collects.
+bool isGcPoll(const llvm::Function* callee);
+
+// Whether `callee` is a runtime function that allocates: an object on the
+// actor's heap, a message or an actor.
+bool isAllocationFunction(const llvm::Function* callee);
+
 // A collecting copy takes its ordinary method's parameters plus a trailing
 // pointer to its parent's frame (built by genfun_gc_target in
 // src/libponyc/codegen/genfun.c). Both passes below rely on this layout.

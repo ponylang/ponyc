@@ -10,6 +10,7 @@ add_library(libponylto STATIC
     inline_remaining_alloc.cc
     noalloc_check.cc
     plugin.cc
+    unswitch_polled_loops.cc
 )
 
 target_include_directories(libponylto

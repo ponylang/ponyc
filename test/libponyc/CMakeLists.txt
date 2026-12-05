@@ -47,6 +47,7 @@ add_executable(libponyc.tests
     paint.cc
     parse_entity.cc
     parse_expr.cc
+    polled_loops.cc
     program.cc
     provided_method.cc
     reach.cc
@@ -70,6 +71,7 @@ add_executable(libponyc.tests
     type_check_subtype.cc
     typearg_inference.cc
     type_params.cc
+    unswitch_polled_loops.cc
     use.cc
     userflags.cc
     util.cc
@@ -105,6 +107,17 @@ target_compile_definitions(libponyc.tests
     PRIVATE PONY_TEST_FIXTURES_DIR="${PONY_TEST_FIXTURES_DIR}"
     PRIVATE PONY_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
+
+target_compile_definitions(libponyc.tests
+    PRIVATE PONY_RUNTIME_BITCODE=$<BOOL:${PONY_RUNTIME_BITCODE}>
+)
+
+if(PONY_RUNTIME_BITCODE)
+    target_compile_definitions(libponyc.tests
+        PRIVATE PONY_RUNTIME_BITCODE_PATH="${PONY_OUTPUT_DIR}/libponyrt.bc"
+    )
+    add_dependencies(libponyc.tests libponyrt_bc)
+endif()
 
 target_link_directories(libponyc.tests
     PRIVATE ../../build/libs/lib
