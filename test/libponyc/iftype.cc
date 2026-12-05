@@ -1925,3 +1925,55 @@ TEST_F(IftypeTest, InheritedDisjunctionOnMethodParameter)
 
   TEST_COMPILE(src);
 }
+
+// ponylang/ponyc#6999: a type parameter narrowed by an iftype holds the same
+// type argument as the parameter, so a value of the narrowed type is a value
+// of the parameter.
+TEST_F(IftypeTest, NarrowedTypeParamIsSubtypeOfParam)
+{
+  const char* src =
+    "primitive P[T: Any #any]\n"
+    "  fun a(x: T) =>\n"
+    "    let y: T = iftype T <: Any #read then consume x else consume x end\n"
+    "  fun b(x: T) =>\n"
+    "    let y: T = iftype T <: Any box then consume x else consume x end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, NarrowedTypeParamAliasKeepsEphemerality)
+{
+  // x isn't consumed: a #read alias is the same capability, and a #send
+  // alias isn't, since iso! is tag.
+  const char* src =
+    "primitive P[T: Any #any]\n"
+    "  fun a(x: T) =>\n"
+    "    let y: T = iftype T <: Any #read then x else consume x end\n"
+    "  fun b(x: T) =>\n"
+    "    let y: T = iftype T <: Any #send then x else consume x end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_EQ(5u, errormsg->line);
+}
+
+// A narrowed type parameter is still only a subtype of its own parameter.
+TEST_F(IftypeTest, NarrowedTypeParamIsNotAnotherParam)
+{
+  const char* src =
+    "primitive P[T: Any #any, U: Any #any]\n"
+    "  fun a(x: T) =>\n"
+    "    let y: U = iftype T <: Any #read then consume x else consume x end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
