@@ -269,6 +269,8 @@ typedef enum token_id
   TK_IFTYPEGUARD_OR,
   TK_METHODGROUP,
 
+  TK_CAPENTRY,
+
   // Pseudo tokens that never actually exist
   TK_NEWLINE,  // Used by parser macros
   TK_FLATTEN,  // Used by parser macros for tree building

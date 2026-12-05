@@ -1,6 +1,7 @@
 #include "genname.h"
 #include "../pkg/package.h"
 #include "../type/typealias.h"
+#include "../type/cap.h"
 #include "../ast/stringtab.h"
 #include "../ast/lexer.h"
 #include "../../libponyrt/mem/pool.h"
@@ -60,7 +61,7 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first)
     case TK_NOMINAL:
     {
       // pkg_Type[_Arg1_Arg2]_cap
-      AST_GET_CHILDREN(type, module, name, typeargs, cap, eph);
+      AST_GET_CHILDREN(type, module, name, typeargs);
 
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* pkg = ast_nearest(def, TK_MODULE);
@@ -73,7 +74,7 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first)
       types_append(buf, typeargs);
 
       if(!first)
-        printbuf(buf, "_%s", ast_get_print(cap));
+        printbuf(buf, "_%s", cap_print(type_cap(type)));
 
       return;
     }

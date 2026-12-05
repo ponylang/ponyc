@@ -621,7 +621,8 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
     c->frame->gc_may_collect = true;
     c->frame->gc_parent = LLVMGetParam(func, LLVMCountParams(func) - 1);
     if(t->underlying != TK_ACTOR)
-      c->frame->gc_receiver = set_cap_and_ephemeral(t->ast, m->cap, TK_NONE);
+      c->frame->gc_receiver = replace_cap_and_ephemeral(t->ast, m->cap,
+        TK_NONE);
 
     gengc_start_copy(c, m, body);
   }

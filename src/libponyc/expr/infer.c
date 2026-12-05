@@ -1333,7 +1333,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
                         trial_args, opt, true);
 
                       ast_t* wp = consume_type(trial_type, TK_NONE,
-                        false, opt);
+                        false, NULL, opt);
 
                       if(wp != NULL)
                       {

@@ -58,10 +58,10 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
 {
   (void)opt;
 
-  ast_t* sub_cap = cap_fetch(sub);
-  ast_t* sub_eph = ast_sibling(sub_cap);
-  ast_t* super_cap = cap_fetch(super);
-  ast_t* super_eph = ast_sibling(super_cap);
+  token_id sub_cap = type_cap(sub);
+  token_id sub_eph = type_eph(sub);
+  token_id super_cap = type_cap(super);
+  token_id super_eph = type_eph(super);
 
   switch(check_cap)
   {
@@ -70,8 +70,7 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case CHECK_CAP_SUB:
     {
-      if(is_cap_sub_cap(ast_id(sub_cap), ast_id(sub_eph), ast_id(super_cap),
-        ast_id(super_eph)))
+      if(is_cap_sub_cap(sub_cap, sub_eph, super_cap, super_eph))
         return true;
 
       if(errorf != NULL)
@@ -79,17 +78,16 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
         ast_error_frame(errorf, sub,
           "%s is not a subtype of %s: %s%s is not a subcap of %s%s",
           ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_print_type(sub_cap, opt->strtab), ast_print_type(sub_eph, opt->strtab),
-          ast_print_type(super_cap, opt->strtab), ast_print_type(super_eph, opt->strtab));
+          cap_print(sub_cap), cap_print(sub_eph),
+          cap_print(super_cap), cap_print(super_eph));
 
-        if(is_cap_sub_cap(ast_id(sub_cap), TK_EPHEMERAL, ast_id(super_cap),
-          ast_id(super_eph)))
-          ast_error_frame(errorf, sub_cap,
+        if(is_cap_sub_cap(sub_cap, TK_EPHEMERAL, super_cap, super_eph))
+          ast_error_frame(errorf, type_cap_pos(sub),
             "this would be possible if the subcap were more ephemeral. "
             "Perhaps you meant to consume this variable");
 
         const char* generic = NULL;
-        switch(ast_id(super_cap))
+        switch(super_cap)
         {
           case TK_CAP_READ:  generic = "ref, val, box"; break;
           case TK_CAP_SEND:  generic = "iso, val, tag"; break;
@@ -99,10 +97,10 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
         }
 
         if(generic != NULL)
-          ast_error_frame(errorf, sub_cap,
+          ast_error_frame(errorf, type_cap_pos(sub),
             "%s is a generic capability standing for {%s}; a capability is a "
             "subcap of it only if it is a subcap of every one of those",
-            ast_print_type(super_cap, opt->strtab), generic);
+            cap_print(super_cap), generic);
       }
 
       return false;
@@ -110,8 +108,7 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case CHECK_CAP_EQ:
     {
-      if(is_cap_sub_cap_constraint(ast_id(sub_cap), ast_id(sub_eph),
-        ast_id(super_cap), ast_id(super_eph)))
+      if(is_cap_sub_cap_constraint(sub_cap, sub_eph, super_cap, super_eph))
         return true;
 
       if(errorf != NULL)
@@ -119,8 +116,8 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
         ast_error_frame(errorf, sub,
           "%s is not in constraint %s: %s%s is not in constraint %s%s",
           ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_print_type(sub_cap, opt->strtab), ast_print_type(sub_eph, opt->strtab),
-          ast_print_type(super_cap, opt->strtab), ast_print_type(super_eph, opt->strtab));
+          cap_print(sub_cap), cap_print(sub_eph),
+          cap_print(super_cap), cap_print(super_eph));
       }
 
       return false;
@@ -128,8 +125,7 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case CHECK_CAP_BOUND:
     {
-      if(is_cap_sub_cap_bound(ast_id(sub_cap), ast_id(sub_eph),
-        ast_id(super_cap), ast_id(super_eph)))
+      if(is_cap_sub_cap_bound(sub_cap, sub_eph, super_cap, super_eph))
         return true;
 
       if(errorf != NULL)
@@ -137,8 +133,8 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
         ast_error_frame(errorf, sub,
           "%s is not a bound subtype of %s: %s%s is not a bound subcap of %s%s",
           ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_print_type(sub_cap, opt->strtab), ast_print_type(sub_eph, opt->strtab),
-          ast_print_type(super_cap, opt->strtab), ast_print_type(super_eph, opt->strtab));
+          cap_print(sub_cap), cap_print(sub_eph),
+          cap_print(super_cap), cap_print(super_eph));
       }
 
       return false;
@@ -323,8 +319,10 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   while((sub_param != NULL) && (super_param != NULL))
   {
     // observational: must pass K^ to argument of type K
-    ast_t* sub_type = consume_type(ast_childidx(sub_param, 1), TK_NONE, false, opt);
-    ast_t* super_type = consume_type(ast_childidx(super_param, 1), TK_NONE, false, opt);
+    ast_t* sub_type = consume_type(ast_childidx(sub_param, 1), TK_NONE,
+      false, NULL, opt);
+    ast_t* super_type = consume_type(ast_childidx(super_param, 1), TK_NONE,
+      false, NULL, opt);
     if (sub_type == NULL || super_type == NULL)
     {
       // invalid function types
@@ -1049,10 +1047,8 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
   // a subcap of the interface's cap.
   if(check_cap != CHECK_CAP_IGNORE)
   {
-    ast_t* super_cap = cap_fetch(super);
-    ast_t* super_eph = ast_sibling(super_cap);
-    token_id super_tcap = ast_id(super_cap);
-    token_id super_teph = ast_id(super_eph);
+    token_id super_tcap = type_cap(super);
+    token_id super_teph = type_eph(super);
 
     token_id isect_cap = TK_NONE;
     token_id isect_eph = TK_NONE;
@@ -1065,10 +1061,8 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
       if(!is_isect_member_eligible(child, super_bare, opt))
         continue;
 
-      ast_t* child_cap = cap_fetch(child);
-      ast_t* child_eph = ast_sibling(child_cap);
-      token_id tcap = ast_id(child_cap);
-      token_id teph = ast_id(child_eph);
+      token_id tcap = type_cap(child);
+      token_id teph = type_eph(child);
 
       if(first)
       {
@@ -1299,10 +1293,8 @@ static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
       token_id sub_eph;
       tuple_cap_and_eph(sub, &sub_cap, &sub_eph, opt);
 
-      ast_t* super_cap_ast = cap_fetch(super);
-      ast_t* super_eph_ast = ast_sibling(super_cap_ast);
-      token_id super_cap_id = ast_id(super_cap_ast);
-      token_id super_eph_id = ast_id(super_eph_ast);
+      token_id super_cap_id = type_cap(super);
+      token_id super_eph_id = type_eph(super);
 
       bool cap_ok;
       switch(check_cap)
@@ -1827,9 +1819,8 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
   ast_t* typeargs = ast_childidx(type, 2);
 
   // Get cap and eph of the trait.
-  AST_GET_CHILDREN(trait, t_pkg, t_name, t_typeparams, cap, eph);
-  token_id tcap = ast_id(cap);
-  token_id teph = ast_id(eph);
+  token_id tcap = type_cap(trait);
+  token_id teph = type_eph(trait);
 
   // Check traits, depth first.
   ast_t* child = ast_child(traits);
@@ -1841,7 +1832,7 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
     pony_assert(r_child != NULL);
 
     // Use the cap and ephemerality of the trait.
-    ast_t* rr_child = set_cap_and_ephemeral(r_child, tcap, teph);
+    ast_t* rr_child = set_start_cap_and_ephemeral(r_child, tcap, teph);
     bool is_sub = is_x_sub_x(rr_child, trait, check_cap, NULL, opt);
     ast_free_unattached(rr_child);
 
@@ -2152,6 +2143,53 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
+// Both references stand for the same type argument. Without recorded
+// changes on either side, the plain capability check for a shared type
+// argument applies.
+// Otherwise, for each capability the type argument can have, replay both
+// sides' changes from it and compare the results.
+static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(cap_series_empty(sub) && cap_series_empty(super))
+    return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
+
+  if(check_cap == CHECK_CAP_IGNORE)
+    return true;
+
+  cap_compare_t* cmp;
+
+  switch(check_cap)
+  {
+    case CHECK_CAP_EQ: cmp = is_cap_sub_cap_constraint; break;
+    case CHECK_CAP_BOUND: cmp = is_cap_sub_cap_bound; break;
+    default: cmp = is_cap_sub_cap; break;
+  }
+
+  cap_series_failure_t fail;
+
+  if(cap_series_compare(sub, super, cmp, TK_NONE, &fail))
+    return true;
+
+  if(errorf != NULL)
+  {
+    // With no capability in both starts, no type argument reaches here.
+    if(fail.k == TK_NONE)
+      ast_error_frame(errorf, sub,
+        "%s is not a subtype of %s: no type argument has both capabilities",
+        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+    else
+      ast_error_frame(errorf, sub,
+        "%s is not a subtype of %s: when the type argument is %s, %s%s is "
+        "not a subcap of %s%s",
+        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+        cap_print(fail.k), cap_print(fail.sub_cap), cap_print(fail.sub_eph),
+        cap_print(fail.super_cap), cap_print(fail.super_eph));
+  }
+
+  return false;
+}
+
 static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2173,7 +2211,7 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   super_def = typeparam_root(super_def);
 
   if(sub_def == super_def)
-    return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
+    return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);
 
   // Walk sub's constraint chain to see if super appears in it. When a type
   // parameter Y is constrained by another type parameter X (class A[X, Y: X]),
@@ -2195,7 +2233,7 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
     if(constraint_def == super_def)
     {
       astlist_free(visited);
-      return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
+      return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);
     }
 
     if(astlist_find(visited, constraint_def))
@@ -2364,6 +2402,162 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ok;
 }
 
+// The capabilities a value of `type` can have, each with its ephemerality,
+// added to `caps` and `ephs`, which have room for `CAP_PAIRS_MAX`. Returns
+// false if they can't be listed.
+// Six capabilities, each with no ephemerality, ^ or !.
+#define CAP_PAIRS_MAX 18
+
+static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
+  token_id* ephs, int* count)
+{
+  for(int i = 0; i < *count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  if(*count == CAP_PAIRS_MAX)
+    return false;
+
+  caps[*count] = cap;
+  ephs[*count] = eph;
+  (*count)++;
+  return true;
+}
+
+static bool possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count)
+{
+  token_id members[6];
+
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return add_cap_pair(ast_id(type), TK_NONE, caps, ephs, count);
+
+    case TK_THISTYPE:
+    {
+      // viewpoint_lower takes a receiver to be any of these.
+      int n = cap_set_members(TK_CAP_READ, members);
+
+      for(int i = 0; i < n; i++)
+      {
+        if(!add_cap_pair(members[i], TK_NONE, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      int n = cap_set_members(type_cap(type), members);
+
+      for(int i = 0; i < n; i++)
+      {
+        if(!add_cap_pair(members[i], type_eph(type), caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!possible_caps(child, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = possible_caps(unfolded, caps, ephs, count);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      token_id l_caps[CAP_PAIRS_MAX];
+      token_id l_ephs[CAP_PAIRS_MAX];
+      token_id r_caps[CAP_PAIRS_MAX];
+      token_id r_ephs[CAP_PAIRS_MAX];
+      int l_count = 0;
+      int r_count = 0;
+
+      if(!possible_caps(left, l_caps, l_ephs, &l_count) ||
+        !possible_caps(right, r_caps, r_ephs, &r_count))
+        return false;
+
+      for(int i = 0; i < l_count; i++)
+      {
+        for(int j = 0; j < r_count; j++)
+        {
+          token_id cap = r_caps[j];
+          token_id eph = r_ephs[j];
+
+          if(!cap_view_upper(l_caps[i], l_ephs[i], &cap, &eph) ||
+            !add_cap_pair(cap, eph, caps, ephs, count))
+            return false;
+        }
+      }
+
+      return true;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Whether every capability an arrow can have meets a constraint's
+// capability, as check_constraints in reify.c checks a concrete type
+// argument: within the constraint, or a subcap of it. Passing the arrow's
+// upper bound doesn't show that each capability it can have passes.
+static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
+  token_id super_eph)
+{
+  if((super_cap == TK_CAP_ANY) ||
+    !type_cap_depends_on_typeparam(ast_childidx(arrow, 1)))
+    return true;
+
+  token_id caps[CAP_PAIRS_MAX];
+  token_id ephs[CAP_PAIRS_MAX];
+  int count = 0;
+
+  if(!possible_caps(arrow, caps, ephs, &count))
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    if(!is_cap_sub_cap_constraint(caps[i], ephs[i], super_cap, super_eph) &&
+      !is_cap_sub_cap(caps[i], ephs[i], super_cap, super_eph))
+      return false;
+  }
+
+  return true;
+}
+
 static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2397,6 +2591,21 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
 
   bool ok = is_x_sub_x(sub_upper, super, check_cap, errorf, opt);
   ast_free_unattached(sub_upper);
+
+  if(ok && (check_cap == CHECK_CAP_EQ) &&
+    !arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super)))
+  {
+    ok = false;
+
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, sub,
+        "%s is not a subtype of %s: for some type argument the viewpoint "
+        "gives a capability the constraint doesn't allow",
+        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+    }
+  }
+
   return ok;
 }
 
@@ -2516,7 +2725,34 @@ static bool is_arrow_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   switch(ast_id(super))
   {
     case TK_UNIONTYPE:
+    {
+      if(is_x_sub_union(sub, super, check_cap, NULL, opt))
+        return true;
+
+      // val->T with T: (A iso | B val) gives (A val | B val), a subtype of
+      // the union but of no single member, so compare the upper bound whole.
+      // An upper bound proves no exact capability, so a constraint check
+      // skips this.
+      if((check_cap != CHECK_CAP_IGNORE) && (check_cap != CHECK_CAP_EQ) &&
+        (ast_id(ast_childidx(sub, 1)) != TK_NOMINAL))
+      {
+        ast_t* sub_upper = viewpoint_upper(sub, opt);
+
+        if(sub_upper != NULL)
+        {
+          bool ok = is_x_sub_x(sub_upper, super, check_cap, NULL, opt);
+          ast_free_unattached(sub_upper);
+
+          if(ok)
+            return true;
+        }
+      }
+
+      if(errorf == NULL)
+        return false;
+
       return is_x_sub_union(sub, super, check_cap, errorf, opt);
+    }
 
     case TK_ISECTTYPE:
       return is_x_sub_isect(sub, super, check_cap, errorf, opt);
@@ -3350,7 +3586,7 @@ bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
 
     case TK_NOMINAL:
     {
-      if(!ignore_cap && (ast_id(cap_fetch(type)) != TK_TAG))
+      if(!ignore_cap && (type_cap(type) != TK_TAG))
         return false;
 
       // An empty interface is a top type.

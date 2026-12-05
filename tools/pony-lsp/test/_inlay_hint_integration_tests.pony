@@ -39,6 +39,7 @@ primitive \nodoc\ _InlayHintIntegrationTests is TestList
     test(_InlayHintLambdaGenericParamTest.create(server))
     test(_InlayHintLambdaNestedLambdaTest.create(server))
     test(_InlayHintLambdaUnionParamTest.create(server))
+    test(_InlayHintConsumeCapTest.create(server))
 
 class \nodoc\ iso _InlayHintDemoTest is UnitTest
   let _server: _LspTestServer
@@ -872,3 +873,29 @@ class val _InlayHintChecker
       ok = false
     end
     ok
+
+class \nodoc\ iso _InlayHintConsumeCapTest is UnitTest
+  """
+  The hint for a local's inferred type shows the capability after
+  `consume val`, not the capability the value started with, for a concrete
+  type and for a type parameter.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/consume_cap"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_consume_cap.pony",
+      [ _InlayHintChecker(
+          [ (4, 5, " box")             // demo receiver cap
+            (6, 9, ": String val")     // v: consume val
+            (9, 5, " box")             // generic receiver cap
+            (10, 9, ": T val") ]       // w: consume val on a type parameter
+          ) ])

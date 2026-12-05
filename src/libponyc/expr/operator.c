@@ -693,8 +693,8 @@ static bool viewpoint_changed_cap(pass_opt_t* opt, ast_t* expr,
 
       if((f_type_id == TK_NOMINAL) || (f_type_id == TK_TYPEPARAMREF))
       {
-        token_id declared_cap = ast_id(cap_fetch(f_type));
-        token_id adapted_cap = ast_id(cap_fetch(r_type));
+        token_id declared_cap = type_cap(f_type);
+        token_id adapted_cap = type_cap(r_type);
         changed = (declared_cap != adapted_cap);
       }
 
@@ -821,7 +821,7 @@ static void viewpoint_adaptation_info(errorframe_t* frame, ast_t* expr,
   if((receiver_id != TK_NOMINAL) && (receiver_id != TK_TYPEPARAMREF))
     return;
 
-  token_id rcap = ast_id(cap_fetch(receiver_type));
+  token_id rcap = type_cap(receiver_type);
 
   // ref->T = T, so ref doesn't cause a confusing adaptation.
   if(rcap == TK_REF)
@@ -908,11 +908,11 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     default: {}
   }
 
-  ast_t* wl_type = consume_type(fl_type, TK_NONE, false, opt);
+  ast_t* wl_type = consume_type(fl_type, TK_NONE, false, NULL, opt);
   if((wl_type != NULL) && check_auto_recover_newref(fl_type, right, opt))
   {
-    token_id left_cap = ast_id(cap_fetch(wl_type));
-    ast_t* recovered_left_type = recover_type(r_type, left_cap, opt);
+    token_id left_cap = type_cap(wl_type);
+    ast_t* recovered_left_type = recover_type(r_type, left_cap, right, opt);
     if (recovered_left_type)
       r_type = recovered_left_type;
   }
@@ -1116,7 +1116,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     !mark_embed_constructor_results(opt, left, right))
     return false;
 
-  ast_t* r_l_type = consume_type(l_type, TK_NONE, true, opt);
+  ast_t* r_l_type = consume_type(l_type, TK_NONE, true, NULL, opt);
 
   if(r_l_type == NULL)
   {
@@ -1346,7 +1346,7 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
     return false;
 
   token_id tcap = ast_id(cap);
-  ast_t* c_type = consume_type(type, tcap, false, opt);
+  ast_t* c_type = consume_type(type, tcap, false, ast, opt);
 
   if(c_type == NULL)
   {

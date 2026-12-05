@@ -154,6 +154,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash on `as` with a tuple of only `_` ([PR #7086](https://github.com/ponylang/ponyc/pull/7086))
 - Fix false "this pattern can never match" for type arguments that hold type parameters ([PR #7097](https://github.com/ponylang/ponyc/pull/7097))
 - Fix file descriptor leak in Directory.entries ([PR #7107](https://github.com/ponylang/ponyc/pull/7107))
+- Fix capability changes lost on values of a type parameter's type ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 
 ### Added
 
@@ -197,6 +198,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Child processes no longer get descriptors your program passes on ([PR #6870](https://github.com/ponylang/ponyc/pull/6870))
 - Update to LLVM 23.1.7 ([PR #7083](https://github.com/ponylang/ponyc/pull/7083))
 - Build LLVM from a source archive ([PR #7106](https://github.com/ponylang/ponyc/pull/7106))
+- Check generic code against every capability a type parameter's value can have ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 
 ## [0.78.2] - 2026-11-12
 

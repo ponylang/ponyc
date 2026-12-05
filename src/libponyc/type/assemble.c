@@ -1,4 +1,5 @@
 #include "assemble.h"
+#include "typealias.h"
 #include "subtype.h"
 #include "cap.h"
 #include "../ast/token.h"
@@ -447,7 +448,15 @@ ast_t* type_isect_fun(pass_opt_t* opt, ast_t* a, ast_t* b)
   return fun;
 }
 
-ast_t* set_cap_and_ephemeral(ast_t* type, token_id cap, token_id ephemeral)
+typedef enum cap_write_t
+{
+  CAP_WRITE_CONVERT,
+  CAP_WRITE_START,
+  CAP_WRITE_REPLACE
+} cap_write_t;
+
+static ast_t* write_cap_and_ephemeral(ast_t* type, token_id cap,
+  token_id ephemeral, cap_write_t write, capentry_kind_t kind, ast_t* pos)
 {
   switch(ast_id(type))
   {
@@ -460,56 +469,108 @@ ast_t* set_cap_and_ephemeral(ast_t* type, token_id cap, token_id ephemeral)
 
       while(child != NULL)
       {
-        ast_append(type, set_cap_and_ephemeral(child, cap, ephemeral));
+        ast_append(type, write_cap_and_ephemeral(child, cap, ephemeral, write,
+          kind, pos));
         child = ast_sibling(child);
       }
 
       return type;
     }
 
-    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
     {
+      // An alias reference holds no recorded changes. A change to a value of
+      // its type is recorded on the types it unfolds to. A type built for a
+      // check (CAPENTRY_NEED) states where it starts, as `cap`.
+      if((write == CAP_WRITE_CONVERT) && (kind != CAPENTRY_NEED) &&
+        (cap != TK_NONE))
+      {
+        ast_t* unfolded = typealias_unfold(type);
+
+        if(unfolded != NULL)
+        {
+          ast_t* r_type = write_cap_and_ephemeral(unfolded, cap, ephemeral,
+            write, kind, pos);
+          ast_free_unattached(unfolded);
+          return r_type;
+        }
+      }
+
       type = ast_dup(type);
-      AST_GET_CHILDREN(type, module, id, typeargs, tcap, eph);
 
       if(cap != TK_NONE)
-        ast_setid(tcap, cap);
+      {
+        if(write == CAP_WRITE_REPLACE)
+          type_replace_cap(type, cap);
+        else
+          type_set_start_cap(type, cap);
+      }
 
-      ast_setid(eph, ephemeral);
+      type_set_eph(type, ephemeral);
       return type;
     }
 
+    case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
       type = ast_dup(type);
-      AST_GET_CHILDREN(type, id, tcap, eph);
 
       if(cap != TK_NONE)
-        ast_setid(tcap, cap);
+      {
+        switch(write)
+        {
+          case CAP_WRITE_CONVERT:
+            type_convert(type, kind, cap, cap, TK_NONE, type_eph(type), pos);
+            break;
 
-      ast_setid(eph, ephemeral);
-      return type;
-    }
+          case CAP_WRITE_START:
+            type_set_start_cap(type, cap);
+            break;
 
-    case TK_TYPEALIASREF:
-    {
-      type = ast_dup(type);
-      AST_GET_CHILDREN(type, id, typeargs, tcap, eph);
+          case CAP_WRITE_REPLACE:
+            type_replace_cap(type, cap);
+            break;
+        }
+      }
 
-      if(cap != TK_NONE)
-        ast_setid(tcap, cap);
-
-      ast_setid(eph, ephemeral);
+      type_set_eph(type, ephemeral);
       return type;
     }
 
     case TK_ARROW:
       // Just use the lhs of the viewpoint type.
-      return set_cap_and_ephemeral(ast_childidx(type, 1), cap, ephemeral);
+      return write_cap_and_ephemeral(ast_childidx(type, 1), cap, ephemeral,
+        write, kind, pos);
 
     default: {}
   }
 
   pony_assert(0);
   return NULL;
+}
+
+ast_t* convert_cap_and_ephemeral(ast_t* type, token_id cap,
+  token_id ephemeral, capentry_kind_t kind, ast_t* pos)
+{
+  pony_assert((kind == CAPENTRY_RECOVER_OUTER) ||
+    (kind == CAPENTRY_LOOKUP_RECEIVER) || (kind == CAPENTRY_NEED));
+
+  return write_cap_and_ephemeral(type, cap, ephemeral, CAP_WRITE_CONVERT,
+    kind, pos);
+}
+
+ast_t* set_start_cap_and_ephemeral(ast_t* type, token_id cap,
+  token_id ephemeral)
+{
+  // Setting the start records no change, so the kind and position are unused.
+  return write_cap_and_ephemeral(type, cap, ephemeral, CAP_WRITE_START,
+    CAPENTRY_NEED, NULL);
+}
+
+ast_t* replace_cap_and_ephemeral(ast_t* type, token_id cap,
+  token_id ephemeral)
+{
+  // Replacing records no change, so the kind and position are unused.
+  return write_cap_and_ephemeral(type, cap, ephemeral, CAP_WRITE_REPLACE,
+    CAPENTRY_NEED, NULL);
 }

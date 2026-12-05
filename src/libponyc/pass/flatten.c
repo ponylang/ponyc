@@ -246,8 +246,7 @@ static ast_result_t flatten_typeparam(pass_opt_t* opt, ast_t* ast)
 
 ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 {
-  ast_t* cap_ast = cap_fetch(ast);
-  token_id cap = ast_id(cap_ast);
+  token_id cap = type_start_cap(ast);
 
   // It is possible that we have an illegal constraint using a tuple here.
   // It can happen due to an ordering of passes. We check for tuples in
@@ -277,7 +276,7 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 
   typeparam_set_cap(ast);
 
-  token_id set_cap = ast_id(cap_ast);
+  token_id set_cap = type_start_cap(ast);
 
   if(set_cap == TK_NONE)
   {
@@ -295,7 +294,8 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 
     if(constraint != NULL)
     {
-      ast_error(opt->check.errors, cap_ast, "can't specify a capability on a "
+      ast_error(opt->check.errors, type_cap_pos(ast),
+        "can't specify a capability on a "
         "type parameter that differs from the constraint");
       ast_error_continue(opt->check.errors, constraint,
         "constraint definition is here");
@@ -306,7 +306,8 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
           "type parameter definition is here");
       }
     } else {
-      ast_error(opt->check.errors, cap_ast, "a type parameter with no "
+      ast_error(opt->check.errors, type_cap_pos(ast),
+        "a type parameter with no "
         "constraint can only have #any as its capability");
       ast_error_continue(opt->check.errors, def,
         "type parameter definition is here");

@@ -562,7 +562,7 @@ RULE(nominal,
   CHILD(id, none) // Module
   CHILD(id)       // Type
   CHILD(type_args, none)
-  CHILD(cap, gencap, none)
+  CHILD(type_cap)
   CHILD(aliased, ephemeral, none)
   OPTIONAL(id, none) // Original module specifier (for error reporting)
   OPTIONAL(none), // Where an alias that unfolded to this private type was named
@@ -571,7 +571,7 @@ RULE(nominal,
 RULE(type_param_ref,
   HAS_DATA  // Definition of referred type parameter
   CHILD(id)
-  CHILD(cap, gencap, none)
+  CHILD(type_cap)
   CHILD(aliased, ephemeral, none),
   TK_TYPEPARAMREF);
 
@@ -598,6 +598,16 @@ RULE(infer_type, LEAF, TK_INFERTYPE);
 RULE(float_literal, HAS_TYPE(type), TK_FLOAT);
 RULE(gencap, LEAF, TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS,
   TK_CAP_ANY);
+
+// The capability of a type. The id is the current capability. With recorded
+// changes, the first entry is the start, then one entry for each change.
+RULE(type_cap,
+  ZERO_OR_MORE(cap_entry),
+  TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG, TK_CAP_READ, TK_CAP_SEND,
+  TK_CAP_SHARE, TK_CAP_ALIAS, TK_CAP_ANY, TK_NONE);
+
+// One recorded change. Its fields are packed into its integer value.
+RULE(cap_entry, LEAF, TK_CAPENTRY);
 RULE(id, HAS_TYPE(type) HAS_DATA, TK_ID);
 RULE(int_literal, HAS_TYPE(type), TK_INT);
 RULE(literal_type, LEAF, TK_LITERAL, TK_LITERALBRANCH);

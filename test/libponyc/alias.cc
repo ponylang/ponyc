@@ -29,7 +29,7 @@ protected:
     ASSERT_EQ(TK_ARROW, ast_id(type));
 
     ast_t* aliased = alias(type, &opt);
-    token_id eph = ast_id(ast_sibling(cap_fetch(ast_childidx(aliased, 1))));
+    token_id eph = type_eph(ast_childidx(aliased, 1));
 
     if(short_circuit)
     {
@@ -219,9 +219,8 @@ TEST_F(AliasTest, ConsumeAliasedAndNonAliasedMatrix)
     ast_t* type = type_of(c.name);
     ASSERT_NE((void*)NULL, type) << c.name;
     ASSERT_EQ(c.expected_kind, ast_id(type)) << c.name;
-    ast_t* cap = cap_fetch(type);
-    ASSERT_EQ(c.expected_cap, ast_id(cap)) << c.name;
-    ASSERT_EQ(c.expected_eph, ast_id(ast_sibling(cap))) << c.name;
+    ASSERT_EQ(c.expected_cap, type_cap(type)) << c.name;
+    ASSERT_EQ(c.expected_eph, type_eph(type)) << c.name;
 
     const bool expected_allow[] = {
       c.allow_iso, c.allow_trn, c.allow_ref,
@@ -233,15 +232,14 @@ TEST_F(AliasTest, ConsumeAliasedAndNonAliasedMatrix)
 
     for(size_t j = 0; j < sizeof(target_caps) / sizeof(target_caps[0]); j++)
     {
-      ast_t* consumed = consume_type(type, target_caps[j], false, &opt);
+      ast_t* consumed = consume_type(type, target_caps[j], false, type, &opt);
 
       if(expected_allow[j])
       {
         ASSERT_NE((void*)NULL, consumed) << c.name << " -> cap index " << j;
-        ast_t* r_cap = cap_fetch(consumed);
-        EXPECT_EQ(target_caps[j], ast_id(r_cap))
+        EXPECT_EQ(target_caps[j], type_cap(consumed))
           << c.name << " -> cap index " << j;
-        EXPECT_EQ(expected_explicit_eph, ast_id(ast_sibling(r_cap)))
+        EXPECT_EQ(expected_explicit_eph, type_eph(consumed))
           << c.name << " -> cap index " << j;
         ast_free_unattached(consumed);
       }
@@ -253,21 +251,21 @@ TEST_F(AliasTest, ConsumeAliasedAndNonAliasedMatrix)
       }
     }
 
-    ast_t* bare = consume_type(type, TK_NONE, false, &opt);
+    ast_t* bare = consume_type(type, TK_NONE, false, NULL, &opt);
     ASSERT_NE((void*)NULL, bare) << c.name << " bare";
-    EXPECT_EQ(c.expected_cap, ast_id(cap_fetch(bare))) << c.name << " bare";
-    EXPECT_EQ(expected_explicit_eph, ast_id(ast_sibling(cap_fetch(bare))))
+    EXPECT_EQ(c.expected_cap, type_cap(bare)) << c.name << " bare";
+    EXPECT_EQ(expected_explicit_eph, type_eph(bare))
       << c.name << " bare";
     ast_free_unattached(bare);
 
-    ast_t* unaliased = consume_type(type, TK_ALIASED, false, &opt);
+    ast_t* unaliased = consume_type(type, TK_ALIASED, false, NULL, &opt);
     ASSERT_NE((void*)NULL, unaliased) << c.name << " unaliased";
-    EXPECT_EQ(c.expected_cap, ast_id(cap_fetch(unaliased)))
+    EXPECT_EQ(c.expected_cap, type_cap(unaliased))
       << c.name << " unaliased";
     token_id expected_unaliased_eph =
       (c.expected_eph == TK_ALIASED) ? TK_NONE : TK_EPHEMERAL;
     EXPECT_EQ(expected_unaliased_eph,
-      ast_id(ast_sibling(cap_fetch(unaliased))))
+      type_eph(unaliased))
       << c.name << " unaliased";
     ast_free_unattached(unaliased);
   }
@@ -309,23 +307,22 @@ TEST_F(AliasTest, ConsumeEphemeralInputMatrix)
     ast_t* type = type_of(c.name);
     ASSERT_NE((void*)NULL, type) << c.name;
     ASSERT_EQ(TK_NOMINAL, ast_id(type)) << c.name;
-    ast_t* cap = cap_fetch(type);
-    ASSERT_EQ(c.expected_cap, ast_id(cap)) << c.name;
-    ASSERT_EQ(TK_EPHEMERAL, ast_id(ast_sibling(cap))) << c.name;
+    ASSERT_EQ(c.expected_cap, type_cap(type)) << c.name;
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(type)) << c.name;
 
     for(size_t j = 0; j < sizeof(target_caps) / sizeof(target_caps[0]); j++)
     {
       ast_t* consumed =
-        consume_type(type, target_caps[j], c.allow_ephemeral, &opt);
+        consume_type(type, target_caps[j], c.allow_ephemeral, type,
+          &opt);
 
       if(c.expect_non_null[j])
       {
         ASSERT_NE((void*)NULL, consumed)
           << c.name << " allow=" << c.allow_ephemeral << " cap=" << j;
-        ast_t* r_cap = cap_fetch(consumed);
-        EXPECT_EQ(target_caps[j], ast_id(r_cap))
+        EXPECT_EQ(target_caps[j], type_cap(consumed))
           << c.name << " allow=" << c.allow_ephemeral << " cap=" << j;
-        EXPECT_EQ(TK_EPHEMERAL, ast_id(ast_sibling(r_cap)))
+        EXPECT_EQ(TK_EPHEMERAL, type_eph(consumed))
           << c.name << " allow=" << c.allow_ephemeral << " cap=" << j;
         ast_free_unattached(consumed);
       }

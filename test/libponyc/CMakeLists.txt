@@ -10,6 +10,7 @@ add_executable(libponyc.tests
     bare.cc
     buildflagset.cc
     cap.cc
+    cap_series.cc
     cap_safety.cc
     chain.cc
     codegen.cc

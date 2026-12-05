@@ -601,17 +601,52 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
   operand_def = typeparam_root(operand_def);
   pattern_def = typeparam_root(pattern_def);
 
-  ast_t* o_cap = cap_fetch(operand);
-  ast_t* o_eph = ast_sibling(o_cap);
-  ast_t* p_cap = cap_fetch(pattern);
-  ast_t* p_eph = ast_sibling(p_cap);
+  token_id o_cap = type_cap(operand);
+  token_id o_eph = type_eph(operand);
+  token_id p_cap = type_cap(pattern);
+  token_id p_eph = type_eph(pattern);
 
   matchtype_t r = MATCHTYPE_REJECT;
 
   if(operand_def == pattern_def)
   {
-    r = is_cap_sub_cap_bound(ast_id(o_cap), TK_EPHEMERAL,
-      ast_id(p_cap), ast_id(p_eph)) ? MATCHTYPE_ACCEPT : MATCHTYPE_DENY_CAP;
+    if(cap_series_empty(operand) && cap_series_empty(pattern))
+    {
+      r = is_cap_sub_cap_bound(o_cap, TK_EPHEMERAL, p_cap, p_eph) ?
+        MATCHTYPE_ACCEPT : MATCHTYPE_DENY_CAP;
+    } else {
+      // Both stand for the same type argument. For each capability it can
+      // have, replay both sides' recorded changes and compare the results.
+      cap_series_failure_t fail;
+
+      if(cap_series_compare(operand, pattern, is_cap_sub_cap_bound,
+        TK_EPHEMERAL, &fail))
+      {
+        r = MATCHTYPE_ACCEPT;
+      } else {
+        r = MATCHTYPE_DENY_CAP;
+
+        if(errorf != NULL)
+        {
+          if(fail.k == TK_NONE)
+            ast_error_frame(errorf, pattern,
+              "matching %s with %s could violate capabilities: no type "
+              "argument has both capabilities",
+              ast_print_type(operand, opt->strtab),
+              ast_print_type(pattern, opt->strtab));
+          else
+            ast_error_frame(errorf, pattern,
+              "matching %s with %s could violate capabilities: when the "
+              "type argument is %s, %s%s isn't a bound subcap of %s%s",
+              ast_print_type(operand, opt->strtab),
+              ast_print_type(pattern, opt->strtab), cap_print(fail.k),
+              cap_print(fail.sub_cap), cap_print(fail.sub_eph),
+              cap_print(fail.super_cap), cap_print(fail.super_eph));
+
+          return r;
+        }
+      }
+    }
   }
 
   if((r != MATCHTYPE_ACCEPT) && (errorf != NULL))
@@ -622,8 +657,8 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
         "matching %s with %s could violate capabilities: "
         "%s%s isn't a bound subcap of %s%s",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
-        ast_print_type(o_cap, opt->strtab), ast_print_type(o_eph, opt->strtab),
-        ast_print_type(p_cap, opt->strtab), ast_print_type(p_eph, opt->strtab));
+        cap_print(o_cap), cap_print(o_eph), cap_print(p_cap),
+        cap_print(p_eph));
     } else if (r == MATCHTYPE_DENY_NODESC) {
       ast_error_frame(errorf, pattern,
         "matching %s with %s is not possible, since a struct lacks a type descriptor",
@@ -1877,8 +1912,12 @@ static matchtype_t match_typeargs_pairwise(ast_t* o_typeargs, ast_t* p_typeargs,
 static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs, o_cap, o_eph);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs, p_cap, p_eph);
+  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
+  token_id o_cap = type_cap(operand);
+  token_id o_eph = type_eph(operand);
+  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
+  token_id p_cap = type_cap(pattern);
+  token_id p_eph = type_eph(pattern);
 
   // We say the pattern provides the operand if it is a subtype without taking
   // capabilities into account.
@@ -1920,8 +1959,8 @@ static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
 
   // If the operand does provide the pattern, but the operand refcap can't
   // match the pattern refcap, deny the match.
-  if(!is_cap_sub_cap(ast_id(o_cap), ast_id(o_eph),
-    ast_id(p_cap), ast_id(p_eph)))
+  if(!is_cap_sub_cap(o_cap, o_eph,
+    p_cap, p_eph))
   {
     if(errorf != NULL)
     {
@@ -1929,12 +1968,12 @@ static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
         "matching %s with %s could violate capabilities: "
         "%s%s isn't a subcap of %s%s",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
-        ast_print_type(o_cap, opt->strtab), ast_print_type(o_eph, opt->strtab),
-        ast_print_type(p_cap, opt->strtab), ast_print_type(p_eph, opt->strtab));
+        cap_print(o_cap), cap_print(o_eph),
+        cap_print(p_cap), cap_print(p_eph));
 
-        if(is_cap_sub_cap(ast_id(o_cap), TK_EPHEMERAL, ast_id(p_cap),
-          ast_id(p_eph)))
-          ast_error_frame(errorf, o_cap,
+        if(is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap,
+          p_eph))
+          ast_error_frame(errorf, type_cap_pos(operand),
             "this would be possible if the subcap were more ephemeral. "
             "Perhaps you meant to consume this variable");
   }
@@ -1977,8 +2016,8 @@ static matchtype_t is_nominal_match_struct(ast_t* operand, ast_t* pattern,
   // the pair would make the runtime match unconditional. Deny here; the
   // concrete-argument cases fall through to the entity path, which reports
   // reject or accept as it does for any other same-definition nominal.
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs, o_cap, o_eph);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs, p_cap, p_eph);
+  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
+  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
 
   if(match_typeargs_pairwise(o_typeargs, p_typeargs, true, opt)
     == MATCHTYPE_DENY_NODESC)
@@ -2244,8 +2283,12 @@ static bool structural_could_match_pattern(ast_t* operand, ast_t* pattern,
 static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs, o_cap, o_eph);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs, p_cap, p_eph);
+  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
+  token_id o_cap = type_cap(operand);
+  token_id o_eph = type_eph(operand);
+  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
+  token_id p_cap = type_cap(pattern);
+  token_id p_eph = type_eph(pattern);
 
   bool provides = is_subtype_ignore_cap(operand, pattern, NULL, opt);
 
@@ -2293,8 +2336,8 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
 
   // If the operand does provide the pattern, but the operand refcap can't
   // match the pattern refcap, deny the match.
-  if(!is_cap_sub_cap(ast_id(o_cap), TK_EPHEMERAL,
-    ast_id(p_cap), ast_id(p_eph)))
+  if(!is_cap_sub_cap(o_cap, TK_EPHEMERAL,
+    p_cap, p_eph))
   {
     if(errorf != NULL)
     {
@@ -2302,8 +2345,8 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
         "matching %s with %s could violate capabilities: "
         "%s%s isn't a subcap of %s%s",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
-        ast_print_type(o_cap, opt->strtab), ast_print_type(o_eph, opt->strtab),
-        ast_print_type(p_cap, opt->strtab), ast_print_type(p_eph, opt->strtab));
+        cap_print(o_cap), cap_print(o_eph),
+        cap_print(p_cap), cap_print(p_eph));
     }
 
     return MATCHTYPE_DENY_CAP;
@@ -2318,12 +2361,16 @@ static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
 {
   (void)report_reject;
   (void)opt;
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs, o_cap, o_eph);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs, p_cap, p_eph);
+  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
+  token_id o_cap = type_cap(operand);
+  token_id o_eph = type_eph(operand);
+  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
+  token_id p_cap = type_cap(pattern);
+  token_id p_eph = type_eph(pattern);
 
   // If the operand refcap can't match the pattern refcap, deny the match.
-  if(!is_cap_sub_cap(ast_id(o_cap), TK_EPHEMERAL,
-    ast_id(p_cap), ast_id(p_eph)))
+  if(!is_cap_sub_cap(o_cap, TK_EPHEMERAL,
+    p_cap, p_eph))
   {
     if(errorf != NULL)
     {
@@ -2331,8 +2378,8 @@ static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
         "matching %s with %s could violate capabilities: "
         "%s%s isn't a subcap of %s%s",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
-        ast_print_type(o_cap, opt->strtab), ast_print_type(o_eph, opt->strtab),
-        ast_print_type(p_cap, opt->strtab), ast_print_type(p_eph, opt->strtab));
+        cap_print(o_cap), cap_print(o_eph),
+        cap_print(p_cap), cap_print(p_eph));
     }
 
     return MATCHTYPE_DENY_CAP;
@@ -2604,7 +2651,7 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  ast_t* consumed_pattern = consume_type(pattern, TK_NONE, false, opt);
+  ast_t* consumed_pattern = consume_type(pattern, TK_NONE, false, NULL, opt);
   if (consumed_pattern == NULL)
     return MATCHTYPE_REJECT;
 
