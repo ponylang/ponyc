@@ -62,6 +62,12 @@ ast_t* ast_token(token_t* t);
 ast_t* ast_from(ast_t* ast, token_id id);
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab);
 ast_t* ast_from_int(ast_t* ast, uint64_t value);
+
+/**
+ * A new TK_CAPENTRY node at the position of `ast`, whose integer value holds
+ * a recorded capability change.
+ */
+ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high);
 ast_t* ast_from_float(ast_t* ast, double value);
 ast_t* ast_dup(ast_t* ast);
 

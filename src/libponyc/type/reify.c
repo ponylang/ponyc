@@ -11,6 +11,7 @@
 #include "../ast/astbuild.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include "cap.h"
 
 static ast_t* find_typearg(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
 {
@@ -72,12 +73,23 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   if (typearg == NULL)
     return;
 
+  // Replay the reference's recorded capability changes on the type argument.
+  // A type argument that is itself a type parameter reference gets the
+  // changes after its own.
+  ast_t* converted = NULL;
+
+  if(!cap_series_empty(ast))
+  {
+    converted = typeparam_apply_series(typearg, ast);
+    typearg = converted;
+  }
+
   // Keep ephemerality.
-  switch(ast_id(ast_childidx(ast, 2)))
+  switch(type_eph(ast))
   {
     case TK_EPHEMERAL:
     {
-      ast_t* new_typearg = consume_type(typearg, TK_NONE, true, opt);
+      ast_t* new_typearg = consume_type(typearg, TK_NONE, true, NULL, opt);
       // NULL only for incompatible intersections or invalid type aliases.
       if (new_typearg != NULL)
       {
@@ -98,6 +110,9 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   }
 
   ast_replace(astp, typearg);
+
+  if((converted != NULL) && (converted != typearg))
+    ast_free_unattached(converted);
 }
 
 static void reify_arrow(ast_t** astp, pass_opt_t* opt)
@@ -288,10 +303,10 @@ static bool same_type(ast_t* a, ast_t* b)
       // tag is the same type as the plain one.
       if((ast_data(a) != ast_data(b)) ||
         !same_type(ast_childidx(a, 2), ast_childidx(b, 2)) ||
-        !same_type(ast_childidx(a, 3), ast_childidx(b, 3)))
+        (type_cap(a) != type_cap(b)))
         return false;
 
-      switch(ast_id(ast_childidx(a, 3)))
+      switch(type_cap(a))
       {
         case TK_VAL:
         case TK_BOX:
@@ -299,7 +314,7 @@ static bool same_type(ast_t* a, ast_t* b)
           return true;
 
         default:
-          return same_type(ast_childidx(a, 4), ast_childidx(b, 4));
+          return type_eph(a) == type_eph(b);
       }
     }
 
@@ -311,6 +326,11 @@ static bool same_type(ast_t* a, ast_t* b)
       if(ast_data(a) != ast_data(b))
         return false;
       break;
+
+    case TK_CAPENTRY:
+      // A type parameter's recorded changes are part of the type: two
+      // references to it with different changes are different types.
+      return cap_entry_same(a, b);
 
     default: {}
   }

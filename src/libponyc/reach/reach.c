@@ -435,7 +435,7 @@ static void set_method_types(reach_t* r, reach_method_t* m,
           {
             m->params[i].cap = (ast_id(unfolded) == TK_NOMINAL ||
               ast_id(unfolded) == TK_TYPEPARAMREF)
-              ? ast_id(cap_fetch(unfolded)) : TK_REF;
+              ? type_cap(unfolded) : TK_REF;
             ast_free_unattached(unfolded);
           }
           else
@@ -449,7 +449,7 @@ static void set_method_types(reach_t* r, reach_method_t* m,
         }
       }
       else
-        m->params[i].cap = ast_id(cap_fetch(p_type));
+        m->params[i].cap = type_cap(p_type);
 
       ++i;
       param = ast_sibling(param);
@@ -480,7 +480,7 @@ static void trace_kind_append(printbuf_t* buf, ast_t* type)
           return;
 
         default:
-          switch(ast_id(cap_fetch(type)))
+          switch(type_cap(type))
           {
             case TK_VAL: printbuf(buf, "i"); return;
             case TK_TAG: printbuf(buf, "t"); return;
@@ -852,7 +852,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
   if(!internal)
   {
-    ast_t* r_ast = set_cap_and_ephemeral(t->ast, cap, TK_NONE);
+    ast_t* r_ast = replace_cap_and_ephemeral(t->ast, cap, TK_NONE);
     deferred_reification_t* fun = lookup(opt, NULL, r_ast, n->name);
     pony_assert(fun != NULL);
 
@@ -1392,8 +1392,12 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 
   t->name = genname_type(type, opt->strtab);
   t->mangle = "o";
-  t->ast = set_cap_and_ephemeral(type, TK_REF, TK_NONE);
+  // Code generation reads only each type's capability, so the recorded
+  // changes are dropped.
+  t->ast = replace_cap_and_ephemeral(type, TK_REF, TK_NONE);
+  type_normalize_caps(t->ast);
   t->ast_cap = ast_dup(type);
+  type_normalize_caps(t->ast_cap);
   t->type_id = (uint32_t)-1;
 
   ast_set_scope(t->ast, NULL);

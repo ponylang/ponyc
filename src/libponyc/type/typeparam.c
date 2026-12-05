@@ -469,13 +469,85 @@ static token_id cap_from_constraint(ast_t* type)
   return TK_NONE;
 }
 
+// Whether every capability `cap` can stand for is one `set` can stand for.
+static bool cap_within(token_id cap, token_id set)
+{
+  token_id caps[6];
+  int count = cap_set_members(cap, caps);
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id members[6];
+    int m_count = cap_set_members(set, members);
+    bool found = false;
+
+    for(int j = 0; j < m_count; j++)
+    {
+      if(members[j] == caps[i])
+      {
+        found = true;
+        break;
+      }
+    }
+
+    if(!found)
+      return false;
+  }
+
+  return true;
+}
+
+static void combine_member_eph(ast_t* type, token_id teph)
+{
+  switch(type_eph(type))
+  {
+    case TK_EPHEMERAL:
+      if(teph == TK_ALIASED)
+        type_set_eph(type, TK_NONE);
+      break;
+
+    case TK_NONE:
+      type_set_eph(type, teph);
+      break;
+
+    case TK_ALIASED:
+      if(teph == TK_EPHEMERAL)
+        type_set_eph(type, TK_NONE);
+      break;
+
+    default: {}
+  }
+}
+
 static bool apply_cap_to_single(ast_t* type, token_id tcap, token_id teph)
 {
-  ast_t* cap = cap_fetch(type);
-  ast_t* eph = ast_sibling(cap);
+  // A concrete member's identity is its capability after its recorded
+  // changes, such as the capability an alias in a constraint gives it. Narrow
+  // it from that capability, as if it had been written there.
+  if((ast_id(type) == TK_NOMINAL) && !cap_series_empty(type))
+  {
+    token_id replayed = type_cap(type);
+    type_clear_changes(type);
+    type_set_start_cap(type, replayed);
+  }
+
+  // A type parameter member with recorded changes came from a type argument.
+  // Keep or drop it by the capability its changes give. Only its
+  // ephemerality is combined.
+  if(!cap_series_empty(type))
+  {
+    if(!cap_within(type_cap(type), tcap))
+      return false;
+
+    combine_member_eph(type, teph);
+    return true;
+  }
+
+  token_id cap = type_start_cap(type);
+  token_id eph = type_eph(type);
 
   // Return false if the tcap is not a possible reification of the cap.
-  switch(ast_id(cap))
+  switch(cap)
   {
     case TK_CAP_SEND:
       switch(tcap)
@@ -547,28 +619,28 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap, token_id teph)
       switch(tcap)
       {
         case TK_CAP_READ:
-          switch(ast_id(cap))
+          switch(cap)
           {
             case TK_REF: case TK_VAL: case TK_BOX: return true;
             default: return false;
           }
 
         case TK_CAP_SEND:
-          switch(ast_id(cap))
+          switch(cap)
           {
             case TK_ISO: case TK_VAL: case TK_TAG: return true;
             default: return false;
           }
 
         case TK_CAP_SHARE:
-          switch(ast_id(cap))
+          switch(cap)
           {
             case TK_VAL: case TK_TAG: return true;
             default: return false;
           }
 
         case TK_CAP_ALIAS:
-          switch(ast_id(cap))
+          switch(cap)
           {
             case TK_REF: case TK_VAL: case TK_BOX: case TK_TAG:
               return true;
@@ -579,7 +651,7 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap, token_id teph)
           return true;
 
         default:
-          if(ast_id(cap) != tcap)
+          if(cap != tcap)
             return false;
           break;
       }
@@ -588,30 +660,12 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap, token_id teph)
   }
 
   // Set the capability.
-  ast_setid(cap, tcap);
+  type_set_start_cap(type, tcap);
 
   // Apply the ephemerality.
-  switch(ast_id(eph))
-  {
-    case TK_EPHEMERAL:
-      if(teph == TK_ALIASED)
-        ast_setid(eph, TK_NONE);
-      break;
-
-    case TK_NONE:
-      ast_setid(eph, teph);
-      break;
-
-    case TK_ALIASED:
-      if(teph == TK_EPHEMERAL)
-        ast_setid(eph, TK_NONE);
-      break;
-
-    default:
-      pony_assert(0);
-      return false;
-  }
-
+  pony_assert((eph == TK_EPHEMERAL) || (eph == TK_NONE) ||
+    (eph == TK_ALIASED));
+  combine_member_eph(type, teph);
   return true;
 }
 
@@ -689,7 +743,11 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
   token_id accumulated_eph = TK_NONE;
   astlist_t* def_list = astlist_push(NULL, def);
 
-  while(ast_id(constraint) == TK_TYPEPARAMREF)
+  // A constraint that is a type parameter with recorded changes came from a
+  // type argument. Its bounds come from its own changes, so the walk stops
+  // there.
+  while((ast_id(constraint) == TK_TYPEPARAMREF) &&
+    cap_series_empty(constraint))
   {
     ast_t* constraint_def = (ast_t*)ast_data(constraint);
 
@@ -724,9 +782,8 @@ static ast_t* constraint_cap(ast_t* typeparamref)
   if(constraint == NULL)
     return NULL;
 
-  AST_GET_CHILDREN(typeparamref, id, cap, eph);
-  token_id tcap = ast_id(cap);
-  token_id teph = combine_ephemerals(ast_id(eph), chain_eph);
+  token_id tcap = type_start_cap(typeparamref);
+  token_id teph = combine_ephemerals(type_eph(typeparamref), chain_eph);
 
   ast_t* r_constraint;
 
@@ -745,7 +802,122 @@ static ast_t* constraint_cap(ast_t* typeparamref)
     return NULL;
   }
 
+  // The constraint, filtered by what is known about the type argument, then
+  // changed as the value was changed.
+  if(!cap_series_empty(typeparamref))
+  {
+    ast_t* converted = typeparam_apply_series(r_constraint, typeparamref);
+    ast_free_unattached(r_constraint);
+    r_constraint = converted;
+  }
+
   return r_constraint;
+}
+
+ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* r_type = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        ast_append(r_type, typeparam_apply_series(child, from));
+
+      return r_type;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* r_type = ast_dup(type);
+      cap_series_append(r_type, from);
+
+      if(!cap_series_ends_in_view(from))
+        return r_type;
+
+      // When the last change is a view, each member gets the ephemerality
+      // that the view gives for its own capability.
+      token_id start = type_start_cap(r_type);
+      token_id r_cap;
+      token_id r_eph;
+
+      if(cap_series_replay(r_type, start, type_eph(type), &r_cap, &r_eph))
+      {
+        type_set_eph(r_type, r_eph);
+        return r_type;
+      }
+
+      // A view recorded on a capability set can give no result from this
+      // member's capability, such as #read viewing trn. Then the member is
+      // each capability that a member of the viewing set gives it.
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if((start == TK_NONE) ||
+        !cap_series_replay_split(r_type, start, type_eph(type), caps, ephs,
+          &count))
+        return r_type;
+
+      ast_t* u_type = ast_from(type, TK_UNIONTYPE);
+
+      for(int i = 0; i < count; i++)
+      {
+        ast_t* member = ast_dup(type);
+        type_clear_changes(member);
+        type_set_start_cap(member, caps[i]);
+        type_set_eph(member, ephs[i]);
+        ast_append(u_type, member);
+      }
+
+      ast_free_unattached(r_type);
+
+      if(count == 1)
+      {
+        ast_t* only = ast_pop(u_type);
+        ast_free_unattached(u_type);
+        return only;
+      }
+
+      return u_type;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return ast_dup(type);
+
+      ast_t* r_type = typeparam_apply_series(unfolded, from);
+      ast_free_unattached(unfolded);
+      return r_type;
+    }
+
+    case TK_ARROW:
+    {
+      // A conversion gives a fixed capability, so after one the viewpoint no
+      // longer matters. Views alone apply on top of the viewpoint.
+      AST_GET_CHILDREN(type, left, right);
+
+      if(cap_series_has_conversion(from))
+        return typeparam_apply_series(right, from);
+
+      ast_t* r_type = ast_from(type, TK_ARROW);
+      ast_append(r_type, ast_dup(left));
+      ast_append(r_type, typeparam_apply_series(right, from));
+      return r_type;
+    }
+
+    default: {}
+  }
+
+  return ast_dup(type);
 }
 
 ast_t* typeparam_constraint(ast_t* typeparamref)
@@ -784,7 +956,6 @@ ast_t* typeparam_lower(ast_t* typeparamref)
 void typeparam_set_cap(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  AST_GET_CHILDREN(typeparamref, id, cap, eph);
   token_id chain_eph = TK_NONE;
   ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_eph);
   token_id tcap = cap_from_constraint(constraint);
@@ -793,7 +964,7 @@ void typeparam_set_cap(ast_t* typeparamref)
   // must reflect that aliasing — e.g. iso aliased becomes tag.
   cap_aliasing(&tcap, &chain_eph);
 
-  ast_setid(cap, tcap);
+  type_set_start_cap(typeparamref, tcap);
 }
 
 bool typeparam_narrow(ast_t* type, ast_t* typeparam_store)
@@ -916,6 +1087,66 @@ const char* typeparam_receiver_key(strtable_t* strtab, const char* name)
   memcpy(key, prefix, sizeof(prefix) - 1);
   memcpy(key + sizeof(prefix) - 1, name, name_size);
   return stringtab_consume(strtab, key, size);
+}
+
+bool type_has_typeparamref(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(type_has_typeparamref(child))
+      return true;
+  }
+
+  return false;
+}
+
+bool type_cap_depends_on_typeparam(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_cap_depends_on_typeparam(child))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      // An alias body names only the alias's own type parameters, so the
+      // unfolded type has a type parameter only if a type argument does.
+      if(!type_has_typeparamref(ast_childidx(type, 1)))
+        return false;
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool depends = type_cap_depends_on_typeparam(unfolded);
+      ast_free_unattached(unfolded);
+      return depends;
+    }
+
+    default: {}
+  }
+
+  return false;
 }
 
 ast_t* typeparam_resolve(ast_t* ref, ast_t* scope, strtable_t* strtab)
@@ -1066,7 +1297,16 @@ static void embed_narrowing(ast_t** astp, ast_t* scope, strtable_t* strtab)
         ((ast_t*)ast_data(current_def) != current_def))
       {
         ast_t* tpref_dup = ast_dup(type);
-        ast_t* constraint = ast_dup(ast_childidx(current_def, 1));
+        ast_t* constraint;
+
+        // The narrowed constraint describes the type argument. The value
+        // has had the reference's recorded changes since, so they apply to
+        // the constraint too.
+        if(cap_series_empty(type))
+          constraint = ast_dup(ast_childidx(current_def, 1));
+        else
+          constraint = typeparam_apply_series(ast_childidx(current_def, 1),
+            type);
 
         BUILD(isect, type,
           NODE(TK_ISECTTYPE,

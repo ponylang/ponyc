@@ -2,6 +2,8 @@
 #include "typealias.h"
 #include "../ast/ast.h"
 #include "../ast/token.h"
+#include "../ast/lexer.h"
+#include "../ast/lexint.h"
 #include "../ast/astbuild.h"
 #include "viewpoint.h"
 #include "ponyassert.h"
@@ -531,7 +533,11 @@ bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
   return false;
 }
 
-ast_t* cap_fetch(ast_t* type)
+// The capability node of a type. Its id is the type's current capability.
+// When the type has recorded changes, its first child is a CAPENTRY_START
+// entry and the changes follow it. Once a type has recorded changes, only the
+// writers in this file set the id.
+static ast_t* cap_node(ast_t* type)
 {
   switch(ast_id(type))
   {
@@ -551,13 +557,697 @@ ast_t* cap_fetch(ast_t* type)
   return NULL;
 }
 
+ast_t* type_cap_pos(ast_t* type)
+{
+  return cap_node(type);
+}
+
+int cap_set_members(token_id cap, token_id* out)
+{
+  switch(cap)
+  {
+    case TK_CAP_READ:
+      out[0] = TK_REF; out[1] = TK_VAL; out[2] = TK_BOX;
+      return 3;
+
+    case TK_CAP_SEND:
+      out[0] = TK_ISO; out[1] = TK_VAL; out[2] = TK_TAG;
+      return 3;
+
+    case TK_CAP_SHARE:
+      out[0] = TK_VAL; out[1] = TK_TAG;
+      return 2;
+
+    case TK_CAP_ALIAS:
+      out[0] = TK_REF; out[1] = TK_VAL; out[2] = TK_BOX; out[3] = TK_TAG;
+      return 4;
+
+    case TK_CAP_ANY:
+      out[0] = TK_ISO; out[1] = TK_TRN; out[2] = TK_REF; out[3] = TK_VAL;
+      out[4] = TK_BOX; out[5] = TK_TAG;
+      return 6;
+
+    case TK_NONE:
+      return 0;
+
+    default: {}
+  }
+
+  out[0] = cap;
+  return 1;
+}
+
+const char* cap_print(token_id id)
+{
+  switch(id)
+  {
+    case TK_NONE: return "";
+    case TK_ISO: return "iso";
+    case TK_TRN: return "trn";
+    case TK_REF: return "ref";
+    case TK_VAL: return "val";
+    case TK_BOX: return "box";
+    case TK_TAG: return "tag";
+    case TK_CAP_READ: return "#read";
+    case TK_CAP_SEND: return "#send";
+    case TK_CAP_SHARE: return "#share";
+    case TK_CAP_ALIAS: return "#alias";
+    case TK_CAP_ANY: return "#any";
+    case TK_EPHEMERAL: return "^";
+    case TK_ALIASED: return "!";
+    default: {}
+  }
+
+  return lexer_print(id);
+}
+
+// A recorded change is a TK_CAPENTRY child of a type's capability node, in
+// the order the changes were made, after a CAPENTRY_START entry whose result
+// field is the capability the type starts from. It is a single node, because
+// types are copied often. Its integer value holds six 16-bit fields:
+//   low  bits  0-15: the kind
+//   low  bits 16-31: the capability the change gives
+//   low  bits 32-47: the ephemerality the change gives (views only)
+//   low  bits 48-63: the first operand of the rule that made the change
+//   high bits  0-15: the second operand
+//   high bits 16-31: the ephemerality the type had before the change
+// For a view, the operands are the viewing capability and its ephemerality.
+// A recorded change is never modified after it is made.
+
+typedef enum cap_entry_field_t
+{
+  CAP_ENTRY_KIND,
+  CAP_ENTRY_RESULT,
+  CAP_ENTRY_RESULT_EPH,
+  CAP_ENTRY_OP1,
+  CAP_ENTRY_OP2,
+  CAP_ENTRY_IN_EPH
+} cap_entry_field_t;
+
+static ast_t* cap_entry_new(ast_t* pos, capentry_kind_t kind, token_id result,
+  token_id result_eph, token_id op1, token_id op2, token_id in_eph)
+{
+  uint64_t low = (uint64_t)kind | ((uint64_t)result << 16) |
+    ((uint64_t)result_eph << 32) | ((uint64_t)op1 << 48);
+  uint64_t high = (uint64_t)op2 | ((uint64_t)in_eph << 16);
+
+  ast_t* entry = ast_from_capentry(pos, low, high);
+
+  // An entry is a record, not source: mark it as past every pass, so that no
+  // pass processes it.
+  ast_pass_record(entry, pass_prev(PASS_ALL));
+  return entry;
+}
+
+static uint32_t cap_entry_field(ast_t* entry, cap_entry_field_t field)
+{
+  pony_assert(ast_id(entry) == TK_CAPENTRY);
+  lexint_t* v = ast_int(entry);
+
+  if(field <= CAP_ENTRY_OP1)
+    return (uint32_t)((v->low >> (16 * field)) & 0xFFFF);
+
+  return (uint32_t)((v->high >> (16 * (field - CAP_ENTRY_OP2))) & 0xFFFF);
+}
+
+capentry_kind_t cap_entry_kind(ast_t* entry)
+{
+  return (capentry_kind_t)cap_entry_field(entry, CAP_ENTRY_KIND);
+}
+
+static token_id cap_entry_token(ast_t* entry, cap_entry_field_t field)
+{
+  return (token_id)cap_entry_field(entry, field);
+}
+
+pony_static_assert(TK_TEST_EXTRA < 0x10000, "token ids must fit in 16 bits");
+
+static const char* const cap_entry_kind_names[] =
+{
+  "consume", "recover", "chain", "recover-outer", "constructor",
+  "unisolated", "alias", "lookup-receiver", "need", "view-upper",
+  "view-lower", "start"
+};
+
+pony_static_assert(
+  (sizeof(cap_entry_kind_names) / sizeof(cap_entry_kind_names[0])) ==
+  (CAPENTRY_START + 1), "a name for each kind of recorded change");
+
+// The CAPENTRY_START entry of a type with changes, or NULL.
+static ast_t* cap_start_entry(ast_t* type)
+{
+  ast_t* first = ast_child(cap_node(type));
+
+  if((first != NULL) && (cap_entry_kind(first) == CAPENTRY_START))
+    return first;
+
+  return NULL;
+}
+
+// The first recorded change of a type, or NULL if it has none.
+static ast_t* cap_first_change(ast_t* type)
+{
+  ast_t* first = ast_child(cap_node(type));
+
+  if((first != NULL) && (cap_entry_kind(first) == CAPENTRY_START))
+    return ast_sibling(first);
+
+  return first;
+}
+
+static bool cap_entry_is_view(ast_t* entry)
+{
+  switch(cap_entry_kind(entry))
+  {
+    case CAPENTRY_VIEW_UPPER:
+    case CAPENTRY_VIEW_LOWER:
+      return true;
+
+    default: {}
+  }
+
+  return false;
+}
+
+bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
+  token_id* out_cap, token_id* out_eph)
+{
+  token_id cap = start;
+  token_id eph = start_eph;
+  bool prev_view = false;
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    if(!cap_entry_is_view(entry))
+    {
+      // A conversion gives the same capability whatever it starts from.
+      pony_assert(!prev_view || (ast_id(type) != TK_TYPEPARAMREF));
+      cap = cap_entry_token(entry, CAP_ENTRY_RESULT);
+      eph = start_eph;
+      prev_view = false;
+      continue;
+    }
+
+    // The first view of a run reads the ephemerality the type had when the
+    // view was made. A later view reads what the view before it gave.
+    token_id r_cap = cap;
+    token_id r_eph = prev_view ? eph :
+      cap_entry_token(entry, CAP_ENTRY_IN_EPH);
+    token_id k = cap_entry_token(entry, CAP_ENTRY_OP1);
+    token_id k_eph = cap_entry_token(entry, CAP_ENTRY_OP2);
+    bool ok;
+
+    if(cap_entry_kind(entry) == CAPENTRY_VIEW_UPPER)
+      ok = cap_view_upper(k, k_eph, &r_cap, &r_eph);
+    else
+      ok = cap_view_lower(k, k_eph, &r_cap, &r_eph);
+
+    if(!ok)
+      return false;
+
+    cap = r_cap;
+    eph = r_eph;
+    prev_view = true;
+  }
+
+  *out_cap = cap;
+
+  if(out_eph != NULL)
+    *out_eph = eph;
+
+  return true;
+}
+
+bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
+  token_id* caps, token_id* ephs, int* count)
+{
+  // Each state is one capability the value can have so far, with its
+  // ephemerality. A conversion gives every state the same result. A view
+  // whose viewing capability is a set gives each state one result per member
+  // of the set, and a member that gives no result is left out.
+  token_id s_cap[CAP_SPLIT_MAX];
+  token_id s_eph[CAP_SPLIT_MAX];
+  int n = 1;
+  bool prev_view = false;
+  s_cap[0] = start;
+  s_eph[0] = start_eph;
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    if(!cap_entry_is_view(entry))
+    {
+      s_cap[0] = cap_entry_token(entry, CAP_ENTRY_RESULT);
+      s_eph[0] = start_eph;
+      n = 1;
+      prev_view = false;
+      continue;
+    }
+
+    token_id k_members[6];
+    int k_count = cap_set_members(cap_entry_token(entry, CAP_ENTRY_OP1),
+      k_members);
+    token_id k_eph = cap_entry_token(entry, CAP_ENTRY_OP2);
+    token_id n_cap[CAP_SPLIT_MAX];
+    token_id n_eph[CAP_SPLIT_MAX];
+    int m = 0;
+
+    for(int i = 0; i < n; i++)
+    {
+      for(int j = 0; j < k_count; j++)
+      {
+        token_id r_cap = s_cap[i];
+        token_id r_eph = prev_view ? s_eph[i] :
+          cap_entry_token(entry, CAP_ENTRY_IN_EPH);
+        bool ok;
+
+        if(cap_entry_kind(entry) == CAPENTRY_VIEW_UPPER)
+          ok = cap_view_upper(k_members[j], k_eph, &r_cap, &r_eph);
+        else
+          ok = cap_view_lower(k_members[j], k_eph, &r_cap, &r_eph);
+
+        if(!ok)
+          continue;
+
+        bool seen = false;
+
+        for(int l = 0; l < m; l++)
+        {
+          if((n_cap[l] == r_cap) && (n_eph[l] == r_eph))
+            seen = true;
+        }
+
+        if(!seen && (m < CAP_SPLIT_MAX))
+        {
+          n_cap[m] = r_cap;
+          n_eph[m] = r_eph;
+          m++;
+        }
+      }
+    }
+
+    if(m == 0)
+      return false;
+
+    for(int i = 0; i < m; i++)
+    {
+      s_cap[i] = n_cap[i];
+      s_eph[i] = n_eph[i];
+    }
+
+    n = m;
+    prev_view = true;
+  }
+
+  for(int i = 0; i < n; i++)
+  {
+    caps[i] = s_cap[i];
+    ephs[i] = s_eph[i];
+  }
+
+  *count = n;
+  return true;
+}
+
+// The capabilities that the starts of two references to the same type
+// parameter both allow, written into `out`, which has room for six.
+static int cap_series_shared_starts(ast_t* a, ast_t* b, token_id* out)
+{
+  token_id a_caps[6];
+  token_id b_caps[6];
+  int a_count = cap_set_members(type_start_cap(a), a_caps);
+  int b_count = cap_set_members(type_start_cap(b), b_caps);
+  int count = 0;
+
+  for(int i = 0; i < a_count; i++)
+  {
+    for(int j = 0; j < b_count; j++)
+    {
+      if(a_caps[i] == b_caps[j])
+      {
+        out[count++] = a_caps[i];
+        break;
+      }
+    }
+  }
+
+  return count;
+}
+
+// Replay a type's recorded changes from the start `k`, with the type's own
+// ephemerality after a conversion.
+static bool cap_series_replay_from(ast_t* type, token_id k, token_id* out_cap,
+  token_id* out_eph)
+{
+  return cap_series_replay(type, k, type_eph(type), out_cap, out_eph);
+}
+
+bool cap_series_has_conversion(ast_t* type)
+{
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    if(!cap_entry_is_view(entry))
+      return true;
+  }
+
+  return false;
+}
+
+bool cap_series_ends_in_view(ast_t* type)
+{
+  if(cap_first_change(type) == NULL)
+    return false;
+
+  return cap_entry_is_view(ast_childlast(cap_node(type)));
+}
+
+bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
+  token_id sub_eph, cap_series_failure_t* fail)
+{
+  token_id caps[6];
+  int count = cap_series_shared_starts(sub, super, caps);
+
+  fail->k = TK_NONE;
+
+  if(count == 0)
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id sc, se, pc, pe;
+
+    if(!cap_series_replay_from(sub, caps[i], &sc, &se) ||
+      !cap_series_replay_from(super, caps[i], &pc, &pe))
+    {
+      fail->k = caps[i];
+      fail->sub_cap = type_cap(sub);
+      fail->sub_eph = type_eph(sub);
+      fail->super_cap = type_cap(super);
+      fail->super_eph = type_eph(super);
+      return false;
+    }
+
+    if(sub_eph != TK_NONE)
+      se = sub_eph;
+
+    if(!cmp(sc, se, pc, pe))
+    {
+      fail->k = caps[i];
+      fail->sub_cap = sc;
+      fail->sub_eph = se;
+      fail->super_cap = pc;
+      fail->super_eph = pe;
+      return false;
+    }
+  }
+
+  return true;
+}
+
+bool cap_series_empty(ast_t* type)
+{
+  return cap_first_change(type) == NULL;
+}
+
+// Set the capability node's id to the type's changes replayed from its start.
+static void cap_recompute(ast_t* type)
+{
+  ast_t* start = cap_start_entry(type);
+  pony_assert((start != NULL) && (ast_sibling(start) != NULL));
+  token_id start_cap = cap_entry_token(start, CAP_ENTRY_RESULT);
+
+  // While the start isn't known, as sanitise leaves it until the passes set
+  // it again, the capability isn't known either.
+  token_id cap = TK_NONE;
+
+  // A lower view recorded on a capability set can give no result from one
+  // of its members, such as #read viewing trn. The result it recorded covers
+  // every member of the set, so the type keeps the last recorded result.
+  if((start_cap != TK_NONE) &&
+    !cap_series_replay(type, start_cap, TK_NONE, &cap, NULL))
+    cap = cap_entry_token(ast_childlast(cap_node(type)), CAP_ENTRY_RESULT);
+
+  ast_setid(cap_node(type), cap);
+}
+
+// Make sure a type that is about to get a change has its start entry.
+static void cap_ensure_start(ast_t* type)
+{
+  if(cap_start_entry(type) != NULL)
+    return;
+
+  ast_t* node = cap_node(type);
+  ast_add(node, cap_entry_new(node, CAPENTRY_START, ast_id(node), TK_NONE,
+    TK_NONE, TK_NONE, TK_NONE));
+}
+
+void cap_series_append(ast_t* dst, ast_t* src)
+{
+  ast_t* change = cap_first_change(src);
+
+  if(change == NULL)
+    return;
+
+  cap_ensure_start(dst);
+  ast_t* d = cap_node(dst);
+
+  for(; change != NULL; change = ast_sibling(change))
+    ast_append(d, ast_dup(change));
+
+  cap_recompute(dst);
+}
+
+int cap_entry_snprint(char* buf, size_t size, ast_t* entry)
+{
+  const char* kind = cap_entry_kind_names[cap_entry_kind(entry)];
+  token_id op1 = cap_entry_token(entry, CAP_ENTRY_OP1);
+  token_id op2 = cap_entry_token(entry, CAP_ENTRY_OP2);
+  token_id in_eph = cap_entry_token(entry, CAP_ENTRY_IN_EPH);
+  token_id result = cap_entry_token(entry, CAP_ENTRY_RESULT);
+
+  if(cap_entry_is_view(entry))
+  {
+    return snprintf(buf, size, "(capentry %s %s%s->_%s=%s%s)", kind,
+      cap_print(op1), cap_print(op2), cap_print(in_eph), cap_print(result),
+      cap_print(cap_entry_token(entry, CAP_ENTRY_RESULT_EPH)));
+  }
+
+  return snprintf(buf, size, "(capentry %s%s%s%s%s %s->%s)", kind,
+    (op1 != TK_NONE) ? " " : "", cap_print(op1),
+    (op2 != TK_NONE) ? " " : "", cap_print(op2),
+    cap_print(in_eph), cap_print(result));
+}
+
+void cap_entry_fprint(FILE* fp, ast_t* entry)
+{
+  char buf[128];
+  cap_entry_snprint(buf, sizeof(buf), entry);
+  fprintf(fp, "%s", buf);
+}
+
+bool cap_entry_same(ast_t* a, ast_t* b)
+{
+  pony_assert(ast_id(a) == TK_CAPENTRY);
+  pony_assert(ast_id(b) == TK_CAPENTRY);
+  return lexint_cmp(ast_int(a), ast_int(b)) == 0;
+}
+
+bool cap_series_equal(ast_t* a, ast_t* b)
+{
+  ast_t* ea = cap_first_change(a);
+  ast_t* eb = cap_first_change(b);
+
+  while((ea != NULL) && (eb != NULL))
+  {
+    if(!cap_entry_same(ea, eb))
+      return false;
+
+    ea = ast_sibling(ea);
+    eb = ast_sibling(eb);
+  }
+
+  return (ea == NULL) && (eb == NULL);
+}
+
+token_id type_cap(ast_t* type)
+{
+  return ast_id(cap_node(type));
+}
+
+token_id type_eph(ast_t* type)
+{
+  return ast_id(ast_sibling(cap_node(type)));
+}
+
+void type_set_eph(ast_t* type, token_id eph)
+{
+  ast_setid(ast_sibling(cap_node(type)), eph);
+}
+
+bool is_cap_set(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_CAP_READ:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+      return true;
+
+    default: {}
+  }
+
+  return false;
+}
+
+void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
+  token_id op1, token_id op2, token_id in_eph, ast_t* pos)
+{
+  pony_assert(pos != NULL);
+  pony_assert(ast_id(type) != TK_TYPEALIASREF);
+  pony_assert((kind != CAPENTRY_VIEW_UPPER) && (kind != CAPENTRY_VIEW_LOWER));
+
+  // A change to the capability a type already has changes nothing on a
+  // concrete type, whose start is exact, or when the result is a set, which
+  // leaves each capability in it as it is. A type parameter's start is only
+  // its constraint, which a type argument with a stronger capability
+  // satisfies, so any other change to it is recorded.
+  if(((ast_id(type) == TK_NOMINAL) || is_cap_set(result)) &&
+    (result == type_cap(type)))
+    return;
+
+  cap_ensure_start(type);
+  ast_append(cap_node(type), cap_entry_new(pos, kind, result, TK_NONE, op1,
+    op2, in_eph));
+  cap_recompute(type);
+}
+
+void type_view(ast_t* type, capentry_kind_t kind, token_id result,
+  token_id result_eph, token_id k, token_id k_eph, token_id in_eph,
+  ast_t* pos)
+{
+  pony_assert(pos != NULL);
+  pony_assert(ast_id(type) != TK_TYPEALIASREF);
+  pony_assert((kind == CAPENTRY_VIEW_UPPER) || (kind == CAPENTRY_VIEW_LOWER));
+
+  // On a concrete type, a view that changes neither the capability nor the
+  // ephemerality is the identity, so there is nothing to record. On a type
+  // parameter it can still change individual capabilities of a set.
+  if((ast_id(type) == TK_NOMINAL) && (result == type_cap(type)) &&
+    (result_eph == in_eph))
+  {
+    type_set_eph(type, result_eph);
+    return;
+  }
+
+  cap_ensure_start(type);
+  ast_append(cap_node(type), cap_entry_new(pos, kind, result, result_eph, k,
+    k_eph, in_eph));
+  cap_recompute(type);
+  type_set_eph(type, result_eph);
+}
+
+token_id type_start_cap(ast_t* type)
+{
+  ast_t* start = cap_start_entry(type);
+
+  if(start != NULL)
+    return cap_entry_token(start, CAP_ENTRY_RESULT);
+
+  return ast_id(cap_node(type));
+}
+
+void type_set_start_cap(ast_t* type, token_id cap)
+{
+  pony_assert(cap_series_empty(type) || (ast_id(type) == TK_TYPEPARAMREF));
+  ast_t* node = cap_node(type);
+  ast_t* start = cap_start_entry(type);
+
+  if(start == NULL)
+  {
+    ast_setid(node, cap);
+    return;
+  }
+
+  // A recorded entry is never modified, so the start entry is replaced.
+  ast_t* r_start = cap_entry_new(node, CAPENTRY_START, cap, TK_NONE, TK_NONE,
+    TK_NONE, TK_NONE);
+  ast_replace(&start, r_start);
+  cap_recompute(type);
+}
+
+void type_clear_changes(ast_t* type)
+{
+  pony_assert((ast_id(type) == TK_TYPEPARAMREF) ||
+    (ast_id(type) == TK_NOMINAL));
+  ast_t* node = cap_node(type);
+  token_id start = type_start_cap(type);
+
+  while(ast_child(node) != NULL)
+    ast_free(ast_pop(node));
+
+  ast_setid(node, start);
+}
+
+void type_replace_cap(ast_t* type, token_id cap)
+{
+  ast_t* node = cap_node(type);
+
+  while(ast_child(node) != NULL)
+  {
+    ast_t* entry = ast_pop(node);
+    ast_free(entry);
+  }
+
+  ast_setid(node, cap);
+}
+
+void type_normalize_caps(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      if(!cap_series_empty(type))
+        type_replace_cap(type, type_cap(type));
+      break;
+
+    case TK_CAPENTRY:
+      return;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    type_normalize_caps(child);
+}
+
+void cap_series_fingerprint(ast_t* type, void (*append)(uint32_t))
+{
+  uint32_t count = 0;
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+    count++;
+
+  append(count);
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    for(int f = CAP_ENTRY_KIND; f <= CAP_ENTRY_IN_EPH; f++)
+      append(cap_entry_field(entry, (cap_entry_field_t)f));
+  }
+}
+
 token_id cap_single(ast_t* type)
 {
-  ast_t* cap = cap_fetch(type);
-  ast_t* eph = ast_sibling(cap);
-
-  token_id tcap = ast_id(cap);
-  token_id teph = ast_id(eph);
+  token_id tcap = type_cap(type);
+  token_id teph = type_eph(type);
   cap_aliasing(&tcap, &teph);
 
   return tcap;
@@ -654,10 +1344,8 @@ static bool tuple_cap_collect(ast_t* type, bool* has_iso, bool* has_trn,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      ast_t* cap_ast = cap_fetch(type);
-      ast_t* eph_ast = ast_sibling(cap_ast);
-      token_id cap = ast_id(cap_ast);
-      token_id eph = ast_id(eph_ast);
+      token_id cap = type_cap(type);
+      token_id eph = type_eph(type);
       cap_aliasing(&cap, &eph);
 
       if(eph != TK_EPHEMERAL)
@@ -1307,27 +1995,35 @@ bool cap_mutable(token_id cap)
   }
 }
 
-static ast_t* modified_cap_single(ast_t* type, cap_mutation* mutation)
-{
-  ast_t* cap = cap_fetch(type);
-  ast_t* ephemeral = ast_sibling(cap);
+/**
+ * Reads/writes the given capability/ephemeral values
+ * and returns true if they were changed
+ */
+typedef bool cap_mutation(token_id* cap, token_id* eph);
 
-  token_id cap_token = ast_id(cap);
-  token_id eph_token = ast_id(ephemeral);
+static ast_t* modified_cap_single(ast_t* type, cap_mutation* mutation,
+  ast_t* pos)
+{
+  token_id cap_token = type_cap(type);
+  token_id eph_token = type_eph(type);
+
+  token_id old_eph = eph_token;
 
   if (mutation(&cap_token, &eph_token))
   {
     type = ast_dup(type);
-    cap = cap_fetch(type);
-    ephemeral = ast_sibling(cap);
-
-    ast_setid(cap, cap_token);
-    ast_setid(ephemeral, eph_token);
+    type_convert(type, CAPENTRY_UNISOLATED, cap_token, TK_NONE, TK_NONE,
+      old_eph, pos);
+    type_set_eph(type, eph_token);
   }
   return type;
 }
 
-ast_t* modified_cap(ast_t* type, cap_mutation* mutation)
+/**
+ * Returns a type whose outermost capabilities `mutation` changed, recording
+ * each change as unisolated. For an arrow, both sides change.
+ */
+static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
 {
   token_id id = ast_id(type);
   switch(id)
@@ -1341,7 +2037,7 @@ ast_t* modified_cap(ast_t* type, cap_mutation* mutation)
 
       while(child != NULL)
       {
-        ast_append(r_type, modified_cap(child, mutation));
+        ast_append(r_type, modified_cap(child, mutation, pos));
         child = ast_sibling(child);
       }
 
@@ -1350,7 +2046,7 @@ ast_t* modified_cap(ast_t* type, cap_mutation* mutation)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return modified_cap_single(type, mutation);
+      return modified_cap_single(type, mutation, pos);
 
     case TK_TYPEALIASREF:
     {
@@ -1359,7 +2055,7 @@ ast_t* modified_cap(ast_t* type, cap_mutation* mutation)
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = modified_cap(unfolded, mutation);
+      ast_t* result = modified_cap(unfolded, mutation, pos);
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -1373,8 +2069,8 @@ ast_t* modified_cap(ast_t* type, cap_mutation* mutation)
       // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
 
-      ast_t* new_left = modified_cap(left, mutation);
-      ast_t* new_right = modified_cap(right, mutation);
+      ast_t* new_left = modified_cap(left, mutation, pos);
+      ast_t* new_right = modified_cap(right, mutation, pos);
 
       if (new_left != left || new_right != right)
       {
@@ -1457,7 +2153,7 @@ token_id unisolated_cap(token_id cap, token_id eph)
   return cap;
 }
 
-ast_t* unisolated(ast_t* type)
+ast_t* unisolated(ast_t* type, ast_t* pos)
 {
-  return modified_cap(type, unisolated_mod);
+  return modified_cap(type, unisolated_mod, pos);
 }

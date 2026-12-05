@@ -29,7 +29,10 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
 // This method (recursively) replaces occurences of iso and trn in `receiver` by
 // ref. If a modification was required then a copy is returned, otherwise the
 // original pointer is.
-static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, pass_opt_t* opt) {
+// `from` is the expression that looks the method up. The recorded change keeps
+// its position, or the receiver's when there is no such expression.
+static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
+  pass_opt_t* opt) {
   switch (ast_id(receiver))
   {
     case TK_NOMINAL:
@@ -38,7 +41,8 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, pass_opt_t* opt)
       {
         case TK_TRN:
         case TK_ISO:
-          return set_cap_and_ephemeral(receiver, TK_REF, TK_NONE);
+          return convert_cap_and_ephemeral(receiver, TK_REF, TK_NONE,
+            CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver);
 
         default:
           return receiver;
@@ -51,7 +55,7 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, pass_opt_t* opt)
       if(unfolded == NULL)
         return receiver;
 
-      ast_t* result = downcast_iso_trn_receiver_to_ref(unfolded, opt);
+      ast_t* result = downcast_iso_trn_receiver_to_ref(unfolded, from, opt);
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -63,7 +67,8 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, pass_opt_t* opt)
     {
       AST_GET_CHILDREN(receiver, left, right);
 
-      ast_t* downcasted_right = downcast_iso_trn_receiver_to_ref(right, opt);
+      ast_t* downcasted_right = downcast_iso_trn_receiver_to_ref(right, from,
+        opt);
       if(right != downcasted_right)
         return viewpoint_type(left, downcasted_right, opt);
       else
@@ -688,7 +693,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
 
   ast_t* orig_initial = orig;
   if(ast_id(find) == TK_FUN && ast_id(ast_child(find)) == TK_BOX)
-    orig = downcast_iso_trn_receiver_to_ref(orig, opt);
+    orig = downcast_iso_trn_receiver_to_ref(orig, from, opt);
 
   deferred_reification_t* reified = deferred_reify_new(find, typeparams,
     typeargs, orig);
@@ -735,7 +740,8 @@ static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
     if(ast_id(result->ast) == TK_FUN &&
       ast_id(ast_child(result->ast)) == TK_BOX)
     {
-      ast_t* downcast = downcast_iso_trn_receiver_to_ref(thistype, opt);
+      ast_t* downcast = downcast_iso_trn_receiver_to_ref(thistype, from,
+        opt);
       if(downcast != thistype)
         ast_free(thistype);
       thistype = downcast;

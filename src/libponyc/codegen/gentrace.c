@@ -680,16 +680,16 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
 
-  ast_t* cap = cap_fetch(type);
-  token_id orig_cap = ast_id(cap);
+  // This probe runs after reachability, on a copy that only it uses, so it
+  // replaces the capability rather than recording changes.
+  token_id orig_cap = type_cap(type);
+  type_replace_cap(type, orig_cap);
 
   // Ephemerality applies only to sender-side ownership transfer. Including it
   // in receiver-side matching can produce different trace operations on each
   // side.
-  ast_t* eph = ast_sibling(cap);
-  token_id orig_eph = ast_id(eph);
-  if(orig_eph == TK_EPHEMERAL)
-    ast_setid(eph, TK_NONE);
+  if(type_eph(type) == TK_EPHEMERAL)
+    type_set_eph(type, TK_NONE);
 
   // We can have a non-sendable rcap if we're tracing a field in a type's trace
   // function. In this case we must always recurse and we have to trace the
@@ -705,18 +705,18 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
     if(is_matchtype(orig, match_type, NULL, opt) == MATCHTYPE_ACCEPT)
       return PONY_TRACE_MUTABLE;
 
-    ast_setid(cap, TK_VAL);
+    type_replace_cap(type, TK_VAL);
   }
 
-  if(ast_id(cap) == TK_VAL)
+  if(type_cap(type) == TK_VAL)
   {
     if(is_matchtype(orig, match_type, NULL, opt) == MATCHTYPE_ACCEPT)
       return PONY_TRACE_IMMUTABLE;
 
-    ast_setid(cap, TK_TAG);
+    type_replace_cap(type, TK_TAG);
   }
 
-  pony_assert(ast_id(cap) == TK_TAG);
+  pony_assert(type_cap(type) == TK_TAG);
 
   if(is_matchtype(orig, match_type, NULL, opt) == MATCHTYPE_ACCEPT)
     return PONY_TRACE_OPAQUE;
@@ -1081,11 +1081,9 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
   }
 
   ast_t* dst_type = ast_dup(type);
-  ast_t* dst_cap_ast = cap_fetch(dst_type);
-  ast_setid(dst_cap_ast, dst_cap);
-  ast_t* dst_eph = ast_sibling(dst_cap_ast);
-  if(ast_id(dst_eph) == TK_EPHEMERAL)
-    ast_setid(dst_eph, TK_NONE);
+  type_replace_cap(dst_type, dst_cap);
+  if(type_eph(dst_type) == TK_EPHEMERAL)
+    type_set_eph(dst_type, TK_NONE);
 
   // We aren't always this type. We need to check dynamically.
   LLVMBasicBlockRef is_false = codegen_block(c, "");

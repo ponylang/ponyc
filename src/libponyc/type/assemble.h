@@ -3,6 +3,7 @@
 
 #include <platform.h>
 #include "../ast/ast.h"
+#include "cap.h"
 #include "../pass/pass.h"
 
 PONY_EXTERN_C_BEGIN
@@ -72,9 +73,37 @@ ast_t* type_for_this(pass_opt_t* opt, ast_t* ast, token_id cap,
 ast_t* type_for_fun(ast_t* ast);
 
 /**
- * Force the cap and ephemeral to the given value.
+ * Return a copy of a type whose capability is changed to `cap` and whose
+ * ephemerality is `ephemeral`. Use this for a change to a value's capability:
+ * the change is recorded as an entry of `kind`, positioned at `pos`, the
+ * expression that makes it. `kind` is CAPENTRY_RECOVER_OUTER,
+ * CAPENTRY_LOOKUP_RECEIVER, or CAPENTRY_NEED for the type a check requires,
+ * such as a method's receiver type. Only CAPENTRY_NEED applies to a type alias
+ * reference, where `cap` replaces the start capability. A capability of
+ * TK_NONE leaves the capability as it is.
  */
-ast_t* set_cap_and_ephemeral(ast_t* type, token_id cap, token_id ephemeral);
+ast_t* convert_cap_and_ephemeral(ast_t* type, token_id cap,
+  token_id ephemeral, capentry_kind_t kind, ast_t* pos);
+
+/**
+ * Return a copy of a type that starts from `cap`, with ephemerality
+ * `ephemeral`. Use this when the result states where a type starts rather
+ * than a change to a value, such as a type built from a definition. A
+ * nominal type must have no recorded changes. A type parameter reference
+ * keeps its changes, which are replayed from the new start. For a type
+ * argument that is no particular value, such as the replacement in a case
+ * split, also discard the changes with type_clear_changes.
+ */
+ast_t* set_start_cap_and_ephemeral(ast_t* type, token_id cap,
+  token_id ephemeral);
+
+/**
+ * Return a copy of a type whose capability is `cap`, with its recorded
+ * changes discarded, and whose ephemerality is `ephemeral`. Call this only once
+ * type checking is complete.
+ */
+ast_t* replace_cap_and_ephemeral(ast_t* type, token_id cap,
+  token_id ephemeral);
 
 PONY_EXTERN_C_END
 

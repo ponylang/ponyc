@@ -575,7 +575,7 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
   for(ast_t* param = ast_child(params); param != NULL; param = ast_sibling(param))
   {
     ast_t* p_type = ast_type(param);
-    if(consume_type(p_type, TK_NONE, false, opt) == NULL)
+    if(consume_type(p_type, TK_NONE, false, NULL, opt) == NULL)
     {
       ast_error(opt->check.errors, p_type, "illegal type for parameter");
       return false;
@@ -701,10 +701,11 @@ static bool guards_same_typeparamref(ast_t* a, ast_t* b)
   switch(typeparam_method_refs_compare(a, b))
   {
     case TYPEPARAM_MATCH_SAME:
-      // A method type parameter cannot carry a type-alias capability override
-      // in a guard subject, and its root constraint may still reference a
-      // guard-narrowed class parameter, so compare ephemerality only.
-      return ast_id(ast_childidx(a, 2)) == ast_id(ast_childidx(b, 2));
+      // The root constraint may still reference a guard-narrowed class
+      // parameter, so the start capabilities are not compared. The recorded
+      // changes are compared, because two references with different changes
+      // can have different capabilities from the same start.
+      return (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
 
     case TYPEPARAM_MATCH_DIFFERENT:
       return false;
@@ -718,8 +719,8 @@ static bool guards_same_typeparamref(ast_t* a, ast_t* b)
       // cap_aliasing collapses (box, !) to (box, NONE), which would conflate
       // A! with A when A: Any box instantiates with Foo trn.
       return (root_a != NULL) && (root_a == root_b) &&
-        (ast_id(ast_childidx(a, 1)) == ast_id(ast_childidx(b, 1))) &&
-        (ast_id(ast_childidx(a, 2)) == ast_id(ast_childidx(b, 2)));
+        (type_start_cap(a) == type_start_cap(b)) &&
+        (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
     }
   }
 
@@ -748,8 +749,7 @@ static bool guard_assume_ast_equal(ast_t* a, ast_t* b)
       if((ast_data(a) == NULL) || (ast_data(a) != ast_data(b)))
         return false;
 
-      if((ast_id(ast_childidx(a, 3)) != ast_id(ast_childidx(b, 3))) ||
-        (ast_id(ast_childidx(a, 4)) != ast_id(ast_childidx(b, 4))))
+      if((type_cap(a) != type_cap(b)) || (type_eph(a) != type_eph(b)))
         return false;
 
       return guard_assume_ast_equal(ast_childidx(a, 2), ast_childidx(b, 2));
@@ -760,8 +760,8 @@ static bool guard_assume_ast_equal(ast_t* a, ast_t* b)
       if((ast_data(a) == NULL) || (ast_data(a) != ast_data(b)))
         return false;
 
-      if((ast_id(ast_childidx(a, 2)) != ast_id(ast_childidx(b, 2))) ||
-        (ast_id(ast_childidx(a, 3)) != ast_id(ast_childidx(b, 3))))
+      if((type_start_cap(a) != type_start_cap(b)) ||
+        (type_eph(a) != type_eph(b)))
         return false;
 
       return guard_assume_ast_equal(ast_childidx(a, 1), ast_childidx(b, 1));
@@ -1238,10 +1238,10 @@ static bool guards_same_subtype_stripped(ast_t* a, ast_t* b, pass_opt_t* opt,
       if((ast_data(a) == NULL) || (ast_data(a) != ast_data(b)))
         return false;
 
-      token_id cap_a = ast_id(ast_childidx(a, 3));
-      token_id eph_a = ast_id(ast_childidx(a, 4));
-      token_id cap_b = ast_id(ast_childidx(b, 3));
-      token_id eph_b = ast_id(ast_childidx(b, 4));
+      token_id cap_a = type_cap(a);
+      token_id eph_a = type_eph(a);
+      token_id cap_b = type_cap(b);
+      token_id eph_b = type_eph(b);
 
       if(!is_cap_sub_cap_constraint(cap_a, eph_a, cap_b, eph_b) ||
         !is_cap_sub_cap_constraint(cap_b, eph_b, cap_a, eph_a))

@@ -136,7 +136,7 @@ double token_float(token_t* token)
 lexint_t* token_int(token_t* token)
 {
   pony_assert(token != NULL);
-  pony_assert(token->id == TK_INT);
+  pony_assert((token->id == TK_INT) || (token->id == TK_CAPENTRY));
   return &token->integer;
 }
 
@@ -355,7 +355,7 @@ void token_set_float(token_t* token, double value)
 void token_set_int(token_t* token, lexint_t* value)
 {
   pony_assert(token != NULL);
-  pony_assert(token->id == TK_INT);
+  pony_assert((token->id == TK_INT) || (token->id == TK_CAPENTRY));
 #ifndef PONY_NDEBUG
   pony_assert(!token->frozen);
 #endif

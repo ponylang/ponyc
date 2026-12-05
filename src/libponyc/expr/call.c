@@ -425,11 +425,11 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
       return false;
 
     errorframe_t info = NULL;
-    ast_t* wp_type = consume_type(p_type, TK_NONE, false, opt);
+    ast_t* wp_type = consume_type(p_type, TK_NONE, false, NULL, opt);
     if((wp_type != NULL) && check_auto_recover_newref(wp_type, arg, opt))
     {
-      token_id arg_cap = ast_id(cap_fetch(wp_type));
-      ast_t* recovered_arg_type = recover_type(arg_type, arg_cap, opt);
+      token_id arg_cap = type_cap(wp_type);
+      ast_t* recovered_arg_type = recover_type(arg_type, arg_cap, arg, opt);
       if (recovered_arg_type)
         arg_type = recovered_arg_type;
     }
@@ -579,7 +579,8 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
   if(is_typecheck_error(r_type))
     return false;
 
-  ast_t* t_type = set_cap_and_ephemeral(r_type, ast_id(cap), TK_EPHEMERAL);
+  ast_t* t_type = convert_cap_and_ephemeral(r_type, ast_id(cap), TK_EPHEMERAL,
+    CAPENTRY_NEED, lhs);
   ast_t* a_type;
 
   // If we can recover the receiver, we don't alias it here.
@@ -605,7 +606,7 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
 
   if(can_recover && cap_recover)
   {
-    a_type = unisolated(r_type);
+    a_type = unisolated(r_type, ast);
     if(recovered != NULL)
       *recovered = true;
   }
@@ -659,10 +660,8 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
       pony_assert(iso != NULL);
       token_id iso_id = ast_id(iso);
 
-      ast_t* t_cap = cap_fetch(t_type);
-      pony_assert(t_cap != NULL);
-
-      if (ast_id(t_cap) == TK_REF && (iso_id == TK_BOX || iso_id == TK_VAL || iso_id == TK_TAG))
+      if (type_cap(t_type) == TK_REF &&
+        (iso_id == TK_BOX || iso_id == TK_VAL || iso_id == TK_TAG))
       {
         ast_error_frame(&frame, iso, "you are trying to change state in a %s function; this would be possible in a ref function", lexer_print(iso_id));
       }
@@ -1008,7 +1007,8 @@ static token_id partial_application_cap(pass_opt_t* opt, ast_t* ftype,
   {
     type = ast_type(receiver);
     view_type = viewpoint_type(ast_from(type, TK_BOX), type, opt);
-    need_type = set_cap_and_ephemeral(type, ast_id(cap), TK_NONE);
+    need_type = convert_cap_and_ephemeral(type, ast_id(cap), TK_NONE,
+      CAPENTRY_NEED, receiver);
 
     ok = is_subtype(view_type, need_type, NULL, opt);
     ast_free_unattached(view_type);
@@ -1460,7 +1460,7 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     ast_t* f_type = ast_type(lhs);
     token_id f_cap = ast_id(ast_child(f_type));
 
-    ast_t* c_type = chain_type(r_type, f_cap, recovered, opt);
+    ast_t* c_type = chain_type(r_type, f_cap, recovered, ast, opt);
     ast_settype(ast, c_type);
   } else {
     ast_settype(ast, r_type);
