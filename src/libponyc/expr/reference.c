@@ -288,6 +288,8 @@ static bool receiver_can_be_tag(pass_opt_t* opt, ast_t* type)
       upper = next;
     }
 
+    // A union or intersection upper bound counts as readable: field lookup
+    // already rejects a receiver of either kind.
     if(upper == NULL)
       can_be_tag = true;
     else if(((ast_id(upper) == TK_NOMINAL) ||
