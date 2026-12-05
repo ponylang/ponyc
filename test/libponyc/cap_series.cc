@@ -1219,15 +1219,59 @@ TEST_F(CapSeriesTest, RecoverReadsOuterRecursiveAlias)
   TEST_COMPILE(src);
 }
 
-// A type parameter in a nominal type's type arguments doesn't give the
-// type's capability, so these behave as they do with a concrete argument.
-TEST_F(CapSeriesTest, ConsumeViewOfNominalWithTypeParamArg)
+// ponylang/ponyc#7123: a consume checks the capability the viewpoint gives,
+// whatever is on its right side. In a box method, this->B[Q] iso is a tag.
+TEST_F(CapSeriesTest, ConsumeViewOfNominalWithTypeParamArgRejected)
 {
   const char* src =
     "class B[Z]\n"
     "class G[Q]\n"
     "  fun box f(x: this->B[Q] iso) =>\n"
     "    let y = consume val x\n";
+
+  TEST_ERRORS_1(src, "can't consume to this capability");
+}
+
+TEST_F(CapSeriesTest, ConsumeConcreteViewRejected)
+{
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "  fun box f(y: this->A iso): A val => consume val y\n"
+    "  fun box g(y: this->A trn): A val => consume val y\n";
+
+  TEST_ERRORS_2(src, "can't consume to this capability",
+    "can't consume to this capability");
+}
+
+TEST_F(CapSeriesTest, ConsumeTypeParamViewOfConcreteRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: Any #read](y: X->A iso): A val => consume val y\n";
+
+  TEST_ERRORS_1(src, "can't consume to this capability");
+}
+
+TEST_F(CapSeriesTest, RecoverConcreteViewRejected)
+{
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "  fun box f(y: this->A iso): A val => recover val consume y end\n";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(CapSeriesTest, ConsumeConcreteViewToItsBoundAllowed)
+{
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "  fun box f(y: this->A ref): A box => consume box y\n"
+    "  fun box g(y: this->A iso): A tag => consume tag y\n"
+    "  fun box h(y: this->A val): A val => recover val consume y end\n";
 
   TEST_COMPILE(src);
 }
