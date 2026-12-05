@@ -2196,6 +2196,72 @@ TEST_F(SugarTest, IfdefElseConditionAlwaysTrue)
 }
 
 
+TEST_F(SugarTest, IfdefRiscvAndX86NeverTrue)
+{
+  const char* short_form =
+    "class Foo\n"
+    "  var create: U32\n"
+    "  fun f() =>\n"
+    "    ifdef riscv and x86 then\n"
+    "      3\n"
+    "    end";
+
+  const char* errs[] = {"ifdef condition will never be true", NULL};
+  DO(test_expected_errors(short_form, "sugar", errs));
+}
+
+
+// The expr pass turns an ifdef into an if whose condition is true or false.
+// Return the id of that condition for the first if in the tree.
+static token_id resolved_ifdef_condition(ast_t* ast)
+{
+  if(ast_id(ast) == TK_IF)
+    return ast_id(ast_child(ast_child(ast)));
+
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child))
+  {
+    token_id id = resolved_ifdef_condition(child);
+
+    if(id != TK_NONE)
+      return id;
+  }
+
+  return TK_NONE;
+}
+
+
+TEST_F(SugarTest, IfdefRiscvOnRiscvTarget)
+{
+  // TearDown disposes opt.triple, which LLVM allocates.
+  LLVMDisposeMessage(opt.triple);
+  opt.triple = LLVMCreateMessage("riscv64-unknown-linux-gnu");
+
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef riscv then None end";
+
+  DO(test_compile(src, "expr"));
+  ASSERT_EQ(TK_TRUE, resolved_ifdef_condition(module));
+}
+
+
+TEST_F(SugarTest, IfdefRiscvOnOtherTarget)
+{
+  LLVMDisposeMessage(opt.triple);
+  opt.triple = LLVMCreateMessage("x86_64-unknown-linux-gnu");
+
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef riscv then None end";
+
+  DO(test_compile(src, "expr"));
+  ASSERT_EQ(TK_FALSE, resolved_ifdef_condition(module));
+}
+
+
 TEST_F(SugarTest, NestedIfdefElseConditionNeverTrue)
 {
   const char* short_form =
