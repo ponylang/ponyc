@@ -289,3 +289,90 @@ TEST_F(ChainTest, Chain_OnLiteralExpression)
 
   TEST_ERRORS_1(src, "can't do method chaining on a literal number");
 }
+
+// ponylang/ponyc#7013: an aliased receiver, such as `y` in `let y = x`,
+// aliases as itself, so chaining keeps its type.
+TEST_F(ChainTest, Chain_AliasedReceiver)
+{
+  const char* src =
+    "class A\n"
+    "  fun box f() => None\n"
+    "  fun tag t() => None\n"
+    "  fun iso h(): A iso^ => consume this\n"
+    "type AT is A trn\n"
+    "interface I\n"
+    "  fun tag t()\n"
+    "primitive P\n"
+    "  fun a(x: A trn) =>\n"
+    "    let y = x\n"
+    "    let z: A box = y.>f()\n"
+    "  fun b(x: A iso) =>\n"
+    "    let y = x\n"
+    "    let z: A tag = y.>t()\n"
+    "  fun c[T: I #send](x: T) =>\n"
+    "    let y = x\n"
+    "    y.>t()\n"
+    "  fun d(x: A iso) => (consume x).>h().>t()\n"
+    "  fun e(x: AT) =>\n"
+    "    let y = x\n"
+    "    y.>f()\n";
+
+  TEST_COMPILE(src);
+}
+
+// A box method on a trn receiver can be called without recovering it, and
+// the chain gives the receiver, which is still a trn.
+TEST_F(ChainTest, Chain_TrnBoxMethodNotRecovered)
+{
+  const char* src =
+    "class A\n"
+    "  fun box g(o: A ref) => None\n"
+    "primitive P\n"
+    "  fun a(x: A trn, r: A ref) =>\n"
+    "    let z: A box = x.>g(r)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_TrnBoxMethodNotRecoveredIsNotASecondTrn)
+{
+  const char* src =
+    "class A\n"
+    "  fun box g(o: A ref) => None\n"
+    "primitive P\n"
+    "  fun a(x: A trn, r: A ref) =>\n"
+    "    let z: A trn = x.>g(r)\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(ChainTest, Chain_AliasedReceiverIsNotUnique)
+{
+  const char* src =
+    "class A\n"
+    "  fun tag t() => None\n"
+    "  fun iso h(): A iso^ => consume this\n"
+    "primitive P\n"
+    "  fun d(x: A iso) =>\n"
+    "    let z: A iso = (consume x).>h().>t()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+// A member of an intersection can be iso or trn while another member allows
+// the call without recovering it. The chain keeps the whole type.
+TEST_F(ChainTest, Chain_IntersectionReceiverNotRecovered)
+{
+  const char* src =
+    "class A\n"
+    "  fun box g(o: A ref) => None\n"
+    "  fun ref f(o: A ref) => None\n"
+    "primitive P\n"
+    "  fun a(x: (A iso & A box), r: A ref) =>\n"
+    "    x.>g(r)\n"
+    "  fun b(x: (A iso! & A ref), r: A ref) =>\n"
+    "    let z: (A iso! & A ref) = x.>f(r)\n";
+
+  TEST_COMPILE(src);
+}
+

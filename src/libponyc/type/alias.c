@@ -676,13 +676,11 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool recovered_call,
         default: {}
       }
 
-      if(type_eph(type) == TK_NONE)
-      {
-        pony_assert(recovered_call || (fun_cap == TK_TAG));
-        // If the receiver isn't ephemeral, we recovered the call and the type
-        // stays the same.
+      // A chain gives back its receiver. A receiver that isn't ephemeral
+      // wasn't consumed, so the expression already had its type, and an
+      // aliased receiver aliases as itself.
+      if(type_eph(type) != TK_EPHEMERAL)
         return ast_dup(type);
-      }
 
       pony_assert(type_eph(type) == TK_EPHEMERAL);
 
