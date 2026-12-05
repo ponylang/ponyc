@@ -620,15 +620,21 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
     ast_error_frame(&frame, ast,
       "receiver type is not a subtype of target type");
 
-    switch (ast_id(a_type)) { // provide better information if the refcap is `this->*`
-      case TK_ARROW:
-        ast_error_frame(&frame, ast_child(lhs),
-          "receiver type: %s (which becomes '%s' in this context)", ast_print_type(a_type, opt->strtab), ast_print_type(viewpoint_upper(a_type, opt), opt->strtab));
-        break;
+    // An arrow type's upper bound shows what it becomes in this context.
+    // An arrow whose left side can be tag has no upper bound.
+    ast_t* upper = (ast_id(a_type) == TK_ARROW) ?
+      viewpoint_upper(a_type, opt) : NULL;
 
-      default:
-        ast_error_frame(&frame, ast_child(lhs),
-          "receiver type: %s", ast_print_type(a_type, opt->strtab));
+    if(upper != NULL)
+    {
+      ast_error_frame(&frame, ast_child(lhs),
+        "receiver type: %s (which becomes '%s' in this context)",
+        ast_print_type(a_type, opt->strtab),
+        ast_print_type(upper, opt->strtab));
+      ast_free_unattached(upper);
+    } else {
+      ast_error_frame(&frame, ast_child(lhs),
+        "receiver type: %s", ast_print_type(a_type, opt->strtab));
     }
 
     ast_error_frame(&frame, cap,
