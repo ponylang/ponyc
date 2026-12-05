@@ -706,6 +706,23 @@ TEST_F(GenMutateCodegenTest, AddRecordsMutant)
 }
 
 
+TEST_F(GenMutateCodegenTest, AddOnAliasReceiverRecordsMutant)
+{
+  // An operator whose receiver type is an alias of a number is inlined like
+  // the number's own operator, so it is a mutation site.
+  const char* src =
+    "type MyU is U64\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: MyU = 3\n"
+    "    let x = y + U64(5)\n";
+
+  opt.mutate = true;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_TRUE(has_mutant_at_line("", 5, "aor", "add", "sub"));
+}
+
 TEST_F(GenMutateCodegenTest, SubRecordsMutant)
 {
   const char* src =

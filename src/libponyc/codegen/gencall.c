@@ -164,6 +164,17 @@ static inline_call_t inline_call(pass_opt_t* opt,
   AST_GET_CHILDREN(postfix, receiver, method);
   ast_t* receiver_type = deferred_reify(reify, ast_type(receiver), opt);
 
+  if(ast_id(receiver_type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(receiver_type);
+
+    if(unfolded != NULL)
+    {
+      ast_free_unattached(receiver_type);
+      receiver_type = unfolded;
+    }
+  }
+
   const char* name = NULL;
 
   if(ast_id(receiver_type) == TK_NOMINAL)

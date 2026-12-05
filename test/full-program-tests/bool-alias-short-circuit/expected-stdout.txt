@@ -1,0 +1,11 @@
+and false
+or true
+chained alias and false
+right side ran
+deciding right and true
+right side ran
+deciding right or true
+right side ran
+chained alias or true
+type argument and false
+left first true

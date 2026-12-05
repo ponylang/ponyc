@@ -1,0 +1,9 @@
+div -3
+rem -1
+lt true
+shr -4
+unsigned div 83
+unsigned shr 125
+gt true
+mul 3
+left first 2
