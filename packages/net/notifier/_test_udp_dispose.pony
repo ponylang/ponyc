@@ -7,6 +7,7 @@ class \nodoc\ iso _TestNotifierUDPDispose is UnitTest
   fires.
   """
   fun name(): String => "net/notifier/UDPDispose"
+  fun exclusion_group(): String => "net/udp"
 
   fun apply(h: TestHelper) =>
     h.expect_action("bound")

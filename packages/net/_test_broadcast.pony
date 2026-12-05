@@ -13,6 +13,7 @@ class \nodoc\ iso _TestBroadcast is UnitTest
   with a log message.
   """
   fun name(): String => "net/Broadcast"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)
@@ -141,6 +142,7 @@ class \nodoc\ iso _TestBroadcastReceive is UnitTest
   to a vacuous pass if the datagram is not delivered.
   """
   fun name(): String => "net/BroadcastReceive"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)

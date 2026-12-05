@@ -131,6 +131,7 @@ class \nodoc\ iso _TestUDPOversizedDatagramTruncated is UnitTest
   first 64 bytes.
   """
   fun name(): String => "net/UDPOversizedDatagramTruncated"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)
@@ -159,6 +160,7 @@ class \nodoc\ iso _TestUDPUndersizedDatagramDelivered is UnitTest
   no trailing buffer bytes. Buffer 64, payload 20: delivered is all 20 bytes.
   """
   fun name(): String => "net/UDPUndersizedDatagramDelivered"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)
@@ -188,6 +190,7 @@ class \nodoc\ iso _TestUDPEmptyDatagramDelivered is UnitTest
   contract that a 0-byte read means empty datagram, not peer close.
   """
   fun name(): String => "net/UDPEmptyDatagramDelivered"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)
@@ -218,6 +221,7 @@ class \nodoc\ iso _TestUDPSmallReadBufferTruncates is UnitTest
   delivered as its first byte only.
   """
   fun name(): String => "net/UDPSmallReadBufferTruncates"
+  fun exclusion_group(): String => "net/udp"
 
   fun ref apply(h: TestHelper) =>
     h.long_test(30_000_000_000)

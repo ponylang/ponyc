@@ -7,6 +7,7 @@ class \nodoc\ iso _TestConnectedUDPEcho is UnitTest
   source address).
   """
   fun name(): String => "net/ConnectedUDPEcho"
+  fun exclusion_group(): String => "net/udp"
 
   fun apply(h: TestHelper) =>
     h.long_test(5_000_000_000)
@@ -98,6 +99,7 @@ class \nodoc\ iso _TestConnectedUDPRemoteAddress is UnitTest
   After connecting, `remote_address` returns the peer's address.
   """
   fun name(): String => "net/ConnectedUDPRemoteAddress"
+  fun exclusion_group(): String => "net/udp"
 
   fun apply(h: TestHelper) =>
     h.long_test(5_000_000_000)
@@ -182,6 +184,7 @@ class \nodoc\ iso _TestConnectedUDPConnectFailure is UnitTest
   Connecting to an unresolvable host fires `_on_connect_failure`.
   """
   fun name(): String => "net/ConnectedUDPConnectFailure"
+  fun exclusion_group(): String => "net/udp"
 
   fun apply(h: TestHelper) =>
     h.long_test(5_000_000_000)
