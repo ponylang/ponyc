@@ -417,10 +417,9 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
       AST_GET_CHILDREN(type, left, right);
 
       // The value's capability is what the viewpoint gives, not the right
-      // side's. With a type parameter on the right, a capability can only be
-      // consumed to if the viewpoint's upper bound allows it.
-      if((cap != TK_NONE) && (cap != TK_ALIASED) &&
-        type_cap_depends_on_typeparam(right))
+      // side's, so a capability can only be consumed to if the viewpoint's
+      // upper bound allows it.
+      if((cap != TK_NONE) && (cap != TK_ALIASED))
       {
         ast_t* upper = viewpoint_upper(type, opt);
 
@@ -555,33 +554,30 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       AST_GET_CHILDREN(type, left, right);
 
       // The value's capability is what the viewpoint gives, not the right
-      // side's. When a type parameter gives it, the value can only be
-      // recovered if the viewpoint's upper bound can be.
-      if(type_cap_depends_on_typeparam(right))
-      {
-        ast_t* upper = viewpoint_upper(type, opt);
+      // side's, so the value can only be recovered if the viewpoint's upper
+      // bound can be.
+      ast_t* upper = viewpoint_upper(type, opt);
 
-        if(upper == NULL)
-          return NULL;
+      if(upper == NULL)
+        return NULL;
 
-        // Only the bound's capability matters here. Replace its recorded
-        // changes with the capability they give, so the call below doesn't
-        // record a conversion after a view, which a type parameter reference
-        // can't hold.
-        type_normalize_caps(upper);
-        recovery_t state = (tuple_elem_recover != NULL) ?
-          *tuple_elem_recover : RECOVERY_NONE;
-        ast_t* r_upper = recover_type_inner(upper, cap, pos, opt,
-          (tuple_elem_recover != NULL) ? &state : NULL);
+      // Only the bound's capability matters here. Replace its recorded
+      // changes with the capability they give, so the call below doesn't
+      // record a conversion after a view, which a type parameter reference
+      // can't hold.
+      type_normalize_caps(upper);
+      recovery_t state = (tuple_elem_recover != NULL) ?
+        *tuple_elem_recover : RECOVERY_NONE;
+      ast_t* r_upper = recover_type_inner(upper, cap, pos, opt,
+        (tuple_elem_recover != NULL) ? &state : NULL);
 
-        if((r_upper != NULL) && (r_upper != upper))
-          ast_free_unattached(r_upper);
+      if((r_upper != NULL) && (r_upper != upper))
+        ast_free_unattached(r_upper);
 
-        ast_free_unattached(upper);
+      ast_free_unattached(upper);
 
-        if(r_upper == NULL)
-          return NULL;
-      }
+      if(r_upper == NULL)
+        return NULL;
 
       ast_t* r_right = recover_type_inner(right, cap, pos, opt,
         tuple_elem_recover);
