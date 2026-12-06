@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix capability changes lost on values of a type parameter's type ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 - Fix `DoNotOptimise.observe` not keeping writes ([PR #7099](https://github.com/ponylang/ponyc/pull/7099))
 - Fix ponyc merging runtime bitcode built for another target ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
 - Fix macOS programs built for a darwin target triple ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
@@ -182,7 +183,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when assigning a type-parameter field read through a receiver that isn't `ref` ([PR #7217](https://github.com/ponylang/ponyc/pull/7217))
 - Fix bare types being accepted as union or intersection types ([PR #7218](https://github.com/ponylang/ponyc/pull/7218))
 - Fix `break` and `continue` in a loop's condition ([PR #7233](https://github.com/ponylang/ponyc/pull/7233))
-- Fix capability changes lost on values of a type parameter's type ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 
 ### Added
 
@@ -195,6 +195,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Check generic code against every capability a type parameter's value can have ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 - Make a local in an object literal's field initialiser or a lambda's capture value visible only there ([PR #7029](https://github.com/ponylang/ponyc/pull/7029))
 - Directory.remove resolves its target by the text of the path ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - FilePath.remove and Directory.remove stop 128 levels down ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
@@ -227,7 +228,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Update to LLVM 23.1.7 ([PR #7083](https://github.com/ponylang/ponyc/pull/7083))
 - Build LLVM from a source archive ([PR #7106](https://github.com/ponylang/ponyc/pull/7106))
 - Reject out-of-range runtime options set through RuntimeOptions ([PR #7183](https://github.com/ponylang/ponyc/pull/7183))
-- Check generic code against every capability a type parameter's value can have ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 
 ## [0.78.2] - 2026-11-12
 
