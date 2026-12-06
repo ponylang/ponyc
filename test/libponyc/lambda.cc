@@ -3945,7 +3945,7 @@ TEST_F(LambdaTest, NoValueFieldCaptureBeforeCaptureValueConsumesThis)
     "class C\n"
     "  var x: U8 = 3\n"
     "  fun iso f(): U8 =>\n"
-    "    let l = {()(x, a: C iso = consume this): U8 => x + a.x}\n"
+    "    let l = {ref()(x, a: C iso = consume this): U8 => x + a.x}\n"
     "    l()";
 
   TEST_COMPILE(src);
@@ -4006,7 +4006,7 @@ TEST_F(LambdaTest, NoValueFieldCaptureBeforeScopedCaptureValueConsumesThis)
     "class C\n"
     "  var x: U8 = 3\n"
     "  fun iso f(): U8 =>\n"
-    "    let l = {()(x, a: C iso = (let t = consume this; consume t)): U8 =>\n"
+    "    let l = {ref()(x, a: C iso = (let t = consume this; consume t)): U8 =>\n"
     "      x + a.x}\n"
     "    l()";
 
