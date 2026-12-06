@@ -177,6 +177,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a false second error after a default argument that doesn't type-check ([PR #7205](https://github.com/ponylang/ponyc/pull/7205))
 - Fix a crash on a lambda capture with no type and a literal value ([PR #7206](https://github.com/ponylang/ponyc/pull/7206))
 - Keep untyped lambda parameter inference when a generic call fails ([PR #7210](https://github.com/ponylang/ponyc/pull/7210))
+- Fix rejection of a default method declared after two or more `iftype` specializations ([PR #7214](https://github.com/ponylang/ponyc/pull/7214))
 
 ### Added
 
