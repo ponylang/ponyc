@@ -201,7 +201,11 @@ void symtab_set_status(symtab_t* symtab, const char* name, sym_status_t status)
   symbol_t* s2 = symtab_get(symtab, &s1, &index);
 
   if(s2 != NULL)
+  {
+    // A branch count from an earlier merge doesn't describe the new status.
     s2->status = status;
+    s2->branch_count = 0;
+  }
   else
   {
     // didn't find it in the map but index is where we can put the

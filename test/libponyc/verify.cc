@@ -11565,3 +11565,67 @@ TEST_F(VerifyTest, ConsumeParentPartialApplicationAllowed)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, LetFieldAssignedInTopLevelLoopCondition)
+{
+  // A loop's condition runs on each iteration, like its body.
+  const char* src =
+    "class C\n"
+    "  let f: USize\n"
+    "  new create(b: Bool) =>\n"
+    "    while (f = 0; b) do None end";
+
+  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInTopLevelLoopElse)
+{
+  // A loop's else clause runs at most once.
+  const char* src =
+    "class C\n"
+    "  let f: USize\n"
+    "  new create(b: Bool) ? =>\n"
+    "    while b do error else f = 1 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, EmbedFieldAssignedInTopLevelLoopCondition)
+{
+  const char* src =
+    "class E\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: E\n"
+    "  new create(b: Bool) =>\n"
+    "    while (e = E; b) do None end";
+
+  TEST_ERRORS_1(src, "can't assign to an embed field in a loop");
+}
+
+TEST_F(VerifyTest, BreakInWhileConditionLeavesFieldUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(c: Bool) =>\n"
+    "    while (if c then break end; s = \"\"; false) do None end";
+
+  TEST_ERRORS_2(src, "field left undefined in constructor",
+    "constructor with undefined fields is here");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInTopLevelRepeatCondition)
+{
+  const char* src =
+    "class C\n"
+    "  let f: USize\n"
+    "  new create(b: Bool) =>\n"
+    "    repeat None until (f = 0; b) end";
+
+  // A repeat's condition doesn't define a field for the code after the loop,
+  // so the field is also left undefined.
+  TEST_ERRORS_3(src, "can't assign to a let field in a loop",
+    "field left undefined in constructor",
+    "constructor with undefined fields is here");
+}

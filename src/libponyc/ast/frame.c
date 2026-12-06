@@ -299,3 +299,25 @@ void frame_pop(typecheck_t* t)
   t->frame = f->prev;
   POOL_FREE(typecheck_frame_t, f);
 }
+
+ast_t* frame_loop_cond(ast_t* loop)
+{
+  return (ast_id(loop) == TK_WHILE) ? ast_child(loop) : ast_childidx(loop, 1);
+}
+
+ast_t* frame_loop_part(typecheck_t* t)
+{
+  ast_t* loop = t->frame->loop;
+
+  if(loop == NULL)
+    return NULL;
+
+  // The fields that the frame for one part of a loop doesn't set keep their
+  // values from enclosing frames, so compare with the loop's own condition.
+  ast_t* cond = frame_loop_cond(loop);
+
+  if(t->frame->loop_cond == cond)
+    return cond;
+
+  return t->frame->loop_body;
+}

@@ -670,14 +670,15 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       return find_antecedent_type(opt, body, is_recovered, out_owner);
     }
 
-    // For a break statement, recurse to the loop body that contains it.
+    // For a break statement, recurse to the loop condition or body that
+    // contains it.
     case TK_BREAK:
     {
-      ast_t* body = opt->check.frame->loop_body;
-      if(body == NULL)
+      ast_t* loop_part = frame_loop_part(&opt->check);
+      if(loop_part == NULL)
         return NULL;
 
-      return find_antecedent_type(opt, body, is_recovered, out_owner);
+      return find_antecedent_type(opt, loop_part, is_recovered, out_owner);
     }
 
     // For a recover block, note the recovery and move on to the parent.

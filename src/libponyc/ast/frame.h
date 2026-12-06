@@ -59,6 +59,15 @@ bool frame_push(typecheck_t* t, ast_t* ast);
 
 void frame_pop(typecheck_t* t);
 
+// The condition of a `while` or `repeat`.
+ast_t* frame_loop_cond(ast_t* loop);
+
+// The condition or body of the innermost `while` or `repeat` around the current
+// node, or NULL if there is none. A `break` or `continue` there targets that
+// loop. A loop's `else` clause is part of the enclosing loop's condition or
+// body.
+ast_t* frame_loop_part(typecheck_t* t);
+
 PONY_EXTERN_C_END
 
 #endif
