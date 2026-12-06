@@ -2136,3 +2136,155 @@ TEST_F(TypeArgInferenceTest, MethodBadNamedArg_OtherArgumentErrorKept)
 
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(TypeArgInferenceTest, MethodBadNamedArg_InnerErrorKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m[B: Any val](b: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    M.m(where c = s.nope())\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorBadNamedArg_InnerErrorKept)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo(where c = s.nope())\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedBadNamedArg_InnerErrorKept)
+{
+  const char* src =
+    "class Foo[A: Any val = U8]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo(where c = s.nope())\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MethodDuplicateNamedArg_InnerErrorKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m2[B: Any val](a: B, c: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    M.m2(U8(1) where c = U8(1), c = s.nope())\n";
+
+  const char* errs[] = {
+    "named argument is already supplied",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, UpdateSugarNoValueParam_InnerErrorKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun update[A: Any val](i: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    M(U8(1)) = s.nope()\n";
+
+  const char* errs[] = {
+    "cannot use sugar, update() has no parameter named \"value\"",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, PartialAppBadNamedArg_InnerErrorKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m[B: Any val](b: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    M~m(where c = s.nope())\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MultipleBadNamedArgs_AllInnerErrorsKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m2[B: Any val](a: B, c: B) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    M.m2(where a = s.nope1(), d = s.nope2(), e = s.nope3())\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    "couldn't find 'nope1' in 'String'",
+    "couldn't find 'nope2' in 'String'",
+    "couldn't find 'nope3' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, BadNamedArgEmptyArrayLiteral)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun m[B: Any val](b: B) => None\n"
+
+    "class Foo[A: Any val]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    M.m(where c = [])\n"
+    "    Foo(where c = [])\n";
+
+  const char* errs[] = {
+    "not a parameter name",
+    "an empty array literal must specify the element type",
+    "not a parameter name",
+    "an empty array literal must specify the element type",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
