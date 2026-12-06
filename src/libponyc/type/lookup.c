@@ -475,7 +475,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
     }
   }
 
-  ast_t* find = ast_get(def, name, NULL);
+  ast_t* find = lookup_member_def(def, name);
 
   if(find != NULL)
   {
@@ -486,30 +486,20 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
       case TK_EMBED:
         break;
 
-      case TK_METHODGROUP:
-      {
-        ast_t* default_method = ast_child(find);
-        ast_t* typeargs = ast_childidx(type, 2);
-
-        if(opt != NULL)
-        {
-          ast_t* spec = lookup_select_specialization(default_method,
-            typeparams, typeargs, orig, opt);
-          find = (spec != NULL) ? spec : default_method;
-        }
-        else
-        {
-          find = default_method;
-        }
-
-        // fallthrough to typecheck default args
-      }
-      // fallthrough
-
       case TK_NEW:
       case TK_BE:
       case TK_FUN:
       {
+        if(opt != NULL)
+        {
+          ast_t* typeargs = ast_childidx(type, 2);
+          ast_t* spec = lookup_select_specialization(find,
+            typeparams, typeargs, orig, opt);
+
+          if(spec != NULL)
+            find = spec;
+        }
+
         // Typecheck default args immediately.
         if(opt != NULL)
         {
@@ -564,6 +554,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
       }
 
       default:
+        pony_assert(0);
         find = NULL;
     }
   }
@@ -1101,4 +1092,32 @@ bool lookup_check_private_method(pass_opt_t* opt, ast_t* from, ast_t* def,
   }
 
   return true;
+}
+
+ast_t* lookup_member_def(ast_t* def, const char* name)
+{
+  if((def == NULL) || (name == NULL))
+    return NULL;
+
+  ast_t* find = ast_get(def, name, NULL);
+
+  if(find == NULL)
+    return NULL;
+
+  switch(ast_id(find))
+  {
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      return find;
+
+    case TK_METHODGROUP:
+      return ast_child(find);
+
+    default:
+      return NULL;
+  }
 }

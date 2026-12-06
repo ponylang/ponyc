@@ -1558,10 +1558,7 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   if(ast_id(class_typeparams) != TK_TYPEPARAMS)
     return AST_OK;
 
-  ast_t* member = ast_get(def, stringtab(opt->strtab, names->method), NULL);
-
-  if((member != NULL) && (ast_id(member) == TK_METHODGROUP))
-    member = ast_child(member);
+  ast_t* member = lookup_member_def(def, stringtab(opt->strtab, names->method));
 
   if(member == NULL || ast_id(member) != TK_NEW)
     return AST_OK;
