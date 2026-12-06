@@ -2088,10 +2088,9 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       if(is_bare(sub, opt))
       {
         if(errorf != NULL)
-        {
           ast_error_frame(errorf, sub, "a bare type cannot be in a union type");
-          return false;
-        }
+
+        return false;
       }
 
       return is_x_sub_union(sub, super, check_cap, errorf, opt);
@@ -2113,8 +2112,9 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
         {
           ast_error_frame(errorf, sub, "a bare type cannot be in an "
             "intersection type");
-          return false;
         }
+
+        return false;
       }
 
       return is_x_sub_isect(sub, super, check_cap, errorf, opt);
