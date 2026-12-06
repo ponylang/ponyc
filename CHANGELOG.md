@@ -172,6 +172,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report private type and constructor errors when constructor type argument inference fails ([PR #7193](https://github.com/ponylang/ponyc/pull/7193))
 - Fix a lambda capture of a field being rejected when a later capture value consumes `this` ([PR #7196](https://github.com/ponylang/ponyc/pull/7196))
 - Report constructor chaining and missing member errors on generic types ([PR #7199](https://github.com/ponylang/ponyc/pull/7199))
+- Fix building ponyc with gcc 10 ([PR #7201](https://github.com/ponylang/ponyc/pull/7201))
 
 ### Added
 
