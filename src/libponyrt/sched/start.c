@@ -257,6 +257,10 @@ static const char* arg_name(const int id) {
 // arrives as 4294967295.
 #define BAD_OPTION_EXIT_CODE 255
 
+// Spells a bound macro's literal text in a message.
+#define OPT_STRINGIFY_(x) #x
+#define OPT_STRINGIFY(x) OPT_STRINGIFY_(x)
+
 // gc_initial is the exponent N of a 2^N byte GC threshold.
 // ponyint_heap_setinitialgc computes `(size_t)1 << N`, which is undefined once
 // N reaches the bit width of size_t.
@@ -363,16 +367,17 @@ static int parse_opts(int argc, char** argv, options_t* opt)
       case OPT_MINTHREADS: if(parse_uint(id, &opt->min_threads, 0, s.arg_val)) err_out(id, "can't be less than 0"); minthreads_set = true; break;
       case OPT_NOSCALE: opt->noscale = true; break;
       case OPT_SUSPENDTHRESHOLD:
-        if(parse_uint(id, &opt->thread_suspend_threshold, 1, s.arg_val))
-          err_out(id, "can't be less than 1");
-        if(opt->thread_suspend_threshold > 1000)
-          err_out(id, "can't be more than 1000");
+        if(parse_uint(id, &opt->thread_suspend_threshold,
+          SUSPEND_THRESHOLD_MIN, s.arg_val))
+          err_out(id, "can't be less than " OPT_STRINGIFY(SUSPEND_THRESHOLD_MIN));
+        if(opt->thread_suspend_threshold > SUSPEND_THRESHOLD_MAX)
+          err_out(id, "can't be more than " OPT_STRINGIFY(SUSPEND_THRESHOLD_MAX));
         break;
       case OPT_CDINTERVAL:
-        if(parse_uint(id, &opt->cd_detect_interval, 10, s.arg_val))
-          err_out(id, "can't be less than 10");
-        if(opt->cd_detect_interval > 1000)
-          err_out(id, "can't be more than 1000");
+        if(parse_uint(id, &opt->cd_detect_interval, CD_INTERVAL_MIN, s.arg_val))
+          err_out(id, "can't be less than " OPT_STRINGIFY(CD_INTERVAL_MIN));
+        if(opt->cd_detect_interval > CD_INTERVAL_MAX)
+          err_out(id, "can't be more than " OPT_STRINGIFY(CD_INTERVAL_MAX));
         break;
       case OPT_GCINITIAL:
         if(parse_size(id, &opt->gc_initial, 0, SIZE_MAX, s.arg_val))
@@ -535,12 +540,54 @@ PONY_API int pony_init(int argc, char** argv)
     exit(BAD_OPTION_EXIT_CODE);
   }
 
-  // The command line rejected a flight recorder size above the limit at parse;
-  // this rejects one set through RuntimeOptions.
+  // The command line rejected a flight recorder size outside its range at
+  // parse; this rejects one set through RuntimeOptions.
+  if(opt.tracing_flight_recorder_events_size == 0)
+  {
+    printf("ponytracingflightrecorderbuffer can't be less than 1\n");
+    exit(BAD_OPTION_EXIT_CODE);
+  }
+
   if(opt.tracing_flight_recorder_events_size >
     ponyint_tracing_max_flight_recorder_events())
   {
     printf("ponytracingflightrecorderbuffer is too large\n");
+    exit(BAD_OPTION_EXIT_CODE);
+  }
+
+  // The command line rejected these out of range at parse; this rejects them
+  // set through RuntimeOptions. A suspend threshold of 0 is the default, which
+  // the scheduler treats as 1 ms, so only the maximum applies to it here.
+  if(opt.thread_suspend_threshold > SUSPEND_THRESHOLD_MAX)
+  {
+    printf("ponysuspendthreshold can't be more than "
+      OPT_STRINGIFY(SUSPEND_THRESHOLD_MAX) "\n");
+    exit(BAD_OPTION_EXIT_CODE);
+  }
+
+  if(opt.cd_detect_interval < CD_INTERVAL_MIN)
+  {
+    printf("ponycdinterval can't be less than " OPT_STRINGIFY(CD_INTERVAL_MIN)
+      "\n");
+    exit(BAD_OPTION_EXIT_CODE);
+  }
+
+  if(opt.cd_detect_interval > CD_INTERVAL_MAX)
+  {
+    printf("ponycdinterval can't be more than " OPT_STRINGIFY(CD_INTERVAL_MAX)
+      "\n");
+    exit(BAD_OPTION_EXIT_CODE);
+  }
+
+  if(!isfinite(opt.gc_factor) || (opt.gc_factor < 1.0))
+  {
+    printf("ponygcfactor must be a finite number of at least 1.0\n");
+    exit(BAD_OPTION_EXIT_CODE);
+  }
+
+  if(opt.stats_interval == 0)
+  {
+    printf("ponyprintstatsinterval can't be less than 1 second\n");
     exit(BAD_OPTION_EXIT_CODE);
   }
 

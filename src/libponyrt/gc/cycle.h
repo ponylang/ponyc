@@ -9,6 +9,11 @@
 
 PONY_EXTERN_C_BEGIN
 
+// The cycle detection interval in ms. Each bound is a bare decimal literal,
+// because start.c spells it in error messages with OPT_STRINGIFY.
+#define CD_INTERVAL_MIN 10
+#define CD_INTERVAL_MAX 1000
+
 void ponyint_cycle_create(pony_ctx_t* ctx, uint32_t detect_interval);
 
 bool ponyint_cycle_check_blocked(uint64_t tsc, uint64_t tsc2);

@@ -152,6 +152,11 @@ struct scheduler_t
   messageq_t mq;
 };
 
+// The thread suspend threshold in ms. Each bound is a bare decimal literal,
+// because start.c spells it in error messages with OPT_STRINGIFY.
+#define SUSPEND_THRESHOLD_MIN 1
+#define SUSPEND_THRESHOLD_MAX 1000
+
 pony_ctx_t* ponyint_sched_init(uint32_t threads, bool noyield, bool nopin,
   bool pinasio, bool pinpat, uint32_t min_threads, uint32_t thread_suspend_threshold,
   uint32_t stats_interval, bool pin_tracing_thread
