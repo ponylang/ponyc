@@ -246,6 +246,12 @@ A tuple has its own subtyping rules, such as matching arity and checking the tup
 
 A tuple is a subtype of another tuple when both have the same arity and each element is a subtype of the corresponding element. A tuple is a subtype of `Any`, or of another interface with no methods, only when the tuple's capability satisfies the interface's capability and each element is a subtype of that interface on its own, ignoring element capability. Because a `struct`, a bare lambda, a `\nosupertype\` type, and an unconstrained type parameter aren't subtypes of `Any` alone, a tuple holding one isn't either.
 
+#### Structs and bare types have no runtime type descriptor
+
+A `struct` and a bare type (a bare lambda or a bare lambda type) have no runtime type descriptor. Neither a `struct` nor a bare type can be a member of a union or intersection type. This rule applies wherever a program or the compiler forms a union or intersection type: in a type expression, from the branches of a control-flow expression (`if`, `ifdef`, `iftype`, `match`, `try`, `while`, `repeat`, or `for`), or from another expression such as an array literal.
+
+A `struct` is not a subtype of any trait or interface (including `Any`). A bare type is not a subtype of any trait or declared interface (including `Any`). A bare type is a subtype only of its own type, of a bare lambda type whose signature it satisfies, or of `Pointer[None]` (with any capability).
+
 #### Pony does not have flow typing
 
 Control flow does not narrow the type of an existing variable or type parameter. A variable keeps its declared or inferred type throughout its scope, regardless of assignments, checks, branches, or early exits. Narrowing in Pony is strictly lexical: a `match` capture introduces a new binding inside its case, an `iftype` expression applies a compile-time subtype bound only inside its `then` branch, and an `iftype` method specialization applies its guard only inside that method.
@@ -472,6 +478,18 @@ You can replace a lambda with an object literal. Behavior and performance don't 
 - Each capture is a `var` field of the literal. A capture with a type, `x: T = expr`, is the field `var x: T = expr`. A capture without a value, `x`, has value `x`. A capture without a type (`x` or `x = expr`) gets its field type from its value alone, the same way a local declared without a type does. A value with no type of its own, such as `1` or `[1; 2]`, requires a capture type.
 - A capability before the parameters is the capability of `apply`. A capability after the closing brace is the capability of the literal.
 
+#### Bare lambdas combine as bare lambda types, not unions
+
+A bare lambda (`@{(params): R => body}`) is a C-compatible function pointer with `val` capability. It has no receiver (`this` or receiver capability), no captures, and no type parameters. Unlike regular lambdas and lambda types, a bare type has no runtime type descriptor and cannot be a member of a union or intersection type (see [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor)).
+
+When a control-flow expression has at least one bare-type branch, it does not form a union:
+
+- If all value-producing branches have the same bare type (including the same bare lambda, such as `v` in `if cond then v else v end` or `if cond then v else error end`), the expression keeps that type.
+- Otherwise, each value-producing branch whose type is a bare lambda (whether written as a literal or held in a variable) contributes the bare lambda type of its signature (such as `@{(U32): U32}`):
+  - If all value-producing branches then have the same bare lambda type, the expression has that type. If one value-producing branch has a supertype of every other value-producing branch (a bare lambda type, or `Pointer[None]` with that branch's capability), the expression has that branch's type. Both rules apply with or without a target type.
+  - Otherwise, when the context supplies a bare lambda target type or a `Pointer[None]` target type (with any capability) and every value-producing branch is a subtype of it, the expression has that target type.
+  - Otherwise, combining branches with different bare lambda types, or combining a bare type with another kind of type, is a compile error.
+
 ## Implications
 
 An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
@@ -604,7 +622,7 @@ actor Main
 
 A struct that provides a trait can take a default method whose body uses `this` only as the receiver of a call, or compares it with `is`, `isnt`, or `digestof`. The value of a chain on `this`, such as `this.>g()`, counts as `this`. A local bound to `this`, `let` or `var`, holds the struct as a value of the trait's type, so binding `this` to a local is a use the struct can't make. A body that uses `this` any other way can't be taken by a struct: one that returns it, stores it, passes it as an argument, or partially applies a method on it (`this~g()`). The struct has to define that method itself.
 
-This follows from the [Traits principle](#inherited-code-means-what-it-means-where-its-written) and the [`let` and `var` principle](#let-and-var-locals-differ-only-in-rebinding), and a fact about structs. A trait's code means the same thing in every type that provides the trait as it does in the trait, where `this` is a value of the trait's type. A struct is not a subtype of the traits it provides, so a struct value can't be a value of the trait's type. A local bound to `this` is a value of the trait's type: a `var` has to be, since it can be assigned any value of the trait, and by the `let` and `var` principle a `let` has the same type. Calling a method on `this` or comparing its identity doesn't need it to be one. Every other use does.
+This follows from the [Traits principle](#inherited-code-means-what-it-means-where-its-written), the [`let` and `var` principle](#let-and-var-locals-differ-only-in-rebinding), and [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor). A trait's code means the same thing in every type that provides the trait as it does in the trait, where `this` is a value of the trait's type. A struct is not a subtype of the traits it provides, so a struct value can't be a value of the trait's type. A local bound to `this` is a value of the trait's type: a `var` has to be, since it can be assigned any value of the trait, and by the `let` and `var` principle a `let` has the same type. Calling a method on `this` or comparing its identity doesn't need it to be one. Every other use does.
 
 This compiles and prints "n true":
 
