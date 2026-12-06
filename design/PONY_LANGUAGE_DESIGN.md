@@ -469,7 +469,7 @@ The field `env` doesn't have a value in its own initialiser. A class reports `en
 You can replace a lambda with an object literal. Behavior and performance don't change.
 
 - The lambda `{(params)(captures): R => body}` is an object literal with the method `apply(params): R => body`.
-- Each capture is a field of the literal. A capture without a value, such as `x`, is the field `let x = x`.
+- Each capture is a `var` field of the literal. A capture with a type, `x: T = expr`, is the field `var x: T = expr`. A capture without a value, `x`, has value `x`. A capture without a type (`x` or `x = expr`) gets its field type from its value alone, the same way a local declared without a type does. A value with no type of its own, such as `1` or `[1; 2]`, requires a capture type.
 - A capability before the parameters is the capability of `apply`. A capability after the closing brace is the capability of the literal.
 
 ## Implications
