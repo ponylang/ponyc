@@ -2085,7 +2085,8 @@ void codegen_poploop(compile_t* c)
   pop_frame(c);
 }
 
-void codegen_pushtry(compile_t* c, LLVMBasicBlockRef error_target)
+void codegen_pushtry(compile_t* c, LLVMBasicBlockRef error_target,
+  ast_t* try_ast)
 {
   compile_frame_t* frame = push_frame(c);
 
@@ -2098,6 +2099,7 @@ void codegen_pushtry(compile_t* c, LLVMBasicBlockRef error_target)
   frame->break_novalue_target = frame->prev->break_novalue_target;
   frame->continue_target = frame->prev->continue_target;
   frame->error_target = error_target;
+  frame->try_ast = try_ast;
   frame->di_file = frame->prev->di_file;
   frame->di_scope = frame->prev->di_scope;
 }

@@ -129,6 +129,9 @@ typedef struct compile_frame_t
   LLVMBasicBlockRef break_novalue_target;
   LLVMBasicBlockRef continue_target;
   LLVMBasicBlockRef error_target;
+  // For a frame pushed by codegen_pushtry, the try or with block whose clause
+  // it covers; NULL otherwise.
+  ast_t* try_ast;
 
   compile_locals_t locals;
   LLVMMetadataRef di_file;
@@ -392,7 +395,8 @@ void codegen_pushloop(compile_t* c, LLVMBasicBlockRef continue_target,
 
 void codegen_poploop(compile_t* c);
 
-void codegen_pushtry(compile_t* c, LLVMBasicBlockRef error_target);
+void codegen_pushtry(compile_t* c, LLVMBasicBlockRef error_target,
+  ast_t* try_ast);
 
 void codegen_poptry(compile_t* c);
 
