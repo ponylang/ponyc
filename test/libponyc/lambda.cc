@@ -4082,3 +4082,23 @@ TEST_F(LambdaTest, CaptureDontCareArrayLiteralWithElementTypeWithoutType)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(LambdaTest, InferFromBreakInNestedLoopCondition)
+{
+  // A break in a loop's condition gives its value to that loop.
+  const char* src =
+    "class C\n"
+    "  fun f(b: Bool): {(U8): U8} val =>\n"
+    "    while true do\n"
+    "      let g: {(U8): U8} val =\n"
+    "        while (if b then break {(x) => x} end; true) do\n"
+    "          {(x) => x}\n"
+    "        else\n"
+    "          {(x) => x}\n"
+    "        end\n"
+    "      return g\n"
+    "    end\n"
+    "    {(x) => x}";
+
+  TEST_COMPILE(src);
+}

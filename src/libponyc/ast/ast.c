@@ -1526,6 +1526,42 @@ bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name)
   return false;
 }
 
+// Whether the variable at the root of `name` is declared from `inner` out to
+// `outer`. A consumed field path such as `inner.c` is named by its whole
+// path, and only its root `inner` is declared.
+static bool root_within_scope(ast_t* outer, ast_t* inner, const char* name)
+{
+  const char* dot = strchr(name, '.');
+
+  if(dot == NULL)
+    return ast_within_scope(outer, inner, name);
+
+  size_t len = (size_t)(dot - name);
+
+  do
+  {
+    if(inner->symtab != NULL)
+    {
+      size_t i = HASHMAP_BEGIN;
+      symbol_t* sym;
+
+      while((sym = symtab_next(inner->symtab, &i)) != NULL)
+      {
+        if((sym->def != NULL) && (strlen(sym->name) == len) &&
+          (strncmp(sym->name, name, len) == 0))
+          return true;
+      }
+    }
+
+    if(inner == outer)
+      break;
+
+    inner = inner->parent;
+  } while((inner != NULL) && (token_get_id(inner->t) != TK_PROGRAM));
+
+  return false;
+}
+
 bool ast_all_consumes_in_scope(ast_t* outer, ast_t* inner, errorframe_t* errorf)
 {
   pony_assert(outer != NULL);
@@ -1548,15 +1584,18 @@ bool ast_all_consumes_in_scope(ast_t* outer, ast_t* inner, errorframe_t* errorf)
         if(((sym->status == SYM_CONSUMED) || (sym->status == SYM_CONSUMED_SAME_EXPR))
           && (sym->def == NULL))
         {
-          if(!ast_within_scope(outer, inner, sym->name))
+          if(!root_within_scope(outer, inner, sym->name))
           {
+            // `this` and a consumed field path have no definition.
             ast_t* def = ast_get(inner, sym->name, NULL);
             if(errorf != NULL)
             {
               ast_error_frame(errorf, from,
                 "identifier '%s' is consumed when the loop exits", sym->name);
-              ast_error_frame(errorf, def,
-                "consumed identifier is defined here");
+
+              if(def != NULL)
+                ast_error_frame(errorf, def,
+                  "consumed identifier is defined here");
             }
             ok = false;
           }

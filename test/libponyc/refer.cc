@@ -310,7 +310,7 @@ TEST_F(ReferTest, WhileLoopConsumeLetInCondition)
         "end";
 
   TEST_ERRORS_1(src,
-    "can't consume from an outer scope in a loop condition");
+    "identifier 'c' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, WhileLoopDeclareLetAndUseOutside)
@@ -377,7 +377,7 @@ TEST_F(ReferTest, RepeatLoopConsumeLetInCondition)
         "end";
 
   TEST_ERRORS_1(src,
-    "can't consume from an outer scope in a loop condition");
+    "identifier 'c' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, RepeatLoopDeclareLetAndUseOutside)
@@ -1847,4 +1847,477 @@ TEST_F(ReferTest, ConsumeFieldAfterConsumeThis)
 
   TEST_ERRORS_1(src,
     "can't use a consumed 'this' in an expression");
+}
+
+TEST_F(ReferTest, BreakInNestedWhileConditionSkipsLaterAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while true do\n"
+    "      var y: String iso = recover String end\n"
+    "      keep = consume y\n"
+    "      while (if c then break end; y = recover String end; false) do\n"
+    "        None\n"
+    "      end\n"
+    "      y.append(\"x\")\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, BreakInWhileConditionSkipsAssignmentForElse)
+{
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    while (if c then break end; y = recover String end; false) do\n"
+    "      None\n"
+    "    else\n"
+    "      y.append(\"x\")\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileConditionSkipsLaterAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool): USize ? =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    let r = while (if c then break USize(1) end; y = recover String end;"
+    " false) do USize(0) else error end\n"
+    "    y.append(\"x\")\n"
+    "    r";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, AssignmentBeforeBreakInWhileCondition)
+{
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    while (y = recover String end; if c then break end; false) do\n"
+    "      None\n"
+    "    else\n"
+    "      y.append(\"x\")\n"
+    "    end\n"
+    "    y.append(\"x\")";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakInNestedRepeatConditionAfterBodyAssignment)
+{
+  // The body assigns y before the condition's break can leave the repeat.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while true do\n"
+    "      var y: String iso = recover String end\n"
+    "      keep = consume y\n"
+    "      repeat\n"
+    "        y = recover String end\n"
+    "      until (if c then break end; true) end\n"
+    "      y.append(\"x\")\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakInNestedLoopElseLeavesRepeat)
+{
+  // A break in an inner loop's else clause leaves the enclosing repeat
+  // before the assignment that follows the inner loop.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    repeat\n"
+    "      while c do None else break end\n"
+    "      y = recover String end\n"
+    "      break\n"
+    "    until true end\n"
+    "    y.append(\"x\")";
+
+  TEST_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakAndContinueInTopLevelLoopCondition)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): USize =>\n"
+    "    var n: USize = 0\n"
+    "    while (if n > 2 then break end; n = n + 1; true) do None end\n"
+    "    repeat None until (if n > 4 then break end; n = n + 1; false) end\n"
+    "    while (n = n + 1; if n < 7 then continue end; false) do None end\n"
+    "    n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, LoopConsumeAndReassignInCondition)
+{
+  const char* src =
+    "class iso C\n"
+    "primitive P\n"
+    "  fun apply(c: C): C^ => consume c\n"
+    "class H\n"
+    "  fun f(n: USize) =>\n"
+    "    var c = C\n"
+    "    var i = n\n"
+    "    while (c = P(consume c); i = i - 1; i > 0) do None end\n"
+    "    repeat None until (c = P(consume c); true) end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakInWhileConditionBeforeReassigningConsume)
+{
+  const char* src =
+    "class iso C\n"
+    "primitive P\n"
+    "  fun apply(c: C) => None\n"
+    "class H\n"
+    "  fun f(b: Bool) =>\n"
+    "    var c = C\n"
+    "    while (P(consume c); if b then break end; c = C; true) do None end";
+
+  TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, BreakInWhileConditionSkipsLocalDeclaredLater)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while (if c then break end; let s: String = \"x\"; false) do\n"
+    "      \"\"\n"
+    "    else\n"
+    "      s\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakInWhileConditionLeavesVariableUndefinedAfterLoop)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    while (if c then break end; y = \"x\"; false) do None end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, AssignmentBeforeAndAfterBreakInWhileCondition)
+{
+  // y is defined at the break, so the later assignment doesn't matter.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    while (y = recover String end; if c then break end;"
+    " y = recover String end; false) do None end\n"
+    "    y.append(\"x\")";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileConditionSkipsElse)
+{
+  // A break with a value doesn't run the else clause.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool): USize =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    while (if c then break USize(1) end; y = recover String end; false)"
+    " do USize(0) else y.size() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakInRepeatConditionReachesElse)
+{
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    repeat None until (if c then break end; true) else"
+    " keep = consume y end\n"
+    "    y.append(\"x\")";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ContinueInWhileConditionBeforeReassigningConsume)
+{
+  const char* src =
+    "class iso C\n"
+    "primitive P\n"
+    "  fun apply(c: C) => None\n"
+    "class H\n"
+    "  fun f(b: Bool) =>\n"
+    "    var c = C\n"
+    "    while (P(consume c); if b then continue end; c = C; false) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, BreakInWhileConditionThenElseReassigns)
+{
+  // Every path to the code after the loop assigns y: the condition's end
+  // runs the body, and the break runs the else clause.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    while (if c then break end; y = recover String end; false) do\n"
+    "      None\n"
+    "    else\n"
+    "      y = recover String end\n"
+    "    end\n"
+    "    y.append(\"x\")";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInRepeatConditionAfterBodyContinue)
+{
+  // The body's continue reaches the condition before the body assigns y.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) ? =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    let r = repeat\n"
+    "      if c then continue end\n"
+    "      y = recover String end\n"
+    "      USize(0)\n"
+    "    until (if c then break USize(1) end; true) else error end\n"
+    "    y.append(\"x\")";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TwoBreaksInRepeatConditionReachElse)
+{
+  // The first break leaves before y is assigned.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(a: Bool, b: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    repeat None until\n"
+    "      if a then break end\n"
+    "      y = recover String end\n"
+    "      if b then break end\n"
+    "      true\n"
+    "    else\n"
+    "      y.append(\"x\")\n"
+    "    end\n"
+    "    y = recover String end";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, BreakInLambdaCaptureInWhileCondition)
+{
+  // A capture value runs where the lambda is written, so its break leaves the
+  // loop before y is assigned.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    while\n"
+    "      let f = {()(v: U8 = (if c then break end; U8(1))) => None}\n"
+    "      y = recover String end\n"
+    "      false\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "    y.append(\"x\")";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ContinueInRepeatConditionBeforeReassigningConsume)
+{
+  const char* src =
+    "class iso C\n"
+    "primitive P\n"
+    "  fun apply(c: C) => None\n"
+    "class H\n"
+    "  fun f(b: Bool) =>\n"
+    "    var c = C\n"
+    "    repeat None until (P(consume c); if b then continue end; c = C; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, BreakInLambdaCaptureInRepeatBodyBeforeAssignment)
+{
+  // A capture value runs where the lambda is written, so its break leaves the
+  // repeat before x is assigned.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var x: String\n"
+    "    repeat\n"
+    "      let f = {()(v: U8 = (if c then break end; U8(1))) => None}\n"
+    "      x = \"a\"\n"
+    "      break\n"
+    "    until true end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileConditionInsideIf)
+{
+  // The if's merge must not turn x back into defined.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var x: String\n"
+    "    if c then\n"
+    "      let r = while (if c then break \"v\" end; false) do\n"
+    "        x = \"a\"; \"b\"\n"
+    "      else\n"
+    "        x = \"c\"; \"d\"\n"
+    "      end\n"
+    "    else\n"
+    "      x = \"e\"\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakInWhileConditionBeforeIfAssignsInsideIf)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var x: String\n"
+    "    if c then\n"
+    "      while (if c then break end; if c then x = \"a\" else x = \"b\" end;"
+    " false) do None else None end\n"
+    "    else\n"
+    "      x = \"e\"\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInRepeatConditionAfterContinueInsideIf)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var x: String\n"
+    "    if c then\n"
+    "      let r = repeat\n"
+    "        if c then continue end\n"
+    "        x = \"a\"; \"b\"\n"
+    "      until (if c then break \"v\" end; true) else x = \"e\"; \"d\" end\n"
+    "    else\n"
+    "      x = \"f\"\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, ConsumeThisInLoopIsConsumedWhenLoopExits)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    while true do\n"
+    "      consume this\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'this' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeFieldPathBeforeBreakIsConsumedWhenLoopExits)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  new create(env: Env) =>\n"
+    "    while true do\n"
+    "      inner.c = (consume inner.c; break)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'inner.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeFieldPathOfConditionLocalInLoopCondition)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    while (let i = Inner; i.c = consume i.c; false) do None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueOnlyInRepeatConditionSkipsElse)
+{
+  // Only a break without a value runs the else clause.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var x: String\n"
+    "    let r = repeat\n"
+    "      x = \"a\"; \"b\"\n"
+    "    until (if c then break \"v\" end; true) else \"e\" end\n"
+    "    r + x";
+
+  TEST_COMPILE(src);
 }

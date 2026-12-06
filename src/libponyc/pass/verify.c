@@ -31,7 +31,7 @@ static bool verify_assign_lvalue(pass_opt_t* opt, ast_t* ast)
         return false;
       }
 
-      if(opt->check.frame->loop_body != NULL)
+      if(frame_loop_part(&opt->check) != NULL)
       {
         ast_error(opt->check.errors, ast,
           "can't assign to a let field in a loop");
@@ -51,7 +51,7 @@ static bool verify_assign_lvalue(pass_opt_t* opt, ast_t* ast)
         return false;
       }
 
-      if(opt->check.frame->loop_body != NULL)
+      if(frame_loop_part(&opt->check) != NULL)
       {
         ast_error(opt->check.errors, ast,
           "can't assign to an embed field in a loop");
