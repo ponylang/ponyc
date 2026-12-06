@@ -790,8 +790,9 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
 
     if(r == NULL)
     {
-      // All possible types in the union must have this.
-      if(errors)
+      // All possible types in the union must have this. One that has it but
+      // gave NULL has reported why.
+      if(errors && !lookup_has_member(child, name))
       {
         ast_error(opt->check.errors, from, "couldn't find %s in %s",
           name, ast_print_type(child, opt->strtab));
@@ -899,6 +900,7 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
 static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, bool errors, bool allow_private)
 {
+  size_t error_count = errors_get_count(opt->check.errors);
   ast_t* child = ast_child(type);
   deferred_reification_t* result = NULL;
   ast_t* reified_result = NULL;
@@ -964,7 +966,11 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
     child = ast_sibling(child);
   }
 
-  if(errors && (result == NULL))
+  // Each type was looked up without errors, so only a found method whose
+  // default argument doesn't type-check reported anything, and then that is
+  // the error.
+  if(errors && (result == NULL) &&
+    (errors_get_count(opt->check.errors) == error_count))
     ast_error(opt->check.errors, from, "couldn't find '%s'", name);
 
   if(reified_result != NULL)
@@ -1044,6 +1050,25 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   // No other kind of type has members.
   pony_assert(!errors);
   return NULL;
+}
+
+bool lookup_has_member(ast_t* type, const char* name)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      return (def != NULL) && (lookup_member_def(def, name) != NULL);
+    }
+
+    case TK_ARROW:
+      return lookup_has_member(ast_childidx(type, 1), name);
+
+    default: {}
+  }
+
+  return false;
 }
 
 deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,

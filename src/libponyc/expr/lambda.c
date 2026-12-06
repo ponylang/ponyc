@@ -447,8 +447,14 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
   // Try to find an antecedent type, and find possible lambda interfaces in it.
   ast_t* antecedent_owner = NULL;
+  size_t error_count = errors_get_count(opt->check.errors);
   ast_t* antecedent_type = find_antecedent_type(opt, ast, NULL,
     &antecedent_owner);
+
+  // Searching for the antecedent reported an error, such as a default argument
+  // that doesn't type-check on the method this is passed to. A parameter left
+  // without a type below is then not a second error.
+  bool antecedent_reported = errors_get_count(opt->check.errors) != error_count;
   astlist_t* possible_fun_defs = NULL;
   astlist_t* possible_obj_caps = NULL;
   if(!is_typecheck_error(antecedent_type))
@@ -589,6 +595,12 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   {
     if(ast_id(ast_childidx(param, 1)) == TK_NONE)
     {
+      if(antecedent_reported)
+      {
+        astlist_free(possible_fun_defs);
+        return false;
+      }
+
       ast_error(opt->check.errors, param,
         "a lambda parameter must specify a type or be inferable from context");
 

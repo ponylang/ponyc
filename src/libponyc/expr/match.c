@@ -612,8 +612,10 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 
   if(fun == NULL)
   {
-    ast_error(opt->check.errors, pattern,
-      "this pattern element doesn't support structural equality");
+    // A pattern type that has eq but gave NULL has reported why.
+    if(!lookup_has_member(pattern_type, stringtab(opt->strtab, "eq")))
+      ast_error(opt->check.errors, pattern,
+        "this pattern element doesn't support structural equality");
 
     return NULL;
   }

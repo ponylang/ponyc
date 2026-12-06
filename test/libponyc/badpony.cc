@@ -5377,3 +5377,160 @@ TEST_F(BadPonyTest, IncompatibleThirdIsectMemberMatchNonIsoOperand)
 
   TEST_ERRORS_1(src, "this pattern can never match");
 }
+
+// A default argument that doesn't type-check makes the lookup of its method
+// fail. That error is the only one: the method exists.
+
+TEST_F(BadPonyTest, BadDefaultArgOnUnionReceiverIsTheOnlyError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: (A | B) = A\n"
+    "    ab.m()\n"
+    "\n"
+    "class A\n"
+    "  fun m(x: U8 = \"str\"): None => None\n"
+    "\n"
+    "class B\n"
+    "  fun m(x: U8 = 0): None => None";
+
+  TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
+}
+
+TEST_F(BadPonyTest, BadDefaultArgOnIntersectionReceiverIsTheOnlyError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: (A & Named) = A\n"
+    "    ab.m()\n"
+    "\n"
+    "interface Named\n"
+    "  fun name(): None\n"
+    "\n"
+    "class A is Named\n"
+    "  fun m(x: U8 = \"str\"): None => None\n"
+    "  fun name(): None => None";
+
+  TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
+}
+
+TEST_F(BadPonyTest, BadDefaultArgOnStructuralEqualityEqIsTheOnlyError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    match A\n"
+    "    | A => None\n"
+    "    end\n"
+    "\n"
+    "class A\n"
+    "  new create() => None\n"
+    "  fun eq(that: A, x: U8 = \"str\"): Bool => true";
+
+  TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
+}
+
+TEST_F(BadPonyTest, BadDefaultArgOnEmptyArrayLiteralAntecedentIsTheOnlyError)
+{
+  const char* src =
+    "class U\n"
+    "  fun m(f: F) => f([])\n"
+    "\n"
+    "class F\n"
+    "  fun apply(a: Array[String], x: Any val = U8(1) + \"x\"): None => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(BadPonyTest, BadDefaultArgOnLambdaParamAntecedentIsTheOnlyError)
+{
+  const char* src =
+    "trait U\n"
+    "  fun m(f: F) => f({(a) => a})\n"
+    "\n"
+    "class F\n"
+    "  fun apply(g: {(U8): U8} val, x: U8 = \"str\"): None => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
+}
+
+TEST_F(BadPonyTest, BadDefaultArgOnEmptyArrayLiteralValuesIsTheOnlyError)
+{
+  const char* src =
+    "class U\n"
+    "  fun m(f: F) => f([].values())\n"
+    "\n"
+    "class F\n"
+    "  fun apply(it: Iterator[String], x: U8 = \"str\"): None => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
+}
+
+TEST_F(BadPonyTest, FieldOnIntersectionReceiverIsNotFound)
+{
+  // A field on an intersection receiver is still not found.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: (A & Named) = A\n"
+    "    ab.f\n"
+    "\n"
+    "interface Named\n"
+    "  fun name(): None\n"
+    "\n"
+    "class A is Named\n"
+    "  let f: U8 = 0\n"
+    "  fun name(): None => None";
+
+  TEST_ERRORS_1(src, "couldn't find 'f'");
+}
+
+TEST_F(BadPonyTest, BadDefaultArgOnUnionReceiverStillReportsMissingMember)
+{
+  // A has m with a bad default and B has no m: both are reported, B's as it
+  // is without the bad default.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: (A | B) = A\n"
+    "    ab.m()\n"
+    "\n"
+    "class A\n"
+    "  fun m(x: U8 = \"str\"): None => None\n"
+    "\n"
+    "class B";
+
+  TEST_ERRORS_3(src,
+    "default argument is not a subtype of the parameter type",
+    "couldn't find 'm' in 'B'",
+    "couldn't find m in B");
+}
+
+TEST_F(BadPonyTest, BadDefaultArgOnUnionReceiverCalledTwiceIsTheOnlyError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: (A | B) = A\n"
+    "    ab.m()\n"
+    "    ab.m()\n"
+    "\n"
+    "class A\n"
+    "  fun m(x: U8 = \"str\"): None => None\n"
+    "\n"
+    "class B\n"
+    "  fun m(x: U8 = 0): None => None";
+
+  TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
+}
