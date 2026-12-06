@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix capability changes lost on values of a type parameter's type ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 - Fix `DoNotOptimise.observe` not keeping writes ([PR #7099](https://github.com/ponylang/ponyc/pull/7099))
 - Fix ponyc merging runtime bitcode built for another target ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
 - Fix macOS programs built for a darwin target triple ([PR #7021](https://github.com/ponylang/ponyc/pull/7021))
@@ -194,6 +195,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Check generic code against every capability a type parameter's value can have ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 - Make a local in an object literal's field initialiser or a lambda's capture value visible only there ([PR #7029](https://github.com/ponylang/ponyc/pull/7029))
 - Directory.remove resolves its target by the text of the path ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))
 - FilePath.remove and Directory.remove stop 128 levels down ([PR #6917](https://github.com/ponylang/ponyc/pull/6917))

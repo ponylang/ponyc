@@ -37,8 +37,8 @@ static ast_t* build_array_type(pass_opt_t* opt, ast_t* scope, ast_t* elem_type,
     NODE(TK_TYPEARGS, TREE(elem_type)));
 
   ast_t* array_type = type_builtin_args(opt, scope, "Array", typeargs);
-  ast_setid(ast_childidx(array_type, 3), cap);
-  ast_setid(ast_childidx(array_type, 4), eph);
+  type_set_start_cap(array_type, cap);
+  type_set_eph(array_type, eph);
 
   return array_type;
 }
@@ -370,7 +370,7 @@ static ast_t* consume_candidate_type(pass_opt_t* opt, ast_t* candidate)
   if(folded == NULL)
     return NULL;
 
-  ast_t* consumed = consume_type(folded, TK_NONE, false, opt);
+  ast_t* consumed = consume_type(folded, TK_NONE, false, NULL, opt);
 
   if((folded != candidate) && (consumed != folded))
     ast_free_unattached(folded);
@@ -675,7 +675,7 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
         return false;
 
       c_type = ast_type(ele); // May have changed due to literals
-      ast_t* w_type = consume_type(type, TK_NONE, false, opt);
+      ast_t* w_type = consume_type(type, TK_NONE, false, NULL, opt);
 
       errorframe_t info = NULL;
       errorframe_t frame = NULL;

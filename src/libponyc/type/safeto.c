@@ -44,11 +44,9 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
       // not imply all members pass.  Reject conservatively.
       if(ast_id(lower) == TK_NOMINAL || ast_id(lower) == TK_TYPEPARAMREF)
       {
-        ast_t* eph = ast_sibling(cap_fetch(lower));
-
-        if(ast_id(eph) == TK_EPHEMERAL)
+        if(type_eph(lower) == TK_EPHEMERAL)
         {
-          token_id lcap = ast_id(cap_fetch(lower));
+          token_id lcap = type_cap(lower);
 
           // Only reject when cap_aliasing preserves the ephemeral —
           // iso, trn, #send, #any.  For other caps (#read, #alias,

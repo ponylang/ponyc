@@ -326,6 +326,10 @@ static const lextoken_t abstract[] =
   { "iftypeguardand", TK_IFTYPEGUARD_AND },
   { "iftypeguardor", TK_IFTYPEGUARD_OR },
   { "methodgroup", TK_METHODGROUP },
+  // The AST printer prints a recorded capability change as `capentry`. A node
+  // parsed from this name has an integer value of zero, which decodes as a
+  // consume entry with no capability. Don't build entries by parsing it.
+  { "capentry", TK_CAPENTRY },
 
   { "\\n", TK_NEWLINE },
   {NULL, (token_id)0}

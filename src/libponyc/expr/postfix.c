@@ -87,9 +87,10 @@ static bool constructor_type(pass_opt_t* opt, ast_t* ast, token_id cap,
       // Alter the return type of the method.
       type = ast_dup(type);
 
-      AST_GET_CHILDREN(type, tid, tcap, teph);
-      ast_setid(tcap, cap);
-      ast_setid(teph, TK_EPHEMERAL);
+      type_convert(type, CAPENTRY_CONSTRUCTOR, cap, cap, TK_NONE,
+        type_eph(type), ast);
+
+      type_set_eph(type, TK_EPHEMERAL);
       ast_replace(resultp, type);
 
       // This could this be an actor.

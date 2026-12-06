@@ -1,3 +1,144 @@
+## Fix capability changes lost on values of a type parameter's type
+
+`ponyc` accepted some generic code that broke Pony's reference capability guarantees. When a value's type was a type parameter, these operations changed the value's capability during type checking:
+
+- `consume` with a capability, such as `consume val` or `consume tag`;
+- `recover`, with or without a capability;
+- `.>` method chaining;
+- reading, inside a `recover` block, a variable declared outside it;
+- calling a constructor on the type parameter.
+
+The compiled program then used the type argument's capability instead. An `iftype` check could also undo the change. As a result, a program could mutate a `val` object that another actor was reading, or hold two `iso` references to the same object. For example, this program compiled, and the match on `A ref` changed an object that was `val`:
+
+```pony
+class A
+  var n: U64 = 0
+  fun ref set(v: U64) => n = v
+
+actor Main
+  fun sneak[T: A iso](x: T) =>
+    let y = consume val x
+    let v1 = y
+    let v2 = y
+    match consume v1
+    | let r1: A val =>
+      match consume v2
+      | let r2: A ref => r2.set(42)
+      end
+    end
+
+  new create(env: Env) =>
+    sneak[A iso](recover iso A end)
+```
+
+`ponyc` now keeps each of these changes, both when it type-checks the generic code and when it compiles it for a type argument. The program above is rejected at the `A ref` match. Inside an `iftype` body, the value keeps the capability that the `consume`, `recover` or other operation gave it.
+
+Some valid generic code that `ponyc` rejected with `the subtype has no constraint` now compiles. For example:
+
+```pony
+fun f[T: A iso](x: T): A val => consume val x
+```
+
+A value of a type parameter's type, read through a viewpoint, is also accepted where every capability in its constraint gives a member of the expected union. With `T: (A iso | B val)`, a field `t: T` read in a `val` method is an `A val` or a `B val`, so this now compiles:
+
+```pony
+class H[T: (A iso | B val)]
+  var t: T
+  new create(t': T) => t = consume t'
+  fun val get(): (A val | B val) => t
+```
+
+A field whose type is a type parameter is also read more precisely through a method's receiver. With a field `f: T` and `T: A ref`, this now compiles:
+
+```pony
+fun box get(): A box => f
+```
+
+## Check generic code against every capability a type parameter's value can have
+
+Generic code is now checked against the capability each type argument would give a value, as the same code with a concrete type already was. Some generic code that compiled before is now rejected.
+
+A match on a field whose type is a type parameter is checked against what the method's receiver gives. With a field `f: T` and `T: A ref`, `f` is an `A box` inside a `box` method. A case that matched it against `A ref` compiled, and with `A ref` as the type argument it gave a `ref` to a field of an object the method could only read. That case is now rejected:
+
+Before:
+
+```pony
+fun box get(): A ref ? =>
+  match f
+  | let r: A ref => r
+  else error
+  end
+```
+
+After:
+
+```pony
+fun box get(): A box => f
+```
+
+An `as` on such a field is checked the same way. With `T: (A iso | B val)`, `f` is an `A tag` or a `B val` inside a `box` method. An `f as (A val | B val)` is now rejected with `this capture violates capabilities`, because no match can turn an `A tag` into an `A val`. Before, it compiled, and it succeeded only when the type argument was `B val`. Match only the cases that can succeed:
+
+Before:
+
+```pony
+fun box get(): (A val | B val) ? => f as (A val | B val)
+```
+
+After:
+
+```pony
+fun box get_b(): B val ? =>
+  match f
+  | let b: B val => b
+  else error
+  end
+```
+
+A viewpoint over a type parameter, used as a type argument, is checked against the constraint for every capability it can have. With `T: A #read`, `trn->T` is a `trn` when `T` is `ref`, so it no longer satisfies a constraint of `A #read`, just as `A trn` doesn't:
+
+Before:
+
+```pony
+primitive H[T: A #read]
+primitive G[T: A #read]
+  fun g(x: trn->T) => H[trn->T]
+```
+
+After, use a viewpoint that stays within `#read`, such as `box`:
+
+```pony
+primitive G[T: A #read]
+  fun g(x: box->T) => H[box->T]
+```
+
+A `consume` or `recover` of a value seen through a viewpoint over a type parameter is checked against what the viewpoint gives. With `T: A #read`, an `iso->T` is a `tag` for every type argument, so it can't be recovered to `val`. This compiled, and with `T` as `A box` it made a `val` from an object that a `ref` could still change:
+
+Before:
+
+```pony
+class C[T: A #read]
+  fun go(z: iso->T): A val => recover val consume z end
+```
+
+After, recover it only to what the viewpoint gives:
+
+```pony
+class C[T: A #read]
+  fun go(z: iso->T): A tag => recover tag consume z end
+```
+
+A value made by calling a constructor on a type parameter keeps the constructor's capability. With `T: A ref` and a constructor `new iso make()`, `T.make()` is an `iso`. A lambda that captures it with `consume` reads the captured field as a `tag`, so using it as an `A ref` is now rejected, as it is with `A.make()`:
+
+Before:
+
+```pony
+fun f[T: A ref]() =>
+  let y = T.make()
+  let l = {ref()(y = consume y) => let w: A ref = y}
+```
+
+After, declare the constructor `new ref make()` if callers need a `ref`.
+
 ## Fix FilePath.remove and Directory.remove following a symlink put in place of a directory
 
 On Linux, the BSDs and macOS, `FilePath.remove` and `Directory.remove` checked each name in a directory tree and then opened it again by name to remove its contents. If another user who can write to that tree replaced a directory with a symlink between those two steps, the removal followed the symlink and deleted the contents of the directory it pointed to, with your program's permissions. Now the removal never follows a symlink at a name it removes. Windows is unchanged.

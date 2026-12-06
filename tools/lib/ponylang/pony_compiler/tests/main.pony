@@ -26,6 +26,7 @@ actor \nodoc\ Main is TestList
     test(_ASTInheritedKinds)
     test(_CompileSessionAttachesProvidedBodies)
     test(_CompileSessionKeepsAttachFailure)
+    test(_TokenIdsMatchCompiler)
 
 class \nodoc\ iso _CompileSimple is UnitTest
   fun name(): String => "compile/simple"
@@ -185,6 +186,9 @@ class \nodoc\ iso _PositionIndexFind is UnitTest
       (35, 29, TokenIds.tk_call()) // call to s.gt(0)
       (35, 36, TokenIds.tk_letref())
       // (36, 30, TokenIds.tk_chain())
+      // The inferred type of `y` records the consume at this position, and
+      // the index skips that record.
+      (123, 13, TokenIds.tk_consume())
     ]
 
   fun name(): String => "position-index/find"

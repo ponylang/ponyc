@@ -630,10 +630,14 @@ TEST_F(CapSafetyTest, ReceiverErrorThroughTypeParameterViewpoint)
     "  new create(env: Env) => None\n";
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  // Z is #read, so the check is made once for each capability Z can have.
   const char* frame0[] = {
     "receiver type: Y #any->Z #read",
     "target type: Z box",
-    "Y #any->Z #read is not a subtype of Z box",
+    "Y #any->Z ref is not a subtype of Z box",
+    "Y #any->Z val is not a subtype of Z box",
+    "Y #any->Z box is not a subtype of Z box",
+    "is not a pairwise subtype of",
     NULL
   };
   const char** frames[] = { frame0, NULL };
@@ -681,7 +685,7 @@ TEST_F(CapSafetyTest, ViewpointHintOnTypeParamFieldReadThroughBox)
   const char* errs[] = { "right side must be a subtype of left side", NULL };
   const char* frame0[] = {
     "viewpoint-adapts field and method types",
-    "T box is not a subtype of T ref",
+    "Any box is not a subtype of T ref",
     NULL
   };
   const char** frames[] = { frame0, NULL };

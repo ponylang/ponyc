@@ -622,6 +622,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     // | TokenIds.tk_funchain()
     | TokenIds.tk_annotation()
     | TokenIds.tk_disposing_block()
+    // a recorded capability change on a type, not source text
+    | TokenIds.tk_capentry()
     | TokenIds.tk_newline() => true
     else
       false
@@ -838,6 +840,11 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         var min_pos: Position = Position.max()
 
         fun ref visit(ast: AST box): VisitResult =>
+          // A recorded capability change has the position of the expression
+          // that made it, which can be outside the type it is part of.
+          if ast.id() == TokenIds.tk_capentry() then
+            return Continue
+          end
           let cur_min = ast.position()
           let cur_max =
             match \exhaustive\ ast.end_pos()

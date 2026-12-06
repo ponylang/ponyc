@@ -5,6 +5,7 @@
 #include "stringtab.h"
 #include "printbuf.h"
 #include "../expr/literal.h"
+#include "../type/cap.h"
 #include "../pass/pass.h"
 #include "../pkg/program.h"
 #include "../pkg/package.h"
@@ -128,6 +129,9 @@ static void print_token(FILE* fp, token_t* token)
 
 static size_t length(ast_t* ast, size_t indent, enum print_special kind)
 {
+  if(ast_id(ast) == TK_CAPENTRY)
+    return (indent * in_len) + (size_t)cap_entry_snprint(NULL, 0, ast);
+
   size_t len = (indent * in_len) + strlen(token_print(ast->t));
   ast_t* child = ast->child;
 
@@ -165,6 +169,12 @@ static void print_compact(FILE* fp, ast_t* ast, size_t indent,
 {
   for(size_t i = 0; i < indent; i++)
     fprintf(fp, in);
+
+  if(ast_id(ast) == TK_CAPENTRY)
+  {
+    cap_entry_fprint(fp, ast);
+    return;
+  }
 
   ast_t* child = ast->child;
   bool parens = (kind != NOT_SPECIAL) || (child != NULL) ||
@@ -206,6 +216,12 @@ static void print_extended(FILE* fp, ast_t* ast, size_t indent,
 {
   for(size_t i = 0; i < indent; i++)
     fprintf(fp, in);
+
+  if(ast_id(ast) == TK_CAPENTRY)
+  {
+    cap_entry_fprint(fp, ast);
+    return;
+  }
 
   ast_t* child = ast->child;
   bool parens = (kind != NOT_SPECIAL) || (child != NULL) ||
@@ -429,6 +445,20 @@ ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab)
   token_t* t = token_dup(ast->t);
   token_set_id(t, TK_ID);
   token_set_string(t, name, 0, strtab);
+
+  ast_t* new_ast = ast_token(t);
+  set_scope_no_parent(new_ast, ast->parent);
+  return new_ast;
+}
+
+ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high)
+{
+  pony_assert(ast != NULL);
+  token_t* t = token_dup(ast->t);
+  token_set_id(t, TK_CAPENTRY);
+
+  lexint_t lexint = {low, high};
+  token_set_int(t, &lexint);
 
   ast_t* new_ast = ast_token(t);
   set_scope_no_parent(new_ast, ast->parent);
@@ -851,6 +881,10 @@ void ast_resetpass(ast_t* ast, uint32_t flag)
 #endif
 
   if(ast_checkflag(ast, AST_FLAG_PRESERVE))
+    return;
+
+  // A recorded capability change is not source and no pass processes it.
+  if(ast_id(ast) == TK_CAPENTRY)
     return;
 
   ast_clearflag(ast, AST_FLAG_PASS_MASK);
@@ -2035,8 +2069,10 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
   {
     case TK_NOMINAL:
     {
-      AST_GET_CHILDREN(type, module, id, typeargs, cap, ephemeral);
-      ast_t* origpkg = ast_sibling(ephemeral);
+      AST_GET_CHILDREN(type, module, id, typeargs);
+      ast_t* origpkg = ast_childidx(type, 5);
+      token_id cap = type_cap(type);
+      token_id eph = type_eph(type);
 
       if(origpkg != NULL && ast_id(origpkg) != TK_NONE)
         printbuf(buffer, "%s.", ast_name(origpkg));
@@ -2052,11 +2088,11 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
 
       if(print_cap)
       {
-        if(ast_id(cap) != TK_NONE)
-          printbuf(buffer, " %s", token_print(cap->t));
+        if(cap != TK_NONE)
+          printbuf(buffer, " %s", cap_print(cap));
 
-        if(ast_id(ephemeral) != TK_NONE)
-          printbuf(buffer, "%s", token_print(ephemeral->t));
+        if(eph != TK_NONE)
+          printbuf(buffer, "%s", cap_print(eph));
       }
 
       break;
@@ -2076,16 +2112,18 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
 
     case TK_TYPEPARAMREF:
     {
-      AST_GET_CHILDREN(type, id, cap, ephemeral);
+      ast_t* id = ast_child(type);
+      token_id cap = type_cap(type);
+      token_id eph = type_eph(type);
       printbuf(buffer, "%s", ast_nice_name(id));
 
       if(print_cap)
       {
-        if(ast_id(cap) != TK_NONE)
-          printbuf(buffer, " %s", token_print(cap->t));
+        if(cap != TK_NONE)
+          printbuf(buffer, " %s", cap_print(cap));
 
-        if(ast_id(ephemeral) != TK_NONE)
-          printbuf(buffer, " %s", token_print(ephemeral->t));
+        if(eph != TK_NONE)
+          printbuf(buffer, " %s", cap_print(eph));
       }
 
       break;

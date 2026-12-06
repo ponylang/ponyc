@@ -1,6 +1,7 @@
 #include "typealias.h"
 #include "cap.h"
 #include "reify.h"
+#include "typeparam.h"
 #include "../ast/id.h"
 #include "../ast/source.h"
 #include "../ast/token.h"
@@ -10,10 +11,11 @@
 #include <string.h>
 
 // typealias_cap_typeparam_name must visit every position this writes a
-// capability to. If it misses one, the flatten pass accepts a capability that
-// would apply to a type parameter, and reify_typeparamref drops that
-// capability.
-static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph)
+// capability to. If it misses one, the flatten pass accepts a capability on an
+// alias to a type parameter, and that capability is then applied to the type
+// parameter, through a viewpoint where the alias has one, which is unsound.
+static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
+  ast_t* pos)
 {
   switch(ast_id(type))
   {
@@ -24,7 +26,7 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph)
         child != NULL;
         child = ast_sibling(child))
       {
-        apply_cap_to_type(child, tcap, teph);
+        apply_cap_to_type(child, tcap, teph, pos);
       }
 
       return;
@@ -37,24 +39,33 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    case TK_TYPEALIASREF:
     {
-      ast_t* r_cap = cap_fetch(type);
-
+      // The alias's capability is a change to the type it names.
       if(tcap != TK_NONE)
-        ast_setid(r_cap, tcap);
+        type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE,
+          type_eph(type), pos);
 
       if(teph != TK_NONE)
-      {
-        ast_t* r_eph = ast_sibling(r_cap);
-        ast_setid(r_eph, teph);
-      }
+        type_set_eph(type, teph);
+
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      // An alias reference never holds recorded changes: it is unfolded
+      // before any change is made to it. Its capability is where it starts.
+      if(tcap != TK_NONE)
+        type_set_start_cap(type, tcap);
+
+      if(teph != TK_NONE)
+        type_set_eph(type, teph);
 
       return;
     }
 
     case TK_ARROW:
-      apply_cap_to_type(ast_childidx(type, 1), tcap, teph);
+      apply_cap_to_type(ast_childidx(type, 1), tcap, teph, pos);
       return;
 
     default: {}
@@ -82,7 +93,7 @@ static ast_t* unfold_one(ast_t* typealiasref)
   token_id teph = ast_id(eph);
 
   if((tcap != TK_NONE) || (teph != TK_NONE))
-    apply_cap_to_type(r_alias, tcap, teph);
+    apply_cap_to_type(r_alias, tcap, teph, cap);
 
   return r_alias;
 }
@@ -210,20 +221,6 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   return r_alias;
 }
 
-static bool has_typeparamref(ast_t* ast)
-{
-  if(ast_id(ast) == TK_TYPEPARAMREF)
-    return true;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(has_typeparamref(child))
-      return true;
-  }
-
-  return false;
-}
-
 // Visits the positions apply_cap_to_type writes a capability to.
 const char* typealias_cap_typeparam_name(ast_t* type)
 {
@@ -255,7 +252,7 @@ const char* typealias_cap_typeparam_name(ast_t* type)
     {
       // An alias body names only the alias's own type parameters, so the
       // unfolded type has a type parameter only if a type argument does.
-      if(!has_typeparamref(ast_childidx(type, 1)))
+      if(!type_has_typeparamref(ast_childidx(type, 1)))
         return NULL;
 
       ast_t* unfolded = typealias_unfold(type);
