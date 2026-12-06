@@ -2595,3 +2595,7 @@ Previously, the compiler reported "not enough type arguments" with the hint "typ
 
 Now, for a generic type without explicit type arguments, the compiler reports "can't do method chaining on a constructor" for constructor chaining (or "can't lookup private methods from outside the module" for a private constructor from another module), and "couldn't find '...' in '...'" when the named member does not exist.
 
+## Fix building ponyc with gcc 10
+
+Building ponyc with gcc 10.2, the compiler that Debian 11 and the 64-bit Raspberry Pi OS built on it ship, stopped with a `-Wconversion` error in `src/libponyc/type/subtype.c`. ponyc now builds with it.
+
