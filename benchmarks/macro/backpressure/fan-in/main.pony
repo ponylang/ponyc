@@ -202,7 +202,9 @@ actor Coordinator
     if num_received == _num_analyzers then
       let run_ns: I64 = ts - old_ts
       let rate: I64 =
-        (total_msgs.i64() * 1_000_000_000) / run_ns
+        // In I128: the count times a billion passes I64's range after about
+        // 9 billion messages.
+        ((total_msgs.i128() * 1_000_000_000) / run_ns.i128()).i64()
       _env.out.print(
         ts.string() + "," +
           run_ns.string() + "," +
