@@ -720,3 +720,23 @@ primitive P
       "from-else"
     end
 ```
+
+### Finalisers
+
+#### A trait's default `_final` is checked in the trait, not in each provider
+
+A `_final` method cannot create actors or send messages. When a trait defines a default `_final`, Pony checks it once in the trait, with `this` typed as that trait. A provider can implement or override any method on a trait to create an actor or send a message. Inside a trait's default `_final`, Pony rejects any call on `this`, just as it rejects calls on other trait or interface values. Pony checks calls on concrete types directly. A provider that needs `_final` to call methods on `this` must define its own `_final`. Interfaces cannot declare or inherit `_final` because `_final` is a private method (see [Interfaces and traits](#interfaces-and-traits)).
+
+This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written). If a trait's default `_final` compiles in the trait, no legal implementation or override in a provider can make the `_final` check fail. Checking `_final` only per provider would let a library author ship a trait whose default `_final` fails to compile when a user implements or overrides a called method to create an actor or send a message.
+
+Pony rejects `Fu` below at the trait itself, even though `Res.close()` sends nothing, because a provider can legally implement `res()` to create an actor or send a message:
+
+```pony
+class Res
+  fun close() => None
+
+trait Fu
+  fun res(): Res box
+  fun _final() =>
+    res().close()
+```
