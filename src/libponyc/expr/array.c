@@ -557,6 +557,7 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   // Try to find an antecedent type, or bail out if none was found.
   bool is_recovered = false;
   ast_t* antecedent_owner = NULL;
+  size_t error_count = errors_get_count(opt->check.errors);
   ast_t* antecedent_type =
     find_antecedent_type(opt, ast, &is_recovered, &antecedent_owner);
 
@@ -576,6 +577,18 @@ ast_result_t expr_pre_array(pass_opt_t* opt, ast_t** astp)
   {
     if(antecedent_owner != NULL)
       ast_free_unattached(antecedent_owner);
+
+    // Searching for the antecedent reported an error, such as a default
+    // argument that doesn't type-check on the method this is passed to. An
+    // empty literal can't get its element type, so stop without a second
+    // error.
+    if((ast_childcount(elements) == 0) &&
+      (errors_get_count(opt->check.errors) != error_count))
+    {
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+      return AST_IGNORE;
+    }
+
     return AST_OK;
   }
 
