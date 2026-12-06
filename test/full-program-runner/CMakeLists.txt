@@ -5,8 +5,17 @@ set(RUNNER_EXECUTABLE "full-program-runner${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_target(tests.runner ALL DEPENDS ${RUNNER_EXECUTABLE})
 add_dependencies(tests.runner ponylink)
 
+if(PONY_ASAN_DEFAULT_OPTIONS)
+  set(_ponyc_command ${CMAKE_COMMAND}
+    -DASAN_DEFAULT_OPTIONS=${PONY_ASAN_DEFAULT_OPTIONS}
+    -P ${CMAKE_SOURCE_DIR}/cmake/RunWithAsanOptions.cmake
+    -- $<TARGET_FILE:ponyc>)
+else()
+  set(_ponyc_command $<TARGET_FILE:ponyc>)
+endif()
+
 add_custom_command(OUTPUT ${RUNNER_EXECUTABLE}
-  COMMAND $<TARGET_FILE:ponyc> ${CMAKE_CURRENT_SOURCE_DIR}
+  COMMAND ${_ponyc_command} ${CMAKE_CURRENT_SOURCE_DIR}
   DEPENDS
     main.pony
     full_program_runner.pony

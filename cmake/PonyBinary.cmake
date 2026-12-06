@@ -56,6 +56,7 @@ function(add_pony_binary _target)
         COMMAND ${CMAKE_COMMAND}
             -DPONYC=$<TARGET_FILE:ponyc>
             -DARGSFILE=${_argsfile}
+            -DASAN_DEFAULT_OPTIONS=${PONY_ASAN_DEFAULT_OPTIONS}
             -P ${CMAKE_SOURCE_DIR}/cmake/BuildPonyBinary.cmake
         DEPENDS
             ${_watch_srcs}

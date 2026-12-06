@@ -409,7 +409,7 @@ cmake --build --preset debug-asan
 
 The build lands in a suffixed directory — `build/debug-address_sanitizer-undefined_behavior_sanitizer-pool_memalign` for the configuration above. The suffix lists the enabled options in a fixed order set by CMake, independent of the order they were requested. The `debug-asan` preset builds in debug; the sanitizers build under release too (`release-asan`), and CI tests both.
 
-The instrumented `ponyc` runs both during its own build (it compiles the self-hosted tools) and every time you use it to compile a program, so AddressSanitizer's runtime options must be set in the environment for `cmake --build` and for any later `ponyc` invocation:
+The instrumented `ponyc` runs both during its own build (it compiles the self-hosted tools) and every time you use it to compile a program, so it needs AddressSanitizer runtime options. The build sets them for every `ponyc` it starts and for every test except the runtime's own C++ tests. It puts them in front of any `ASAN_OPTIONS` you set. AddressSanitizer uses the last value of an option, so a value you set overrides them. When you run the instrumented `ponyc` yourself, or a tool it built that compiles Pony code, such as `pony-lint` or `pony-lsp`, set them in the environment:
 
 - ponyc isn't LeakSanitizer-clean, so `detect_leaks=0` suppresses the compiler's own leak reports at exit.
 - On platforms whose base system C++ runtime is libc++ (FreeBSD, macOS), the instrumented compiler shares `std::vector`/`std::string` with the non-instrumented vendored LLVM, and libc++'s container annotations then abort on false-positive container overflows; `detect_container_overflow=0` suppresses them. Linux uses libstdc++ and doesn't need it.
@@ -419,12 +419,11 @@ Platform | `ASAN_OPTIONS`
 Linux | `detect_leaks=0`
 FreeBSD, macOS | `detect_leaks=0:detect_container_overflow=0`
 
-Both options concern `ponyc` itself, not the programs it compiles. A correct Pony program is LeakSanitizer-clean at exit, so run a program you compiled with LeakSanitizer left on — it will report genuine leaks in your own code, such as memory you allocate through FFI and never free. The container-overflow false positive is likewise specific to the compiler's libc++/LLVM sharing; a compiled program links the C runtime, not libc++ or LLVM, so it can't occur there.
+Both options concern `ponyc` itself, not the programs it compiles. The tests run `ponyc` and the programs it compiles in the same environment, so the tests of an AddressSanitizer build don't check those programs for leaks. A correct Pony program is LeakSanitizer-clean at exit, so run a program you compiled with LeakSanitizer left on — it will report genuine leaks in your own code, such as memory you allocate through FFI and never free. The container-overflow false positive is likewise specific to the compiler's libc++/LLVM sharing; a compiled program links the C runtime, not libc++ or LLVM, so it can't occur there.
 
 For example, on Linux:
 
 ```bash
-ASAN_OPTIONS=detect_leaks=0 cmake --build --preset debug-asan
 ASAN_OPTIONS=detect_leaks=0 ./build/debug-address_sanitizer-undefined_behavior_sanitizer-pool_memalign/ponyc path/to/your/program
 ```
 

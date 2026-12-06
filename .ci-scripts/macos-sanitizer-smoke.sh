@@ -10,9 +10,9 @@
 # clean exit. The link is the thing under test: a broken splice shows up as
 # undefined sanitizer symbols at link time, not as a runtime surprise.
 #
-# ASAN_OPTIONS/UBSAN_OPTIONS are exported for the build too, not just the run,
-# because the instrumented ponyc executes during its own build (compiling the
-# tools). detect_leaks=0 matches the Linux weekly. detect_container_overflow=0
+# This script runs the instrumented ponyc itself, outside the build, and adds
+# the llvm-symbolizer path, so it still exports ASAN_OPTIONS and UBSAN_OPTIONS.
+# detect_leaks=0 matches the Linux weekly. detect_container_overflow=0
 # suppresses false-positive container-overflow reports from Apple's libc++
 # container annotations when the instrumented ponyc shares std::vector/
 # std::string with the (non-instrumented) vendored LLVM.
