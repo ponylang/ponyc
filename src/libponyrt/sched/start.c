@@ -426,14 +426,10 @@ static int parse_opts(int argc, char** argv, options_t* opt)
     }
   }
 
-  if (opt->noscale)
+  if (opt->noscale && minthreads_set)
   {
-    if (minthreads_set)
-    {
-      printf("--%s & --%s are mutually exclusive\n", arg_name(OPT_MINTHREADS), arg_name(OPT_NOSCALE));
-      exit(BAD_OPTION_EXIT_CODE);
-    }
-    opt->min_threads = opt->threads;
+    printf("--%s & --%s are mutually exclusive\n", arg_name(OPT_MINTHREADS), arg_name(OPT_NOSCALE));
+    exit(BAD_OPTION_EXIT_CODE);
   }
 
   argv[argc] = NULL;
@@ -475,6 +471,10 @@ PONY_API int pony_init(int argc, char** argv)
 
   // Allow override via bare function on Main actor
   Main_runtime_override_defaults_oo(&opt);
+
+  // An override ponyminthreads of 0 is the same as not setting it, so only a
+  // nonzero one conflicts with ponynoscale.
+  bool override_noscale_conflict = opt.noscale && (opt.min_threads != 0);
 
   argc = parse_opts(argc, argv, &opt);
 
@@ -519,6 +519,14 @@ PONY_API int pony_init(int argc, char** argv)
     exit(0);
   }
 
+  // The command line rejected --ponyminthreads with --ponynoscale at parse;
+  // this rejects the pair set through RuntimeOptions.
+  if(override_noscale_conflict)
+  {
+    printf("ponyminthreads & ponynoscale are mutually exclusive\n");
+    exit(BAD_OPTION_EXIT_CODE);
+  }
+
   // The command line rejected a gc_initial exponent at or above the limit at
   // parse; this rejects one set through RuntimeOptions.
   if(opt.gc_initial >= GC_INITIAL_LIMIT)
@@ -561,6 +569,10 @@ PONY_API int pony_init(int argc, char** argv)
     printf("Can't have --%s > physical cores, the number of threads you'd be running with (%u > %u)\n", arg_name(OPT_MAXTHREADS), opt.threads, ponyint_cpu_count());
     exit(BAD_OPTION_EXIT_CODE);
   }
+
+  // The thread count is final only here, after the core-count default.
+  if (opt.noscale)
+    opt.min_threads = opt.threads;
 
   if (opt.min_threads > opt.threads)
   {
