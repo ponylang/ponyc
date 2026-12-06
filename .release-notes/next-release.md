@@ -1,3 +1,43 @@
+## Apply a type alias's capability under the viewpoint in the alias
+
+A capability written on a type alias whose body is a viewpoint, such as `V[Foo val] ref` with `type V[X] is box->X`, used to replace what the viewpoint gave. So `V[Foo val] ref` was `Foo ref`, while generic code saw the viewpoint whenever a type argument was a type parameter. The meaning of the alias changed with its type arguments. With a type parameter on the left of the viewpoint, as in `W[Y, Foo ref] ref` with `type W[A, X] is A->X`, generic code could return a field of a `val` object as a `ref`.
+
+The capability now applies to what the alias names, and the viewpoint applies on top of it, whatever the type argument is. `V[Foo val] ref` is `box->(Foo ref)`, which is `Foo box`, and `V[Foo iso] iso` is `box->(Foo iso)`, which is `Foo tag`. Code that relied on the capability replacing the viewpoint, such as using `V[Foo val] ref` as a `ref` or `V[Foo iso] iso` as an `iso`, no longer compiles. A method call on a value of such a type now requires the capability that the alias gives, viewpoint included.
+
+Before:
+
+```pony
+type V[X] is box->X
+
+class Foo
+
+primitive P
+  fun f(a: V[Foo val] ref): Foo ref => a
+```
+
+After:
+
+```pony
+type V[X] is box->X
+
+class Foo
+
+primitive P
+  fun f(a: V[Foo val] ref): Foo box => a
+```
+
+A viewpoint in a type argument still works as before: the alias's capability replaces what it gives. `Id[box->Foo ref] iso` is `Foo iso`.
+
+## Fix type alias capabilities that let a `box` method mutate its fields
+
+With `type Id[X] is X`, a method `fun box h(): Id[this->Foo ref] ref => f` compiled and returned the field `f` as a `ref`, even when called on a `val` object. A local `let w: Id[this->Foo ref] ref = f` in a `box` method could call `ref` methods on `w` in the same way. Both let a program mutate a `val` object.
+
+`Id[this->Foo ref] ref` is now `Foo ref` inside the method as well as for its callers, so `ponyc` rejects returning or assigning a `box` field as one.
+
+## Fix a compiler crash on a type alias nested in a use of the same alias
+
+With `type Id[X] is X`, a type such as `Id[Id[U8]]` or `Id[Id[A]] val` crashed `ponyc` with `compiler internal error: PASS_TYPEALIAS_RECURSION let an alias-only cycle through`. These types are valid, and `ponyc` now compiles them.
+
 ## Fix capability changes lost on values of a type parameter's type
 
 `ponyc` accepted some generic code that broke Pony's reference capability guarantees. When a value's type was a type parameter, these operations changed the value's capability during type checking:
@@ -2870,46 +2910,3 @@ A lambda given as a `break` value in an inner loop's condition couldn't infer it
 A loop's condition also follows the same rule as its body for consumes. You can consume a variable from outside the loop in the condition if you assign it again before the condition ends and before any `break` or `continue`. Before, any such consume was rejected with "can't consume from an outer scope in a loop condition". A consume that isn't restored in time is now reported as "identifier '...' is consumed when the loop exits".
 
 `ponyc` also crashed when a loop could exit with `this` or a field path such as `inner.c` consumed, for example `while true do consume this end` or `inner.c = (consume inner.c; break)` in a loop body. It now reports "identifier 'this' is consumed when the loop exits" or "identifier 'inner.c' is consumed when the loop exits".
-
-After, declare the constructor `new ref make()` if callers need a `ref`.
-
-## Apply a type alias's capability under the viewpoint in the alias
-
-A capability written on a type alias whose body is a viewpoint, such as `V[Foo val] ref` with `type V[X] is box->X`, used to replace what the viewpoint gave. So `V[Foo val] ref` was `Foo ref`, while generic code saw the viewpoint whenever a type argument was a type parameter. The meaning of the alias changed with its type arguments. With a type parameter on the left of the viewpoint, as in `W[Y, Foo ref] ref` with `type W[A, X] is A->X`, generic code could return a field of a `val` object as a `ref`.
-
-The capability now applies to what the alias names, and the viewpoint applies on top of it, whatever the type argument is. `V[Foo val] ref` is `box->(Foo ref)`, which is `Foo box`, and `V[Foo iso] iso` is `box->(Foo iso)`, which is `Foo tag`. Code that relied on the capability replacing the viewpoint, such as using `V[Foo val] ref` as a `ref` or `V[Foo iso] iso` as an `iso`, no longer compiles. A method call on a value of such a type now requires the capability that the alias gives, viewpoint included.
-
-Before:
-
-```pony
-type V[X] is box->X
-
-class Foo
-
-primitive P
-  fun f(a: V[Foo val] ref): Foo ref => a
-```
-
-After:
-
-```pony
-type V[X] is box->X
-
-class Foo
-
-primitive P
-  fun f(a: V[Foo val] ref): Foo box => a
-```
-
-A viewpoint in a type argument still works as before: the alias's capability replaces what it gives. `Id[box->Foo ref] iso` is `Foo iso`.
-
-## Fix type alias capabilities that let a `box` method mutate its fields
-
-With `type Id[X] is X`, a method `fun box h(): Id[this->Foo ref] ref => f` compiled and returned the field `f` as a `ref`, even when called on a `val` object. A local `let w: Id[this->Foo ref] ref = f` in a `box` method could call `ref` methods on `w` in the same way. Both let a program mutate a `val` object.
-
-`Id[this->Foo ref] ref` is now `Foo ref` inside the method as well as for its callers, so `ponyc` rejects returning or assigning a `box` field as one.
-
-## Fix a compiler crash on a type alias nested in a use of the same alias
-
-With `type Id[X] is X`, a type such as `Id[Id[U8]]` or `Id[Id[A]] val` crashed `ponyc` with `compiler internal error: PASS_TYPEALIAS_RECURSION let an alias-only cycle through`. These types are valid, and `ponyc` now compiles them.
-
