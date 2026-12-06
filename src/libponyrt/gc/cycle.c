@@ -1512,13 +1512,9 @@ static pony_type_t cycle_type =
 
 void ponyint_cycle_create(pony_ctx_t* ctx, uint32_t detect_interval)
 {
-  // max is 1 second (1000 ms)
-  if(detect_interval > 1000)
-    detect_interval = 1000;
-
-  // min is 10 ms
-  if(detect_interval < 10)
-    detect_interval = 10;
+  // pony_init rejects an interval outside this range.
+  pony_assert((detect_interval >= CD_INTERVAL_MIN) &&
+    (detect_interval <= CD_INTERVAL_MAX));
 
   cycle_detector = NULL;
   cycle_detector = pony_create(ctx, &cycle_type, false);

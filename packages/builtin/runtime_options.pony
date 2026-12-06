@@ -60,14 +60,14 @@ struct RuntimeOptions
   var ponysuspendthreshold: U32 = 0
     """
     Amount of idle time before a scheduler thread suspends itself to minimize
-    resource consumption (max 1000 ms, min 1 ms).
-    Defaults to 1 ms.
+    resource consumption, from 1 to 1000 ms. Defaults to 1 ms; 0, the unset
+    value, also means 1 ms. A value above 1000 is rejected at startup.
     """
 
   var ponycdinterval: U32 = 100
     """
-    Run cycle detection every N ms (max 1000 ms, min 10 ms).
-    Defaults to 100 ms.
+    Run cycle detection every N ms (max 1000 ms, min 10 ms). A value outside
+    this range is rejected at startup. Defaults to 100 ms.
     """
 
   var ponygcinitial: USize = 14
@@ -80,8 +80,8 @@ struct RuntimeOptions
   var ponygcfactor: F64 = 2.0
     """
     After GC, an actor will next be GC'd at a heap memory usage N times its
-    current value. This is a floating point value. Defaults to 2.0. A value
-    below 1.0, or NaN, is treated as 1.0.
+    current value. This is a finite number of at least 1.0; any other value,
+    including NaN and infinity, is rejected at startup. Defaults to 2.0.
     """
 
   var ponynoyield: Bool = false
@@ -115,7 +115,8 @@ struct RuntimeOptions
   var ponyprintstatsinterval: U32 = -1
     """
     Print actor stats before an actor is destroyed and print scheduler stats
-    every X seconds. Defaults to -1 (never).
+    every X seconds, where X is at least 1; 0 is rejected at startup.
+    Defaults to -1 (never).
     """
 
   var ponyversion: Bool = false
@@ -171,8 +172,9 @@ struct RuntimeOptions
   var ponytracingflightrecorderbuffer: USize = 0
     """
     Number of events per thread in the flight recorder ring buffer. Rounded up
-    to the next power of two. At most 2^60 on 64-bit and 2^29 on 32-bit.
-    Defaults to 16384.
+    to the next power of two. At least 1, and at most 2^60 on 64-bit and 2^29
+    on 32-bit; a value outside this range is rejected at startup. Defaults to
+    16384.
     """
 
   var ponytracingflightrecorderhandletermint: Bool = false

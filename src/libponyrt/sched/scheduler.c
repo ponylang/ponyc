@@ -1464,11 +1464,11 @@ pony_ctx_t* ponyint_sched_init(uint32_t threads, bool noyield, bool pin,
 
   use_yield = !noyield;
 
-  // clamp thread suspend threshold to documented range [1, 1000] ms
-  if(thread_suspend_threshold < 1)
-    thread_suspend_threshold = 1;
-  if(thread_suspend_threshold > 1000)
-    thread_suspend_threshold = 1000;
+  // A threshold of 0 means none was set; use the minimum, which is also the
+  // default. pony_init rejects one above the maximum.
+  if(thread_suspend_threshold < SUSPEND_THRESHOLD_MIN)
+    thread_suspend_threshold = SUSPEND_THRESHOLD_MIN;
+  pony_assert(thread_suspend_threshold <= SUSPEND_THRESHOLD_MAX);
 
   // If no thread count is specified, use the available physical core count.
   if(threads == 0)

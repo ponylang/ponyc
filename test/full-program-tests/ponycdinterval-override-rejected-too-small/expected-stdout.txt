@@ -1,0 +1,1 @@
+ponycdinterval can't be less than 10

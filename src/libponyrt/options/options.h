@@ -105,7 +105,8 @@
   "                   be set to have any effect.\n" \
   "  --ponyprintstatsinterval\n" \
   "                   Print actor stats before an actor is destroyed and\n" \
-  "                   print scheduler stats every X seconds. Defaults to -1 (never).\n" \
+  "                   print scheduler stats every X seconds (min 1).\n" \
+  "                   Defaults to -1 (never).\n" \
   PONYRT_TRACING_HELP \
   "  --ponyversion    Print the version of the compiler and exit.\n" \
   "  --ponyhelp       Print the runtime usage options and exit.\n" \
