@@ -662,3 +662,108 @@ TEST_F(CapSafetyTest, ReceiverErrorThroughThisViewpointShowsUpperBound)
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+// Reading a type-parameter field through a receiver that isn't ref gives an
+// arrow type, such as box->T.
+
+TEST_F(CapSafetyTest, ViewpointHintOnTypeParamFieldReadThroughBox)
+{
+  const char* src =
+    "class C[T: Any ref]\n"
+    "  var f: T\n"
+    "  var g: T\n"
+    "  new create(f': T, g': T) =>\n"
+    "    f = consume f'\n"
+    "    g = consume g'\n"
+    "  fun ref q(o: C[T] box) =>\n"
+    "    f = o.g\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "viewpoint-adapts field and method types",
+    "T box is not a subtype of T ref",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, AnyCapTypeParamFieldReadThroughBoxIsAnError)
+{
+  const char* src =
+    "class C[T: Any #any]\n"
+    "  var f: T\n"
+    "  var g: T\n"
+    "  new create(f': T, g': T) =>\n"
+    "    f = consume f'\n"
+    "    g = consume g'\n"
+    "  fun ref q(o: C[T] box) =>\n"
+    "    f = o.g\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintOnTypeParamFieldReadThroughVal)
+{
+  const char* src =
+    "class C[T: Any ref]\n"
+    "  var f: T\n"
+    "  var g: T\n"
+    "  new create(f': T, g': T) =>\n"
+    "    f = consume f'\n"
+    "    g = consume g'\n"
+    "  fun ref q(o: C[T] val) =>\n"
+    "    f = o.g\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "viewpoint-adapts field and method types",
+    "is not a subtype of T ref",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintAbsentForUnchangedTypeParamField)
+{
+  // box->T is T when T's constraint is val, so the receiver changed nothing.
+  const char* src =
+    "class Foo\n"
+    "class C[T: Foo val]\n"
+    "  var g: T\n"
+    "  new create(g': T) => g = g'\n"
+    "  fun q(o: C[T] box) =>\n"
+    "    let x: Foo ref = o.g\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "is not a subtype of Foo ref",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, TypeParamFieldReadThroughBoxInIftypeIsAnError)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[T: Any #read]\n"
+    "  var f: T\n"
+    "  var g: T\n"
+    "  new create(f': T, g': T) =>\n"
+    "    f = f'\n"
+    "    g = g'\n"
+    "  fun ref q(o: C[T] box) =>\n"
+    "    iftype T <: Foo ref then\n"
+    "      f = o.g\n"
+    "    end\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
