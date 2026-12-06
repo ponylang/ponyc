@@ -195,6 +195,40 @@ A tuple has its own subtyping rules, such as matching arity and checking the tup
 
 A tuple is a subtype of another tuple when both have the same arity and each element is a subtype of the corresponding element. A tuple is a subtype of `Any`, or of another interface with no methods, only when the tuple's capability satisfies the interface's capability and each element is a subtype of that interface on its own, ignoring element capability. Because a `struct`, a bare lambda, a `\nosupertype\` type, and an unconstrained type parameter aren't subtypes of `Any` alone, a tuple holding one isn't either.
 
+#### Pony does not have flow typing
+
+Control flow does not narrow the type of an existing variable or type parameter. A variable keeps its declared or inferred type throughout its scope, regardless of assignments, checks, branches, or early exits. Narrowing in Pony is strictly lexical: a `match` capture introduces a new binding inside its case, an `iftype` expression applies a compile-time subtype bound only inside its `then` branch, and an `iftype` method specialization applies its guard only inside that method.
+
+- **`match`**: Matching a value does not narrow the matched variable itself, whether inside a matching case, in later cases, in `else`, or after an early exit. To use a narrower type, bind a capture (`| let n: U64 => ...`). An exhaustiveness check tests whether a `match` covers every case of the operand's type. It does not subtract earlier cases from the operand's type in later cases or `else`.
+- **`iftype`**: An `iftype A <: B then ... else ... end` adds the subtype bound `A <: B` only inside the lexical scope of `then`. That bound does not carry past an early exit from `else`. Pony also has no negative subtype constraints, so failing `A <: B` does not narrow `A` in `elseif`, in `else`, or after an early exit from `then`.
+
+Even though `x` cannot be `None` in the `else` branch, `x` still has type `(U64 | None)`, so `ponyc` rejects this:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let x: (U64 | None) = None
+    match x
+    | None => None
+    else
+      let n: U64 = x
+    end
+```
+
+Similarly, execution can reach `let n: U64 = x` only when `A <: U64` holds, but `iftype` narrows `A` only inside `then`, so `ponyc` rejects this:
+
+```pony
+primitive P
+  fun f[A](x: A): U64 =>
+    iftype A <: U64 then
+      None
+    else
+      return 0
+    end
+    let n: U64 = x
+    n
+```
+
 ### Privacy
 
 #### Private types are published through public types
