@@ -73,7 +73,8 @@ struct RuntimeOptions
   var ponygcinitial: USize = 14
     """
     Defer garbage collection until an actor is using at least 2^N bytes.
-    Defaults to 2^14.
+    N must be less than the machine's pointer width in bits (at most 63 on
+    64-bit); a larger N is rejected at startup. Defaults to 2^14.
     """
 
   var ponygcfactor: F64 = 2.0

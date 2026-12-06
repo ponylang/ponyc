@@ -257,6 +257,11 @@ static const char* arg_name(const int id) {
 // arrives as 4294967295.
 #define BAD_OPTION_EXIT_CODE 255
 
+// gc_initial is the exponent N of a 2^N byte GC threshold.
+// ponyint_heap_setinitialgc computes `(size_t)1 << N`, which is undefined once
+// N reaches the bit width of size_t.
+#define GC_INITIAL_LIMIT (sizeof(size_t) * 8)
+
 static void err_out(int id, const char* msg) {
   printf("--%s %s\n", arg_name(id), msg);
   exit(BAD_OPTION_EXIT_CODE);
@@ -372,17 +377,11 @@ static int parse_opts(int argc, char** argv, options_t* opt)
       case OPT_GCINITIAL:
         if(parse_size(id, &opt->gc_initial, 0, SIZE_MAX, s.arg_val))
           err_out(id, "can't be less than 0");
-        // gc_initial is the exponent N in a 2^N byte GC threshold; the runtime
-        // computes `(size_t)1 << N`, which is undefined once N reaches the bit
-        // width of size_t. Reject an out-of-range exponent rather than let the
-        // shift wrap -- on a 64-bit host `--ponygcinitial 64` would otherwise
-        // mask to `1 << 0`, a 1-byte threshold (GC on nearly every allocation),
-        // the opposite of the "defer GC" the flag promises.
-        if(opt->gc_initial >= (sizeof(size_t) * 8))
+        if(opt->gc_initial >= GC_INITIAL_LIMIT)
         {
           char msg[64];
           snprintf(msg, sizeof(msg), "can't be %d or greater",
-            (int)(sizeof(size_t) * 8));
+            (int)GC_INITIAL_LIMIT);
           err_out(id, msg);
         }
         break;
@@ -518,6 +517,14 @@ PONY_API int pony_init(int argc, char** argv)
         printf("%s\n", PONY_VERSION_STR);
 #endif
     exit(0);
+  }
+
+  // The command line rejected a gc_initial exponent at or above the limit at
+  // parse; this rejects one set through RuntimeOptions.
+  if(opt.gc_initial >= GC_INITIAL_LIMIT)
+  {
+    printf("ponygcinitial is too large\n");
+    exit(BAD_OPTION_EXIT_CODE);
   }
 
   // The command line rejected a flight recorder size above the limit at parse;

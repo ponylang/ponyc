@@ -708,6 +708,9 @@ uint32_t ponyint_heap_index(size_t size)
 
 void ponyint_heap_setinitialgc(size_t size)
 {
+  // A shift by the bit width of size_t or more is undefined. pony_init rejects
+  // such an exponent (GC_INITIAL_LIMIT in start.c).
+  pony_assert(size < (sizeof(size_t) * 8));
   heap_initialgc = (size_t)1 << size;
 }
 
