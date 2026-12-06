@@ -140,7 +140,9 @@ actor Coordinator
         let total_ns = now - _bench_start
         let total_rate =
           if total_ns > 0 then
-            (_total_count * 1_000_000_000) / total_ns
+            // In U128: the count times a billion passes U64's range after
+            // about 18 billion messages.
+            ((_total_count.u128() * 1_000_000_000) / total_ns.u128()).u64()
           else
             U64(0)
           end
