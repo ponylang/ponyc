@@ -30,6 +30,11 @@ bool lookup_check_private_type(pass_opt_t* opt, ast_t* from, ast_t* def,
 bool lookup_check_private_method(pass_opt_t* opt, ast_t* from, ast_t* def,
   const char* name, bool errors);
 
+// Look up a member (field or method) named `name` on type definition `def`.
+// Unwraps a `TK_METHODGROUP` to its default method. Returns NULL when `def`
+// has no such member.
+ast_t* lookup_member_def(ast_t* def, const char* name);
+
 PONY_EXTERN_C_END
 
 #endif

@@ -333,6 +333,75 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
   return true;
 }
 
+static bool report_unqualified_typeref_access_error(pass_opt_t* opt,
+  ast_t* ast, ast_t* ref_def, const char* type_name)
+{
+  ast_t* parent = ast_parent(ast);
+
+  if(parent == NULL)
+    return false;
+
+  token_id parent_id = ast_id(parent);
+  const char* member_name = NULL;
+  ast_t* err_node = parent;
+
+  switch(parent_id)
+  {
+    case TK_QUALIFY:
+      return false;
+
+    case TK_DOT:
+    case TK_TILDE:
+    case TK_CHAIN:
+    {
+      if(ast_child(parent) != ast)
+        return false;
+
+      ast_t* right = ast_sibling(ast);
+
+      if((right == NULL) || (ast_id(right) != TK_ID))
+        return false;
+
+      member_name = ast_name(right);
+      break;
+    }
+
+    case TK_CALL:
+      if(ast_child(parent) != ast)
+        return false;
+
+      member_name = stringtab(opt->strtab, "create");
+      err_node = ast;
+      break;
+
+    default:
+      member_name = stringtab(opt->strtab, "create");
+      err_node = ast;
+      break;
+  }
+
+  ast_t* member = lookup_member_def(ref_def, member_name);
+
+  if(member == NULL)
+  {
+    ast_error(opt->check.errors, err_node,
+      "couldn't find '%s' in '%s'", member_name, type_name);
+    return true;
+  }
+
+  if((parent_id == TK_CHAIN) && (ast_id(member) == TK_NEW))
+  {
+    if(!lookup_check_private_method(opt, parent, ref_def, member_name, true))
+      return true;
+
+    ast_error(opt->check.errors, parent,
+      "can't do method chaining on a constructor");
+    return true;
+  }
+
+  return false;
+}
+
 bool expr_typeref(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -370,13 +439,18 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
             {
               if(!defaults_supply_all_typeargs(def_typeparams, opt))
               {
-                ast_error(opt->check.errors, ast,
-                  "not enough type arguments");
-                ast_error_continue(opt->check.errors, def_typeparams,
-                  "definition is here");
-                ast_error_continue(opt->check.errors, ast,
-                  "type arguments are inferred only from the arguments"
-                  " of a constructor call");
+                if(!report_unqualified_typeref_access_error(opt, ast, ref_def,
+                  name))
+                {
+                  ast_error(opt->check.errors, ast,
+                    "not enough type arguments");
+                  ast_error_continue(opt->check.errors, def_typeparams,
+                    "definition is here");
+                  ast_error_continue(opt->check.errors, ast,
+                    "type arguments are inferred only from the arguments"
+                    " of a constructor call");
+                }
+
                 ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
                 return false;
               }

@@ -2444,3 +2444,155 @@ TEST_F(TypeArgInferenceTest, SameModulePrivateTypeAndConstructor_InferOk)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(TypeArgInferenceTest, ConstructorChain_ReportsCannotChainConstructor)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new make(a: A) => None\n"
+    "  new gen[B: Any val](a: A, b: B) => None\n"
+    "  new _priv(a: A) => None\n"
+
+    "actor Act[A: Any val]\n"
+    "  new make(a: A) => None\n"
+
+    "class NoParams[A: Any val]\n"
+    "  new make() => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo.>make(U8(1))\n"
+    "    Foo.>gen[U8](U8(1), U8(2))\n"
+    "    Foo.>_priv(U8(1))\n"
+    "    Act.>make(U8(1))\n"
+    "    NoParams.>make()\n";
+
+  const char* errs[] = {
+    "can't do method chaining on a constructor",
+    "can't do method chaining on a constructor",
+    "can't do method chaining on a constructor",
+    "can't do method chaining on a constructor",
+    "can't do method chaining on a constructor",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorChain_PrivateFromOtherModule)
+{
+  add_module("lib",
+    "class Foo[A: Any val]\n"
+    "  new _make(a: A) => None\n"
+    "class _Priv[A: Any val]\n"
+    "  new make(a: A) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    l.Foo.>_make(U8(1))\n"
+    "    l._Priv.>make(U8(1))\n"
+    "    l._Priv.nope(U8(1))\n";
+
+  const char* errs[] = {
+    "can't lookup private methods from outside the module",
+    "can't access a private type from another module",
+    "can't access a private type from another module",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MissingMember_PostfixAndNonMemberNames)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new make(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo.nope(U8(1))\n"
+    "    Foo.nope[U8](U8(1))\n"
+    "    Foo~nope(U8(1))\n"
+    "    Foo.>nope(U8(1))\n"
+    "    Foo.nope\n"
+    "    Foo.A\n"
+    "    Foo.U8(U8(1))\n";
+
+  const char* errs[] = {
+    "couldn't find 'nope' in 'Foo'",
+    "couldn't find 'nope' in 'Foo'",
+    "couldn't find 'nope' in 'Foo'",
+    "couldn't find 'nope' in 'Foo'",
+    "couldn't find 'nope' in 'Foo'",
+    "couldn't find 'A' in 'Foo'",
+    "couldn't find 'U8' in 'Foo'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, MissingMember_ImplicitCreateCallAndBareTyperef)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new make(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo(U8(1))\n"
+    "    let x = Foo\n"
+    "    (U8(0), Foo)\n";
+
+  const char* errs[] = {
+    "couldn't find 'create' in 'Foo'",
+    "couldn't find 'create' in 'Foo'",
+    "couldn't find 'create' in 'Foo'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ConstructorChainAndMissingMember_ArgErrorsKept)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new make(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    Foo.nope(s.bad())\n"
+    "    Foo.>make(s.bad())\n";
+
+  const char* errs[] = {
+    "couldn't find 'nope' in 'Foo'",
+    "couldn't find 'bad' in 'String'",
+    "can't do method chaining on a constructor",
+    "couldn't find 'bad' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ExistingNonCtorAndHasCreate_ReportMissingTypeArgs)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create(a: A) => None\n"
+    "  fun bar(a: A) => None\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo.>bar(U8(1))\n"
+    "    Foo~bar(U8(1))\n"
+    "    let x = Foo\n";
+
+  const char* errs[] = {
+    "not enough type arguments",
+    "not enough type arguments",
+    "not enough type arguments",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
