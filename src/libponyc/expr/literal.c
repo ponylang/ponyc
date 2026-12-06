@@ -891,11 +891,8 @@ static void widen_narrowings(ast_t** astp)
   if(ast_id(ast) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(ast);
-    ast_t* store = (def != NULL) ? ast_parent(def) : NULL;
-    ast_t* owner = (store != NULL) ? ast_parent(store) : NULL;
 
-    if((owner != NULL) && ((ast_id(owner) == TK_IFTYPE) ||
-      (ast_id(owner) == TK_IFTYPEGUARD)))
+    if(typeparam_origin(def) != NULL)
     {
       if(param_only_numeric(ast_childidx(typeparam_root(def), 1)))
         return;

@@ -3,7 +3,10 @@
 
 #include "util.h"
 
+#include <type/typeparam.h>
+
 #include <cstring>
+#include <vector>
 
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
@@ -1976,4 +1979,64 @@ TEST_F(IftypeTest, NarrowedTypeParamIsNotAnotherParam)
     "  new create(env: Env) => None";
 
   TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+// The nodes with token `id` under `ast`, in source order.
+static void collect_nodes(ast_t* ast, token_id id, std::vector<ast_t*>& out)
+{
+  if(ast_id(ast) == id)
+    out.push_back(ast);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    collect_nodes(child, id, out);
+}
+
+TEST_F(IftypeTest, OriginOfNarrowingIsIftypeOrGuardClause)
+{
+  const char* src =
+    "trait val Bar\n"
+    "  fun bar(): U8\n"
+
+    "trait val Qux\n"
+    "  fun qux(): U8\n"
+
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar =>\n"
+    "    iftype A <: Qux then a.qux() else a.bar() end\n"
+    "  fun g(a: A): U8 => 0\n"
+    "  fun g(a: A): U8 iftype A <: Bar or A <: Qux => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src, "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+  ASSERT_EQ((ast_t*)NULL, typeparam_origin(param));
+  ASSERT_EQ((ast_t*)NULL, typeparam_narrowing_store(entity));
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+  ast_t* store = typeparam_narrowing_store(iftypes[0]);
+  ASSERT_ID(TK_TYPEPARAMS, store);
+  ASSERT_EQ(iftypes[0], typeparam_origin(ast_child(store)));
+
+  // f's guard, then the two clauses of g's `or` guard.
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(3u, guards.size());
+  ast_t* f_narrowing = ast_child(typeparam_narrowing_store(guards[0]));
+  ASSERT_ID(TK_TYPEPARAM, f_narrowing);
+  ASSERT_EQ(guards[0], typeparam_origin(f_narrowing));
+
+  // An `or` guard keeps its one narrowing on its first clause.
+  ast_t* g_narrowing = ast_child(typeparam_narrowing_store(guards[1]));
+  ASSERT_ID(TK_TYPEPARAM, g_narrowing);
+  ASSERT_EQ(guards[1], typeparam_origin(g_narrowing));
+  ASSERT_ID(TK_NONE, typeparam_narrowing_store(guards[2]));
 }
