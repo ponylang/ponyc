@@ -180,6 +180,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix rejection of a default method declared after two or more `iftype` specializations ([PR #7214](https://github.com/ponylang/ponyc/pull/7214))
 - Fix a crash when a method has the same name as a field declared before it ([PR #7221](https://github.com/ponylang/ponyc/pull/7221))
 - Fix a crash when assigning a type-parameter field read through a receiver that isn't `ref` ([PR #7217](https://github.com/ponylang/ponyc/pull/7217))
+- Fix bare types being accepted as union or intersection types ([PR #7218](https://github.com/ponylang/ponyc/pull/7218))
 
 ### Added
 
