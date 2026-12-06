@@ -639,10 +639,10 @@ void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
     ast_free_unattached(target_unfolded);
 }
 
-// Check whether viewpoint adaptation actually changed the type's capability.
-// For fields, compare the declared cap with the adapted cap. For method
-// calls, check whether the return type depends on this->.
-static bool viewpoint_changed_cap(pass_opt_t* opt, ast_t* expr,
+// Check whether viewpoint adaptation actually changed the type. For fields,
+// compare the declared type with the adapted type. For method calls, check
+// whether the return type depends on this->.
+static bool viewpoint_changed_type(pass_opt_t* opt, ast_t* expr,
   ast_t* r_type, ast_t* receiver_type)
 {
   switch(ast_id(expr))
@@ -671,15 +671,7 @@ static bool viewpoint_changed_cap(pass_opt_t* opt, ast_t* expr,
       ast_t* reified = deferred_reify(find, field_def, opt);
       ast_t* f_type = ast_childidx(reified, 1);
 
-      token_id f_type_id = ast_id(f_type);
-      bool changed = true;
-
-      if((f_type_id == TK_NOMINAL) || (f_type_id == TK_TYPEPARAMREF))
-      {
-        token_id declared_cap = ast_id(cap_fetch(f_type));
-        token_id adapted_cap = ast_id(cap_fetch(r_type));
-        changed = (declared_cap != adapted_cap);
-      }
+      bool changed = !is_eqtype(f_type, r_type, NULL, opt);
 
       ast_free_unattached(reified);
       deferred_reify_free(find);
@@ -823,7 +815,7 @@ static void viewpoint_adaptation_info(errorframe_t* frame, ast_t* expr,
       return;
   }
 
-  if(!viewpoint_changed_cap(opt, expr, r_type, receiver_type))
+  if(!viewpoint_changed_type(opt, expr, r_type, receiver_type))
     return;
 
   ast_error_frame(frame, receiver,
