@@ -16,16 +16,27 @@
 
 #ifdef POOL_USE_MEMALIGN
 
-void* ponyint_pool_alloc(size_t index)
+static void* memalign_or_abort(size_t align, size_t size)
 {
   void* p;
-  size_t size = POOL_SIZE(index);
-  size_t align = size < POOL_ALIGN ? POOL_MEMALIGN_MIN_ALIGN : POOL_ALIGN;
   int code = posix_memalign(&p, align, size);
-  (void)code;
-  pony_assert(code == 0);
+
+  if(code != 0)
+  {
+    fprintf(stderr, "out of memory: %s (tried to allocate " __zu " bytes)\n",
+      strerror(code), size);
+    pony_assert(0);
+    abort();
+  }
 
   return p;
+}
+
+void* ponyint_pool_alloc(size_t index)
+{
+  size_t size = POOL_SIZE(index);
+  size_t align = size < POOL_ALIGN ? POOL_MEMALIGN_MIN_ALIGN : POOL_ALIGN;
+  return memalign_or_abort(align, size);
 }
 
 void ponyint_pool_free(size_t index, void* p)
@@ -38,12 +49,7 @@ void ponyint_pool_free(size_t index, void* p)
 
 static void* pool_alloc_size(size_t size)
 {
-  void* p;
-  int code = posix_memalign(&p, POOL_ALIGN, size);
-  (void)code;
-  pony_assert(code == 0);
-
-  return p;
+  return memalign_or_abort(POOL_ALIGN, size);
 }
 
 void* ponyint_pool_alloc_size(size_t size)
