@@ -1,0 +1,3 @@
+## Fix missing stack guard pages on pinned runtime threads
+
+On Linux with libnuma installed, the stacks of pinned runtime threads had no guard page below them. Two of them could sit next to each other in memory, and a thread that overflowed its stack wrote into the other thread's stack instead of crashing. This affected scheduler threads under `--ponypin`, and also the ASIO thread with `--ponypinasio` and the tracing thread with `--ponypintracingthread`, both of which also need `--ponypin`. Each of these stacks now has at least the same guard below it as the stack of a thread that isn't pinned, so an overflow that reaches it crashes the program.

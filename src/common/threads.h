@@ -31,7 +31,11 @@ typedef uint32_t(__stdcall *thread_fn) (void* arg);
 
 #if defined(PLATFORM_IS_LINUX)
 #include <sched.h>
+#endif
 
+PONY_EXTERN_C_BEGIN
+
+#if defined(PLATFORM_IS_LINUX)
 bool ponyint_numa_init();
 
 uint32_t ponyint_numa_cores();
@@ -50,5 +54,7 @@ bool ponyint_thread_join(pony_thread_id_t thread);
 void ponyint_thread_detach(pony_thread_id_t thread);
 
 pony_thread_id_t ponyint_thread_self();
+
+PONY_EXTERN_C_END
 
 #endif

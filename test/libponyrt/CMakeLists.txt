@@ -17,6 +17,7 @@ add_executable(libponyrt.tests
     mem/heap.cc
     mem/pagemap.cc
     mem/pool.cc
+    platform/threads.cc
     sched/cpu.cc
     sched/scheduler.cc
     tracing/tracing.cc
