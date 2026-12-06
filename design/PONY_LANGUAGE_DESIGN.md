@@ -6,7 +6,9 @@
 
 #### Type checking is platform-independent
 
-If a Pony program type checks on one supported platform, it must type check on every supported platform.
+Pony has one type system, with no platform-specific type checking rules. If a Pony program type checks on one supported platform, it must type check on every supported platform.
+
+This rule covers type checking, not every later check that can stop a build. A program that type checks everywhere can still fail a platform-specific check later in the build.
 
 ### Foreign function interface (FFI)
 
