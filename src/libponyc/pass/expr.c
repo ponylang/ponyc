@@ -371,6 +371,10 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     {
       AST_GET_CHILDREN(parent, id, type, deflt);
       pony_assert(ast == deflt);
+
+      if(ast_id(type) == TK_NONE)
+        return NULL;
+
       return type;
     }
 

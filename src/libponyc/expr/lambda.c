@@ -247,6 +247,10 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
     if(ast_type(value) == NULL)
       return false;
 
+    // A literal must get its type from the value alone, as for a local.
+    if(!coerce_literals(&value, NULL, opt))
+      return false;
+
     type = alias(ast_type(value), opt);
   } else {
     // Type given, infer literals

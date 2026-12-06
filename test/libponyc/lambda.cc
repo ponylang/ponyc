@@ -4027,3 +4027,58 @@ TEST_F(LambdaTest, NoValueFieldCaptureBeforeLaterConsumeThis)
 
   TEST_COMPILE(src);
 }
+
+// A capture value with no capture type gets its type from the value alone, as
+// a local does: a literal that has no type of its own is an error, and an
+// array literal with an element type compiles.
+
+TEST_F(LambdaTest, CaptureNumberLiteralWithoutTypeIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    {()(d = 1) => d}";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+TEST_F(LambdaTest, CaptureDontCareNumberLiteralWithoutTypeIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    {()(_ = 1) => None}";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+TEST_F(LambdaTest, CaptureArrayLiteralOfNumberLiteralsWithoutTypeIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    {()(d = [1; 2]) => None}";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+TEST_F(LambdaTest, CaptureArrayLiteralWithElementTypeWithoutType)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): Array[U8] box =>\n"
+    "    let g = {()(d = [as U8: 1; 2]): Array[U8] box => d}\n"
+    "    g()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureDontCareArrayLiteralWithElementTypeWithoutType)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    {()(_ = [as U8: 1; 2]) => None}";
+
+  TEST_COMPILE(src);
+}
