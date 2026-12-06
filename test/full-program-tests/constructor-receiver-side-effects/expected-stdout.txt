@@ -1,0 +1,13 @@
+class constructor
+constructor with an argument
+primitive constructor
+actor constructor
+Pointer.create
+NullablePointer.none
+Platform call
+Make ran
+embed constructor
+field of a receiver
+0
+0
+same=false
