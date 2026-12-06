@@ -208,6 +208,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Child processes no longer get descriptors your program passes on ([PR #6870](https://github.com/ponylang/ponyc/pull/6870))
 - Update to LLVM 23.1.7 ([PR #7083](https://github.com/ponylang/ponyc/pull/7083))
 - Build LLVM from a source archive ([PR #7106](https://github.com/ponylang/ponyc/pull/7106))
+- Reject out-of-range runtime options set through RuntimeOptions ([PR #7183](https://github.com/ponylang/ponyc/pull/7183))
 
 ## [0.78.2] - 2026-11-12
 
