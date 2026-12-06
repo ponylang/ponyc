@@ -213,7 +213,13 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
         }
         else
         {
-          if(!has_guard(existing) && !has_guard(member))
+          // existing can also be a field, or a name from the file scope such
+          // as a package alias.
+          bool existing_is_method = (ast_id(existing) == TK_NEW) ||
+            (ast_id(existing) == TK_BE) || (ast_id(existing) == TK_FUN);
+
+          if(!existing_is_method ||
+            (!has_guard(existing) && !has_guard(member)))
           {
             ast_error(opt->check.errors, member,
               "can't reuse name '%s'", name);
