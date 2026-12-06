@@ -134,6 +134,41 @@ class Foo
   new create() => None
 ```
 
+### Expressions
+
+#### Jumps produce no value
+
+A jump (`return`, `break`, `continue`, or `error`) transfers control without producing a value, and Pony has no bottom type. A compound expression gets its type only from the paths that produce a value for it. If no path produces a value for an expression, that expression has no type and cannot appear where a value is required — including a condition (`if`, `while`, `repeat`, or `match` guard), a call argument, a receiver, a `match` operand or value pattern, a `recover` body, an assignment's right-hand side, a `break` or `return` value, a tuple or array element, a lambda capture value, or a default argument.
+
+#### Expression positions accept any expression of the required type
+
+Where Pony expects a value of a given type, any expression that produces a value of that type is valid. Pony does not restrict conditions, operands, arguments, or other value positions to a separate subset of expressions (`ifdef` conditions are compile-time flag expressions, not value expressions). For example, an `if`, `while`, `repeat`, or `match` guard condition accepts any expression of type `Bool`, including a sequence or a branch that jumps on one path and produces a `Bool` on another.
+
+### Loops
+
+#### `break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause
+
+A `while` or `repeat` construct has three parts: a condition, a body, and an optional `else` clause. A `for` construct has an iterator expression, a variable binding, a body, and an optional `else` clause.
+
+The condition and body of a `while` or `repeat` construct, and the body of a `for` construct, run on each iteration of that construct:
+
+- `break` and `continue` in those iterating parts target that loop construct.
+- Rules for code that may run more than once apply to those iterating parts: assigning to a `let` or `embed` field is forbidden, and any outer variable consumed in a condition or body must be reassigned before that part ends and before any `break` or `continue`.
+
+The `else` clause of a `while`, `repeat`, or `for` construct runs at most once when that construct exits without a value, and the iterator expression of a `for` construct runs once before iteration begins. Neither iterates as part of that construct:
+
+- `break` and `continue` in an `else` clause or in a `for` iterator expression target the enclosing loop construct (or fail to compile if there is none) and run any `try ... then` or `with` disposal clauses crossed on the way out.
+
+#### A loop's `else` clause supplies the value when the loop exits without one
+
+`break` with a value exits the loop construct and gives that value as the construct's value. When a `while`, `repeat`, or `for` construct exits without a value from its body or from a `break` with a value, its `else` clause runs and gives the construct's value (defaulting to `None` when no `else` is written).
+
+This covers three exits:
+
+- A `while` condition evaluates to `false`, or a `for` iterator's `has_next()` returns `false`, before the body ever runs.
+- `break` without a value executes in the condition or body (including when a `for` iterator's `next()` raises an error).
+- `continue` executes in the condition or body, restarting the loop's continuation check (the `while` or `repeat` condition, or a `for` iterator's `has_next()`) with no carried body value, and that check exits without running the body again.
+
 ### Patterns
 
 #### A value pattern is an expression
@@ -624,4 +659,44 @@ primitive P
       {(): String => "no"} val
     end
     g()
+```
+
+### Loop conditions
+
+#### `break` and `continue` in a `while` or `repeat` condition target that construct
+
+Inside a `while` or `repeat` condition, a conditional `break` or `continue` is valid and targets that construct, whether it is at the top level of a method or nested inside another loop construct. An unconditional `break` or `continue` directly as the condition is rejected because it produces no value (not `Bool`). Any outer variable consumed in the condition must be reassigned before the condition ends and before any `break` or `continue`. A valueless `break` enters the `else` clause with every variable in its jump-point definedness and consume state (not the end-of-condition state), and code after the construct gets the state that exits the `else` clause. A `break` with a value skips `else`, leaves every variable in its jump-point state for code after the construct, contributes to that construct's type, and uses that construct's expected type for contextual type inference. A `continue` returns to the start of the condition with the jump-point state and no carried body value.
+
+This follows from [Jumps produce no value](#jumps-produce-no-value), [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), and [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one). Treating the condition as belonging to an enclosing loop construct would violate the first Loops principle above by misdirecting jumps or rejecting them at the top level.
+
+In the example below, `y` is consumed before the `while` construct, and `break` can leave before `y` is reassigned. Because no `else` clause reassigns `y`, code after the `while` cannot use `y`, so `ponyc` rejects this:
+
+```pony
+class H
+  var keep: String val = ""
+
+  fun ref g(c: Bool) =>
+    var y: String iso = recover String .> append("orig") end
+    keep = consume y
+    while (if c then break end; y = recover String end; false) do
+      None
+    end
+    y.append("-mutated")
+```
+
+In the example below, `n = 1` runs the body (`"from-body"`), `n = 2` runs `continue` in the condition and restarts the condition without a carried value, and `n = 3` exits, so `f()` returns `"from-else"`:
+
+```pony
+primitive P
+  fun f(): String =>
+    var n: USize = 0
+    while
+      n = n + 1
+      if n == 2 then continue end
+      n == 1
+    do
+      "from-body"
+    else
+      "from-else"
+    end
 ```
