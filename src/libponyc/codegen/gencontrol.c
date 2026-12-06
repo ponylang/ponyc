@@ -550,6 +550,30 @@ LLVMValueRef gen_recover(compile_t* c, ast_t* ast)
   return ret;
 }
 
+// The error target outside `try_ast`, a try or with block: an error in its then
+// clause goes there, not to the try's own else block.
+static LLVMBasicBlockRef error_target_outside(compile_t* c, ast_t* try_ast)
+{
+  for(compile_frame_t* f = c->frame; f != NULL; f = f->prev)
+  {
+    if(f->try_ast == try_ast)
+      return f->prev->error_target;
+  }
+
+  pony_assert(0);
+  return c->frame->error_target;
+}
+
+// Generate a try's then clause or a with block's dispose clause where a jump
+// leaves `try_ast`, with the error target outside it.
+static void gen_clause_outside(compile_t* c, ast_t* try_ast, ast_t* clause)
+{
+  LLVMBasicBlockRef error_target = c->frame->error_target;
+  c->frame->error_target = error_target_outside(c, try_ast);
+  gen_expr(c, clause);
+  c->frame->error_target = error_target;
+}
+
 static void gen_then_clauses(compile_t* c, ast_t* ast, bool within_loop)
 {
   pony_assert(ast != NULL);
@@ -581,13 +605,13 @@ static void gen_then_clauses(compile_t* c, ast_t* ast, bool within_loop)
       case TK_TRY_NO_CHECK:
       {
         if(ast_index(last) != 2)
-          gen_expr(c, ast_childidx(parent, 2));
+          gen_clause_outside(c, parent, ast_childidx(parent, 2));
         break;
       }
       case TK_DISPOSING_BLOCK:
       {
         if(ast_index(last) != 1)
-          gen_expr(c, ast_childidx(parent, 1));
+          gen_clause_outside(c, parent, ast_childidx(parent, 1));
         break;
       }
 
@@ -753,7 +777,7 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
   if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     post_block = codegen_block(c, "try_post");
 
-  codegen_pushtry(c, else_block);
+  codegen_pushtry(c, else_block, ast);
 
   // Body block.
   LLVMPositionBuilderAtEnd(c->builder, block);
@@ -770,19 +794,36 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
     }
 
     if(body_value == NULL)
+    {
+      codegen_poptry(c);
       return NULL;
+    }
+  }
 
+  // Pop before the then clause, so an error in it goes to the enclosing try.
+  codegen_poptry(c);
+
+  if(body_value != GEN_NOVALUE)
+  {
     gen_expr(c, then_clause);
     block = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, post_block);
   }
 
-  // Pop the try before generating the else block.
-  codegen_poptry(c);
-
-  // Else block. Error-flag branches land here directly.
+  // Else block. Error-flag branches land here directly. An error in the else
+  // clause runs the then clause and then leaves the try. The else clause gets
+  // a frame for this try even when it can't error, so a jump in it finds the
+  // error target outside the try.
+  LLVMBasicBlockRef else_error_block = NULL;
   LLVMMoveBasicBlockAfter(else_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, else_block);
+
+  if(ast_canerror(else_clause))
+    else_error_block = codegen_block(c, "try_else_error");
+
+  codegen_pushtry(c,
+    (else_error_block != NULL) ? else_error_block : c->frame->error_target,
+    ast);
 
   LLVMValueRef else_value = gen_expr(c, else_clause);
 
@@ -797,12 +838,33 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
     }
 
     if(else_value == NULL)
+    {
+      codegen_poptry(c);
       return NULL;
+    }
+  }
 
+  codegen_poptry(c);
+
+  if(else_value != GEN_NOVALUE)
+  {
     gen_expr(c, then_clause);
 
     else_block = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, post_block);
+  }
+
+  if(else_error_block != NULL)
+  {
+    LLVMMoveBasicBlockAfter(else_error_block, LLVMGetInsertBlock(c->builder));
+    LLVMPositionBuilderAtEnd(c->builder, else_error_block);
+    gen_expr(c, then_clause);
+
+    // Ending lifetimes on this path must not stop the path after the try
+    // from ending them.
+    bool early_termination = c->frame->early_termination;
+    gen_error(c, ast);
+    c->frame->early_termination = early_termination;
   }
 
   // If both sides return, we return a sentinel value.
@@ -855,7 +917,7 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
   if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     post_block = codegen_block(c, "disposing_block_post");
 
-  codegen_pushtry(c, else_block);
+  codegen_pushtry(c, else_block, ast);
 
   // Body block.
   LLVMPositionBuilderAtEnd(c->builder, block);
@@ -872,15 +934,21 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
     }
 
     if(body_value == NULL)
+    {
+      codegen_poptry(c);
       return NULL;
+    }
+  }
 
+  // Pop before the dispose clause, so an error in it doesn't run it again.
+  codegen_poptry(c);
+
+  if(body_value != GEN_NOVALUE)
+  {
     gen_expr(c, dispose_clause);
     block = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, post_block);
   }
-
-  // Pop the try before generating the else block.
-  codegen_poptry(c);
 
   // Else block. Error-flag branches land here directly.
   // Run the dispose clause and re-raise the error.
@@ -888,7 +956,12 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
   LLVMPositionBuilderAtEnd(c->builder, else_block);
 
   gen_expr(c, dispose_clause);
-  gen_error(c, ast_parent(ast));
+
+  // Ending lifetimes on this path must not stop the path after the block from
+  // ending them.
+  bool early_termination = c->frame->early_termination;
+  gen_error(c, ast);
+  c->frame->early_termination = early_termination;
 
   // If we jump away, we return a sentinel value.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
@@ -933,6 +1006,10 @@ LLVMValueRef gen_disposing_block_cant_error(compile_t* c, ast_t* ast)
   if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     post_block = codegen_block(c, "disposing_block_post");
 
+  // A frame for this block, so a jump in the body finds the error target
+  // outside it.
+  codegen_pushtry(c, c->frame->error_target, ast);
+
   // Body block.
   LLVMPositionBuilderAtEnd(c->builder, block);
   LLVMValueRef body_value = gen_expr(c, body);
@@ -948,8 +1025,16 @@ LLVMValueRef gen_disposing_block_cant_error(compile_t* c, ast_t* ast)
     }
 
     if(body_value == NULL)
+    {
+      codegen_poptry(c);
       return NULL;
+    }
+  }
 
+  codegen_poptry(c);
+
+  if(body_value != GEN_NOVALUE)
+  {
     gen_expr(c, dispose_clause);
     block = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, post_block);
@@ -983,35 +1068,10 @@ LLVMValueRef gen_disposing_block(compile_t* c, ast_t* ast)
     return gen_disposing_block_cant_error(c, ast);
 }
 
+// Raise an error: branch to the error target, or leave the function. The
+// target runs the then and dispose clauses that the error leaves.
 LLVMValueRef gen_error(compile_t* c, ast_t* ast)
 {
-  size_t clause;
-  ast_t* error_handler_expr = ast_error_handling_clause(ast, &clause);
-
-  if (error_handler_expr != NULL)
-  {
-    switch(ast_id(error_handler_expr))
-    {
-      case TK_TRY:
-      case TK_TRY_NO_CHECK:
-      {
-        // Do the then block only if we error out in the else clause.
-        if((error_handler_expr != NULL) && (clause == 1))
-          gen_expr(c, ast_childidx(error_handler_expr, 2));
-      }
-      break;
-
-      case TK_DISPOSING_BLOCK:
-      {
-        if((error_handler_expr != NULL) && (clause == 0))
-          gen_expr(c, ast_childidx(error_handler_expr, 1));
-      }
-      break;
-
-      default: {}
-    }
-  }
-
   codegen_scope_lifetime_end(c);
   codegen_debugloc(c, ast);
 
