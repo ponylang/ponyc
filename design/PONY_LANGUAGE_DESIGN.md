@@ -585,3 +585,27 @@ struct S is T
 actor Main
   new create(env: Env) => env.out.print(S.f().string())
 ```
+
+### `iftype`
+
+#### A value from an `iftype` branch keeps its narrowed type, the same as a `match` case
+
+Inside `iftype A <: B then ... end`, a value of type `A` is known to be both `A` and `B`. When a value, lambda, or object literal comes out of that branch, it carries that narrowed type, just as one coming out of a `match` case carries the matched type. Outside the `iftype`, `A` itself stays unnarrowed.
+
+This follows from [Pony does not have flow typing](#pony-does-not-have-flow-typing), [Substitution of a named equivalent](#substitution-of-a-named-equivalent), and [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method).
+
+In the example below, the first lambda captures `a` as a `Bar` (or `(A & Bar)` if `A` is also needed), not as the unnarrowed type parameter `A`. Its equivalent named class takes a `Bar`, so `g` has a valid type for every `A`, including types that are not `Bar`:
+
+```pony
+interface val Bar
+  fun bar(): String
+
+primitive P
+  fun f[A: Any val](a: A): String =>
+    let g = iftype A <: Bar then
+      {(): String => a.bar()} val
+    else
+      {(): String => "no"} val
+    end
+    g()
+```
