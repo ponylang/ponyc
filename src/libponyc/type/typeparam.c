@@ -934,6 +934,30 @@ ast_t* typeparam_root(ast_t* def)
   return def;
 }
 
+ast_t* typeparam_narrowing_store(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_IFTYPE: return ast_childidx(ast, 3);
+    case TK_IFTYPEGUARD: return ast_childidx(ast, 2);
+    default: return NULL;
+  }
+}
+
+ast_t* typeparam_origin(ast_t* def)
+{
+  if((def == NULL) || (ast_id(def) != TK_TYPEPARAM))
+    return NULL;
+
+  ast_t* store = ast_parent(def);
+  ast_t* owner = (store != NULL) ? ast_parent(store) : NULL;
+
+  if((owner == NULL) || (typeparam_narrowing_store(owner) != store))
+    return NULL;
+
+  return owner;
+}
+
 ast_t* typeparam_upper(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
@@ -1041,7 +1065,9 @@ static int typeparam_method_index(ast_t* def)
   if(owner == NULL)
     return -1;
 
-  if(ast_id(owner) == TK_IFTYPEGUARD)
+  ast_t* origin = typeparam_origin(def);
+
+  if((origin != NULL) && (ast_id(origin) == TK_IFTYPEGUARD))
   {
     ast_t* method = owner;
     while((method != NULL) && !is_method(method))

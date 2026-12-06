@@ -672,7 +672,7 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
 
           for(size_t i = iftype_count; i > 0; i--)
           {
-            ast_t* tps = ast_childidx(iftype_nodes[i - 1], 3);
+            ast_t* tps = typeparam_narrowing_store(iftype_nodes[i - 1]);
             if(ast_id(tps) != TK_NONE)
               typeparam_narrow(narrowed, tps);
           }
