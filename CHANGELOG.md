@@ -162,6 +162,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Stop the LLVM target triple warning with a darwin `--triple` ([PR #7163](https://github.com/ponylang/ponyc/pull/7163))
 - Fix `and` and `or` not short-circuiting on an alias of `Bool` ([PR #7164](https://github.com/ponylang/ponyc/pull/7164))
 - Fix `Platform.riscv()` and `ifdef riscv` ([PR #7170](https://github.com/ponylang/ponyc/pull/7170))
+- Fix integer runtime options accepting malformed values ([PR #7174](https://github.com/ponylang/ponyc/pull/7174))
 
 ### Added
 
