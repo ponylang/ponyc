@@ -1,0 +1,2 @@
+--ponynoscale
+--ponymaxthreads=1

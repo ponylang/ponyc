@@ -1,0 +1,7 @@
+// With --ponynoscale and the default thread count, scaling is off.
+use "runtime_info"
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(
+      Scheduler.scaling_is_active(SchedulerInfoAuth(env.root)).string())
