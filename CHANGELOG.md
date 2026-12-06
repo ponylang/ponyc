@@ -167,6 +167,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix --ponynoscale having no effect and accepting ponyminthreads in RuntimeOptions ([PR #7181](https://github.com/ponylang/ponyc/pull/7181))
 - Fix the pool_memalign allocator continuing after an allocation fails ([PR #7187](https://github.com/ponylang/ponyc/pull/7187))
 - Fix lost errors inside bad named arguments during type argument inference ([PR #7189](https://github.com/ponylang/ponyc/pull/7189))
+- Fix missing stack guard pages on pinned runtime threads ([PR #7188](https://github.com/ponylang/ponyc/pull/7188))
 
 ### Added
 
