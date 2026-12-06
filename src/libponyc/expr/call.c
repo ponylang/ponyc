@@ -222,11 +222,11 @@ static bool extend_positional_args(pass_opt_t* opt, ast_t* params,
 static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
   ast_t* namedargs)
 {
-  ast_t* namedarg = ast_pop(namedargs);
+  ast_t* namedarg = ast_child(namedargs);
 
   while(namedarg != NULL)
   {
-    AST_GET_CHILDREN(namedarg, arg_id, arg);
+    AST_GET_CHILDREN(namedarg, arg_id);
 
     ast_t* param = ast_child(params);
     size_t param_index = 0;
@@ -267,11 +267,14 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
     }
 
     // Extract named argument expression to avoid copying it
-    ast_free(ast_pop(namedarg));  // ID
-    arg = ast_pop(namedarg);  // Expression
+    ast_t* popped = ast_pop(namedargs);
+    pony_assert(popped == namedarg);
+    ast_free(ast_pop(popped));  // ID
+    ast_t* arg = ast_pop(popped);  // Expression
 
     ast_replace(&arg_replace, arg);
-    namedarg = ast_pop(namedargs);
+    ast_free(popped);
+    namedarg = ast_child(namedargs);
   }
 
   ast_setid(namedargs, TK_NONE);
