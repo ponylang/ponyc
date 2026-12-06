@@ -3938,3 +3938,92 @@ TEST_F(LambdaTest, LambdaBodyUsePointsAtLiteralInitLocalInSameBody)
     "'t' is declared here, and it is visible only in this field initialiser",
     4, 28));
 }
+
+TEST_F(LambdaTest, NoValueFieldCaptureBeforeCaptureValueConsumesThis)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 3\n"
+    "  fun iso f(): U8 =>\n"
+    "    let l = {()(x, a: C iso = consume this): U8 => x + a.x}\n"
+    "    l()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, NoValueFieldCaptureAfterCaptureValueConsumesThis)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 3\n"
+    "  fun iso f(): U8 =>\n"
+    "    let l = {()(a: C iso = consume this, x): U8 => x + a.x}\n"
+    "    l()";
+
+  const char* errs[] = {
+    "can't use a consumed 'this' in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 42));
+}
+
+TEST_F(LambdaTest, BodyFieldUseAfterCaptureValueConsumesThis)
+{
+  // The body runs after every capture value, so `this` is consumed there.
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 3\n"
+    "  fun iso f(): U8 =>\n"
+    "    let l = {()(a: C iso = consume this): U8 => x + a.x}\n"
+    "    l()";
+
+  const char* errs[] = {
+    "can't use a consumed 'this' in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 49));
+}
+
+TEST_F(LambdaTest, NoValueFieldCaptureAfterScopedCaptureValueConsumesThis)
+{
+  // A capture value that declares a local has its own scope; its consume of
+  // this still comes before the capture of x.
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 3\n"
+    "  fun iso f(): U8 =>\n"
+    "    let l = {()(a: C iso = (let t = consume this; consume t), x): U8 =>\n"
+    "      x + a.x}\n"
+    "    l()";
+
+  const char* errs[] = {
+    "can't use a consumed 'this' in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 63));
+}
+
+TEST_F(LambdaTest, NoValueFieldCaptureBeforeScopedCaptureValueConsumesThis)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 3\n"
+    "  fun iso f(): U8 =>\n"
+    "    let l = {()(x, a: C iso = (let t = consume this; consume t)): U8 =>\n"
+    "      x + a.x}\n"
+    "    l()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, NoValueFieldCaptureBeforeLaterConsumeThis)
+{
+  // The capture reads the field where the lambda is written, before the
+  // method consumes `this`.
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 3\n"
+    "  fun iso f(): (U8, C iso^) =>\n"
+    "    let l = {()(x): U8 => x}\n"
+    "    let t = consume this\n"
+    "    (l(), consume t)";
+
+  TEST_COMPILE(src);
+}
