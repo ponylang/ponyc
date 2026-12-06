@@ -280,6 +280,8 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
     {
       ast_error(opt->check.errors, ast, "can't read a field through %s",
         ast_print_type(l_type, opt->strtab));
+      ast_free_unattached(type);
+      ast_free_unattached(f_type);
       return false;
     }
 
@@ -300,6 +302,8 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
         ast_error_frame(&frame, ast, "can't access non-sendable field of "
             "non-sendable object inside of a recover expression");
         errorframe_report(&frame, opt->check.errors);
+        ast_free_unattached(type);
+        ast_free_unattached(f_type);
         return false;
       }
     }
@@ -318,6 +322,8 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
         ast_error_frame(&frame, ast, "can't assign to field of non-sendable "
             "object inside of a recover expression");
         errorframe_report(&frame, opt->check.errors);
+        ast_free_unattached(type);
+        ast_free_unattached(f_type);
         return false;
       }
     }
@@ -557,10 +563,19 @@ bool expr_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Returns type with cap tag and no ephemeral. Frees type unless it is attached.
+static ast_t* replace_with_tag(ast_t* type)
+{
+  ast_t* tag_type = set_cap_and_ephemeral(type, TK_TAG, TK_NONE);
+  ast_free_unattached(type);
+  return tag_type;
+}
+
 // Sets the type of a reference to a local or parameter. A reference that is
 // the method's result is consumed automatically. `declared` is the type of
 // the local or parameter as written, and `type` is the type at this
-// reference, after any iftype narrowing or recover adjustment.
+// reference, after any iftype narrowing or recover adjustment. Takes `type`
+// when nothing owns it.
 static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
   ast_t* type)
 {
@@ -588,8 +603,13 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
       ast_error(opt->check.errors, ast,
         "can't return this value: its type %s can't be consumed",
         ast_print_type(type, opt->strtab));
+      ast_free_unattached(type);
       return false;
     }
+
+    // consume_type can return its argument unchanged.
+    if(r_type != type)
+      ast_free_unattached(type);
 
     type = r_type;
   }
@@ -631,7 +651,7 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
       {
         ast_t* parent = ast_parent(ast);
         if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
-          type = set_cap_and_ephemeral(type, TK_TAG, TK_NONE);
+          type = replace_with_tag(type);
 
         if(ast_id(ast) == TK_VARREF)
         {
@@ -648,6 +668,7 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
               "that recover epression");
             ast_error_continue(opt->check.errors, parent, "this would be "
               "possible if the local wasn't assigned to");
+            ast_free_unattached(type);
             return false;
           }
         }
@@ -677,7 +698,7 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
   {
     ast_t* parent = ast_parent(ast);
     if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
-      type = set_cap_and_ephemeral(type, TK_TAG, TK_NONE);
+      type = replace_with_tag(type);
   }
 
   // Get the type of the parameter and attach it to our reference.
