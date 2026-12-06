@@ -2603,3 +2603,14 @@ Building ponyc with gcc 10.2, the compiler that Debian 11 and the 64-bit Raspber
 
 On Windows, each time `ProcessMonitor` failed to start a process, for example because of a bad executable format, an invalid working directory or access denied, the runtime leaked the buffer holding Windows' error message. A program that kept retrying a failing spawn grew without bound. A failed start no longer leaks memory.
 
+## Fix a false second error after a default argument that doesn't type-check
+
+When a method's default argument didn't type-check, ponyc reported that error and then, in some places, a second error that wasn't true:
+
+- a call on a union or intersection receiver also reported "couldn't find" the method;
+- a `match` on structural equality also reported "this pattern element doesn't support structural equality";
+- an empty array literal passed to the method also reported "an empty array literal must specify the element type or it must be inferable from context";
+- a lambda passed to the method also reported "a lambda parameter must specify a type or be inferable from context".
+
+ponyc now reports only the default argument's error.
+
