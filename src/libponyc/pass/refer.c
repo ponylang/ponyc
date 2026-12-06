@@ -2567,6 +2567,84 @@ static bool refer_continue(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Marks as consumed in `clause` of `try_ast` each name declared outside the
+// try that is consumed where `jump` is.
+static void mark_jump_consumes(pass_opt_t* opt, ast_t* jump, ast_t* try_ast,
+  ast_t* clause)
+{
+  if(!ast_has_scope(clause))
+    return;
+
+  const char* this_name = stringtab(opt->strtab, "this");
+  ast_t* outer = ast_parent(try_ast);
+
+  for(ast_t* n = ast_parent(jump); n != try_ast; n = ast_parent(n))
+  {
+    if(!ast_has_scope(n))
+      continue;
+
+    size_t i = HASHMAP_BEGIN;
+    symbol_t* sym;
+
+    while((sym = symtab_next(ast_get_symtab(n), &i)) != NULL)
+    {
+      // An entry with no definition is the status of a name from outside.
+      if((sym->def != NULL) || ((sym->status != SYM_CONSUMED) &&
+        (sym->status != SYM_CONSUMED_SAME_EXPR)))
+        continue;
+
+      sym_status_t status;
+      ast_t* def = ast_get(jump, sym->name, &status);
+
+      if((status != SYM_CONSUMED) && (status != SYM_CONSUMED_SAME_EXPR))
+        continue;
+
+      if((sym->name == this_name) ||
+        ((def != NULL) && (ast_get(outer, sym->name, NULL) == def)))
+        symtab_set_status(ast_get_symtab(clause), sym->name, status);
+    }
+  }
+}
+
+// refer_if and the other branching handlers leave out the statuses of a
+// branch that jumps away, so a consume on the way to an error doesn't reach
+// the else clause of the try that catches it. Record it there before the else
+// clause is checked. The else clause runs on the error's path and the code
+// after the try follows it, so the consume belongs in its statuses.
+static void carry_error_consumes(pass_opt_t* opt, ast_t* error)
+{
+  ast_t* prev = error;
+
+  for(ast_t* p = ast_parent(error); p != NULL; prev = p, p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+      {
+        AST_GET_CHILDREN(p, body, else_clause);
+
+        if(prev == body)
+        {
+          mark_jump_consumes(opt, error, p, else_clause);
+          return;
+        }
+        break;
+      }
+
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+      case TK_LAMBDA:
+      case TK_BARELAMBDA:
+      case TK_OBJECT:
+        return;
+
+      default: {}
+    }
+  }
+}
+
 static bool refer_return(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_RETURN);
@@ -2589,11 +2667,11 @@ static bool refer_return(pass_opt_t* opt, ast_t* ast)
 
 static bool refer_error(pass_opt_t* opt, ast_t* ast)
 {
-  (void)opt;
   // error is always the last expression in a sequence
   pony_assert(ast_sibling(ast) == NULL);
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
+  carry_error_consumes(opt, ast);
   return true;
 }
 

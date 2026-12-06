@@ -1848,3 +1848,152 @@ TEST_F(ReferTest, ConsumeFieldAfterConsumeThis)
   TEST_ERRORS_1(src,
     "can't use a consumed 'this' in an expression");
 }
+
+TEST_F(ReferTest, ConsumeOnErrorBranchSeenByTryElse)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    var keep: String val = \"\"\n"
+    "    try\n"
+    "      if env.args.size() < 100 then\n"
+    "        keep = consume x\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x.append(\"-mutated\")\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ConsumeOnErrorMatchCaseSeenByTryElse)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    var keep: String val = \"\"\n"
+    "    try\n"
+    "      match env.args.size()\n"
+    "      | 0 =>\n"
+    "        keep = consume x\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x.append(\"-mutated\")\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ConsumeAfterTryNotSeenByTryElse)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    var keep: String val = \"\"\n"
+    "    try\n"
+    "      if env.args.size() < 100 then\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x.append(\"-ok\")\n"
+    "    end\n"
+    "    keep = consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ReassignAfterErrorBranchConsumeInNestedTryElse)
+{
+  // The inner else clause runs after the consume, so reassigning x there is
+  // checked as it is when the consume isn't on a branch.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    var keep: String val = \"\"\n"
+    "    try\n"
+    "      try\n"
+    "        if env.args.size() < 100 then\n"
+    "          keep = consume x\n"
+    "          error\n"
+    "        end\n"
+    "      else\n"
+    "        x = recover String end\n"
+    "      end\n"
+    "      error\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't reassign to a consumed identifier in a try expression unless it is "
+    "reassigned in the same expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(ReferTest, BodyLocalConsumedOnErrorBranchNotSeenByTryElse)
+{
+  // The y the else clause declares isn't the y the body consumes.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var keep: String val = \"\"\n"
+    "    try\n"
+    "      let y: String iso = recover String end\n"
+    "      if env.args.size() < 100 then\n"
+    "        keep = consume y\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      let y: String iso = recover String end\n"
+    "      y.append(\"-ok\")\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConsumeOnErrorBranchSeenAfterTry)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    var keep: String val = \"\"\n"
+    "    try\n"
+    "      if env.args.size() < 100 then\n"
+    "        keep = consume x\n"
+    "        error\n"
+    "      end\n"
+    "    end\n"
+    "    x.append(\"-mutated\")";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ReassignInTryElseAfterErrorBranchConsume)
+{
+  // Reassigning x in the else clause is checked as it is when the consume
+  // isn't on a branch.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    var keep: String val = \"\"\n"
+    "    try\n"
+    "      if env.args.size() < 100 then\n"
+    "        keep = consume x\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x = recover String end\n"
+    "    end\n"
+    "    x.append(\"-ok\")";
+
+  TEST_ERRORS_2(src,
+    "can't reassign to a consumed identifier in a try expression unless it is "
+    "reassigned in the same expression",
+    "left side must be something that can be assigned to");
+}
