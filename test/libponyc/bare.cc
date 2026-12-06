@@ -322,3 +322,269 @@ TEST_F(BareTest, BareType_TypeArgument)
 
   TEST_ERROR(src, "a bare type cannot be used as a type argument");
 }
+
+
+TEST_F(BareTest, BareType_SubUnion)
+{
+  const char* src =
+    "type BareFn is @{(U32): U32}\n"
+    "type BareUnion is (BareFn | None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let bare = @{(x: U32): U32 => x}\n"
+    "    let bare_alias: BareFn = bare\n"
+    "    let union_val: (@{(U32): U32} | None) = None\n"
+    "    let alias_union_val: BareUnion = None\n"
+    "    let nonbare = {(x: U32): U32 => x}\n"
+    "    let nonbare_union: ({(U32): U32} val | None) = None";
+
+  TEST_COMPILE(src);
+
+  ast_t* bare = type_of("bare");
+  ast_t* bare_alias = type_of("bare_alias");
+  ast_t* union_val = type_of("union_val");
+  ast_t* alias_union_val = type_of("alias_union_val");
+  ast_t* nonbare = type_of("nonbare");
+  ast_t* nonbare_union = type_of("nonbare_union");
+
+  ASSERT_ID(TK_NOMINAL, bare);
+  ASSERT_ID(TK_TYPEALIASREF, bare_alias);
+  ASSERT_ID(TK_UNIONTYPE, union_val);
+  ASSERT_ID(TK_TYPEALIASREF, alias_union_val);
+  ASSERT_ID(TK_NOMINAL, nonbare);
+  ASSERT_ID(TK_UNIONTYPE, nonbare_union);
+
+  EXPECT_FALSE(is_subtype(bare, union_val, NULL, &opt));
+  EXPECT_FALSE(is_subtype_constraint(bare, union_val, NULL, &opt));
+  EXPECT_FALSE(is_subtype_ignore_cap(bare, union_val, NULL, &opt));
+  EXPECT_FALSE(is_subtype(bare_alias, alias_union_val, NULL, &opt));
+  EXPECT_FALSE(is_subtype_constraint(bare_alias, alias_union_val, NULL, &opt));
+  EXPECT_FALSE(is_subtype_ignore_cap(bare_alias, alias_union_val, NULL, &opt));
+
+  EXPECT_TRUE(is_subtype(nonbare, nonbare_union, NULL, &opt));
+  EXPECT_TRUE(is_subtype_constraint(nonbare, nonbare_union, NULL, &opt));
+  EXPECT_TRUE(is_subtype_ignore_cap(nonbare, nonbare_union, NULL, &opt));
+
+  errorframe_t frame = NULL;
+  EXPECT_FALSE(is_subtype(bare, union_val, &frame, &opt));
+  ASSERT_NE(frame, (errorframe_t)NULL);
+  EXPECT_STREQ("a bare type cannot be in a union type", frame->msg);
+  errorframe_discard(&frame);
+}
+
+
+TEST_F(BareTest, BareType_SubIsect)
+{
+  const char* src =
+    "type BareFn is @{(U32): U32}\n"
+    "type BareIsect is (BareFn & BareFn)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let bare = @{(x: U32): U32 => x}\n"
+    "    let bare_alias: BareFn = bare\n"
+    "    let nonbare = {(x: U32): U32 => x}\n"
+    "    let nonbare_isect: ({(U32): U32} val & {(U32): U32} val) = nonbare\n"
+
+    "  fun f(isect_param: (@{(U32): U32} & @{(U32): U32}),\n"
+    "    alias_isect_param: BareIsect)\n"
+    "  =>\n"
+    "    None";
+
+  TEST_COMPILE(src);
+
+  ast_t* bare = type_of("bare");
+  ast_t* bare_alias = type_of("bare_alias");
+  ast_t* isect_param = type_of("isect_param");
+  ast_t* alias_isect_param = type_of("alias_isect_param");
+  ast_t* nonbare = type_of("nonbare");
+  ast_t* nonbare_isect = type_of("nonbare_isect");
+
+  ASSERT_ID(TK_NOMINAL, bare);
+  ASSERT_ID(TK_TYPEALIASREF, bare_alias);
+  ASSERT_ID(TK_ISECTTYPE, isect_param);
+  ASSERT_ID(TK_TYPEALIASREF, alias_isect_param);
+  ASSERT_ID(TK_NOMINAL, nonbare);
+  ASSERT_ID(TK_ISECTTYPE, nonbare_isect);
+
+  EXPECT_FALSE(is_subtype(bare, isect_param, NULL, &opt));
+  EXPECT_FALSE(is_subtype_constraint(bare, isect_param, NULL, &opt));
+  EXPECT_FALSE(is_subtype_ignore_cap(bare, isect_param, NULL, &opt));
+  EXPECT_FALSE(is_subtype(bare_alias, alias_isect_param, NULL, &opt));
+  EXPECT_FALSE(
+    is_subtype_constraint(bare_alias, alias_isect_param, NULL, &opt));
+  EXPECT_FALSE(
+    is_subtype_ignore_cap(bare_alias, alias_isect_param, NULL, &opt));
+
+  EXPECT_TRUE(is_subtype(nonbare, nonbare_isect, NULL, &opt));
+  EXPECT_TRUE(is_subtype_constraint(nonbare, nonbare_isect, NULL, &opt));
+  EXPECT_TRUE(is_subtype_ignore_cap(nonbare, nonbare_isect, NULL, &opt));
+
+  errorframe_t frame = NULL;
+  EXPECT_FALSE(is_subtype(bare, isect_param, &frame, &opt));
+  ASSERT_NE(frame, (errorframe_t)NULL);
+  EXPECT_STREQ("a bare type cannot be in an intersection type", frame->msg);
+  errorframe_discard(&frame);
+}
+
+
+TEST_F(BareTest, BareType_IftypeReturnUnion)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any val](a: A): (@{(U32): U32} | A) =>\n"
+    "    iftype A <: U32 then\n"
+    "      @{(x: U32): U32 => x}\n"
+    "    else\n"
+    "      a\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.g[U32](1)\n"
+    "    P.g[String](\"hi\")";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+
+TEST_F(BareTest, BareType_IftypeExplicitReturnUnion)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any val](a: A): (@{(U32): U32} | A) =>\n"
+    "    iftype A <: U32 then\n"
+    "      return @{(x: U32): U32 => x}\n"
+    "    else\n"
+    "      a\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.g[U32](1)\n"
+    "    P.g[String](\"hi\")";
+
+  TEST_ERROR(src, "returned value isn't the return type");
+}
+
+
+TEST_F(BareTest, BareType_IftypeReturnIsect)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any val](): ((@{(U32): U32} & @{(U32): U32}), A) ? =>\n"
+    "    iftype A <: U32 then\n"
+    "      (@{(x: U32): U32 => x}, U32(1))\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try P.g[U32]()? end";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+
+TEST_F(BareTest, BareType_IftypeExplicitReturnIsect)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any val](): ((@{(U32): U32} & @{(U32): U32}), A) ? =>\n"
+    "    iftype A <: U32 then\n"
+    "      return (@{(x: U32): U32 => x}, U32(1))\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try P.g[U32]()? end";
+
+  TEST_ERROR(src, "returned value isn't the return type");
+}
+
+
+TEST_F(BareTest, BareType_IftypeReturnIsectElseBranch)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any val](): (@{(U32): U32} & @{(U32): U32}) ? =>\n"
+    "    iftype A <: U32 then\n"
+    "      error\n"
+    "    else\n"
+    "      @{(n: U32): U32 => n}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try P.g[U32]()? end";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+
+TEST_F(BareTest, BareType_TupleInUnionWithBareUnion)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (((@{(U32): U32} | U32), U32) | String) =\n"
+    "      (@{(x: U32): U32 => x}, U32(1))";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(BareTest, BareType_TupleInUnionWithBareIsect)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: (((@{(U32): U32} & @{(U32): U32}), U32) | String) =\n"
+    "      (@{(x: U32): U32 => x}, U32(1))";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(BareTest, BareType_NonBareIftypeReturnUnion)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any val](): (({(U32): U32} val | None), A) ? =>\n"
+    "    iftype A <: U32 then\n"
+    "      ({(x: U32): U32 => x}, U32(1))\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try P.g[U32]()? end\n"
+    "    try P.g[String]()? end";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BareTest, BareType_NonBareIftypeReturnIsect)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any val](): (({(U32): U32} val & {(U32): U32} val), A) ? =>\n"
+    "    iftype A <: U32 then\n"
+    "      ({(x: U32): U32 => x}, U32(1))\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try P.g[U32]()? end\n"
+    "    try P.g[String]()? end";
+
+  TEST_COMPILE(src);
+}
