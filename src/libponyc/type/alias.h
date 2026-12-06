@@ -22,6 +22,11 @@ ast_t* alias(ast_t* type, pass_opt_t* opt);
 ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   pass_opt_t* opt);
 
+/**
+ * Returns NULL when type can't be recovered to cap. Otherwise returns a new
+ * unattached type that the caller owns, except for a function, infer, error or
+ * don't-care type, for which it returns type itself.
+ */
 ast_t* recover_type(ast_t* type, token_id cap, pass_opt_t* opt);
 
 ast_t* chain_type(ast_t* type, token_id fun_cap, bool recovered_call,
