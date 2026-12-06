@@ -533,6 +533,44 @@ TEST_F(ScopeTest, IftypeSpecTwoGuardsThenOtherMethodKind)
 }
 
 
+TEST_F(ScopeTest, MethodAfterFieldWithSameName)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8 = 0\n"
+    "  fun f(): U8 => 1";
+
+  const char* errs[] = {"can't reuse name 'f'", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+
+TEST_F(ScopeTest, GuardedMethodAfterFieldWithSameName)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  let f: U8 = 0\n"
+    "  fun f(): U8 iftype A <: U8 => 1";
+
+  const char* errs[] = {"can't reuse name 'f'", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+
+TEST_F(ScopeTest, MethodWithSameNameAsPackageAlias)
+{
+  add_module("other", "primitive P");
+
+  const char* src =
+    "use other = \"other\"\n"
+    "class C\n"
+    "  fun other(): U8 => 1";
+
+  const char* errs[] = {"can't reuse name 'other'", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+
 /*
 TEST_F(ScopeTest, Use)
 {
