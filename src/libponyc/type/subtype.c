@@ -2624,7 +2624,10 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     subtype_cache_clear();
 
   pony_assert((uint8_t)check_cap < 0x80);
-  uint8_t cache_mode = (uint8_t)check_cap | (dontcare_exact ? 0x80 : 0);
+  // The cast on the whole expression keeps gcc 10's -Wconversion from
+  // reporting the int that | produces.
+  uint8_t cache_mode =
+    (uint8_t)((uint8_t)check_cap | (dontcare_exact ? 0x80 : 0));
 
   // Skip the cache when the caller is collecting diagnostics. Two
   // reasons gate this together:
