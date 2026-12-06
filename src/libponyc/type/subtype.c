@@ -328,6 +328,8 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     if (sub_type == NULL || super_type == NULL)
     {
       // invalid function types
+      ast_free_unattached(sub_type);
+      ast_free_unattached(super_type);
       return false;
     }
 
