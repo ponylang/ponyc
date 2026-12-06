@@ -173,6 +173,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a lambda capture of a field being rejected when a later capture value consumes `this` ([PR #7196](https://github.com/ponylang/ponyc/pull/7196))
 - Report constructor chaining and missing member errors on generic types ([PR #7199](https://github.com/ponylang/ponyc/pull/7199))
 - Fix building ponyc with gcc 10 ([PR #7201](https://github.com/ponylang/ponyc/pull/7201))
+- Fix a memory leak when a process fails to start on Windows ([PR #7204](https://github.com/ponylang/ponyc/pull/7204))
 
 ### Added
 
