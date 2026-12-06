@@ -1548,6 +1548,11 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
       return AST_OK;
   }
 
+  AST_GET_CHILDREN(typeref, package, owner);
+
+  if(!lookup_check_private_type(opt, NULL, def, ast_name(owner), false))
+    return AST_OK;
+
   ast_t* class_typeparams = ast_childidx(def, 1);
 
   if(ast_id(class_typeparams) != TK_TYPEPARAMS)
@@ -1560,6 +1565,17 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
 
   if(member == NULL || ast_id(member) != TK_NEW)
     return AST_OK;
+
+  ast_t* access = ast_parent(typeref);
+
+  if(!lookup_check_private_method(opt, access, def, names->method, true))
+  {
+    pony_assert((ast_id(access) == TK_DOT) || (ast_id(access) == TK_TILDE));
+    ast_settype(typeref, ast_from(typeref, TK_ERRORTYPE));
+    ast_settype(access, ast_from(access, TK_ERRORTYPE));
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return AST_ERROR;
+  }
 
   ast_t* method_typeparams = ast_childidx(member, 2);
   ast_t* params = ast_childidx(member, 3);
@@ -1632,7 +1648,6 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
     ? method_typeparams : NULL;
   names->method_typeargs = names->method_typeargs && (other_tp != NULL);
 
-  AST_GET_CHILDREN(typeref, package, owner);
   names->package =
     (ast_id(package) != TK_NONE) ? ast_name(ast_child(package)) : NULL;
   names->owner = ast_name(owner);

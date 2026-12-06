@@ -17,7 +17,6 @@
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
 #include "../ast/astbuild.h"
-#include "../ast/id.h"
 #include "ponyassert.h"
 
 static bool check_provides(pass_opt_t* opt, ast_t* type, ast_t* provides,
@@ -343,20 +342,29 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
   ast_t* type = ast_type(ast);
   if(type == NULL || (ast_id(type) == TK_INFERTYPE))
   {
+    const char* name = ast_name(id);
+    const char* module_name =
+      (ast_id(module) != TK_NONE) ? ast_name(ast_child(module)) : NULL;
+    ast_t* ref_def = (ast_t*)ast_data(ast);
+
+    if(!lookup_check_private_type(opt, id, ref_def, name, true))
+    {
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+      return false;
+    }
+
     if(ast_id(typeargs) == TK_NONE)
     {
-      ast_t* def = (ast_t*)ast_data(ast);
-
-      if(def != NULL)
+      if(ref_def != NULL)
       {
-        switch(ast_id(def))
+        switch(ast_id(ref_def))
         {
           case TK_PRIMITIVE:
           case TK_STRUCT:
           case TK_CLASS:
           case TK_ACTOR:
           {
-            ast_t* def_typeparams = ast_childidx(def, 1);
+            ast_t* def_typeparams = ast_childidx(ref_def, 1);
 
             if(ast_id(def_typeparams) == TK_TYPEPARAMS)
             {
@@ -384,9 +392,6 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
     }
 
     // Assemble the type node from the module name and type name strings.
-    const char* name = ast_name(id);
-    const char* module_name =
-      (ast_id(module) != TK_NONE) ? ast_name(ast_child(module)) : NULL;
     type = type_sugar_args(ast, module_name, name, typeargs, opt);
     ast_settype(ast, type);
 
@@ -396,18 +401,9 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
     // The reference already names its definition, which for inherited code
     // was found where the code is written. Looking the name up again here
     // would search the scope the code was copied into.
-    ast_t* ref_def = (ast_t*)ast_data(ast);
     if((ref_def != NULL) && (ast_id(type) == TK_NOMINAL) &&
       (ast_data(type) == NULL))
     {
-      if((module_name != NULL) && is_name_private(name))
-      {
-        ast_error(opt->check.errors, id,
-          "can't access a private type from another module");
-        ast_settype(ast, ast_from(type, TK_ERRORTYPE));
-        return false;
-      }
-
       if(!names_nominal_def(opt, &type, ref_def, true))
       {
         ast_settype(ast, ast_from(type, TK_ERRORTYPE));

@@ -631,16 +631,8 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
       case TK_BE:
       case TK_FUN:
       {
-        if(ast_nearest(def, TK_MODULE) != t->frame->module)
-        {
-          if(errors)
-          {
-            ast_error(opt->check.errors, from,
-              "can't lookup private methods from outside the module");
-          }
-
+        if(!lookup_check_private_method(opt, from, def, name, errors))
           return NULL;
-        }
         break;
       }
 
@@ -1073,4 +1065,40 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private)
 {
   return lookup_base(opt, from, type, type, name, false, allow_private);
+}
+
+bool lookup_check_private_type(pass_opt_t* opt, ast_t* from, ast_t* def,
+  const char* name, bool errors)
+{
+  if(is_name_private(name) && (def != NULL) && (opt != NULL) &&
+    (ast_nearest(def, TK_MODULE) != opt->check.frame->module))
+  {
+    if(errors && (from != NULL))
+    {
+      ast_error(opt->check.errors, from,
+        "can't access a private type from another module");
+    }
+
+    return false;
+  }
+
+  return true;
+}
+
+bool lookup_check_private_method(pass_opt_t* opt, ast_t* from, ast_t* def,
+  const char* name, bool errors)
+{
+  if(is_name_private(name) && (def != NULL) && (opt != NULL) &&
+    (ast_nearest(def, TK_MODULE) != opt->check.frame->module))
+  {
+    if(errors && (from != NULL))
+    {
+      ast_error(opt->check.errors, from,
+        "can't lookup private methods from outside the module");
+    }
+
+    return false;
+  }
+
+  return true;
 }
