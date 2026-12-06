@@ -354,7 +354,9 @@ TEST_F(ScopeTest, IftypeSpecTwoGuardsNoDefault)
     "  fun foo(): None iftype A <: Stringable val => None\n"
     "  fun foo(): None iftype A <: Hashable val => None";
 
-  TEST_ERROR(src);
+  const char* errs[] =
+    {"overloaded 'foo' has no default method (without a guard)", NULL};
+  DO(test_expected_errors(src, "scope", errs));
 }
 
 
@@ -476,6 +478,58 @@ TEST_F(ScopeTest, IftypeSpecTraitProvidesGroup)
     "class Foo[A: Any val] is Bar[A]";
 
   TEST_COMPILE(src);
+}
+
+
+TEST_F(ScopeTest, IftypeSpecTwoGuardsBeforeDefault)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "  fun f(): U8 iftype A <: U16 => 2\n"
+    "  fun f(): U8 => 0";
+
+  TEST_COMPILE(src);
+
+  ast_t* group = lookup_member("C", "f");
+  ASSERT_NE((void*)NULL, group);
+  ASSERT_EQ(TK_METHODGROUP, ast_id(group));
+
+  // The default comes first, then the specializations in declaration order.
+  ast_t* m = ast_child(group);
+  ASSERT_EQ(4u, ast_line(m));
+  m = ast_sibling(m);
+  ASSERT_EQ(2u, ast_line(m));
+  m = ast_sibling(m);
+  ASSERT_EQ(3u, ast_line(m));
+  ASSERT_EQ((void*)NULL, ast_sibling(m));
+}
+
+
+TEST_F(ScopeTest, IftypeSpecTwoGuardsBeforeDuplicateDefault)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "  fun f(): U8 iftype A <: U16 => 2\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 => 3";
+
+  const char* errs[] = {"duplicate default for overloaded 'f'", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+
+TEST_F(ScopeTest, IftypeSpecTwoGuardsThenOtherMethodKind)
+{
+  const char* src =
+    "actor A[X: Any val]\n"
+    "  fun f(): U8 iftype X <: U8 => 1\n"
+    "  fun f(): U8 iftype X <: U16 => 2\n"
+    "  be f() => None";
+
+  const char* errs[] = {"can't mix method kinds in overloaded 'f'", NULL};
+  DO(test_expected_errors(src, "scope", errs));
 }
 
 
