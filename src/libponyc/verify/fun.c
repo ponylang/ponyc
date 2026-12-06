@@ -677,8 +677,7 @@ static void strip_guard_narrowings(ast_t* ast)
   if(ast_id(ast) == TK_TYPEPARAMREF)
   {
     ast_t* def = (ast_t*)ast_data(ast);
-    ast_t* store = (def != NULL) ? ast_parent(def) : NULL;
-    ast_t* owner = (store != NULL) ? ast_parent(store) : NULL;
+    ast_t* owner = typeparam_origin(def);
 
     if((owner != NULL) && (ast_id(owner) == TK_IFTYPEGUARD))
     {

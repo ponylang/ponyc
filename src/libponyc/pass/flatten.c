@@ -586,8 +586,7 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
 
       if((constraint != NULL) && !in_iftype)
       {
-        ast_t* store = ast_parent(ast_parent(constraint));
-        ast_t* owner = (store != NULL) ? ast_parent(store) : NULL;
+        ast_t* owner = typeparam_origin(ast_parent(constraint));
 
         if((owner != NULL) && (ast_id(owner) == TK_IFTYPE))
           break;
