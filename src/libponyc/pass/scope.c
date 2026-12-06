@@ -127,6 +127,20 @@ static bool has_guard(ast_t* method)
   return ast_id(ast_childidx(method, 5)) != TK_NONE;
 }
 
+// Move a method from the members list into its method group. The default goes
+// first, and the specializations follow in declaration order.
+static void add_to_method_group(ast_t* group, ast_t* method)
+{
+  ast_t* placeholder = ast_from(method, TK_NONE);
+  ast_swap(method, placeholder);
+  ast_remove(placeholder);
+
+  if(has_guard(method))
+    ast_append(group, method);
+  else
+    ast_add(group, method);
+}
+
 static bool scope_method(pass_opt_t* opt, ast_t* ast)
 {
   ast_t* id = ast_childidx(ast, 1);
@@ -184,39 +198,22 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
             return AST_ERROR;
           }
 
-          if(!has_guard(member))
+          ast_t* first = ast_child(existing);
+
+          if(!has_guard(member) && !has_guard(first))
           {
             ast_error(opt->check.errors, member,
               "duplicate default for overloaded '%s'", name);
-            ast_t* child = ast_child(existing);
-            while(child != NULL)
-            {
-              if(!has_guard(child))
-              {
-                ast_error_continue(opt->check.errors, child,
-                  "previous default is here");
-                break;
-              }
-              child = ast_sibling(child);
-            }
+            ast_error_continue(opt->check.errors, first,
+              "previous default is here");
             return AST_ERROR;
           }
 
-          // Detach member from the members list without freeing it.
-          ast_t* placeholder = ast_from(member, TK_NONE);
-          ast_swap(member, placeholder);
-          ast_remove(placeholder);
-
-          ast_append(existing, member);
+          add_to_method_group(existing, member);
         }
         else
         {
-          ast_t* existing_guard = ast_childidx(existing, 5);
-          ast_t* member_guard = ast_childidx(member, 5);
-          bool existing_has_guard = ast_id(existing_guard) != TK_NONE;
-          bool member_has_guard = ast_id(member_guard) != TK_NONE;
-
-          if(!existing_has_guard && !member_has_guard)
+          if(!has_guard(existing) && !has_guard(member))
           {
             ast_error(opt->check.errors, member,
               "can't reuse name '%s'", name);
@@ -235,38 +232,9 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
           }
 
           ast_t* group = ast_from(existing, TK_METHODGROUP);
-
-          if(existing_has_guard)
-          {
-            if(member_has_guard)
-            {
-              ast_free_unattached(group);
-              ast_error(opt->check.errors, member,
-                "overloaded '%s' has no default method "
-                "(without a guard)", name);
-              ast_error_continue(opt->check.errors, existing,
-                "other definition is here");
-              return AST_ERROR;
-            }
-            // member is the default, existing is a specialization.
-            // Default goes first.
-            ast_t* placeholder = ast_from(member, TK_NONE);
-            ast_swap(member, placeholder);
-            ast_remove(placeholder);
-            ast_append(group, member);
-            ast_swap(existing, group);
-            ast_append(group, existing);
-          }
-          else
-          {
-            // existing is the default, member is a specialization.
-            ast_t* placeholder = ast_from(member, TK_NONE);
-            ast_swap(member, placeholder);
-            ast_remove(placeholder);
-            ast_swap(existing, group);
-            ast_append(group, existing);
-            ast_append(group, member);
-          }
+          ast_swap(existing, group);
+          ast_append(group, existing);
+          add_to_method_group(group, member);
 
           symtab_t* symtab = ast_get_symtab(ast);
           symtab_replace(symtab, name, group);
@@ -283,6 +251,26 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
     }
 
     member = next;
+  }
+
+  // The default of an overloaded method can come after its specializations,
+  // so a missing default is known only once every member is in its group.
+  for(member = ast_child(members); member != NULL; member = ast_sibling(member))
+  {
+    if(ast_id(member) != TK_METHODGROUP)
+      continue;
+
+    ast_t* first = ast_child(member);
+
+    if(has_guard(first))
+    {
+      ast_error(opt->check.errors, ast_sibling(first),
+        "overloaded '%s' has no default method (without a guard)",
+        ast_name(ast_childidx(first, 1)));
+      ast_error_continue(opt->check.errors, first,
+        "other definition is here");
+      return AST_ERROR;
+    }
   }
 
   return AST_OK;
