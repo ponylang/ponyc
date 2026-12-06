@@ -169,6 +169,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix lost errors inside bad named arguments during type argument inference ([PR #7189](https://github.com/ponylang/ponyc/pull/7189))
 - Fix missing stack guard pages on pinned runtime threads ([PR #7188](https://github.com/ponylang/ponyc/pull/7188))
 - Fix constructor and Platform calls skipping their receiver expression ([PR #7191](https://github.com/ponylang/ponyc/pull/7191))
+- Report private type and constructor errors when constructor type argument inference fails ([PR #7193](https://github.com/ponylang/ponyc/pull/7193))
 
 ### Added
 
