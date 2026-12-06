@@ -19,6 +19,7 @@
 #include "../type/subtype.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
+#include "../type/viewpoint.h"
 #include "ponyassert.h"
 
 bool expr_identity(pass_opt_t* opt, ast_t* ast)
@@ -636,24 +637,6 @@ void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
 
   if(target_unfolded != NULL)
     ast_free_unattached(target_unfolded);
-}
-
-static bool type_contains_thistype(ast_t* ast)
-{
-  if(ast == NULL)
-    return false;
-
-  if(ast_id(ast) == TK_THISTYPE)
-    return true;
-
-  for(ast_t* child = ast_child(ast); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(type_contains_thistype(child))
-      return true;
-  }
-
-  return false;
 }
 
 // Check whether viewpoint adaptation actually changed the type's capability.

@@ -714,3 +714,20 @@ bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
   pony_assert(ast_id(b) == TK_ARROW);
   return reify_arrow_impl(a, b, r_a, r_b, opt);
 }
+
+bool type_contains_thistype(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_id(ast) == TK_THISTYPE)
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(type_contains_thistype(child))
+      return true;
+  }
+
+  return false;
+}

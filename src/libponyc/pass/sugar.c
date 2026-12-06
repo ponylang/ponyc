@@ -9,6 +9,7 @@
 #include "../type/assemble.h"
 #include "../type/sanitise.h"
 #include "../type/subtype.h"
+#include "../type/viewpoint.h"
 #include "../ast/stringtab.h"
 #include "../ast/token.h"
 #include "../../libponyrt/mem/pool.h"
@@ -1111,24 +1112,6 @@ static ast_result_t sugar_semi(pass_opt_t* options, ast_t** astp)
 }
 
 
-static bool contains_thistype(ast_t* ast)
-{
-  if(ast == NULL)
-    return false;
-
-  if(ast_id(ast) == TK_THISTYPE)
-    return true;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(contains_thistype(child))
-      return true;
-  }
-
-  return false;
-}
-
-
 static void replace_thistype(ast_t* ast, pass_opt_t* opt)
 {
   if(ast == NULL)
@@ -1152,34 +1135,8 @@ static void replace_thistype(ast_t* ast, pass_opt_t* opt)
 }
 
 
-// Walk up from a lambda type to see whether it sits inside a type
-// parameter's default.  Returns the TK_TYPEPARAM whose default contains
-// the lambda type, or NULL when the lambda type is not inside a default.
-static ast_t* find_enclosing_default(ast_t* ast)
-{
-  ast_t* child = ast;
-  ast_t* parent = ast_parent(ast);
-
-  while(parent != NULL)
-  {
-    if(ast_id(parent) == TK_TYPEPARAM)
-    {
-      if(child == ast_childidx(parent, 2))
-        return parent;
-
-      return NULL;
-    }
-
-    child = parent;
-    parent = ast_parent(parent);
-  }
-
-  return NULL;
-}
-
-// Check whether any TK_NOMINAL in the subtree has the given name and a
-// TK_NONE module (an unresolved reference to a type parameter at this
-// pass stage).
+// Check whether any unresolved TK_NOMINAL or resolved TK_TYPEPARAMREF in the
+// subtree has the given name.
 static bool subtree_names_param(ast_t* ast, const char* name)
 {
   if(ast == NULL)
@@ -1191,6 +1148,11 @@ static bool subtree_names_param(ast_t* ast, const char* name)
     ast_t* id = ast_sibling(pkg);
 
     if((ast_id(pkg) == TK_NONE) && (ast_name(id) == name))
+      return true;
+  }
+  else if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    if(ast_name(ast_child(ast)) == name)
       return true;
   }
 
@@ -1243,70 +1205,106 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     ast_setid(interface_cap, TK_VAL);
   }
 
-  // When the lambda type sits inside a type parameter's default,
-  // collect_type_params captures the parameter being defaulted (and its
-  // later siblings) as type parameters of the generated interface.  Those
-  // captures produce an unbound TK_TYPEPARAMREF that reaches code
-  // generation and aborts.  Build a positional drop mask so we can filter
-  // each collected list before the $This append.
-  ast_t* defaulted_tp = find_enclosing_default(ast);
-  bool drop_mask[64];
-  size_t drop_count = 0;
-  memset(drop_mask, 0, sizeof(drop_mask));
+  // Check if params or ret_type contain this-> viewpoints.
+  // If so, we need to capture the receiver capability via a $This type
+  // parameter on the generated interface, rather than preserving this->
+  // verbatim (which would refer to the interface's receiver, not the
+  // enclosing class's receiver).
+  bool has_thistype =
+    type_contains_thistype(params) || type_contains_thistype(ret_type);
+  const char* entity_name = NULL;
+  ast_t* entity_t_params_ast = NULL;
 
-  if(defaulted_tp != NULL)
+  // Walk enclosing entity and method in collect_type_params order.
+  ast_t* entity = ast;
+
+  while(entity != NULL && ast_id(entity) != TK_INTERFACE &&
+    ast_id(entity) != TK_TRAIT && ast_id(entity) != TK_PRIMITIVE &&
+    ast_id(entity) != TK_STRUCT && ast_id(entity) != TK_CLASS &&
+    ast_id(entity) != TK_ACTOR && ast_id(entity) != TK_TYPE)
   {
-    ast_t* tp_list = ast_parent(defaulted_tp);
-    size_t defaulted_index = ast_index(defaulted_tp);
+    entity = ast_parent(entity);
+  }
 
-    // Walk entity params then method params (same order as
-    // collect_type_params) and mark the defaulted param and its later
-    // siblings as drop candidates.
-    ast_t* d_entity = ast;
+  ast_t* method = ast;
 
-    while(d_entity != NULL && ast_id(d_entity) != TK_INTERFACE &&
-      ast_id(d_entity) != TK_TRAIT && ast_id(d_entity) != TK_PRIMITIVE &&
-      ast_id(d_entity) != TK_STRUCT && ast_id(d_entity) != TK_CLASS &&
-      ast_id(d_entity) != TK_ACTOR && ast_id(d_entity) != TK_TYPE)
+  while(method != NULL && ast_id(method) != TK_FUN &&
+    ast_id(method) != TK_NEW && ast_id(method) != TK_BE)
+  {
+    method = ast_parent(method);
+  }
+
+  if(has_thistype)
+  {
+    pony_assert(entity != NULL);
+    entity_name = ast_name(ast_child(entity));
+    entity_t_params_ast = ast_childidx(entity, 1);
+
+    // Replace this-> with $This-> in params and ret_type.
+    replace_thistype(params, opt);
+    replace_thistype(ret_type, opt);
+  }
+
+  // Build a positional drop mask so the generated interface captures only
+  // enclosing type parameters referenced by the lambda type, by $This's
+  // entity constraint, or transitively by a retained parameter's constraint.
+  size_t entity_tp_count = 0;
+  size_t method_tp_count = 0;
+
+  if(entity != NULL)
+  {
+    ast_t* entity_tps = ast_childidx(entity, 1);
+
+    if(ast_id(entity_tps) == TK_TYPEPARAMS)
+      entity_tp_count = ast_childcount(entity_tps);
+  }
+
+  if(method != NULL)
+  {
+    ast_t* method_tps = ast_childidx(method, 2);
+
+    if(ast_id(method_tps) == TK_TYPEPARAMS)
+      method_tp_count = ast_childcount(method_tps);
+  }
+
+  size_t drop_count = entity_tp_count + method_tp_count;
+  bool stack_drop[64];
+  ast_t* stack_params[64];
+  bool* drop_mask = stack_drop;
+  ast_t** all_params = stack_params;
+
+  if(drop_count > 64)
+  {
+    drop_mask = (bool*)ponyint_pool_alloc_size(drop_count * sizeof(bool));
+    all_params = (ast_t**)ponyint_pool_alloc_size(drop_count * sizeof(ast_t*));
+  }
+
+  if(drop_count > 0)
+  {
+    size_t idx = 0;
+
+    if(entity_tp_count > 0)
     {
-      d_entity = ast_parent(d_entity);
-    }
-
-    ast_t* d_method = ast;
-
-    while(d_method != NULL && ast_id(d_method) != TK_FUN &&
-      ast_id(d_method) != TK_NEW && ast_id(d_method) != TK_BE)
-    {
-      d_method = ast_parent(d_method);
-    }
-
-    ast_t* all_params[64];
-
-    if(d_entity != NULL)
-    {
-      ast_t* entity_tps = ast_childidx(d_entity, 1);
+      ast_t* entity_tps = ast_childidx(entity, 1);
 
       for(ast_t* p = ast_child(entity_tps); p != NULL; p = ast_sibling(p))
       {
-        pony_assert(drop_count < 64);
-        all_params[drop_count] = p;
-        drop_mask[drop_count] =
-          (ast_parent(p) == tp_list) && (ast_index(p) >= defaulted_index);
-        drop_count++;
+        all_params[idx] = p;
+        // $This's constraint names every entity type parameter.
+        drop_mask[idx] = !has_thistype;
+        idx++;
       }
     }
 
-    if(d_method != NULL)
+    if(method_tp_count > 0)
     {
-      ast_t* method_tps = ast_childidx(d_method, 2);
+      ast_t* method_tps = ast_childidx(method, 2);
 
       for(ast_t* p = ast_child(method_tps); p != NULL; p = ast_sibling(p))
       {
-        pony_assert(drop_count < 64);
-        all_params[drop_count] = p;
-        drop_mask[drop_count] =
-          (ast_parent(p) == tp_list) && (ast_index(p) >= defaulted_index);
-        drop_count++;
+        all_params[idx] = p;
+        drop_mask[idx] = true;
+        idx++;
       }
     }
 
@@ -1356,37 +1354,6 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
         }
       }
     }
-  }
-
-  // Check if params or ret_type contain this-> viewpoints.
-  // If so, we need to capture the receiver capability via a $This type
-  // parameter on the generated interface, rather than preserving this->
-  // verbatim (which would refer to the interface's receiver, not the
-  // enclosing class's receiver).
-  bool has_thistype = contains_thistype(params) || contains_thistype(ret_type);
-  const char* entity_name = NULL;
-  ast_t* entity_t_params_ast = NULL;
-
-  if(has_thistype)
-  {
-    // Find the enclosing entity.
-    ast_t* entity = ast;
-
-    while(entity != NULL && ast_id(entity) != TK_INTERFACE &&
-      ast_id(entity) != TK_TRAIT && ast_id(entity) != TK_PRIMITIVE &&
-      ast_id(entity) != TK_STRUCT && ast_id(entity) != TK_CLASS &&
-      ast_id(entity) != TK_ACTOR && ast_id(entity) != TK_TYPE)
-    {
-      entity = ast_parent(entity);
-    }
-
-    pony_assert(entity != NULL);
-    entity_name = ast_name(ast_child(entity));
-    entity_t_params_ast = ast_childidx(entity, 1);
-
-    // Replace this-> with $This-> in params and ret_type.
-    replace_thistype(params, opt);
-    replace_thistype(ret_type, opt);
   }
 
   const char* i_name = module_hygienic_id(&opt->check, opt);
@@ -1454,6 +1421,12 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
   if(drop_count > 0)
     filter_list(interface_t_params, drop_mask, drop_count);
+
+  if(drop_count > 64)
+  {
+    ponyint_pool_free_size(drop_count * sizeof(bool), drop_mask);
+    ponyint_pool_free_size(drop_count * sizeof(ast_t*), all_params);
+  }
 
   if(has_thistype)
   {

@@ -17,7 +17,9 @@
 #include "../type/lookup.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../type/reify.h"
+#include "../type/viewpoint.h"
 #include "ponyassert.h"
 
 static bool is_numeric_primitive(const char* name, pass_opt_t* opt)
@@ -348,6 +350,106 @@ static ast_t* call_funtype(pass_opt_t* opt, ast_t* receiver, ast_t* recv_type)
   return funtype;
 }
 
+static bool raw_type_contains_thistype(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if(ast_id(type) == TK_THISTYPE)
+    return true;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* constraint = typeparam_constraint(type);
+    return (constraint != NULL) && type_contains_thistype(constraint);
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(raw_type_contains_thistype(child))
+      return true;
+  }
+
+  return false;
+}
+
+static bool call_antecedent_signature(pass_opt_t* opt, ast_t* receiver,
+  ast_t** out_params, ast_t** out_tparams1, ast_t** out_tparams2,
+  bool* out_raw_member, ast_t** out_funtype_owner)
+{
+  *out_funtype_owner = NULL;
+  ast_t* funtype = ast_type(receiver);
+
+  if(is_typecheck_error(funtype) && (ast_id(receiver) == TK_QUALIFY))
+    funtype = ast_type(ast_child(receiver));
+
+  if(!is_typecheck_error(funtype))
+  {
+    ast_t* recv_type = funtype;
+    funtype = call_funtype(opt, receiver, recv_type);
+
+    if(funtype == NULL)
+      return false;
+
+    if(funtype != recv_type)
+      *out_funtype_owner = funtype;
+
+    *out_params = ast_childidx(funtype, 2);
+    *out_tparams1 = ast_childidx(funtype, 1);
+    *out_tparams2 = NULL;
+    *out_raw_member = false;
+    return true;
+  }
+
+  ast_t* def = NULL;
+  ast_t* member = constructor_path_member(opt, receiver, &def);
+
+  if(member == NULL)
+    return false;
+
+  *out_params = ast_childidx(member, 3);
+  *out_tparams1 = ast_childidx(def, 1);
+  *out_tparams2 = ast_childidx(member, 2);
+  *out_raw_member = true;
+  return true;
+}
+
+static ast_t* call_antecedent_param_type(ast_t* param, ast_t* t_params1,
+  ast_t* t_params2, bool raw_member, ast_t* funtype_owner, ast_t** out_owner)
+{
+  ast_t* ptype = ast_childidx(param, 1);
+
+  if(raw_member && raw_type_contains_thistype(ptype))
+    ptype = NULL;
+
+  if((ptype != NULL) && (t_params1 != NULL) && (ast_id(t_params1) != TK_NONE))
+    ptype = antecedent_prune(ptype, t_params1);
+
+  if((ptype != NULL) && (t_params2 != NULL) && (ast_id(t_params2) != TK_NONE))
+    ptype = antecedent_prune(ptype, t_params2);
+
+  if(ptype == NULL)
+  {
+    if(funtype_owner != NULL)
+      ast_free_unattached(funtype_owner);
+    return NULL;
+  }
+
+  if(out_owner != NULL)
+  {
+    *out_owner = funtype_owner;
+  }
+  else if(funtype_owner != NULL)
+  {
+    ptype = ast_dup(ptype);
+    ast_set_scope(ptype, NULL);
+    ast_free_unattached(funtype_owner);
+  }
+
+  return ptype;
+}
+
 ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t** out_owner)
 {
@@ -394,17 +496,17 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     // For an argument, find the type of the corresponding parameter.
     case TK_POSITIONALARGS:
     {
-      // Get the type signature of the function call.
       ast_t* receiver = ast_child(ast_parent(parent));
-      ast_t* funtype = ast_type(receiver);
-      if(is_typecheck_error(funtype))
-        return funtype;
+      ast_t* orig_funtype = ast_type(receiver);
+      ast_t* params = NULL;
+      ast_t* t_params1 = NULL;
+      ast_t* t_params2 = NULL;
+      bool raw_member = false;
+      ast_t* funtype_owner = NULL;
 
-      funtype = call_funtype(opt, receiver, funtype);
-      if(funtype == NULL)
-        return NULL;
-
-      AST_GET_CHILDREN(funtype, cap, t_params, params, ret_type);
+      if(!call_antecedent_signature(opt, receiver, &params, &t_params1,
+        &t_params2, &raw_member, &funtype_owner))
+        return is_typecheck_error(orig_funtype) ? orig_funtype : NULL;
 
       // Find the parameter type corresponding to this specific argument.
       ast_t* arg = ast_child(parent);
@@ -412,18 +514,15 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       while((arg != NULL) && (param != NULL))
       {
         if(arg == ast)
-        {
-          ast_t* ptype = ast_childidx(param, 1);
-
-          if(ast_id(t_params) != TK_NONE)
-            ptype = antecedent_prune(ptype, t_params);
-
-          return ptype;
-        }
+          return call_antecedent_param_type(param, t_params1, t_params2,
+            raw_member, funtype_owner, out_owner);
 
         arg = ast_sibling(arg);
         param = ast_sibling(param);
       }
+
+      if(funtype_owner != NULL)
+        ast_free_unattached(funtype_owner);
 
       // We didn't find a match.
       return NULL;
@@ -433,17 +532,17 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     case TK_NAMEDARG:
     case TK_UPDATEARG:
     {
-      // Get the type signature of the function call.
       ast_t* receiver = ast_child(ast_parent(ast_parent(parent)));
-      ast_t* funtype = ast_type(receiver);
-      if(is_typecheck_error(funtype))
-        return funtype;
+      ast_t* orig_funtype = ast_type(receiver);
+      ast_t* params = NULL;
+      ast_t* t_params1 = NULL;
+      ast_t* t_params2 = NULL;
+      bool raw_member = false;
+      ast_t* funtype_owner = NULL;
 
-      funtype = call_funtype(opt, receiver, funtype);
-      if(funtype == NULL)
-        return NULL;
-
-      AST_GET_CHILDREN(funtype, cap, t_params, params, ret_type);
+      if(!call_antecedent_signature(opt, receiver, &params, &t_params1,
+        &t_params2, &raw_member, &funtype_owner))
+        return is_typecheck_error(orig_funtype) ? orig_funtype : NULL;
 
       // Find the parameter type corresponding to this named argument.
       const char* name = ast_name(ast_child(parent));
@@ -451,17 +550,14 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       while(param != NULL)
       {
         if(ast_name(ast_child(param)) == name)
-        {
-          ast_t* ptype = ast_childidx(param, 1);
-
-          if(ast_id(t_params) != TK_NONE)
-            ptype = antecedent_prune(ptype, t_params);
-
-          return ptype;
-        }
+          return call_antecedent_param_type(param, t_params1, t_params2,
+            raw_member, funtype_owner, out_owner);
 
         param = ast_sibling(param);
       }
+
+      if(funtype_owner != NULL)
+        ast_free_unattached(funtype_owner);
 
       // We didn't find a match.
       return NULL;
