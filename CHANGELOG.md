@@ -165,6 +165,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix integer runtime options accepting malformed values ([PR #7174](https://github.com/ponylang/ponyc/pull/7174))
 - Reject an out-of-range ponygcinitial set through RuntimeOptions ([PR #7179](https://github.com/ponylang/ponyc/pull/7179))
 - Fix --ponynoscale having no effect and accepting ponyminthreads in RuntimeOptions ([PR #7181](https://github.com/ponylang/ponyc/pull/7181))
+- Fix the pool_memalign allocator continuing after an allocation fails ([PR #7187](https://github.com/ponylang/ponyc/pull/7187))
 
 ### Added
 
