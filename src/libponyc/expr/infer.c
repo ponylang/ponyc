@@ -212,15 +212,25 @@ bool infer_bindable_position(ast_t* type, ast_t* typeparams)
   }
 }
 
+static bool antecedent_typeparam_safe(ast_t* type, ast_t* typeparams)
+{
+  ast_t* constraint = typeparam_constraint(type);
+
+  if(constraint == NULL)
+    return false;
+
+  return !type_mentions_typeparams(constraint, typeparams);
+}
+
 ast_t* antecedent_prune(ast_t* type, ast_t* typeparams)
 {
-  if(type == NULL || ast_id(typeparams) == TK_NONE)
+  if(type == NULL || typeparams == NULL || ast_id(typeparams) == TK_NONE)
     return type;
 
   switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
-      return type;
+      return antecedent_typeparam_safe(type, typeparams) ? type : NULL;
 
     case TK_NOMINAL:
     {
@@ -250,8 +260,15 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams)
       {
         if(ast_id(member) == TK_TYPEPARAMREF)
         {
-          survivor = member;
-          survivors++;
+          if(antecedent_typeparam_safe(member, typeparams))
+          {
+            survivor = member;
+            survivors++;
+          }
+          else
+          {
+            any_dropped = true;
+          }
         }
         else if(!type_mentions_typeparams(member, typeparams))
         {

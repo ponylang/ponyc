@@ -535,11 +535,11 @@ TEST_F(TypeParamsTest, DanglingDefault_LambdaOwnParam_NamesLaterSibling)
 
 TEST_F(TypeParamsTest, DanglingDefault_LambdaConstraintNamesB)
 {
-  // B's default {(U8): U8} val doesn't name B, but A's constraint
-  // (B | None) does. The constraint dependency keeps B in the
-  // sugared interface, making the nominal $0[A, B] reference B.
+  // B's default {(A): U8} val names A, and A's constraint (B | None) names B.
+  // The constraint dependency keeps B in the sugared interface, making the
+  // nominal $0[A, B] reference B.
   const char* src =
-    "class Foo[A: (B | None), B: Any val = {(U8): U8} val]\n"
+    "class Foo[A: (B | None), B: Any val = {(A): U8} val]\n"
     "  new create() => None\n"
 
     "actor Main\n"
@@ -548,6 +548,19 @@ TEST_F(TypeParamsTest, DanglingDefault_LambdaConstraintNamesB)
 
   TEST_ERROR_WITH_NOTE(src, "not enough type arguments",
     "default refers to type parameter B");
+}
+
+TEST_F(TypeParamsTest, LambdaDefault_UnusedEarlierParamWithForwardConstraint)
+{
+  const char* src =
+    "class Foo[A: (B | None), B: Any val = {(U8): U8} val]\n"
+    "  new create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Foo[None] = Foo[None]\n";
+
+  TEST_COMPILE_IR(src);
 }
 
 TEST_F(TypeParamsTest, DanglingDefault_LambdaOwnParamDefaultedByLater)

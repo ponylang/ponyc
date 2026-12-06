@@ -24,23 +24,6 @@
 #include "../type/viewpoint.h"
 #include "ponyassert.h"
 
-static bool type_contains_thistype(ast_t* ast)
-{
-  if(ast == NULL)
-    return false;
-
-  if(ast_id(ast) == TK_THISTYPE)
-    return true;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(type_contains_thistype(child))
-      return true;
-  }
-
-  return false;
-}
-
 static bool insert_apply(pass_opt_t* opt, ast_t** astp)
 {
   // Sugar .apply()
@@ -1512,11 +1495,88 @@ static ast_t* constructor_path_typeref(ast_t* lhs, infer_names_t* names)
 
   ast_t* name_node = ast_sibling(receiver);
 
-  if(name_node != NULL && ast_id(name_node) == TK_ID)
-    names->method = ast_name(name_node);
+  if((name_node == NULL) || (ast_id(name_node) != TK_ID))
+    return NULL;
 
+  names->method = ast_name(name_node);
   names->separator = (lid == TK_DOT) ? "." : "~";
   return receiver;
+}
+
+ast_t* constructor_path_member(pass_opt_t* opt, ast_t* lhs, ast_t** out_def)
+{
+  infer_names_t names = {0};
+  ast_t* typeref = constructor_path_typeref(lhs, &names);
+
+  if(typeref == NULL)
+    return NULL;
+
+  ast_t* def = (ast_t*)ast_data(typeref);
+
+  if(def == NULL)
+    return NULL;
+
+  switch(ast_id(def))
+  {
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+      break;
+
+    default:
+      return NULL;
+  }
+
+  AST_GET_CHILDREN(typeref, package, owner);
+
+  if(!lookup_check_private_type(opt, NULL, def, ast_name(owner), false))
+    return NULL;
+
+  const char* method_name = stringtab(opt->strtab, names.method);
+  ast_t* member = lookup_member_def(def, method_name);
+
+  if(member == NULL)
+    return NULL;
+
+  if(ast_id(lhs) == TK_TYPEREF)
+  {
+    if(ast_id(member) != TK_NEW)
+      return NULL;
+
+    if(ast_id(ast_childidx(member, 3)) == TK_NONE)
+    {
+      const char* apply_name = stringtab(opt->strtab, "apply");
+      member = lookup_member_def(def, apply_name);
+
+      if((member == NULL) ||
+        ((ast_id(member) != TK_FUN) && (ast_id(member) != TK_BE)))
+        return NULL;
+
+      method_name = apply_name;
+    }
+  }
+  else
+  {
+    switch(ast_id(member))
+    {
+      case TK_NEW:
+      case TK_FUN:
+      case TK_BE:
+        break;
+
+      default:
+        return NULL;
+    }
+  }
+
+  if(!lookup_check_private_method(opt, NULL, def, method_name, false))
+    return NULL;
+
+  if(out_def != NULL)
+    *out_def = def;
+
+  return member;
 }
 
 // Call after an error for a constructor call is reported. Give the call the
@@ -1616,8 +1676,8 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
 
   // Visit arguments early. Skip arguments that contain dependent
   // expressions without explicit types (untyped lambdas, untyped arrays)
-  // at positions whose parameter type mentions a type parameter — they
-  // will be typed by the normal post-order visit against the reified
+  // at positions whose parameter type mentions a type parameter or this-> —
+  // they will be typed by the normal post-order visit against the reified
   // parameter type.
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
@@ -1632,7 +1692,10 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
       {
         ast_t* p_type = ast_childidx(param, 1);
 
-        if(type_mentions_typeparams(p_type, class_typeparams))
+        if(type_mentions_typeparams(p_type, class_typeparams) ||
+          ((ast_id(method_typeparams) == TK_TYPEPARAMS) &&
+            type_mentions_typeparams(p_type, method_typeparams)) ||
+          type_contains_thistype(p_type))
           skip = true;
       }
 

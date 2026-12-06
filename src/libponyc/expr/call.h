@@ -24,6 +24,11 @@ bool normalise_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
 bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
   ast_t* inferred_from);
 
+// Find the accessible method definition referenced by a constructor-path LHS
+// (Type, Type.m, Type~m, or qualified forms). Sets *out_def to the owning
+// concrete type definition. Returns NULL when lhs is not such a reference.
+ast_t* constructor_path_member(pass_opt_t* opt, ast_t* lhs, ast_t** out_def);
+
 // Pre-order hook for TK_CALL: infer type arguments before child visiting.
 ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp);
 bool expr_call(pass_opt_t* opt, ast_t** astp);

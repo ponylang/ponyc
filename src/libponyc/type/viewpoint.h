@@ -53,6 +53,9 @@ ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt);
 bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
   pass_opt_t* opt);
 
+// Check whether a type AST contains any TK_THISTYPE node.
+bool type_contains_thistype(ast_t* ast);
+
 PONY_EXTERN_C_END
 
 #endif

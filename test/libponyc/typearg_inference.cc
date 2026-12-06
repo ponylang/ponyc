@@ -2596,3 +2596,261 @@ TEST_F(TypeArgInferenceTest, ExistingNonCtorAndHasCreate_ReportMissingTypeArgs)
 
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(TypeArgInferenceTest, FailedMethodCall_UntypedLambdaNoFalseError)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun l[B: Any val](b: B, f: {(U8): U8} val) => None\n"
+    "  fun c[B: Real[B] val](b: B, f: {(U8): U8} val) => None\n"
+    "  fun u[B: Any val](b: B, f: ({(U8): U8} val | None)) => None\n"
+    "  fun t[B: Any val](b: B, f: ({(U8): U8} val, U8)) => None\n"
+    "  fun a[B: Any val](b: B, f: Array[{(U8): U8} val] val) => None\n"
+    "  fun k(x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    M.l(U8(1), {(x) => x}, U8(3))\n"
+    "    M.l(U8(1), {(x) => x} where zz = U8(3))\n"
+    "    M.l(U8(1) where f = {(x) => x}, zz = U8(3))\n"
+    "    M.l(1, {(x) => x})\n"
+    "    M.c(\"s\", {(x) => x})\n"
+    "    M.c[String](\"s\", {(x) => x})\n"
+    "    M.u(U8(1), {(x) => x}, U8(3))\n"
+    "    M.t(U8(1), ({(x) => x}, U8(2)), U8(3))\n"
+    "    M.a(U8(1), recover val [{(x) => x}] end, U8(3))\n"
+    "    M.k(where zz = U8(1))\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    "not a parameter name",
+    "not a parameter name",
+    "could not infer the type arguments of 'l'",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "too many arguments",
+    "too many arguments",
+    "too many arguments",
+    "not a parameter name",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, FailedMethodCall_UntypedLambdaBodyErrorKept)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun l[B: Any val](b: B, f: {(U8): U8} val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    M.l(U8(1), {(x) => x.bad()}, U8(3))\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    "couldn't find 'bad' in 'U8'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, FailedConstructorCall_UntypedLambdaNoFalseError)
+{
+  const char* src =
+    "class C[B: Any val]\n"
+    "  new create(b: B, f: {(U8): U8} val) => None\n"
+    "  new make(b: B, f: {(U8): U8} val) => None\n"
+
+    "class R[B: Real[B] val]\n"
+    "  new create(b: B, f: {(U8): U8} val) => None\n"
+
+    "primitive P[B: Any val]\n"
+    "  fun apply(f: {(U8): U8} val) => None\n"
+
+    "primitive M\n"
+    "  fun k(x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C(U8(1), {(x) => x}, U8(3))\n"
+    "    C.make(U8(1), {(x) => x}, U8(3))\n"
+    "    C(1, {(x) => x})\n"
+    "    C(U8(1) where f = {(x) => x}, zz = U8(3))\n"
+    "    R(\"s\", {(x) => x})\n"
+    "    R[String](\"s\", {(x) => x})\n"
+    "    P({(x) => x})\n"
+    "    M.k(where zz = U8(1))\n";
+
+  const char* errs[] = {
+    "too many arguments",
+    "too many arguments",
+    "could not infer the type arguments of 'C'",
+    "not a parameter name",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "not enough type arguments",
+    "not a parameter name",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, ValidConstructorCall_NonGenericLambdaAndArray)
+{
+  const char* src =
+    "class C[B: Any val]\n"
+    "  new create(b: B, f: {(U8): U8} val, a: Array[U8] val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C(U8(1), {(x) => x}, [1; 2])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeArgInferenceTest, UnusedTypeParamInLambdaParam_NotEnoughTypeArgs)
+{
+  const char* src =
+    "primitive M\n"
+    "  fun l[B: Any val](f: {(U8): U8} val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    M.l({(x: U8): U8 => x})\n";
+
+  TEST_ERRORS_1(src, "not enough type arguments");
+}
+
+TEST_F(TypeArgInferenceTest, GenericClassWithThisViewpointLambdaType)
+{
+  const char* src =
+    "class Foo[A: Any #read, B: Any val]\n"
+    "  fun box f(x: {(this->A)}) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Foo[U8, String].f({(a: U8) => None})\n";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeArgInferenceTest, UnconstrainedParamConstructor_NoStackOverflow)
+{
+  const char* src =
+    "class C[B]\n"
+    "  new create(x: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C({(x) => x})\n";
+
+  TEST_ERRORS_2(src,
+    "could not infer the type arguments of 'C'",
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(TypeArgInferenceTest, CrossConstrainedParamConstructor_NoLeak)
+{
+  const char* src =
+    "class C[A: Any val, B: {(A): A} val]\n"
+    "  new create(x: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C({(x) => x})\n";
+
+  TEST_ERRORS_2(src,
+    "could not infer the type arguments of 'C'",
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(TypeArgInferenceTest, GenericFieldCallWithLambda_NoCrash)
+{
+  const char* src =
+    "class C[B: Any val]\n"
+    "  let f: U8 = 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f({(x) => x})\n";
+
+  TEST_ERRORS_2(src,
+    "not enough type arguments",
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(TypeArgInferenceTest, RawConstructorMember_ThisConstraintNotLeaked)
+{
+  const char* src =
+    "interface val Fn[T]\n"
+    "  fun apply(x: T)\n"
+
+    "class Item\n"
+
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun box make[B: Fn[this->Item ref] val](f: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[U8, U8].make({(x) => None})\n";
+
+  TEST_ERRORS_2(src,
+    "too many type arguments",
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(TypeArgInferenceTest, RawConstructorMember_ThisDirectNotLeaked)
+{
+  const char* src =
+    "interface val Fn[T]\n"
+    "  fun apply(x: T)\n"
+
+    "class Item\n"
+
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun box make2(f: Fn[this->Item ref] val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[U8, U8].make2({(x) => None})\n";
+
+  TEST_ERRORS_2(src,
+    "too many type arguments",
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(TypeArgInferenceTest, PrivateConstructor_DoesNotLeakParamToLambda)
+{
+  add_module("lib",
+    "class Foo[B: Any val]\n"
+    "  new _make(b: B, f: {(U8): U8} val) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    l.Foo._make(U8(1), {(x) => x})\n";
+
+  TEST_ERRORS_2(src,
+    "can't lookup private methods from outside the module",
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(TypeArgInferenceTest, GenericConstructor_LambdaMentionsOnlyCtorTypeParam)
+{
+  const char* src =
+    "class C[B: Any val]\n"
+    "  new create[D: Any val](b: B, d: D, f: {(D): D} val) => None\n"
+    "  new make[D: Any val](b: B, d: D, f: {(D): D} val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C(U8(1), \"hi\", {(x) => x})\n"
+    "    C.make[String](U8(1), \"hi\", {(x) => x})\n";
+
+  TEST_COMPILE(src);
+}
