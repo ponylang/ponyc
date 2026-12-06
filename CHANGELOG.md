@@ -181,6 +181,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when a method has the same name as a field declared before it ([PR #7221](https://github.com/ponylang/ponyc/pull/7221))
 - Fix a crash when assigning a type-parameter field read through a receiver that isn't `ref` ([PR #7217](https://github.com/ponylang/ponyc/pull/7217))
 - Fix bare types being accepted as union or intersection types ([PR #7218](https://github.com/ponylang/ponyc/pull/7218))
+- Fix `break` and `continue` in a loop's condition ([PR #7233](https://github.com/ponylang/ponyc/pull/7233))
 
 ### Added
 
