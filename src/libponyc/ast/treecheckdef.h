@@ -427,6 +427,7 @@ RULE(lambda_param,
 RULE(lambda_captures, ONE_OR_MORE(lambda_capture), TK_LAMBDACAPTURES);
 
 RULE(lambda_capture,
+  MAYBE_SCOPE  // this -> status where the capture is written
   CHILD(id)
   CHILD(type, none)
   CHILD(expr, seq, none),

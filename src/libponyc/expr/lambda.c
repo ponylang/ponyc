@@ -227,7 +227,20 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
     if(is_typecheck_error(type))
       return false;
 
-    BUILD(capture_rhs, id_node, NODE(TK_REFERENCE, ID(name)));
+    // The refer pass replaces the reference, so the status of 'this' at the
+    // capture (refer_lambda_capture) goes on a sequence around it.
+    // refer_object (pass/refer.c) checks the read against it and replaces the
+    // sequence with its only child, so the sequence must hold only the
+    // reference.
+    BUILD(capture_rhs, id_node, NODE(TK_SEQ, NODE(TK_REFERENCE, ID(name))));
+
+    if(ast_has_scope(capture))
+    {
+      refer_copy_statuses(capture_rhs, capture);
+      ast_add_internal_annotation(capture_rhs,
+        LAMBDA_CAPTURE_STATUS_ANNOTATION, opt->strtab);
+    }
+
     value = capture_rhs;
   } else if(ast_id(type) == TK_NONE) {
     // No type specified, use type of the captured expression
@@ -287,7 +300,7 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
 
   type = sanitise_type(type, opt);
 
-  // The reference built for a capture with no value has no parent yet.
+  // The sequence built for a capture with no value has no parent yet.
   if(ast_parent(value) != NULL)
     ast_take(value);
 

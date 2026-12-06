@@ -2749,7 +2749,9 @@ static bool refer_lambda(pass_opt_t* opt, ast_t* ast)
     return false;
 
   // Record the statuses where the lambda is written. The expr pass checks the
-  // captures against them when it turns the lambda into an object literal.
+  // captures against them when it turns the lambda into an object literal,
+  // except that a capture without a value has the status of 'this' at its own
+  // place (refer_lambda_capture).
   pony_assert(!ast_has_scope(ast));
   ast_scope(ast);
   record_statuses(ast, body);
@@ -2804,7 +2806,15 @@ static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:
-      return valid_reference(opt, ast, status);
+      if(!valid_reference(opt, ast, status))
+        return false;
+
+      // The expr pass checks this capture's read of a field against the
+      // status of 'this' here; refer_lambda records the name itself.
+      pony_assert(!ast_has_scope(ast));
+      ast_scope(ast);
+      record_this_status(opt, ast);
+      return true;
 
     default: {}
   }
@@ -2843,8 +2853,7 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
           break;
 
         // A lambda's capture value was checked where the lambda is written.
-        // A capture of the lambda without a value has a new reference as its
-        // initialiser, and is checked here.
+        // A capture of the lambda without a value is checked here.
         if((pass_id)ast_checkflag(init, AST_FLAG_PASS_MASK) >= PASS_REFER)
         {
           pony_assert(recorded);
@@ -2854,11 +2863,23 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
         bool own_scope =
           ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab);
 
+        bool capture_status = ast_has_annotation(init,
+          LAMBDA_CAPTURE_STATUS_ANNOTATION, opt->strtab);
+
         if(!ast_passes_subtree(&init, opt, PASS_REFER))
           ok = false;
 
         if(own_scope)
           ast_inheritstatus(ast_parent(ast), init);
+
+        // The sequence only carried the status for the check, so put the
+        // checked reference in its place.
+        if(capture_status)
+        {
+          pony_assert((ast_id(init) == TK_SEQ) && (ast_childcount(init) == 1));
+          ast_t* checked = ast_pop(init);
+          ast_replace(&init, checked);
+        }
 
         break;
       }
