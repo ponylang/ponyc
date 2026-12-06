@@ -2652,3 +2652,26 @@ TEST_F(SubTypeTest, DontcareSubtypingAndExactDontcare)
   ast_free_unattached(b_true);
   ast_free_unattached(dc);
 }
+
+
+TEST_F(SubTypeTest, FunSubFunUnconsumableParam)
+{
+  const char* src =
+    "class A\n"
+
+    "interface IValid\n"
+    "  fun f(x: U8)\n"
+
+    "interface IInvalid\n"
+    "  fun f(x: (A iso & A val))\n"
+
+    "interface Test\n"
+    "  fun z(i_valid: IValid, i_invalid: IInvalid)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("i_invalid"), type_of("i_valid"),
+    NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("i_valid"), type_of("i_invalid"),
+    NULL, &opt));
+}
