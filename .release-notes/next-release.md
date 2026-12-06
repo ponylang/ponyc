@@ -2480,3 +2480,20 @@ An error for `--ponytracingflightrecorderbuffer` named the wrong option: `--pony
 
 `--ponygcinitial` on the command line already rejected an exponent at least the machine's pointer width in bits, but the same value set in `@runtime_override_defaults` was accepted. The program then ran with an undefined initial garbage collection threshold. On x86-64, `rto.ponygcinitial = 64` gave a 1-byte threshold, so an actor that had allocated any memory ran garbage collection at every opportunity instead of deferring it. Such a value is now rejected at startup with "ponygcinitial is too large".
 
+## Fix --ponynoscale having no effect and accepting ponyminthreads in RuntimeOptions
+
+`--ponynoscale` is supposed to keep every scheduler thread active. When `--ponymaxthreads` wasn't also given, it had no effect: idle scheduler threads still suspended. Setting `ponynoscale` in `@runtime_override_defaults` without also setting `ponymaxthreads` had the same problem. Both now keep all scheduler threads active, whether the thread count is given or defaults to the number of cores.
+
+Setting both `ponynoscale` and a nonzero `ponyminthreads` in `@runtime_override_defaults` is now rejected at startup with "ponyminthreads & ponynoscale are mutually exclusive", as `--ponynoscale` and `--ponyminthreads` already were on the command line. Before, `ponyminthreads` was silently ignored. Remove one of the two settings:
+
+```pony
+// Before: now rejected at startup
+fun @runtime_override_defaults(rto: RuntimeOptions) =>
+  rto.ponynoscale = true
+  rto.ponyminthreads = 1
+
+// After
+fun @runtime_override_defaults(rto: RuntimeOptions) =>
+  rto.ponynoscale = true
+```
+
