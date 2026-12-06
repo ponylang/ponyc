@@ -2208,10 +2208,42 @@ LLVMValueRef gen_gt(compile_t* c, ast_t* left, ast_t* right, bool safe)
   return make_cmp(c, left, right, LLVMRealOGT, LLVMIntSGT, LLVMIntUGT, safe);
 }
 
+// Declares the locals that a left side declares, following the same shapes as
+// assign_rvalue: a declaration, a parenthesised one, or a tuple of them.
+static bool declare_locals(compile_t* c, ast_t* left)
+{
+  switch(ast_id(left))
+  {
+    case TK_VAR:
+    case TK_LET:
+      return gen_localdecl(c, left) != NULL;
+
+    case TK_SEQ:
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(left); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!declare_locals(c, child))
+          return false;
+      }
+      return true;
+
+    default:
+      return true;
+  }
+}
+
 LLVMValueRef gen_assign(compile_t* c, ast_t* ast)
 {
   // Must generate the right hand side before the left hand side.
   AST_GET_CHILDREN(ast, left, right);
+
+  // The right side can assign a local the left side declares, as in
+  // `var x: C = (x = C; C)`, so the local must exist before the right side
+  // is generated. assign_rvalue declares it again, which does nothing.
+  if(!declare_locals(c, left))
+    return NULL;
+
   LLVMValueRef r_value = gen_expr(c, right);
 
   if(r_value == NULL)

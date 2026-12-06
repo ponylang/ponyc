@@ -279,6 +279,9 @@ static bool is_assigned_to(pass_opt_t *opt, ast_t* ast, bool check_result_needed
  *
  * Example:
  *   let a: Array[U8] = a.create()
+ *
+ * Codegen must not read such a reference: receiver_has_no_effects in
+ * codegen/gencall.c skips every receiver form this accepts.
  */
 static bool is_constructed_from(ast_t* ast)
 {

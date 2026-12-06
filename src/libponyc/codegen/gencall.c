@@ -304,10 +304,50 @@ static LLVMValueRef special_case_operator(compile_t* c, ast_t* ast,
   return value;
 }
 
+// A constructor's receiver that names a local or a field can name storage that
+// isn't set yet: the refer pass (is_constructed_from in refer.c) lets a local
+// or field be the receiver of a constructor in its own initialiser, for its
+// type only. Such a receiver must not be read. A receiver that names a type,
+// this, a local, a parameter, or a field of one of those has no side effects,
+// so skipping it is safe.
+static bool receiver_has_no_effects(ast_t* receiver)
+{
+  switch(ast_id(receiver))
+  {
+    case TK_TYPEREF:
+    case TK_THIS:
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      return true;
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+      return receiver_has_no_effects(ast_child(receiver));
+
+    default:
+      return false;
+  }
+}
+
+// Generates a receiver that the call doesn't use, so that its side effects
+// happen. Skips a receiver that only names something.
+static bool gen_unused_receiver(compile_t* c, ast_t* receiver)
+{
+  if(receiver_has_no_effects(receiver))
+    return true;
+
+  return gen_expr(c, receiver) != NULL;
+}
+
 static LLVMValueRef special_case_platform(compile_t* c, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, postfix, positional, named, question);
   AST_GET_CHILDREN(postfix, receiver, method);
+
+  if(!gen_unused_receiver(c, receiver))
+    return NULL;
 
   const char* method_name = ast_name(method);
   bool is_target;
@@ -1184,7 +1224,12 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     const char* name = ast_name(ast_childidx(t->ast, 1));
     if((name == c->str_Pointer && method_name == c->str_create) ||
       (name == c->str_NullablePointer && strcmp(method_name, "none") == 0))
+    {
+      if(!gen_unused_receiver(c, receiver))
+        return NULL;
+
       return LLVMConstNull(c->ptr);
+    }
   }
 
   // VCR: skip None-returning calls when the mutant is active. Placed before
@@ -1245,6 +1290,14 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   bool is_new_call = false;
   const char* embed_field = (const char*)ast_data(ast);
+
+  // A constructor makes its own receiver. Generate the receiver expression for
+  // its side effects here, before the allocation, for the reason given below.
+  if(is_constructor && !gen_unused_receiver(c, receiver))
+  {
+    ponyint_pool_free_size(buf_size, args);
+    return NULL;
+  }
 
   // Generate the receiver. Must be done after the arguments because the args
   // could change things in the receiver expression that must be accounted for.
