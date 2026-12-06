@@ -1649,7 +1649,7 @@ TEST_F(TypeArgInferenceTest, ConstructorDefaultedTypeParam_LaterErrorsKept)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TypeArgInferenceTest, ConstructorDefaultedPrivateType_LaterErrorsKept)
+TEST_F(TypeArgInferenceTest, ConstructorDefaultedPrivateType_ReportsPrivate)
 {
   add_module("lib",
     "class _Foo[A: Any val = U8]\n"
@@ -1663,7 +1663,6 @@ TEST_F(TypeArgInferenceTest, ConstructorDefaultedPrivateType_LaterErrorsKept)
     "    l._Foo(U8(1), \"x\")\n";
 
   const char* errs[] = {
-    "the arguments give conflicting types for type parameter 'A'",
     "can't access a private type from another module",
     NULL};
 
@@ -2287,4 +2286,161 @@ TEST_F(TypeArgInferenceTest, BadNamedArgEmptyArrayLiteral)
     NULL};
 
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, PrivateGenericType_FailedInferenceReportsPrivate)
+{
+  add_module("lib",
+    "class _Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    l._Foo(\"s\")\n"
+    "    l._Foo~create(\"s\")\n";
+
+  const char* errs[] = {
+    "can't access a private type from another module",
+    "can't access a private type from another module",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, PrivateGenericType_BareTyperefReportsPrivate)
+{
+  add_module("lib",
+    "class _Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x = l._Foo\n";
+
+  const char* errs[] = {
+    "can't access a private type from another module",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, PrivateConstructor_FailedInferenceReportsPrivate)
+{
+  add_module("lib",
+    "class Foo[A: Any val]\n"
+    "  new _make(a: Array[A] val) => None\n"
+    "  new _zero() => None\n"
+    "  new _poly[B: Any val](a: Array[A] val) => None\n"
+    "class Def[A: Any val = U8]\n"
+    "  new _make(a: A, b: A) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    l.Foo._make(\"s\")\n"
+    "    l.Foo~_make(\"s\")\n"
+    "    l.Foo._poly[U16](\"s\")\n"
+    "    l.Foo._zero()\n"
+    "    l.Def._make(U8(1), \"x\")\n";
+
+  const char* errs[] = {
+    "can't lookup private methods from outside the module",
+    "can't lookup private methods from outside the module",
+    "can't lookup private methods from outside the module",
+    "can't lookup private methods from outside the module",
+    "can't lookup private methods from outside the module",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, PrivateConstructor_UnaliasedUseReportsPrivate)
+{
+  add_module("lib",
+    "class Foo[A: Any val]\n"
+    "  new _make(a: Array[A] val) => None");
+
+  const char* src =
+    "use \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    Foo._make(\"s\")\n";
+
+  const char* errs[] = {
+    "can't lookup private methods from outside the module",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, PrivateTypeAndPrivateConstructor_ReportsType)
+{
+  add_module("lib",
+    "class _Bar[A: Any val]\n"
+    "  new _make(a: Array[A] val) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    l._Bar._make(\"s\")\n";
+
+  const char* errs[] = {
+    "can't access a private type from another module",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, PrivateTypeAndConstructor_InnerArgErrorKept)
+{
+  add_module("lib",
+    "class _Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+    "class Foo[A: Any val]\n"
+    "  new _make(a: Array[A] val) => None");
+
+  const char* src =
+    "use l = \"lib\"\n"
+
+    "primitive P\n"
+    "  fun apply(s: String) =>\n"
+    "    l._Foo(s.nope())\n"
+    "    l.Foo._make(s.nope())\n";
+
+  const char* errs[] = {
+    "can't access a private type from another module",
+    "couldn't find 'nope' in 'String'",
+    "can't lookup private methods from outside the module",
+    "couldn't find 'nope' in 'String'",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeArgInferenceTest, SameModulePrivateTypeAndConstructor_InferOk)
+{
+  const char* src =
+    "class _Foo[A: Any val]\n"
+    "  new create(a: Array[A] val) => None\n"
+
+    "class Foo[A: Any val]\n"
+    "  new _make(a: Array[A] val) => None\n"
+
+    "primitive P\n"
+    "  fun apply(a: Array[U8] val) =>\n"
+    "    _Foo(a)\n"
+    "    Foo._make(a)\n";
+
+  TEST_COMPILE(src);
 }

@@ -18,6 +18,18 @@ deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private);
 
+// Check whether a type name for `def` is accessible from the current module.
+// Returns false and, when `errors` is true, reports an error at `from` if
+// `name` is private and `def` is defined in another module.
+bool lookup_check_private_type(pass_opt_t* opt, ast_t* from, ast_t* def,
+  const char* name, bool errors);
+
+// Check whether a method name on `def` is accessible from the current module.
+// Returns false and, when `errors` is true, reports an error at `from` if
+// `name` is private and `def` is defined in another module.
+bool lookup_check_private_method(pass_opt_t* opt, ast_t* from, ast_t* def,
+  const char* name, bool errors);
+
 PONY_EXTERN_C_END
 
 #endif
