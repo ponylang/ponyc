@@ -175,6 +175,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix building ponyc with gcc 10 ([PR #7201](https://github.com/ponylang/ponyc/pull/7201))
 - Fix a memory leak when a process fails to start on Windows ([PR #7204](https://github.com/ponylang/ponyc/pull/7204))
 - Fix a false second error after a default argument that doesn't type-check ([PR #7205](https://github.com/ponylang/ponyc/pull/7205))
+- Fix a crash on a lambda capture with no type and a literal value ([PR #7206](https://github.com/ponylang/ponyc/pull/7206))
 
 ### Added
 
