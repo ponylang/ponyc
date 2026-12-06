@@ -14,6 +14,22 @@ If a Pony program type checks on one supported platform, it must type check on e
 
 A program that uses the FFI can violate any of Pony's safety guarantees. Make the FFI as safe to use as possible. Every use of the FFI in the standard library should be free of safety bugs. It should also behave as users expect Pony code to behave.
 
+### Compile-time errors
+
+#### The compiler may reject constructs that have no effect or cannot succeed
+
+A construct that is valid under the language's general rules can still be a compile error when it is statically redundant, unreachable, or unable to succeed. Pony rejects cases like these at compile time so programmers find likely mistakes early instead of carrying dead or misleading code.
+
+Pony does not guarantee a compile error for every such construct. When `ponyc` reports one, the error is intentional rather than a conflict with the general rules. Existing examples include:
+
+- A `try ... else` block whose body cannot raise an error.
+- A `return` at the end of a method, where omitting `return` produces the same result.
+- An `as` cast when the expression already has the target type or is a subtype of it.
+- An `is` or `isnt` comparison with a newly constructed object or between disjoint concrete types, whose result is statically fixed.
+- A `match` case with a pattern that can never match, or a bare `_` case instead of `else`.
+- Unreachable code after a jump (`return`, `break`, `continue`, `error`) or after a control expression whose branches all jump away.
+- An `iftype` method specialization shadowed by an earlier guard.
+
 ### Declarations
 
 #### Order of type declarations, methods, intersections, and unions doesn't change meaning
