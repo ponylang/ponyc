@@ -349,6 +349,8 @@ PONY_API int32_t ponyint_pidfd_open(int32_t pid) {
 #ifdef PLATFORM_IS_WINDOWS
 
 #include "../mem/pool.h"
+#include <pony.h>
+#include <string.h>
 
 
 
@@ -404,6 +406,9 @@ PONY_API uint32_t ponyint_win_pipe_create(uint32_t* near_fd, uint32_t* far_fd, b
  * Create a Windows child process given an app name, a command line, and
  * environment variable list, and the three std file FDs.
  * Return the Windows Handle of the new process, which always fits in a size_t.
+ * On failure, return 0, set *error_code to the Windows error, and set
+ * *error_message to a pony_alloc'd, null-terminated description, or leave it
+ * unchanged if Windows has none.
  */
 PONY_API size_t ponyint_win_process_create(
     char* appname,
@@ -480,10 +485,24 @@ PONY_API size_t ponyint_win_process_create(
         return (size_t) pi.hProcess;
     } else {
         *error_code = last_error;
-        FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER
+
+        // FormatMessageA allocates with LocalAlloc.
+        char* message = NULL;
+        DWORD len = FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER
             | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
             NULL, *error_code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-            (LPSTR)error_message, 0, NULL);
+            (LPSTR)&message, 0, NULL);
+
+        if (len > 0 && message != NULL) {
+            char* copy = (char*)pony_alloc(pony_ctx(), (size_t)len + 1);
+            memcpy(copy, message, (size_t)len);
+            copy[len] = '\0';
+            *error_message = copy;
+        }
+
+        if (message != NULL)
+            LocalFree(message);
+
         return 0;  // Null handle return on non-success.
     }
 }
