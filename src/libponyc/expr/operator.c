@@ -909,12 +909,21 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   ast_t* wl_type = consume_type(fl_type, TK_NONE, false, opt);
+
+  // Free the result only when recover_type made a new type.
+  ast_t* recovered_left_type = NULL;
   if((wl_type != NULL) && check_auto_recover_newref(fl_type, right, opt))
   {
     token_id left_cap = ast_id(cap_fetch(wl_type));
-    ast_t* recovered_left_type = recover_type(r_type, left_cap, opt);
-    if (recovered_left_type)
-      r_type = recovered_left_type;
+    ast_t* recovered = recover_type(r_type, left_cap, opt);
+
+    if(recovered != NULL)
+    {
+      if(recovered != r_type)
+        recovered_left_type = recovered;
+
+      r_type = recovered;
+    }
   }
 
   // Assignment is based on the alias of the right hand side.
@@ -945,6 +954,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
     ast_free_unattached(wl_type);
+    ast_free_unattached(recovered_left_type);
     return false;
   }
 
@@ -1033,6 +1043,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         ast_free_unattached(r_type_unfolded);
 
       ast_free_unattached(wl_type);
+      ast_free_unattached(recovered_left_type);
       return false;
     }
   }
@@ -1081,6 +1092,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
               "change state in a function use fun ref",
               lexer_print(cap_id));
             ast_free_unattached(wl_type);
+            ast_free_unattached(recovered_left_type);
             return false;
           }
         }
@@ -1090,6 +1102,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     ast_error(opt->check.errors, ast,
       "left side is immutable");
     ast_free_unattached(wl_type);
+    ast_free_unattached(recovered_left_type);
     return false;
   }
 
@@ -1107,10 +1120,12 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
       ast_print_type(ast_type(ast_child(left)), opt->strtab));
     }
     ast_free_unattached(wl_type);
+    ast_free_unattached(recovered_left_type);
     return false;
   }
 
   ast_free_unattached(wl_type);
+  ast_free_unattached(recovered_left_type);
 
   if(lvalue_contains_embed(left) &&
     !mark_embed_constructor_results(opt, left, right))

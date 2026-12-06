@@ -429,12 +429,21 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
 
     errorframe_t info = NULL;
     ast_t* wp_type = consume_type(p_type, TK_NONE, false, opt);
+
+    // Free the result only when recover_type made a new type.
+    ast_t* recovered_arg_type = NULL;
     if((wp_type != NULL) && check_auto_recover_newref(wp_type, arg, opt))
     {
       token_id arg_cap = ast_id(cap_fetch(wp_type));
-      ast_t* recovered_arg_type = recover_type(arg_type, arg_cap, opt);
-      if (recovered_arg_type)
-        arg_type = recovered_arg_type;
+      ast_t* recovered = recover_type(arg_type, arg_cap, opt);
+
+      if(recovered != NULL)
+      {
+        if(recovered != arg_type)
+          recovered_arg_type = recovered;
+
+        arg_type = recovered;
+      }
     }
 
     if(wp_type == NULL)
@@ -481,10 +490,12 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
       ast_free_unattached(wp_type);
+      ast_free_unattached(recovered_arg_type);
       return false;
     }
 
     ast_free_unattached(wp_type);
+    ast_free_unattached(recovered_arg_type);
     arg = ast_sibling(arg);
     param = ast_sibling(param);
   }
