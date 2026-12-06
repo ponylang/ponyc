@@ -22,6 +22,7 @@ typedef cpuset_t cpu_set_t;
 
 #include <dlfcn.h>
 #include <stdio.h>
+#include <unistd.h>
 
 struct bitmask
 {
@@ -156,6 +157,61 @@ uint32_t ponyint_numa_node_of_cpu(uint32_t cpu)
 
 #endif
 
+#if defined(PLATFORM_IS_LINUX)
+// Allocates a stack of at least stack_size bytes on the NUMA node of cpu, with
+// an inaccessible guard of at least guard_size bytes below it. pthreads adds
+// no guard to a stack the caller supplies, so without one a thread that
+// overflows its stack writes into whatever is mapped below it, which can be
+// another thread's stack. Stacks grow down on every Linux target ponyc
+// supports, so the guard is at the lowest address. Returns the start of the
+// whole allocation, or NULL. On success, *stack and *size describe the usable
+// stack and *alloc_size is the size to pass to numa_free.
+static void* numa_stack_alloc(uint32_t cpu, size_t stack_size,
+  size_t guard_size, void** stack, size_t* size, size_t* alloc_size)
+{
+  long page_l = sysconf(_SC_PAGESIZE);
+
+  if(page_l <= 0)
+    return NULL;
+
+  size_t page = (size_t)page_l;
+
+  if((stack_size > (SIZE_MAX / 2)) || (guard_size > (SIZE_MAX / 4)))
+    return NULL;
+
+  size_t guard = (guard_size + page - 1) & ~(page - 1);
+
+  if(guard < page)
+    guard = page;
+
+#if defined(__aarch64__)
+  // glibc's minimum guard on aarch64, which GCC's stack clash protection
+  // assumes. glibc applies it when it allocates the stack, so the default
+  // attribute may not report it.
+  if(guard < (64 * 1024))
+    guard = 64 * 1024;
+#endif
+
+  size_t rounded = (stack_size + page - 1) & ~(page - 1);
+  size_t total = rounded + guard;
+  void* base = _numa_alloc_onnode(total, _numa_node_of_cpu(cpu));
+
+  if(base == NULL)
+    return NULL;
+
+  if(mprotect(base, guard, PROT_NONE) != 0)
+  {
+    _numa_free(base, total);
+    return NULL;
+  }
+
+  *stack = (char*)base + guard;
+  *size = rounded;
+  *alloc_size = total;
+  return base;
+}
+#endif
+
 bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
   uint32_t cpu, void* arg)
 {
@@ -174,12 +230,16 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
     ret = false;
 #else
   bool setstack_called = false;
+#if defined(PLATFORM_IS_LINUX)
+  void* numa_base = NULL;
+  size_t numa_alloc_size = 0;
+#endif
   struct rlimit limit;
   pthread_attr_t attr;
   pthread_attr_t* attr_p = &attr;
   pthread_attr_init(attr_p);
 
-  // Some systems, e.g., macOS, hav a different default default
+  // Some systems, e.g., macOS, have a different default
   // stack size than the typical system's RLIMIT_STACK.
   // Let's use RLIMIT_STACK's current limit if it is sane.
   if(getrlimit(RLIMIT_STACK, &limit) == 0 &&
@@ -187,17 +247,29 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
     limit.rlim_cur >= (rlim_t)PTHREAD_STACK_MIN)
   {
 #if defined(PLATFORM_IS_LINUX)
-    if(cpu != (uint32_t)-1 && use_numa)
+    bool fits = true;
+#if SIZE_MAX < UINT64_MAX
+    fits = (limit.rlim_cur <= SIZE_MAX);
+#endif
+    if(cpu != (uint32_t)-1 && use_numa && fits)
     {
-      cpu_set_t set;
-      CPU_ZERO(&set);
-      CPU_SET(cpu, &set);
+      void* stack;
+      size_t size;
+      // Use the guard size pthreads would give a stack it allocates.
+      size_t guard_size = 0;
+      pthread_attr_getguardsize(&attr, &guard_size);
+      numa_base = numa_stack_alloc(cpu, (size_t)limit.rlim_cur, guard_size,
+        &stack, &size, &numa_alloc_size);
 
-      int node = _numa_node_of_cpu(cpu);
-      void* stack = _numa_alloc_onnode((size_t)limit.rlim_cur, node);
-      if (stack != NULL) {
-        pthread_attr_setstack(&attr, stack, (size_t)limit.rlim_cur);
-        setstack_called = true;
+      if(numa_base != NULL)
+      {
+        if(pthread_attr_setstack(&attr, stack, size) == 0)
+        {
+          setstack_called = true;
+        } else {
+          _numa_free(numa_base, numa_alloc_size);
+          numa_base = NULL;
+        }
       }
     }
 #endif
@@ -208,7 +280,13 @@ bool ponyint_thread_create(pony_thread_id_t* thread, thread_fn start,
   }
 
   if(pthread_create(thread, attr_p, start, arg))
+  {
     ret = false;
+#if defined(PLATFORM_IS_LINUX)
+    if(numa_base != NULL)
+      _numa_free(numa_base, numa_alloc_size);
+#endif
+  }
   pthread_attr_destroy(&attr);
 #endif
   return ret;
