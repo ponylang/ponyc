@@ -170,7 +170,8 @@ struct RuntimeOptions
   var ponytracingflightrecorderbuffer: USize = 0
     """
     Number of events per thread in the flight recorder ring buffer. Rounded up
-    to the next power of two. Defaults to 16384.
+    to the next power of two. At most 2^60 on 64-bit and 2^29 on 32-bit.
+    Defaults to 16384.
     """
 
   var ponytracingflightrecorderhandletermint: Bool = false

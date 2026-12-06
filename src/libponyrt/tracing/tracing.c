@@ -3478,6 +3478,11 @@ void ponyint_tracing_apply_update(uint64_t bitmask)
     apply_bitmask(bitmask);
 }
 
+size_t ponyint_tracing_max_flight_recorder_events(void)
+{
+  return ((SIZE_MAX >> 1) / sizeof(PONY_ATOMIC(pony_msg_t*))) + 1;
+}
+
 // TODO: make it possible for actors to emit "flow"/"async" tracing events via a "tracing module/api" (have to figure out appropriate memcpy stuff for this due to GC)?
 // TODO: should it be possible to have both the flight recorder and normal tracing enabled at the same time?
 void ponyint_tracing_init(char* format, char* output, char* enabled_categories_patterns, char* mode, size_t flight_recorder_events_size, bool handle_term_int)

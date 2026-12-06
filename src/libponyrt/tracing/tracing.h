@@ -10,6 +10,10 @@ PONY_EXTERN_C_BEGIN
 extern bool ponyint_tracing_enabled;
 
 void ponyint_tracing_init(char* format, char* output, char* enabled_categories_patterns, char* mode, size_t flight_recorder_events_size, bool handle_term_int);
+
+// The largest flight recorder event count whose buffer size in bytes, after
+// rounding the count up to a power of two, fits in a size_t.
+size_t ponyint_tracing_max_flight_recorder_events(void);
 void ponyint_tracing_schedulers_init(uint32_t sched_count, uint32_t tracing_cpu);
 bool ponyint_tracing_start();
 void ponyint_tracing_stop();

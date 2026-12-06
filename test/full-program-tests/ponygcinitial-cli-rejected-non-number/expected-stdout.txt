@@ -1,0 +1,1 @@
+--ponygcinitial must be a whole number
