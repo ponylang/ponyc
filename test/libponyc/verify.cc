@@ -1520,6 +1520,148 @@ TEST_F(VerifyTest,
 
 
 
+TEST_F(VerifyTest, ConsumeVarFieldReadInIftypeInTraitDefaultMethod)
+{
+  // From issue #6977
+  const char* src =
+    "class Token\n"
+      "var v: U64\n"
+      "new iso create(v': U64) => v = v'\n"
+    "class Box\n"
+      "var c: Token iso\n"
+      "new ref create(t: Token iso) => c = consume t\n"
+    "class Holder\n"
+      "var t: (Token tag | None) = None\n"
+      "new ref create() => None\n"
+    "trait Helper[A1, A2]\n"
+      "fun steal(a: A1, x: Token iso, h: Holder ref): Token iso^ =>\n"
+        "iftype A1 <: Box ref then\n"
+        "  h.t = a.c\n"
+        "end\n"
+        "consume x\n"
+    "class Reader[B] is Helper[B, B]\n"
+      "new ref create() => None\n"
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "let b = Box(Token(42))\n"
+        "let r = Reader[Box ref]\n"
+        "let h = Holder\n"
+        "b.c = r.steal(b, consume b.c, h)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest,
+  ConsumeVarFieldReadInIftypeInTraitDefaultMethodCompoundTypeArg)
+{
+  // From issue #6977
+  // The class passes a union as the narrowed type argument.
+  const char* src =
+    "class Token\n"
+      "var v: U64\n"
+      "new iso create(v': U64) => v = v'\n"
+    "class Box\n"
+      "var c: Token iso\n"
+      "new ref create(t: Token iso) => c = consume t\n"
+    "class Holder\n"
+      "var t: (Token tag | None) = None\n"
+      "new ref create() => None\n"
+    "trait Helper[A1, A2]\n"
+      "fun steal(a: A1, x: Token iso, h: Holder ref): Token iso^ =>\n"
+        "iftype A1 <: Box ref then\n"
+        "  h.t = a.c\n"
+        "end\n"
+        "consume x\n"
+    "class Reader[B] is Helper[(B | None), B]\n"
+      "new ref create() => None\n"
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "let b = Box(Token(42))\n"
+        "let r = Reader[Box ref]\n"
+        "let h = Holder\n"
+        "b.c = r.steal(b, consume b.c, h)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldReadInNestedIftypeInTraitDefaultMethod)
+{
+  // From issue #6977
+  // The receiver's narrowed constraint is another narrowed type parameter.
+  const char* src =
+    "class Token\n"
+      "var v: U64\n"
+      "new iso create(v': U64) => v = v'\n"
+    "class Box\n"
+      "var c: Token iso\n"
+      "new ref create(t: Token iso) => c = consume t\n"
+    "class Holder\n"
+      "var t: (Token tag | None) = None\n"
+      "new ref create() => None\n"
+    "trait Helper[A1, A2]\n"
+      "fun steal(a2: A2, x: Token iso, h: Holder ref): Token iso^ =>\n"
+        "iftype A1 <: Box ref then\n"
+        "  iftype A2 <: A1 then\n"
+        "    h.t = a2.c\n"
+        "  end\n"
+        "end\n"
+        "consume x\n"
+    "class Reader[B] is Helper[B, B]\n"
+      "new ref create() => None\n"
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "let b = Box(Token(42))\n"
+        "let r = Reader[Box ref]\n"
+        "let h = Holder\n"
+        "b.c = r.steal(b, consume b.c, h)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
+TEST_F(VerifyTest,
+  ConsumeVarFieldReadInIftypeInTraitDefaultMethodConstrainedParam)
+{
+  // From issue #6977
+  // The receiver's type is the intersection of B and Box ref, and B's
+  // constraint is Other ref. Matching only the first member of the
+  // intersection finds Other, not Box, and misses the consumed field.
+  const char* src =
+    "class Token\n"
+      "var v: U64\n"
+      "new iso create(v': U64) => v = v'\n"
+    "trait Other\n"
+    "class Box is Other\n"
+      "var c: Token iso\n"
+      "new ref create(t: Token iso) => c = consume t\n"
+    "class Holder\n"
+      "var t: (Token tag | None) = None\n"
+      "new ref create() => None\n"
+    "trait Helper[A1, A2]\n"
+      "fun steal(a: A1, x: Token iso, h: Holder ref): Token iso^ =>\n"
+        "iftype A1 <: Box ref then\n"
+        "  h.t = a.c\n"
+        "end\n"
+        "consume x\n"
+    "class Reader[B: Other ref] is Helper[B, B]\n"
+      "new ref create() => None\n"
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "let b = Box(Token(42))\n"
+        "let r = Reader[Box ref]\n"
+        "let h = Holder\n"
+        "b.c = r.steal(b, consume b.c, h)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.");
+}
+
 TEST_F(VerifyTest, ConsumeVarFieldEmbedSubfieldReassignSameExpression)
 {
   const char* src =
