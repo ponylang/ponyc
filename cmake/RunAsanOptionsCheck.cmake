@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+
 # ctest wrapper: check how the build gives an AddressSanitizer ponyc its
 # ASAN_OPTIONS defaults. The checks need no AddressSanitizer build: the
 # wrappers run `cmake -P` probes in place of ponyc.
