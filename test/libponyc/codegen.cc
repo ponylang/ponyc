@@ -1163,7 +1163,6 @@ static void check_x86_64_required_features(const pass_opt_t& opt)
   std::unique_ptr<llvm::MCSubtargetInfo> sti(
     target->createMCSubtargetInfo(triple, opt.cpu, opt.features));
   ASSERT_NE(sti, nullptr) << "no MCSubtargetInfo for " << opt.triple;
-  EXPECT_TRUE(sti->checkFeatures("+cx16")) << opt.features;
   EXPECT_TRUE(sti->checkFeatures("+sse")) << opt.features;
   EXPECT_TRUE(sti->checkFeatures("+sse2")) << opt.features;
   EXPECT_TRUE(sti->checkFeatures("+64bit")) << opt.features;
@@ -1178,21 +1177,16 @@ TEST(CodegenPassInitTest, X86_64RequiredFeaturesOverrideUserRemoval)
     "x86_64-pc-windows-msvc",
     "x86_64-unknown-linux-gnux32",
   };
-  // "x86-64" names a CPU whose own feature set doesn't include cx16.
   const char* cpus[] = { NULL, "x86-64" };
   const char* features[] = {
     NULL,
     "",
-    "-cx16",
-    "+cx16",
-    "+cx16,-cx16",
-    "-cx16,-cx16",
-    "+sse4.2,-cx16,+avx",
+    "+sse4.2,-avx2,+avx",
     "-sse",
     "-sse2",
     "-64bit",
     "-64bit-mode",
-    "-sse,-sse2,-64bit,-64bit-mode,-cx16",
+    "-sse,-sse2,-64bit,-64bit-mode",
     "+sse2,-sse2,+64bit,-64bit,+64bit-mode,-64bit-mode",
   };
 
@@ -1226,6 +1220,72 @@ TEST(CodegenPassInitTest, X86_64RequiredFeaturesOverrideUserRemoval)
   }
 }
 
+// cx16 is an ordinary x86-64 feature: the CPU decides it unless --features
+// turns it on or off. The baseline x86-64 CPU lacks it; x86-64-v2 has it.
+TEST(CodegenPassInitTest, X86_64Cx16FollowsCpuAndFeatures)
+{
+  struct cx16_case_t
+  {
+    const char* cpu;
+    const char* features;
+    bool expected;
+  };
+
+  const cx16_case_t cases[] = {
+    { "x86-64", NULL, false },
+    { "x86-64", "", false },
+    { "x86-64", "-cx16", false },
+    { "x86-64", "+cx16", true },
+    { "x86-64", "+cx16,-cx16", false },
+    { "x86-64", "-cx16,+cx16", true },
+    { "x86-64-v2", NULL, true },
+    { "x86-64-v2", "", true },
+    { "x86-64-v2", "-cx16", false },
+    { "x86-64-v2", "+cx16,-cx16", false },
+    { "x86-64-v2", "-cx16,+cx16", true },
+  };
+
+  const char* triples[] = {
+    "x86_64-unknown-linux-gnu",
+    "x86_64-apple-macosx",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnux32",
+  };
+
+  for(const char* t : triples)
+  {
+    for(const cx16_case_t& c : cases)
+    {
+      SCOPED_TRACE(std::string("triple=") + t + " cpu=" + c.cpu
+        + " features=" + (c.features == NULL ? "(none)" : c.features));
+      pass_opt_t opt;
+      pass_opt_init(&opt);
+      opt.argv0 = test_argv0;
+      opt.triple = const_cast<char*>(t);
+      opt.cpu = const_cast<char*>(c.cpu);
+      opt.features = const_cast<char*>(c.features);
+      ASSERT_TRUE(codegen_pass_init(&opt));
+
+      // ponyc adds no cx16 entry of its own.
+      if((c.features == NULL) || (strstr(c.features, "cx16") == NULL))
+        EXPECT_EQ(strstr(opt.features, "cx16"), nullptr) << opt.features;
+
+      llvm::Triple triple(opt.triple);
+      std::string error;
+      const llvm::Target* target = llvm::TargetRegistry::lookupTarget(
+        triple, error);
+      ASSERT_NE(target, nullptr) << error;
+      std::unique_ptr<llvm::MCSubtargetInfo> sti(
+        target->createMCSubtargetInfo(triple, opt.cpu, opt.features));
+      ASSERT_NE(sti, nullptr);
+      EXPECT_EQ(sti->checkFeatures("+cx16"), c.expected) << opt.features;
+
+      codegen_pass_cleanup(&opt);
+      pass_opt_done(&opt);
+    }
+  }
+}
+
 #if defined(__x86_64__) || defined(_M_X64)
 // A native build with no --triple or --cpu takes the host's triple and CPU, a
 // different path from the explicit-triple builds above.
@@ -1238,6 +1298,18 @@ TEST(CodegenPassInitTest, X86_64HostRequiredFeaturesOverrideUserRemoval)
     "-sse,-sse2,-64bit,-64bit-mode,-cx16");
   ASSERT_TRUE(codegen_pass_init(&opt));
   check_x86_64_required_features(opt);
+
+  // A feature the user turns off stays off, whatever the host CPU has.
+  llvm::Triple triple(opt.triple);
+  std::string error;
+  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple,
+    error);
+  ASSERT_NE(target, nullptr) << error;
+  std::unique_ptr<llvm::MCSubtargetInfo> sti(
+    target->createMCSubtargetInfo(triple, opt.cpu, opt.features));
+  ASSERT_NE(sti, nullptr);
+  EXPECT_FALSE(sti->checkFeatures("+cx16")) << opt.features;
+
   codegen_pass_cleanup(&opt);
   pass_opt_done(&opt);
 }
@@ -1258,8 +1330,6 @@ TEST(CodegenPassInitTest, NonX86_64TriplesGetNo64BitRequirements)
     opt.argv0 = test_argv0;
     opt.triple = const_cast<char*>(t);
     ASSERT_TRUE(codegen_pass_init(&opt));
-    EXPECT_EQ(strstr(opt.features, "cx16"), nullptr)
-      << "features: " << opt.features;
     EXPECT_EQ(strstr(opt.features, "64bit"), nullptr)
       << "features: " << opt.features;
     if(!target_is_x86(opt.triple))
@@ -1277,7 +1347,7 @@ TEST(CodegenPassInitTest, X86_64OptionalFeaturesRemainConfigurable)
   {
     SCOPED_TRACE(features[i]);
     std::string input = std::string(
-      "-sse,-sse2,-64bit,-64bit-mode,-cx16,") + features[i];
+      "-sse,-sse2,-64bit,-64bit-mode,") + features[i];
     pass_opt_t opt;
     pass_opt_init(&opt);
     opt.argv0 = test_argv0;
@@ -1309,7 +1379,7 @@ TEST(CodegenPassInitTest, CShimPreservesRequiredFeatureOrder)
   opt.argv0 = test_argv0;
   opt.triple = const_cast<char*>("x86_64-unknown-linux-gnu");
   opt.features = const_cast<char*>(
-    "-sse,-sse2,-64bit,-64bit-mode,-cx16");
+    "-sse,-sse2,-64bit,-64bit-mode");
   ASSERT_TRUE(codegen_pass_init(&opt));
   check_x86_64_required_features(opt);
 

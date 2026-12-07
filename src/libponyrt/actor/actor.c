@@ -850,6 +850,11 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
 {
   pony_assert(has_sync_flag(actor, ACTOR_SYNC_FLAG_PENDINGDESTROY));
 
+  // A run queue links through the actor, so freeing a queued actor corrupts
+  // the queue.
+  pony_assert(!atomic_load_explicit(&actor->sched_link.queued,
+    memory_order_relaxed));
+
   // Make sure the actor being destroyed has finished marking its queue
   // as empty. Otherwise, it may spuriously see that tail and head are not
   // the same and fail to mark the queue as empty, resulting in it getting
@@ -890,6 +895,10 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
   // ponyint_actor_in_pool treats a pool block whose first word is an actor
   // descriptor as an actor, so clear the descriptor before the block is freed.
   actor->type = NULL;
+
+#ifdef USE_VALGRIND
+  ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(&actor->sched_link.next);
+#endif
 
   // Free variable sized actors correctly.
   ponyint_pool_free_size(request_size, actor);

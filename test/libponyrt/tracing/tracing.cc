@@ -257,8 +257,9 @@ TEST_P(TracingAsioTest, AppliesRuntimeCategoryChangesThroughQueue)
     ponyint_become(pony_ctx(), nullptr);
     require_asio(ponyint_messageq_markempty(&owner->q),
       "ASIO probe queue was not empty after shutdown");
-    ponyint_actor_setpendingdestroy(owner);
-    ponyint_actor_destroy(owner, ACTOR_DESTROYED_MANUAL);
+    // The probe's messages put the actor on the inject queue, and no scheduler
+    // thread runs here to take it off. A run queue links through its actors,
+    // so the actor is not destroyed; the process exits below.
 
     std::ifstream trace(output);
     require_asio(trace.good(), "ASIO trace output is missing");

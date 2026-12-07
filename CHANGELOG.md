@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Speed up scheduling actors ([PR #7225](https://github.com/ponylang/ponyc/pull/7225))
 - Fix type alias capabilities that let a `box` method mutate its fields ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))
 - Fix a compiler crash on a type alias nested in a use of the same alias ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))
 - Fix capability changes lost on values of a type parameter's type ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
@@ -216,6 +217,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- `--features=-cx16` now turns cx16 off on x86-64 ([PR #7225](https://github.com/ponylang/ponyc/pull/7225))
 - Apply a type alias's capability under the viewpoint in the alias ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))
 - Check generic code against every capability a type parameter's value can have ([PR #7122](https://github.com/ponylang/ponyc/pull/7122))
 - Make a local in an object literal's field initialiser or a lambda's capture value visible only there ([PR #7029](https://github.com/ponylang/ponyc/pull/7029))
