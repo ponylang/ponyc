@@ -31,6 +31,12 @@ ast_t* constructor_path_member(pass_opt_t* opt, ast_t* lhs, ast_t** out_def);
 
 // Pre-order hook for TK_CALL: infer type arguments before child visiting.
 ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp);
+
+// Checks that the receiver of method reference `ref` can call the method with
+// any values of its parameter types, using the result. `ast` is where errors
+// point.
+bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref);
+
 bool expr_call(pass_opt_t* opt, ast_t** astp);
 
 PONY_EXTERN_C_END
