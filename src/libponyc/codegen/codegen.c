@@ -969,7 +969,7 @@ void codegen_llvm_shutdown()
   LLVMShutdown();
 }
 
-// Appends a feature entry such as "+cx16" to opt->features. LLVM applies
+// Appends a feature entry such as "+sse2" to opt->features. LLVM applies
 // feature entries in order, so the appended entry overrides any earlier entry
 // for the same feature.
 static void append_feature(pass_opt_t* opt, const char* entry)
@@ -1150,15 +1150,11 @@ bool codegen_pass_init(pass_opt_t* opt)
   if(!valid)
     return false;
 
-  // The runtime's 128-bit atomics compile to cmpxchg16b on x86-64, which
-  // requires the cx16 target feature. When ponyc merges the runtime bitcode
-  // and stamps target attributes, a features string that leaves cx16 disabled
-  // causes LLVM to lower the 128-bit CAS to a libcall that doesn't exist on
-  // macOS.
+  // The --features help text in options/options.c lists the features this
+  // block keeps enabled on x86-64. If this list changes, that text becomes
+  // wrong.
   if(target_is_x86(opt->triple) && !target_is_ilp32(opt->triple))
   {
-    append_feature(opt, "+cx16");
-
     // The x86-64 ABI uses SSE registers for floating-point returns. SSE2
     // also enables SSE; both are needed for F32 and F64 returns.
     append_feature(opt, "+sse2");

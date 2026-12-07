@@ -2,6 +2,7 @@
 #define actor_actor_h
 
 #include "messageq.h"
+#include "../sched/mpmcq.h"
 #include "../gc/gc.h"
 #include "../mem/heap.h"
 #include "../pony.h"
@@ -92,6 +93,7 @@ typedef struct pony_actor_t
   PONY_ATOMIC(uint8_t) sync_flags;
   bool gc_native_alias : 1;
   uint8_t gc_wait_finaliser : 1;
+  mpmcq_link_t sched_link;
 
   // keep things accessed by other actors on a separate cache line
   alignas(64) heap_t heap;

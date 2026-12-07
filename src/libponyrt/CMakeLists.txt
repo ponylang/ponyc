@@ -58,20 +58,6 @@ add_library(libponyrt STATIC
 )
 
 
-if (NOT MSVC)
-    if(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86-64")
-        target_compile_options(libponyrt PUBLIC -mcx16)
-    elseif(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86_64")
-        target_compile_options(libponyrt PUBLIC -mcx16)
-    elseif(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "amd64")
-        target_compile_options(libponyrt PUBLIC -mcx16)
-    elseif(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "AMD64")
-        target_compile_options(libponyrt PUBLIC -mcx16)
-    elseif(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86")
-        target_compile_options(libponyrt PUBLIC -mcx16)
-    endif()
-endif()
-
 target_include_directories(libponyrt
     PUBLIC .
     PUBLIC ../common
@@ -135,7 +121,7 @@ if(PONY_RUNTIME_BITCODE)
         OR ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86")
         list(FILTER _c_flags EXCLUDE REGEX "^-march=")
         list(FILTER _c_flags EXCLUDE REGEX "^-mtune=")
-        list(APPEND _c_flags -march=x86-64-v4 -mcx16)
+        list(APPEND _c_flags -march=x86-64-v4)
     elseif(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "aarch64"
         OR ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "arm64"
         OR ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "ARM64")

@@ -1,3 +1,13 @@
+## Speed up scheduling actors
+
+Sending a message to an actor that has no other messages waiting is faster. In our message-passing benchmarks where most messages go to such an actor, throughput rose 2–8% on x86-64 and 4–5% on a Raspberry Pi 4 (64-bit Arm). In our benchmark where each actor usually has several messages waiting, throughput dropped 2–6% on x86-64.
+
+## `--features=-cx16` now turns cx16 off on x86-64
+
+ponyc used to add `+cx16` to every x86-64 target, even when `--features` turned it off. Now cx16 is an ordinary feature: it is on when the target CPU has it, and `--features=-cx16` turns it off. ponyc still keeps SSE, SSE2, 64bit and 64bit-mode enabled on x86-64.
+
+This also applies to C code that ponyc compiles from your C shims. If that code uses 16-byte atomic operations and you build with `--cpu=x86-64`, or with `--triple` and no `--cpu`, pass `--features=+cx16`.
+
 ## Apply a type alias's capability under the viewpoint in the alias
 
 A capability written on a type alias whose body is a viewpoint, such as `V[Foo val] ref` with `type V[X] is box->X`, used to replace what the viewpoint gave. So `V[Foo val] ref` was `Foo ref`, while generic code saw the viewpoint whenever a type argument was a type parameter. The meaning of the alias changed with its type arguments. With a type parameter on the left of the viewpoint, as in `W[Y, Foo ref] ref` with `type W[A, X] is A->X`, generic code could return a field of a `val` object as a `ref`.

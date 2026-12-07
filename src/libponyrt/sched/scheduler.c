@@ -154,12 +154,20 @@ static uint32_t get_active_scheduler_count()
    return atomic_load_explicit(&active_scheduler_gauge, memory_order_relaxed);
 }
 
+static pony_actor_t* actor_from_link(mpmcq_link_t* link)
+{
+  if(link == NULL)
+    return NULL;
+
+  return (pony_actor_t*)((char*)link - offsetof(pony_actor_t, sched_link));
+}
+
 /**
  * Gets the next actor from the scheduler queue.
  */
 static pony_actor_t* pop(scheduler_t* sched)
 {
-  return (pony_actor_t*)ponyint_mpmcq_pop(&sched->q);
+  return actor_from_link(ponyint_mpmcq_pop(&sched->q));
 }
 
 /**
@@ -167,7 +175,7 @@ static pony_actor_t* pop(scheduler_t* sched)
  */
 static void push(scheduler_t* sched, pony_actor_t* actor)
 {
-  ponyint_mpmcq_push_single(&sched->q, actor);
+  ponyint_mpmcq_push(&sched->q, &actor->sched_link);
 }
 
 /**
@@ -175,7 +183,7 @@ static void push(scheduler_t* sched, pony_actor_t* actor)
  */
 static pony_actor_t* pop_global(scheduler_t* sched)
 {
-  pony_actor_t* actor = (pony_actor_t*)ponyint_mpmcq_pop(&inject);
+  pony_actor_t* actor = actor_from_link(ponyint_mpmcq_pop(&inject));
 
   if(actor != NULL)
     return actor;
@@ -1087,7 +1095,7 @@ static void run(scheduler_t* sched)
     // within a tick.
     while(NULL != actor && ponyint_actor_is_pinned(actor))
     {
-      ponyint_mpmcq_push(&pinned_actor_scheduler->q, actor);
+      ponyint_mpmcq_push(&pinned_actor_scheduler->q, &actor->sched_link);
       actor = pop_global(sched);
     }
 
@@ -1101,7 +1109,7 @@ static void run(scheduler_t* sched)
       // it within a tick.
       if(NULL != actor && ponyint_actor_is_pinned(actor))
       {
-        ponyint_mpmcq_push(&pinned_actor_scheduler->q, actor);
+        ponyint_mpmcq_push(&pinned_actor_scheduler->q, &actor->sched_link);
         actor = NULL;
         // try and steal again
         continue;
@@ -1292,7 +1300,7 @@ static void run_pinned_actors()
     while(NULL != actor && !ponyint_actor_is_pinned(actor))
     {
       // Put on the shared mpmcq.
-      ponyint_mpmcq_push(&inject, actor);
+      ponyint_mpmcq_push(&inject, &actor->sched_link);
       actor = pop(sched);
     }
 
@@ -1375,6 +1383,11 @@ static void run_pinned_actors()
   }
 }
 
+static void drain_run_queue(mpmcq_t* q)
+{
+  while(ponyint_mpmcq_pop(q) != NULL) {}
+}
+
 static void ponyint_sched_shutdown()
 {
   uint32_t start = 0;
@@ -1386,6 +1399,18 @@ static void ponyint_sched_shutdown()
     if (ponyint_thread_join(scheduler_tids[start]))
       start++;
   }
+
+  // An actor can still be on a run queue at termination. The cycle detector,
+  // for example, is scheduled through the inject queue by messages sent while
+  // the threads exit. It will not run. Take it off the queue before
+  // ponyint_cycle_terminate destroys actors, because a run queue links through
+  // its actors.
+  drain_run_queue(&inject);
+
+  for(uint32_t i = 0; i < scheduler_count; i++)
+    drain_run_queue(&scheduler[i].q);
+
+  drain_run_queue(&this_scheduler->q);
 
   ponyint_gc_maps_destroy();
   ponyint_cycle_terminate(&this_scheduler->ctx);
@@ -1610,7 +1635,7 @@ void ponyint_sched_add_inject(pony_actor_t* actor)
   TRACING_ACTOR_SCHEDULED_INJECT(actor);
 
   // Put on the shared mpmcq.
-  ponyint_mpmcq_push(&inject, actor);
+  ponyint_mpmcq_push(&inject, &actor->sched_link);
 }
 
 PONY_API schedulerstats_t* pony_scheduler_stats()

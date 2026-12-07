@@ -19,6 +19,7 @@ add_executable(libponyrt.tests
     mem/pool.cc
     platform/threads.cc
     sched/cpu.cc
+    sched/mpmcq.cc
     sched/scheduler.cc
     tracing/tracing.cc
 )
