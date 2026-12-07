@@ -186,6 +186,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix bare types being accepted as union or intersection types ([PR #7218](https://github.com/ponylang/ponyc/pull/7218))
 - Fix `break` and `continue` in a loop's condition ([PR #7233](https://github.com/ponylang/ponyc/pull/7233))
 - Fix `then` clauses and `dispose()` running the wrong number of times on an error ([PR #7240](https://github.com/ponylang/ponyc/pull/7240))
+- Fix lambda captures of `this` and fields in `box` methods ([PR #7153](https://github.com/ponylang/ponyc/pull/7153))
 
 ### Added
 
