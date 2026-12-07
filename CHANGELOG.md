@@ -200,6 +200,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a name that differs from `this` only by case ([PR #7267](https://github.com/ponylang/ponyc/pull/7267))
 - Reject `?` on a call to a behaviour or actor constructor ([PR #7272](https://github.com/ponylang/ponyc/pull/7272))
 - Fix building ponyc with GCC on Alpine Linux ([PR #7273](https://github.com/ponylang/ponyc/pull/7273))
+- Link `pony-dep` on Windows against a supported LibreSSL ([PR #7274](https://github.com/ponylang/ponyc/pull/7274))
 
 ### Added
 
