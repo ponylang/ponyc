@@ -69,7 +69,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename' | python3 .ci-scripts/pr_changed_suites.py >> "$GITHUB_OUTPUT"
 
-  # maybe-build jobs: build each shared LLVM platform AT MOST ONCE, then the
+  # maybe-build job: build the shared LLVM platform AT MOST ONCE, then the
   # consumer jobs `needs:` it and pull. `--ensure` checks existence (no
   # download) and HARD-fails the branch push, so a registry write problem
   # surfaces here instead of leaving each consumer to cold-build. Non-fork only
@@ -95,27 +95,6 @@ jobs:
           LIBS_IMAGE: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
           LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
         run: python3 .ci-scripts/libs-cache/pr_libs_cache.py --ensure --branch-cache --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
-
-  maybe-build-windows:
-    needs: changes
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (needs.changes.outputs.ponyc == 'true' ||
-       needs.changes.outputs.pony_compiler == 'true' ||
-       needs.changes.outputs.tools == 'true')
-    runs-on: windows-2025-vs2026
-    defaults:
-      run:
-        shell: pwsh
-    name: maybe-build libs (x86-64 Windows)
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-      - name: Ensure libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-        run: python .ci-scripts/libs-cache/pr_libs_cache.py --ensure --branch-cache --platform windows-2025-vs2026 --tag "$env:LIBS_TAG" '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
 
   # ----- ponyc suite -----
 
@@ -167,48 +146,6 @@ jobs:
       - name: Compile udp-swarm stress engine
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b udp-swarm -o build/debug test/rt-stress/udp-swarm/
 
-  ponyc-x86_64-windows:
-    needs: [changes, maybe-build-windows]
-    if: >-
-      !cancelled() &&
-      needs.changes.outputs.ponyc == 'true' &&
-      (needs.maybe-build-windows.result == 'success' ||
-       needs.maybe-build-windows.result == 'skipped')
-    runs-on: windows-2025-vs2026
-    defaults:
-      run:
-        shell: pwsh
-    name: 'ponyc: x86-64 Windows'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-      - name: Install Dependencies
-        run: .\.ci-scripts\windows-install-deps.ps1
-      - name: Install LibreSSL
-        run: .\.ci-scripts\windows-install-libressl.ps1
-      - name: Configure Networking
-        run: .\.ci-scripts\windows-configure-networking.ps1
-      - name: Build libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # PowerShell (unlike bash) passes an empty $env: var as a stray '' argument,
-          # which argparse rejects; build the flag as an array so a fork's empty value
-          # contributes nothing.
-          LIBS_BRANCH_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}
-        run: |
-          $bc = if ($env:LIBS_BRANCH_CACHE) { @($env:LIBS_BRANCH_CACHE) } else { @() }
-          python .ci-scripts/libs-cache/pr_libs_cache.py $bc --platform windows-2025-vs2026 --tag "$env:LIBS_TAG" '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
-      - name: Configure
-        run: cmake --preset windows-x86-64
-      - name: Build Debug Runtime
-        run: cmake --build --preset windows-x86-64-debug
-      - name: Test with Debug Runtime
-        run: |
-          $env:PONY_TEST_DEBUGGER = & .ci-scripts/test-debugger.ps1 lldb
-          $env:PONY_DEBUG = "1"
-          ctest --preset windows-x86-64-debug -L ci-core
-
   # ----- pony-compiler suite -----
 
   pony-compiler-linux:
@@ -242,43 +179,6 @@ jobs:
           cmake --build --preset debug --target pony-compiler-tests
       - name: Test pony-compiler
         run: ctest --preset debug -R pony-compiler-tests
-
-  pony-compiler-windows:
-    needs: [changes, maybe-build-windows]
-    if: >-
-      !cancelled() &&
-      needs.changes.outputs.pony_compiler == 'true' &&
-      (needs.maybe-build-windows.result == 'success' ||
-       needs.maybe-build-windows.result == 'skipped')
-    runs-on: windows-2025-vs2026
-    defaults:
-      run:
-        shell: pwsh
-    name: 'pony-compiler: Windows'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-      - name: Install LibreSSL
-        run: .\.ci-scripts\windows-install-libressl.ps1
-      - name: Build libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # PowerShell (unlike bash) passes an empty $env: var as a stray '' argument,
-          # which argparse rejects; build the flag as an array so a fork's empty value
-          # contributes nothing.
-          LIBS_BRANCH_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}
-        run: |
-          $bc = if ($env:LIBS_BRANCH_CACHE) { @($env:LIBS_BRANCH_CACHE) } else { @() }
-          python .ci-scripts/libs-cache/pr_libs_cache.py $bc --platform windows-2025-vs2026 --tag "$env:LIBS_TAG" '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
-      - name: Build
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cmake --preset windows-x86-64
-          cmake --build --preset windows-x86-64-debug
-          cmake --build --preset windows-x86-64-debug --target pony-compiler-tests
-      - name: Test pony-compiler
-        run: ctest --preset windows-x86-64-debug -R pony-compiler-tests
 
   # ----- tools suite -----
 
@@ -335,53 +235,6 @@ jobs:
         run: cd build/debug && ./pony-lint ../../test/
       - name: Lint packages
         run: cd build/debug && ./pony-lint ../../packages/
-
-  tools-windows:
-    needs: [changes, maybe-build-windows]
-    if: >-
-      !cancelled() &&
-      needs.changes.outputs.tools == 'true' &&
-      (needs.maybe-build-windows.result == 'success' ||
-       needs.maybe-build-windows.result == 'skipped')
-    runs-on: windows-2025-vs2026
-    defaults:
-      run:
-        shell: pwsh
-    name: 'Tools: Windows'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-      - name: Install LibreSSL
-        run: .\.ci-scripts\windows-install-libressl.ps1
-      - name: Build libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # PowerShell (unlike bash) passes an empty $env: var as a stray '' argument,
-          # which argparse rejects; build the flag as an array so a fork's empty value
-          # contributes nothing.
-          LIBS_BRANCH_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && '--branch-cache' || '' }}
-        run: |
-          $bc = if ($env:LIBS_BRANCH_CACHE) { @($env:LIBS_BRANCH_CACHE) } else { @() }
-          python .ci-scripts/libs-cache/pr_libs_cache.py $bc --platform windows-2025-vs2026 --tag "$env:LIBS_TAG" '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
-      - name: Build
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cmake --preset windows-x86-64
-          cmake --build --preset windows-x86-64-debug
-          cmake --build --preset windows-x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
-      - name: Test pony-doc
-        run: ctest --preset windows-x86-64-debug -R pony-doc-tests
-      - name: Test pony-lint
-        run: ctest --preset windows-x86-64-debug -R pony-lint-tests
-      - name: Test pony-lsp
-        run: ctest --preset windows-x86-64-debug -R pony-lsp-tests
-      - name: Test pony-dep
-        run: ctest --preset windows-x86-64-debug -R pony-dep-tests
-      - name: Test pony-agent-server
-        run: ctest --preset windows-x86-64-debug -R pony-agent-server-tests
-      - name: Test pony-mutate
-        run: ctest --preset windows-x86-64-debug -R '^(pony-mutate-tests|mutation-reports)$'
 
   # ----- ssl-backends suite -----
 

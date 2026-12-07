@@ -109,10 +109,10 @@ A cold push — an LLVM-input change, when every platform cold-builds at once �
 would otherwise saturate the org-wide runner pool with rarely-used builds ahead
 of the most-used caches. So the build-outs run in three sequential stages:
 
-1. **PR platforms** (`x86_64-linux-pr` and `x86_64-windows`) start immediately.
+1. **PR platforms** (`x86_64-linux-pr`) start immediately.
 2. **Release and nightly platforms** (`x86_64-linux-release`, `arm64-linux`,
-   `x86_64-macos`, `arm64-macos`, and `arm64-windows`) cover the remaining
-   caches that `release.yml` and `nightlies.yml` pull.
+   `x86_64-macos`, `arm64-macos`, `x86_64-windows`, and `arm64-windows`) cover
+   the remaining caches that `release.yml` and `nightlies.yml` pull.
 3. **Everything else** (`x86_64-linux-other`, which is fedora plus the cross
    image; `freebsd`; `openbsd`; `dragonflybsd`; `i386-linux`; `nixos-linux`) —
    tier2, tier3, and weekly-only platforms.
@@ -178,11 +178,14 @@ and i386 VM `Check libs cache` steps in `ponyc-tier3.yml`: an error on `exists`
 fails the step instead of writing the marker.
 
 The accepted tradeoff: a permanent gap in the warmer's coverage is no longer
-surfaced loudly by these jobs on main, since a scheduled miss just skips. It
-still surfaces via the non-stress consumers that pull the same platforms. tier2's
-and tier3's `Send alert on failure` are left as a plain `failure()` rather than
-gated on `schedule` like the stress one — an on-main skip never fails, so it
-stays silent, but a manual-run build or test failure still alerts.
+surfaced loudly by these jobs on main, since a scheduled miss just skips. For
+x86-64 Linux glibc, PR jobs still show a gap: they cold-build LLVM on every run
+until the warmer fills the cache. Every other platform's remaining consumers
+either skip on a miss or cold-build without failing, so a gap there shows only
+as skipped steps or slower scheduled builds. tier2's and tier3's `Send alert on
+failure` are left as a plain `failure()` rather than gated on `schedule` like
+the stress one — an on-main skip never fails, so it stays silent, but a
+manual-run build or test failure still alerts.
 
 ### Builder images and the VMs
 
@@ -359,9 +362,9 @@ One workflow drives the branch cache: `pr.yml`, the merged `PR` workflow that
 replaced `pr-ponyc.yml`, `pr-pony-compiler.yml`, and `pr-tools.yml`. The merge is
 what makes cross-workflow dedup possible. The three suites used to fire as three
 concurrent workflows, each cold-building the same shared LLVM platform on a cache
-miss, and `needs:` is intra-workflow only. Now, for each platform shared by two or
-more suites (Ubuntu glibc and Windows), a `maybe-build-<plat>` job runs
-`pr_libs_cache.py --ensure` once, and the consumer jobs `needs:` it and pull.
+miss, and `needs:` is intra-workflow only. Now every suite runs on Ubuntu glibc,
+so one `maybe-build-ubuntu` job runs `pr_libs_cache.py --ensure` once, and the
+consumer jobs `needs:` it and pull.
 
 ### Fork safety
 
@@ -369,17 +372,12 @@ more suites (Ubuntu glibc and Windows), a `maybe-build-<plat>` job runs
 consumer's `LIBS_BRANCH_CACHE` environment variable is
 `${{ head.repo.full_name == github.repository && '--branch-cache' || '' }}` — the
 flag for a non-fork, empty for a fork, which suppresses the branch pull and push.
-On the bash sites the `run:` line references it **unquoted**
-(`$LIBS_BRANCH_CACHE`), so a fork's empty value disappears rather than being
-passed as a stray empty argument. Quoting it would break forks: argparse would
-see an empty positional and exit 2.
+Each consumer's `run:` line references it **unquoted** (`$LIBS_BRANCH_CACHE`), so
+a fork's empty value disappears rather than being passed as a stray empty
+argument. Quoting it would break forks: argparse would see an empty positional
+and exit 2.
 
-PowerShell does not drop an empty variable that way — it passes `''` as a real
-argument — so the Windows site builds the flag as an array instead:
-`$bc = if ($env:LIBS_BRANCH_CACHE) { @($env:LIBS_BRANCH_CACHE) } else { @() }`,
-and an empty array contributes nothing.
-
-The maybe-build jobs' `if:` already requires non-fork, so they pass
+The maybe-build job's `if:` already requires non-fork, so it passes
 `--branch-cache` literally. `--branch-cache` is a boolean, and it is the only
 non-fork signal the script reads; it carries no PR number, because the cache is
 tag-addressable.

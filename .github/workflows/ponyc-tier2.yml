@@ -359,6 +359,84 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
+  x86_64-windows:
+    needs: check-for-changes
+    if: needs.check-for-changes.outputs.has-changes == 'true'
+    runs-on: windows-2025-vs2026
+    defaults:
+      run:
+        shell: pwsh
+
+    name: x86-64 Windows MSVC
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Install Dependencies
+        run: .\.ci-scripts\windows-install-deps.ps1
+      - name: Install LibreSSL
+        run: .\.ci-scripts\windows-install-libressl.ps1
+      - name: Configure Networking
+        run: .\.ci-scripts\windows-configure-networking.ps1
+      - name: Restore libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
+          # and push what we build. On main (a scheduled run, or a dispatch left on
+          # main): if it isn't cached, skip -- we don't build LLVM on main.
+          # PowerShell does not word-split a variable's value, so the two modes are
+          # spelled out with literal tokens.
+          LIBS_OFF_MAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.ref != 'main' }}
+        run: |
+          if ($env:LIBS_OFF_MAIN -eq 'true') {
+            python .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --platform windows-2025-vs2026 --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
+          } else {
+            python .ci-scripts/libs-cache/resolve_libs_cache.py --require-cache-hit --skip-on-miss --platform windows-2025-vs2026 --tag $env:LIBS_TAG
+          }
+      - name: Configure
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: cmake --preset windows-x86-64
+      - name: Build Debug Runtime
+        id: debug-build
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: cmake --build --preset windows-x86-64-debug
+      - name: Test with Debug Runtime
+        if: steps.debug-build.outcome == 'success'
+        run: |
+          $env:PONY_TEST_DEBUGGER = & .ci-scripts/test-debugger.ps1 lldb
+          $env:PONY_DEBUG = "1"
+          ctest --preset windows-x86-64-debug -L ci-core
+      - name: Build pony-compiler tests
+        id: compiler-tests-build
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: cmake --build --preset windows-x86-64-debug --target pony-compiler-tests
+      - name: Test pony-compiler
+        if: ${{ !cancelled() && steps.compiler-tests-build.outcome == 'success' }}
+        run: ctest --preset windows-x86-64-debug -R '^pony-compiler-tests$'
+      - name: Build tool tests
+        id: tool-tests-build
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: cmake --build --preset windows-x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
+      - name: Test tools
+        if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
+        run: ctest --preset windows-x86-64-debug -L tools -E '^pony-compiler-tests$'
+      - name: Test mutation reports with optimized codegen
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: ctest --preset windows-x86-64-debug -R '^mutation-reports$'
+      - name: Send alert on failure
+        if: ${{ failure() }}
+        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
+        with:
+          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
+          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
+          organization-url: 'https://ponylang.zulipchat.com/'
+          to: notifications
+          type: stream
+          topic: ${{ github.repository }} scheduled job failure
+          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
+
   arm64-windows:
     needs: check-for-changes
     if: needs.check-for-changes.outputs.has-changes == 'true'
