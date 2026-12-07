@@ -2718,3 +2718,111 @@ TEST_F(IftypeTest, LiteralOutsideTheBranchHasTheParamType)
     "couldn't find mul in U16 val", NULL};
   DO(test_expected_errors(src, "ir", errs));
 }
+
+static const char* inc_src =
+  "interface Show\n"
+  "  fun show(): None\n"
+
+  "class val Inc[B: U8 val]\n"
+  "  new val create(b: B) => None\n";
+
+static const char* inc_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.make[U8](4)\n"
+  "    P.make[U16](4)\n";
+
+TEST_F(IftypeTest, UsedResultWhoseClassBreaksItsConstraintAndProvidesNothing)
+{
+  // Outside the branch, Inc[B] breaks Inc's constraint, and Inc provides
+  // nothing to write it as.
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    iftype B <: U8 then Inc[B](b) else None end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, UnusedResultWhoseClassBreaksItsConstraint)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B) =>\n"
+    "    iftype B <: U8 then Inc[B](b) else None end\n"
+    "    None\n" +
+    inc_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, UsedResultWithAConstraintBreakingTypeArgument)
+{
+  // A type argument is part of the runtime type, so Array[Inc[B]] can't be
+  // written as anything else, even though Inc provides Show.
+  std::string src =
+    "interface Show\n"
+    "  fun show(): None\n"
+
+    "class val Inc[B: U8 val] is Show\n"
+    "  new val create(b: B) => None\n"
+    "  fun show(): None => None\n"
+
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    iftype B <: U8 then\n"
+    "      recover val Array[Inc[B]] end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n" +
+    std::string(inc_main_src);
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, ConditionTypeBreakingAConstraintFallsBackToTheParam)
+{
+  // For A, the condition's type is Foo[B], which breaks Foo's constraint
+  // outside the branch, so A's value is written as A: `w` is an (A | None)
+  // and can take a plain A.
+  const char* src =
+    "trait val Foo[Y: U8 val]\n"
+
+    "class val C is Foo[U8]\n"
+    "  new val create() => None\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B) =>\n"
+    "    var w = iftype (A, B) <: (Foo[B], U8) then a else None end\n"
+    "    w = a\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C, U8](C, 1)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LiteralTextTypeArgumentBreakingAConstraint)
+{
+  // The lambda's class is outside the iftype, where G.g[A] breaks G.g's
+  // constraint.
+  std::string src = std::string(bar_baz_src) +
+    "primitive G\n"
+    "  fun g[X: Bar val](x: X) => None\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(x: A) => G.g[A](x)}\n"
+    "      l(a)\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+}

@@ -262,6 +262,39 @@ bool iftype_value_fits(pass_opt_t* opt, ast_t* value, ast_t* target)
   return true;
 }
 
+// `type`, the type of `value` in the then branch of the iftype whose
+// condition is `owner`, written for use outside the branch. `result` is the
+// expression whose value leaves the branch. When no type outside the branch
+// describes the value, reports an error and returns NULL if the result is
+// used. An unused result can't carry the value anywhere, so then the type is
+// written with each narrowing as its parent.
+static ast_t* write_branch_type(pass_opt_t* opt, ast_t* type, ast_t* owner,
+  ast_t* value, ast_t* result)
+{
+  ast_t* written = typeparam_write_outside(type, owner, opt);
+
+  if(written != NULL)
+    return written;
+
+  written = typeparam_write_parents(type, owner);
+
+  if(!is_result_needed(result, opt))
+    return written;
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, value,
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+  ast_error_frame(&frame, value,
+    "outside the branch, its type is %s, and a type argument in that "
+    "breaks a constraint", ast_print_type(written, opt->strtab));
+  ast_error_frame(&frame, owner, "the type is valid in the branch because "
+    "of this condition");
+  errorframe_report(&frame, opt->check.errors);
+  ast_free_unattached(written);
+  return NULL;
+}
+
 bool expr_iftype(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_IFTYPE_SET);
@@ -280,9 +313,15 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
     // It is the first branch added, so a type that isn't a literal is the
     // whole type so far.
     if(is_type_literal(ast_type(left)))
+    {
       type = control_type_add_branch(opt, type, left);
-    else
-      type = typeparam_write_outside(ast_type(left), left_control, opt);
+    } else {
+      type = write_branch_type(opt, ast_type(left), left_control,
+        ast_childlast(left), ast);
+
+      if(type == NULL)
+        return false;
+    }
   }
 
   if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY))
@@ -658,8 +697,12 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
       {
         if((ast_id(p) == TK_IFTYPE) && (child == ast_childidx(p, 2)))
         {
-          ast_t* outer = typeparam_write_outside(written, p, opt);
+          ast_t* outer = write_branch_type(opt, written, p, body, loop);
           ast_free_unattached(written);
+
+          if(outer == NULL)
+            return false;
+
           written = outer;
         }
       }

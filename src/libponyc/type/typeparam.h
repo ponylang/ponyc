@@ -47,7 +47,11 @@ ast_t* typeparam_parent(ast_t* def);
 // becomes its condition's supertype, with the narrowing's capability: an
 // iftype on `A <: Bar` gives `Bar` for `A`. Inside a type argument or on the
 // left of an arrow, a narrowing becomes typeparam_parent of it, because a
-// value built there has the parent's type argument.
+// value built there has the parent's type argument. A nominal type whose
+// rewritten type arguments break its constraint, such as `Inc[A]` for
+// `class Inc[X: U8] is Show`, becomes what its class provides (`Show`).
+// NULL if that leaves nothing valid, or if a type argument breaks a
+// constraint, because then no type outside the scope describes the value.
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt);
 
 // A copy of `type` with each narrowing that `owner` makes replaced by
@@ -141,19 +145,36 @@ bool typeparam_narrow(ast_t* type, ast_t* typeparam_store);
  */
 ast_t* typeparam_current(pass_opt_t* opt, ast_t* typeparamref, ast_t* scope);
 
-/**
- * For each top-level TK_TYPEPARAMREF in `type` that has a narrowed iftype
- * constraint in scope, wraps it in an explicit intersection so the constraint
- * survives sanitise_type. Does not recurse into TK_NOMINAL type arguments;
- * those are covered by the expr_object type-parameter narrowing in lambda.c.
- */
-ast_t* typeparam_embed_narrowing(pass_opt_t* opt, ast_t* type, ast_t* scope);
+
+// A copy of `type`, the type of a value that a literal written at `scope`
+// captures, written for the literal's class, which is defined outside every
+// iftype. Each type parameter is first taken as the narrowing of it in scope
+// at `scope`. Then the narrowings that the iftypes enclosing `scope` in its
+// method make are written as typeparam_write_outside writes them, innermost
+// first. A method guard's narrowings stay, because the guard holds for the
+// whole method. NULL if a narrowing can't be written that way.
+ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
+  ast_t* scope);
+
+// As typeparam_write_for_literal, for a type written in a literal's text or
+// a part of one. `top` says whether the type is at the top level of a type
+// a value has; a type argument isn't. A nominal type that breaks its
+// constraint becomes what it provides only if `provide` is set.
+ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
+  ast_t* scope, bool top, bool provide);
 
 /**
  * Whether a type refers to a type parameter anywhere in it. NULL refers to
  * none.
  */
 bool type_mentions_typeparam(ast_t* type);
+
+#ifndef PONY_NDEBUG
+// Asserts that the type of `ast` names a narrowing only where it holds: an
+// iftype's narrowing in the iftype's then branch, and a method guard's
+// narrowing in the guarded method's body.
+void typeparam_check_narrowings_in_scope(ast_t* ast, pass_opt_t* opt);
+#endif
 
 PONY_EXTERN_C_END
 

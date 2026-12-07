@@ -31,11 +31,25 @@
 #define TYPED_LAMBDA_ANNOTATION "ponyint_typed_lambda"
 
 
+// Reports that `capture`, whose type is `type`, can't be a field of the
+// literal's class, and returns NULL.
+static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
+  ast_t* type)
+{
+  ast_error(opt->check.errors, capture,
+    "this value can't be captured: its type, %s, is valid only where the "
+    "enclosing iftype's condition holds, and a type argument in it breaks "
+    "a constraint outside the iftype", ast_print_type(type, opt->strtab));
+  return NULL;
+}
+
 // For a field definition, return the aliased type as seen through `this` in
 // the current method (viewpoint-adapted). For a local/parameter, return the
-// aliased type directly. When inside an iftype body, embeds the narrowed
-// constraint as an explicit intersection so it survives sanitise_type.
-static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def)
+// aliased type directly. Inside an iftype, the type is written for the
+// literal's class, which is outside the iftype (typeparam_write_for_literal).
+// `scope` is where the literal is written.
+static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
+  ast_t* scope)
 {
   switch(ast_id(def))
   {
@@ -44,11 +58,16 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def)
     case TK_EMBED:
     {
       token_id cap = cap_for_this(&opt->check);
-      ast_t* f_type = ast_type(def);
-      f_type = typeparam_embed_narrowing(opt, f_type, capture);
+      ast_t* f_type = typeparam_write_for_literal(opt, ast_type(def),
+        scope);
+
+      if(f_type == NULL)
+        return capture_type_unwritable(opt, capture, ast_type(def));
+
       BUILD(cap_ast, f_type, NODE(cap));
       ast_t* adapted = viewpoint_type(cap_ast, f_type, opt);
       ast_free_unattached(cap_ast);
+      ast_free_unattached(f_type);
 
       if(adapted == NULL)
         return NULL;
@@ -94,8 +113,17 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def)
       if(is_typecheck_error(type))
         return NULL;
 
-      type = typeparam_embed_narrowing(opt, type, capture);
-      return alias(type, opt);
+      ast_t* written = typeparam_write_for_literal(opt, type, scope);
+
+      if(written == NULL)
+        return capture_type_unwritable(opt, capture, type);
+
+      ast_t* result = alias(written, opt);
+
+      if(result != written)
+        ast_free_unattached(written);
+
+      return result;
     }
   }
 }
@@ -222,7 +250,7 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
     if(!validate_capture_def(opt, id_node, capture, def, name, status))
       return false;
 
-    type = capture_type(opt, capture, def);
+    type = capture_type(opt, capture, def, capture);
 
     if(is_typecheck_error(type))
       return false;
@@ -801,7 +829,7 @@ static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
       return true;
   }
 
-  ast_t* type = capture_type(opt, ast, refdef);
+  ast_t* type = capture_type(opt, ast, refdef, ctx);
 
   if(is_typecheck_error(type))
     return false;
@@ -1319,6 +1347,202 @@ static void drop_unused_typeparams(ast_t* def, ast_t* t_params, ast_t* call)
   }
 }
 
+// A name that an iftype in a literal's text narrows, on the path from the
+// text's root to a type in it.
+typedef struct text_narrowed_t
+{
+  const char* name;
+  struct text_narrowed_t* next;
+} text_narrowed_t;
+
+static bool is_text_narrowed(text_narrowed_t* narrowed, const char* name)
+{
+  for(; narrowed != NULL; narrowed = narrowed->next)
+  {
+    if(narrowed->name == name)
+      return true;
+  }
+
+  return false;
+}
+
+// In the type at `astp`, from the text of a literal written at `scope`,
+// makes each name that resolves at `scope` to an iftype's narrowing a
+// reference to the narrowing.
+static void refer_to_narrowings(ast_t** astp, ast_t* scope,
+  text_narrowed_t* narrowed)
+{
+  ast_t* ast = *astp;
+
+  if(ast_id(ast) == TK_NOMINAL)
+  {
+    AST_GET_CHILDREN(ast, package, id, typeargs, cap, eph);
+    const char* name = ast_name(id);
+
+    if((ast_id(package) == TK_NONE) && (ast_id(typeargs) == TK_NONE) &&
+      !is_text_narrowed(narrowed, name))
+    {
+      ast_t* def = ast_get(scope, name, NULL);
+      ast_t* origin = (def != NULL) && (ast_id(def) == TK_TYPEPARAM) ?
+        typeparam_origin(def) : NULL;
+
+      if((origin != NULL) && (ast_id(origin) == TK_IFTYPE))
+      {
+        BUILD(ref, ast,
+          NODE(TK_TYPEPARAMREF,
+            TREE(ast_dup(id))
+            TREE(ast_dup(cap))
+            TREE(ast_dup(eph))));
+        ast_setdata(ref, def);
+        ast_replace(astp, ref);
+        return;
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    refer_to_narrowings(&c, scope, narrowed);
+    child = c;
+  }
+}
+
+static bool write_literal_text(pass_opt_t* opt, ast_t** astp, ast_t* scope,
+  bool top, text_narrowed_t* narrowed);
+
+static bool write_literal_text_children(pass_opt_t* opt, ast_t* ast,
+  ast_t* scope, bool top, text_narrowed_t* narrowed)
+{
+  bool ok = true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* c = child;
+
+    if(!write_literal_text(opt, &c, scope, top, narrowed))
+      ok = false;
+
+    child = c;
+  }
+
+  return ok;
+}
+
+// A literal's class is defined outside every iftype, so a type that its
+// text, written at `scope`, names with an enclosing iftype's narrowing is
+// written for the class (typeparam_write_literal_type). `top` says whether a
+// type at `astp` is at the top level of a value's type. Names that an iftype
+// in the text itself narrows stay, as does the text that runs where the
+// literal is written: an iftype's condition, a method's guard and a field's
+// initialiser.
+static bool write_literal_text(pass_opt_t* opt, ast_t** astp, ast_t* scope,
+  bool top, text_narrowed_t* narrowed)
+{
+  ast_t* ast = *astp;
+
+  switch(ast_id(ast))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    case TK_LAMBDATYPE:
+    case TK_BARELAMBDATYPE:
+    {
+      ast_t* type = ast_dup(ast);
+      refer_to_narrowings(&type, scope, narrowed);
+
+      if(!type_mentions_typeparam(type))
+      {
+        ast_free_unattached(type);
+        return true;
+      }
+
+      ast_t* written = typeparam_write_literal_type(opt, type, scope, top,
+        false);
+      ast_free_unattached(type);
+
+      if(written == NULL)
+      {
+        ast_error(opt->check.errors, ast,
+          "this type names a type parameter that the enclosing iftype "
+          "narrows, and the literal's type is defined outside the iftype, "
+          "where a type argument in this type breaks a constraint");
+        return false;
+      }
+
+      ast_t* clean = sanitise_type(written, opt);
+      ast_free_unattached(written);
+      ast_replace(astp, clean);
+      return true;
+    }
+
+    case TK_TYPEARGS:
+      return write_literal_text_children(opt, ast, scope, false, narrowed);
+
+    case TK_IFTYPE:
+    {
+      AST_GET_CHILDREN(ast, sub, super, body);
+      text_narrowed_t names[16];
+      size_t count = 0;
+      ast_t* first = (ast_id(sub) == TK_TUPLETYPE) ? ast_child(sub) : sub;
+
+      for(ast_t* s = first; (s != NULL) && (count < 16);
+        s = (ast_id(sub) == TK_TUPLETYPE) ? ast_sibling(s) : NULL)
+      {
+        if(ast_id(s) == TK_NOMINAL)
+        {
+          names[count].name = ast_name(ast_childidx(s, 1));
+          names[count].next = narrowed;
+          narrowed = &names[count];
+          count++;
+        }
+      }
+
+      ast_t* b = body;
+      return write_literal_text(opt, &b, scope, top, narrowed);
+    }
+
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    {
+      bool ok = true;
+      size_t i = 0;
+
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child), i++)
+      {
+        if(i == 5)
+          continue;
+
+        ast_t* c = child;
+
+        if(!write_literal_text(opt, &c, scope, true, narrowed))
+          ok = false;
+
+        child = c;
+      }
+
+      return ok;
+    }
+
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+    {
+      ast_t* type = ast_childidx(ast, 1);
+      return write_literal_text(opt, &type, scope, true, narrowed);
+    }
+
+    default:
+      return write_literal_text_children(opt, ast, scope, top, narrowed);
+  }
+}
+
 bool expr_object(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -1380,6 +1604,13 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       const char* tp_name = ast_name(ast_child(tp));
       ast_t* current_def = ast_get(ast, tp_name, NULL);
 
+      // The class is defined outside every iftype, so an iftype's narrowing
+      // doesn't describe its type parameter. A method guard holds for the
+      // whole method, so a guard's narrowing does.
+      while((current_def != NULL) && (typeparam_origin(current_def) != NULL) &&
+        (ast_id(typeparam_origin(current_def)) == TK_IFTYPE))
+        current_def = typeparam_parent(current_def);
+
       if((current_def != NULL) && (ast_id(current_def) == TK_TYPEPARAM) &&
         (ast_data(current_def) != NULL) &&
         ((ast_t*)ast_data(current_def) != current_def))
@@ -1390,6 +1621,15 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         ast_free(old_constraint);
       }
     }
+  }
+
+  if((opt->check.frame->iftype_body != NULL) &&
+    (!write_literal_text(opt, &provides, ast, true, NULL) ||
+      !write_literal_text(opt, &members, ast, true, NULL)))
+  {
+    ast_free_unattached(t_params);
+    ast_free_unattached(t_args);
+    return false;
   }
 
   const char* nice_id = (const char*)ast_data(ast);

@@ -1125,6 +1125,10 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
   ast_t* ast = *astp;
   bool r = true;
 
+#ifndef PONY_NDEBUG
+  typeparam_check_narrowings_in_scope(ast, options);
+#endif
+
   // Each case records whether the node can raise an error or send a message
   // before any check that can fail: verify_assign, verify_is, verify_try and
   // the verify_*_call functions say so where they set the flags. When verify
