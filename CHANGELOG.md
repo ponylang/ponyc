@@ -188,6 +188,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `then` clauses and `dispose()` running the wrong number of times on an error ([PR #7240](https://github.com/ponylang/ponyc/pull/7240))
 - Fix lambda captures of `this` and fields in `box` methods ([PR #7153](https://github.com/ponylang/ponyc/pull/7153))
 - Fix a crash on a type alias to an arrow type in a constraint ([PR #7150](https://github.com/ponylang/ponyc/pull/7150))
+- Fix `consume` and `recover` through a viewpoint ([PR #7157](https://github.com/ponylang/ponyc/pull/7157))
 
 ### Added
 
