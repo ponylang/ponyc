@@ -11819,3 +11819,89 @@ TEST_F(VerifyTest, UserCallToPartialHasNextWithoutQuestion)
 
   TEST_ERRORS_1(src, "call is not partial but the method is");
 }
+
+static const char* partial_send_msg =
+  "call is partial but the method is not - "
+  "this question mark should be removed";
+
+TEST_F(VerifyTest, BehaviourCallWithQuestionMark)
+{
+  const char* src =
+    "actor A\n"
+    "  be f() => None\n"
+    "  fun g() =>\n"
+    "    this.f()?";
+
+  TEST_ERRORS_1(src, partial_send_msg);
+}
+
+TEST_F(VerifyTest, BehaviourChainWithQuestionMark)
+{
+  const char* src =
+    "actor A\n"
+    "  be f() => None\n"
+    "  fun g() =>\n"
+    "    this.>f()?";
+
+  TEST_ERRORS_1(src, partial_send_msg);
+}
+
+TEST_F(VerifyTest, QualifiedBehaviourCallWithQuestionMark)
+{
+  const char* src =
+    "actor A\n"
+    "  be f[X]() => None\n"
+    "  fun g() =>\n"
+    "    this.f[U8]()?";
+
+  TEST_ERRORS_1(src, partial_send_msg);
+}
+
+TEST_F(VerifyTest, TraitBehaviourCallWithQuestionMark)
+{
+  const char* src =
+    "trait T\n"
+    "  be f()\n"
+    "actor A\n"
+    "  fun g(t: T tag) =>\n"
+    "    t.f()?";
+
+  TEST_ERRORS_1(src, partial_send_msg);
+}
+
+TEST_F(VerifyTest, ActorConstructorCallWithQuestionMark)
+{
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun g() =>\n"
+    "    A.create()?";
+
+  TEST_ERRORS_1(src, partial_send_msg);
+}
+
+TEST_F(VerifyTest, PartialApplicationOfBehaviour)
+{
+  const char* src =
+    "actor A\n"
+    "  be f(x: U8) => None\n"
+    "  fun g() =>\n"
+    "    let h = this~f()\n"
+    "    h(1)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ForLoopWithBehaviourNext)
+{
+  // The loop calls next() with a question mark, which a behaviour accepts.
+  const char* src =
+    "actor A\n"
+    "  fun box has_next(): Bool => false\n"
+    "  be next() => None\n"
+    "  fun ref g() =>\n"
+    "    for x in this do None end";
+
+  TEST_COMPILE(src);
+}
