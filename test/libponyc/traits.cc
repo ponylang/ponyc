@@ -9,6 +9,11 @@
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
+#define TEST_ERROR_WITH_NOTE(src, primary, note) \
+  { const char* errs[] = {primary, NULL}; \
+    const char* frame_strs[] = {note, NULL}; \
+    const char** frames[] = {frame_strs, NULL}; \
+    DO(test_expected_error_frames(src, "expr", errs, frames)); }
 // Provided method bodies are attached after the expr pass.
 #define TEST_EQUIV(src, expect) \
   DO(test_equiv(src, "completeness", expect, "completeness"))
@@ -2496,3 +2501,275 @@ TEST_F(TraitsTest, ActorInheritingBehaviourMethodGroupCompiles)
   TEST_COMPILE(src);
 }
 
+TEST_F(TraitsTest, PrimitiveSynthesizedEqCaseClashWithMethod)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun eQ(that: P): Bool => false";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eQ' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedNeCaseClashWithMethod)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun nE(that: P): Bool => false";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'ne'",
+    "previous use of 'nE' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedEqAndNeBothReportClashes)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun eQ(that: P): Bool => false\n"
+    "  fun nE(that: P): Bool => false";
+
+  const char* errs[] = {
+    "can't reuse name 'eq'",
+    "can't reuse name 'ne'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedEqCaseClashWithInheritedMethod)
+{
+  const char* src =
+    "trait T\n"
+    "  fun eQ(): Bool => false\n"
+
+    "primitive P is T";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eQ' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedEqCaseClashWithInheritedMethodGroup)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun eQ(): Bool => false\n"
+    "  fun eQ(): Bool iftype A <: U8 => true\n"
+
+    "primitive P[A: Any val] is T[A]";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eQ' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedEqExactClashWithUseAlias)
+{
+  const char* src =
+    "use eq = \"builtin\"\n"
+
+    "primitive P";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eq'");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedEqCaseClashWithUseAlias)
+{
+  const char* src =
+    "use eQ = \"builtin\"\n"
+
+    "primitive P";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eQ' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedNeExactClashWithUseAlias)
+{
+  const char* src =
+    "use ne = \"builtin\"\n"
+
+    "primitive P";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'ne'",
+    "previous use of 'ne'");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedNeCaseClashWithUseAlias)
+{
+  const char* src =
+    "use nE = \"builtin\"\n"
+
+    "primitive P";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'ne'",
+    "previous use of 'nE' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveSynthesizedEqCaseClashWithConstructor)
+{
+  const char* src =
+    "primitive P\n"
+    "  new eQ() => None";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eQ' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveMethodParamShadowsSynthesizedEq)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun a(): U8 => 1\n"
+    "  fun foo(eq: U8): U8 => eq";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eq'");
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_EQ(err->frame->line, (size_t)1);
+}
+
+TEST_F(TraitsTest, PrimitiveMethodLocalCaseShadowsSynthesizedNe)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun foo(): U8 =>\n"
+    "    let nE: U8 = 1\n"
+    "    nE";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'nE'",
+    "previous use of 'ne' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveExplicitEqStillChecksShadowingOfSynthesizedNe)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun eq(that: P): Bool => true\n"
+    "  fun foo(ne: U8): U8 => ne";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'ne'",
+    "previous use of 'ne'");
+}
+
+TEST_F(TraitsTest, PrimitiveExplicitNeStillChecksShadowingOfSynthesizedEq)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun ne(that: P): Bool => false\n"
+    "  fun foo(): U8 =>\n"
+    "    let eq: U8 = 1\n"
+    "    eq";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eq'");
+}
+
+TEST_F(TraitsTest, PrimitiveLocalMethodGroupParamShadowsSynthesizedEq)
+{
+  const char* src =
+    "primitive P[A: Any val]\n"
+    "  fun foo(x: U8): U8 => x\n"
+    "  fun foo(eq: U8): U8 iftype A <: U8 => eq";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eq'");
+}
+
+TEST_F(TraitsTest, PrimitiveInheritedMethodGroupParamNamedEqCompiles)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo(x: U8): U8 => x\n"
+    "  fun foo(eq: U8): U8 iftype A <: U8 => eq\n"
+
+    "primitive P[A: Any val] is T[A]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, PrimitiveInheritedTraitMethodParamNamedEqCompiles)
+{
+  const char* src =
+    "trait T\n"
+    "  fun foo(eq: U8): U8 => eq\n"
+
+    "primitive P is T";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, PrimitiveMethodNamedThatCompiles)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun that(): U8 => 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, PrimitiveObjectLiteralCaseClashWithSynthesizedEq)
+{
+  const char* src =
+    "class C\n"
+    "  fun foo() =>\n"
+    "    object\n"
+    "      fun eQ(): Bool => false\n"
+    "    end";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eQ' differs only by case");
+}
+
+TEST_F(TraitsTest, PrimitiveLambdaLocalShadowsSynthesizedEq)
+{
+  const char* src =
+    "class C\n"
+    "  fun foo() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      let eq: U8 = 1\n"
+    "      eq\n"
+    "    }\n"
+    "    f()";
+
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'eq'",
+    "previous use of 'eq'");
+}
+
+TEST_F(TraitsTest, NonPrimitiveObjectLiteralAndCapturingLambdaAllowEq)
+{
+  const char* src =
+    "class C\n"
+    "  fun foo(x: U8): U8 =>\n"
+    "    let o = object\n"
+    "      let v: U8 = x\n"
+    "      fun eQ(): Bool => false\n"
+    "    end\n"
+    "    let f = {(): U8 =>\n"
+    "      let eq: U8 = x\n"
+    "      eq\n"
+    "    }\n"
+    "    f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, PrimitiveWithExplicitEqNeAndClassWithCaseDifferingEqCompile)
+{
+  const char* src =
+    "use other = \"builtin\"\n"
+
+    "primitive P\n"
+    "  fun eq(that: P): Bool => true\n"
+    "  fun ne(that: P): Bool => false\n"
+
+    "class C1\n"
+    "  fun eQ(that: C1): Bool => false\n"
+    "  fun nE(that: C1): Bool => false\n"
+
+    "class C2\n"
+    "  fun foo(eq: U8, ne: U8): U8 => eq + ne";
+
+  TEST_COMPILE(src);
+}
