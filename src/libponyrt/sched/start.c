@@ -313,9 +313,10 @@ static int parse_whole(int id, uint64_t* target, uint64_t min, uint64_t max,
   return 0;
 }
 
-static int parse_uint(int id, uint32_t* target, int min, const char *value) {
+static int parse_uint(int id, uint32_t* target, uint32_t min,
+  const char *value) {
   uint64_t v;
-  if (parse_whole(id, &v, (uint64_t)(min < 0 ? 0 : min), UINT32_MAX, value))
+  if (parse_whole(id, &v, min, UINT32_MAX, value))
     return 1;
   *target = (uint32_t)v;
   return 0;
@@ -328,10 +329,10 @@ static int parse_uint64(int id, uint64_t* target, uint64_t min,
 }
 #endif
 
-static int parse_size(int id, size_t* target, int min, size_t max,
+static int parse_size(int id, size_t* target, size_t min, size_t max,
   const char *value) {
   uint64_t v;
-  if (parse_whole(id, &v, (uint64_t)(min < 0 ? 0 : min), max, value))
+  if (parse_whole(id, &v, min, max, value))
     return 1;
   *target = (size_t)v;
   return 0;
