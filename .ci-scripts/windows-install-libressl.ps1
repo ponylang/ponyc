@@ -1,16 +1,16 @@
 $ErrorActionPreference = "Stop"
 
-$version = "3.9.1"
+$version = "4.3.5"
 
 # LibreSSL does not publish checksums for Windows zips.
 $packages = @{
   X64 = @{
     ZipArch = "x64"
-    Sha256 = "fb753f1b75f9a09ca2a2e46866025a58fa21109fdacfe87a7ffa38b46c44e8bd"
+    Sha256 = "9f81a99a62977b363ef90eceaec4528aa073a40389405bbf317bf0c2f798b94c"
   }
   Arm64 = @{
     ZipArch = "ARM64"
-    Sha256 = "178d1dded1bed2028fd8f65215c53ae4da697b3da036216e9a0b89786705f56a"
+    Sha256 = "19d42a4518a1527b61a38eb8e0a3c37e35d780efabf1a652f218cddfd821c221"
   }
 }
 

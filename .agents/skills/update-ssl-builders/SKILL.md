@@ -1,12 +1,12 @@
 ---
 name: update-ssl-builders
-description: Twice-yearly workflow for bumping ponyc CI SSL builder images (OpenSSL, LibreSSL) to their latest series releases. Invoke with /update-ssl-builders in Claude Code or $update-ssl-builders in Codex.
+description: Twice-yearly workflow for bumping ponyc CI SSL builder images (OpenSSL, LibreSSL) and the Windows LibreSSL that CI and pony-dep use to their latest series releases. Invoke with /update-ssl-builders in Claude Code or $update-ssl-builders in Codex.
 disable-model-invocation: false
 ---
 
 # Update SSL Builders
 
-ponyc CI tests `packages/net/` and `packages/crypto/` against multiple SSL implementations. Each has its own Docker builder image under `.ci-dockerfiles/ubuntu26.04-builder-with-<library>-<version>/`. This skill walks through bumping those builders to the latest upstream releases.
+ponyc CI tests `packages/net/` and `packages/crypto/` against multiple SSL implementations. Each has its own Docker builder image under `.ci-dockerfiles/ubuntu26.04-builder-with-<library>-<version>/`. This skill walks through bumping those builders, and the Windows LibreSSL in `.ci-scripts/windows-install-libressl.ps1`, to the latest upstream releases.
 
 ## Background
 
@@ -34,7 +34,7 @@ If a new major version line appears upstream (e.g., OpenSSL 5.x) that has no exi
 
 ## Phase 1: Inventory
 
-List all `ubuntu26.04-builder-with-*` directories under `.ci-dockerfiles/` and group them by library + series. Ignore `openssl-1.1.1w`.
+List all `ubuntu26.04-builder-with-*` directories under `.ci-dockerfiles/` and group them by library + series. Ignore `openssl-1.1.1w`. Also note the `$version` in `.ci-scripts/windows-install-libressl.ps1`.
 
 ## Phase 2: Fetch upstream releases
 
@@ -50,6 +50,8 @@ For each library, find the highest version number available across all currently
 For each series (excluding OpenSSL 1.x):
 - If the upstream latest is newer than what we have, plan to **replace** the current version with the new one.
 - If upstream is not newer, no changes for that series.
+
+Include the Windows LibreSSL in the plan: it moves to the release this phase selects for the LibreSSL 4.x series.
 
 Present the plan to the user and wait for explicit confirmation before making any changes.
 
@@ -89,3 +91,20 @@ Each series update gets its own PR. The PR replaces the old builder with the new
 14. Squash-merge the PR.
 
 Existing tagged images for the old version on GHCR are left intact — they simply stop receiving updates because they are no longer in the rebuild workflow's matrix.
+
+## Windows LibreSSL
+
+`.ci-scripts/windows-install-libressl.ps1` installs a prebuilt LibreSSL in every Windows CI job that builds ponyc, and the Windows release and nightly builds link it into `pony-dep.exe`. Update it to the LibreSSL 4.x release that Phase 3 selects, in a PR of its own:
+
+1. Set `$version` to the new release.
+2. Download `libressl_v<version>_windows_x64.zip` and `libressl_v<version>_windows_ARM64.zip` from the release on `github.com/libressl/portable`. Upstream publishes no checksums for them, so hash each zip with SHA-256 and replace the two `Sha256` values.
+3. Check that each zip still has `lib/ssl.lib`, `lib/crypto.lib`, and `include/openssl/`, which the Windows builds expect.
+4. Dispatch Tier 2 on the branch. Its x86-64 and arm64 Windows jobs install the zips and run the SSL tests:
+   ```
+   gh workflow run ponyc-tier2.yml -R ponylang/ponyc --ref <branch> -f ref=<branch>
+   ```
+5. Add a release note and the `changelog - fixed` label, because the update changes what ships in `pony-dep.exe`.
+
+The Windows version and the LibreSSL 4.x builder can differ between runs of this skill. A run moves both to the same release.
+
+ponyup vendors its own LibreSSL. Its `Update vendored LibreSSL` workflow (`.github/workflows/update-libressl.yml` in `ponylang/ponyup`) rebuilds the macOS libraries and downloads the Windows ones, and its Linux release builds use the LibreSSL builder images from `ponylang/shared-docker`. ponyup doesn't have to use the same release as ponyc. In each run, check that its release still gets security fixes.
