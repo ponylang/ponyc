@@ -98,6 +98,11 @@ void symtab_free(symtab_t* symtab)
   POOL_FREE(symtab_t, symtab);
 }
 
+const char* symtab_name_without_case(const char* name, strtable_t* strtab)
+{
+  return name_without_case(name, strtab);
+}
+
 bool symtab_add(symtab_t* symtab, const char* name, ast_t* def,
   sym_status_t status, strtable_t* strtab)
 {

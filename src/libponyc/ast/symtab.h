@@ -51,6 +51,11 @@ bool symtab_replace(symtab_t* symtab, const char* name, ast_t* def);
 
 ast_t* symtab_find(symtab_t* symtab, const char* name, sym_status_t* status);
 
+/** The name that `symtab_add` uses to block other spellings of `name`: type
+ * names in upper case, other names in lower case.
+ */
+const char* symtab_name_without_case(const char* name, strtable_t* strtab);
+
 ast_t* symtab_find_case(symtab_t* symtab, const char* name,
   sym_status_t* status, strtable_t* strtab);
 

@@ -672,3 +672,91 @@ TEST_F(ScopeTest, UseConditionFalse)
   ASSERT_EQ((void*)NULL, symtab_find(file_symtab, stringtab(opt.strtab, "Foo"), NULL));
 }
 */
+
+TEST_F(ScopeTest, LocalNamedLikeThis)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    let tHis: U8 = 0";
+
+  const char* errs[] =
+    {"can't use the name 'tHis', which differs from 'this' only by case", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+TEST_F(ScopeTest, FieldNamedLikeThis)
+{
+  const char* src =
+    "class C\n"
+    "  let thiS: U8 = 0";
+
+  const char* errs[] =
+    {"can't use the name 'thiS', which differs from 'this' only by case", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+TEST_F(ScopeTest, ParamNamedLikeThis)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(tHIS: U8) => None";
+
+  const char* errs[] =
+    {"can't use the name 'tHIS', which differs from 'this' only by case", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+TEST_F(ScopeTest, MethodNamedLikeThis)
+{
+  const char* src =
+    "class C\n"
+    "  fun tHis() => None";
+
+  const char* errs[] =
+    {"can't use the name 'tHis', which differs from 'this' only by case", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
+
+TEST_F(ScopeTest, TypeNamedThis)
+{
+  // A type name isn't a case variant of the receiver.
+  const char* src =
+    "class This";
+
+  DO(test_compile(src, "scope"));
+}
+
+TEST_F(ScopeTest, NamesThatOnlyPartlyMatchThis)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    let thisx: U8 = 0\n"
+    "    let thi: U8 = 0";
+
+  DO(test_compile(src, "scope"));
+}
+
+TEST_F(ScopeTest, PrivateFieldNamedLikeThis)
+{
+  // A private name keeps its underscore, so it doesn't match this.
+  const char* src =
+    "class C\n"
+    "  let _tHis: U8 = 0";
+
+  DO(test_compile(src, "scope"));
+}
+
+TEST_F(ScopeTest, PackageAliasNamedLikeThis)
+{
+  add_module("other", "primitive P");
+
+  const char* src =
+    "use tHis = \"other\"\n"
+    "class C";
+
+  const char* errs[] =
+    {"can't use the name 'tHis', which differs from 'this' only by case", NULL};
+  DO(test_expected_errors(src, "scope", errs));
+}
