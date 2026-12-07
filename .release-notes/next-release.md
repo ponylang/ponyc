@@ -2967,3 +2967,35 @@ These now compile, and the chain's result keeps the receiver's type.
 
 An `iftype` expression whose branches give a value of the narrowed type parameter failed to type-check when you used its result as the type parameter, unless you returned it directly. With `T: Any #any`, `let y: T = iftype T <: Any #read then consume x else consume x end` was rejected with `right side must be a subtype of left side`. So were assignments, arguments and indirect returns of such expressions, and `iftype` conditions with a concrete capability such as `T <: Any box`. These now compile: inside the `iftype`, the narrowed `T` holds the same type argument as `T`.
 
+## Fix reading a field through a `tag` typed as a viewpoint
+
+A `tag` can't be read, but `ponyc` let a program read a field through one when the receiver's type was a viewpoint, such as `box->Z` with `Z` an `iso` type parameter, or `this->Foo iso` in a `box` method. Both are `tag`, so such a method could accept a `tag` to an object that another actor owns and read its fields while that actor writes them. `ponyc` now rejects such a read with `can't read a field through ...`. That includes a receiver typed by an alias to a viewpoint, such as `V[Z]` with `type V[X] is box->X`.
+
+This also rejects reading a field of an `iso` field from a `box` method, which compiled before. The same holds for a field whose type is an `iso` type parameter.
+
+Before:
+
+```pony
+class Foo
+  var v: U8 = 7
+
+class C
+  var f: Foo iso = Foo
+
+  fun box h(): U8 => f.v
+```
+
+In a `box` method, `f` is `this->Foo iso`, which is a `tag`. Read it from a `ref` method instead. Callers then need a `ref` receiver:
+
+After:
+
+```pony
+class Foo
+  var v: U8 = 7
+
+class C
+  var f: Foo iso = Foo
+
+  fun ref h(): U8 => f.v
+```
+
