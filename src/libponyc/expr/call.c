@@ -986,8 +986,70 @@ static bool method_call(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Whether the method's type `type`, a parameter's when `is_param`, still
+// fits when the receiver it was worked out for is seen through `view`.
+static bool fits_through_view(pass_opt_t* opt, deferred_reification_t* def,
+  ast_t* type, ast_t* view, bool is_param)
+{
+  ast_t* r_type = deferred_reify(def, type, opt);
+  ast_t* thistype = def->thistype;
+  def->thistype = view;
+  ast_t* v_type = deferred_reify(def, type, opt);
+  def->thistype = thistype;
+
+  bool ok = is_param ? is_subtype(r_type, v_type, NULL, opt) :
+    is_subtype(v_type, r_type, NULL, opt);
+
+  ast_free_unattached(r_type);
+  ast_free_unattached(v_type);
+  return ok;
+}
+
+// Whether the parameters the lambda takes, and the result, fit however a box
+// apply method sees the stored receiver: through the lambda's own
+// capability, which can be ref, val or box.
+static bool fits_through_box_apply(pass_opt_t* opt,
+  deferred_reification_t* def, ast_t* positional)
+{
+  if(def->thistype == NULL)
+    return true;
+
+  AST_GET_CHILDREN(def->ast, m_cap, m_id, m_typeparams, m_params, m_result);
+  token_id views[] = {TK_VAL, TK_BOX};
+  bool ok = true;
+
+  for(size_t i = 0; ok && (i < sizeof(views) / sizeof(views[0])); i++)
+  {
+    ast_t* view_cap = ast_from(def->thistype, views[i]);
+    ast_t* view = viewpoint_type(view_cap, def->thistype, opt);
+    ast_free_unattached(view_cap);
+
+    if(!fits_through_view(opt, def, m_result, view, false))
+      ok = false;
+
+    // A parameter with no argument written is a parameter of the lambda.
+    ast_t* arg = ast_child(positional);
+
+    for(ast_t* p = ast_child(m_params); ok && (p != NULL);
+      p = ast_sibling(p))
+    {
+      if(((arg == NULL) || (ast_id(arg) == TK_NONE)) &&
+        !fits_through_view(opt, def, ast_childidx(p, 1), view, true))
+        ok = false;
+
+      if(arg != NULL)
+        arg = ast_sibling(arg);
+    }
+
+    ast_free_unattached(view);
+  }
+
+  return ok;
+}
+
 static token_id partial_application_cap(pass_opt_t* opt, ast_t* ftype,
-  ast_t* receiver, ast_t* positional, bool is_constructor)
+  deferred_reification_t* method_def, ast_t* receiver, ast_t* positional,
+  bool is_constructor)
 {
   // Check if the apply method in the generated object literal can accept a box
   // receiver. If not, it must be a ref receiver. It can accept a box receiver
@@ -1003,7 +1065,9 @@ static token_id partial_application_cap(pass_opt_t* opt, ast_t* ftype,
   if(!is_constructor)
   {
     type = ast_type(receiver);
-    view_type = viewpoint_type(ast_from(type, TK_BOX), type, opt);
+    ast_t* box_cap = ast_from(type, TK_BOX);
+    view_type = viewpoint_type(box_cap, type, opt);
+    ast_free_unattached(box_cap);
     need_type = convert_cap_and_ephemeral(type, ast_id(cap), TK_NONE,
       CAPENTRY_NEED, receiver);
 
@@ -1014,6 +1078,12 @@ static token_id partial_application_cap(pass_opt_t* opt, ast_t* ftype,
     if(!ok)
       return TK_REF;
   }
+
+  // A viewpoint of `this` in the method's parameters or result means the
+  // receiver, which a box apply method reads through the lambda's own
+  // capability. If that changes those types, the apply method is ref.
+  if(!is_constructor && !fits_through_box_apply(opt, method_def, positional))
+    return TK_REF;
 
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
@@ -1212,10 +1282,6 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     ast_name(method));
   ast_t* method_ast = method_def->ast;
 
-  // The deferred reification doesn't own the underlying AST so we can free it
-  // safely.
-  deferred_reify_free(method_def);
-
   pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
     ast_id(method_ast) == TK_NEW);
 
@@ -1224,7 +1290,10 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   pony_assert(ast_id(type) == TK_FUNTYPE);
 
   if(is_typecheck_error(type))
+  {
+    deferred_reify_free(method_def);
     return false;
+  }
 
   AST_GET_CHILDREN(type, cap, type_params, target_params, result);
 
@@ -1232,8 +1301,12 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
 
   token_id apply_cap = TK_AT;
   if(!bare)
-    apply_cap = partial_application_cap(opt, type, receiver, positional,
-      ast_id(method_ast) == TK_NEW);
+    apply_cap = partial_application_cap(opt, type, method_def, receiver,
+      positional, ast_id(method_ast) == TK_NEW);
+
+  // The deferred reification doesn't own the underlying AST so we can free it
+  // safely.
+  deferred_reify_free(method_def);
 
   token_id can_error = ast_id(ast_childidx(method_ast, 6));
   const char* recv_name = module_hygienic_id(t, opt);
