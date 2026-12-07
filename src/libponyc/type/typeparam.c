@@ -1028,6 +1028,105 @@ static bool is_method(ast_t* ast)
   return (id == TK_FUN) || (id == TK_BE) || (id == TK_NEW);
 }
 
+// The first narrowing of `root` in an iftype's or guard's store, or NULL.
+static ast_t* narrowing_of(ast_t* owner, ast_t* root)
+{
+  ast_t* store = typeparam_narrowing_store(owner);
+
+  for(ast_t* n = (store != NULL) ? ast_child(store) : NULL; n != NULL;
+    n = ast_sibling(n))
+  {
+    if(typeparam_root(n) == root)
+      return n;
+  }
+
+  return NULL;
+}
+
+// The last narrowing of `root` that a method guard's clauses make before
+// `stop`, a clause of that guard, or in all of them if `stop` is NULL. An
+// `or` guard keeps its one narrowing on its first clause.
+static ast_t* guard_narrowing_of(ast_t* guard, ast_t* root, ast_t* stop)
+{
+  switch(ast_id(guard))
+  {
+    case TK_IFTYPEGUARD:
+      return (guard == stop) ? NULL : narrowing_of(guard, root);
+
+    case TK_IFTYPEGUARD_AND:
+    {
+      ast_t* found = NULL;
+
+      for(ast_t* clause = ast_child(guard);
+        (clause != NULL) && (clause != stop); clause = ast_sibling(clause))
+      {
+        ast_t* n = narrowing_of(clause, root);
+        if(n != NULL)
+          found = n;
+      }
+
+      return found;
+    }
+
+    case TK_IFTYPEGUARD_OR:
+    {
+      ast_t* first = ast_child(guard);
+      return (first == stop) ? NULL : narrowing_of(first, root);
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+ast_t* typeparam_parent(ast_t* def)
+{
+  ast_t* origin = typeparam_origin(def);
+
+  if(origin == NULL)
+    return NULL;
+
+  ast_t* root = typeparam_root(def);
+
+  if(ast_id(origin) == TK_IFTYPEGUARD)
+  {
+    ast_t* guard = origin;
+
+    if((ast_id(ast_parent(guard)) == TK_IFTYPEGUARD_AND) ||
+      (ast_id(ast_parent(guard)) == TK_IFTYPEGUARD_OR))
+      guard = ast_parent(guard);
+
+    ast_t* n = guard_narrowing_of(guard, root, origin);
+    return (n != NULL) ? n : root;
+  }
+
+  ast_t* child = origin;
+
+  for(ast_t* p = ast_parent(origin); p != NULL;
+    child = p, p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_IFTYPE) && (child == ast_childidx(p, 2)))
+    {
+      ast_t* n = narrowing_of(p, root);
+      if(n != NULL)
+        return n;
+    }
+
+    // The scope pass makes the narrowings of a method's parameters before
+    // its guard's, so only the body sees the guard.
+    if(is_method(p))
+    {
+      if(child != ast_childidx(p, 7))
+        return root;
+
+      ast_t* n = guard_narrowing_of(ast_childidx(p, 5), root, NULL);
+      return (n != NULL) ? n : root;
+    }
+  }
+
+  return root;
+}
+
 int typeparam_root_index(ast_t* typeparams, ast_t* root)
 {
   if(root == NULL)

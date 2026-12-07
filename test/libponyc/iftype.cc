@@ -6,6 +6,7 @@
 #include <type/typeparam.h>
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 
@@ -17,7 +18,11 @@
 
 
 class IftypeTest : public PassTest
-{};
+{
+protected:
+  void check_merged_trait_copy(const char* nested_param,
+    const char* nested_value);
+};
 
 
 TEST_F(IftypeTest, ThenClause_TypeConstraint)
@@ -2061,4 +2066,524 @@ TEST_F(IftypeTest, OriginOfNarrowingIsIftypeOrGuardClause)
   ASSERT_ID(TK_TYPEPARAM, g_narrowing);
   ASSERT_EQ(guards[1], typeparam_origin(g_narrowing));
   ASSERT_ID(TK_NONE, typeparam_narrowing_store(guards[2]));
+}
+
+// The single narrowing an iftype on one type parameter makes.
+static ast_t* iftype_narrowing(ast_t* iftype)
+{
+  return ast_child(ast_childidx(iftype, 3));
+}
+
+static const char* nested_narrowing_src =
+  "trait val Bar\n"
+  "  fun bar(): U8\n"
+
+  "trait val Qux\n"
+  "  fun qux(): U8\n";
+
+TEST_F(IftypeTest, NestedNarrowingParentIsOuterNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U8 =>\n"
+    "    iftype A <: Bar then\n"
+    "      iftype A <: Qux then a.qux() else a.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+  ast_t* param = ast_child(ast_childidx(method, 2));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(iftypes[0], typeparam_origin(outer));
+  ASSERT_EQ(iftypes[1], typeparam_origin(inner));
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+  ASSERT_EQ(param, typeparam_root(inner));
+  ASSERT_EQ(NULL, typeparam_parent(param));
+}
+
+TEST_F(IftypeTest, NestedNarrowingParentInTraitDefaultCopy)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A: Any val]\n"
+    "  fun f(a: A): U8 =>\n"
+    "    iftype A <: Bar then\n"
+    "      iftype A <: Qux then a.qux() else a.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "primitive P[B: Any val] is T[B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+  ASSERT_EQ(param, typeparam_root(inner));
+
+  ASSERT_STREQ("B", ast_name(ast_child(outer)));
+  ASSERT_STREQ("B", ast_name(ast_child(inner)));
+}
+
+TEST_F(IftypeTest, NestedNarrowingParentInLambda)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): {(): U8} val =>\n"
+    "    {()(a): U8 =>\n"
+    "      iftype A <: Bar then\n"
+    "        iftype A <: Qux then a.qux() else a.bar() end\n"
+    "      else\n"
+    "        0\n"
+    "      end\n"
+    "    } val\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  // The lambda's class is the only anonymous type.
+  std::vector<ast_t*> iftypes;
+  ast_t* module = ast_child(ast_child(program));
+
+  for(ast_t* entity = ast_child(module); entity != NULL;
+    entity = ast_sibling(entity))
+  {
+    ast_t* id = ast_child(entity);
+    if((ast_id(id) == TK_ID) && (ast_name(id)[0] == '$'))
+      collect_nodes(entity, TK_IFTYPE, iftypes);
+  }
+
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ast_t* lambda_class = ast_nearest(outer, TK_CLASS);
+  ASSERT_NE((ast_t*)NULL, lambda_class);
+  ast_t* lambda_param = ast_child(ast_childidx(lambda_class, 1));
+  ASSERT_ID(TK_TYPEPARAM, lambda_param);
+
+  ASSERT_EQ(lambda_param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NarrowingInGuardedMethodParentIsGuardNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar =>\n"
+    "    iftype A <: Qux then a.qux() else a.bar() end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(1u, guards.size());
+  ast_t* guard_narrowing = ast_child(ast_childidx(guards[0], 2));
+  ASSERT_ID(TK_TYPEPARAM, guard_narrowing);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+  ast_t* inner = iftype_narrowing(iftypes[0]);
+
+  ASSERT_EQ(guards[0], typeparam_origin(guard_narrowing));
+  ASSERT_EQ(param, typeparam_parent(guard_narrowing));
+  ASSERT_EQ(guard_narrowing, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NarrowingInGuardedTraitDefaultCopyParentIsGuardNarrowing)
+{
+  // The body's narrowing narrows the guard's, which is not an ancestor of the
+  // body in the tree.
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar =>\n"
+    "    iftype A <: Qux then a.qux() else a.bar() end\n"
+
+    "primitive P[B: Any val] is T[B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(1u, guards.size());
+  ast_t* guard_narrowing = ast_child(ast_childidx(guards[0], 2));
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+  ast_t* inner = iftype_narrowing(iftypes[0]);
+
+  ASSERT_STREQ("B", ast_name(ast_child(guard_narrowing)));
+  ASSERT_STREQ("B", ast_name(ast_child(inner)));
+  ASSERT_EQ(param, typeparam_parent(guard_narrowing));
+  ASSERT_EQ(guard_narrowing, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NestedNarrowingOfMethodParamParentInTraitDefault)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T\n"
+    "  fun f[X: Any val](x: X): U8 =>\n"
+    "    iftype X <: Bar then\n"
+    "      iftype X <: Qux then x.qux() else x.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "primitive P is T\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+  ast_t* param = ast_child(ast_childidx(method, 2));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, AndGuardSecondClauseParentIsFirstClauseNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar and A <: Qux =>\n"
+    "    a.bar() + a.qux()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(2u, guards.size());
+  ast_t* first = ast_child(ast_childidx(guards[0], 2));
+  ast_t* second = ast_child(ast_childidx(guards[1], 2));
+  ASSERT_ID(TK_TYPEPARAM, first);
+  ASSERT_ID(TK_TYPEPARAM, second);
+
+  ASSERT_EQ(param, typeparam_parent(first));
+  ASSERT_EQ(first, typeparam_parent(second));
+}
+
+// U passes B for both of T's parameters, so its copy of f keeps one
+// narrowing of B for the tuple condition. A trait keeps its copy of T's
+// method after the traits pass, so that copy can be inspected.
+void IftypeTest::check_merged_trait_copy(const char* nested_param,
+  const char* nested_value)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A1: Any val, A2: Any val]\n"
+    "  fun f(a: A1, b: A2): U8 =>\n"
+    "    iftype (A1, A2) <: (Bar, Bar) then\n"
+    "      iftype " + nested_param + " <: Qux then " + nested_value +
+      ".qux() else 0 end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "trait U[B: Any val] is T[B, B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "traits"));
+
+  ast_t* method = lookup_member("U", "f");
+  ASSERT_ID(TK_FUN, method);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer_store = ast_childidx(iftypes[0], 3);
+  ASSERT_EQ(1u, ast_childcount(outer_store));
+  ast_t* outer = ast_child(outer_store);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NestedNarrowingOfFirstMergedParamParentIsMergedNarrowing)
+{
+  DO(check_merged_trait_copy("A1", "a"));
+}
+
+TEST_F(IftypeTest, NestedNarrowingOfSecondMergedParamParentIsMergedNarrowing)
+{
+  DO(check_merged_trait_copy("A2", "b"));
+}
+
+TEST_F(IftypeTest, NestedNarrowingParentInTraitDefaultCopyWithSharedArg)
+{
+  // P passes B for both of T's parameters.
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A1: Any val, A2: Any val]\n"
+    "  fun f(a: A1, b: A2): U8 =>\n"
+    "    iftype A1 <: Bar then\n"
+    "      iftype A1 <: Qux then a.qux() else a.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "primitive P[B: Any val] is T[B, B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* entity = lookup_type("P");
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_STREQ("B", ast_name(ast_child(inner)));
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+// The narrowing of `param_name` in an iftype's or guard clause's store.
+static ast_t* narrowing_named(ast_t* owner, const char* param_name)
+{
+  ast_t* store = typeparam_narrowing_store(owner);
+
+  for(ast_t* n = ast_child(store); n != NULL; n = ast_sibling(n))
+  {
+    if(strcmp(ast_name(ast_child(n)), param_name) == 0)
+      return n;
+  }
+
+  return NULL;
+}
+
+TEST_F(IftypeTest, NarrowingParentIsTheOuterNarrowingOfItsOwnParam)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+    "    iftype (A, B) <: (Bar, Bar) then\n"
+    "      iftype B <: Qux then b.qux() else b.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun g[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+    "    iftype B <: Bar then\n"
+    "      iftype A <: Qux then a.qux() else 1 end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* f = lookup_member("P", "f");
+  std::vector<ast_t*> f_iftypes;
+  collect_nodes(f, TK_IFTYPE, f_iftypes);
+  ASSERT_EQ(2u, f_iftypes.size());
+  ast_t* outer_b = narrowing_named(f_iftypes[0], "B");
+  ASSERT_NE((ast_t*)NULL, outer_b);
+  ASSERT_EQ(outer_b, typeparam_parent(iftype_narrowing(f_iftypes[1])));
+
+  // The outer iftype narrows only B, so A's narrowing narrows A itself.
+  ast_t* g = lookup_member("P", "g");
+  ast_t* a_param = ast_child(ast_childidx(g, 2));
+  std::vector<ast_t*> g_iftypes;
+  collect_nodes(g, TK_IFTYPE, g_iftypes);
+  ASSERT_EQ(2u, g_iftypes.size());
+  ASSERT_EQ(a_param, typeparam_parent(iftype_narrowing(g_iftypes[1])));
+}
+
+TEST_F(IftypeTest, NarrowingInElseOrElseifParentIsTheParam)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U8 =>\n"
+    "    iftype A <: Bar then\n"
+    "      a.bar()\n"
+    "    elseif A <: Qux then\n"
+    "      a.qux()\n"
+    "    else\n"
+    "      iftype A <: Qux then a.qux() else 0 end\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* f = lookup_member("P", "f");
+  ast_t* param = ast_child(ast_childidx(f, 2));
+  std::vector<ast_t*> iftypes;
+  collect_nodes(f, TK_IFTYPE, iftypes);
+  ASSERT_EQ(3u, iftypes.size());
+
+  for(size_t i = 0; i < iftypes.size(); i++)
+    ASSERT_EQ(param, typeparam_parent(iftype_narrowing(iftypes[i])));
+}
+
+TEST_F(IftypeTest, NarrowingUnderOrGuardParentIsTheGuardNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait val Baz\n"
+    "  fun baz(): U8\n"
+
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar or A <: Qux =>\n"
+    "    iftype A <: Baz then a.baz() else 1 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(2u, guards.size());
+  ast_t* guard_narrowing = ast_child(typeparam_narrowing_store(guards[0]));
+  ASSERT_ID(TK_TYPEPARAM, guard_narrowing);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+
+  ASSERT_EQ(param, typeparam_parent(guard_narrowing));
+  ASSERT_EQ(guard_narrowing, typeparam_parent(iftype_narrowing(iftypes[0])));
+}
+
+TEST_F(IftypeTest, NarrowingUnderAndGuardParentIsTheLastClauseNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait val Baz\n"
+    "  fun baz(): U8\n"
+
+    "trait val Zed\n"
+    "  fun zed(): U8\n"
+
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar and A <: Qux and A <: Baz =>\n"
+    "    iftype A <: Zed then a.zed() else a.baz() end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(3u, guards.size());
+  ast_t* second = ast_child(typeparam_narrowing_store(guards[1]));
+  ast_t* third = ast_child(typeparam_narrowing_store(guards[2]));
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+
+  ASSERT_EQ(second, typeparam_parent(third));
+  ASSERT_EQ(third, typeparam_parent(iftype_narrowing(iftypes[0])));
+}
+
+TEST_F(IftypeTest, NarrowingInGuardedMethodDefaultArgParentIsTheParam)
+{
+  // The scope pass makes a default argument's narrowings before the guard's.
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A, y: U8 = 0): U8 => y\n"
+    "  fun f(a: A, y: U8 = iftype A <: Qux then 1 else 2 end): U8\n"
+    "    iftype A <: Bar\n"
+    "  =>\n"
+    "    y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+
+  ASSERT_EQ(param, typeparam_parent(iftype_narrowing(iftypes[0])));
 }

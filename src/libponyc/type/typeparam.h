@@ -32,6 +32,15 @@ ast_t* typeparam_narrowing_store(ast_t* ast);
 // a narrowing. An `or` guard keeps its one narrowing on its first clause.
 ast_t* typeparam_origin(ast_t* def);
 
+// The definition that a narrowing narrows, or NULL if `def` is not a
+// narrowing: the narrowing of the same type parameter that an enclosing
+// iftype's then branch makes, or that the guard of the method whose body
+// holds `def` makes (an earlier clause, for a guard clause), and otherwise
+// typeparam_root(def). A narrowing result is in the same tree as `def`. When
+// several narrowings of the same root are in scope, as in a trait copy that
+// passes one type for two parameters, the result is one of them.
+ast_t* typeparam_parent(ast_t* def);
+
 // The position in `typeparams` of the type parameter whose root is `root`, or
 // -1 if there is none.
 int typeparam_root_index(ast_t* typeparams, ast_t* root);
