@@ -1368,9 +1368,6 @@ static bool cond_narrows(ast_t* cond, const char* name)
     case TK_NOMINAL:
       return ast_name(ast_childidx(cond, 1)) == name;
 
-    case TK_TYPEPARAMREF:
-      return ast_name(ast_child(cond)) == name;
-
     case TK_TUPLETYPE:
       for(ast_t* s = ast_child(cond); s != NULL; s = ast_sibling(s))
       {
@@ -1431,30 +1428,14 @@ static bool narrowed_in_text(ast_t* at, ast_t* literal, const char* name)
 }
 
 // Replaces each name in `type` that resolves, where the literal is written,
-// to an iftype's narrowing with a reference to that narrowing, and points
-// each resolved reference to such a narrowing's parameter at the narrowing.
-// A name that an iftype or guard in the literal's own text narrows stays.
+// to an iftype's narrowing with a reference to that narrowing. A name that an
+// iftype or guard in the literal's own text narrows stays. A reference that a
+// pass already resolved, as in a trait's default method, already names the
+// narrowing in scope where it is written.
 // `type` is a copy of the type at `at` in the text of the literal `literal`.
 static void refer_to_narrowings(ast_t** astp, ast_t* at, ast_t* literal)
 {
   ast_t* ast = *astp;
-
-  if(ast_id(ast) == TK_TYPEPARAMREF)
-  {
-    // A reference that a pass already resolved, as in a trait's default
-    // method, names the narrowing in scope where the literal is written.
-    const char* name = ast_name(ast_child(ast));
-    ast_t* def = narrowed_in_text(at, literal, name) ? NULL :
-      ast_get(literal, name, NULL);
-    ast_t* origin = (def != NULL) && (ast_id(def) == TK_TYPEPARAM) ?
-      typeparam_origin(def) : NULL;
-
-    if((origin != NULL) && (ast_id(origin) == TK_IFTYPE) &&
-      (typeparam_root(def) == typeparam_root((ast_t*)ast_data(ast))))
-      ast_setdata(ast, def);
-
-    return;
-  }
 
   if(ast_id(ast) == TK_NOMINAL)
   {
