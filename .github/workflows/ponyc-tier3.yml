@@ -264,14 +264,18 @@ jobs:
           EOF
       - name: Show VM console
         # Guest kernel messages (OOM kills, panics) land here, not in the ssh steps.
-        if: ${{ failure() && env.VM_CONSOLE != '' }}
+        # cancelled() too, so a job that hits its time limit still shows them.
+        if: ${{ (failure() || cancelled()) && env.VM_CONSOLE != '' }}
         run: cat "$VM_CONSOLE"
       - name: Shutdown VM
         if: ${{ always() && hashFiles('.libs-cache-miss') == '' }}
         run: |
           pkill -f qemu-system-i386 || true
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -400,8 +404,11 @@ jobs:
         if: ${{ always() && hashFiles('.libs-cache-miss') == '' }}
         run: |
           pkill -f qemu-system-x86 || true
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -542,8 +549,11 @@ jobs:
         if: ${{ always() && hashFiles('.libs-cache-miss') == '' }}
         run: |
           pkill -f qemu-system-x86 || true
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -628,8 +638,11 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -766,7 +779,8 @@ jobs:
         run: |
           pkill -f qemu-system-x86 || true
       - name: Upload VM diagnostics
-        if: ${{ failure() && hashFiles('.libs-cache-miss') == '' }}
+        # cancelled() too, so a job that hits its time limit still uploads them.
+        if: ${{ (failure() || cancelled()) && hashFiles('.libs-cache-miss') == '' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: dragonfly-vm-diagnostics
@@ -774,8 +788,11 @@ jobs:
             ${{ runner.temp }}/vm-artifacts/*.ppm
           if-no-files-found: ignore
           retention-days: 7
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -881,8 +898,11 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -971,8 +991,11 @@ jobs:
         run: |
           nix develop --no-update-lock-file --command \
             bash .ci-scripts/nix/nix-build-and-test.sh
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}

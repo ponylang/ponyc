@@ -114,8 +114,11 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -171,8 +174,11 @@ jobs:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
         run: sh .ci-scripts/linux-coverage-smoke.sh
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -223,8 +229,11 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
       - name: Determinism smoke test
         run: python3 .ci-scripts/systematic-testing/determinism_smoke.py
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -272,8 +281,11 @@ jobs:
           cmake --build --preset debug
       - name: ThinLTO smoke test
         run: sh .ci-scripts/thin-lto-smoke.sh
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -333,8 +345,11 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -408,8 +423,11 @@ jobs:
       - name: Test with thin LTO
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto' }}
         run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(stdlib-per-package|full-programs|midbehavior-gc|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -442,8 +460,11 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --platform arm64-macos-26 --tag "$LIBS_TAG" -- cmake -DJOBS=3 -P lib/build-libs.cmake
       - name: Sanitizer Smoke Test
         run: bash .ci-scripts/macos-sanitizer-smoke.sh
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -474,8 +495,11 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --platform x86-macos-15-intel --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
       - name: Sanitizer Smoke Test
         run: bash .ci-scripts/macos-sanitizer-smoke.sh
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}

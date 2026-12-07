@@ -193,7 +193,8 @@ jobs:
         run: bash .ci-scripts/linux32/i386-libs-cache.bash build-push-main
       - name: Show VM console
         # Guest kernel messages (OOM kills, panics) land here, not in the ssh steps.
-        if: ${{ failure() && env.VM_CONSOLE != '' }}
+        # cancelled() too, so a job that hits its time limit still shows them.
+        if: ${{ (failure() || cancelled()) && env.VM_CONSOLE != '' }}
         run: cat "$VM_CONSOLE"
       - name: Shutdown VM
         if: always()
@@ -514,7 +515,8 @@ jobs:
         run: |
           pkill -f qemu-system-x86 || true
       - name: Upload VM diagnostics
-        if: failure()
+        # cancelled() too, so a job that hits its time limit still uploads them.
+        if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: dragonfly-warmer-vm-diagnostics

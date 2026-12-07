@@ -31,8 +31,9 @@ jobs:
           bash .ci-dockerfiles/x86-64-unknown-linux-arch-builder/build-and-push.bash
           image=$(docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/ponylang/ponyc-ci-x86-64-unknown-linux-arch-builder:latest)
           echo "image=${image}" >> "$GITHUB_OUTPUT"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -78,8 +79,9 @@ jobs:
           PONY_DEBUG=1 ctest --preset release -L ci-core
           PONY_DEBUG=1 ctest --preset release -L ci-weekly
           ctest --preset release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -110,8 +112,9 @@ jobs:
           bash .ci-dockerfiles/x86-64-unknown-linux-tumbleweed-builder/build-and-push.bash
           image=$(docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/ponylang/ponyc-ci-x86-64-unknown-linux-tumbleweed-builder:latest)
           echo "image=${image}" >> "$GITHUB_OUTPUT"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -157,8 +160,9 @@ jobs:
           PONY_DEBUG=1 ctest --preset release -L ci-core
           PONY_DEBUG=1 ctest --preset release -L ci-weekly
           ctest --preset release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
