@@ -120,8 +120,11 @@ jobs:
       - name: Test mutation reports with optimized codegen
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: ctest --preset windows-x86-64-debug -R '^mutation-reports$'
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -192,8 +195,11 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset windows-arm64-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -255,8 +261,11 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -320,8 +329,11 @@ jobs:
       - name: Test mutation reports with optimized codegen
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: ctest --preset armv8-debug -R '^mutation-reports$'
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -392,8 +404,11 @@ jobs:
       - name: Test pony-mutate
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -528,8 +543,11 @@ jobs:
             -w /home/pony/project \
             ${{ matrix.image }} \
             ctest --preset armv8-a-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}

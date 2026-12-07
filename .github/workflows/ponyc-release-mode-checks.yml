@@ -80,8 +80,11 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -120,8 +123,11 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -158,8 +164,11 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -224,8 +233,11 @@ jobs:
             -w /home/pony/project \
             ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016 \
             bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|inherit-programs)$'"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -288,8 +300,11 @@ jobs:
             -w /home/pony/project \
             ghcr.io/ponylang/ponyc-ci-alpine3.23-builder:20261016 \
             bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|inherit-programs)$'"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -352,8 +367,11 @@ jobs:
             -w /home/pony/project \
             ghcr.io/ponylang/ponyc-ci-alpine3.24-builder:20261016 \
             bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|inherit-programs)$'"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -398,8 +416,11 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
           ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -436,8 +457,11 @@ jobs:
           PONY_DEBUG=1 ctest --preset armv8-release -L ci-core
           PONY_DEBUG=1 ctest --preset armv8-release -L ci-weekly
           ctest --preset armv8-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -489,8 +513,11 @@ jobs:
           ctest --preset windows-x86-64-release -L ci-weekly
           Remove-Item Env:PONY_DEBUG
           ctest --preset windows-x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -539,8 +566,11 @@ jobs:
           ctest --preset windows-arm64-release -L ci-weekly
           Remove-Item Env:PONY_DEBUG
           ctest --preset windows-arm64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}

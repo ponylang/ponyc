@@ -183,9 +183,11 @@ x86-64 Linux glibc, PR jobs still show a gap: they cold-build LLVM on every run
 until the warmer fills the cache. Every other platform's remaining consumers
 either skip on a miss or cold-build without failing, so a gap there shows only
 as skipped steps or slower scheduled builds. tier2's and tier3's `Send alert on
-failure` are left as a plain `failure()` rather than gated on `schedule` like
-the stress one — an on-main skip never fails, so it stays silent, but a
-manual-run build or test failure still alerts.
+failure or cancellation` steps fire on `failure()` for any run. A job that hits
+its time limit ends cancelled, not failed, so the steps also fire on
+`cancelled()`, but only for a scheduled run. An on-main skip never fails, so it
+stays silent. A manual-run build or test failure still alerts, but a manual run
+that times out or is cancelled stays silent.
 
 ### Builder images and the VMs
 

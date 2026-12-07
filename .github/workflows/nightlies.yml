@@ -52,8 +52,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TRIPLE_VENDOR: ${{ matrix.triple-vendor }}
           TRIPLE_OS: ${{ matrix.triple-os }}
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -137,8 +138,9 @@ jobs:
           -e TRIPLE_OS=${{ matrix.triple-os }} \
           ${{ matrix.image }} \
           bash .ci-scripts/arm64-unknown-linux-nightly.bash
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -172,8 +174,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TRIPLE_VENDOR: apple
           TRIPLE_OS: darwin
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -205,8 +208,9 @@ jobs:
         env:
           CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -257,8 +261,9 @@ jobs:
         env:
           CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -309,8 +314,9 @@ jobs:
         env:
           CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
@@ -346,8 +352,9 @@ jobs:
           image-names: "nightly/ponyc-*"
           tag-selection: tagged
           cut-off: 90d
-      - name: Send alert on failure
-        if: ${{ failure() }}
+      # cancelled() too: a job that hits its time limit ends cancelled, not failed.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || cancelled() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
         with:
           api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
