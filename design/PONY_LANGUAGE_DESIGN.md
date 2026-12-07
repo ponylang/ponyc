@@ -863,3 +863,26 @@ actor Main
       env.out.print(x.size().string())
     end
 ```
+
+### Synthesized methods
+
+#### Compiler-synthesized methods follow the same name-collision rules as written methods
+
+Pony synthesizes default methods in these cases:
+
+- `create` on a declared concrete type (`class`, `actor`, `primitive`, or `struct`) that declares no constructor and no `create` member.
+- `eq` on a `primitive` with no declared or inherited `eq` member.
+- `ne` on a `primitive` with no declared or inherited `ne` member.
+- `runtime_override_defaults` on `Main` when `Main` declares no `runtime_override_defaults` member.
+- `create` unconditionally on an object literal's anonymous type, and `apply` on a lambda or lambda type that omits an explicit method name (see [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method)). An object literal or lambda with no declared or captured fields, no behaviours, and no mutating capability (`ref`, `trn`, or `iso`) is a `primitive` and also gets `eq` and `ne` under the rules above.
+
+Each synthesized method is a regular member of its type. Once the conditions above trigger synthesis, the synthesized method collides with any visible name in the same namespace that matches its name or differs from it only by case. That includes another member of the type (declared or inherited, except when the synthesized method legally overrides an inherited method), a visible file-level `use` package alias, or a parameter or local in a method declared by that type or in a field initializer of that type. Pony rejects the type rather than skipping synthesis.
+
+This follows from [Visible names in the same namespace cannot match or differ only by case](#visible-names-in-the-same-namespace-cannot-match-or-differ-only-by-case). Writing `fun eq(that: P): Bool => this is that` explicitly alongside `fun eQ(that: P): Bool => false`, `use eq = "collections"`, or a parameter `eq: U8` fails as a name collision. Skipping synthesis on a collision would violate [Visible names in the same namespace cannot match or differ only by case](#visible-names-in-the-same-namespace-cannot-match-or-differ-only-by-case) and leave the type without the default method it would otherwise have.
+
+Pony rejects `P` below because its synthesized `eq` collides with `eQ`:
+
+```pony
+primitive P
+  fun eQ(that: P): Bool => false
+```
