@@ -185,6 +185,38 @@ A partial function or constructor is declared with `?`. Behaviours and actor con
 
 Compiler-generated calls follow the same rule. A `for` loop catches errors from `next()` internally and exits to its `else` clause (see [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one)). A `for` loop calls `has_next()` without `?` outside that catch, a `with` block calls `dispose()` without `?`, and a `match` value pattern calls `eq()` without `?`. None of those methods may be partial where those constructs call them.
 
+#### Variable state in a `try` comes from the paths that reach each clause
+
+A `try` expression has a body, an optional `else` clause, and an optional `then` clause. A `try` catches errors raised in its body and runs its `else` clause (or an implicit `else` clause that produces `None` when no `else` is written). An error raised in the `else` clause runs the `then` clause and then leaves the `try`. An error raised in the `then` clause leaves the `try` directly.
+
+In the `else` clause, in the `then` clause, or after the `try`, each variable has the combined state of the control-flow paths that reach that point. A variable is consumed if it is consumed on any reaching path. A variable is unassigned for reading if it is unassigned on any reaching path. A `let` or `embed` field cannot be assigned again if it is already assigned on any reaching path.
+
+- **Entering `else`**: Paths enter the `else` clause from each error point in the body that no inner `try` catches, including errors leaving an inner `try`'s `else` or `then` clause (see [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written)). Each path carries each variable's state at that error point and the effects of any inner `then` clauses it crosses. A consume on a path that leaves the body by `return`, `break`, or `continue` does not reach `else`, unless a crossed inner `then` clause raises an error that no inner `try` catches.
+- **Entering `then`**: Paths enter the `then` clause from the end of the body, from the end of the `else` clause, from each error point in the `else` clause that no inner `try` catches, and from each `return`, `break`, or `continue` that leaves the body or the `else` clause. A path that crosses an inner `try` carries the effects of that inner `then` clause.
+- **Exiting the `try`**: After the `try`, each variable has the combined state of the paths that finish the body or the `else` clause normally and then finish the `then` clause normally. Paths that leave the `try` by `return`, `break`, `continue`, or an error carry the effects of each crossed `then` clause to their target (such as an enclosing `try`'s `else` clause, a loop's `else` clause, or the code after a loop), not to code after the `try`.
+
+Reassigning a consumed `var` local in an `else` or `then` clause is valid, including when the body consumes the local before an error point and the `else` clause assigns it a new value.
+
+In the example below, the `c` branch consumes `x` and leaves through `return 0` before reaching `a(0)?`, so `x` is not consumed in `else` and this compiles. Replacing `return 0` with `error` sends the consumed `x` to `else`, so Pony rejects `x.size()`:
+
+```pony
+class Holder
+  var keep: String val = ""
+
+  fun ref f(c: Bool, a: Array[U8]): USize =>
+    let x: String iso = recover String end
+    try
+      if c then
+        keep = consume x
+        return 0
+      end
+      a(0)?
+      0
+    else
+      x.size()
+    end
+```
+
 ### Patterns
 
 #### A value pattern is an expression
