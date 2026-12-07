@@ -312,7 +312,7 @@ jobs:
     # undefined behavior the checks then catch.
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
@@ -360,10 +360,51 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
+  # Builds ponyc with GCC for 32-bit x86 in an i386 Alpine container, with the
+  # i686 LLVM libs that the tier 3 i386 VM builds; see
+  # .ci-scripts/linux32/i386-gcc-build.bash. It never builds LLVM: on a libs
+  # cache miss, the build step is skipped.
+  i386_gcc:
+    needs: [check-for-changes, systematic_testing_tests, thin_lto_smoke]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+
+    name: i386 Linux musl GCC build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ needs.check-for-changes.outputs.sha }}
+          persist-credentials: false
+      - name: Restore libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+        run: bash .ci-scripts/linux32/i386-gcc-build.bash restore
+      - name: Build ponyc with GCC for 32-bit x86
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: bash .ci-scripts/linux32/i386-gcc-build.bash full
+      # cancelled() too: a job that hits its time limit ends cancelled, not
+      # failed. Only a scheduled run alerts on a cancel, because whoever
+      # dispatched a run may have cancelled it on purpose.
+      - name: Send alert on failure or cancellation
+        if: ${{ failure() || (cancelled() && github.event_name == 'schedule') }}
+        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
+        with:
+          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
+          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
+          organization-url: 'https://ponylang.zulipchat.com/'
+          to: notifications
+          type: stream
+          topic: ${{ github.repository }} scheduled job failure
+          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
+
   # == Wave 5 =================================================================
 
   with_sanitizers:
-    needs: [check-for-changes, always_assert]
+    needs: [check-for-changes, always_assert, i386_gcc]
     if: >-
       !cancelled() &&
       needs.check-for-changes.outputs.has-changes == 'true'
@@ -441,7 +482,7 @@ jobs:
   # == Wave 6 =================================================================
 
   arm64_macos_with_sanitizers:
-    needs: [check-for-changes, always_assert, with_sanitizers]
+    needs: [check-for-changes, always_assert, i386_gcc, with_sanitizers]
     if: >-
       !cancelled() &&
       needs.check-for-changes.outputs.has-changes == 'true'
@@ -476,7 +517,7 @@ jobs:
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
   x86_64_macos_with_sanitizers:
-    needs: [check-for-changes, always_assert, with_sanitizers]
+    needs: [check-for-changes, always_assert, i386_gcc, with_sanitizers]
     if: >-
       !cancelled() &&
       needs.check-for-changes.outputs.has-changes == 'true'

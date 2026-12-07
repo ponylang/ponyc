@@ -79,8 +79,8 @@ reports `i686` while the x86_64 runner that checks for its package reports
 `x86_64`. `package-name`, `exists`, and `promote_libs_cache.py` take `--arch`;
 `pull` and `push` run in the VM and don't accept it. The host-side i386 steps go
 through `.ci-scripts/linux32/i386-libs-cache.bash` (`exists-main`,
-`exists-branch`, `promote`), which supplies the label, derived from
-`ALPINE_BRANCH` in `i386-alpine.env`, and `--arch i686`.
+`exists-branch`, `promote`), which supplies the label, `LIBS_PLATFORM` in
+`i386-alpine.env`, and `--arch i686`.
 
 Changing an ISA's canonical spelling — or any part of the package-name shape —
 renames the package. The old-named main-cache artifacts are then orphaned, and
@@ -189,6 +189,14 @@ its time limit ends cancelled, not failed, so the steps also fire on
 stays silent. A manual-run build or test failure still alerts, but a manual run
 that times out or is cancelled stays silent.
 
+The weekly checks' `i386_gcc` job never builds LLVM, on main or off it. It
+restores the i686 libs that the i386 VM builds and pushes
+(`alpine<release>-i686`) with `--require-cache-hit --skip-on-miss
+--branch-cache`, so no i686 LLVM built outside that VM reaches either cache. On
+a miss its build step is skipped. A dispatch of a branch that changes the libs
+inputs gets a miss unless a run that pushes the branch cache for that libs tag,
+such as a tier3 dispatch of the branch, ran first.
+
 ### Builder images and the VMs
 
 The container-platform name is derived from the builder image reference by
@@ -199,8 +207,9 @@ convention changes.
 
 The VMs have no builder image, so they use explicit per-version labels
 (`freebsd-15.1`, `openbsd-7.9`, `dragonfly-6.4.2`, `alpine3.24`). The warmer
-boots those VMs to build and push; the `ponyc-tier3.yml` VM jobs pull. Each
-threads `GITHUB_TOKEN` into the VM over ssh, like every other consumer.
+boots those VMs to build and push; the `ponyc-tier3.yml` VM jobs pull, and each
+threads `GITHUB_TOKEN` into the VM over ssh, like every other consumer. The
+weekly checks' `i386_gcc` job also pulls the i386 libs, from a container.
 
 VM provisioning is shared, not duplicated: both workflows call
 `.ci-scripts/bsd/{freebsd,openbsd,dragonfly}-provision.bash` or
@@ -311,11 +320,11 @@ once and reuses it on later runs instead of cold-building every time, and so tha
 the warmer can promote that build into the main cache after merge rather than
 rebuilding.
 
-**Writers**: PR jobs (`pr_libs_cache.py`, non-fork only) and the weekly consumer
-(`resolve_libs_cache.py --branch-cache`) always push it. tier2, tier3, and stress
-push it too, but only off main — a manual `workflow_dispatch` of a branch. Those
-workflows have no `pull_request` trigger, so the pusher is always
-repo-authorized.
+**Writers**: PR jobs (`pr_libs_cache.py`, non-fork only) and the weekly checks'
+jobs (`resolve_libs_cache.py --branch-cache`), except `i386_gcc`, always push it.
+tier2, tier3, and stress push it too, but only off main — a manual
+`workflow_dispatch` of a branch. Those workflows have no `pull_request` trigger,
+so the pusher is always repo-authorized.
 
 The warmer **reads** the branch cache, in order to promote, but never pushes a
 branch package. Promotion writes only the main cache, which keeps the warmer the

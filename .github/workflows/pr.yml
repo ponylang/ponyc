@@ -146,6 +146,21 @@ jobs:
       - name: Compile udp-swarm stress engine
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b udp-swarm -o build/debug test/rt-stress/udp-swarm/
 
+  # Builds the runtime with GCC for 32-bit x86 in an i386 Alpine container; see
+  # .ci-scripts/linux32/i386-gcc-build.bash.
+  ponyc-i386-gcc-runtime:
+    needs: changes
+    if: needs.changes.outputs.ponyc == 'true'
+    runs-on: ubuntu-latest
+    name: 'ponyc: i386 GCC runtime'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build the runtime with GCC for 32-bit x86
+        run: bash .ci-scripts/linux32/i386-gcc-build.bash runtime
+
   # ----- pony-compiler suite -----
 
   pony-compiler-linux:
