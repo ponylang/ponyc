@@ -559,12 +559,34 @@ bool verify_special_methods(pass_opt_t* opt, ast_t* ast)
     verify_any_final(opt, ast);
 }
 
+bool verify_specialization_has_default(pass_opt_t* opt, ast_t* ast)
+{
+  // A specialization needs a default for the type arguments its guard excludes.
+  // The traits pass puts a specialization and a default it inherits from a
+  // trait into one group. A trait or interface can declare a specialization
+  // whose default another trait provides, so only a concrete type needs one.
+  token_id entity_id = ast_id(opt->check.frame->type);
+
+  if((ast_id(ast_childidx(ast, 5)) == TK_NONE) ||
+    (ast_id(ast_parent(ast)) == TK_METHODGROUP) ||
+    (entity_id == TK_TRAIT) || (entity_id == TK_INTERFACE))
+    return true;
+
+  ast_error(opt->check.errors, ast,
+    "'%s' has an iftype specialization but no default method (without a "
+    "guard)", ast_name(ast_childidx(ast, 1)));
+  return false;
+}
+
 bool verify_fun(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_BE) || (ast_id(ast) == TK_FUN) ||
     (ast_id(ast) == TK_NEW));
   AST_GET_CHILDREN(ast, cap, id, typeparams, params, type, guard, can_error,
     body);
+
+  if(!verify_specialization_has_default(opt, ast))
+    return false;
 
   // Run checks tailored to specific kinds of methods, if any apply.
   if(!verify_special_methods(opt, ast) ||

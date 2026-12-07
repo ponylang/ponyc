@@ -1077,6 +1077,7 @@ ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
   {
     size_t before = errors_get_count(options->check.errors);
     verify_special_methods(options, *astp);
+    verify_specialization_has_default(options, *astp);
     note_provided_errors(options->check.frame->type, *astp, before, options);
 
     // Verify also records on each expression of the body whether it can
