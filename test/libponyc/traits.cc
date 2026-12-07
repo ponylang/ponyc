@@ -2056,3 +2056,443 @@ TEST_F(TraitsTest, MachineWordThisAsValueInProvidedMethod)
   ASSERT_STREQ("U8", type_name(ast_child(is)));
 }
 
+TEST_F(TraitsTest, InheritedMethodCaseClashWithLetField)
+{
+  const char* src =
+    "trait T\n"
+    "  fun foo(): U8 => 1\n"
+
+    "class C is T\n"
+    "  let fOo: U8 = 2";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodCaseClashWithVarField)
+{
+  const char* src =
+    "trait T\n"
+    "  fun foo(): U8 => 1\n"
+
+    "class C is T\n"
+    "  var fOo: U8 = 2";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodCaseClashWithEmbedField)
+{
+  const char* src =
+    "class Inner\n"
+    "trait T\n"
+    "  fun foo(): U8 => 1\n"
+
+    "class C is T\n"
+    "  embed fOo: Inner = Inner";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodExactClashWithUseAlias)
+{
+  add_module("other",
+    "trait T\n"
+    "  fun foo(): U8 => 1");
+
+  const char* src =
+    "use foo = \"other\"\n"
+    "class C is foo.T";
+
+  const char* errs[] = {
+    "provided method 'foo' clashes with package alias",
+    NULL
+  };
+  const char* frame0[] = {
+    "package alias is defined here",
+    "method is defined here",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedMethodCaseClashWithUseAlias)
+{
+  add_module("other",
+    "trait T\n"
+    "  fun foo(): U8 => 1");
+
+  const char* src =
+    "use fOo = \"other\"\n"
+    "class C is fOo.T";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  const char* frame0[] = {
+    "package alias is defined here",
+    "clashing method is defined here",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, ObjectLiteralInheritedMethodClashWithUseAlias)
+{
+  add_module("other",
+    "trait T\n"
+    "  fun foo(): U8 => 1");
+
+  const char* src =
+    "use foo = \"other\"\n"
+    "primitive P\n"
+    "  fun make(): foo.T =>\n"
+    "    object is foo.T end";
+
+  const char* errs[] = {
+    "provided method 'foo' clashes with package alias",
+    NULL
+  };
+  const char* frame0[] = {
+    "package alias is defined here",
+    "method is defined here",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedMethodUseAliasWithPrecedingUsesFindsMatchingAlias)
+{
+  add_module("unrelated", "primitive U");
+  add_module("other",
+    "trait T\n"
+    "  fun foo(): U8 => 1");
+
+  const char* src =
+    "use u = \"unrelated\"\n"
+    "use \"other\"\n"
+    "use bar = \"other\"\n"
+    "use fOo = \"other\"\n"
+    "class C is bar.T";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  const char* frame0[] = {
+    "package alias is defined here",
+    "clashing method is defined here",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedMethodWithNonClashingUseAliasCompiles)
+{
+  add_module("helper", "primitive H");
+  add_module("t1",
+    "use foo = \"helper\"\n"
+    "trait T1\n"
+    "  fun bar(): U8 => 1");
+  add_module("t2",
+    "trait T2\n"
+    "  fun foo(): U8 => 2");
+
+  const char* src =
+    "use a = \"t1\"\n"
+    "use b = \"t2\"\n"
+    "class C is (a.T1 & b.T2)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, InheritedMethodCaseClashWithLocalMethodGroup)
+{
+  const char* src =
+    "trait T\n"
+    "  fun foo(): U8 => 1\n"
+
+    "class C[A: Any val] is T\n"
+    "  fun fOo(): U8 => 2\n"
+    "  fun fOo(): U8 iftype A <: U8 => 3";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodGroupExactClashWithField)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo(): U8 => 1\n"
+    "  fun foo(): U8 iftype A <: U8 => 2\n"
+
+    "class C is T[U8]\n"
+    "  let foo: U8 = 3";
+
+  const char* errs[] = {
+    "provided method 'foo' clashes with field",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodGroupCaseClashWithLetField)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo(): U8 => 1\n"
+    "  fun foo(): U8 iftype A <: U8 => 2\n"
+
+    "class C is T[U8]\n"
+    "  let fOo: U8 = 3";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodGroupCaseClashWithVarField)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo(): U8 => 1\n"
+    "  fun foo(): U8 iftype A <: U8 => 2\n"
+
+    "class C is T[U8]\n"
+    "  var fOo: U8 = 3";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodGroupCaseClashWithEmbedField)
+{
+  const char* src =
+    "class Inner\n"
+    "trait T[A: Any val]\n"
+    "  fun foo(): U8 => 1\n"
+    "  fun foo(): U8 iftype A <: U8 => 2\n"
+
+    "class C is T[U8]\n"
+    "  embed fOo: Inner = Inner";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodGroupCaseClashWithMethod)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo(): U8 => 1\n"
+    "  fun foo(): U8 iftype A <: U8 => 2\n"
+
+    "class C is T[U8]\n"
+    "  fun fOo(): U8 => 3";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodGroupExactClashWithUseAlias)
+{
+  add_module("other",
+    "trait T[A: Any val]\n"
+    "  fun foo(): U8 => 1\n"
+    "  fun foo(): U8 iftype A <: U8 => 2");
+
+  const char* src =
+    "use foo = \"other\"\n"
+    "class C is foo.T[U8]";
+
+  const char* errs[] = {
+    "provided method 'foo' clashes with package alias",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMethodGroupCaseClashWithUseAlias)
+{
+  add_module("other",
+    "trait T[A: Any val]\n"
+    "  fun foo(): U8 => 1\n"
+    "  fun foo(): U8 iftype A <: U8 => 2");
+
+  const char* src =
+    "use fOo = \"other\"\n"
+    "class C is fOo.T[U8]";
+
+  const char* errs[] = {
+    "provided method 'foo' differs only in case from 'fOo'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedBehaviourMethodGroupRejectedOnClass)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  be foo() => None\n"
+    "  be foo() iftype A <: U8 => None\n"
+
+    "class C is T[U8]";
+
+  const char* errs[] = {
+    "cannot add a behaviour (foo) to a class",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedBehaviourMethodGroupRejectedOnPrimitive)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  be foo() => None\n"
+    "  be foo() iftype A <: U8 => None\n"
+
+    "primitive P is T[U8]";
+
+  const char* errs[] = {
+    "cannot add a behaviour (foo) to a primitive",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedBehaviourMethodGroupRejectedOnStruct)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  be foo() => None\n"
+    "  be foo() iftype A <: U8 => None\n"
+
+    "struct S is T[U8]";
+
+  const char* errs[] = {
+    "cannot add a behaviour (foo) to a struct",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedBehaviourMethodGroupWithLocalFunRejectedOnClass)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  be foo() => None\n"
+    "  be foo() iftype A <: U8 => None\n"
+
+    "class C[A: Any val] is T[A]\n"
+    "  fun foo() => None";
+
+  const char* errs[] = {
+    "cannot add a behaviour (foo) to a class",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedDefaultBehaviourWithGuardedFunRejectedOnClass)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun foo() iftype A <: U8 => None\n"
+
+    "trait T2[A: Any val]\n"
+    "  be foo() => None\n"
+
+    "class C[A: Any val] is (T1[A] & T2[A])";
+
+  const char* errs[] = {
+    "cannot add a behaviour (foo) to a class",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMixedFunAndBehaviourMethodGroupRejectedOnClass)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo() => None\n"
+
+    "trait U[A: Any val] is T[A]\n"
+    "  be foo() iftype A <: U8 => None\n"
+
+    "class C[A: Any val] is U[A]";
+
+  const char* errs[] = {
+    "cannot add a behaviour (foo) to a class",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedMixedFunAndBehaviourGroupWithLocalFunRejected)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo() => None\n"
+
+    "trait U[A: Any val] is T[A]\n"
+    "  be foo() iftype A <: U8 => None\n"
+
+    "class C[A: Any val] is U[A]\n"
+    "  fun foo() => None";
+
+  const char* errs[] = {
+    "cannot add a behaviour (foo) to a class",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, ActorInheritingBehaviourMethodGroupCompiles)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  be foo() => None\n"
+    "  be foo() iftype A <: U8 => None\n"
+
+    "actor A1 is T[U8]\n"
+
+    "actor A2[A: Any val] is T[A]\n"
+    "  be foo() => None";
+
+  TEST_COMPILE(src);
+}
+

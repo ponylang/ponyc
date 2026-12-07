@@ -753,72 +753,115 @@ static ast_t* find_method(ast_t* entity, const char* name)
 }
 
 
-// Add a new method to the given entity, based on the specified method from
-// the specified type.
-// The trait_ref is the entry in the provides list that causes this
-// method inclusion. Needed for error reporting.
-// The basis_method is the reified method in the trait to add.
-// The adjective parameter is used for error reporting and should be "provided"
-// or similar.
-// Return the newly added method or NULL on error.
-static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
-  const char* adjective, pass_opt_t* opt)
+static bool check_behaviour_allowed(ast_t* entity, ast_t* trait_ref,
+  ast_t* basis_method, const char* name, pass_opt_t* opt)
 {
-  pony_assert(entity != NULL);
-  pony_assert(trait_ref != NULL);
-  pony_assert(basis_method != NULL);
-  pony_assert(adjective != NULL);
+  if(ast_id(basis_method) != TK_BE)
+    return true;
 
-  const char* name = ast_name(ast_childidx(basis_method, 1));
-
-  // Check behaviour compatibility.
-  if(ast_id(basis_method) == TK_BE)
+  switch(ast_id(entity))
   {
-    switch(ast_id(entity))
-    {
-      case TK_PRIMITIVE:
-        ast_error(opt->check.errors, trait_ref,
-          "cannot add a behaviour (%s) to a primitive", name);
-        return NULL;
+    case TK_PRIMITIVE:
+      ast_error(opt->check.errors, trait_ref,
+        "cannot add a behaviour (%s) to a primitive", name);
+      return false;
 
-      case TK_STRUCT:
-        ast_error(opt->check.errors, trait_ref,
-          "cannot add a behaviour (%s) to a struct", name);
-        return NULL;
+    case TK_STRUCT:
+      ast_error(opt->check.errors, trait_ref,
+        "cannot add a behaviour (%s) to a struct", name);
+      return false;
 
-      case TK_CLASS:
-        ast_error(opt->check.errors, trait_ref,
-          "cannot add a behaviour (%s) to a class", name);
-        return NULL;
+    case TK_CLASS:
+      ast_error(opt->check.errors, trait_ref,
+        "cannot add a behaviour (%s) to a class", name);
+      return false;
 
-      default:
-        break;
-    }
+    default:
+      return true;
+  }
+}
+
+
+static ast_t* find_use_alias(ast_t* entity, const char* name, ast_t* module,
+  pass_opt_t* opt)
+{
+  ast_t* file = ast_nearest(entity, TK_FILE);
+
+  if(file == NULL)
+    return NULL;
+
+  const char* folded = symtab_name_without_case(name, opt->strtab);
+
+  for(ast_t* p = ast_child(file); p != NULL; p = ast_sibling(p))
+  {
+    if((ast_id(p) != TK_USE) || ((ast_t*)ast_data(p) != module))
+      continue;
+
+    ast_t* alias = ast_child(p);
+
+    if((ast_id(alias) == TK_ID) &&
+      (symtab_name_without_case(ast_name(alias), opt->strtab) == folded))
+      return alias;
   }
 
-  // Check for existing method of the same name.
+  return NULL;
+}
+
+
+static bool check_add_method(ast_t* entity, ast_t* trait_ref,
+  ast_t* basis_method, const char* name, pass_opt_t* opt)
+{
+  if(!check_behaviour_allowed(entity, trait_ref, basis_method, name, opt))
+    return false;
+
   ast_t* existing = ast_get(entity, name, NULL);
 
   if(existing != NULL)
   {
-    // Should already have checked for methods.
-    token_id variety = ast_id(existing);
-    (void)variety;
-    pony_assert((variety == TK_FVAR) || (variety == TK_FLET) || (variety == TK_EMBED));
+    switch(ast_id(existing))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+        ast_error(opt->check.errors, trait_ref,
+          "provided method '%s' clashes with field", name);
+        ast_error_continue(opt->check.errors, basis_method,
+          "method is defined here");
+        return false;
 
-    ast_error(opt->check.errors, trait_ref,
-      "%s method '%s' clashes with field", adjective, name);
-    ast_error_continue(opt->check.errors, basis_method,
-      "method is defined here");
-    return NULL;
+      case TK_MODULE:
+      {
+        ast_t* alias = find_use_alias(entity, name, existing, opt);
+        pony_assert(alias != NULL);
+
+        ast_error(opt->check.errors, trait_ref,
+          "provided method '%s' clashes with package alias", name);
+
+        if(alias != NULL)
+          ast_error_continue(opt->check.errors, alias,
+            "package alias is defined here");
+
+        ast_error_continue(opt->check.errors, basis_method,
+          "method is defined here");
+        return false;
+      }
+
+      default:
+        pony_assert(0);
+        ast_error(opt->check.errors, trait_ref,
+          "provided method '%s' clashes with existing declaration", name);
+        ast_error_continue(opt->check.errors, basis_method,
+          "method is defined here");
+        return false;
+    }
   }
 
-  // Check for clash with existing method.
   ast_t* case_clash = ast_get_case(entity, name, NULL, opt->strtab);
 
   if(case_clash != NULL)
   {
     const char* clash_name = "";
+    ast_t* alias = NULL;
 
     switch(ast_id(case_clash))
     {
@@ -832,10 +875,16 @@ static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
         clash_name = ast_name(ast_childidx(ast_child(case_clash), 1));
         break;
 
-      case TK_LET:
-      case TK_VAR:
+      case TK_FLET:
+      case TK_FVAR:
       case TK_EMBED:
         clash_name = ast_name(ast_child(case_clash));
+        break;
+
+      case TK_MODULE:
+        alias = find_use_alias(entity, name, case_clash, opt);
+        pony_assert(alias != NULL);
+        clash_name = (alias != NULL) ? ast_name(alias) : name;
         break;
 
       default:
@@ -844,12 +893,39 @@ static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
     }
 
     ast_error(opt->check.errors, trait_ref,
-      "%s method '%s' differs only in case from '%s'",
-      adjective, name, clash_name);
+      "provided method '%s' differs only in case from '%s'",
+      name, clash_name);
+
+    if(alias != NULL)
+      ast_error_continue(opt->check.errors, alias,
+        "package alias is defined here");
+
     ast_error_continue(opt->check.errors, basis_method,
       "clashing method is defined here");
-    return NULL;
+    return false;
   }
+
+  return true;
+}
+
+
+// Add a new method to the given entity, based on the specified method from
+// the specified type.
+// The trait_ref is the entry in the provides list that causes this
+// method inclusion. Needed for error reporting.
+// The basis_method is the reified method in the trait to add.
+// Return the newly added method or NULL on error.
+static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
+  pass_opt_t* opt)
+{
+  pony_assert(entity != NULL);
+  pony_assert(trait_ref != NULL);
+  pony_assert(basis_method != NULL);
+
+  const char* name = ast_name(ast_childidx(basis_method, 1));
+
+  if(!check_add_method(entity, trait_ref, basis_method, name, opt))
+    return NULL;
 
   AST_GET_CHILDREN(basis_method, cap, id, typeparams, params, result,
     guard, can_error, body, doc);
@@ -863,7 +939,9 @@ static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
   }
 
   ast_t* local = ast_append(ast_childidx(entity, 4), basis_method);
-  ast_set(entity, name, local, SYM_DEFINED, false, opt->strtab);
+  bool set = ast_set(entity, name, local, SYM_DEFINED, false, opt->strtab);
+  (void)set;
+  pony_assert(set);
   ast_t* body_donor = (ast_t*)ast_data(basis_method);
   method_t* info = attach_method_t(local);
   info->written_in = body_donor;
@@ -1339,6 +1417,15 @@ static bool add_method_from_trait(ast_t* entity, ast_t* method,
     ast_t* group = ast_from(method, TK_METHODGROUP);
     ast_append(group, method);
     bool ok = add_methodgroup_from_trait(entity, group, trait_ref, opt);
+
+    if(!ok && (ast_parent(group) == NULL))
+    {
+      // Pop method before freeing group; our caller owns unattached method.
+      ast_pop(group);
+      ast_free_unattached(group);
+      return false;
+    }
+
     pony_assert(ast_parent(group) != NULL);
     return ok;
   }
@@ -1351,7 +1438,7 @@ static bool add_method_from_trait(ast_t* entity, ast_t* method,
     return merge_inherited_method(entity, existing, method, trait_ref, opt);
   }
 
-  ast_t* local = add_method(entity, trait_ref, method, "provided", opt);
+  ast_t* local = add_method(entity, trait_ref, method, opt);
 
   if(local == NULL)
     return false;
@@ -1387,10 +1474,22 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
   }
 
 
+  for(ast_t* m = default_method; m != NULL; m = ast_sibling(m))
+  {
+    if(!check_behaviour_allowed(entity, trait_ref, m, method_name, opt))
+      return false;
+  }
+
   if(existing == NULL)
   {
+    if(!check_add_method(entity, trait_ref, default_method, method_name, opt))
+      return false;
+
     ast_append(ast_childidx(entity, 4), group);
-    ast_set(entity, method_name, group, SYM_DEFINED, false, opt->strtab);
+    bool set = ast_set(entity, method_name, group, SYM_DEFINED, false,
+      opt->strtab);
+    (void)set;
+    pony_assert(set);
   }
   else
   {
