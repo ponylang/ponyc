@@ -3032,3 +3032,7 @@ Some programs that compiled before are now rejected. If a trait's method is abst
 
 Two kinds of valid program failed with a syntax error that pointed at correct code. A lambda inside an `iftype` body that captured a value whose type parameter had a capability set in its constraint, such as `T: A #share`, failed with `a capability set can only appear in a type constraint`. A partial application of a method whose parameter or return type is a type alias with a capability, such as `this~g()` where `g` takes `x: Id[A] val`, failed with `a type cannot be only a capability`. In both, `ponyc` checked a type it had built itself as if you had written it. Both now compile.
 
+## Fix partial application of methods with `this->` parameter or result types
+
+Partial application of a method whose parameter or result type is a viewpoint of `this`, such as `fun box g(x: this->A box)`, failed when the receiver was a `ref` or a `box`. `c~g()` was rejected with `argument not assignable to parameter`, even though calling `c.g(a)` directly compiled. These now compile. In these cases the lambda that the partial application gives has a `ref` apply method. Where the viewpoint can't change the type, as with `this->A` when `A` is a `val` type, or with a `val` receiver, it still has a `box` apply method.
+
