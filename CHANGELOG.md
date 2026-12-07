@@ -203,6 +203,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Link `pony-dep` on Windows against a supported LibreSSL ([PR #7274](https://github.com/ponylang/ponyc/pull/7274))
 - Fix a compiler crash on `addressof` through `this` in a `box` method ([PR #7284](https://github.com/ponylang/ponyc/pull/7284))
 - Fix mixed-case FFI calls breaking later case-differing FFI calls ([PR #7289](https://github.com/ponylang/ponyc/pull/7289))
+- Fix compiler crashes and dropped methods on inherited trait method clashes ([PR #7292](https://github.com/ponylang/ponyc/pull/7292))
 
 ### Added
 
