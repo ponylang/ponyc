@@ -192,6 +192,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crashes on method chaining with `iso` and `trn` receivers ([PR #7162](https://github.com/ponylang/ponyc/pull/7162))
 - Fix `iftype` expressions that narrow a type parameter's capabilities ([PR #7168](https://github.com/ponylang/ponyc/pull/7168))
 - Fix reading a field through a `tag` typed as a viewpoint ([PR #7151](https://github.com/ponylang/ponyc/pull/7151))
+- Fix a single `iftype` specialization ignoring its guard ([PR #7249](https://github.com/ponylang/ponyc/pull/7249))
 
 ### Added
 
