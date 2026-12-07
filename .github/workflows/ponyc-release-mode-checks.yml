@@ -11,7 +11,10 @@ on:
     - cron: "0 2 * * 2,4,6"
 
 concurrency:
-  group: ponyc-release-mode-checks-${{ github.ref }}
+  # Key on the workflow ref and the ref under test: dispatches that test
+  # different refs don't cancel each other, and a run of another branch's
+  # workflow file doesn't cancel the scheduled run.
+  group: ponyc-release-mode-checks-${{ github.ref }}:${{ inputs.ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
