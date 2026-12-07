@@ -5534,3 +5534,68 @@ TEST_F(BadPonyTest, BadDefaultArgOnUnionReceiverCalledTwiceIsTheOnlyError)
 
   TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
 }
+
+TEST_F(BadPonyTest, AddressOfBehaviourOnThisInBoxMethod)
+{
+  // In a box method, `this` has a type that views through `this`.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    g()\n"
+
+    "  be f() => None\n"
+
+    "  fun g() =>\n"
+    "    @foo(addressof this.f)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodOnUnionFieldInBoxMethod)
+{
+  // Each member of the field's type views through `this`.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class X\n"
+    "  fun h() => None\n"
+
+    "class Y\n"
+    "  fun h() => None\n"
+
+    "actor Main\n"
+    "  var x: (X | Y) = X\n"
+
+    "  new create(env: Env) =>\n"
+    "    g()\n"
+
+    "  fun g() =>\n"
+    "    @foo(addressof this.x.h)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodOnIntersectionFieldInBoxMethod)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "interface I\n"
+    "  fun h()\n"
+
+    "class X\n"
+    "  fun h() => None\n"
+
+    "actor Main\n"
+    "  var x: (I & X) = X\n"
+
+    "  new create(env: Env) =>\n"
+    "    g()\n"
+
+    "  fun g() =>\n"
+    "    @foo(addressof this.x.h)";
+
+  TEST_COMPILE(src);
+}
