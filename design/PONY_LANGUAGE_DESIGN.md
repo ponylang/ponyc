@@ -174,6 +174,20 @@ A jump (`return`, `break`, `continue`, or `error`) transfers control without pro
 
 Where Pony expects a value of a given type, any expression that produces a value of that type is valid. Pony does not restrict conditions, operands, arguments, or other value positions to a separate subset of expressions (`ifdef` conditions are compile-time flag expressions, not value expressions). For example, an `if`, `while`, `repeat`, or `match` guard condition accepts any expression of type `Bool`, including a sequence or a branch that jumps on one path and produces a `Bool` on another.
 
+#### Variable state follows statically reachable control-flow paths
+
+At every program point, Pony tracks three static facts about local variables, parameters, `this`, and fields:
+
+- **Definite assignment**: Code can read a local variable or field, consume it, or use its previous value in an assignment (`let old = (x = new_val)`) only if every statically reachable path to that point assigns it. Every statically reachable path to the end of a scope must assign every `var` local declared in that scope without an initializer. Every statically reachable path that returns from a constructor (by reaching its end or executing `return`) must assign every field.
+- **Consume state**: A local variable, parameter, `this`, or `var` field is consumed if any statically reachable path to that point consumes it without reassigning it. While it is consumed, code cannot read it, consume it again, or use its previous value in an assignment.
+- **Single assignment of `let` and `embed` fields**: Code cannot assign a `let` or `embed` field again if any statically reachable path to that point assigns it.
+
+Where statically reachable paths merge, Pony combines their variable states. A local variable or field is definitely assigned only if every merging path assigns it. A local variable, parameter, `this`, or `var` field is consumed if any merging path leaves it consumed. Code cannot assign a `let` or `embed` field again if any merging path assigns it.
+
+Pony determines statically reachable paths from control-flow structure and static `match` exhaustiveness, never from expression values. Pony does not eliminate branches from constant conditions, value comparisons, or `match` guards (such as `if true`, `if false`, `x == 0`, or `| let n: U64 if true =>`). A path that jumps (`return`, `break`, `continue`, or `error`) or raises an error (`?` or `as`) does not continue past that jump or error point. Instead, that path carries its jump-point or error-point state and the effects of any crossed `try ... then` or `with` disposal clauses to its target. If every statically reachable path through an expression jumps away, code after that expression is unreachable. For `ifdef`, every branch other than a `compile_error` branch stays reachable to preserve platform-independent checking (see [Type checking is platform-independent](#type-checking-is-platform-independent)). For `iftype`, every branch stays reachable so Pony checks generic code once against its type parameter constraints.
+
+Tracking statically reachable paths for variable state never narrows the static type of any variable or type parameter (see [Pony does not have flow typing](#pony-does-not-have-flow-typing)).
+
 ### Loops
 
 #### `break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause
@@ -783,7 +797,7 @@ primitive Q
 
 Inside a `while` or `repeat` condition, a conditional `break` or `continue` is valid and targets that construct, whether it is at the top level of a method or nested inside another loop construct. An unconditional `break` or `continue` directly as the condition is rejected because it produces no value (not `Bool`). Any outer variable consumed in the condition must be reassigned before the condition ends and before any `break` or `continue`. A valueless `break` enters the `else` clause with every variable in its jump-point definedness and consume state (not the end-of-condition state), and code after the construct gets the state that exits the `else` clause. A `break` with a value skips `else`, leaves every variable in its jump-point state for code after the construct, contributes to that construct's type, and uses that construct's expected type for contextual type inference. A `continue` returns to the start of the condition with the jump-point state and no carried body value.
 
-This follows from [Jumps produce no value](#jumps-produce-no-value), [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), and [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one). Treating the condition as belonging to an enclosing loop construct would violate the first Loops principle above by misdirecting jumps or rejecting them at the top level.
+This follows from [Jumps produce no value](#jumps-produce-no-value), [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), and [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one). Treating the condition as belonging to an enclosing loop construct would violate the first Loops principle above by misdirecting jumps or rejecting them at the top level.
 
 In the example below, `y` is consumed before the `while` construct, and `break` can leave before `y` is reassigned. Because no `else` clause reassigns `y`, code after the `while` cannot use `y`, so `ponyc` rejects this:
 
@@ -885,4 +899,29 @@ Pony rejects `P` below because its synthesized `eq` collides with `eQ`:
 ```pony
 primitive P
   fun eQ(that: P): Bool => false
+```
+
+### Exhaustive match
+
+#### An exhaustive `match` has no `else` path for variable state
+
+When a `match` is statically exhaustive — with or without the `\exhaustive\` annotation — no `else` path exists. Writing an `else` clause on an exhaustive `match` is a compile error, and omitting `else` leaves no implicit `else` path. After an exhaustive `match`, Pony merges variable state across only its non-jumping cases. If every case jumps away, the `match` itself jumps away.
+
+This follows from [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths) and [Jumps produce no value](#jumps-produce-no-value). Treating an omitted `else` as a reachable path would violate [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths). Pony forbids writing an `else` clause on an exhaustive `match`, so code cannot assign a local variable or field or restore a consumed `var` local in `else`. If Pony still treated an omitted `else` as reachable, no exhaustive `match` could definitely assign a local variable or field or restore a consumed `var` local.
+
+In the example below, the `match` covers every member of `(U64 | String)`, so no `else` path exists. Because both cases restore `buf` before the next iteration, Pony accepts this:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    var buf: String iso = recover String end
+    let items: Array[(U64 | String)] = [as (U64 | String): U64(1); "a"]
+    for item in items.values() do
+      let old: String val = consume buf
+      env.out.print(old)
+      match item
+      | let n: U64 => buf = recover String .> append(n.string()) end
+      | let s: String => buf = recover String .> append(s) end
+      end
+    end
 ```
