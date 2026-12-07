@@ -195,6 +195,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a single `iftype` specialization ignoring its guard ([PR #7249](https://github.com/ponylang/ponyc/pull/7249))
 - Fix false syntax errors in lambdas and partial application ([PR #7159](https://github.com/ponylang/ponyc/pull/7159))
 - Fix partial application of methods with `this->` parameter or result types ([PR #7167](https://github.com/ponylang/ponyc/pull/7167))
+- Fix a variable left unassigned by a `break` with a value ([PR #7259](https://github.com/ponylang/ponyc/pull/7259))
 
 ### Added
 
