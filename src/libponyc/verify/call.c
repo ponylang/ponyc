@@ -5,38 +5,68 @@
 #include "ponyassert.h"
 
 
+// The call that a method reference `ast` is called by, with the reference's
+// receiver and method name. Returns NULL when another node checks the call,
+// or when the reference isn't called.
+static ast_t* method_ref_call(ast_t* ast, ast_t** receiver, ast_t** method)
+{
+  // When a method is qualified with type arguments (e.g. `f1[U32](42)`),
+  // the qualification wraps the original reference in another node of the
+  // same kind. The outer node performs the check by unwrapping its receiver
+  // below, so skip this inner node to avoid emitting the same error twice.
+  ast_t* parent = ast_parent(ast);
+  if((parent != NULL) && (ast_id(parent) == ast_id(ast)) &&
+    (ast_child(parent) == ast))
+    return NULL;
+
+  *receiver = ast_child(ast);
+  *method = ast_sibling(*receiver);
+
+  // Receiver might be wrapped in another reference of the same kind if the
+  // method had type parameters for qualification.
+  if(ast_id(*receiver) == ast_id(ast))
+  {
+    *method = ast_childidx(*receiver, 1);
+    *receiver = ast_child(*receiver);
+  }
+
+  // Look up the TK_CALL parent (or grandparent).
+  ast_t* call = ast_parent(ast);
+  if(ast_id(call) == TK_ADDRESS) // for bare method references.
+    return NULL;
+  if(ast_id(call) != TK_CALL)
+    call = ast_parent(call);
+  pony_assert(ast_id(call) == TK_CALL);
+  pony_assert(ast_id(ast_childidx(call, 3)) == TK_QUESTION ||
+    ast_id(ast_childidx(call, 3)) == TK_NONE ||
+    ast_id(ast_childidx(call, 3)) == TK_DONTCARE);
+
+  return call;
+}
+
+// A receiver with a hygienic id marks a sugared call. sugar_for calls
+// `next()` with `?`, so a sugared call may mark a method that can't raise an
+// error.
+static bool is_sugared_receiver(ast_t* receiver)
+{
+  return (ast_child(receiver) != NULL) &&
+    (ast_id(ast_child(receiver)) == TK_ID) &&
+    is_name_internal_test(ast_name(ast_child(receiver)));
+}
+
 static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
     (ast_id(ast) == TK_NEWREF));
 
-  // When a method is qualified with type arguments (e.g. `f1[U32](42)`),
-  // the qualification wraps the original funref/newref in another node of
-  // the same kind. The outer node performs the partiality check by
-  // unwrapping its receiver below, so skip this inner node to avoid
-  // emitting the same error twice.
-  ast_t* parent = ast_parent(ast);
-  if((parent != NULL) && (ast_id(parent) == ast_id(ast)) &&
-    (ast_child(parent) == ast))
+  ast_t* receiver;
+  ast_t* method;
+  ast_t* call = method_ref_call(ast, &receiver, &method);
+
+  if(call == NULL)
     return true;
 
-  AST_GET_CHILDREN(ast, receiver, method);
-
-  // Receiver might be wrapped in another funref/newref
-  // if the method had type parameters for qualification.
-  if(ast_id(receiver) == ast_id(ast))
-    AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
-
-  // Look up the TK_CALL parent (or grandparent).
-  ast_t* call = ast_parent(ast);
-  if(ast_id(call) == TK_ADDRESS) // for bare method references.
-    return true;
-  if(ast_id(call) != TK_CALL)
-    call = ast_parent(call);
-  pony_assert(ast_id(call) == TK_CALL);
   ast_t* call_error = ast_childidx(call, 3);
-  pony_assert(ast_id(call_error) == TK_QUESTION ||
-    ast_id(call_error) == TK_NONE || ast_id(call_error) == TK_DONTCARE);
 
   // Look up the original method definition for this method call.
   deferred_reification_t* method_def = lookup_try(opt, receiver, ast_type(receiver),
@@ -56,13 +86,7 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
     ast_id(method_ast) == TK_NEW);
 
-  // A receiver with a hygienic id marks a sugared call. sugar_for calls
-  // `next()` with `?`, so a sugared call may mark a method that can't raise
-  // an error. sugar_for calls `has_next()` without `?`, so a partial
-  // `has_next` is still an error.
-  bool sugared = (ast_child(receiver) != NULL) &&
-    (ast_id(ast_child(receiver)) == TK_ID) &&
-    is_name_internal_test(ast_name(ast_child(receiver)));
+  bool sugared = is_sugared_receiver(receiver);
 
   // Verify that the call partiality matches that of the method.
   bool r = true;
@@ -72,6 +96,8 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
     ast_seterror(ast);
 
     if(ast_id(call_error) != TK_QUESTION) {
+      // sugar_for calls `has_next()` without `?`, so a partial `has_next` is
+      // still an error.
       if(sugared && (ast_name(method) == stringtab(opt->strtab, "has_next")))
         ast_error(opt->check.errors, call,
           "a for loop calls has_next() without a question mark, " \
@@ -121,12 +147,30 @@ bool verify_function_call(pass_opt_t* opt, ast_t* ast)
 // check's error and goes on, and code generation reads the flags.
 bool verify_behaviour_call(pass_opt_t* opt, ast_t* ast)
 {
-  (void)opt;
   pony_assert((ast_id(ast) == TK_BEREF) || (ast_id(ast) == TK_BECHAIN) ||
     (ast_id(ast) == TK_NEWBEREF));
 
   ast_inheritflags(ast);
   ast_setsend(ast);
+
+  // A behaviour or actor constructor can't be partial, because the caller
+  // doesn't wait for it to finish.
+  ast_t* receiver;
+  ast_t* method;
+  ast_t* call = method_ref_call(ast, &receiver, &method);
+
+  if(call == NULL)
+    return true;
+
+  ast_t* call_error = ast_childidx(call, 3);
+
+  if((ast_id(call_error) == TK_QUESTION) && !is_sugared_receiver(receiver))
+  {
+    ast_error(opt->check.errors, call_error,
+      "call is partial but the method is not - " \
+      "this question mark should be removed");
+    return false;
+  }
 
   return true;
 }
