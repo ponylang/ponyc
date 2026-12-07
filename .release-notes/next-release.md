@@ -2921,3 +2921,7 @@ A `try`'s `then` clause must run exactly once however the `try` ends, and an err
 
 Now each error runs every `then` clause and `dispose()` it leaves exactly once, and an error in a `then` clause goes to the enclosing `try`.
 
+## Fix a crash on a type alias to an arrow type in a constraint
+
+An arrow type can't be a type parameter's constraint, and `ponyc` rejects one written there. Through a type alias, as in `U: Bx[T]` with `type Bx[X] is box->X`, the arrow got past that check, and `ponyc` crashed when it used the constraint. `ponyc` now rejects it with `constraint contains an arrow type; arrow types can't be used as type constraints`, as it already does for a tuple that reaches a constraint through an alias.
+
