@@ -1281,12 +1281,21 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   }
 
   // A parameter named in a literal's text without a capability has none
-  // yet, so the supertype keeps the capability it is written with.
+  // yet. It gets the one its constraint gives, as the names pass would.
+  ast_t* capped = ref;
+
   if(ast_id(ast_childidx(ref, 1)) == TK_NONE)
-    return super;
+  {
+    capped = ast_dup(ref);
+    typeparam_set_cap(capped);
+  }
 
   ast_t* typed = set_start_cap_and_ephemeral(super,
-    written_cap(type_cap(ref)), type_eph(ref));
+    written_cap(type_cap(capped)), type_eph(capped));
+
+  if(capped != ref)
+    ast_free_unattached(capped);
+
   ast_free_unattached(super);
   return typed;
 }
@@ -1854,14 +1863,12 @@ static void check_narrowings_in_scope(ast_t* type, ast_t* node,
       {
         scope = ast_childidx(origin, 2);
       } else {
-        // A guard's narrowing holds in the body of the guarded method.
-        ast_t* method = origin;
+        // A guard selects the method, so its narrowing holds in the
+        // method's signature as well as its body.
+        scope = origin;
 
-        while((method != NULL) && !is_method(method))
-          method = ast_parent(method);
-
-        if(method != NULL)
-          scope = ast_childidx(method, 7);
+        while((scope != NULL) && !is_method(scope))
+          scope = ast_parent(scope);
       }
     }
 

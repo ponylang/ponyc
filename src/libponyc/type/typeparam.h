@@ -172,7 +172,7 @@ bool type_mentions_typeparam(ast_t* type);
 #ifndef PONY_NDEBUG
 // Asserts that the type of `ast` names a narrowing only where it holds: an
 // iftype's narrowing in the iftype's then branch, and a method guard's
-// narrowing in the guarded method's body.
+// narrowing in the guarded method.
 void typeparam_check_narrowings_in_scope(ast_t* ast, pass_opt_t* opt);
 #endif
 
