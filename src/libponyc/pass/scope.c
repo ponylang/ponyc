@@ -23,6 +23,16 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
   if(is_name_dontcare(s))
     return true;
 
+  // symtab_add stores a case-folded entry for each name. If a name folds to
+  // `this`, a lookup of the receiver `this` finds that entry.
+  if(symtab_name_without_case(s, opt->strtab) ==
+    stringtab(opt->strtab, "this"))
+  {
+    ast_error(opt->check.errors, name,
+      "can't use the name '%s', which differs from 'this' only by case", s);
+    return false;
+  }
+
   sym_status_t status = SYM_NONE;
 
   switch(ast_id(value))
