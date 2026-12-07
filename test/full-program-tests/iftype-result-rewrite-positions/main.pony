@@ -1,7 +1,7 @@
-// Outside the branch, a narrowing on the right of an arrow, in the second
-// element of a tuple subject, and in an iftype whose declared type doesn't
-// name the parameter, each takes the condition's type. Expects "s", "qux",
-// "qux" and "foo".
+// Outside the branch, a narrowing on the right of an arrow and in the second
+// element of a tuple subject takes the condition's type. An iftype bound to a
+// declared type that doesn't name the parameter is checked one branch at a
+// time. Expects "s", "qux", "qux" and "foo".
 trait val Bar
   fun bar(): String
 

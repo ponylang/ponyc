@@ -1427,12 +1427,12 @@ static bool narrowed_in_text(ast_t* at, ast_t* literal, const char* name)
   return false;
 }
 
-// Replaces each name in `type` that resolves, where the literal is written,
-// to an iftype's narrowing with a reference to that narrowing. A name that an
-// iftype or guard in the literal's own text narrows stays. A reference that a
-// pass already resolved, as in a trait's default method, already names the
-// narrowing in scope where it is written.
-// `type` is a copy of the type at `at` in the text of the literal `literal`.
+// Replaces each name in the type at `astp` that resolves, where the literal is
+// written, to an iftype's narrowing with a reference to that narrowing. A
+// name that an iftype or guard in the literal's own text narrows stays. A
+// reference that a pass already resolved, as in a trait's default method,
+// already names the narrowing in scope where it is written. The type at
+// `astp` is a copy of the type at `at` in the text of the literal `literal`.
 static void refer_to_narrowings(ast_t** astp, ast_t* at, ast_t* literal)
 {
   ast_t* ast = *astp;
@@ -1492,6 +1492,24 @@ static bool write_literal_text_children(pass_opt_t* opt, ast_t* ast,
   return ok;
 }
 
+// sanitise_type clears the ephemerality of each type parameter reference, so
+// that a later pass works it out from the constraint. One written in a
+// literal's text, such as `A^`, is the user's, so it is put back from `from`,
+// the type before sanitising, which has the same shape.
+static void keep_ephemerality(ast_t* clean, ast_t* from)
+{
+  if(ast_id(clean) == TK_TYPEPARAMREF)
+  {
+    ast_t* eph = ast_childidx(clean, 2);
+    ast_replace(&eph, ast_dup(ast_childidx(from, 2)));
+    return;
+  }
+
+  for(ast_t* c = ast_child(clean), *f = ast_child(from);
+    (c != NULL) && (f != NULL); c = ast_sibling(c), f = ast_sibling(f))
+    keep_ephemerality(c, f);
+}
+
 // Gives each node in the subtree at `ast` the source position of `pos`.
 static void set_position(ast_t* ast, ast_t* pos)
 {
@@ -1501,15 +1519,15 @@ static void set_position(ast_t* ast, ast_t* pos)
     set_position(child, pos);
 }
 
-// A literal's class is defined outside every iftype, so a type in its text,
-// written at `literal`, that names an enclosing iftype's narrowing is written
-// for the class (typeparam_write_literal_type). `top` says whether a type at
-// `astp` is at the top level of a value's type. A type that a value is
-// tested against, in a match pattern or an `as`, and a method's type
-// parameter constraints are written like type arguments, so they keep
-// their meaning. Some text stays: an iftype's subject and supertype and a
-// method's guard, which name the parameter they narrow, and a field's
-// initialiser, which runs where the literal is written.
+// A literal's class is defined outside every iftype, so a type in the text of
+// `literal` that names an enclosing iftype's narrowing is written for the
+// class (typeparam_write_literal_type). `top` says whether a type at `astp` is
+// at the top level of a value's type. A type that a value is tested against,
+// in a match pattern or an `as`, and a method's type parameter constraints are
+// written like type arguments, so they keep their meaning. Some text stays:
+// an iftype's subject and supertype and a method's guard, which name the
+// parameter they narrow, and a field's initialiser, which runs where the
+// literal is written.
 static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
   ast_t* literal, bool top)
 {
@@ -1529,14 +1547,13 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
       ast_t* type = ast_dup(ast);
       refer_to_narrowings(&type, ast, literal);
 
-      if(!type_mentions_typeparam(type))
+      if(!typeparam_names_enclosing_narrowing(type, literal))
       {
         ast_free_unattached(type);
         return true;
       }
 
-      ast_t* written = typeparam_write_literal_type(opt, type, literal, top,
-        false);
+      ast_t* written = typeparam_write_literal_type(opt, type, literal, top);
       ast_free_unattached(type);
 
       if(written == NULL)
@@ -1553,6 +1570,7 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
       }
 
       ast_t* clean = sanitise_type(written, opt);
+      keep_ephemerality(clean, written);
       ast_free_unattached(written);
       set_position(clean, ast);
       ast_replace(astp, clean);

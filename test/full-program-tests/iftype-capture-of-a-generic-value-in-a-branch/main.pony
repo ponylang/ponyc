@@ -1,4 +1,4 @@
-// A lambda that captures `v = v`, and a partial application of v.size,
+// A lambda that captures `vv = v`, and a partial application of v.size,
 // built from a Vec[A] in the branch, have Vec[A] fields, which meet Vec's
 // constraint for any A. Expects "11" and "no".
 use "collections/persistent"

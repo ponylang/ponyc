@@ -193,7 +193,8 @@ bool expr_param(pass_opt_t* opt, ast_t* ast)
       errorframe_report(&err2, opt->check.errors);
       ok = false;
     }
-    else if(!is_subtype(init_type, type, &err, opt))
+    else if(!is_subtype(init_type, type, &err, opt) &&
+      !iftype_retype_to_fit(opt, init, type, &err))
     {
       ast_error_frame(&err2, init,
         "default argument is not a subtype of the parameter type");

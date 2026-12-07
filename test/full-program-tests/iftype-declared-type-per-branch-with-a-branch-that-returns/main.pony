@@ -1,5 +1,6 @@
-// A branch that returns has no value, so only the other branch is checked
-// against the declared type. Expects "700", "200", "700" and "3".
+// A branch that returns has no value. In g, the iftype's type is then the
+// else branch's A, which fits; in h, only the then branch is checked against
+// the declared type. Expects "700", "200", "700" and "3".
 primitive G
   fun g[A: (U8 | U16)](a: A, b: A): A =>
     let x: A = iftype A <: U8 then return b else b end

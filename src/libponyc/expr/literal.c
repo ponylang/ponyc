@@ -690,22 +690,13 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
     // A branch's value can leave the then branches of iftypes on its way to
     // the control structure, so its type is written without their
     // narrowings.
-    for(ast_t* p = typeparam_then_iftype(branch, literal_expr); p != NULL;
-      p = typeparam_then_iftype(p, literal_expr))
+    branch_type = iftype_write_leaving(opt, branch_type, branch, literal_expr,
+      branch, literal_expr, report_errors);
+
+    if(branch_type == NULL)
     {
-      ast_t* written = iftype_write_branch_type(opt, branch_type, p, branch,
-        literal_expr);
-
-      if(branch_type != ast_type(branch))
-        ast_free_unattached(branch_type);
-
-      if(written == NULL)
-      {
-        ast_free_unattached(block_type);
-        return false;
-      }
-
-      branch_type = written;
+      ast_free_unattached(block_type);
+      return false;
     }
 
     block_type = type_union(opt, prev_block, branch_type);

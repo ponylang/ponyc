@@ -1,7 +1,6 @@
 // The iftype's type is Bar (a Baz is a Bar), so `w.bar()` works for any A.
-// Expects
-// "baz" for C1, which isn't a Bar, "c2" for C2, which is, and "baz" for U8, a
-// machine word that isn't a Bar.
+// Expects "baz" for C1, which isn't a Bar, "c2" for C2, which is, and "baz"
+// for U8, a machine word that isn't a Bar.
 trait val Bar
   fun bar(): String
 

@@ -1,7 +1,7 @@
 // Each iftype's type is (U8 | A), which isn't an A, but each branch's value
 // is an A where that branch runs, so returning it, passing it or binding it
 // as an A is accepted, and the taken branch's value is converted to A.
-// Expects "3", "201", "700", "700", "700" and "700".
+// Expects "3", "201", "700", "700", "700" and "3".
 primitive P
   fun f[A: (U8 | U16)](a: A, b: A, first: Bool): A =>
     if first then

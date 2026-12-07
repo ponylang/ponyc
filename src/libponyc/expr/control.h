@@ -14,15 +14,15 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
 
 /**
  * Whether `value` is an iftype, possibly in parentheses, whose branches each
- * fit `target`, a declared type, when each is checked where its condition
- * holds. The iftype's own type is written without its narrowings, so it can
+ * fit `target`, a declared type, when the then branch is checked with the
+ * condition's narrowings in `target` and the else branch without them. The iftype's own type is written without its narrowings, so it can
  * fail to fit where each branch fits: `iftype A <: U8 then a else b end`
  * fits `A`, but its type `(U8 | A)` doesn't. On success, sets the type of the
  * iftype and of each sequence around it to `target`, so the taken branch's
  * value is converted to `target`, and discards `errorf`. If `value` is an
  * iftype that doesn't fit, replaces `errorf` with why its first failing
  * branch doesn't, and a nested iftype in a branch checked before that one
- * can keep the type it was given. `errorf` can be NULL.
+ * keeps `target` as its type. `errorf` can be NULL.
  */
 bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   errorframe_t* errorf);
@@ -32,12 +32,20 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
  * written for use outside the branch (typeparam_write_outside). `result` is
  * the expression outside the branch that takes the value: the iftype or a
  * loop. When no type outside the branch describes the value, reports an
- * error and returns NULL if the result is used. An unused result can't carry
- * the value anywhere, so then the type is written with each narrowing as its
- * parent.
+ * error, if `report` is set, and returns NULL if the result is used. An
+ * unused result can't carry the value anywhere, so then the type is written
+ * with each narrowing as its parent.
  */
 ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
-  ast_t* owner, ast_t* value, ast_t* result);
+  ast_t* owner, ast_t* value, ast_t* result, bool report);
+
+/**
+ * `type`, the type of `value` at `from`, written for use outside each iftype
+ * whose then branch holds `from`, below `stop`, innermost first, as
+ * iftype_write_branch_type writes it. NULL if one of them returns NULL.
+ */
+ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
+  ast_t* stop, ast_t* value, ast_t* result, bool report);
 bool expr_while(pass_opt_t* opt, ast_t* ast);
 bool expr_repeat(pass_opt_t* opt, ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);

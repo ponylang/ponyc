@@ -1349,13 +1349,6 @@ static ast_t* provided_type(ast_t* type, pass_opt_t* opt)
   return typed;
 }
 
-// An alias being unfolded on the path to the type being written.
-typedef struct unfolding_t
-{
-  ast_t* def;
-  struct unfolding_t* next;
-} unfolding_t;
-
 typedef struct write_ctx_t
 {
   ast_t* owner;
@@ -1364,17 +1357,15 @@ typedef struct write_ctx_t
   bool ok;
 } write_ctx_t;
 
-static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
-  unfolding_t* unfolding);
+static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top);
 
-static void write_children(ast_t* ast, write_ctx_t* ctx, bool top,
-  unfolding_t* unfolding)
+static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
 {
   for(ast_t* child = ast_child(ast); child != NULL;
     child = ast_sibling(child))
   {
     ast_t* c = child;
-    write_outside(&c, ctx, top, unfolding);
+    write_outside(&c, ctx, top);
     child = c;
   }
 }
@@ -1382,16 +1373,15 @@ static void write_children(ast_t* ast, write_ctx_t* ctx, bool top,
 // Writes the type arguments of the nominal type or alias reference `ast`, with
 // each narrowing replaced by its parent (typeparam_parent). Returns whether
 // they meet the constraints of `ast`'s own definition. A type argument is
-// part of the runtime type, so one that breaks a constraint makes
-// typeparam_write_outside return NULL.
-static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx,
-  unfolding_t* unfolding)
+// part of the runtime type, so a type in one that breaks its own constraint
+// makes typeparam_write_outside return NULL.
+static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
 {
   for(ast_t* child = ast_child(typeargs); child != NULL;
     child = ast_sibling(child))
   {
     ast_t* c = child;
-    write_outside(&c, ctx, false, unfolding);
+    write_outside(&c, ctx, false);
     child = c;
 
     if(!constraints_hold(c, ctx->opt))
@@ -1408,8 +1398,7 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx,
 // `ctx->owner`. `top` says whether the type is at the top level of a value's
 // type. Sets `ctx->ok` to false if a type the rewrite produces breaks a
 // constraint and can't be replaced.
-static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
-  unfolding_t* unfolding)
+static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 {
   ast_t* ast = *astp;
 
@@ -1433,15 +1422,15 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
-      write_children(ast, ctx, top, unfolding);
+      write_children(ast, ctx, top);
       return;
 
     case TK_ARROW:
     {
       ast_t* left = ast_child(ast);
       ast_t* right = ast_sibling(left);
-      write_outside(&left, ctx, false, unfolding);
-      write_outside(&right, ctx, top, unfolding);
+      write_outside(&left, ctx, false);
+      write_outside(&right, ctx, top);
       return;
     }
 
@@ -1450,29 +1439,23 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
       if(!names_narrowing_of(ast, ctx->owner))
         return;
 
-      ast_t* def = (ast_t*)ast_data(ast);
-      bool on_path = false;
-
-      for(unfolding_t* u = unfolding; u != NULL; u = u->next)
-        on_path = on_path || (u->def == def);
-
       // At the top level, an alias is written as what it stands for, so the
-      // rules for its parts apply. An alias that is already being unfolded
-      // on this path is recursive, and is written like a type argument.
-      if(top && !on_path)
+      // rules for its parts apply. The type alias recursion pass rejects an
+      // alias that refers to itself at the top level of what it stands for,
+      // so this ends.
+      if(top)
       {
         ast_t* unfolded = typealias_unfold(ast);
 
         if(unfolded != NULL)
         {
-          unfolding_t here = {def, unfolding};
           ast_replace(astp, unfolded);
-          write_outside(astp, ctx, true, &here);
+          write_outside(astp, ctx, true);
           return;
         }
       }
 
-      if(!write_typeargs(ast, ast_childidx(ast, 1), ctx, unfolding))
+      if(!write_typeargs(ast, ast_childidx(ast, 1), ctx))
         ctx->ok = false;
 
       return;
@@ -1483,7 +1466,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
       if(!names_narrowing_of(ast, ctx->owner))
         return;
 
-      if(write_typeargs(ast, ast_childidx(ast, 2), ctx, unfolding) ||
+      if(write_typeargs(ast, ast_childidx(ast, 2), ctx) ||
         !ctx->ok)
         return;
 
@@ -1502,7 +1485,7 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
     }
 
     default:
-      write_children(ast, ctx, false, unfolding);
+      write_children(ast, ctx, false);
       return;
   }
 }
@@ -1535,7 +1518,7 @@ static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool top,
 {
   write_ctx_t ctx = {owner, provide, opt, true};
   ast_t* r = ast_dup(type);
-  write_outside(&r, &ctx, top, NULL);
+  write_outside(&r, &ctx, top);
 
   if(!ctx.ok)
   {
@@ -1844,25 +1827,54 @@ ast_t* typeparam_then_iftype(ast_t* ast, ast_t* stop)
   return NULL;
 }
 
+bool typeparam_names_enclosing_narrowing(ast_t* type, ast_t* at)
+{
+  for(ast_t* p = typeparam_then_iftype(at, NULL); p != NULL;
+    p = typeparam_then_iftype(p, NULL))
+  {
+    if(names_narrowing_of(type, p))
+      return true;
+  }
+
+  return false;
+}
+
+ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at)
+{
+  ast_t* r = ast_dup(type);
+
+  for(ast_t* p = typeparam_then_iftype(at, NULL); p != NULL;
+    p = typeparam_then_iftype(p, NULL))
+    narrowings_to_parents(&r, p);
+
+  return r;
+}
+
+static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
+  bool top, bool provide);
+
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
   ast_t* scope)
 {
-  if(opt->check.frame->iftype_body == NULL)
-    return ast_dup(type);
-
   ast_t* current = typeparam_current(opt, type, scope);
-  ast_t* r = typeparam_write_literal_type(opt, current, scope, true, true);
-  ast_free_unattached(current);
+  ast_t* r = write_for_literal(opt, current, scope, true, true);
+
+  if(current != type)
+    ast_free_unattached(current);
+
   return r;
 }
 
 ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
-  ast_t* scope, bool top, bool provide)
+  ast_t* scope, bool top)
+{
+  return write_for_literal(opt, type, scope, top, false);
+}
+
+static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
+  bool top, bool provide)
 {
   ast_t* r = ast_dup(type);
-
-  if(opt->check.frame->iftype_body == NULL)
-    return r;
 
   for(ast_t* p = typeparam_then_iftype(scope, NULL); p != NULL;
     p = typeparam_then_iftype(p, NULL))
