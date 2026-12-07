@@ -201,6 +201,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject `?` on a call to a behaviour or actor constructor ([PR #7272](https://github.com/ponylang/ponyc/pull/7272))
 - Fix building ponyc with GCC on Alpine Linux ([PR #7273](https://github.com/ponylang/ponyc/pull/7273))
 - Link `pony-dep` on Windows against a supported LibreSSL ([PR #7274](https://github.com/ponylang/ponyc/pull/7274))
+- Fix a compiler crash on `addressof` through `this` in a `box` method ([PR #7284](https://github.com/ponylang/ponyc/pull/7284))
 
 ### Added
 
