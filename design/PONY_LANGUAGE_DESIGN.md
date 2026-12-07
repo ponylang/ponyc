@@ -136,6 +136,34 @@ class Foo
   new create() => None
 ```
 
+#### Visible names in the same namespace cannot match or differ only by case
+
+Pony resolves names with exact case, but rejects any declaration that reuses a name already in scope or differs from one only by case within the same namespace.
+
+Pony has two case-folded namespaces, determined by the first letter after any leading `_`:
+
+- **Type names** (starting with `A`–`Z` or `_A`–`_Z`): classes, actors, primitives, structs, traits, interfaces, type aliases, and type parameters.
+- **Value and package-alias names** (starting with `a`–`z` or `_a`–`_z`): local variables, parameters, fields, methods, `match` captures, `for` and `with` bindings, and `use` package aliases.
+
+Because the two namespaces are separate, a type name and a value or package-alias name can share letters differing only by case (such as `class Foo` and `let foo: Foo = Foo`, or `class This` alongside the receiver `this`). Leading underscores (`_foo` and `foo`) and trailing prime characters (`x` and `x'`) are part of the name and keep names distinct, while `_foo` and `_fOo` or `foo'` and `fOo'` still collide.
+
+The rule applies across all visible enclosing and inherited scopes:
+
+- **Packages and imports**: Two types visible in the same file (declared in the same package, imported without an alias, or from `builtin`) cannot match or differ only by case. Two `use` package aliases in the same file also cannot match or differ only by case.
+- **Types and inheritance**: Fields, methods, and inherited trait or interface methods on the same type cannot match or differ only by case. Two exact-name exceptions apply: overriding or merging an inherited method, and declaring `iftype` method specializations for the same method. A type parameter cannot match or differ only by case from a visible type or enclosing type parameter.
+- **Methods and blocks**: Parameters, locals, fields, methods, and visible `use` package aliases in enclosing scopes cannot shadow one another or differ only by case. Disjoint scopes can reuse names, including separate methods, sibling `if` and `else` branches, sibling sub-expressions, and an object literal's or lambda's own fields, methods, parameters, and locals for outer names it does not capture. An object literal's field initializers and a lambda's capture values remain in the enclosing scope, and file-level `use` aliases remain visible inside the literal.
+- **The receiver `this`**: No value or package-alias name may differ from `this` only by case (such as `tHis`), even though `this` is a keyword rather than a declaration.
+- **Exceptions**: Code can reuse the don't-care name `_` freely. FFI declarations (`@name`) use exact C symbol names and do not case-fold. Narrowing a type parameter in an `iftype` branch or an `iftype` method specialization guard rebinds that exact type parameter name inside that branch or method.
+
+In `Foo` below, `foo` and `_foo` are valid, and `fOo` fails because it differs from `foo` only by case:
+
+```pony
+class Foo
+  let foo: U8 = 1
+  let _foo: U8 = 2
+  fun fOo(): U8 => 3
+```
+
 ### Expressions
 
 #### Jumps produce no value
