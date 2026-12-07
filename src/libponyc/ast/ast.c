@@ -1361,8 +1361,7 @@ ast_t* ast_get(ast_t* ast, const char* name, sym_status_t* status)
 ast_t* ast_get_case(ast_t* ast, const char* name, sym_status_t* status,
   strtable_t* strtab)
 {
-  // Same as ast_get, but is partially case insensitive. That is, type names
-  // are compared as uppercase and other symbols are compared as lowercase.
+  // Same as ast_get, but matches with symtab_find_case.
   if(status != NULL)
     *status = SYM_NONE;
 
