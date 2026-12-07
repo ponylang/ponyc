@@ -457,8 +457,7 @@ static token_id cap_from_constraint(ast_t* type)
 
     case TK_TUPLETYPE:
       // Tuples can't be used as constraints. Return a placeholder cap and let
-      // the constraint_contains_tuple check in the flatten pass report the
-      // error.
+      // the constraint_contains check in the flatten pass report the error.
       return TK_CAP_ANY;
 
     default: {}
@@ -709,7 +708,7 @@ static bool apply_cap(ast_t* type, token_id tcap, token_id teph)
 
     case TK_TUPLETYPE:
       // Tuples can't be used as constraints. Return false and let the
-      // constraint_contains_tuple check in the flatten pass report the error.
+      // constraint_contains check in the flatten pass report the error.
       return false;
 
     default: {}
