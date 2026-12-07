@@ -917,7 +917,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     errorframe_report(&frame, opt->check.errors);
     return false;
   }
-  else if(!is_subtype(r_type, wl_type, &info, opt))
+  else if(!is_subtype(r_type, wl_type, &info, opt) &&
+    !iftype_value_fits(opt, right, wl_type))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");
 
@@ -932,6 +933,12 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     ast_free_unattached(recovered_left_type);
     return false;
   }
+
+  // An iftype that fits each branch now has the left side's type.
+  errorframe_discard(&info);
+
+  if((recovered_left_type == NULL) && (r_type != ast_type(right)))
+    r_type = ast_type(right);
 
   // Unfold type aliases to check the underlying type for tuple destructuring.
   ast_t* check_r_type = r_type;

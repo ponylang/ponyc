@@ -1127,6 +1127,189 @@ ast_t* typeparam_parent(ast_t* def)
   return root;
 }
 
+// Whether `def` is a narrowing that `owner`, an iftype or guard clause,
+// makes. An `or` guard's narrowing is on its first clause.
+static bool narrowed_by(ast_t* def, ast_t* owner)
+{
+  ast_t* origin = typeparam_origin(def);
+
+  if(origin == NULL)
+    return false;
+
+  if(origin == owner)
+    return true;
+
+  ast_t* guard = ast_parent(owner);
+  return (ast_id(owner) == TK_IFTYPEGUARD) &&
+    (ast_id(guard) == TK_IFTYPEGUARD_OR) && (origin == ast_child(guard));
+}
+
+// A reference to the parent of the narrowing that `ref` names, keeping the
+// reference's capability and recorded changes.
+static ast_t* parent_ref(ast_t* ref)
+{
+  ast_t* p = ast_dup(ref);
+  ast_setdata(p, typeparam_parent((ast_t*)ast_data(ref)));
+  return p;
+}
+
+// Replace each reference to a narrowing that `owner` makes, anywhere in the
+// type at `astp`, with its parent.
+static void narrowings_to_parents(ast_t** astp, ast_t* owner)
+{
+  ast_t* ast = *astp;
+
+  if((ast_id(ast) == TK_TYPEPARAMREF) &&
+    narrowed_by((ast_t*)ast_data(ast), owner))
+  {
+    ast_replace(astp, parent_ref(ast));
+    return;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    narrowings_to_parents(&c, owner);
+  }
+}
+
+// In a condition's subject, the element that names the narrowed parameter
+// `name`, and the matching element of the supertype.
+static ast_t* condition_super_for(ast_t* clause, const char* name)
+{
+  ast_t* sub = ast_child(clause);
+  ast_t* super = ast_sibling(sub);
+
+  if(ast_id(sub) != TK_TUPLETYPE)
+    return (ast_name(ast_child(sub)) == name) ? super : NULL;
+
+  for(ast_t* s = ast_child(sub), *t = ast_child(super);
+    (s != NULL) && (t != NULL); s = ast_sibling(s), t = ast_sibling(t))
+  {
+    if(ast_name(ast_child(s)) == name)
+      return t;
+  }
+
+  return NULL;
+}
+
+// The concrete capability a value of a narrowing has, given the narrowing's
+// capability, which can be a set.
+static token_id written_cap(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_CAP_READ: return TK_BOX;
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY: return TK_TAG;
+    default: return cap;
+  }
+}
+
+// The condition's supertype for the narrowing that `ref` names, with the
+// capability and ephemerality of `ref`, and with the condition's own
+// narrowings replaced by their parents. NULL if it can't be found.
+static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
+  pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  const char* name = ast_name(ast_child(def));
+  ast_t* guard = ast_parent(owner);
+  ast_t* super = NULL;
+
+  if((ast_id(owner) == TK_IFTYPEGUARD) &&
+    (ast_id(guard) == TK_IFTYPEGUARD_OR))
+  {
+    // An `or` guard's narrowing meets one of the clauses that test it.
+    for(ast_t* clause = ast_child(guard); clause != NULL;
+      clause = ast_sibling(clause))
+    {
+      ast_t* t = condition_super_for(clause, name);
+
+      if(t == NULL)
+        return NULL;
+
+      ast_t* u = (super == NULL) ? ast_dup(t) : type_union(opt, super, t);
+      ast_free_unattached(super);
+      super = u;
+    }
+  } else {
+    ast_t* t = condition_super_for(owner, name);
+
+    if(t == NULL)
+      return NULL;
+
+    super = ast_dup(t);
+  }
+
+  narrowings_to_parents(&super, owner);
+  ast_t* typed = set_start_cap_and_ephemeral(super,
+    written_cap(type_cap(ref)), type_eph(ref));
+  ast_free_unattached(super);
+  return typed;
+}
+
+static void write_outside(ast_t** astp, ast_t* owner, bool top,
+  pass_opt_t* opt)
+{
+  ast_t* ast = *astp;
+
+  switch(ast_id(ast))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      if(!narrowed_by((ast_t*)ast_data(ast), owner))
+        return;
+
+      ast_t* written = top ? narrowing_written_type(ast, owner, opt) : NULL;
+
+      if(written == NULL)
+        written = parent_ref(ast);
+
+      ast_replace(astp, written);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* c = child;
+        write_outside(&c, owner, top, opt);
+      }
+      return;
+
+    case TK_ARROW:
+    {
+      ast_t* left = ast_child(ast);
+      ast_t* right = ast_sibling(left);
+      write_outside(&left, owner, false, opt);
+      write_outside(&right, owner, top, opt);
+      return;
+    }
+
+    default:
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* c = child;
+        write_outside(&c, owner, false, opt);
+      }
+      return;
+  }
+}
+
+ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt)
+{
+  ast_t* r = ast_dup(type);
+  write_outside(&r, owner, true, opt);
+  return r;
+}
+
 int typeparam_root_index(ast_t* typeparams, ast_t* root)
 {
   if(root == NULL)

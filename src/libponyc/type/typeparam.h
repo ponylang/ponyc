@@ -41,6 +41,15 @@ ast_t* typeparam_origin(ast_t* def);
 // passes one type for two parameters, the result is one of them.
 ast_t* typeparam_parent(ast_t* def);
 
+// A copy of `type`, a type from inside the scope of the narrowings that
+// `owner` (an iftype or guard clause) makes, written in types that hold
+// outside it. Where a value of the type can be a narrowing, the narrowing
+// becomes its condition's supertype, with the narrowing's capability: an
+// iftype on `A <: Bar` gives `Bar` for `A`. Inside a type argument or on the
+// left of an arrow, a narrowing becomes typeparam_parent of it, because a
+// value built there has the parent's type argument.
+ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt);
+
 // The position in `typeparams` of the type parameter whose root is `root`, or
 // -1 if there is none.
 int typeparam_root_index(ast_t* typeparams, ast_t* root);

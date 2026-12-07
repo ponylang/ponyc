@@ -172,6 +172,96 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Whether each branch of `iftype_set` that doesn't jump away fits `target`,
+// a declared type. Inside the then branch, the condition holds, so the
+// branch is checked against `target` with the condition's narrowings in it.
+static bool iftype_branches_fit(pass_opt_t* opt, ast_t* iftype_set,
+  ast_t* target);
+
+// The iftype that is `value` itself, through any sequences that end in it,
+// such as parentheses. NULL if `value` isn't an iftype.
+static ast_t* iftype_of_value(ast_t* value)
+{
+  while(ast_id(value) == TK_SEQ)
+    value = ast_childlast(value);
+
+  return (ast_id(value) == TK_IFTYPE_SET) ? value : NULL;
+}
+
+// Whether a branch, the then or else body of an iftype, fits `target`.
+static bool iftype_branch_fits(pass_opt_t* opt, ast_t* branch, ast_t* target)
+{
+  if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
+    return true;
+
+  ast_t* branch_type = ast_type(branch);
+
+  if(is_typecheck_error(branch_type))
+    return false;
+
+  if(is_subtype(branch_type, target, NULL, opt))
+    return true;
+
+  ast_t* inner = iftype_of_value(branch);
+
+  if((inner == NULL) || !iftype_branches_fit(opt, inner, target))
+    return false;
+
+  for(ast_t* v = branch; v != inner; v = ast_childlast(v))
+    ast_settype(v, ast_dup(target));
+
+  ast_settype(inner, ast_dup(target));
+  return true;
+}
+
+static bool iftype_branches_fit(pass_opt_t* opt, ast_t* iftype_set,
+  ast_t* target)
+{
+  pony_assert(ast_id(iftype_set) == TK_IFTYPE_SET);
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  AST_GET_CHILDREN(left_control, sub, super, left);
+
+  ast_t* store = typeparam_narrowing_store(left_control);
+  ast_t* narrowed = ast_dup(target);
+
+  if(ast_id(store) != TK_NONE)
+    typeparam_narrow(narrowed, store);
+
+  bool ok = iftype_branch_fits(opt, left, narrowed);
+  ast_free_unattached(narrowed);
+
+  if(!ok)
+    return false;
+
+  if(ast_id(right) == TK_IFTYPE_SET)
+  {
+    if(ast_checkflag(right, AST_FLAG_JUMPS_AWAY))
+      return true;
+
+    if(!iftype_branches_fit(opt, right, target))
+      return false;
+
+    ast_settype(right, ast_dup(target));
+    return true;
+  }
+
+  return iftype_branch_fits(opt, right, target);
+}
+
+bool iftype_value_fits(pass_opt_t* opt, ast_t* value, ast_t* target)
+{
+  ast_t* iftype_set = iftype_of_value(value);
+
+  if((iftype_set == NULL) || !iftype_branches_fit(opt, iftype_set, target))
+    return false;
+
+  for(ast_t* v = value; v != iftype_set; v = ast_childlast(v))
+    ast_settype(v, ast_dup(target));
+
+  ast_settype(iftype_set, ast_dup(target));
+  return true;
+}
+
 bool expr_iftype(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_IFTYPE_SET);
@@ -185,7 +275,14 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
     if(is_typecheck_error(ast_type(left)))
       return false;
 
-    type = control_type_add_branch(opt, type, left);
+    // The then branch's type can name the condition's narrowings, which hold
+    // only inside the branch. The iftype's own type is written without them.
+    // It is the first branch added, so a type that isn't a literal is the
+    // whole type so far.
+    if(is_type_literal(ast_type(left)))
+      type = control_type_add_branch(opt, type, left);
+    else
+      type = typeparam_write_outside(ast_type(left), left_control, opt);
   }
 
   if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY))
@@ -196,7 +293,13 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
       return false;
     }
 
+    ast_t* left_type = type;
     type = control_type_add_branch(opt, type, right);
+
+    // The then branch's written type is a new tree. Free it if the result
+    // is a different one that didn't take it in.
+    if(left_type != type)
+      ast_free_unattached(left_type);
   }
 
   if(type == NULL)
@@ -666,10 +769,10 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
           walk = ast_parent(walk);
         }
 
+        ast_t* narrowed = ast_dup(type);
+
         if(iftype_count > 0)
         {
-          ast_t* narrowed = ast_dup(type);
-
           for(size_t i = iftype_count; i > 0; i--)
           {
             ast_t* tps = typeparam_narrowing_store(iftype_nodes[i - 1]);
@@ -679,9 +782,14 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
 
           if(is_subtype(body_type, narrowed, NULL, opt))
             narrowed_ok = true;
-
-          ast_free_unattached(narrowed);
         }
+
+        // An iftype that is the returned value can fit where its own type
+        // doesn't, when each branch fits.
+        if(!narrowed_ok)
+          narrowed_ok = iftype_value_fits(opt, body, narrowed);
+
+        ast_free_unattached(narrowed);
 
         if(!narrowed_ok)
         {
