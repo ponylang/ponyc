@@ -1,6 +1,6 @@
-// A trait default captures `s = this` in a lambda, which the compiler rejects
-// with "Foo box is not a subtype of Foo ref^". Class C provides the trait. The
-// test expects that one error from the trait's text.
+// A trait's box default method captures `s = this` in a lambda. The capture
+// has the type Foo box: box is the method's receiver capability. Class C
+// provides the trait, so the lambda calls C's g and the program prints 7.
 trait Foo
   fun g(): U8 ?
   fun f(): U8 =>
