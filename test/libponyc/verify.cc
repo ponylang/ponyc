@@ -11689,3 +11689,41 @@ TEST_F(VerifyTest, TraitSpecializationJoinsParentTraitDefault)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, BreakWithValueInConstructorLoopSkipsFieldAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  var f: String\n"
+    "  new create(c: Bool) =>\n"
+    "    let r = while true do\n"
+    "      if c then break USize(1) end\n"
+    "      f = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      f = \"e\"\n"
+    "      USize(0)\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "field left undefined in constructor",
+    "constructor with undefined fields is here");
+}
+
+TEST_F(VerifyTest, BreakWithValueInConstructorLoopAfterFieldAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  var f: String\n"
+    "  new create(c: Bool) =>\n"
+    "    let r = while true do\n"
+    "      f = \"x\"\n"
+    "      if c then break USize(1) end\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      f = \"e\"\n"
+    "      USize(0)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
