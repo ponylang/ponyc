@@ -3028,3 +3028,7 @@ class C[A: Any val] is T
 
 Some programs that compiled before are now rejected. If a trait's method is abstract and the type writes or inherits only a specialization, `ponyc` reports "no body found for method". If two traits each provide a default and the type adds a specialization, it reports "multiple possible bodies for method". If a type adds a specialization to a plain default from one trait, and another trait in its provides list brings a method group with its own specialization, the type is rejected with "multiple possible bodies for method" when the plain default's trait comes first in the provides list. Putting the trait that brings the method group first works around this. In the other cases, write a default method in the type.
 
+## Fix false syntax errors in lambdas and partial application
+
+Two kinds of valid program failed with a syntax error that pointed at correct code. A lambda inside an `iftype` body that captured a value whose type parameter had a capability set in its constraint, such as `T: A #share`, failed with `a capability set can only appear in a type constraint`. A partial application of a method whose parameter or return type is a type alias with a capability, such as `this~g()` where `g` takes `x: Id[A] val`, failed with `a type cannot be only a capability`. In both, `ponyc` checked a type it had built itself as if you had written it. Both now compile.
+
