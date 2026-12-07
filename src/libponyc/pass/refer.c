@@ -2027,11 +2027,13 @@ static int status_rank(sym_status_t status)
   return 0;
 }
 
-// A `break` in a loop's condition leaves the loop with the statuses at the
-// break, not those at the end of the condition. Record them on the break, from
-// its own scope out to the loop. Each entry's definition is the break, because
-// symtab_find returns NULL for an entry with no definition.
-static void record_break_statuses(pass_opt_t* opt, ast_t* brk, ast_t* loop)
+// A `break` in a loop's condition, or one with a value in its body, leaves the
+// loop with the statuses at the break, not those at the end of the condition
+// or the body. Record them on the break, from its own scope out to the loop.
+// Each entry's definition is the break, because symtab_find returns NULL for
+// an entry with no definition.
+static void record_break_statuses(pass_opt_t* opt, ast_t* brk, ast_t* loop,
+  bool in_cond)
 {
   symtab_t* snapshot = symtab_new();
 
@@ -2046,7 +2048,14 @@ static void record_break_statuses(pass_opt_t* opt, ast_t* brk, ast_t* loop)
 
       while((sym = symtab_next(symtab, &i)) != NULL)
       {
+        // Keep a name only if the loop resolves it to the same definition. A
+        // name declared between the break and the loop isn't visible after
+        // the loop, and a later declaration can reuse it. A while loop's
+        // condition declares its locals in the loop's own scope, so they stay.
+        ast_t* def = ast_get(brk, sym->name, NULL);
+
         if((sym->status != SYM_NOCASE) &&
+          (def == ast_get(loop, sym->name, NULL)) &&
           (symtab_find(snapshot, sym->name, NULL) == NULL))
           symtab_add(snapshot, sym->name, brk, sym->status, opt->strtab);
       }
@@ -2061,7 +2070,7 @@ static void record_break_statuses(pass_opt_t* opt, ast_t* brk, ast_t* loop)
   // a definition from the body may not have happened by the break: use the
   // status from before the loop instead.
   if((ast_id(loop) == TK_REPEAT) &&
-    ast_checkflag(ast_child(loop), AST_FLAG_MAY_CONTINUE))
+    ast_checkflag(ast_child(loop), AST_FLAG_MAY_CONTINUE) && in_cond)
   {
     size_t i = HASHMAP_BEGIN;
     symbol_t* sym;
@@ -2079,16 +2088,17 @@ static void record_break_statuses(pass_opt_t* opt, ast_t* brk, ast_t* loop)
 
   // free_loop_break_statuses frees the snapshot on the break and the list of
   // breaks on the loop. The list also holds a break in a lambda's capture value
-  // in the condition, which leaves this loop too.
+  // or an object literal's field initialiser, which leaves this loop too.
   pony_assert(ast_data(brk) == NULL);
   ast_setdata(brk, snapshot);
   ast_setdata(loop, astlist_push((astlist_t*)ast_data(loop), brk));
 }
 
-typedef void (*cond_break_fn)(ast_t* brk, void* arg);
+typedef void (*loop_break_fn)(ast_t* brk, void* arg);
 
-// Call `fn` on each break that leaves `loop` from its condition.
-static void each_cond_break(ast_t* loop, cond_break_fn fn, void* arg)
+// Call `fn` on each break that `loop` recorded: those in its condition, and
+// those with a value in its body.
+static void each_loop_break(ast_t* loop, loop_break_fn fn, void* arg)
 {
   for(astlist_t* p = (astlist_t*)ast_data(loop); p != NULL;
     p = astlist_next(p))
@@ -2172,14 +2182,14 @@ static void free_break_statuses(ast_t* brk, void* arg)
   }
 }
 
-// Raise each status in `target` to the worst on the paths of the condition's
-// breaks: those without a value run the else clause, those with one leave the
-// loop.
-static void apply_cond_break_statuses(ast_t* loop, ast_t* target,
+// Raise each status in `target` to the worst on the paths of the loop's
+// recorded breaks: those without a value run the else clause, those with one
+// leave the loop.
+static void apply_break_statuses(ast_t* loop, ast_t* target,
   bool with_value)
 {
   break_merge_t m = {loop, target, with_value};
-  each_cond_break(loop, merge_break_statuses, &m);
+  each_loop_break(loop, merge_break_statuses, &m);
 }
 
 typedef struct break_worst_t
@@ -2227,8 +2237,8 @@ static void break_worst_status(ast_t* brk, void* arg)
     w->worst = status;
 }
 
-// Whether a break without a value leaves `loop` from its condition. Only such
-// a break runs the else clause.
+// Whether a recorded break without a value leaves `loop` from its condition.
+// Only a break in the condition is recorded without a value.
 static bool cond_breaks_without_value(ast_t* loop)
 {
   for(astlist_t* p = (astlist_t*)ast_data(loop); p != NULL;
@@ -2243,7 +2253,7 @@ static bool cond_breaks_without_value(ast_t* loop)
 
 static void free_loop_break_statuses(ast_t* loop)
 {
-  each_cond_break(loop, free_break_statuses, NULL);
+  each_loop_break(loop, free_break_statuses, NULL);
   astlist_free((astlist_t*)ast_data(loop));
   ast_setdata(loop, NULL);
 }
@@ -2356,7 +2366,7 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
             // loop.
             break_worst_t w = {loop, symtab_new(), NULL, SYM_NONE,
               opt->strtab};
-            each_cond_break(loop, break_names, &w);
+            each_loop_break(loop, break_names, &w);
 
             size_t i = HASHMAP_BEGIN;
             symbol_t* sym;
@@ -2369,7 +2379,7 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
 
               w.name = sym->name;
               w.worst = SYM_DEFINED;
-              each_cond_break(loop, break_worst_status, &w);
+              each_loop_break(loop, break_worst_status, &w);
               ast_setstatus(else_clause, sym->name, w.worst);
             }
 
@@ -2485,10 +2495,11 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
 
   ast_consolidate_branches(ast, branch_count);
 
-  // A break with a value in the condition leaves the loop directly, with the
-  // statuses at the break.
-  if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE))
-    apply_cond_break_statuses(ast, ast, true);
+  // A break with a value in the condition or the body leaves the loop
+  // directly, with the statuses at the break.
+  if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) ||
+    ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
+    apply_break_statuses(ast, ast, true);
 
   // A break without a value in the condition leaves the loop through the else
   // clause, which started from the break's statuses. Merging the else
@@ -2658,10 +2669,11 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
 
   ast_consolidate_branches(ast, branch_count);
 
-  // A break with a value in the condition leaves the loop directly, with the
-  // statuses at the break.
-  if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE))
-    apply_cond_break_statuses(ast, ast, true);
+  // A break with a value in the condition or the body leaves the loop
+  // directly, with the statuses at the break.
+  if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) ||
+    ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
+    apply_break_statuses(ast, ast, true);
 
   // The loop jumps away only when no exit yields a value. Both continue
   // and valueless break route through the else clause (see gen_repeat),
@@ -2882,10 +2894,17 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
+  // A break in the condition, and a break with a value in the body, leave the
+  // loop with the statuses at the break. The loop merges them into the
+  // statuses after the loop, or into the else clause for a break without a
+  // value in the condition. A break without a value in the body runs the else
+  // clause, which doesn't see the body's definitions. Every break restores
+  // the body's consumes first.
   ast_t* loop = opt->check.frame->loop;
+  bool in_cond = loop_part == frame_loop_cond(loop);
 
-  if(loop_part == frame_loop_cond(loop))
-    record_break_statuses(opt, ast, loop);
+  if(in_cond || (ast_id(ast_child(ast)) != TK_NONE))
+    record_break_statuses(opt, ast, loop, in_cond);
 
   return true;
 }
@@ -3301,7 +3320,7 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
         ast_t* cond = ast_child(parent);
 
         if(ast_checkflag(cond, AST_FLAG_MAY_BREAK))
-          apply_cond_break_statuses(parent, ast, false);
+          apply_break_statuses(parent, ast, false);
       }
 
       // A while loop's condition runs on each iteration, so every consume it

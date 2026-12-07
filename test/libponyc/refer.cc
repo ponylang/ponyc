@@ -2321,3 +2321,248 @@ TEST_F(ReferTest, BreakWithValueOnlyInRepeatConditionSkipsElse)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(ReferTest, BreakWithValueInWhileBodySkipsLaterAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while true do\n"
+    "      if c then break USize(1) end\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      y = \"e\"\n"
+    "      USize(0)\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInRepeatBodySkipsLaterAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    keep = consume y\n"
+    "    let r = repeat\n"
+    "      if c then break USize(1) end\n"
+    "      y = recover String end\n"
+    "      USize(0)\n"
+    "    until true end\n"
+    "    y.append(\"x\")";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileBodyAfterAssignment)
+{
+  // y is assigned before every break.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while true do\n"
+    "      y = \"x\"\n"
+    "      if c then break USize(1) end\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      y = \"e\"\n"
+    "      USize(0)\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileBodyInsideIf)
+{
+  // The if's merge must not turn y back into defined.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    if c then\n"
+    "      let r = while true do\n"
+    "        if c then break USize(1) end\n"
+    "        y = \"x\"\n"
+    "        break USize(0)\n"
+    "      else\n"
+    "        y = \"e\"\n"
+    "        USize(0)\n"
+    "      end\n"
+    "    else\n"
+    "      y = \"f\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInLoopBodyIgnoresLoopLocal)
+{
+  // A local declared in the body doesn't affect a later name outside.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool): String =>\n"
+    "    let r = while true do\n"
+    "      var z: String iso = recover String end\n"
+    "      keep = consume z\n"
+    "      if c then break USize(1) end\n"
+    "      z = recover String end\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      USize(0)\n"
+    "    end\n"
+    "    let z = \"later\"\n"
+    "    z";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInRepeatBodyAfterContinue)
+{
+  // y is assigned before both the continue and the break, and in the else
+  // clause that a continue can reach.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      y = \"a\"\n"
+    "      if c then continue end\n"
+    "      if c then break USize(1) end\n"
+    "      USize(0)\n"
+    "    until true else\n"
+    "      y = \"e\"\n"
+    "      USize(9)\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInInnerLoopBody)
+{
+  // The inner break leaves only the inner loop; the outer loop assigns y.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while true do\n"
+    "      let i = while true do\n"
+    "        if c then break USize(1) end\n"
+    "        break USize(0)\n"
+    "      else\n"
+    "        USize(0)\n"
+    "      end\n"
+    "      y = \"a\"\n"
+    "      break i\n"
+    "    else\n"
+    "      y = \"e\"\n"
+    "      USize(0)\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileBodyKeepsConditionLocal)
+{
+  // x is declared in the condition, which is in the loop's own scope.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while (let x: Bool = c; x) do\n"
+    "      if c then break \"b\" end\n"
+    "      \"c\"\n"
+    "    else\n"
+    "      \"e\"\n"
+    "    end";
+
+  // The expr pass reports a local left undefined in its scope.
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileConditionKeepsConditionLocal)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while (let x: Bool = c; if c then break \"b\" end; x) do\n"
+    "      \"c\"\n"
+    "    else\n"
+    "      \"e\"\n"
+    "    end";
+
+  // The expr pass reports a local left undefined in its scope.
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, BreakInRepeatConditionIgnoresConditionLocal)
+{
+  // z is declared in the condition's own scope, not the loop's.
+  const char* src =
+    "class H\n"
+    "  var keep: String val = \"\"\n"
+    "  fun ref g(c: Bool): String =>\n"
+    "    repeat\n"
+    "      None\n"
+    "    until\n"
+    "      var z: String iso = recover String end\n"
+    "      keep = consume z\n"
+    "      if c then break end\n"
+    "      z = recover String end\n"
+    "      true\n"
+    "    end\n"
+    "    let z = \"later\"\n"
+    "    z";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInForBodySkipsLaterAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = for i in [as USize: 1; 2].values() do\n"
+    "      if c then break i end\n"
+    "      y = \"a\"\n"
+    "      i\n"
+    "    else\n"
+    "      y = \"e\"\n"
+    "      USize(0)\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInLambdaDefaultInLoopBody)
+{
+  // The break in the default argument leaves the loop before y is assigned.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while true do\n"
+    "      let l = {()(q: USize = (if c then break USize(1) end; USize(2)))\n"
+    "        : USize => q }\n"
+    "      y = \"a\"\n"
+    "      break l()\n"
+    "    else\n"
+    "      y = \"e\"\n"
+    "      USize(0)\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
