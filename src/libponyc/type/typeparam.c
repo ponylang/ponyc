@@ -1205,6 +1205,30 @@ static token_id written_cap(token_id cap)
   }
 }
 
+// Gives each type parameter reference in `type` without a capability, as in
+// a sanitised type, the one its constraint gives, so constraints can be
+// checked against it.
+static void set_missing_caps(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    (ast_id(ast_childidx(type, 1)) == TK_NONE))
+    typeparam_set_cap(type);
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    set_missing_caps(c);
+}
+
+// Whether the type arguments `typeargs` meet the constraints `typeparams`.
+static bool typeargs_meet(ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  ast_t* capped = ast_dup(typeargs);
+  set_missing_caps(capped);
+  bool ok = check_constraints(NULL, typeparams, capped, false, opt);
+  ast_free_unattached(capped);
+  return ok;
+}
+
 // Whether each nominal type in `type`, at any depth, has type arguments that
 // meet its definition's constraints.
 static bool constraints_hold(ast_t* type, pass_opt_t* opt)
@@ -1215,7 +1239,7 @@ static bool constraints_hold(ast_t* type, pass_opt_t* opt)
     ast_t* typeargs = ast_childidx(type, 2);
 
     if((def != NULL) && (ast_id(typeargs) != TK_NONE) &&
-      !check_constraints(NULL, ast_childidx(def, 1), typeargs, false, opt))
+      !typeargs_meet(ast_childidx(def, 1), typeargs, opt))
       return false;
   }
 
@@ -1242,8 +1266,6 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   ast_t* super = ast_dup(t);
   narrowings_to_parents(&super, owner);
 
-  // A supertype that breaks a constraint once its narrowings are written as
-  // their parents can't be the value's type.
   if(!constraints_hold(super, opt))
   {
     ast_free_unattached(super);
@@ -1357,10 +1379,11 @@ static void write_children(ast_t* ast, write_ctx_t* ctx, bool top,
   }
 }
 
-// Writes the type arguments of the nominal type or alias reference `ast` in
-// parent mode. Returns whether they meet the constraints of `ast`'s own
-// definition. A type argument is part of the runtime type, so one that
-// breaks a constraint makes the whole type unwritable.
+// Writes the type arguments of the nominal type or alias reference `ast`, with
+// each narrowing replaced by its parent (typeparam_parent). Returns whether
+// they meet the constraints of `ast`'s own definition. A type argument is
+// part of the runtime type, so one that breaks a constraint makes
+// typeparam_write_outside return NULL.
 static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx,
   unfolding_t* unfolding)
 {
@@ -1378,8 +1401,7 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx,
   ast_t* def = (ast_t*)ast_data(ast);
 
   return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
-    check_constraints(NULL, ast_childidx(def, 1), typeargs, false,
-      ctx->opt);
+    typeargs_meet(ast_childidx(def, 1), typeargs, ctx->opt);
 }
 
 // Writes the type at `astp` for use outside the then branch of the iftype
@@ -1825,16 +1847,22 @@ ast_t* typeparam_then_iftype(ast_t* ast, ast_t* stop)
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
   ast_t* scope)
 {
-  return typeparam_write_literal_type(opt, type, scope, true, true);
+  if(opt->check.frame->iftype_body == NULL)
+    return ast_dup(type);
+
+  ast_t* current = typeparam_current(opt, type, scope);
+  ast_t* r = typeparam_write_literal_type(opt, current, scope, true, true);
+  ast_free_unattached(current);
+  return r;
 }
 
 ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
   ast_t* scope, bool top, bool provide)
 {
-  if(opt->check.frame->iftype_body == NULL)
-    return ast_dup(type);
+  ast_t* r = ast_dup(type);
 
-  ast_t* r = typeparam_current(opt, type, scope);
+  if(opt->check.frame->iftype_body == NULL)
+    return r;
 
   for(ast_t* p = typeparam_then_iftype(scope, NULL); p != NULL;
     p = typeparam_then_iftype(p, NULL))
@@ -1909,6 +1937,14 @@ static void check_narrowings_in_scope(ast_t* type, ast_t* node,
         pony_assert(0);
       }
     }
+  }
+
+  // A function type's parameters hold their default arguments, which are
+  // code that is checked where it is written, not a type.
+  if(ast_id(type) == TK_PARAM)
+  {
+    check_narrowings_in_scope(ast_childidx(type, 1), node, opt);
+    return;
   }
 
   for(ast_t* child = ast_child(type); child != NULL;

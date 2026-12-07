@@ -21,10 +21,23 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
  * iftype and of each sequence around it to `target`, so the taken branch's
  * value is converted to `target`, and discards `errorf`. If `value` is an
  * iftype that doesn't fit, replaces `errorf` with why its first failing
- * branch doesn't. `errorf` can be NULL.
+ * branch doesn't, and a nested iftype in a branch checked before that one
+ * can keep the type it was given. `errorf` can be NULL.
  */
 bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   errorframe_t* errorf);
+
+/**
+ * `type`, the type of `value` in the then branch of the iftype `owner`,
+ * written for use outside the branch (typeparam_write_outside). `result` is
+ * the expression outside the branch that takes the value: the iftype or a
+ * loop. When no type outside the branch describes the value, reports an
+ * error and returns NULL if the result is used. An unused result can't carry
+ * the value anywhere, so then the type is written with each narrowing as its
+ * parent.
+ */
+ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
+  ast_t* owner, ast_t* value, ast_t* result);
 bool expr_while(pass_opt_t* opt, ast_t* ast);
 bool expr_repeat(pass_opt_t* opt, ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);

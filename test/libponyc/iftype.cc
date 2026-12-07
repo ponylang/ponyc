@@ -2603,7 +2603,7 @@ static const char* bar_baz_main_src =
 
 TEST_F(IftypeTest, PlainParamCantGoIntoTheIftypeResult)
 {
-  // The iftype's type is (Bar | Baz), so `w` can't take a plain A.
+  // The iftype's type is Bar (a Baz is a Bar), so `w` can't take a plain A.
   std::string src = std::string(bar_baz_src) +
     "primitive P\n"
     "  fun f[A: Any val](a: A) =>\n"
@@ -2622,8 +2622,11 @@ TEST_F(IftypeTest, IftypeResultHasTheConditionType)
     "  fun f[A: Any val](a: A) =>\n"
     "    let w: (Bar | Baz) = iftype A <: Bar then a else Baz end\n"
     "    let v = iftype A <: Bar then a else return end\n"
+    "    var u = iftype A <: Bar then a else return end\n"
+    "    u = Baz\n"
     "    w.bar()\n"
-    "    v.bar()\n" +
+    "    v.bar()\n"
+    "    u.bar()\n" +
     bar_baz_main_src;
 
   TEST_COMPILE(src.c_str());
@@ -2631,7 +2634,7 @@ TEST_F(IftypeTest, IftypeResultHasTheConditionType)
 
 TEST_F(IftypeTest, ConcreteValueOutsideBranchFitsTheConditionType)
 {
-  // `w` is a (U8 | Baz), so storing a U8 makes no claim about A.
+  // `w` is a (U8 | Baz), so storing a U8 in it doesn't store it as an A.
   std::string src = std::string(bar_baz_src) +
     "primitive P\n"
     "  fun f[A: Any val](a: A) =>\n"
@@ -2678,8 +2681,9 @@ TEST_F(IftypeTest, InnerIftypeResultKeepsTheOuterNarrowing)
 
 TEST_F(IftypeTest, IftypeValueFitsADeclaredTypeThroughEachBranch)
 {
-  // Each iftype's type is (U8 | A), which isn't an A, but each branch is
-  // one where its condition holds: `a` is the narrowed A, and `b` is an A.
+  // Most of these iftypes have the type (U8 | A), which isn't an A, but each
+  // branch's value is an A where that branch runs: `a` is the narrowed A,
+  // and `b` is an A.
   const char* src =
     "primitive P\n"
     "  fun take[A: (U8 | U16)](a: A): A => a\n"
@@ -2706,8 +2710,9 @@ TEST_F(IftypeTest, IftypeValueFitsADeclaredTypeThroughEachBranch)
 
 TEST_F(IftypeTest, LiteralOutsideTheBranchHasTheThenBranchType)
 {
-  // Outside the then branch, `a` has the condition's type U8, so the
-  // literal in the else branch unifies with U8, as it would in an `if`.
+  // Outside the then branch, the then branch's value `a` has the condition's
+  // type U8, so the literal in the else branch unifies with U8, as it would
+  // in an `if`.
   const char* src =
     "primitive P\n"
     "  fun f[A: (U8 | U16)](a: A): U8 =>\n"
@@ -2750,7 +2755,7 @@ static const char* inc_main_src =
   "    P.make[U8](4)\n"
   "    P.make[U16](4)\n";
 
-TEST_F(IftypeTest, UsedResultWhoseClassBreaksItsConstraintAndProvidesNothingIsRejected)
+TEST_F(IftypeTest, UsedResultWhoseClassProvidesNothingIsRejected)
 {
   // Outside the branch, Inc[B] breaks Inc's constraint, and Inc provides
   // nothing to write it as.
@@ -3087,7 +3092,7 @@ TEST_F(IftypeTest, CaptureWhoseTypeBreaksAConstraintOutsideIsRejected)
     "  fun make[B: (U8 | U16)](b: B) =>\n"
     "    iftype B <: U8 then\n"
     "      let arr: Array[Inc[B]] val = recover val Array[Inc[B]] end\n"
-    "      let l = {(): USize => arr.size()}\n"
+    "      let l = {() => arr}\n"
     "      l()\n"
     "    end\n" +
     inc_main_src;
@@ -3098,7 +3103,7 @@ TEST_F(IftypeTest, CaptureWhoseTypeBreaksAConstraintOutsideIsRejected)
 TEST_F(IftypeTest, AliasInTheResultIsWrittenAsWhatItStandsFor)
 {
   // Opt[A] stands for (A | Baz), so outside the branch the then branch's
-  // value is a (Bar | Baz), as if the union were written out.
+  // value is a Bar (a Baz is a Bar), as if the union were written out.
   std::string src = std::string(bar_baz_src) +
     "type Opt[X] is (X | Baz)\n"
 
@@ -3156,4 +3161,115 @@ TEST_F(IftypeTest, IftypeResultLosesTheParameterOwnConstraint)
   const char* errs[] = {"couldn't find 'foo' in 'Bar'",
     "couldn't find foo in Bar val", NULL};
   DO(test_expected_errors(src.c_str(), "ir", errs));
+}
+
+TEST_F(IftypeTest, ThenBranchWithALiteralTypeDoesntCarryTheNarrowingOut)
+{
+  // The then branch's type is a literal type whose other part is the
+  // narrowed A, which is written as the condition's type outside the branch.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = iftype A <: Bar then (a, 7) else (Baz, U8(1)) end\n"
+    "    w = (a, U8(2))\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, BreakWithALiteralTypeDoesntCarryTheNarrowingOut)
+{
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = while true do\n"
+    "      iftype A <: Bar then break (a, 7) end\n"
+    "      break (Baz, U8(1))\n"
+    "    else\n"
+    "      (Baz, U8(0))\n"
+    "    end\n"
+    "    w = (a, U8(2))\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, LambdaWhoseTypeLeavesTheBranchHasTheConditionType)
+{
+  // The lambda built in the then branch takes a U8, and the one in the else
+  // branch an A, so calling either with an A is a union of incompatible
+  // methods. Typing the first as taking the narrowed A built it for F32.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | F32)](a: A) =>\n"
+    "    let l =\n"
+    "      iftype A <: U8 then {(x: A): A => x} else {(x: A): A => x} end\n"
+    "    l(a)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8](1)\n";
+
+  TEST_ERROR(src,
+    "a member of the union type has an incompatible method signature");
+}
+
+TEST_F(IftypeTest, ShareCapabilitySetIsWrittenAsTag)
+{
+  // #share is made concrete as tag, the capability every one of its members
+  // can be seen as, so the value can't be read.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any #share](a: A) =>\n"
+    "    let w = iftype A <: Bar #share then a else Baz end\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "receiver type is not a subtype of target type");
+}
+
+TEST_F(IftypeTest, LambdaTypeInLiteralTextIsWrittenAsATypeArgument)
+{
+  // In the literal's class, the parameter `f`'s lambda type keeps taking an
+  // A, and `x` is a Bar, so `f(x)` doesn't fit.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(f: {(A)} val, x: A) => f(x)}\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "argument not assignable to parameter");
+}
+
+TEST_F(IftypeTest, IftypeArgumentErrorNamesTheBranch)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun take[A: (U8 | U16)](a: A): A => a\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    take[A](iftype A <: U8 then a else U8(1) end)\n" +
+    std::string(fit_main_src);
+
+  const char* errs[] = {"argument not assignable to parameter", NULL};
+  const char* frame0[] = {"argument type is", "parameter type requires",
+    "this branch's value has type U8 val", "is not a subtype of", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+}
+
+TEST_F(IftypeTest, IftypeThenBranchErrorNamesTheBranch)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A = iftype A <: U8 then U16(1) else b end\n" +
+    std::string(fit_main_src);
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {"this branch's value has type U16 val", "", "",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
 }

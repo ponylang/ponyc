@@ -47,8 +47,10 @@ ast_t* control_type_add_branch(pass_opt_t* opt, ast_t* control_type,
 
 /**
 * Add `type`, the type of a value that leaves a control structure and isn't a
-* literal, to the control structure's type. `type` isn't taken: the result is
-* `control_type`, `type` itself, or a new tree.
+* literal, to the control structure's type. The result is `control_type`,
+* `type` itself, or a new tree. When `control_type` is a literal type, `type`
+* can become its non-literal part, so free `type` only if it isn't the result
+* and has no parent.
 */
 ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
   ast_t* type);

@@ -291,14 +291,8 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
   return true;
 }
 
-// `type`, the type of `value` in the then branch of the iftype `owner`,
-// written for use outside the branch. `result` is the expression outside the
-// branch that takes the value: the iftype or the loop. When no type outside
-// the branch describes the value, reports an error and returns NULL if the
-// result is used. An unused result can't carry the value anywhere, so then
-// the type is written with each narrowing as its parent.
-static ast_t* write_branch_type(pass_opt_t* opt, ast_t* type, ast_t* owner,
-  ast_t* value, ast_t* result)
+ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
+  ast_t* owner, ast_t* value, ast_t* result)
 {
   ast_t* written = typeparam_write_outside(type, owner, opt);
 
@@ -344,8 +338,26 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
     if(is_type_literal(ast_type(left)))
     {
       type = control_type_add_branch(opt, type, left);
+
+      // A literal type's non-literal part is the type of the branch's other
+      // values, which can name the narrowings too.
+      ast_t* non_literal = ast_type(type);
+
+      if(non_literal != NULL)
+      {
+        ast_t* written = iftype_write_branch_type(opt, non_literal,
+          left_control, ast_childlast(left), ast);
+
+        if(written == NULL)
+        {
+          ast_free_unattached(type);
+          return false;
+        }
+
+        ast_settype(type, written);
+      }
     } else {
-      type = write_branch_type(opt, ast_type(left), left_control,
+      type = iftype_write_branch_type(opt, ast_type(left), left_control,
         ast_childlast(left), ast);
 
       if(type == NULL)
@@ -715,6 +727,25 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
     if(is_type_literal(ast_type(body)))
     {
       loop_type = control_type_add_branch(opt, loop_type, body);
+
+      // The loop's type now has the non-literal part of the body's type,
+      // which can name the narrowings of the iftypes the value leaves.
+      for(ast_t* p = typeparam_then_iftype(ast, loop); p != NULL;
+        p = typeparam_then_iftype(p, loop))
+      {
+        ast_t* non_literal = ast_type(loop_type);
+
+        if(non_literal == NULL)
+          break;
+
+        ast_t* written = iftype_write_branch_type(opt, non_literal, p, body,
+          loop);
+
+        if(written == NULL)
+          return false;
+
+        ast_settype(loop_type, written);
+      }
     } else {
       // The value leaves every iftype branch between the break and the loop,
       // so its type is written without their narrowings, innermost first.
@@ -723,7 +754,7 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
       for(ast_t* p = typeparam_then_iftype(ast, loop); p != NULL;
         p = typeparam_then_iftype(p, loop))
       {
-        ast_t* outer = write_branch_type(opt, written, p, body, loop);
+        ast_t* outer = iftype_write_branch_type(opt, written, p, body, loop);
         ast_free_unattached(written);
 
         if(outer == NULL)
@@ -734,7 +765,7 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
 
       loop_type = control_type_add_type(opt, loop_type, written);
 
-      if((written != loop_type) && (ast_parent(written) == NULL))
+      if(written != loop_type)
         ast_free_unattached(written);
     }
 

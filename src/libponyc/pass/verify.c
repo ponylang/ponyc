@@ -1126,7 +1126,10 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
   bool r = true;
 
 #ifndef PONY_NDEBUG
-  typeparam_check_narrowings_in_scope(ast, options);
+  // A copy that verify only records flags for, such as a default argument
+  // copied into a call, is checked where it is written.
+  if(!options->verify_flags_only)
+    typeparam_check_narrowings_in_scope(ast, options);
 #endif
 
   // Each case records whether the node can raise an error or send a message

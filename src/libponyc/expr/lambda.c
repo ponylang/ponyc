@@ -37,10 +37,9 @@ static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
   ast_t* type)
 {
   ast_error(opt->check.errors, capture,
-    "this value can't be captured: its type, %s, is valid only where the "
-    "enclosing iftype's condition holds, and outside the iftype it has a "
-    "type argument outside its constraint",
-    ast_print_type(type, opt->strtab));
+    "this value can't be captured: the literal's class is defined outside "
+    "the enclosing iftype, and there the value's type, %s, has a type "
+    "argument outside its constraint", ast_print_type(type, opt->strtab));
   return NULL;
 }
 
@@ -295,6 +294,18 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
 
     if(type == NULL)
       return false;
+
+    // The field is in the literal's class, outside every iftype.
+    ast_t* written = typeparam_write_for_literal(opt, type, capture);
+    ast_free_unattached(type);
+
+    if(written == NULL)
+    {
+      capture_type_unwritable(opt, capture, ast_type(value));
+      return false;
+    }
+
+    type = written;
   } else {
     // Type given, infer literals
     if(!coerce_literals(&value, type, opt))
@@ -1357,6 +1368,9 @@ static bool cond_narrows(ast_t* cond, const char* name)
     case TK_NOMINAL:
       return ast_name(ast_childidx(cond, 1)) == name;
 
+    case TK_TYPEPARAMREF:
+      return ast_name(ast_child(cond)) == name;
+
     case TK_TUPLETYPE:
       for(ast_t* s = ast_child(cond); s != NULL; s = ast_sibling(s))
       {
@@ -1402,6 +1416,8 @@ static bool narrowed_in_text(ast_t* at, ast_t* literal, const char* name)
       case TK_FUN:
       case TK_BE:
       case TK_NEW:
+        // Only the body: a specialization's parameter types must equal the
+        // unguarded method's, which are written with the outer narrowing.
         if((child == ast_childidx(p, 7)) &&
           cond_narrows(ast_childidx(p, 5), name))
           return true;
@@ -1414,12 +1430,31 @@ static bool narrowed_in_text(ast_t* at, ast_t* literal, const char* name)
   return false;
 }
 
-// In `type`, a copy of the type at `at` in the text of a literal written at
-// `literal`, makes each name that resolves where the literal is written to
-// an iftype's narrowing a reference to the narrowing.
+// Replaces each name in `type` that resolves, where the literal is written,
+// to an iftype's narrowing with a reference to that narrowing, and points
+// each resolved reference to such a narrowing's parameter at the narrowing.
+// A name that an iftype or guard in the literal's own text narrows stays.
+// `type` is a copy of the type at `at` in the text of the literal `literal`.
 static void refer_to_narrowings(ast_t** astp, ast_t* at, ast_t* literal)
 {
   ast_t* ast = *astp;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    // A reference that a pass already resolved, as in a trait's default
+    // method, names the narrowing in scope where the literal is written.
+    const char* name = ast_name(ast_child(ast));
+    ast_t* def = narrowed_in_text(at, literal, name) ? NULL :
+      ast_get(literal, name, NULL);
+    ast_t* origin = (def != NULL) && (ast_id(def) == TK_TYPEPARAM) ?
+      typeparam_origin(def) : NULL;
+
+    if((origin != NULL) && (ast_id(origin) == TK_IFTYPE) &&
+      (typeparam_root(def) == typeparam_root((ast_t*)ast_data(ast))))
+      ast_setdata(ast, def);
+
+    return;
+  }
 
   if(ast_id(ast) == TK_NOMINAL)
   {
@@ -1525,10 +1560,14 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
 
       if(written == NULL)
       {
-        ast_error(opt->check.errors, ast,
-          "this type names a type parameter that the enclosing iftype "
-          "narrows, and the literal's type is defined outside the iftype, "
-          "where this type has a type argument outside its constraint");
+        errorframe_t frame = NULL;
+        ast_error_frame(&frame, literal,
+          "the literal's class is defined outside the enclosing iftype, and "
+          "there a type in its text has a type argument outside its "
+          "constraint");
+        ast_error_frame(&frame, ast, "the type, which names a type parameter "
+          "that the iftype narrows: %s", ast_print_type(ast, opt->strtab));
+        errorframe_report(&frame, opt->check.errors);
         return false;
       }
 
@@ -1571,10 +1610,12 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
       bool ok = true;
       size_t i = 0;
 
+      ast_t* guard = ast_childidx(ast, 5);
+
       for(ast_t* child = ast_child(ast); child != NULL;
         child = ast_sibling(child), i++)
       {
-        if(i == 5)
+        if(child == guard)
           continue;
 
         ast_t* c = child;

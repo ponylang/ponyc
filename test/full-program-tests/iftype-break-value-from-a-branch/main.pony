@@ -1,6 +1,6 @@
 // A break value from inside an iftype's branch leaves the branch, so the
-// loop's type is (U8 | String). Storing a U8 after the loop makes no claim
-// about A. With A = String, the match prints "other".
+// loop's type is (U8 | String), and storing a U8 in `w` after the loop
+// doesn't store it as an A. With A = String, the match prints "other".
 primitive P
   fun f[A: Stringable val](a: A): String =>
     var w = while true do

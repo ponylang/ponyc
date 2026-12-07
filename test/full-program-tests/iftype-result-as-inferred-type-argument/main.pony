@@ -1,6 +1,6 @@
 // Outside the branch, the then branch's x has the condition's type, so v is a
-// (Stringable val | String), and Show infers that as its type argument. For
-// Foo[P], v is always "s". Expects s (#6781).
+// Stringable val (a String is one), and Show infers that as its type
+// argument. For Foo[P], v is always "s". Expects "s" (#6781).
 primitive P
 primitive Show
   fun apply[T: Stringable val](t: T): String => t.string()
