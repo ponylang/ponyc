@@ -755,6 +755,28 @@ primitive P
     g()
 ```
 
+#### An untyped literal in an `iftype` branch unifies with the types the other branches produce outside the `iftype`
+
+When one branch of an `iftype` produces an untyped literal and another branch produces a non-literal value, Pony unifies the literal with the type that other branch produces outside the `iftype`. This works the same way `if` unifies a literal with its other branch. Inside `elseif` and `else`, the failed condition does not narrow a type parameter. The `then` branch's narrowing does not apply in `elseif` or `else`.
+
+This follows from [Pony does not have flow typing](#pony-does-not-have-flow-typing) and [A value from an `iftype` branch keeps its narrowed type, the same as a `match` case](#a-value-from-an-iftype-branch-keeps-its-narrowed-type-the-same-as-a-match-case). For `iftype A <: B`, typing an `else` literal as `A` under the `then` branch's bound `A <: B` violates [Pony does not have flow typing](#pony-does-not-have-flow-typing) by applying `A <: B` outside `then`. Typing the literal as `A` under that bound is also unsound when a caller instantiates `A` with a type that fails `A <: B`. For example, checking `1.5` as `A` under `A <: F32` builds a float literal as a `U8` when a caller instantiates `A` as `U8`. Typing an `else` literal using the remaining members of `A`'s constraint also violates [Pony does not have flow typing](#pony-does-not-have-flow-typing), because Pony has no negative subtype constraints.
+
+In `P.f` below, `a` leaves the `then` branch with the narrowed type `U8`, so `250 + 10` in `else` unifies as `U8`. `P.f[U16](0)` takes the `else` branch and returns `"4"`:
+
+```pony
+primitive P
+  fun f[A: (U8 | U16)](a: A): String =>
+    (iftype A <: U8 then a else 250 + 10 end).string()
+```
+
+In `Q.f` below, `a` leaves the `then` branch with the narrowed type `F32`, so `1.5` unifies as `F32`. Because `F32` is not a subtype of `A`, Pony rejects `Q.f`:
+
+```pony
+primitive Q
+  fun f[A: (U8 | F32)](a: A): A =>
+    iftype A <: F32 then a else 1.5 end
+```
+
 ### Loop conditions
 
 #### `break` and `continue` in a `while` or `repeat` condition target that construct
