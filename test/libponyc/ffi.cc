@@ -309,3 +309,94 @@ TEST_F(FFITest, CallOnFFIResultMayBePartial)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(FFITest, MixedCaseBeforeLowercase)
+{
+  const char* src =
+    "use @Foo[U32](x: U32)\n"
+    "use @foo[Bool](b: Bool)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: U32 = @Foo(U32(1))\n"
+    "    let b: Bool = @foo(true)\n"
+    "    let a2: U32 = @Foo(U32(2))\n"
+    "    let b2: Bool = @foo(false)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FFITest, LowercaseBeforeMixedCaseAndUppercase)
+{
+  const char* src =
+    "use @foo[Bool](b: Bool)\n"
+    "use @Foo[U32](x: U32)\n"
+    "use @FOO[U64](y: U64)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Bool = @foo(true)\n"
+    "    let b: U32 = @Foo(U32(1))\n"
+    "    let c: U64 = @FOO(U64(2))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FFITest, StringLiteralCaseDistinction)
+{
+  const char* src =
+    "use @\"Foo\"[U32](x: U32)\n"
+    "use @\"foo\"[Bool](b: Bool)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: U32 = @\"Foo\"(U32(1))\n"
+    "    let b: Bool = @\"foo\"(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FFITest, UndeclaredMixedCaseDoesNotBreakLowercase)
+{
+  const char* src =
+    "use @foo[None]()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @Foo()\n"
+    "    @foo()";
+
+  TEST_ERRORS_1(src, "An FFI call needs a declaration");
+}
+
+TEST_F(FFITest, ErroredMixedCaseDoesNotBreakLowercase)
+{
+  const char* src =
+    "use @Foo[None]()\n"
+    "use @Foo[U32]()\n"
+    "use @foo[None]()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @Foo()\n"
+    "    @Foo()\n"
+    "    @foo()";
+
+  TEST_ERRORS_1(src, "Multiple possible declarations for FFI call");
+}
+
+TEST_F(FFITest, DeclaredLowercaseDoesNotBreakErroredMixedCaseDedup)
+{
+  const char* src =
+    "use @foo[None]()\n"
+    "use @Foo[None]()\n"
+    "use @Foo[U32]()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @foo()\n"
+    "    @Foo()\n"
+    "    @Foo()";
+
+  TEST_ERRORS_1(src, "Multiple possible declarations for FFI call");
+}

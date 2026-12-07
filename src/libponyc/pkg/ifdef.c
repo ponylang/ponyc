@@ -480,12 +480,18 @@ bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
     if(!find_ffi_decl(ast, t->frame->module, t->frame->ifdef_cond, &decl, opt))
     {
       // That went wrong. Record that so we don't try again.
-      symtab_add(symtab, ffi_name, NULL, SYM_ERROR, opt->strtab);
+      bool ok = symtab_add(symtab, ffi_name, NULL, SYM_ERROR, opt->strtab);
+      (void)ok;
+      pony_assert(ok);
       return false;
     }
 
     // Store declaration found for next time, including if we found nothing.
-    symtab_add(symtab, ffi_name, decl, SYM_FFIDECL, opt->strtab);
+    bool ok = symtab_add(symtab, ffi_name, decl, SYM_FFIDECL, opt->strtab);
+    (void)ok;
+    pony_assert(ok);
+  } else {
+    pony_assert(status == SYM_FFIDECL);
   }
 
   *out_decl = decl;

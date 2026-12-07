@@ -35,6 +35,9 @@ DEFINE_HASHMAP(symtab, symtab_t, symbol_t, sym_hash, sym_cmp, sym_free);
 
 static const char* name_without_case(const char* name, strtable_t* strtab)
 {
+  if(is_name_ffi(name))
+    return stringtab(strtab, name);
+
   size_t len = strlen(name) + 1;
   char* buf = (char*)ponyint_pool_alloc_size(len);
 
@@ -174,8 +177,8 @@ ast_t* symtab_find(symtab_t* symtab, const char* name, sym_status_t* status)
 ast_t* symtab_find_case(symtab_t* symtab, const char* name,
   sym_status_t* status, strtable_t* strtab)
 {
-  // Same as symtab_get, but is partially case insensitive. That is, type names
-  // are compared as uppercase and other symbols are compared as lowercase.
+  // Like symtab_find, but matches via name_without_case and returns SYM_NOCASE
+  // definitions.
   symbol_t s1 = {name, NULL, SYM_NONE, 0};
   size_t index = HASHMAP_UNKNOWN;
   symbol_t* s2 = symtab_get(symtab, &s1, &index);

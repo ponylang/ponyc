@@ -187,3 +187,66 @@ TEST_F(SymtabTest, RemoveDefRemovesEveryName)
 
   symtab_free(symtab);
 }
+
+
+TEST_F(SymtabTest, FfiNamesAreExactCase)
+{
+  symtab_t* symtab = symtab_new();
+  const char* upper = stringtab(tab, "@FOO");
+  const char* mixed = stringtab(tab, "@Foo");
+  const char* lower = stringtab(tab, "@foo");
+  const char* bare = stringtab(tab, "@");
+
+  // Verify symtab_name_without_case interns uninterned FFI literals with exact
+  // case, while folding non-FFI type and value names.
+  ASSERT_EQ(mixed, symtab_name_without_case("@Foo", tab));
+  ASSERT_EQ(lower, symtab_name_without_case("@foo", tab));
+  ASSERT_EQ(upper, symtab_name_without_case("@FOO", tab));
+  ASSERT_EQ(bare, symtab_name_without_case("@", tab));
+  ASSERT_EQ(stringtab(tab, "FOO"), symtab_name_without_case("Foo", tab));
+  ASSERT_EQ(stringtab(tab, "foobar"), symtab_name_without_case("fooBar", tab));
+
+  ASSERT_TRUE(symtab_add(symtab, mixed, (ast_t*)14, SYM_FFIDECL, tab));
+
+  sym_status_t status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find(symtab, lower, &status));
+  ASSERT_EQ(SYM_NONE, status);
+
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find_case(symtab, lower, &status, tab));
+  ASSERT_EQ(SYM_NONE, status);
+
+  ASSERT_TRUE(symtab_add(symtab, lower, (ast_t*)15, SYM_FFIDECL, tab));
+
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find_case(symtab, upper, &status, tab));
+  ASSERT_EQ(SYM_NONE, status);
+
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)14, symtab_find_case(symtab, mixed, &status, tab));
+  ASSERT_EQ(SYM_FFIDECL, status);
+
+  ASSERT_TRUE(symtab_add(symtab, upper, (ast_t*)16, SYM_FFIDECL, tab));
+  ASSERT_TRUE(symtab_add(symtab, bare, (ast_t*)17, SYM_FFIDECL, tab));
+  ASSERT_FALSE(symtab_add(symtab, mixed, (ast_t*)18, SYM_FFIDECL, tab));
+
+  ASSERT_EQ((ast_t*)14, symtab_find(symtab, mixed, &status));
+  ASSERT_EQ(SYM_FFIDECL, status);
+  ASSERT_EQ((ast_t*)15, symtab_find(symtab, lower, &status));
+  ASSERT_EQ(SYM_FFIDECL, status);
+  ASSERT_EQ((ast_t*)16, symtab_find(symtab, upper, &status));
+  ASSERT_EQ(SYM_FFIDECL, status);
+  ASSERT_EQ((ast_t*)17, symtab_find(symtab, bare, &status));
+  ASSERT_EQ(SYM_FFIDECL, status);
+
+  ASSERT_TRUE(symtab_add(symtab, stringtab(tab, "Foo"), (ast_t*)20, SYM_NONE,
+    tab));
+  ASSERT_FALSE(symtab_add(symtab, stringtab(tab, "FOO"), (ast_t*)21, SYM_NONE,
+    tab));
+  ASSERT_TRUE(symtab_add(symtab, stringtab(tab, "fooBar"), (ast_t*)22, SYM_NONE,
+    tab));
+  ASSERT_FALSE(symtab_add(symtab, stringtab(tab, "foobar"), (ast_t*)23,
+    SYM_NONE, tab));
+
+  symtab_free(symtab);
+}
