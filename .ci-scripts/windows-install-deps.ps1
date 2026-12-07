@@ -1,5 +1,5 @@
-# Install the Windows test-time dependencies for the ponyc suite: the
-# mingw-w64 LLVM family and the runtime dependencies lldb imports against.
+# Install the Windows test-time dependencies: the mingw-w64 LLVM family and the
+# runtime dependencies lldb imports against.
 #
 # Every version below is pinned, and installed by URL rather than by name so the
 # `-Syuu` can't pull a newer one. Twice now an unpinned bump has left lldb unable

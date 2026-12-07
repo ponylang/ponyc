@@ -19,9 +19,10 @@ jobs:
   # keep the most-used caches ahead of the rarely-used ones, the build-outs run
   # in three sequential stages:
   #
-  #   Stage 1 - platforms PR CI pulls: x86_64-linux-pr, x86_64-windows
+  #   Stage 1 - platforms PR CI pulls: x86_64-linux-pr
   #   Stage 2 - platforms releases/nightlies pull: x86_64-linux-release,
-  #             arm64-linux, x86_64-macos, arm64-macos, arm64-windows
+  #             arm64-linux, x86_64-macos, arm64-macos, x86_64-windows,
+  #             arm64-windows
   #   Stage 3 - everything else: x86_64-linux-other (fedora + cross), freebsd,
   #             openbsd, dragonflybsd, i386-linux, nixos-linux
   #
@@ -68,8 +69,7 @@ jobs:
           LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --warm --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
 
-  # Stage 2 (release/nightly). Gate on stage-1 fast jobs only, never
-  # x86_64-windows (slow).
+  # Stage 2 (release/nightly).
   x86_64-linux-release:
     needs: x86_64-linux-pr
     if: ${{ !cancelled() }}
@@ -98,9 +98,9 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --warm --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake
 
   # Stage 3 (everything else). Gate on stage-2 fast jobs only, never
-  # arm64-windows (slow). `max-parallel: 2` keeps at most 2 of these legs
-  # running; the VM jobs then wait on this job, so stage 3 runs at most 2 builds
-  # at once (see the stage-3 cap note in the top comment).
+  # x86_64-windows or arm64-windows (slow). `max-parallel: 2` keeps at most 2
+  # of these legs running; the VM jobs then wait on this job, so stage 3 runs
+  # at most 2 builds at once (see the stage-3 cap note in the top comment).
   x86_64-linux-other:
     needs: [x86_64-linux-release, arm64-linux, x86_64-macos, arm64-macos]
     if: ${{ !cancelled() }}
@@ -206,8 +206,7 @@ jobs:
   # The libs cache push/pull runs inside that container too (the builder images
   # all ship python3), so no host-side registry handling is needed.
   arm64-linux:
-    # Stage 2 (release/nightly). Gate on stage-1 fast jobs only, never
-    # x86_64-windows (slow).
+    # Stage 2 (release/nightly).
     needs: x86_64-linux-pr
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
@@ -251,8 +250,7 @@ jobs:
             sh -c 'python3 .ci-scripts/libs-cache/resolve_libs_cache.py --warm --image "$LIBS_IMAGE" --tag "$LIBS_TAG" -- cmake -DJOBS=4 -P lib/build-libs.cmake'
 
   x86_64-macos:
-    # Stage 2 (release/nightly). Gate on stage-1 fast jobs only, never
-    # x86_64-windows (slow).
+    # Stage 2 (release/nightly).
     needs: x86_64-linux-pr
     if: ${{ !cancelled() }}
     runs-on: macos-15-intel
@@ -284,8 +282,9 @@ jobs:
         run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py --warm --platform arm64-macos-26 --tag "$LIBS_TAG" -- cmake -DJOBS=3 -P lib/build-libs.cmake
 
   x86_64-windows:
-    # Stage 1 (PR). No gate; starts immediately. Slow, so no later stage gates
-    # on it.
+    # Stage 2 (release/nightly). Slow, so no later stage gates on it.
+    needs: x86_64-linux-pr
+    if: ${{ !cancelled() }}
     runs-on: windows-2025-vs2026
 
     name: x86-64 Windows MSVC
@@ -299,8 +298,7 @@ jobs:
         run: python .ci-scripts/libs-cache/resolve_libs_cache.py --warm --platform windows-2025-vs2026 --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
 
   arm64-windows:
-    # Stage 2 (release/nightly). Gate on stage-1 fast jobs only, never
-    # x86_64-windows (slow). Slow itself, so no later stage gates on it.
+    # Stage 2 (release/nightly). Slow, so no later stage gates on it.
     needs: x86_64-linux-pr
     if: ${{ !cancelled() }}
     runs-on: windows-11-arm

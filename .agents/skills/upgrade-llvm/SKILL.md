@@ -95,10 +95,18 @@ ctest --preset release -L ci-core
 The `ci-core` label covers `libponyc.tests`, where the codegen assertions live,
 along with the full-program, stdlib, and examples tests.
 
-This is narrower than what the PR will run: CI runs `ci-core` in both debug and
-release on Linux, macOS, and Windows, and separately builds and runs
-`pony-compiler-tests`. A failure that only shows up in one config, or on one
-platform, will not appear here.
+A failure that only shows up in one config, or on one platform, will not appear
+here, and most configs and platforms are not in PR CI. Before merge, dispatch
+Tier 2, Tier 3, and Release-Mode Checks on the upgrade branch:
+
+```bash
+gh workflow run ponyc-tier2.yml -R ponylang/ponyc --ref <branch> -f ref=<branch>
+gh workflow run ponyc-tier3.yml -R ponylang/ponyc --ref <branch> -f ref=<branch>
+gh workflow run ponyc-release-mode-checks.yml -R ponylang/ponyc --ref <branch> -f ref=<branch>
+```
+
+For what Tier 2 covers and who can start these workflows, see
+[Run CI manually on a branch](../../../CONTRIBUTING.md#run-ci-manually-on-a-branch).
 
 The Nix package has a separate [build and installed-tool check](../../../BUILD.md#nix-and-nixos).
 To run it on the upgrade branch in CI, dispatch the `Nix package` workflow with
