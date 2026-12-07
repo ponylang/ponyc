@@ -1312,7 +1312,7 @@ static bool check_iftype_return(pass_opt_t* opt, ast_t* iftype_set,
     if(is_typecheck_error(left_type))
       return false;
 
-    ast_t* typeparam_store = ast_childidx(left_control, 3);
+    ast_t* typeparam_store = typeparam_narrowing_store(left_control);
     if(ast_id(typeparam_store) == TK_NONE)
       return false;
 

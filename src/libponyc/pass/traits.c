@@ -535,16 +535,6 @@ static bool compare_signature_nodes(ast_t* sig_a, ast_t* sig_b,
 }
 
 
-static ast_t* narrowing_owner(ast_t* typeparam)
-{
-  ast_t* store = ast_parent(typeparam);
-  ast_t* owner = store != NULL ? ast_parent(store) : NULL;
-  if(owner != NULL &&
-    (ast_id(owner) == TK_IFTYPE || ast_id(owner) == TK_IFTYPEGUARD))
-    return owner;
-  return NULL;
-}
-
 static bool is_receiver_param(ast_t* typeparam, ast_t* scope)
 {
   ast_t* members = ast_nearest(scope, TK_MEMBERS);
@@ -555,17 +545,8 @@ static bool is_receiver_param(ast_t* typeparam, ast_t* scope)
 
 static bool narrows_receiver_param(ast_t* typeparam, ast_t* scope)
 {
-  return narrowing_owner(typeparam) != NULL &&
+  return typeparam_origin(typeparam) != NULL &&
     is_receiver_param(typeparam, scope);
-}
-
-static ast_t* narrowed_param_store(ast_t* ast)
-{
-  if(ast_id(ast) == TK_IFTYPE)
-    return ast_childidx(ast, 3);
-  if(ast_id(ast) == TK_IFTYPEGUARD)
-    return ast_childidx(ast, 2);
-  return NULL;
 }
 
 static bool has_structural_constraints(ast_t* ast)
@@ -605,7 +586,7 @@ static void preserve_narrowed_constraint(ast_t** astp, ast_t* donor)
 
 static bool preserve_narrowed_constraints(ast_t* ast, ast_t* donor)
 {
-  ast_t* store = narrowed_param_store(ast);
+  ast_t* store = typeparam_narrowing_store(ast);
   ast_t* first = store == NULL ? NULL : ast_child(store);
   bool has_narrowings = first != NULL;
   for(ast_t* narrowed = first;
@@ -650,7 +631,7 @@ static void preserve_narrowed_types(ast_t* ast, ast_t* donor)
 static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
   ast_t* typeargs, pass_opt_t* opt)
 {
-  ast_t* store = narrowed_param_store(ast);
+  ast_t* store = typeparam_narrowing_store(ast);
 
   for(ast_t* narrowed = store == NULL ? NULL : ast_child(store);
     narrowed != NULL; narrowed = ast_sibling(narrowed))
@@ -1019,13 +1000,13 @@ static void rescope_guard(ast_t* method, ast_t* guard, pass_opt_t* opt)
 {
   if(ast_id(guard) == TK_IFTYPEGUARD)
   {
-    rescope_narrowings_in(method, ast_childidx(guard, 2), opt);
+    rescope_narrowings_in(method, typeparam_narrowing_store(guard), opt);
     return;
   }
 
   for(ast_t* clause = ast_child(guard); clause != NULL;
     clause = ast_sibling(clause))
-    rescope_narrowings_in(method, ast_childidx(clause, 2), opt);
+    rescope_narrowings_in(method, typeparam_narrowing_store(clause), opt);
 }
 
 // Bind the narrowings of the trait's type parameters in a closed copy of an

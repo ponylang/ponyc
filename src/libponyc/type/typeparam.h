@@ -22,6 +22,16 @@ ast_t* typeparam_constraint(ast_t* typeparamref);
 // is.
 ast_t* typeparam_root(ast_t* def);
 
+// A narrowing is a type parameter that an iftype condition or a method guard
+// makes for the type parameter it tests, with a tighter constraint. The
+// iftype or guard keeps it in a typeparam store. This returns that store, or
+// NULL if `ast` is neither an iftype nor a guard.
+ast_t* typeparam_narrowing_store(ast_t* ast);
+
+// The iftype or guard clause whose store holds `def`, or NULL if `def` is not
+// a narrowing. An `or` guard keeps its one narrowing on its first clause.
+ast_t* typeparam_origin(ast_t* def);
+
 // The position in `typeparams` of the type parameter whose root is `root`, or
 // -1 if there is none.
 int typeparam_root_index(ast_t* typeparams, ast_t* root);
