@@ -624,18 +624,10 @@ static void normalise_string(lexer_t* lexer)
       size_t line_len =
         (line_end == NULL) ? rem : (size_t)(line_end - line_start + 1);
 
-      if(line_start != line_end)
-      {
-        size_t max_trim = (line_end != NULL) ? line_len - 1 : line_len;
-        size_t trim = (max_trim < ws) ? max_trim : ws;
-        memmove(compacted, line_start + trim, line_len - trim);
-        compacted += line_len - trim;
-      }
-      else
-      {
-        memmove(compacted, line_start, line_len);
-        compacted += line_len;
-      }
+      size_t max_trim = (line_end != NULL) ? line_len - 1 : line_len;
+      size_t trim = (max_trim < ws) ? max_trim : ws;
+      memmove(compacted, line_start + trim, line_len - trim);
+      compacted += line_len - trim;
 
       line_start += line_len;
       rem -= line_len;
