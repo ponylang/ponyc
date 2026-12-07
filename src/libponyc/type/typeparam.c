@@ -1250,8 +1250,22 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     return NULL;
   }
 
+  // A reference in a literal's text can have no capability yet, whether the
+  // text named the parameter or a pass resolved it. It gets the one its
+  // constraint gives, as the names pass would.
+  ast_t* capped = ref;
+
+  if(ast_id(ast_childidx(ref, 1)) == TK_NONE)
+  {
+    capped = ast_dup(ref);
+    typeparam_set_cap(capped);
+  }
+
   ast_t* typed = set_start_cap_and_ephemeral(super,
-    written_cap(type_cap(ref)), type_eph(ref));
+    written_cap(type_cap(capped)), type_eph(capped));
+
+  if(capped != ref)
+    ast_free_unattached(capped);
 
   ast_free_unattached(super);
   return typed;

@@ -1416,8 +1416,7 @@ static bool narrowed_in_text(ast_t* at, ast_t* literal, const char* name)
 
 // In `type`, a copy of the type at `at` in the text of a literal written at
 // `literal`, makes each name that resolves where the literal is written to
-// an iftype's narrowing a reference to the narrowing, with the capability
-// its constraint gives, as the names pass would give it.
+// an iftype's narrowing a reference to the narrowing.
 static void refer_to_narrowings(ast_t** astp, ast_t* at, ast_t* literal)
 {
   ast_t* ast = *astp;
@@ -1442,10 +1441,6 @@ static void refer_to_narrowings(ast_t** astp, ast_t* at, ast_t* literal)
             TREE(ast_dup(cap))
             TREE(ast_dup(eph))));
         ast_setdata(ref, def);
-
-        if(ast_id(cap) == TK_NONE)
-          typeparam_set_cap(ref);
-
         ast_replace(astp, ref);
         return;
       }
