@@ -194,6 +194,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix reading a field through a `tag` typed as a viewpoint ([PR #7151](https://github.com/ponylang/ponyc/pull/7151))
 - Fix a single `iftype` specialization ignoring its guard ([PR #7249](https://github.com/ponylang/ponyc/pull/7249))
 - Fix false syntax errors in lambdas and partial application ([PR #7159](https://github.com/ponylang/ponyc/pull/7159))
+- Fix partial application of methods with `this->` parameter or result types ([PR #7167](https://github.com/ponylang/ponyc/pull/7167))
 
 ### Added
 
