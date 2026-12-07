@@ -198,6 +198,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a variable left unassigned by a `break` with a value ([PR #7259](https://github.com/ponylang/ponyc/pull/7259))
 - Reject a `for` loop over an iterator with a partial `has_next` ([PR #7266](https://github.com/ponylang/ponyc/pull/7266))
 - Reject a name that differs from `this` only by case ([PR #7267](https://github.com/ponylang/ponyc/pull/7267))
+- Reject `?` on a call to a behaviour or actor constructor ([PR #7272](https://github.com/ponylang/ponyc/pull/7272))
 
 ### Added
 
