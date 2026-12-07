@@ -22,8 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has-changes: ${{ steps.check.outputs.has-changes }}
+      # Pin the run to one commit: a dispatched branch can gain commits while
+      # later jobs wait.
+      sha: ${{ steps.checkout.outputs.commit }}
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v6.0.2
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -41,192 +45,13 @@ jobs:
             echo "has-changes=false" >> "$GITHUB_OUTPUT"
           fi
 
-  x86_64-linux:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
-    runs-on: ubuntu-latest
+  # -- Chain layout ----------------------------------------------------------
+  # Jobs are chained so at most two run concurrently. A matrix job alone in
+  # its wave uses max-parallel: 2; one that shares its wave with another job
+  # uses max-parallel: 1. Every wave past the first uses !cancelled() so a
+  # failure in one job doesn't block the rest of the chain.
 
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: ghcr.io/ponylang/ponyc-ci-x86-64-unknown-linux-fedora45-builder:20261201
-            name: x86-64 Linux glibc rpm
-
-    name: ${{ matrix.name }}
-    container:
-      image: ${{ matrix.image }}
-      options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - name: Restore libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_IMAGE: ${{ matrix.image }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
-          # and push what we build. On main (a scheduled run, or a dispatch left on
-          # main): if it isn't cached, skip -- we don't build LLVM on main.
-          LIBS_MODE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '--branch-cache') || '--require-cache-hit --skip-on-miss' }}
-          LIBS_BUILD: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '-- cmake -DJOBS=4 -P lib/build-libs.cmake') || '' }}
-        run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py $LIBS_MODE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" $LIBS_BUILD
-      - name: Build Debug Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
-      - name: Test with Debug Runtime (debug codegen)
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
-      - name: Test with Debug Runtime (release codegen)
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Build Release Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          cmake --preset x86-64-release
-          cmake --build --preset x86-64-release
-      - name: Test with Release Runtime (debug codegen)
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
-          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-      - name: Test with Release Runtime (release codegen)
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-      - name: Test pony-doc
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-doc-tests
-      - name: Test pony-lint
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-lint-tests
-      - name: Test pony-lsp
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-lsp-tests
-      - name: Test pony-mutate
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
-        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
-        with:
-          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
-          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
-          organization-url: 'https://ponylang.zulipchat.com/'
-          to: notifications
-          type: stream
-          topic: ${{ github.repository }} scheduled job failure
-          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
-
-  riscv64-linux:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
-    runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: ghcr.io/ponylang/ponyc-ci-cross-riscv64:20260913
-            name: riscv64 Linux glibc
-
-    name: ${{ matrix.name }}
-    container:
-      image: ${{ matrix.image }}
-      options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - name: Restore libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_IMAGE: ${{ matrix.image }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
-          # and push what we build. On main (a scheduled run, or a dispatch left on
-          # main): if it isn't cached, skip -- we don't build LLVM on main.
-          LIBS_MODE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '--branch-cache') || '--require-cache-hit --skip-on-miss' }}
-          LIBS_BUILD: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '-- cmake -DJOBS=4 -P lib/build-libs.cmake') || '' }}
-        run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py $LIBS_MODE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" $LIBS_BUILD
-      # Build the host ponyc's C and C++ at a fixed ISA baseline, as the x86-64
-      # rpm job above does. The debug and release presets set -march=native
-      # (CMakePresets.json), so the baseline follows whichever CPU GitHub
-      # assigns; ponyc's C compiles with -Werror, so a feature combination clang
-      # warns about is a build failure.
-      - name: Build Debug Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
-      - name: Check RISC-V by-value FFI call attributes
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          out=$(mktemp -d "$PWD/build/riscv-ffi.XXXXXX")
-          build/debug/ponyc-compiler -d --pass=ir --path=packages --output="$out" \
-            --triple=riscv64-unknown-linux-gnu --cpu=generic-rv64 \
-            --sysroot=/usr/riscv64-linux-gnu --abi=lp64d --features=+m,+a,+f,+d,+c \
-            test/full-program-tests/ffi-struct-by-value
-          ir="$out/ffi-struct-by-value.main.ll"
-          grep -E 'call zeroext i8 @__pony_thunk_color_max\(' "$ir"
-          grep -E 'call void @__pony_thunk_color_make\(ptr [^,]+(, i8 zeroext [^,)]+){3}\)' "$ir"
-          grep -E 'call void @__pony_thunk_rect_move\(ptr [^,]+, ptr [^,]+(, i32 signext [^,)]+){2}\)' "$ir"
-      - name: Build Debug Cross-Compiled Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: sh .ci-scripts/cross-libponyrt.sh debug clang clang++ rv64gc "--target=riscv64-linux-gnu --sysroot=/usr/riscv64-linux-gnu --gcc-toolchain=/usr -march=rv64gc -mtune=rocket" riscv64-linux-gnu
-      # net/ tests are excluded on the qemu-user cross legs. User-mode emulation
-      # translates instructions faithfully -- so codegen is still exercised --
-      # but does not faithfully emulate the kernel: e.g. setsockopt
-      # IP_MULTICAST_IF returns ENOPROTOOPT, which no real kernel does, so the
-      # multicast round trip times out. net tests here validate qemu, not ponyc.
-      # The net code is architecture-independent and is tested against real
-      # kernels on x86, arm64 macOS, and the BSD VMs.
-      - name: Test with Debug Cross-Compiled Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: sh .ci-scripts/cross-test.sh x86-64-debug ../rv64gc/debug "--triple=riscv64-unknown-linux-gnu --cpu=generic-rv64 --link-arch=rv64gc --sysroot=/usr/riscv64-linux-gnu --abi=lp64d --features=+m,+a,+f,+d,+c --lib-path=/usr/lib/riscv64-linux-gnu" "qemu-riscv64 -L /usr/riscv64-linux-gnu/lib/" "--exclude=net/"
-      - name: Build Release Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          cmake --preset x86-64-release
-          cmake --build --preset x86-64-release
-      - name: Build Release Cross-Compiled Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: sh .ci-scripts/cross-libponyrt.sh release clang clang++ rv64gc "--target=riscv64-linux-gnu --sysroot=/usr/riscv64-linux-gnu --gcc-toolchain=/usr -march=rv64gc -mtune=rocket" riscv64-linux-gnu
-      # See the debug step above for why net/ tests are excluded under qemu-user.
-      - name: Test with Release Cross-Compiled Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: sh .ci-scripts/cross-test.sh x86-64-release ../rv64gc/release "--triple=riscv64-unknown-linux-gnu --cpu=generic-rv64 --link-arch=rv64gc --sysroot=/usr/riscv64-linux-gnu --abi=lp64d --features=+m,+a,+f,+d,+c --lib-path=/usr/lib/riscv64-linux-gnu" "qemu-riscv64 -L /usr/riscv64-linux-gnu/lib/" "--exclude=net/"
-      - name: Test pony-doc
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-doc-tests
-      - name: Test pony-lint
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-lint-tests
-      - name: Test pony-lsp
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-lsp-tests
-      - name: Test pony-mutate
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
-        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
-        with:
-          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
-          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
-          organization-url: 'https://ponylang.zulipchat.com/'
-          to: notifications
-          type: stream
-          topic: ${{ github.repository }} scheduled job failure
-          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
+  # == Wave 1 =================================================================
 
   i386-linux:
     needs: check-for-changes
@@ -242,7 +67,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
           persist-credentials: false
       - name: Check libs cache
         id: check
@@ -454,27 +279,32 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  nixos-linux:
+  openbsd:
     needs: check-for-changes
     if: needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
-    name: x86-64 NixOS
+    name: x86-64 OpenBSD 7.9
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Check libs cache
         id: check
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff', 'VERSION', 'flake.nix', 'flake.lock', 'nix/**') }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ inputs.ref }}
         run: |
+          # The libs live in the VM but the .libs-cache-miss marker and its gate
+          # live on the host, so the decision has to happen here, before the VM
+          # boots. Off main (a manual dispatch of a branch): build LLVM in the VM if
+          # it isn't cached (hit=false; the "Build libs" step pushes it). On main (a
+          # scheduled run, or a dispatch left on main): if it isn't cached, write
+          # the marker and skip -- we don't build LLVM on main.
           miss=$(cd .ci-scripts/libs-cache && python3 -c 'from common import EXIT_MISS; print(EXIT_MISS)')
-          python3 .ci-scripts/libs-cache/oci_libs_cache.py exists --platform nixos-nix --tag "$LIBS_TAG" && main_rc=0 || main_rc=$?
+          python3 .ci-scripts/libs-cache/oci_libs_cache.py exists --platform openbsd-7.9 --tag "$LIBS_TAG" && main_rc=0 || main_rc=$?
           if [ "$main_rc" -eq 0 ]; then
             echo "Libs present in the main GHCR cache."
             echo "hit=true" >> "$GITHUB_OUTPUT"
@@ -482,12 +312,12 @@ jobs:
             echo "::error::Main libs cache check failed (exit $main_rc); not treating this as a miss."
             exit "$main_rc"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF" != "main" ]; then
-            python3 .ci-scripts/libs-cache/branch_libs_cache.py exists --platform nixos-nix --tag "$LIBS_TAG" && branch_rc=0 || branch_rc=$?
+            python3 .ci-scripts/libs-cache/branch_libs_cache.py exists --platform openbsd-7.9 --tag "$LIBS_TAG" && branch_rc=0 || branch_rc=$?
             if [ "$branch_rc" -eq 0 ]; then
               echo "Libs present in the branch GHCR cache."
               echo "hit=true" >> "$GITHUB_OUTPUT"
             elif [ "$branch_rc" -eq "$miss" ]; then
-              echo "Off-main manual run, cache miss; Nix will build LLVM."
+              echo "Off-main manual run, cache miss; the VM will build LLVM."
               echo "hit=false" >> "$GITHUB_OUTPUT"
             else
               echo "::error::Branch libs cache check failed (exit $branch_rc); not treating this as a miss."
@@ -495,39 +325,78 @@ jobs:
             fi
           else
             touch .libs-cache-miss
-            echo "::notice::NixOS libs cache miss (tag $LIBS_TAG) on a main run; skipping this tier-3 run. The warmer refills it on the next push to main."
+            echo "::notice::OpenBSD libs cache miss (tag $LIBS_TAG) on a main run; skipping this tier-3 run. The warmer refills it on the next push to main."
           fi
-      - name: Enable Nix sandbox namespaces
+      - name: Provision VM
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Install Nix
+        run: bash .ci-scripts/bsd/openbsd-provision.bash
+      - name: Assert unsupported build options are rejected
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
-        with:
-          extra_nix_config: |
-            sandbox = true
-            sandbox-fallback = false
+        run: |
+          ssh -o StrictHostKeyChecking=no -i vm_key -p 2222 openbsd@localhost \
+            "cd /build/ponyc && sh .ci-scripts/openbsd-reject-unsupported-builds.sh"
       - name: Restore libs
         if: ${{ hashFiles('.libs-cache-miss') == '' && steps.check.outputs.hit == 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff', 'VERSION', 'flake.nix', 'flake.lock', 'nix/**') }}
-        run: |
-          nix develop --no-update-lock-file --command \
-            bash .ci-scripts/nix/nix-libs-cache.bash restore
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+        run: bash .ci-scripts/bsd/openbsd-libs-cache.bash restore
       - name: Build libs
         if: ${{ hashFiles('.libs-cache-miss') == '' && steps.check.outputs.hit == 'false' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff', 'VERSION', 'flake.nix', 'flake.lock', 'nix/**') }}
-        run: |
-          nix develop --no-update-lock-file --command \
-            bash .ci-scripts/nix/nix-libs-cache.bash build-push-branch
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+        # When off main and the libs aren't cached, build LLVM in the VM (hours)
+        # and push it to the branch cache, so a re-dispatch reuses the build.
+        run: bash .ci-scripts/bsd/openbsd-libs-cache.bash build-push-branch
       - name: Build and test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
-          nix develop --no-update-lock-file --command \
-            bash .ci-scripts/nix/nix-build-and-test.sh
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=60 -i vm_key -p 2222 openbsd@localhost <<'EOF'
+          set -e
+          cd /build/ponyc
+          mkdir -p /build/tmp
+          export TMPDIR=/build/tmp
+          df -h
+          export PONY_FULL_PROGRAM_TIMEOUT=120
+          # Use x86-64 presets, not native: QEMU -cpu host can present a
+          # CPU that LLVM maps to a 32-bit-only name (e.g. athlon-xp),
+          # which clang rejects with -march=native on a 64-bit target.
+          cmake --preset x86-64-debug
+          cmake --build --preset x86-64-debug
+          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          # Smoke-test the --static embedded-LLD link path; the test
+          # targets below only exercise dynamic linking. Covers actor init
+          # plus exception unwinding through the static recipe. OpenBSD
+          # static is static-PIE (rcrt0.o startup), so the binary's `file`
+          # output is "ELF 64-bit LSB shared object" — confirm via
+          # `readelf -d` showing zero DT_NEEDED entries instead. The
+          # readelf invocation runs under set -e so any failure of the
+          # command propagates; `! ... | grep -q '(NEEDED)'` asserts the
+          # absence rather than a count of zero (which is what a failing
+          # readelf would also produce).
+          mkdir -p /build/static-smoke
+          printf 'actor Main\n  new create(env: Env) =>\n    try error else env.out.print("static ok") end\n' > /build/static-smoke/main.pony
+          PONYPATH="$PWD/packages" ./build/debug/ponyc --static -o /build/static-smoke /build/static-smoke
+          ! readelf -d /build/static-smoke/static-smoke | grep -q '(NEEDED)'
+          /build/static-smoke/static-smoke | grep -q 'static ok'
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
+          ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-debug -R pony-doc-tests
+          ctest --preset x86-64-debug -R pony-lint-tests
+          ctest --preset x86-64-debug -R pony-lsp-tests
+          ctest --preset x86-64-debug -R pony-mutate-tests
+          cmake --preset x86-64-release
+          cmake --build --preset x86-64-release
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          EOF
+      - name: Shutdown VM
+        if: ${{ always() && hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          pkill -f qemu-system-x86 || true
       - name: Send alert on failure
         if: ${{ failure() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
@@ -540,16 +409,20 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
+  # == Wave 2 =================================================================
+
   freebsd:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
+    needs: [check-for-changes, i386-linux, openbsd]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
     name: x86-64 FreeBSD 15.1
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Check libs cache
         id: check
         env:
@@ -678,124 +551,80 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  openbsd:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
+  x86_64-linux:
+    needs: [check-for-changes, i386-linux, openbsd]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
-    name: x86-64 OpenBSD 7.9
+
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - image: ghcr.io/ponylang/ponyc-ci-x86-64-unknown-linux-fedora45-builder:20261201
+            name: x86-64 Linux glibc rpm
+
+    name: ${{ matrix.name }}
+    container:
+      image: ${{ matrix.image }}
+      options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
-      - name: Check libs cache
-        id: check
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ inputs.ref }}
-        run: |
-          # The libs live in the VM but the .libs-cache-miss marker and its gate
-          # live on the host, so the decision has to happen here, before the VM
-          # boots. Off main (a manual dispatch of a branch): build LLVM in the VM if
-          # it isn't cached (hit=false; the "Build libs" step pushes it). On main (a
-          # scheduled run, or a dispatch left on main): if it isn't cached, write
-          # the marker and skip -- we don't build LLVM on main.
-          miss=$(cd .ci-scripts/libs-cache && python3 -c 'from common import EXIT_MISS; print(EXIT_MISS)')
-          python3 .ci-scripts/libs-cache/oci_libs_cache.py exists --platform openbsd-7.9 --tag "$LIBS_TAG" && main_rc=0 || main_rc=$?
-          if [ "$main_rc" -eq 0 ]; then
-            echo "Libs present in the main GHCR cache."
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-          elif ! [ "$main_rc" -eq "$miss" ]; then
-            echo "::error::Main libs cache check failed (exit $main_rc); not treating this as a miss."
-            exit "$main_rc"
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF" != "main" ]; then
-            python3 .ci-scripts/libs-cache/branch_libs_cache.py exists --platform openbsd-7.9 --tag "$LIBS_TAG" && branch_rc=0 || branch_rc=$?
-            if [ "$branch_rc" -eq 0 ]; then
-              echo "Libs present in the branch GHCR cache."
-              echo "hit=true" >> "$GITHUB_OUTPUT"
-            elif [ "$branch_rc" -eq "$miss" ]; then
-              echo "Off-main manual run, cache miss; the VM will build LLVM."
-              echo "hit=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "::error::Branch libs cache check failed (exit $branch_rc); not treating this as a miss."
-              exit "$branch_rc"
-            fi
-          else
-            touch .libs-cache-miss
-            echo "::notice::OpenBSD libs cache miss (tag $LIBS_TAG) on a main run; skipping this tier-3 run. The warmer refills it on the next push to main."
-          fi
-      - name: Provision VM
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: bash .ci-scripts/bsd/openbsd-provision.bash
-      - name: Assert unsupported build options are rejected
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          ssh -o StrictHostKeyChecking=no -i vm_key -p 2222 openbsd@localhost \
-            "cd /build/ponyc && sh .ci-scripts/openbsd-reject-unsupported-builds.sh"
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Restore libs
-        if: ${{ hashFiles('.libs-cache-miss') == '' && steps.check.outputs.hit == 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_IMAGE: ${{ matrix.image }}
           LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-        run: bash .ci-scripts/bsd/openbsd-libs-cache.bash restore
-      - name: Build libs
-        if: ${{ hashFiles('.libs-cache-miss') == '' && steps.check.outputs.hit == 'false' }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-        # When off main and the libs aren't cached, build LLVM in the VM (hours)
-        # and push it to the branch cache, so a re-dispatch reuses the build.
-        run: bash .ci-scripts/bsd/openbsd-libs-cache.bash build-push-branch
-      - name: Build and test
+          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
+          # and push what we build. On main (a scheduled run, or a dispatch left on
+          # main): if it isn't cached, skip -- we don't build LLVM on main.
+          LIBS_MODE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '--branch-cache') || '--require-cache-hit --skip-on-miss' }}
+          LIBS_BUILD: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '-- cmake -DJOBS=4 -P lib/build-libs.cmake') || '' }}
+        run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py $LIBS_MODE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" $LIBS_BUILD
+      - name: Build Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
-          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=60 -i vm_key -p 2222 openbsd@localhost <<'EOF'
-          set -e
-          cd /build/ponyc
-          mkdir -p /build/tmp
-          export TMPDIR=/build/tmp
-          df -h
-          export PONY_FULL_PROGRAM_TIMEOUT=120
-          # Use x86-64 presets, not native: QEMU -cpu host can present a
-          # CPU that LLVM maps to a 32-bit-only name (e.g. athlon-xp),
-          # which clang rejects with -march=native on a 64-bit target.
           cmake --preset x86-64-debug
           cmake --build --preset x86-64-debug
           cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
-          # Smoke-test the --static embedded-LLD link path; the test
-          # targets below only exercise dynamic linking. Covers actor init
-          # plus exception unwinding through the static recipe. OpenBSD
-          # static is static-PIE (rcrt0.o startup), so the binary's `file`
-          # output is "ELF 64-bit LSB shared object" — confirm via
-          # `readelf -d` showing zero DT_NEEDED entries instead. The
-          # readelf invocation runs under set -e so any failure of the
-          # command propagates; `! ... | grep -q '(NEEDED)'` asserts the
-          # absence rather than a count of zero (which is what a failing
-          # readelf would also produce).
-          mkdir -p /build/static-smoke
-          printf 'actor Main\n  new create(env: Env) =>\n    try error else env.out.print("static ok") end\n' > /build/static-smoke/main.pony
-          PONYPATH="$PWD/packages" ./build/debug/ponyc --static -o /build/static-smoke /build/static-smoke
-          ! readelf -d /build/static-smoke/static-smoke | grep -q '(NEEDED)'
-          /build/static-smoke/static-smoke | grep -q 'static ok'
+      - name: Test with Debug Runtime (debug codegen)
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
-          ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
-          ctest --preset x86-64-debug -R pony-doc-tests
-          ctest --preset x86-64-debug -R pony-lint-tests
-          ctest --preset x86-64-debug -R pony-lsp-tests
-          ctest --preset x86-64-debug -R pony-mutate-tests
+      - name: Test with Debug Runtime (release codegen)
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
+      - name: Build Release Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
           cmake --preset x86-64-release
           cmake --build --preset x86-64-release
+      - name: Test with Release Runtime (debug codegen)
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
-          EOF
-      - name: Shutdown VM
-        if: ${{ always() && hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          pkill -f qemu-system-x86 || true
+      - name: Test with Release Runtime (release codegen)
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+      - name: Test pony-doc
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-doc-tests
+      - name: Test pony-lint
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-lint-tests
+      - name: Test pony-lsp
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-lsp-tests
+      - name: Test pony-mutate
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-mutate-tests
       - name: Send alert on failure
         if: ${{ failure() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
@@ -808,16 +637,20 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
+  # == Wave 3 =================================================================
+
   dragonflybsd:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
+    needs: [check-for-changes, freebsd, x86_64-linux]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-latest
     name: x86-64 DragonFly BSD 6.4.2
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Check libs cache
         id: check
         env:
@@ -938,6 +771,203 @@ jobs:
             ${{ runner.temp }}/vm-artifacts/*.ppm
           if-no-files-found: ignore
           retention-days: 7
+      - name: Send alert on failure
+        if: ${{ failure() }}
+        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
+        with:
+          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
+          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
+          organization-url: 'https://ponylang.zulipchat.com/'
+          to: notifications
+          type: stream
+          topic: ${{ github.repository }} scheduled job failure
+          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
+
+  riscv64-linux:
+    needs: [check-for-changes, freebsd, x86_64-linux]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - image: ghcr.io/ponylang/ponyc-ci-cross-riscv64:20260913
+            name: riscv64 Linux glibc
+
+    name: ${{ matrix.name }}
+    container:
+      image: ${{ matrix.image }}
+      options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ needs.check-for-changes.outputs.sha }}
+      - name: Restore libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_IMAGE: ${{ matrix.image }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
+          # and push what we build. On main (a scheduled run, or a dispatch left on
+          # main): if it isn't cached, skip -- we don't build LLVM on main.
+          LIBS_MODE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '--branch-cache') || '--require-cache-hit --skip-on-miss' }}
+          LIBS_BUILD: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '-- cmake -DJOBS=4 -P lib/build-libs.cmake') || '' }}
+        run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py $LIBS_MODE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" $LIBS_BUILD
+      # Build the host ponyc's C and C++ at a fixed ISA baseline, as the x86-64
+      # rpm job above does. The debug and release presets set -march=native
+      # (CMakePresets.json), so the baseline follows whichever CPU GitHub
+      # assigns; ponyc's C compiles with -Werror, so a feature combination clang
+      # warns about is a build failure.
+      - name: Build Debug Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          cmake --preset x86-64-debug
+          cmake --build --preset x86-64-debug
+          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+      - name: Check RISC-V by-value FFI call attributes
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          out=$(mktemp -d "$PWD/build/riscv-ffi.XXXXXX")
+          build/debug/ponyc-compiler -d --pass=ir --path=packages --output="$out" \
+            --triple=riscv64-unknown-linux-gnu --cpu=generic-rv64 \
+            --sysroot=/usr/riscv64-linux-gnu --abi=lp64d --features=+m,+a,+f,+d,+c \
+            test/full-program-tests/ffi-struct-by-value
+          ir="$out/ffi-struct-by-value.main.ll"
+          grep -E 'call zeroext i8 @__pony_thunk_color_max\(' "$ir"
+          grep -E 'call void @__pony_thunk_color_make\(ptr [^,]+(, i8 zeroext [^,)]+){3}\)' "$ir"
+          grep -E 'call void @__pony_thunk_rect_move\(ptr [^,]+, ptr [^,]+(, i32 signext [^,)]+){2}\)' "$ir"
+      - name: Build Debug Cross-Compiled Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: sh .ci-scripts/cross-libponyrt.sh debug clang clang++ rv64gc "--target=riscv64-linux-gnu --sysroot=/usr/riscv64-linux-gnu --gcc-toolchain=/usr -march=rv64gc -mtune=rocket" riscv64-linux-gnu
+      # net/ tests are excluded on the qemu-user cross legs. User-mode emulation
+      # translates instructions faithfully -- so codegen is still exercised --
+      # but does not faithfully emulate the kernel: e.g. setsockopt
+      # IP_MULTICAST_IF returns ENOPROTOOPT, which no real kernel does, so the
+      # multicast round trip times out. net tests here validate qemu, not ponyc.
+      # The net code is architecture-independent and is tested against real
+      # kernels on x86, arm64 macOS, and the BSD VMs.
+      - name: Test with Debug Cross-Compiled Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: sh .ci-scripts/cross-test.sh x86-64-debug ../rv64gc/debug "--triple=riscv64-unknown-linux-gnu --cpu=generic-rv64 --link-arch=rv64gc --sysroot=/usr/riscv64-linux-gnu --abi=lp64d --features=+m,+a,+f,+d,+c --lib-path=/usr/lib/riscv64-linux-gnu" "qemu-riscv64 -L /usr/riscv64-linux-gnu/lib/" "--exclude=net/"
+      - name: Build Release Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          cmake --preset x86-64-release
+          cmake --build --preset x86-64-release
+      - name: Build Release Cross-Compiled Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: sh .ci-scripts/cross-libponyrt.sh release clang clang++ rv64gc "--target=riscv64-linux-gnu --sysroot=/usr/riscv64-linux-gnu --gcc-toolchain=/usr -march=rv64gc -mtune=rocket" riscv64-linux-gnu
+      # See the debug step above for why net/ tests are excluded under qemu-user.
+      - name: Test with Release Cross-Compiled Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: sh .ci-scripts/cross-test.sh x86-64-release ../rv64gc/release "--triple=riscv64-unknown-linux-gnu --cpu=generic-rv64 --link-arch=rv64gc --sysroot=/usr/riscv64-linux-gnu --abi=lp64d --features=+m,+a,+f,+d,+c --lib-path=/usr/lib/riscv64-linux-gnu" "qemu-riscv64 -L /usr/riscv64-linux-gnu/lib/" "--exclude=net/"
+      - name: Test pony-doc
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-doc-tests
+      - name: Test pony-lint
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-lint-tests
+      - name: Test pony-lsp
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-lsp-tests
+      - name: Test pony-mutate
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-mutate-tests
+      - name: Send alert on failure
+        if: ${{ failure() }}
+        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
+        with:
+          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
+          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
+          organization-url: 'https://ponylang.zulipchat.com/'
+          to: notifications
+          type: stream
+          topic: ${{ github.repository }} scheduled job failure
+          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
+
+  # == Wave 4 =================================================================
+
+  nixos-linux:
+    needs: [check-for-changes, dragonflybsd, riscv64-linux]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    name: x86-64 NixOS
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ needs.check-for-changes.outputs.sha }}
+      - name: Check libs cache
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff', 'VERSION', 'flake.nix', 'flake.lock', 'nix/**') }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ inputs.ref }}
+        run: |
+          miss=$(cd .ci-scripts/libs-cache && python3 -c 'from common import EXIT_MISS; print(EXIT_MISS)')
+          python3 .ci-scripts/libs-cache/oci_libs_cache.py exists --platform nixos-nix --tag "$LIBS_TAG" && main_rc=0 || main_rc=$?
+          if [ "$main_rc" -eq 0 ]; then
+            echo "Libs present in the main GHCR cache."
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          elif ! [ "$main_rc" -eq "$miss" ]; then
+            echo "::error::Main libs cache check failed (exit $main_rc); not treating this as a miss."
+            exit "$main_rc"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF" != "main" ]; then
+            python3 .ci-scripts/libs-cache/branch_libs_cache.py exists --platform nixos-nix --tag "$LIBS_TAG" && branch_rc=0 || branch_rc=$?
+            if [ "$branch_rc" -eq 0 ]; then
+              echo "Libs present in the branch GHCR cache."
+              echo "hit=true" >> "$GITHUB_OUTPUT"
+            elif [ "$branch_rc" -eq "$miss" ]; then
+              echo "Off-main manual run, cache miss; Nix will build LLVM."
+              echo "hit=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Branch libs cache check failed (exit $branch_rc); not treating this as a miss."
+              exit "$branch_rc"
+            fi
+          else
+            touch .libs-cache-miss
+            echo "::notice::NixOS libs cache miss (tag $LIBS_TAG) on a main run; skipping this tier-3 run. The warmer refills it on the next push to main."
+          fi
+      - name: Enable Nix sandbox namespaces
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install Nix
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+        with:
+          extra_nix_config: |
+            sandbox = true
+            sandbox-fallback = false
+      - name: Restore libs
+        if: ${{ hashFiles('.libs-cache-miss') == '' && steps.check.outputs.hit == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff', 'VERSION', 'flake.nix', 'flake.lock', 'nix/**') }}
+        run: |
+          nix develop --no-update-lock-file --command \
+            bash .ci-scripts/nix/nix-libs-cache.bash restore
+      - name: Build libs
+        if: ${{ hashFiles('.libs-cache-miss') == '' && steps.check.outputs.hit == 'false' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff', 'VERSION', 'flake.nix', 'flake.lock', 'nix/**') }}
+        run: |
+          nix develop --no-update-lock-file --command \
+            bash .ci-scripts/nix/nix-libs-cache.bash build-push-branch
+      - name: Build and test
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          nix develop --no-update-lock-file --command \
+            bash .ci-scripts/nix/nix-build-and-test.sh
       - name: Send alert on failure
         if: ${{ failure() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa

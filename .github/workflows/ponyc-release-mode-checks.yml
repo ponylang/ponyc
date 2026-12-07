@@ -22,8 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has-changes: ${{ steps.check.outputs.has-changes }}
+      # Pin the run to one commit: a dispatched branch can gain commits while
+      # later jobs wait.
+      sha: ${{ steps.checkout.outputs.commit }}
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v6.0.2
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -57,7 +61,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -97,7 +101,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -136,7 +140,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -176,7 +180,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -240,7 +244,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -304,7 +308,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -373,7 +377,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -414,7 +418,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -455,7 +459,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Install Dependencies
         run: .\.ci-scripts\windows-install-deps.ps1
       - name: Install LibreSSL
@@ -508,7 +512,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Install LibreSSL
         run: .\.ci-scripts\windows-install-libressl.ps1
       - name: Configure Networking

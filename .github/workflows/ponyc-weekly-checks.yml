@@ -26,8 +26,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has-changes: ${{ steps.check.outputs.has-changes }}
+      # Pin the run to one commit: a dispatched branch can gain commits while
+      # later jobs wait.
+      sha: ${{ steps.checkout.outputs.commit }}
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v6.0.2
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -44,11 +48,13 @@ jobs:
           fi
 
   # -- Chain layout ----------------------------------------------------------
-  # Jobs are chained so at most two run concurrently. Matrix jobs use
-  # max-parallel: 2. Every step past the first uses !cancelled() so a failure
-  # in one job doesn't block the rest of the chain. Sanitizer jobs come last.
+  # Jobs are chained so at most two run concurrently. A matrix job alone in
+  # its wave uses max-parallel: 2; one that shares its wave with another job
+  # uses max-parallel: 1. Every wave past the first uses !cancelled() so a
+  # failure in one job doesn't block the rest of the chain. Sanitizer jobs come
+  # last.
 
-  # == Step 1 =================================================================
+  # == Wave 1 =================================================================
 
   use_directives:
     needs: check-for-changes
@@ -75,7 +81,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -117,7 +123,7 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  # == Step 2 =================================================================
+  # == Wave 2 =================================================================
 
   coverage:
     needs: [check-for-changes, use_directives]
@@ -132,6 +138,7 @@ jobs:
     # genexe.cc + the top-level CMakeLists.txt), so exercise both compilers.
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
@@ -149,7 +156,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -173,7 +180,7 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  # == Step 3 =================================================================
+  # == Wave 3 =================================================================
 
   systematic_testing_tests:
     needs: [check-for-changes, coverage]
@@ -191,6 +198,7 @@ jobs:
     # in update-lib-cache.yml.
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
@@ -203,7 +211,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -235,6 +243,7 @@ jobs:
     # in the ThinLTO bitcode-emission path.
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
@@ -247,7 +256,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -272,7 +281,7 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  # == Step 4 =================================================================
+  # == Wave 4 =================================================================
 
   always_assert:
     needs: [check-for-changes, systematic_testing_tests, thin_lto_smoke]
@@ -288,6 +297,7 @@ jobs:
     # undefined behavior the checks then catch.
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
@@ -301,7 +311,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -332,7 +342,7 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  # == Step 5 =================================================================
+  # == Wave 5 =================================================================
 
   with_sanitizers:
     needs: [check-for-changes, always_assert]
@@ -364,7 +374,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -407,7 +417,7 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  # == Step 6 =================================================================
+  # == Wave 6 =================================================================
 
   arm64_macos_with_sanitizers:
     needs: [check-for-changes, always_assert, with_sanitizers]
@@ -421,7 +431,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -453,7 +463,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Build libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
