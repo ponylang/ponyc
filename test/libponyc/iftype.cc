@@ -2679,34 +2679,38 @@ TEST_F(IftypeTest, InnerIftypeResultKeepsTheOuterNarrowing)
 TEST_F(IftypeTest, IftypeValueFitsADeclaredTypeThroughEachBranch)
 {
   // Each iftype's type is (U8 | A), which isn't an A, but each branch is
-  // one where its condition holds.
+  // one where its condition holds: `a` is the narrowed A, and `b` is an A.
   const char* src =
     "primitive P\n"
     "  fun take[A: (U8 | U16)](a: A): A => a\n"
-    "  fun f[A: (U8 | U16)](a: A): A =>\n"
-    "    let x: A = (iftype A <: U8 then a else 7 end)\n"
-    "    let y: A = take[A](iftype A <: U8 then a else 7 end)\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A, c: Bool): A =>\n"
+    "    let x: A = (iftype A <: U8 then a else b end)\n"
+    "    let y: A = take[A](iftype A <: U8 then a else b end)\n"
     "    take[A](x)\n"
-    "    if false then\n"
-    "      return (iftype A <: U8 then y else 8 end)\n"
+    "    take[A](y)\n"
+    "    if c then\n"
+    "      return (iftype A <: U8 then a else b end)\n"
     "    end\n"
-    "    iftype A <: U8 then a elseif A <: U16 then a else 9 end\n"
+    "    if not c then\n"
+    "      return iftype A <: U8 then a else b end\n"
+    "    end\n"
+    "    iftype A <: U8 then a elseif A <: U16 then a else b end\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.f[U8](3)\n"
-    "    P.f[U16](3)\n";
+    "    P.f[U8](3, 4, true)\n"
+    "    P.f[U16](3, 4, false)\n";
 
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, LiteralOutsideTheBranchHasTheParamType)
+TEST_F(IftypeTest, LiteralOutsideTheBranchHasTheThenBranchType)
 {
-  // The literal is an A in each instance, so `y` is a (U8 | A), and A
-  // can be a U16, which has no mul here.
+  // Outside the then branch, `a` has the condition's type U8, so the
+  // literal in the else branch unifies with U8, as it would in an `if`.
   const char* src =
     "primitive P\n"
-    "  fun f[A: (U8 | U16)](a: A) =>\n"
+    "  fun f[A: (U8 | U16)](a: A): U8 =>\n"
     "    let y = iftype A <: U8 then a else 7 end\n"
     "    y.mul(2)\n"
 
@@ -2714,9 +2718,23 @@ TEST_F(IftypeTest, LiteralOutsideTheBranchHasTheParamType)
     "  new create(env: Env) =>\n"
     "    P.f[U16](3)\n";
 
-  const char* errs[] = {"couldn't find 'mul' in 'U16'",
-    "couldn't find mul in U16 val", NULL};
-  DO(test_expected_errors(src, "ir", errs));
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LiteralOutsideTheBranchIsNotAnA)
+{
+  // The else branch's literal is a U8, which isn't an A, so the iftype
+  // doesn't fit A even branch by branch.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A): A =>\n"
+    "    iftype A <: U8 then a else 7 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U16](3)\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
 }
 
 static const char* inc_src =
@@ -2732,7 +2750,7 @@ static const char* inc_main_src =
   "    P.make[U8](4)\n"
   "    P.make[U16](4)\n";
 
-TEST_F(IftypeTest, UsedResultWhoseClassBreaksItsConstraintAndProvidesNothing)
+TEST_F(IftypeTest, UsedResultWhoseClassBreaksItsConstraintAndProvidesNothingIsRejected)
 {
   // Outside the branch, Inc[B] breaks Inc's constraint, and Inc provides
   // nothing to write it as.
@@ -2747,7 +2765,7 @@ TEST_F(IftypeTest, UsedResultWhoseClassBreaksItsConstraintAndProvidesNothing)
     "where the iftype's condition holds");
 }
 
-TEST_F(IftypeTest, UnusedResultWhoseClassBreaksItsConstraint)
+TEST_F(IftypeTest, UnusedResultWhoseClassBreaksItsConstraintIsAccepted)
 {
   std::string src = std::string(inc_src) +
     "primitive P\n"
@@ -2759,7 +2777,7 @@ TEST_F(IftypeTest, UnusedResultWhoseClassBreaksItsConstraint)
   TEST_COMPILE(src.c_str());
 }
 
-TEST_F(IftypeTest, UsedResultWithAConstraintBreakingTypeArgument)
+TEST_F(IftypeTest, UsedResultWithAConstraintBreakingTypeArgumentIsRejected)
 {
   // A type argument is part of the runtime type, so Array[Inc[B]] can't be
   // written as anything else, even though Inc provides Show.
@@ -2808,7 +2826,7 @@ TEST_F(IftypeTest, ConditionTypeBreakingAConstraintFallsBackToTheParam)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, LiteralTextTypeArgumentBreakingAConstraint)
+TEST_F(IftypeTest, LiteralClassKeepsTheParameterConstraint)
 {
   // The lambda's class is outside the iftype, where G.g[A] breaks G.g's
   // constraint.
@@ -2825,4 +2843,317 @@ TEST_F(IftypeTest, LiteralTextTypeArgumentBreakingAConstraint)
     bar_baz_main_src;
 
   TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+}
+
+static const char* fit_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.f[U8](3, 4)\n"
+  "    P.f[U16](3, 4)\n";
+
+TEST_F(IftypeTest, IftypeAssignedToADeclaredTypeWithAnElseThatDoesntFit)
+{
+  // The else branch's U16 isn't an A, so the error names that branch.
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A = iftype A <: U8 then a else U16(1) end\n" +
+    std::string(fit_main_src);
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    "this branch's value has type U16 val",
+    "is not a subtype of A val", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+}
+
+TEST_F(IftypeTest, IftypeAssignedToADeclaredTypeWithAThenThatDoesntFit)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A = iftype A <: U8 then U16(1) else b end\n" +
+    std::string(fit_main_src);
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, IftypeArgumentWithAnElseThatDoesntFit)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun take[A: (U8 | U16)](a: A): A => a\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    take[A](iftype A <: U8 then a else U8(1) end)\n" +
+    std::string(fit_main_src);
+
+  TEST_ERROR(src.c_str(), "argument not assignable to parameter");
+}
+
+TEST_F(IftypeTest, IftypeWithANestedIftypeInItsElseThatDoesntFit)
+{
+  // The check goes into an iftype at the end of a branch, so the inner else
+  // branch's U8 is checked too.
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A =\n"
+    "      iftype A <: U8 then\n"
+    "        a\n"
+    "      else\n"
+    "        iftype A <: U16 then a else U8(1) end\n"
+    "      end\n" +
+    std::string(fit_main_src);
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, IftypeWithANestedIftypeInItsElseThatFits)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A =\n"
+    "      iftype A <: U8 then\n"
+    "        a\n"
+    "      else\n"
+    "        iftype A <: U16 then a else b end\n"
+    "      end\n" +
+    std::string(fit_main_src);
+
+  TEST_COMPILE(src.c_str());
+}
+
+static const char* show_src =
+  "interface Show\n"
+  "  fun show(): None\n"
+
+  "class val Other is Show\n"
+  "  new val create() => None\n"
+  "  fun show(): None => None\n";
+
+static const char* show_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.make[U8](4)\n"
+  "    P.make[U16](4)\n";
+
+TEST_F(IftypeTest, ProvidedTypesThatBreakAConstraintAreLeftOut)
+{
+  // Outside the branch, Inc[B] is written as what Inc provides: Show holds,
+  // and Sized[B] breaks Sized's constraint and provides nothing, so it is
+  // left out.
+  std::string src = std::string(show_src) +
+    "trait val Sized[X: U8 val]\n"
+
+    "class val Inc[B: U8 val] is (Show & Sized[B])\n"
+    "  new val create(b: B) => None\n"
+    "  fun show(): None => None\n"
+
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Show val =>\n"
+    "    let w = iftype B <: U8 then Inc[B](b) else Other end\n"
+    "    w\n" +
+    show_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, ProvidedTypeThatBreaksAConstraintIsWrittenAsWhatItProvides)
+{
+  // Inc provides Shown[B], which breaks Shown's constraint outside the branch
+  // and provides Show in turn.
+  std::string src = std::string(show_src) +
+    "trait val Shown[X: U8 val] is Show\n"
+
+    "class val Inc[B: U8 val] is Shown[B]\n"
+    "  new val create(b: B) => None\n"
+    "  fun show(): None => None\n"
+
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Show val =>\n"
+    "    let w = iftype B <: U8 then Inc[B](b) else Other end\n"
+    "    w\n" +
+    show_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, UsedBreakValueWhoseClassBreaksItsConstraintIsRejected)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    while true do\n"
+    "      iftype B <: U8 then break Inc[B](b) else break None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, UnusedBreakValueWhoseClassBreaksItsConstraintIsAccepted)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B) =>\n"
+    "    while true do\n"
+    "      iftype B <: U8 then break Inc[B](b) else break None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    None\n" +
+    inc_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, BreakValueLeavesEachEnclosingIftype)
+{
+  // The array's type argument is the inner narrowing, which is written as
+  // its parent, the outer narrowing, and then as the outer one's parent, A.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Qux\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    let w = while true do\n"
+    "      iftype A <: Bar then\n"
+    "        iftype A <: Qux then break recover val [a] end end\n"
+    "      end\n"
+    "      break recover val Array[A] end\n"
+    "    else\n"
+    "      recover val Array[A] end\n"
+    "    end\n"
+    "    let v: Array[A] val = w\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, TypeTestInALiteralKeepsNamingTheParameter)
+{
+  // In the lambda's class, the type a value is matched against is still A,
+  // so the matched value isn't known to be a Bar.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(y: Any val) =>\n"
+    "        match y\n"
+    "        | let z: A => z.bar()\n"
+    "        end\n"
+    "      }\n"
+    "      l(a)\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "couldn't find 'bar' in 'Any'");
+}
+
+TEST_F(IftypeTest, LiteralTextVariantsThatNeedNoNarrowingAreAccepted)
+{
+  // A nested literal names A, the literal's own text narrows A again, and an
+  // A in a type argument stays A.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Qux\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(x: A) =>\n"
+    "        let m = {(y: A) => y.bar()}\n"
+    "        m(x)\n"
+    "        iftype A <: Qux then x.bar() end\n"
+    "      }\n"
+    "      l(a)\n"
+    "      let n = {(xs: Array[A] val) => None}\n"
+    "      n(recover val [a] end)\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, CaptureWhoseTypeBreaksAConstraintOutsideIsRejected)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B) =>\n"
+    "    iftype B <: U8 then\n"
+    "      let arr: Array[Inc[B]] val = recover val Array[Inc[B]] end\n"
+    "      let l = {(): USize => arr.size()}\n"
+    "      l()\n"
+    "    end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(), "this value can't be captured");
+}
+
+TEST_F(IftypeTest, AliasInTheResultIsWrittenAsWhatItStandsFor)
+{
+  // Opt[A] stands for (A | Baz), so outside the branch the then branch's
+  // value is a (Bar | Baz), as if the union were written out.
+  std::string src = std::string(bar_baz_src) +
+    "type Opt[X] is (X | Baz)\n"
+
+    "primitive Mk\n"
+    "  fun alias[X: Any val](x: X): Opt[X] => x\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    let w = iftype A <: Bar val then Mk.alias[A](a) else Baz end\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, IftypeInAnIfArmIsNotCheckedBranchByBranch)
+{
+  // Only an iftype that is directly the value of a declared type is checked
+  // a branch at a time. In an if arm, its type (Bar | A) isn't an A.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A, b: A, c: Bool): A =>\n"
+    "    if c then\n"
+    "      iftype A <: Bar then a else b end\n"
+    "    else\n"
+    "      b\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Baz](Baz, Baz, true)\n";
+
+  TEST_ERROR(src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, IftypeResultLosesTheParameterOwnConstraint)
+{
+  // `w` is a (Bar | A), and Bar has no foo.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Foo\n"
+    "  fun foo(): None\n"
+
+    "class val C3 is (Foo & Bar)\n"
+    "  new val create() => None\n"
+    "  fun foo(): None => None\n"
+    "  fun bar(): None => None\n"
+
+    "primitive P\n"
+    "  fun f[A: Foo val](a: A, b: A) =>\n"
+    "    let w = iftype A <: Bar val then a else b end\n"
+    "    w.foo()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C3](C3, C3)\n";
+
+  const char* errs[] = {"couldn't find 'foo' in 'Bar'",
+    "couldn't find foo in Bar val", NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
 }

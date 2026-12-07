@@ -1113,8 +1113,9 @@ ast_t* typeparam_parent(ast_t* def)
         return n;
     }
 
-    // The scope pass makes the narrowings of a method's parameters before
-    // its guard's, so only the body sees the guard.
+    // The scope pass makes the narrowings in a method's default arguments
+    // before its guard's, so only a narrowing in the body has a guard
+    // narrowing as its parent.
     if(is_method(p))
     {
       if(child != ast_childidx(p, 7))
@@ -1128,22 +1129,16 @@ ast_t* typeparam_parent(ast_t* def)
   return root;
 }
 
-// Whether `def` is a narrowing that `owner`, an iftype or guard clause,
-// makes. An `or` guard's narrowing is on its first clause.
+// Whether `def` is a narrowing that the iftype `owner` makes.
 static bool narrowed_by(ast_t* def, ast_t* owner)
 {
-  ast_t* origin = typeparam_origin(def);
-
-  if(origin == NULL)
-    return false;
-
-  if(origin == owner)
-    return true;
-
-  ast_t* guard = ast_parent(owner);
-  return (ast_id(owner) == TK_IFTYPEGUARD) &&
-    (ast_id(guard) == TK_IFTYPEGUARD_OR) && (origin == ast_child(guard));
+  pony_assert(ast_id(owner) == TK_IFTYPE);
+  return typeparam_origin(def) == owner;
 }
+
+// Whether `type` names a narrowing that the iftype `owner` makes, anywhere in
+// it.
+static bool names_narrowing_of(ast_t* type, ast_t* owner);
 
 // A reference to the parent of the narrowing that `ref` names, keeping the
 // reference's capability and recorded changes.
@@ -1175,11 +1170,11 @@ static void narrowings_to_parents(ast_t** astp, ast_t* owner)
   }
 }
 
-// In a condition's subject, the element that names the narrowed parameter
-// `name`, and the matching element of the supertype.
-static ast_t* condition_super_for(ast_t* clause, const char* name)
+// The element of the condition's supertype, in the iftype `owner`, that
+// matches the subject element naming the narrowed parameter `name`, or NULL.
+static ast_t* condition_super_for(ast_t* owner, const char* name)
 {
-  ast_t* sub = ast_child(clause);
+  ast_t* sub = ast_child(owner);
   ast_t* super = ast_sibling(sub);
 
   if(ast_id(sub) != TK_TUPLETYPE)
@@ -1235,41 +1230,16 @@ static bool constraints_hold(ast_t* type, pass_opt_t* opt)
 }
 
 // The condition's supertype for the narrowing that `ref` names, with the
-// capability and ephemerality of `ref`, and with the condition's own
-// narrowings replaced by their parents. NULL if it can't be found.
+// capability and ephemerality of `ref`, a capability set made concrete, and
+// with the iftype's own narrowings replaced by their parents. NULL if the
+// supertype breaks a constraint once they are.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(ref);
-  const char* name = ast_name(ast_child(def));
-  ast_t* guard = ast_parent(owner);
-  ast_t* super = NULL;
-
-  if((ast_id(owner) == TK_IFTYPEGUARD) &&
-    (ast_id(guard) == TK_IFTYPEGUARD_OR))
-  {
-    // An `or` guard's narrowing meets one of the clauses that test it.
-    for(ast_t* clause = ast_child(guard); clause != NULL;
-      clause = ast_sibling(clause))
-    {
-      ast_t* t = condition_super_for(clause, name);
-
-      if(t == NULL)
-        return NULL;
-
-      ast_t* u = (super == NULL) ? ast_dup(t) : type_union(opt, super, t);
-      ast_free_unattached(super);
-      super = u;
-    }
-  } else {
-    ast_t* t = condition_super_for(owner, name);
-
-    if(t == NULL)
-      return NULL;
-
-    super = ast_dup(t);
-  }
-
+  ast_t* t = condition_super_for(owner, ast_name(ast_child(def)));
+  pony_assert(t != NULL);
+  ast_t* super = ast_dup(t);
   narrowings_to_parents(&super, owner);
 
   // A supertype that breaks a constraint once its narrowings are written as
@@ -1280,28 +1250,15 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     return NULL;
   }
 
-  // A parameter named in a literal's text without a capability has none
-  // yet. It gets the one its constraint gives, as the names pass would.
-  ast_t* capped = ref;
-
-  if(ast_id(ast_childidx(ref, 1)) == TK_NONE)
-  {
-    capped = ast_dup(ref);
-    typeparam_set_cap(capped);
-  }
-
   ast_t* typed = set_start_cap_and_ephemeral(super,
-    written_cap(type_cap(capped)), type_eph(capped));
-
-  if(capped != ref)
-    ast_free_unattached(capped);
+    written_cap(type_cap(ref)), type_eph(ref));
 
   ast_free_unattached(super);
   return typed;
 }
 
-// A value of the nominal type `type`, whose type arguments break its
-// definition's constraints, written as the intersection of the types its
+// The type of a value of the nominal type `type`, whose type arguments break
+// its definition's constraints: the intersection of the types its
 // definition provides, with the value's capability. A provided type that
 // breaks a constraint is replaced by what it provides in turn, and is left
 // out if nothing valid remains. NULL if nothing valid remains at all.
@@ -1356,13 +1313,67 @@ static ast_t* provided_type(ast_t* type, pass_opt_t* opt)
   return typed;
 }
 
-// Writes the type at `astp` for use outside the scope of the narrowings
-// that `owner` makes. A nominal type at the top level whose type arguments
-// break its constraint becomes what it provides if `provide` is set. Sets
-// `*ok` to false if a type the rewrite produces breaks a constraint and
-// can't be replaced.
-static void write_outside(ast_t** astp, ast_t* owner, bool top,
-  bool provide, pass_opt_t* opt, bool* ok)
+// An alias being unfolded on the path to the type being written.
+typedef struct unfolding_t
+{
+  ast_t* def;
+  struct unfolding_t* next;
+} unfolding_t;
+
+typedef struct write_ctx_t
+{
+  ast_t* owner;
+  bool provide;
+  pass_opt_t* opt;
+  bool ok;
+} write_ctx_t;
+
+static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
+  unfolding_t* unfolding);
+
+static void write_children(ast_t* ast, write_ctx_t* ctx, bool top,
+  unfolding_t* unfolding)
+{
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    write_outside(&c, ctx, top, unfolding);
+    child = c;
+  }
+}
+
+// Writes the type arguments of the nominal type or alias reference `ast` in
+// parent mode. Returns whether they meet the constraints of `ast`'s own
+// definition. A type argument is part of the runtime type, so one that
+// breaks a constraint makes the whole type unwritable.
+static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx,
+  unfolding_t* unfolding)
+{
+  for(ast_t* child = ast_child(typeargs); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    write_outside(&c, ctx, false, unfolding);
+    child = c;
+
+    if(!constraints_hold(c, ctx->opt))
+      ctx->ok = false;
+  }
+
+  ast_t* def = (ast_t*)ast_data(ast);
+
+  return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
+    check_constraints(NULL, ast_childidx(def, 1), typeargs, false,
+      ctx->opt);
+}
+
+// Writes the type at `astp` for use outside the then branch of the iftype
+// `ctx->owner`. `top` says whether the type is at the top level of a value's
+// type. Sets `ctx->ok` to false if a type the rewrite produces breaks a
+// constraint and can't be replaced.
+static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top,
+  unfolding_t* unfolding)
 {
   ast_t* ast = *astp;
 
@@ -1370,10 +1381,11 @@ static void write_outside(ast_t** astp, ast_t* owner, bool top,
   {
     case TK_TYPEPARAMREF:
     {
-      if(!narrowed_by((ast_t*)ast_data(ast), owner))
+      if(!narrowed_by((ast_t*)ast_data(ast), ctx->owner))
         return;
 
-      ast_t* written = top ? narrowing_written_type(ast, owner, opt) : NULL;
+      ast_t* written = top ?
+        narrowing_written_type(ast, ctx->owner, ctx->opt) : NULL;
 
       if(written == NULL)
         written = parent_ref(ast);
@@ -1385,57 +1397,68 @@ static void write_outside(ast_t** astp, ast_t* owner, bool top,
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
-      for(ast_t* child = ast_child(ast); child != NULL;
-        child = ast_sibling(child))
-      {
-        ast_t* c = child;
-        write_outside(&c, owner, top, provide, opt, ok);
-        child = c;
-      }
+      write_children(ast, ctx, top, unfolding);
       return;
 
     case TK_ARROW:
     {
       ast_t* left = ast_child(ast);
       ast_t* right = ast_sibling(left);
-      write_outside(&left, owner, false, provide, opt, ok);
-      write_outside(&right, owner, top, provide, opt, ok);
+      write_outside(&left, ctx, false, unfolding);
+      write_outside(&right, ctx, top, unfolding);
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(!names_narrowing_of(ast, ctx->owner))
+        return;
+
+      ast_t* def = (ast_t*)ast_data(ast);
+      bool on_path = false;
+
+      for(unfolding_t* u = unfolding; u != NULL; u = u->next)
+        on_path = on_path || (u->def == def);
+
+      // At the top level, an alias is written as what it stands for, so the
+      // rules for its parts apply. An alias that is already being unfolded
+      // on this path is recursive, and is written like a type argument.
+      if(top && !on_path)
+      {
+        ast_t* unfolded = typealias_unfold(ast);
+
+        if(unfolded != NULL)
+        {
+          unfolding_t here = {def, unfolding};
+          ast_replace(astp, unfolded);
+          write_outside(astp, ctx, true, &here);
+          return;
+        }
+      }
+
+      if(!write_typeargs(ast, ast_childidx(ast, 1), ctx, unfolding))
+        ctx->ok = false;
+
       return;
     }
 
     case TK_NOMINAL:
     {
-      if(!typeparam_names_narrowing_of(ast, owner))
+      if(!names_narrowing_of(ast, ctx->owner))
         return;
 
-      ast_t* typeargs = ast_childidx(ast, 2);
-
-      for(ast_t* child = ast_child(typeargs); child != NULL;
-        child = ast_sibling(child))
-      {
-        ast_t* c = child;
-        write_outside(&c, owner, false, provide, opt, ok);
-        child = c;
-
-        // A type argument is part of the runtime type, so one that breaks
-        // a constraint can't be replaced.
-        if(!constraints_hold(c, opt))
-          *ok = false;
-      }
-
-      ast_t* def = (ast_t*)ast_data(ast);
-
-      if(!*ok || (def == NULL) ||
-        check_constraints(NULL, ast_childidx(def, 1), typeargs, false, opt))
+      if(write_typeargs(ast, ast_childidx(ast, 2), ctx, unfolding) ||
+        !ctx->ok)
         return;
 
-      // The type arguments hold only where the condition does. A value of
-      // the type exists only where the branch ran, so it can be written as
-      // what its type provides.
-      ast_t* provided = (top && provide) ? provided_type(ast, opt) : NULL;
+      // The type arguments meet the constraints only where the condition
+      // holds. A value of the type exists only where the branch ran, so it
+      // can be written as what its type provides.
+      ast_t* provided = (top && ctx->provide) ?
+        provided_type(ast, ctx->opt) : NULL;
 
       if(provided == NULL)
-        *ok = false;
+        ctx->ok = false;
       else
         ast_replace(astp, provided);
 
@@ -1443,18 +1466,12 @@ static void write_outside(ast_t** astp, ast_t* owner, bool top,
     }
 
     default:
-      for(ast_t* child = ast_child(ast); child != NULL;
-        child = ast_sibling(child))
-      {
-        ast_t* c = child;
-        write_outside(&c, owner, false, provide, opt, ok);
-        child = c;
-      }
+      write_children(ast, ctx, false, unfolding);
       return;
   }
 }
 
-bool typeparam_names_narrowing_of(ast_t* type, ast_t* owner)
+static bool names_narrowing_of(ast_t* type, ast_t* owner)
 {
   if((ast_id(type) == TK_TYPEPARAMREF) &&
     narrowed_by((ast_t*)ast_data(type), owner))
@@ -1463,7 +1480,7 @@ bool typeparam_names_narrowing_of(ast_t* type, ast_t* owner)
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(typeparam_names_narrowing_of(child, owner))
+    if(names_narrowing_of(child, owner))
       return true;
   }
 
@@ -1480,11 +1497,11 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
 static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool top,
   bool provide, pass_opt_t* opt)
 {
+  write_ctx_t ctx = {owner, provide, opt, true};
   ast_t* r = ast_dup(type);
-  bool ok = true;
-  write_outside(&r, owner, top, provide, opt, &ok);
+  write_outside(&r, &ctx, top, NULL);
 
-  if(!ok)
+  if(!ctx.ok)
   {
     ast_free_unattached(r);
     return NULL;
@@ -1495,17 +1512,7 @@ static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool top,
 
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt)
 {
-  ast_t* r = ast_dup(type);
-  bool ok = true;
-  write_outside(&r, owner, true, true, opt, &ok);
-
-  if(!ok)
-  {
-    ast_free_unattached(r);
-    return NULL;
-  }
-
-  return r;
+  return write_outside_from(type, owner, true, true, opt);
 }
 
 int typeparam_root_index(ast_t* typeparams, ast_t* root)
@@ -1787,6 +1794,20 @@ ast_t* typeparam_current(pass_opt_t* opt, ast_t* type, ast_t* scope)
   return type;
 }
 
+ast_t* typeparam_then_iftype(ast_t* ast, ast_t* stop)
+{
+  ast_t* child = ast;
+
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != stop) && !is_method(p);
+    child = p, p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_IFTYPE) && (child == ast_childidx(p, 2)))
+      return p;
+  }
+
+  return NULL;
+}
+
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
   ast_t* scope)
 {
@@ -1800,32 +1821,17 @@ ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
     return ast_dup(type);
 
   ast_t* r = typeparam_current(opt, type, scope);
-  ast_t* child = scope;
 
-  for(ast_t* p = ast_parent(scope); p != NULL; child = p, p = ast_parent(p))
+  for(ast_t* p = typeparam_then_iftype(scope, NULL); p != NULL;
+    p = typeparam_then_iftype(p, NULL))
   {
-    switch(ast_id(p))
-    {
-      case TK_IFTYPE:
-        if(child == ast_childidx(p, 2))
-        {
-          ast_t* outer = write_outside_from(r, p, top, provide, opt);
-          ast_free_unattached(r);
+    ast_t* outer = write_outside_from(r, p, top, provide, opt);
+    ast_free_unattached(r);
 
-          if(outer == NULL)
-            return NULL;
+    if(outer == NULL)
+      return NULL;
 
-          r = outer;
-        }
-        break;
-
-      case TK_FUN:
-      case TK_BE:
-      case TK_NEW:
-        return r;
-
-      default: {}
-    }
+    r = outer;
   }
 
   return r;

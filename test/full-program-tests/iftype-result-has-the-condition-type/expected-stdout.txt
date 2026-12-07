@@ -1,2 +1,3 @@
 baz
 c2
+baz

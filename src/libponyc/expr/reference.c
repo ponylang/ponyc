@@ -1347,7 +1347,7 @@ static bool check_return_type(pass_opt_t* opt, ast_t* ast)
   if(!is_subtype(body_type, type, &info, opt))
   {
     ast_t* last = ast_childlast(body);
-    ok = iftype_value_fits(opt, body, type);
+    ok = iftype_retype_to_fit(opt, body, type, &info);
 
     if(!ok)
     {

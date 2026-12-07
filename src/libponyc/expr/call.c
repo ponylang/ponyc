@@ -442,7 +442,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
     }
     else if(!is_subtype(arg_type, wp_type, &info, opt) &&
       (!is_bare || (!void_star_param(wp_type, arg_type))) &&
-      !iftype_value_fits(opt, arg, wp_type))
+      !iftype_retype_to_fit(opt, arg, wp_type, &info))
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, arg, "argument not assignable to parameter");

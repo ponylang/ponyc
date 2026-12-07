@@ -1,5 +1,6 @@
 // The iftype's type is (Bar | Baz), so `w.bar()` works for any A. Expects
-// "baz" for C1, which isn't a Bar, and "c2" for C2, which is.
+// "baz" for C1, which isn't a Bar, "c2" for C2, which is, and "baz" for U8, a
+// machine word that isn't a Bar.
 trait val Bar
   fun bar(): String
 
@@ -23,3 +24,4 @@ actor Main
   new create(env: Env) =>
     env.out.print(P.f[C1](C1))
     env.out.print(P.f[C2](C2))
+    env.out.print(P.f[U8](1))

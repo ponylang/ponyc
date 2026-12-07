@@ -46,6 +46,14 @@ ast_t* control_type_add_branch(pass_opt_t* opt, ast_t* control_type,
   ast_t* branch);
 
 /**
+* Add `type`, the type of a value that leaves a control structure and isn't a
+* literal, to the control structure's type. `type` isn't taken: the result is
+* `control_type`, `type` itself, or a new tree.
+*/
+ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
+  ast_t* type);
+
+/**
  * Build a type that is the union of these two types.
  */
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);

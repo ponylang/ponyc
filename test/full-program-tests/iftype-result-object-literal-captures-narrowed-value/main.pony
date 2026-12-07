@@ -1,5 +1,5 @@
-// Each object literal's class provides Show, so the iftype's type has Show
-// and the class built from the narrowed b is never built for a String.
+// The then branch's object literal captures b as a U8 field, so its class
+// has no type parameter and is never built for a String (#6734).
 // Expects "5" and "x".
 interface Show
   fun show(): String

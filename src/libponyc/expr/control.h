@@ -16,12 +16,15 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
  * Whether `value` is an iftype, possibly in parentheses, whose branches each
  * fit `target`, a declared type, when each is checked where its condition
  * holds. The iftype's own type is written without its narrowings, so it can
- * fail to fit where each branch fits: `iftype A <: U8 then a else 7 end`
+ * fail to fit where each branch fits: `iftype A <: U8 then a else b end`
  * fits `A`, but its type `(U8 | A)` doesn't. On success, sets the type of the
  * iftype and of each sequence around it to `target`, so the taken branch's
- * value is converted to `target`.
+ * value is converted to `target`, and discards `errorf`. If `value` is an
+ * iftype that doesn't fit, replaces `errorf` with why its first failing
+ * branch doesn't. `errorf` can be NULL.
  */
-bool iftype_value_fits(pass_opt_t* opt, ast_t* value, ast_t* target);
+bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
+  errorframe_t* errorf);
 bool expr_while(pass_opt_t* opt, ast_t* ast);
 bool expr_repeat(pass_opt_t* opt, ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);

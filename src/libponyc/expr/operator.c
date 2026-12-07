@@ -918,7 +918,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
   else if(!is_subtype(r_type, wl_type, &info, opt) &&
-    !iftype_value_fits(opt, right, wl_type))
+    !iftype_retype_to_fit(opt, right, wl_type, &info))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");
 
@@ -934,9 +934,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // An iftype that fits each branch now has the left side's type.
-  errorframe_discard(&info);
-
+  // An iftype whose branches each fit has the left side's type now.
   if((recovered_left_type == NULL) && (r_type != ast_type(right)))
     r_type = ast_type(right);
 
