@@ -142,7 +142,7 @@ stages; keep each image in exactly one of the three.
 The stress-test workflows (`stress-test-*.yml`), `ponyc-tier2.yml`, and
 `ponyc-tier3.yml` choose their mode by whether the code under test is main. The
 step's branch check is `github.event_name == 'workflow_dispatch' && <ref> != 'main'`,
-where `<ref>` is the checkout ref: `inputs.ref` for tier2 and tier3,
+where `<ref>` is the dispatch input: `inputs.ref` for tier2 and tier3,
 `github.event.inputs.sha` for stress. Both default to `main`, and a scheduled run
 has neither, so it counts as on-main.
 

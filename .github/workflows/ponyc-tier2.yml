@@ -22,8 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has-changes: ${{ steps.check.outputs.has-changes }}
+      # Pin the run to one commit: a dispatched branch can gain commits while
+      # later jobs wait.
+      sha: ${{ steps.checkout.outputs.commit }}
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v6.0.2
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -39,61 +43,80 @@ jobs:
             echo "has-changes=false" >> "$GITHUB_OUTPUT"
           fi
 
-  x86_64-linux:
+  # -- Chain layout ----------------------------------------------------------
+  # Jobs are chained so at most two run concurrently. A matrix job alone in
+  # its wave uses max-parallel: 2; one that shares its wave with another job
+  # uses max-parallel: 1. Every wave past the first uses !cancelled() so a
+  # failure in one job doesn't block the rest of the chain.
+
+  # == Wave 1 =================================================================
+
+  x86_64-windows:
     needs: check-for-changes
     if: needs.check-for-changes.outputs.has-changes == 'true'
-    runs-on: ubuntu-latest
+    runs-on: windows-2025-vs2026
+    defaults:
+      run:
+        shell: pwsh
 
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: ghcr.io/ponylang/ponyc-ci-alpine3.23-builder:20261016
-            name: x86-64 Linux musl alpine3.23
-          - image: ghcr.io/ponylang/ponyc-ci-alpine3.24-builder:20261016
-            name: x86-64 Linux musl alpine3.24
-
-    name: ${{ matrix.name }}
-    container:
-      image: ${{ matrix.image }}
-      options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    name: x86-64 Windows MSVC
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
+      - name: Install Dependencies
+        run: .\.ci-scripts\windows-install-deps.ps1
+      - name: Install LibreSSL
+        run: .\.ci-scripts\windows-install-libressl.ps1
+      - name: Configure Networking
+        run: .\.ci-scripts\windows-configure-networking.ps1
       - name: Restore libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_IMAGE: ${{ matrix.image }}
           LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
           # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
           # and push what we build. On main (a scheduled run, or a dispatch left on
           # main): if it isn't cached, skip -- we don't build LLVM on main.
-          LIBS_MODE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '--branch-cache') || '--require-cache-hit --skip-on-miss' }}
-          LIBS_BUILD: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '-- cmake -DJOBS=4 -P lib/build-libs.cmake') || '' }}
-        run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py $LIBS_MODE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" $LIBS_BUILD
-      - name: Build Debug Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+          # PowerShell does not word-split a variable's value, so the two modes are
+          # spelled out with literal tokens.
+          LIBS_OFF_MAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.ref != 'main' }}
         run: |
-          cmake --preset x86-64-debug
-          cmake --build --preset x86-64-debug
-          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+          if ($env:LIBS_OFF_MAIN -eq 'true') {
+            python .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --platform windows-2025-vs2026 --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
+          } else {
+            python .ci-scripts/libs-cache/resolve_libs_cache.py --require-cache-hit --skip-on-miss --platform windows-2025-vs2026 --tag $env:LIBS_TAG
+          }
+      - name: Configure
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: cmake --preset windows-x86-64
+      - name: Build Debug Runtime
+        id: debug-build
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: cmake --build --preset windows-x86-64-debug
       - name: Test with Debug Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
-      - name: Test pony-doc
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-doc-tests
-      - name: Test pony-lint
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-lint-tests
-      - name: Test pony-lsp
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-lsp-tests
-      - name: Test pony-mutate
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R pony-mutate-tests
+        if: steps.debug-build.outcome == 'success'
+        run: |
+          $env:PONY_TEST_DEBUGGER = & .ci-scripts/test-debugger.ps1 lldb
+          $env:PONY_DEBUG = "1"
+          ctest --preset windows-x86-64-debug -L ci-core
+      - name: Build pony-compiler tests
+        id: compiler-tests-build
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: cmake --build --preset windows-x86-64-debug --target pony-compiler-tests
+      - name: Test pony-compiler
+        if: ${{ !cancelled() && steps.compiler-tests-build.outcome == 'success' }}
+        run: ctest --preset windows-x86-64-debug -R '^pony-compiler-tests$'
+      - name: Build tool tests
+        id: tool-tests-build
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: cmake --build --preset windows-x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
+      - name: Test tools
+        if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
+        run: ctest --preset windows-x86-64-debug -L tools -E '^pony-compiler-tests$'
+      - name: Test mutation reports with optimized codegen
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: ctest --preset windows-x86-64-debug -R '^mutation-reports$'
       - name: Send alert on failure
         if: ${{ failure() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
@@ -106,9 +129,85 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
-  x86_64-macos:
+  arm64-windows:
     needs: check-for-changes
     if: needs.check-for-changes.outputs.has-changes == 'true'
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: pwsh
+
+    name: arm64 Windows MSVC
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ needs.check-for-changes.outputs.sha }}
+      - name: Install LibreSSL
+        run: .\.ci-scripts\windows-install-libressl.ps1
+      - name: Configure Networking
+        run: .\.ci-scripts\windows-configure-networking.ps1
+      - name: Restore libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
+          # and push what we build. On main (a scheduled run, or a dispatch left on
+          # main): if it isn't cached, skip -- we don't build LLVM on main.
+          # PowerShell does not word-split a variable's value, so the two modes are
+          # spelled out with literal tokens.
+          LIBS_OFF_MAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.ref != 'main' }}
+        run: |
+          if ($env:LIBS_OFF_MAIN -eq 'true') {
+            python .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --platform windows-11-arm --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-arm64 -DJOBS=4 -P lib/build-libs.cmake
+          } else {
+            python .ci-scripts/libs-cache/resolve_libs_cache.py --require-cache-hit --skip-on-miss --platform windows-11-arm --tag $env:LIBS_TAG
+          }
+      - name: Configure
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: cmake --preset windows-arm64
+      - name: Build Debug Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake --build --preset windows-arm64-debug
+          cmake --build --preset windows-arm64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+      - name: Test with Debug Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          $env:PONY_DEBUG = "1"
+          ctest --preset windows-arm64-debug -L ci-core
+      - name: Test pony-doc
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset windows-arm64-debug -R pony-doc-tests
+      - name: Test pony-lint
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset windows-arm64-debug -R pony-lint-tests
+      - name: Test pony-lsp
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset windows-arm64-debug -R pony-lsp-tests
+      - name: Test pony-mutate
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset windows-arm64-debug -R pony-mutate-tests
+      - name: Send alert on failure
+        if: ${{ failure() }}
+        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
+        with:
+          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
+          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
+          organization-url: 'https://ponylang.zulipchat.com/'
+          to: notifications
+          type: stream
+          topic: ${{ github.repository }} scheduled job failure
+          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
+
+  # == Wave 2 =================================================================
+
+  x86_64-macos:
+    needs: [check-for-changes, x86_64-windows, arm64-windows]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: macos-15-intel
 
     name: x86-64 Apple Darwin
@@ -121,7 +220,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Restore libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -166,8 +265,10 @@ jobs:
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
   arm64-macos:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
+    needs: [check-for-changes, x86_64-windows, arm64-windows]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: macos-26
 
     name: arm64 Apple Darwin
@@ -175,7 +276,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Restore libs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -228,6 +329,80 @@ jobs:
           topic: ${{ github.repository }} scheduled job failure
           content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
 
+  # == Wave 3 =================================================================
+
+  x86_64-linux:
+    needs: [check-for-changes, x86_64-macos, arm64-macos]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - image: ghcr.io/ponylang/ponyc-ci-alpine3.23-builder:20261016
+            name: x86-64 Linux musl alpine3.23
+          - image: ghcr.io/ponylang/ponyc-ci-alpine3.24-builder:20261016
+            name: x86-64 Linux musl alpine3.24
+
+    name: ${{ matrix.name }}
+    container:
+      image: ${{ matrix.image }}
+      options: --user pony --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ needs.check-for-changes.outputs.sha }}
+      - name: Restore libs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIBS_IMAGE: ${{ matrix.image }}
+          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
+          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
+          # and push what we build. On main (a scheduled run, or a dispatch left on
+          # main): if it isn't cached, skip -- we don't build LLVM on main.
+          LIBS_MODE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '--branch-cache') || '--require-cache-hit --skip-on-miss' }}
+          LIBS_BUILD: ${{ ((github.event_name == 'workflow_dispatch' && inputs.ref != 'main') && '-- cmake -DJOBS=4 -P lib/build-libs.cmake') || '' }}
+        run: python3 .ci-scripts/libs-cache/resolve_libs_cache.py $LIBS_MODE --image "$LIBS_IMAGE" --tag "$LIBS_TAG" $LIBS_BUILD
+      - name: Build Debug Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: |
+          cmake --preset x86-64-debug
+          cmake --build --preset x86-64-debug
+          cmake --build --preset x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
+      - name: Test with Debug Runtime
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+      - name: Test pony-doc
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-doc-tests
+      - name: Test pony-lint
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-lint-tests
+      - name: Test pony-lsp
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-lsp-tests
+      - name: Test pony-mutate
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug -R pony-mutate-tests
+      - name: Send alert on failure
+        if: ${{ failure() }}
+        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
+        with:
+          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
+          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
+          organization-url: 'https://ponylang.zulipchat.com/'
+          to: notifications
+          type: stream
+          topic: ${{ github.repository }} scheduled job failure
+          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
+
+  # == Wave 4 =================================================================
+
   # Currently, Github actions supplied by GH like checkout and cache do not work
   # in musl libc environments on arm64. We can work around this by running
   # those actions on the host and then "manually" doing our work that would
@@ -238,12 +413,15 @@ jobs:
   # container" but is required to work around the GitHub actions limitation
   # documented above.
   arm64-linux:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
+    needs: [check-for-changes, x86_64-linux]
+    if: >-
+      !cancelled() &&
+      needs.check-for-changes.outputs.has-changes == 'true'
     runs-on: ubuntu-24.04-arm
 
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
@@ -258,7 +436,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6.0.2
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.check-for-changes.outputs.sha }}
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -347,156 +525,6 @@ jobs:
             -w /home/pony/project \
             ${{ matrix.image }} \
             ctest --preset armv8-a-debug -R pony-mutate-tests
-      - name: Send alert on failure
-        if: ${{ failure() }}
-        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
-        with:
-          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
-          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
-          organization-url: 'https://ponylang.zulipchat.com/'
-          to: notifications
-          type: stream
-          topic: ${{ github.repository }} scheduled job failure
-          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
-
-  x86_64-windows:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
-    runs-on: windows-2025-vs2026
-    defaults:
-      run:
-        shell: pwsh
-
-    name: x86-64 Windows MSVC
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - name: Install Dependencies
-        run: .\.ci-scripts\windows-install-deps.ps1
-      - name: Install LibreSSL
-        run: .\.ci-scripts\windows-install-libressl.ps1
-      - name: Configure Networking
-        run: .\.ci-scripts\windows-configure-networking.ps1
-      - name: Restore libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
-          # and push what we build. On main (a scheduled run, or a dispatch left on
-          # main): if it isn't cached, skip -- we don't build LLVM on main.
-          # PowerShell does not word-split a variable's value, so the two modes are
-          # spelled out with literal tokens.
-          LIBS_OFF_MAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.ref != 'main' }}
-        run: |
-          if ($env:LIBS_OFF_MAIN -eq 'true') {
-            python .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --platform windows-2025-vs2026 --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-x86-64 -DJOBS=4 -P lib/build-libs.cmake
-          } else {
-            python .ci-scripts/libs-cache/resolve_libs_cache.py --require-cache-hit --skip-on-miss --platform windows-2025-vs2026 --tag $env:LIBS_TAG
-          }
-      - name: Configure
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: cmake --preset windows-x86-64
-      - name: Build Debug Runtime
-        id: debug-build
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: cmake --build --preset windows-x86-64-debug
-      - name: Test with Debug Runtime
-        if: steps.debug-build.outcome == 'success'
-        run: |
-          $env:PONY_TEST_DEBUGGER = & .ci-scripts/test-debugger.ps1 lldb
-          $env:PONY_DEBUG = "1"
-          ctest --preset windows-x86-64-debug -L ci-core
-      - name: Build pony-compiler tests
-        id: compiler-tests-build
-        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: cmake --build --preset windows-x86-64-debug --target pony-compiler-tests
-      - name: Test pony-compiler
-        if: ${{ !cancelled() && steps.compiler-tests-build.outcome == 'success' }}
-        run: ctest --preset windows-x86-64-debug -R '^pony-compiler-tests$'
-      - name: Build tool tests
-        id: tool-tests-build
-        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: cmake --build --preset windows-x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
-      - name: Test tools
-        if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
-        run: ctest --preset windows-x86-64-debug -L tools -E '^pony-compiler-tests$'
-      - name: Test mutation reports with optimized codegen
-        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
-        run: ctest --preset windows-x86-64-debug -R '^mutation-reports$'
-      - name: Send alert on failure
-        if: ${{ failure() }}
-        uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
-        with:
-          api-key: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_API_KEY }}
-          email: ${{ secrets.ZULIP_SCHEDULED_JOB_FAILURE_EMAIL }}
-          organization-url: 'https://ponylang.zulipchat.com/'
-          to: notifications
-          type: stream
-          topic: ${{ github.repository }} scheduled job failure
-          content: ${{ github.server_url}}/${{ github.repository }}/actions/runs/${{ github.run_id }} failed.
-
-  arm64-windows:
-    needs: check-for-changes
-    if: needs.check-for-changes.outputs.has-changes == 'true'
-    runs-on: windows-11-arm
-    defaults:
-      run:
-        shell: pwsh
-
-    name: arm64 Windows MSVC
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.0.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-      - name: Install LibreSSL
-        run: .\.ci-scripts\windows-install-libressl.ps1
-      - name: Configure Networking
-        run: .\.ci-scripts\windows-configure-networking.ps1
-      - name: Restore libs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LIBS_TAG: ${{ hashFiles('CMakeLists.txt', 'lib/*.*', 'lib/llvm/*.cmake', 'lib/llvm/*.json', 'lib/llvm/patches/*.diff') }}
-          # Off main (a manual dispatch of a branch): build LLVM if it isn't cached,
-          # and push what we build. On main (a scheduled run, or a dispatch left on
-          # main): if it isn't cached, skip -- we don't build LLVM on main.
-          # PowerShell does not word-split a variable's value, so the two modes are
-          # spelled out with literal tokens.
-          LIBS_OFF_MAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.ref != 'main' }}
-        run: |
-          if ($env:LIBS_OFF_MAIN -eq 'true') {
-            python .ci-scripts/libs-cache/resolve_libs_cache.py --branch-cache --platform windows-11-arm --tag $env:LIBS_TAG '--' cmake -DPRESET=libs-windows-arm64 -DJOBS=4 -P lib/build-libs.cmake
-          } else {
-            python .ci-scripts/libs-cache/resolve_libs_cache.py --require-cache-hit --skip-on-miss --platform windows-11-arm --tag $env:LIBS_TAG
-          }
-      - name: Configure
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: cmake --preset windows-arm64
-      - name: Build Debug Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cmake --build --preset windows-arm64-debug
-          cmake --build --preset windows-arm64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-mutate-tests
-      - name: Test with Debug Runtime
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: |
-          $env:PONY_DEBUG = "1"
-          ctest --preset windows-arm64-debug -L ci-core
-      - name: Test pony-doc
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset windows-arm64-debug -R pony-doc-tests
-      - name: Test pony-lint
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset windows-arm64-debug -R pony-lint-tests
-      - name: Test pony-lsp
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset windows-arm64-debug -R pony-lsp-tests
-      - name: Test pony-mutate
-        if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset windows-arm64-debug -R pony-mutate-tests
       - name: Send alert on failure
         if: ${{ failure() }}
         uses: zulip/github-actions-zulip/send-message@bd8ec52de371d139ae8313661b7d8318c19266aa
