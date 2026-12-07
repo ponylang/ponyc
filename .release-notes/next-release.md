@@ -2963,3 +2963,7 @@ Two kinds of valid `.>` method chains crashed `ponyc`.
 
 These now compile, and the chain's result keeps the receiver's type.
 
+## Fix `iftype` expressions that narrow a type parameter's capabilities
+
+An `iftype` expression whose branches give a value of the narrowed type parameter failed to type-check when you used its result as the type parameter, unless you returned it directly. With `T: Any #any`, `let y: T = iftype T <: Any #read then consume x else consume x end` was rejected with `right side must be a subtype of left side`. So were assignments, arguments and indirect returns of such expressions, and `iftype` conditions with a concrete capability such as `T <: Any box`. These now compile: inside the `iftype`, the narrowed `T` holds the same type argument as `T`.
+
