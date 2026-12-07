@@ -171,6 +171,20 @@ This covers three exits:
 - `break` without a value executes in the condition or body (including when a `for` iterator's `next()` raises an error).
 - `continue` executes in the condition or body, restarting the loop's continuation check (the `while` or `repeat` condition, or a `for` iterator's `has_next()`) with no carried body value, and that check exits without running the body again.
 
+### Errors
+
+#### Every error point is marked where it is written
+
+Every place where an expression can raise an error is marked at that expression. A reader can find every error point in a block without inspecting other code. The marks are:
+
+- `error`.
+- `?` on a call to a partial function or partial constructor (including partial operator and index calls such as `+?` or `a(0)?`).
+- `as`, which raises an error when the value does not have the target type.
+
+A partial function or constructor is declared with `?`. Behaviours and actor constructors cannot be partial because callers do not wait for them to finish. Every call to a partial function or constructor must be marked with `?`. A call to a non-partial function, non-partial constructor, behaviour, or actor constructor cannot be marked with `?`.
+
+Compiler-generated calls follow the same rule. A `for` loop catches errors from `next()` internally and exits to its `else` clause (see [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one)). A `for` loop calls `has_next()` without `?` outside that catch, a `with` block calls `dispose()` without `?`, and a `match` value pattern calls `eq()` without `?`. None of those methods may be partial where those constructs call them.
+
 ### Patterns
 
 #### A value pattern is an expression
@@ -739,4 +753,31 @@ trait Fu
   fun res(): Res box
   fun _final() =>
     res().close()
+```
+
+### Object literal and lambda errors
+
+#### Errors in a literal's methods belong to those methods, not the enclosing expression
+
+An error raised inside an object literal's method or a lambda's body (including a bare lambda) belongs to that method or lambda, not to the expression where the literal is written. An error raised in an object literal's field initialiser or a lambda's capture value belongs to the expression where the literal is written, because those expressions run there.
+
+This follows from [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written), [Substitution of a named equivalent](#substitution-of-a-named-equivalent), [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables), [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method), and [Bare lambdas combine as bare lambda types, not unions](#bare-lambdas-combine-as-bare-lambda-types-not-unions). Constructing the named class runs only its field initialisers, not its methods, and forming a bare lambda produces a function pointer without calling its body. Treating an error point inside a literal's method or lambda body as an error point of the enclosing expression would violate [Substitution of a named equivalent](#substitution-of-a-named-equivalent), because a named class's methods are separate from its constructor call. It would also violate [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written), because evaluating the literal cannot raise that error.
+
+In the example below, `error` belongs to `g()`, not to the enclosing `try`. Because `x` is consumed only after `P.p()?`, `x` is still available in `else` and Pony accepts this:
+
+```pony
+primitive P
+  fun p() ? => if false then error end
+
+actor Main
+  new create(env: Env) =>
+    let x: String iso = recover String end
+    try
+      P.p()?
+      let y: String iso = consume x
+      let o = object fun g(): U8 ? => error end
+      env.out.print("t")
+    else
+      env.out.print(x.size().string())
+    end
 ```
