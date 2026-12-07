@@ -517,6 +517,8 @@ static ast_result_t sugar_try(ast_t* ast, pass_opt_t* opt)
 }
 
 
+// check_partial_function_call (verify/call.c) relies on the calls built here:
+// `has_next()` without `?` and `next()` with `?`, on hygienic receivers.
 static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
 {
   AST_EXTRACT_CHILDREN(*astp, for_idseq, for_iter, for_body, for_else);

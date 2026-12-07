@@ -11727,3 +11727,95 @@ TEST_F(VerifyTest, BreakWithValueInConstructorLoopAfterFieldAssignment)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, ForLoopWithPartialHasNext)
+{
+  const char* src =
+    "class Iter\n"
+    "  fun ref has_next(): Bool ? => error\n"
+    "  fun ref next(): U8 => 1\n"
+    "class C\n"
+    "  fun f() ? =>\n"
+    "    for x in Iter do None end";
+
+  TEST_ERRORS_1(src,
+    "a for loop calls has_next() without a question mark, "
+    "so has_next can't be partial");
+}
+
+TEST_F(VerifyTest, ForLoopWithPartialHasNextInTry)
+{
+  // An enclosing try doesn't make the unmarked call valid.
+  const char* src =
+    "class Iter\n"
+    "  fun ref has_next(): Bool ? => error\n"
+    "  fun ref next(): U8 => 1\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    try\n"
+    "      for x in Iter do None end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a for loop calls has_next() without a question mark, "
+    "so has_next can't be partial");
+}
+
+TEST_F(VerifyTest, ForLoopWithNonPartialNext)
+{
+  // The loop calls next() with a question mark, which a method that can't
+  // raise an error still accepts.
+  const char* src =
+    "class Iter\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(): U8 => 1\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    for x in Iter do None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ForLoopWithPartialNext)
+{
+  const char* src =
+    "class Iter\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    for x in Iter do None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ForLoopOverTupleWithPartialHasNext)
+{
+  const char* src =
+    "class Iter\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(): U8 => 1\n"
+    "class BadIter\n"
+    "  fun ref has_next(): Bool ? => error\n"
+    "  fun ref next(): U8 => 1\n"
+    "class C\n"
+    "  fun f() ? =>\n"
+    "    for (a, b) in (Iter, BadIter) do None end";
+
+  TEST_ERRORS_1(src,
+    "a for loop calls has_next() without a question mark, "
+    "so has_next can't be partial");
+}
+
+TEST_F(VerifyTest, UserCallToPartialHasNextWithoutQuestion)
+{
+  // Only the for loop's own call gets the for loop's message.
+  const char* src =
+    "class Iter\n"
+    "  fun ref has_next(): Bool ? => error\n"
+    "class C\n"
+    "  fun f() ? =>\n"
+    "    Iter.has_next()";
+
+  TEST_ERRORS_1(src, "call is not partial but the method is");
+}

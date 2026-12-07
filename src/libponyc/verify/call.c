@@ -56,13 +56,13 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
     ast_id(method_ast) == TK_NEW);
 
-  // If the receiver is a reference with a hygienic id, it's a sugared call,
-  // and we should skip the check for partiality at the call site.
-  bool skip_partial_check = false;
-  if((ast_child(receiver) != NULL) && (ast_id(ast_child(receiver)) == TK_ID) &&
-    is_name_internal_test(ast_name(ast_child(receiver)))
-    )
-    skip_partial_check = true;
+  // A receiver with a hygienic id marks a sugared call. sugar_for calls
+  // `next()` with `?`, so a sugared call may mark a method that can't raise
+  // an error. sugar_for calls `has_next()` without `?`, so a partial
+  // `has_next` is still an error.
+  bool sugared = (ast_child(receiver) != NULL) &&
+    (ast_id(ast_child(receiver)) == TK_ID) &&
+    is_name_internal_test(ast_name(ast_child(receiver)));
 
   // Verify that the call partiality matches that of the method.
   bool r = true;
@@ -71,16 +71,22 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   {
     ast_seterror(ast);
 
-    if((ast_id(call_error) != TK_QUESTION) && !skip_partial_check) {
-      ast_error(opt->check.errors, call_error,
-        "call is not partial but the method is - " \
-        "a question mark is required after this call");
+    if(ast_id(call_error) != TK_QUESTION) {
+      if(sugared && (ast_name(method) == stringtab(opt->strtab, "has_next")))
+        ast_error(opt->check.errors, call,
+          "a for loop calls has_next() without a question mark, " \
+          "so has_next can't be partial");
+      else
+        ast_error(opt->check.errors, call_error,
+          "call is not partial but the method is - " \
+          "a question mark is required after this call");
+
       ast_error_continue(opt->check.errors, method_error,
         "method is here");
       r = false;
     }
   } else {
-    if((ast_id(call_error) == TK_QUESTION) && !skip_partial_check) {
+    if((ast_id(call_error) == TK_QUESTION) && !sugared) {
       ast_error(opt->check.errors, call_error,
         "call is partial but the method is not - " \
         "this question mark should be removed");
