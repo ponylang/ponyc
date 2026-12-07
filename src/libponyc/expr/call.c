@@ -553,17 +553,12 @@ static ast_t* method_receiver_type(ast_t* method)
   return ast_type(method_receiver(method));
 }
 
-static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
+// Checks that the receiver of method reference `lhs` can call a method with
+// capability `cap`. When `can_recover` holds, a ref or box method may treat an
+// iso or trn receiver as ref. `ast` is where errors point.
+static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* cap, bool can_recover, bool* recovered)
 {
-  AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
-
-  ast_t* type = ast_type(lhs);
-
-  if(is_typecheck_error(type))
-    return false;
-
-  AST_GET_CHILDREN(type, cap, typeparams, params, result);
-
   // Receiver type, alias of receiver type, and target type.
   ast_t* r_type = method_receiver_type(lhs);
 
@@ -573,9 +568,6 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
   ast_t* t_type = convert_cap_and_ephemeral(r_type, ast_id(cap), TK_EPHEMERAL,
     CAPENTRY_NEED, lhs);
   ast_t* a_type;
-
-  // If we can recover the receiver, we don't alias it here.
-  bool can_recover = auto_recover_call(lhs, r_type, opt, positional, result);
   bool cap_recover = false;
 
   switch(ast_id(cap))
@@ -673,6 +665,58 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
   ast_free_unattached(r_type);
   ast_free_unattached(t_type);
   return ok;
+}
+
+static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
+{
+  AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
+
+  ast_t* type = ast_type(lhs);
+
+  if(is_typecheck_error(type))
+    return false;
+
+  AST_GET_CHILDREN(type, cap, typeparams, params, result);
+
+  ast_t* r_type = method_receiver_type(lhs);
+
+  if(is_typecheck_error(r_type))
+    return false;
+
+  bool can_recover = auto_recover_call(lhs, r_type, opt, positional, result);
+
+  return check_receiver_subtype(opt, ast, lhs, cap, can_recover, recovered);
+}
+
+bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref)
+{
+  ast_t* type = ast_type(ref);
+
+  if(is_typecheck_error(type))
+    return false;
+
+  pony_assert(ast_id(type) == TK_FUNTYPE);
+  AST_GET_CHILDREN(type, cap, typeparams, params, result);
+
+  ast_t* r_type = method_receiver_type(ref);
+
+  if(is_typecheck_error(r_type))
+    return false;
+
+  // Code can call the function with any values of its parameter types, and
+  // it gets the result, so recovery needs them all to be safe to move into or
+  // out of the receiver.
+  bool can_recover = safe_to_autorecover(r_type, result, EXTRACT, opt);
+
+  for(ast_t* param = ast_child(params); can_recover && (param != NULL);
+    param = ast_sibling(param))
+  {
+    ast_t* a_type = alias(ast_childidx(param, 1), opt);
+    can_recover = safe_to_autorecover(r_type, a_type, WRITE, opt);
+    ast_free_unattached(a_type);
+  }
+
+  return check_receiver_subtype(opt, ast, ref, cap, can_recover, NULL);
 }
 
 static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)

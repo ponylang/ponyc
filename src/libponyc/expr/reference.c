@@ -930,6 +930,16 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 
       // Set the type to a bare lambda type equivalent to the function type.
       bool bare = ast_id(ast_child(r_def)) == TK_AT;
+
+      // The function's first parameter has the receiver's type, so that type
+      // must allow a call to the method.
+      if(!bare && !check_method_ref_receiver(opt, ast, expr))
+      {
+        ast_free_unattached(r_def);
+        deferred_reify_free(def);
+        return false;
+      }
+
       ast_t* params = ast_childidx(r_def, 3);
       ast_t* result = ast_sibling(params);
       ast_t* partial = ast_sibling(result);

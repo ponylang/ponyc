@@ -5599,3 +5599,196 @@ TEST_F(BadPonyTest, AddressOfMethodOnIntersectionFieldInBoxMethod)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(BadPonyTest, AddressOfRefMethodThroughValReceiver)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  fun ref bump() => y = y + 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C val = recover val C end\n"
+    "    @foo(addressof c.bump)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodOnThisInBoxMethod)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  fun ref bump() => y = y + 1\n"
+    "  fun g() =>\n"
+    "    @foo(addressof this.bump)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.g()";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodThroughRefReceiver)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  fun ref bump() => y = y + 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    @foo(addressof c.bump)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfBehaviourThroughTagReceiver)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "actor A\n"
+    "  be f() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A tag = A\n"
+    "    @foo(addressof a.f)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodThroughIsoReceiver)
+{
+  // As for a call, an iso receiver is recovered.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  fun ref bump(n: U8) => y = y + n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = C\n"
+    "    @foo(addressof c.bump)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodWithRefParamThroughIsoReceiver)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  fun ref set(s': String ref) => s = s'\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = C\n"
+    "    @foo(addressof c.set)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodThroughBoxTypeParam)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  fun ref bump() => y = y + 1\n"
+
+    "class G[A: C box]\n"
+    "  fun g(x: A) =>\n"
+    "    @foo(addressof x.bump)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[C box].g(C)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodOnThisBeforeFieldsAreSet)
+{
+  const char* src =
+    "use @reg[USize](fn: Pointer[None] tag, obj: Any tag)\n"
+
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  let h: USize\n"
+    "  new create() =>\n"
+    "    h = @reg(addressof this.cb, this)\n"
+    "  fun ref cb() => y = y + 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodWithRefResultThroughIsoReceiver)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  fun ref get(): String ref => s\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = C\n"
+    "    @foo(addressof c.get)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(BadPonyTest, AddressOfRefMethodThroughTrnReceiver)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  fun ref bump(n: U8) => y = y + n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C trn = C\n"
+    "    @foo(addressof c.bump)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfBareMethodThroughValReceiver)
+{
+  // A bare method has no receiver to check.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C\n"
+    "  fun @cb() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C val = recover val C end\n"
+    "    @foo(addressof c.cb)";
+
+  TEST_COMPILE(src);
+}
