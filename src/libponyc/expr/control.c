@@ -639,12 +639,44 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
       return false;
     }
 
-    ast_t* loop_type = ast_type(opt->check.frame->loop);
+    ast_t* loop = opt->check.frame->loop;
+    ast_t* loop_type = ast_type(loop);
 
     // If there is no body the break will jump to the else branch, whose type
     // has already been added to the loop type.
-    loop_type = control_type_add_branch(opt, loop_type, body);
-    ast_settype(opt->check.frame->loop, loop_type);
+    if(is_type_literal(ast_type(body)))
+    {
+      loop_type = control_type_add_branch(opt, loop_type, body);
+    } else {
+      // The value leaves every iftype branch between the break and the loop,
+      // so its type is written without their narrowings, innermost first.
+      ast_t* written = ast_dup(ast_type(body));
+      ast_t* child = ast;
+
+      for(ast_t* p = ast_parent(ast); (p != NULL) && (p != loop);
+        child = p, p = ast_parent(p))
+      {
+        if((ast_id(p) == TK_IFTYPE) && (child == ast_childidx(p, 2)))
+        {
+          ast_t* outer = typeparam_write_outside(written, p, opt);
+          ast_free_unattached(written);
+          written = outer;
+        }
+      }
+
+      if((loop_type != NULL) && (ast_id(loop_type) == TK_LITERAL))
+      {
+        ast_t* non_literal = type_union(opt, ast_type(loop_type), written);
+        ast_settype(loop_type, non_literal);
+      } else {
+        loop_type = type_union(opt, loop_type, written);
+      }
+
+      if((written != loop_type) && (ast_parent(written) == NULL))
+        ast_free_unattached(written);
+    }
+
+    ast_settype(loop, loop_type);
   }
 
   return true;

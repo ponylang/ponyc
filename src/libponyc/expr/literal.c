@@ -879,11 +879,11 @@ static bool param_only_numeric(ast_t* constraint)
   }
 }
 
-// A type parameter narrowed by an iftype is narrowed only in that iftype's
-// branch. A literal written outside the branch can keep the narrowing as its
-// type only when every type the parameter allows is numeric, so that the
-// literal has a numeric type in every instantiation. Otherwise replace the
-// narrowing in the type at `astp` with the narrowed constraint.
+// The type a literal outside an iftype's then branch is coerced to, from the
+// then branch's type at `astp`. A narrowing stays only when every type its
+// parameter allows is numeric, so that the literal, retyped with the
+// parameter afterwards, has a numeric type in every instance. Otherwise the
+// narrowing is replaced with its constraint.
 static void widen_narrowings(ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -915,6 +915,58 @@ static void widen_narrowings(ast_t** astp)
   }
 }
 
+// In the subtree at `ast`, which is outside the then branch of the iftype
+// whose condition is `owner`, write each type that names one of the
+// condition's narrowings with the narrowing's parent instead.
+static void narrowings_to_parents_in(ast_t* ast, ast_t* owner)
+{
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && typeparam_names_narrowing_of(type, owner))
+    ast_settype(ast, typeparam_write_parents(type, owner));
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    narrowings_to_parents_in(child, owner);
+}
+
+// Unify the literal branches of an iftype with its other branches. A literal
+// outside the then branch gets the type of the then branch's value, so in
+// `iftype A <: U8 then a else 7 end` the literal is an `A` in each instance.
+// The literal is first typed with the narrowing, which makes `A` a numeric
+// type that a literal can have, and then with the narrowing's parent,
+// because the condition doesn't hold outside the then branch.
+static bool unify_iftype(ast_t* ast, ast_t* non_literal, pass_opt_t* opt,
+  bool report_errors)
+{
+  AST_GET_CHILDREN(ast, left_control, right);
+  ast_t* left = ast_childidx(left_control, 2);
+  ast_t* left_type = ast_type(left);
+
+  if(ast_checkflag(left, AST_FLAG_JUMPS_AWAY) || is_type_literal(left_type))
+    left_type = non_literal;
+
+  ast_t* widened = ast_dup(left_type);
+  widen_narrowings(&widened);
+
+  lit_chain_t chain;
+  chain_init_head(&chain);
+  bool ok = coerce_literal_to_type(&ast, widened, &chain, opt,
+    report_errors);
+  ast_free_unattached(widened);
+
+  if(ok)
+  {
+    narrowings_to_parents_in(right, left_control);
+
+    ast_t* type = ast_type(ast);
+
+    if(typeparam_names_narrowing_of(type, left_control))
+      ast_settype(ast, typeparam_write_parents(type, left_control));
+  }
+
+  return ok;
+}
+
 // Unify all the branches of the given AST to the same type
 static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
 {
@@ -936,17 +988,8 @@ static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
     lit_chain_t chain;
     chain_init_head(&chain);
 
-    // The non-literal branches of an iftype can have types narrowed by the
-    // iftype, which the literal branches are outside of.
     if(ast_id(ast) == TK_IFTYPE_SET)
-    {
-      ast_t* widened = ast_dup(non_literal);
-      widen_narrowings(&widened);
-      bool ok = coerce_literal_to_type(&ast, widened, &chain, opt,
-        report_errors);
-      ast_free_unattached(widened);
-      return ok;
-    }
+      return unify_iftype(ast, non_literal, opt, report_errors);
 
     return coerce_literal_to_type(&ast, non_literal, &chain, opt,
       report_errors);

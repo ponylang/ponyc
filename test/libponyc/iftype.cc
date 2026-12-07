@@ -2587,3 +2587,134 @@ TEST_F(IftypeTest, NarrowingInGuardedMethodDefaultArgParentIsTheParam)
 
   ASSERT_EQ(param, typeparam_parent(iftype_narrowing(iftypes[0])));
 }
+
+static const char* bar_baz_src =
+  "trait val Bar\n"
+  "  fun bar(): None\n"
+
+  "class val Baz is Bar\n"
+  "  new val create() => None\n"
+  "  fun bar(): None => None\n";
+
+static const char* bar_baz_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.f[Baz](Baz)\n";
+
+TEST_F(IftypeTest, PlainParamCantGoIntoTheIftypeResult)
+{
+  // The iftype's type is (Bar | Baz), so `w` can't take a plain A.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = iftype A <: Bar then a else Baz end\n"
+    "    w = a\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, IftypeResultHasTheConditionType)
+{
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    let w: (Bar | Baz) = iftype A <: Bar then a else Baz end\n"
+    "    let v = iftype A <: Bar then a else return end\n"
+    "    w.bar()\n"
+    "    v.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, ConcreteValueOutsideBranchFitsTheConditionType)
+{
+  // `w` is a (U8 | Baz), so storing a U8 makes no claim about A.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = iftype A <: U8 then a else Baz end\n"
+    "    w = U8(200)\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, PlainParamCantGoIntoABreakValueFromABranch)
+{
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = while true do\n"
+    "      iftype A <: Bar then break a else break Baz end\n"
+    "    else\n"
+    "      Baz\n"
+    "    end\n"
+    "    w = a\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, InnerIftypeResultKeepsTheOuterNarrowing)
+{
+  // Inside the outer branch, `a` is still the outer narrowing, a Bar.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Qux\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let w = iftype A <: Qux then Baz else a end\n"
+    "      w.bar()\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, IftypeValueFitsADeclaredTypeThroughEachBranch)
+{
+  // Each iftype's type is (U8 | A), which isn't an A, but each branch is
+  // one where its condition holds.
+  const char* src =
+    "primitive P\n"
+    "  fun take[A: (U8 | U16)](a: A): A => a\n"
+    "  fun f[A: (U8 | U16)](a: A): A =>\n"
+    "    let x: A = (iftype A <: U8 then a else 7 end)\n"
+    "    let y: A = take[A](iftype A <: U8 then a else 7 end)\n"
+    "    take[A](x)\n"
+    "    if false then\n"
+    "      return (iftype A <: U8 then y else 8 end)\n"
+    "    end\n"
+    "    iftype A <: U8 then a elseif A <: U16 then a else 9 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8](3)\n"
+    "    P.f[U16](3)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LiteralOutsideTheBranchHasTheParamType)
+{
+  // The literal is an A in each instance, so `y` is a (U8 | A), and A
+  // can be a U16, which has no mul here.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A) =>\n"
+    "    let y = iftype A <: U8 then a else 7 end\n"
+    "    y.mul(2)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U16](3)\n";
+
+  const char* errs[] = {"couldn't find 'mul' in 'U16'",
+    "couldn't find mul in U16 val", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}

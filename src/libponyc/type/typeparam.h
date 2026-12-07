@@ -50,6 +50,15 @@ ast_t* typeparam_parent(ast_t* def);
 // value built there has the parent's type argument.
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt);
 
+// A copy of `type` with each narrowing that `owner` makes replaced by
+// typeparam_parent of it, everywhere. This also holds outside the scope, but
+// says less than typeparam_write_outside.
+ast_t* typeparam_write_parents(ast_t* type, ast_t* owner);
+
+// Whether `type` names a narrowing that `owner` (an iftype or guard clause)
+// makes, anywhere in it.
+bool typeparam_names_narrowing_of(ast_t* type, ast_t* owner);
+
 // The position in `typeparams` of the type parameter whose root is `root`, or
 // -1 if there is none.
 int typeparam_root_index(ast_t* typeparams, ast_t* root);

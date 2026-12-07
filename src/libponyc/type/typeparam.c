@@ -1303,6 +1303,29 @@ static void write_outside(ast_t** astp, ast_t* owner, bool top,
   }
 }
 
+bool typeparam_names_narrowing_of(ast_t* type, ast_t* owner)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    narrowed_by((ast_t*)ast_data(type), owner))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(typeparam_names_narrowing_of(child, owner))
+      return true;
+  }
+
+  return false;
+}
+
+ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
+{
+  ast_t* r = ast_dup(type);
+  narrowings_to_parents(&r, owner);
+  return r;
+}
+
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt)
 {
   ast_t* r = ast_dup(type);
