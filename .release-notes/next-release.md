@@ -1,6 +1,6 @@
 ## Speed up scheduling actors
 
-Sending a message to an actor that has no other messages waiting is faster. In our message-passing benchmarks where most messages go to such an actor, throughput rose 2–8% on x86-64 and 4–5% on a Raspberry Pi 4 (64-bit Arm). In our benchmark where each actor usually has several messages waiting, throughput dropped 2–6% on x86-64.
+Scheduling an actor to run is now cheaper. In our message-passing benchmarks, throughput rose by up to 7%. One benchmark, where thousands of actors flood a single receiver, got a few percent slower.
 
 ## `--features=-cx16` now turns cx16 off on x86-64
 
