@@ -1748,11 +1748,33 @@ TEST_F(IftypeTest, InheritedGuardedSignatureThroughDiamond)
     "class Cell\n"
 
     "trait Base[A: Any #any]\n"
+    "  fun check(arg: A): Bool => false\n"
     "  fun check(arg: A): Bool iftype A <: Cell ref => true\n"
 
     "trait First[C: Any #any] is Base[C]\n"
     "trait Second[D: Any #any] is Base[D]\n"
     "primitive Combined[B: Any #any] is (First[B] & Second[B])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(IftypeTest, InheritedLoneGuardedSignatureThroughDiamond)
+{
+  // A trait may declare a specialization alone; one that reaches another trait
+  // through two paths is compared with itself.
+  const char* src =
+    "class Cell\n"
+
+    "trait Base[A: Any #any]\n"
+    "  fun check(arg: A): Bool iftype A <: Cell ref => true\n"
+
+    "trait First[C: Any #any] is Base[C]\n"
+    "trait Second[D: Any #any] is Base[D]\n"
+    "trait Combined[B: Any #any] is (First[B] & Second[B])\n"
 
     "actor Main\n"
     "  new create(env: Env) => None\n";

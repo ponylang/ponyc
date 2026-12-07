@@ -11618,3 +11618,74 @@ TEST_F(VerifyTest, LetFieldAssignedInTopLevelRepeatCondition)
     "field left undefined in constructor",
     "constructor with undefined fields is here");
 }
+
+TEST_F(VerifyTest, LoneSpecializationWithoutDefault)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 1";
+
+  TEST_ERRORS_1(src,
+    "'f' has an iftype specialization but no default method");
+}
+
+TEST_F(VerifyTest, LoneSpecializationFromTraitWithoutDefault)
+{
+  // A trait can declare a specialization whose default another trait
+  // provides. A concrete type that gets no default is rejected.
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "class C[A: Any val] is T[A]";
+
+  TEST_ERRORS_1(src,
+    "'f' has an iftype specialization but no default method");
+}
+
+TEST_F(VerifyTest, LoneSpecializationJoinsInheritedDefault)
+{
+  // The trait provides the default, and the class adds a specialization.
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "class C[A: Any val] is T[A]\n"
+    "  fun f(): U8 iftype A <: U8 => 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LoneSpecializationOfAbstractInheritedMethod)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): U8\n"
+    "class C[A: Any val] is T\n"
+    "  fun f(): U8 iftype A <: U8 => 1";
+
+  TEST_ERRORS_1(src, "no body found for method 'f'");
+}
+
+TEST_F(VerifyTest, LoneSpecializationWithTwoInheritedDefaults)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun f(): U8 => 0\n"
+    "trait T2\n"
+    "  fun f(): U8 => 3\n"
+    "class C[A: Any val] is (T1 & T2)\n"
+    "  fun f(): U8 iftype A <: U8 => 1";
+
+  TEST_ERRORS_1(src, "multiple possible bodies for method f");
+}
+
+TEST_F(VerifyTest, TraitSpecializationJoinsParentTraitDefault)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "trait T2[A: Any val] is T[A]\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "class C[A: Any val] is T2[A]";
+
+  TEST_COMPILE(src);
+}

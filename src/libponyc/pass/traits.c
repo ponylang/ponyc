@@ -80,6 +80,8 @@ static void local_types(ast_t* ast);
 static ast_t* provided_template(ast_t* member);
 static bool is_trait_literal_class(ast_t* entity, pass_opt_t* opt);
 static bool is_concrete_entity(ast_t* entity);
+static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
+  ast_t* trait_ref, pass_opt_t* opt);
 
 // The name of a type as an error message shows it: "an object literal" for a
 // type the compiler made from one.
@@ -1345,6 +1347,20 @@ static bool add_method_from_trait(ast_t* entity, ast_t* method,
 {
   const char* name = ast_name(ast_childidx(method, 1));
   ast_t* existing = find_method(entity, name);
+
+  // A specialization the type already has, written or inherited, joins a
+  // default it inherits from a trait: put the default in a group and add that
+  // group. The group takes the method itself.
+  if((existing != NULL) && (ast_id(existing) != TK_METHODGROUP) &&
+    (ast_id(ast_childidx(existing, 5)) != TK_NONE) &&
+    (ast_id(ast_childidx(method, 5)) == TK_NONE))
+  {
+    ast_t* group = ast_from(method, TK_METHODGROUP);
+    ast_append(group, method);
+    bool ok = add_methodgroup_from_trait(entity, group, trait_ref, opt);
+    pony_assert(ast_parent(group) != NULL);
+    return ok;
+  }
 
   if(existing != NULL)
   {
