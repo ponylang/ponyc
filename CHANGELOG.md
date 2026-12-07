@@ -189,6 +189,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix lambda captures of `this` and fields in `box` methods ([PR #7153](https://github.com/ponylang/ponyc/pull/7153))
 - Fix a crash on a type alias to an arrow type in a constraint ([PR #7150](https://github.com/ponylang/ponyc/pull/7150))
 - Fix `consume` and `recover` through a viewpoint ([PR #7157](https://github.com/ponylang/ponyc/pull/7157))
+- Fix compiler crashes on method chaining with `iso` and `trn` receivers ([PR #7162](https://github.com/ponylang/ponyc/pull/7162))
 
 ### Added
 
