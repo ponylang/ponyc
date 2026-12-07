@@ -4,7 +4,7 @@ class C
   var x: U8 = 3
 
   fun iso f(): U8 =>
-    let l = {()(x, a: C iso = consume this): U8 => x + a.x}
+    let l = {ref()(x, a: C iso = consume this): U8 => x + a.x}
     l()
 
 actor Main
