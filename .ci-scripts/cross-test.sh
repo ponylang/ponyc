@@ -4,9 +4,9 @@
 # and a cross libponyrt built by cross-libponyrt.sh.
 #
 # It does two things:
-#   1. The host ponyc's own suites run natively -- the gtest suites, full-program
-#      tests, examples, grammar (everything in ci-core except the stdlib, which we
-#      cross-build below), in both codegen modes (PONY_DEBUG=1 and without).
+#   1. The host ponyc's own suites run natively: every ci-core test except the
+#      stdlib (cross-built below), with PONY_DEBUG=1 where codegen mode applies,
+#      and full-programs and inherit-programs without it.
 #   2. The stdlib is cross-compiled with the host ponyc pointed at the cross
 #      libponyrt (PONYPATH) and run under the emulator, in both codegen modes.
 #
@@ -53,17 +53,19 @@ case "$preset" in
         ;;
 esac
 
-# Move the host-arch .bc aside for the entire test run: the native tests don't
-# need runtime bitcode merge (it adds per-compilation LTO overhead that makes
-# the full-programs suite impractically slow).
-# Run the tests that need the file first.
-ctest --preset "$preset" -R "^(check-runtime-bitcode|runtime-bitcode-selection)$"
+# Move the host-arch .bc aside for the rest of the test run: the native tests
+# don't need runtime bitcode merge (it adds per-compilation LTO overhead that
+# makes the full-programs suite impractically slow).
+# Run the tests that read the file first: the runtime bitcode checks, and
+# libponyc.tests, which loads it to test codegen against the real runtime.
+needs_bc='check-runtime-bitcode|runtime-bitcode-selection|libponyc\.tests'
+ctest --preset "$preset" -R "^($needs_bc)$"
 cd "build/$config"
 mv libponyrt.bc libponyrt.bc.host
 cd ../..
 
 # 1. Host-native tests: all of ci-core except the stdlib (cross-built below).
-PONY_DEBUG=1 ctest --preset "$preset" -L ci-core -E "stdlib|check-runtime-bitcode|runtime-bitcode-selection"
+PONY_DEBUG=1 ctest --preset "$preset" -L ci-core -E "stdlib|$needs_bc"
 ctest --preset "$preset" -R "^(full-programs|inherit-programs)$"
 
 # 2. Cross-compile the stdlib with the host ponyc + the cross libponyrt, run it
