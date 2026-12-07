@@ -78,7 +78,7 @@ def test_own_errors_exit_3():
     check("unknown operation", run(['bogus'])[0], EXIT_ERROR)
     for op in HOST_OPS:
         check(f"{op}, no env file", run([op], env_file=None)[0], EXIT_ERROR)
-        check(f"{op}, env file without ALPINE_BRANCH",
+        check(f"{op}, env file without LIBS_PLATFORM",
               run([op], env_file='ALPINE_RELEASE=3.24.4\n')[0], EXIT_ERROR)
         check(f"{op}, LIBS_TAG unset", run([op], libs_tag=None)[0], EXIT_ERROR)
         check(f"{op}, LIBS_TAG empty", run([op], libs_tag='')[0], EXIT_ERROR)

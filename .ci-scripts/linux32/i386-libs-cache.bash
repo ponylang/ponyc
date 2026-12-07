@@ -47,11 +47,10 @@ if [ ! -r "$env_file" ]; then
 fi
 # shellcheck source-path=SCRIPTDIR source=i386-alpine.env disable=SC1091
 . "$env_file"
-if [ -z "${ALPINE_BRANCH:-}" ]; then
-  echo "ALPINE_BRANCH isn't set in $env_file" >&2
+if [ -z "${LIBS_PLATFORM:-}" ]; then
+  echo "LIBS_PLATFORM isn't set in $env_file" >&2
   exit 3
 fi
-LIBS_PLATFORM="alpine${ALPINE_BRANCH#v}"
 # The VM's arch in libs-cache spelling. The cache scripts in the VM name packages
 # with their own machine's arch; the x86_64 host names the same packages with
 # --arch "$LIBS_ARCH".
