@@ -808,6 +808,49 @@ static ast_t* find_use_alias(ast_t* entity, const char* name, ast_t* module,
 }
 
 
+static const char* symtab_clash_name(ast_t* entity, ast_t* clash,
+  const char* fallback, ast_t** out_site, pass_opt_t* opt)
+{
+  if(out_site != NULL)
+    *out_site = clash;
+
+  switch(ast_id(clash))
+  {
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return ast_name(ast_childidx(clash, 1));
+
+    case TK_METHODGROUP:
+      return ast_name(ast_childidx(ast_child(clash), 1));
+
+    case TK_FLET:
+    case TK_FVAR:
+    case TK_EMBED:
+      return ast_name(ast_child(clash));
+
+    case TK_MODULE:
+    {
+      ast_t* alias = find_use_alias(entity, fallback, clash, opt);
+      pony_assert(alias != NULL);
+
+      if(alias != NULL)
+      {
+        if(out_site != NULL)
+          *out_site = alias;
+
+        return ast_name(alias);
+      }
+      return fallback;
+    }
+
+    default:
+      pony_assert(0);
+      return fallback;
+  }
+}
+
+
 static bool check_add_method(ast_t* entity, ast_t* trait_ref,
   ast_t* basis_method, const char* name, pass_opt_t* opt)
 {
@@ -860,44 +903,16 @@ static bool check_add_method(ast_t* entity, ast_t* trait_ref,
 
   if(case_clash != NULL)
   {
-    const char* clash_name = "";
-    ast_t* alias = NULL;
-
-    switch(ast_id(case_clash))
-    {
-      case TK_FUN:
-      case TK_BE:
-      case TK_NEW:
-        clash_name = ast_name(ast_childidx(case_clash, 1));
-        break;
-
-      case TK_METHODGROUP:
-        clash_name = ast_name(ast_childidx(ast_child(case_clash), 1));
-        break;
-
-      case TK_FLET:
-      case TK_FVAR:
-      case TK_EMBED:
-        clash_name = ast_name(ast_child(case_clash));
-        break;
-
-      case TK_MODULE:
-        alias = find_use_alias(entity, name, case_clash, opt);
-        pony_assert(alias != NULL);
-        clash_name = (alias != NULL) ? ast_name(alias) : name;
-        break;
-
-      default:
-        pony_assert(0);
-        break;
-    }
+    ast_t* site = NULL;
+    const char* clash_name = symtab_clash_name(entity, case_clash, name,
+      &site, opt);
 
     ast_error(opt->check.errors, trait_ref,
       "provided method '%s' differs only in case from '%s'",
       name, clash_name);
 
-    if(alias != NULL)
-      ast_error_continue(opt->check.errors, alias,
+    if((ast_id(case_clash) == TK_MODULE) && (site != case_clash))
+      ast_error_continue(opt->check.errors, site,
         "package alias is defined here");
 
     ast_error_continue(opt->check.errors, basis_method,
@@ -1978,14 +1993,25 @@ static bool written_elsewhere(ast_t* method)
   return !info->local_define;
 }
 
+static bool should_check_method_shadowing(ast_t* entity, ast_t* method,
+  bool finished)
+{
+  if(ast_checkflag(method, AST_FLAG_SYNTHESIZED))
+    return false;
+
+  return finished ? (ast_data(method) == entity) : !written_elsewhere(method);
+}
+
 // Check the methods the entity declares for parameters and locals that shadow
-// its members. Called after provided_methods has populated the entity's symbol
-// table.
+// its members. Called after the entity's member table is complete (during
+// trait_entity for non-primitives, and after add_comparable for primitives so
+// synthesized eq/ne are included).
 //
 // set_scope (scope.c) suppresses method-vs-local conflicts during the scope
 // pass and defers them here. Removing this check causes those conflicts to be
 // silently accepted.
-static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt)
+static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
+  bool finished)
 {
   ast_t* members = ast_childidx(entity, 4);
   bool ok = true;
@@ -1995,7 +2021,7 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt)
   {
     if(is_method(member))
     {
-      if(!written_elsewhere(member) &&
+      if(should_check_method_shadowing(entity, member, finished) &&
         !check_shadows_in_subtree(member, entity, opt))
         ok = false;
     }
@@ -2003,7 +2029,7 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt)
     {
       for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
       {
-        if(!written_elsewhere(m) &&
+        if(should_check_method_shadowing(entity, m, finished) &&
           !check_shadows_in_subtree(m, entity, opt))
           ok = false;
       }
@@ -3089,7 +3115,8 @@ static bool trait_entity(ast_t* entity, pass_opt_t* opt)
 
   bool r =
     provided_methods(entity, opt) &&
-    check_member_shadowing(entity, opt) &&
+    ((ast_id(entity) == TK_PRIMITIVE) ||
+      check_member_shadowing(entity, opt, false)) &&
     check_concrete_bodies(entity, opt);
 
   r = finish_methods(entity, opt, r);
@@ -3206,14 +3233,79 @@ static void local_types(ast_t* ast)
 }
 
 
-// Add eq() and ne() functions to the given entity.
-static bool add_comparable(ast_t* ast, pass_opt_t* opt)
+static ast_result_t add_comparable_method(ast_t* ast, ast_t* members,
+  ast_t* id, ast_t* typeargs, const char* name, token_id cmp_op,
+  pass_opt_t* opt)
+{
+  if(has_member(members, name, opt))
+    return AST_OK;
+
+  const char* name_str = stringtab(opt->strtab, name);
+  ast_t* existing = ast_get_case(ast, name_str, NULL, opt->strtab);
+
+  if(existing != NULL)
+  {
+    ast_t* prev_site = NULL;
+    const char* prev_name = symtab_clash_name(ast, existing, name_str,
+      &prev_site, opt);
+
+    ast_error(opt->check.errors, ast, "can't reuse name '%s'", name_str);
+
+    if(prev_name == name_str)
+      ast_error_continue(opt->check.errors, prev_site,
+        "previous use of '%s'", name_str);
+    else
+      ast_error_continue(opt->check.errors, prev_site,
+        "previous use of '%s' differs only by case", prev_name);
+
+    return AST_ERROR;
+  }
+
+  BUILD(method, ast,
+    NODE(TK_FUN, AST_SCOPE
+      NODE(TK_BOX)
+      ID(name)
+      NONE
+      NODE(TK_PARAMS,
+        NODE(TK_PARAM,
+          ID("that")
+          NODE(TK_NOMINAL, NONE TREE(id) TREE(typeargs) NONE NONE)
+          NONE))
+      NODE(TK_NOMINAL, NONE ID("Bool") NONE NONE NONE)
+      NONE
+      NONE
+      NODE(TK_SEQ,
+        NODE(cmp_op,
+          NODE(TK_THIS)
+          NODE(TK_REFERENCE, ID("that"))))
+      NONE));
+
+  // Need to set function data field to point to originating type, ie ast.
+  // This won't be done when we catch up the passes since we've already
+  // processed that type.
+  ast_setdata(method, ast);
+  ast_setflag(method, AST_FLAG_SYNTHESIZED);
+  ast_append(members, method);
+
+  bool ok = ast_set(ast, name_str, method, SYM_DEFINED, false, opt->strtab);
+  pony_assert(ok);
+  (void)ok;
+
+  if(!ast_passes_subtree(&method, opt, PASS_TRAITS))
+    return AST_FATAL;
+
+  return AST_OK;
+}
+
+
+// Add eq() and ne() functions to the given primitive and check member
+// shadowing now that its member table is complete.
+static ast_result_t add_comparable(ast_t* ast, pass_opt_t* opt)
 {
   pony_assert(ast != NULL);
 
   AST_GET_CHILDREN(ast, id, typeparams, defcap, traits, members);
   ast_t* typeargs = ast_from(typeparams, TK_NONE);
-  bool r = true;
 
   for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
   {
@@ -3224,76 +3316,26 @@ static bool add_comparable(ast_t* ast, pass_opt_t* opt)
     ast_setid(typeargs, TK_TYPEARGS);
   }
 
-  if(!has_member(members, "eq", opt))
-  {
-    BUILD(eq, members,
-      NODE(TK_FUN, AST_SCOPE
-        NODE(TK_BOX)
-        ID("eq")
-        NONE
-        NODE(TK_PARAMS,
-          NODE(TK_PARAM,
-            ID("that")
-            NODE(TK_NOMINAL, NONE TREE(id) TREE(typeargs) NONE NONE)
-            NONE))
-        NODE(TK_NOMINAL, NONE ID("Bool") NONE NONE NONE)
-        NONE
-        NONE
-        NODE(TK_SEQ,
-          NODE(TK_IS,
-            NODE(TK_THIS)
-            NODE(TK_REFERENCE, ID("that"))))
-        NONE));
+  ast_result_t eq_res = add_comparable_method(ast, members, id, typeargs,
+    "eq", TK_IS, opt);
+  ast_result_t ne_res = AST_OK;
 
-    // Need to set function data field to point to originating type, ie ast.
-    // This won't be done when we catch up the passes since we've already
-    // processed that type.
-    ast_setdata(eq, ast);
-    ast_setflag(eq, AST_FLAG_SYNTHESIZED);
-    ast_append(members, eq);
-    ast_set(ast, stringtab(opt->strtab, "eq"), eq, SYM_DEFINED, false,
-      opt->strtab);
-
-    if(!ast_passes_subtree(&eq, opt, PASS_TRAITS))
-      r = false;
-  }
-
-  if(!has_member(members, "ne", opt))
-  {
-    BUILD(ne, members,
-      NODE(TK_FUN, AST_SCOPE
-        NODE(TK_BOX)
-        ID("ne")
-        NONE
-        NODE(TK_PARAMS,
-          NODE(TK_PARAM,
-            ID("that")
-            NODE(TK_NOMINAL, NONE TREE(id) TREE(typeargs) NONE NONE)
-            NONE))
-        NODE(TK_NOMINAL, NONE ID("Bool") NONE NONE NONE)
-        NONE
-        NONE
-        NODE(TK_SEQ,
-          NODE(TK_ISNT,
-            NODE(TK_THIS)
-            NODE(TK_REFERENCE, ID("that"))))
-        NONE));
-
-    // Need to set function data field to point to originating type, ie ast.
-    // This won't be done when we catch up the passes since we've already
-    // processed that type.
-    ast_setdata(ne, ast);
-    ast_setflag(ne, AST_FLAG_SYNTHESIZED);
-    ast_append(members, ne);
-    ast_set(ast, stringtab(opt->strtab, "ne"), ne, SYM_DEFINED, false,
-      opt->strtab);
-
-    if(!ast_passes_subtree(&ne, opt, PASS_TRAITS))
-      r = false;
-  }
+  if(eq_res != AST_FATAL)
+    ne_res = add_comparable_method(ast, members, id, typeargs,
+      "ne", TK_ISNT, opt);
 
   ast_free_unattached(typeargs);
-  return r;
+
+  if((eq_res == AST_FATAL) || (ne_res == AST_FATAL))
+    return AST_FATAL;
+
+  ast_result_t res = ((eq_res == AST_ERROR) || (ne_res == AST_ERROR)) ?
+    AST_ERROR : AST_OK;
+
+  if(!check_member_shadowing(ast, opt, true))
+    res = AST_ERROR;
+
+  return res;
 }
 
 
@@ -3317,9 +3359,7 @@ ast_result_t pass_traits(ast_t** astp, pass_opt_t* options)
       if(!trait_entity(ast, options))
         return AST_ERROR;
 
-      if(!add_comparable(ast, options))
-        return AST_FATAL;
-      break;
+      return add_comparable(ast, options);
 
     case TK_INTERFACE:
     case TK_TRAIT:
