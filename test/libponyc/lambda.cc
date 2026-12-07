@@ -4138,3 +4138,74 @@ TEST_F(LambdaTest, CaptureFieldValueInBoxMethodIsNotRef)
 
   TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
 }
+
+// ponylang/ponyc#7124: a type the compiler copies into a lambda it builds
+// isn't source, so the syntax pass doesn't check it again.
+TEST_F(LambdaTest, CaptureOfNarrowedCapSetTypeParamInIftype)
+{
+  const char* src =
+    "class A\n"
+    "  fun get(): U64 => 0\n"
+    "primitive P\n"
+    "  fun f[T: A #share](x: T): U64 =>\n"
+    "    iftype T <: A val then\n"
+    "      let k = {()(x): U64 => x.get()}\n"
+    "      k()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationWithAliasCapParam)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class A\n"
+    "class C\n"
+    "  fun g(x: Id[A] val) => None\n"
+    "  fun r(): Id[A] val => A\n"
+    "  fun ref h() =>\n"
+    "    let p = this~g()\n"
+    "    p(A)\n"
+    "    let q = this~r()\n"
+    "    q()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, WrittenCapSetInCaptureTypeRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f(x: A val) =>\n"
+    "    let k = {()(y: A #share = x): U64 => 0}\n";
+
+  TEST_ERRORS_1(src, "a capability set can only appear in a type constraint");
+
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_EQ(4u, errormsg->line);
+  ASSERT_EQ(22u, errormsg->pos);
+}
+
+TEST_F(LambdaTest, CaptureOfNarrowedCapSetTypeParamFieldInIftype)
+{
+  const char* src =
+    "class A\n"
+    "  fun get(): U64 => 0\n"
+    "class C[T: A #share]\n"
+    "  let t: T\n"
+    "  new create(t': T) => t = t'\n"
+    "  fun f(): U64 =>\n"
+    "    iftype T <: A val then\n"
+    "      let k = {()(t): U64 => t.get()}\n"
+    "      k()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
