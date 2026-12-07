@@ -1131,3 +1131,239 @@ TEST_F(TypeParamsTest, SameAliasWithDifferentTypeArgsStaysTwoUnionMembers)
     TEST_COMPILE_IR(src.c_str());
   }
 }
+
+TEST_F(TypeParamsTest, ShadowingBuiltinClassDiffersOnlyByCase)
+{
+  const char* src =
+    "class C[StrinG]\n"
+    "  fun f(x: StrinG): StrinG => x";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowingBuiltinMethodDiffersOnlyByCase)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[StrinG]() => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowingBuiltinAliasDiffersOnlyByCase)
+{
+  const char* src = "type Alias[StrinG] is U8";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+// Lambda and object-literal bodies expand during pass_expr (after pass_import),
+// so these two tests pin rejection via catch-up pass_scope rather than
+// names_typeparam_def.
+TEST_F(TypeParamsTest, ShadowingBuiltinLambdaDiffersOnlyByCase)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l = {[StrinG]() => None}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'StrinG'",
+    "previous use of 'StrinG' differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowingBuiltinLambdaTypeDiffersOnlyByCase)
+{
+  const char* src = "type L is {[StrinG](): None}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowingBuiltinObjectLiteralMethodDiffersOnlyByCase)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g[StrinG]() => None\n"
+    "    end";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'StrinG'",
+    "previous use of 'StrinG' differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowingLaterPackageTypeDiffersOnlyByCase)
+{
+  const char* src =
+    "class D[FOO]\n"
+    "  fun f(x: FOO): FOO => x\n"
+    "class Foo";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowingImportedTypeDiffersOnlyByCase)
+{
+  add_module("dep", "class Bar");
+
+  const char* unaliased =
+    "use \"dep\"\n"
+    "class C[BAR]\n"
+    "  fun f(x: BAR): BAR => x";
+
+  TEST_ERROR_WITH_NOTE(unaliased,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowingAliasedImportAllowed)
+{
+  add_module("dep", "class Bar");
+
+  const char* aliased =
+    "use d = \"dep\"\n"
+    "class C[Bar]\n"
+    "  fun f(x: Bar): Bar => x\n"
+    "class D[BAR]\n"
+    "  fun f(x: BAR): BAR => x";
+
+  TEST_COMPILE(aliased);
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedShadowsBuiltinExact)
+{
+  const char* src = "class C[String: Any val]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type is defined here");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedShadowsLaterTypeExact)
+{
+  const char* src =
+    "class D[Foo: Any val]\n"
+    "class Foo";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type is defined here");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedShadowsImportedExact)
+{
+  add_module("dep", "class Bar");
+
+  const char* src =
+    "use \"dep\"\n"
+    "class E[Bar: Any val]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type is defined here");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedShadowsBuiltinCase)
+{
+  const char* src = "class C[StrinG: Any val]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedShadowsLaterTypeCase)
+{
+  const char* src =
+    "class D[FOO: Any val]\n"
+    "class Foo";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedShadowsImportedCase)
+{
+  add_module("dep", "class Bar");
+
+  const char* src =
+    "use \"dep\"\n"
+    "class E[BAR: Any val]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedMethodShadowsBuiltinCase)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[StrinG: Any val]() => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedLambdaTypeShadowsBuiltinCase)
+{
+  const char* src = "type L is {[StrinG: Any val](): None}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+TEST_F(TypeParamsTest, UnreferencedConstrainedAliasShadowsBuiltinCase)
+{
+  const char* src = "type Alias[StrinG: Any val] is U8";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "type parameter shadows existing type",
+    "existing type differs only by case");
+}
+
+// Smoke pin for iftype and guard narrowings; a colliding narrowing is
+// unreachable in pass_names for valid programs because the original type
+// parameter is checked in the same file.
+TEST_F(TypeParamsTest, IftypeNarrowingsStillCompile)
+{
+  const char* src =
+    "trait T[A: Any val, B: Any val]\n"
+    "  fun f(): U8 =>\n"
+    "    iftype A <: U8 then\n"
+    "      1\n"
+    "    else\n"
+    "      2\n"
+    "    end\n"
+
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype A <: U8 and B <: U8 => 1\n"
+
+    "  fun h(): U8 => 0\n"
+    "  fun h(): U8 iftype A <: U8 or A <: U16 => 1\n"
+
+    "  fun lit(): U8 =>\n"
+    "    let l = {(): U8 =>\n"
+    "      iftype A <: U8 then 1 else 2 end\n"
+    "    }\n"
+    "    l()\n"
+
+    "class C is T[U8, U8]\n"
+    "  new create() => None";
+
+  TEST_COMPILE(src);
+}

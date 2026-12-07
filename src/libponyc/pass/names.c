@@ -2,6 +2,7 @@
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../type/reify.h"
+#include "../type/typeparam.h"
 #include "../pkg/package.h"
 #include "ponyassert.h"
 
@@ -91,15 +92,6 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
     ast_error(opt->check.errors, typeargs,
       "can't qualify a type parameter with type arguments");
     return false;
-  }
-
-  if(ast_id(ast) == TK_NOMINAL) {
-    ast_t* module = ast_nearest(ast, TK_FILE);
-    if(module && ast_get(module, ast_name(id), 0)) {
-      ast_error(opt->check.errors, def,
-                "type parameter shadows existing type");
-      return false;
-    }
   }
 
   const char* name = ast_name(id);
@@ -277,14 +269,44 @@ bool names_nominal_def(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
   }
 }
 
+static bool names_typeparam_def(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_TYPEPARAM);
+
+  if(typeparam_origin(ast) != NULL)
+    return true;
+
+  ast_t* file = ast_nearest(ast, TK_FILE);
+  pony_assert(file != NULL);
+
+  const char* name = ast_name(ast_child(ast));
+  ast_t* existing = ast_get_case(file, name, NULL, opt->strtab);
+
+  if(existing != NULL)
+  {
+    ast_t* exact = ast_get(file, name, NULL);
+    ast_error(opt->check.errors, ast, "type parameter shadows existing type");
+    ast_error_continue(opt->check.errors, existing,
+      (exact == NULL) ?
+        "existing type differs only by case" :
+        "existing type is defined here");
+    return false;
+  }
+
+  return true;
+}
+
 ast_result_t pass_names(ast_t** astp, pass_opt_t* options)
 {
-  (void)options;
-
   switch(ast_id(*astp))
   {
     case TK_NOMINAL:
       if(!names_nominal(options, *astp, astp, false))
+        return AST_FATAL;
+      break;
+
+    case TK_TYPEPARAM:
+      if(!names_typeparam_def(options, *astp))
         return AST_FATAL;
       break;
 
