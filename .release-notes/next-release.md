@@ -3118,3 +3118,7 @@ actor Main
 
 These calls now fail to compile with "call is partial but the method is not - this question mark should be removed", the same error a call to a function that can't raise an error gets. To fix code that hits this, remove the `?`.
 
+## Fix building ponyc with GCC on Alpine Linux
+
+A release build of ponyc with GCC failed on Alpine Linux with a `-Werror=nonnull` error in `src/libponyc/ast/lexer.c`. The build now succeeds.
+
