@@ -210,6 +210,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix actors left unrun in programs that use pinned actors ([PR #7303](https://github.com/ponylang/ponyc/pull/7303))
 - Fix variable state in a try's else and then clauses ([PR #7304](https://github.com/ponylang/ponyc/pull/7304))
 - Spread work across scheduler threads faster ([PR #7306](https://github.com/ponylang/ponyc/pull/7306))
+- Fix a `break` or `continue` in a `then` clause that a jump runs ([PR #7345](https://github.com/ponylang/ponyc/pull/7345))
 
 ### Added
 
