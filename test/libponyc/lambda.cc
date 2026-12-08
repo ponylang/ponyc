@@ -4378,3 +4378,138 @@ TEST_F(LambdaTest, InferParamFromChainedTypeParamConstraint)
 
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
+
+static const char* recover_capture_hdr =
+  "class C\n"
+  "  var v: U8 = 1\n"
+  "  fun tag id(): U8 => 1\n"
+  "  fun box g(): U8 => v\n"
+  "  fun ref bump() => v = v + 1\n";
+
+TEST_F(LambdaTest, LambdaCaptureByNameOfNonSendableInRecover)
+{
+  // x is outside the recover and not sendable, so it is captured as a tag.
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): {(): U8} val =>\n"
+    "    let x: C ref = C\n"
+    "    recover val {()(x): U8 => x.id()} val end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, LambdaImplicitCaptureOfNonSendableInRecover)
+{
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): {(): U8} val =>\n"
+    "    let x: C ref = C\n"
+    "    recover val {(): U8 => x.id()} val end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, ObjectLiteralCaptureOfNonSendableInRecover)
+{
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): Any val =>\n"
+    "    let x: C ref = C\n"
+    "    recover val\n"
+    "      object\n"
+    "        fun id(): U8 => x.id()\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, LambdaCaptureByNameOfNonSendableParamInRecover)
+{
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(x: C ref): {(): U8} val =>\n"
+    "    recover val {()(x): U8 => x.id()} val end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, LambdaCaptureOfNonSendableInRecoverIsTag)
+{
+  // The captured x is a tag, so the lambda can't even call a box method on
+  // it.
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): {(): U8} val =>\n"
+    "    let x: C ref = C\n"
+    "    recover val {()(x): U8 => x.g()} val end";
+
+  TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+}
+
+TEST_F(LambdaTest, LambdaCaptureOfSendableInRecoverKeepsCapability)
+{
+  // A val is sendable, so the capture keeps it as a val and can read it.
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): {(): U8} val =>\n"
+    "    let x: C val = recover val C end\n"
+    "    recover val {()(x): U8 => x.g()} val end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, LambdaCaptureOfLocalDefinedInSameRecover)
+{
+  // y is defined inside the recover, so the capture keeps it as a ref.
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): C iso^ =>\n"
+    "    recover iso\n"
+    "      let y: C ref = C\n"
+    "      let h = {ref ()(y) => y.bump()}\n"
+    "      h()\n"
+    "      y\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, LambdaCaptureFromOuterRecoverInNestedRecoverIsTag)
+{
+  // y is defined in the outer recover and captured in the inner one.
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): C iso^ =>\n"
+    "    recover iso\n"
+    "      let y: C ref = C\n"
+    "      let h = recover val {()(y): U8 => y.g()} val end\n"
+    "      y\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+}
+
+TEST_F(LambdaTest, LambdaCaptureOfMatchCaptureInRecover)
+{
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(a: (C ref | None)): ({(): U8} val | None) =>\n"
+    "    match a\n"
+    "    | let y: C ref =>\n"
+    "      recover val {()(y): U8 => y.id()} val end\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, LambdaImplicitCaptureOfNonSendableVarInRecover)
+{
+  std::string src = std::string(recover_capture_hdr) +
+    "primitive P\n"
+    "  fun f(): {(): U8} val =>\n"
+    "    var x: C ref = C\n"
+    "    recover val {(): U8 => x.id()} val end";
+
+  TEST_COMPILE(src.c_str());
+}
