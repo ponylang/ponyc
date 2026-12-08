@@ -161,6 +161,15 @@ bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name);
 /** Whether `ast` is `outer` or a node below it. */
 bool ast_is_within(ast_t* ast, ast_t* outer);
 
+/** The next `try` or `with` block, from `from` out, whose cleanup clause
+ * `jump` runs: the `then` clause of a TK_TRY or TK_TRY_NO_CHECK, or the
+ * dispose clause of a TK_DISPOSING_BLOCK. `jump` is a TK_BREAK, TK_CONTINUE
+ * or TK_RETURN. `from` is `jump` or a block that an earlier call returned.
+ * Returns NULL when no further block lies between `from` and the jump's
+ * target: the loop for a break or a continue, the method for a return.
+ */
+ast_t* ast_jump_next_cleanup(ast_t* jump, ast_t* from);
+
 bool ast_all_consumes_in_scope(ast_t* outer, ast_t* inner,
   errorframe_t* errorf);
 void ast_clear(ast_t* ast);

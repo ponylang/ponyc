@@ -574,51 +574,19 @@ static void gen_clause_outside(compile_t* c, ast_t* try_ast, ast_t* clause)
   c->frame->error_target = error_target;
 }
 
-static void gen_then_clauses(compile_t* c, ast_t* ast, bool within_loop)
+// Generate the then and dispose clauses that the jump `ast` runs on its way to
+// its target.
+static void gen_then_clauses(compile_t* c, ast_t* ast)
 {
   pony_assert(ast != NULL);
-  // search upward the current ast and generate all try-then clauses up to
-  // the first loop to which we are continuing here if within_loop is true
-  // else up to the enclosing fun, be or constructor
-  ast_t* last = ast;
-  ast_t* parent = ast_parent(ast);
 
-  while (parent != NULL)
+  for(ast_t* block = ast_jump_next_cleanup(ast, ast); block != NULL;
+    block = ast_jump_next_cleanup(ast, block))
   {
-    switch(ast_id(parent))
-    {
-      case TK_FOR:
-      case TK_REPEAT:
-      case TK_WHILE:
-      {
-        if (within_loop)
-          return;
-        break;
-      }
-
-      case TK_NEW:
-      case TK_BE:
-      case TK_FUN:
-        return;
-
-      case TK_TRY:
-      case TK_TRY_NO_CHECK:
-      {
-        if(ast_index(last) != 2)
-          gen_clause_outside(c, parent, ast_childidx(parent, 2));
-        break;
-      }
-      case TK_DISPOSING_BLOCK:
-      {
-        if(ast_index(last) != 1)
-          gen_clause_outside(c, parent, ast_childidx(parent, 1));
-        break;
-      }
-
-      default: {}
-    }
-    last = parent;
-    parent = ast_parent(parent);
+    if(ast_id(block) == TK_DISPOSING_BLOCK)
+      gen_clause_outside(c, block, ast_childidx(block, 1));
+    else
+      gen_clause_outside(c, block, ast_childidx(block, 2));
   }
 }
 
@@ -660,7 +628,7 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
       return NULL;
   }
 
-  gen_then_clauses(c, ast, true);
+  gen_then_clauses(c, ast);
 
   // Add break value to the post block phi node.
   if(needed)
@@ -680,7 +648,7 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
 
 LLVMValueRef gen_continue(compile_t* c, ast_t* ast)
 {
-  gen_then_clauses(c, ast, true);
+  gen_then_clauses(c, ast);
 
   // Jump to the continue target.
   codegen_scope_lifetime_end(c);
@@ -696,7 +664,7 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
   ast_t* expr = ast_child(ast);
   LLVMValueRef value = gen_expr(c, expr);
 
-  gen_then_clauses(c, ast, false);
+  gen_then_clauses(c, ast);
 
   LLVMTypeRef f_type = LLVMGlobalGetValueType(codegen_fun(c));
   LLVMTypeRef r_type = LLVMGetReturnType(f_type);

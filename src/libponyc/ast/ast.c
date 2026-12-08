@@ -1502,6 +1502,52 @@ bool ast_is_within(ast_t* ast, ast_t* outer)
   return false;
 }
 
+ast_t* ast_jump_next_cleanup(ast_t* jump, ast_t* from)
+{
+  pony_assert((ast_id(jump) == TK_BREAK) || (ast_id(jump) == TK_CONTINUE) ||
+    (ast_id(jump) == TK_RETURN));
+
+  bool to_loop = ast_id(jump) != TK_RETURN;
+  ast_t* last = from;
+
+  for(ast_t* parent = ast_parent(from); parent != NULL;
+    parent = ast_parent(parent))
+  {
+    switch(ast_id(parent))
+    {
+      case TK_REPEAT:
+      case TK_WHILE:
+        // A break or continue in a loop's else clause targets the enclosing
+        // loop, so it also runs the clauses between the two loops.
+        if(to_loop && (ast_index(last) != 2))
+          return NULL;
+        break;
+
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return NULL;
+
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+        if(ast_index(last) != 2)
+          return parent;
+        break;
+
+      case TK_DISPOSING_BLOCK:
+        if(ast_index(last) != 1)
+          return parent;
+        break;
+
+      default: {}
+    }
+
+    last = parent;
+  }
+
+  return NULL;
+}
+
 bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name)
 {
   pony_assert(outer != NULL);

@@ -957,6 +957,29 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionPartial)
         "  c = P(consume c) ?\n"
         "end\n";
 
+  // Outside a loop, the else clause sees c consumed when P raises an error.
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionPartialInLoop)
+{
+  // In a loop in a try, the reassignment stays rejected until #7295 is
+  // fixed.
+  const char* src =
+    "class iso C\n"
+
+    "primitive P\n"
+      "fun apply(c: C): C iso^ ? => error\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "var c = C\n"
+        "try\n"
+        "  while true do\n"
+        "    c = P(consume c) ?\n"
+        "  end\n"
+        "end\n";
+
   TEST_ERRORS_1(src,
     "can't reassign to a consumed identifier in a try expression if there is a"
     " partial call involved");
@@ -1021,6 +1044,25 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionIfError)
         "  c = if true then error else consume c end\n"
         "end";
 
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionIfErrorInLoop)
+{
+  // In a loop in a try, the reassignment stays rejected until #7295 is
+  // fixed.
+  const char* src =
+    "class iso C\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "var c = C\n"
+        "try\n"
+        "  while true do\n"
+        "    c = if true then error else consume c end\n"
+        "  end\n"
+        "end";
+
   TEST_ERRORS_1(src, "can't reassign to a consumed identifier in a try"
     " expression if there is a partial call involved");
 }
@@ -1036,6 +1078,26 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionAs)
         "var x: (C | None) = None\n"
         "try\n"
         "  c = (x as C; consume c)\n"
+        "end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionAsInLoop)
+{
+  // In a loop in a try, the reassignment stays rejected until #7295 is
+  // fixed.
+  const char* src =
+    "class iso C\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "var c = C\n"
+        "var x: (C | None) = None\n"
+        "try\n"
+        "  while true do\n"
+        "    c = (x as C; consume c)\n"
+        "  end\n"
         "end";
 
   TEST_ERRORS_1(src, "can't reassign to a consumed identifier in a try"
@@ -1082,9 +1144,13 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionPartial)
         "  c = P(consume c) ?\n"
         "end\n";
 
-  TEST_ERRORS_1(src,
+  // The error path leaves the else clause with c consumed, so the constructor
+  // can end with c undefined.
+  TEST_ERRORS_3(src,
     "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    " call involved",
+    "field left undefined in constructor",
+    "constructor with undefined fields is here");
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpression)
@@ -11904,4 +11970,89 @@ TEST_F(VerifyTest, ForLoopWithBehaviourNext)
     "    for x in this do None end";
 
   TEST_COMPILE(src);
+}
+
+static const char* partial_default_hdr =
+  "primitive Q\n"
+  "  fun v(): U8 ? => error\n"
+  "primitive P\n"
+  "  fun f(a: U8 = Q.v()?): U8 => a\n";
+
+TEST_F(VerifyTest, PartialDefaultArgumentInTryBody)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive R\n"
+    "  fun g() =>\n"
+    "    try\n"
+    "      P.f()\n"
+    "      Q.v()?\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "the default argument for 'a' can raise an error inside this try, and "
+    "no '?' marks it; pass 'a' explicitly");
+}
+
+TEST_F(VerifyTest, PartialDefaultArgumentInTryElse)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive R\n"
+    "  fun g() ? =>\n"
+    "    try\n"
+    "      Q.v()?\n"
+    "    else\n"
+    "      P.f()\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "the default argument for 'a' can raise an error inside this try, and "
+    "no '?' marks it; pass 'a' explicitly");
+}
+
+TEST_F(VerifyTest, PartialDefaultArgumentPassedExplicitlyInTry)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive R\n"
+    "  fun g() =>\n"
+    "    try\n"
+    "      P.f(1)\n"
+    "      Q.v()?\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, PartialDefaultArgumentInTryThen)
+{
+  // An error in a then clause leaves the try without reaching either clause.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive R\n"
+    "  fun g() ? =>\n"
+    "    try\n"
+    "      Q.v()?\n"
+    "    then\n"
+    "      P.f()\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, PartialDefaultArgumentOfForLoopHasNextInTry)
+{
+  const char* src =
+    "primitive Q\n"
+    "  fun v(): U8 ? => error\n"
+    "class It\n"
+    "  fun ref has_next(n: U8 = Q.v()?): Bool => false\n"
+    "  fun ref next(): U8 => 1\n"
+    "primitive R\n"
+    "  fun g() =>\n"
+    "    try\n"
+    "      for x in It do None end\n"
+    "      Q.v()?\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a for loop calls this method without passing 'n', and its default "
+    "argument can raise an error inside this try, which no '?' marks");
 }

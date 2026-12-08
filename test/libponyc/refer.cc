@@ -236,6 +236,7 @@ TEST_F(ReferTest, ConsumeVarTry)
 
 TEST_F(ReferTest, ConsumeVarReassignTry)
 {
+  // Outside a loop, the error point sees c assigned again.
   const char* src =
     "class iso C\n"
 
@@ -248,10 +249,32 @@ TEST_F(ReferTest, ConsumeVarReassignTry)
         "  error\n"
         "end\n";
 
-  TEST_ERRORS_2(src,
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConsumeVarReassignTryInLoop)
+{
+  // In a loop in a try, the reassignment stays rejected until #7295 is
+  // fixed.
+  const char* src =
+    "class iso C\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "var c = C\n"
+        "try\n"
+        "  while true do\n"
+        "    let d = consume c\n"
+        "    c = consume d\n"
+        "    error\n"
+        "  end\n"
+        "end\n";
+
+  TEST_ERRORS_3(src,
     "can't reassign to a consumed identifier in a try expression unless it is"
     " reassigned in the same expression",
-    "left side must be something that can be assigned to");
+    "left side must be something that can be assigned to",
+    "identifier 'c' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, ConsumeVarFieldTry)
@@ -2565,4 +2588,1960 @@ TEST_F(ReferTest, BreakWithValueInLambdaDefaultInLoopBody)
     "    y";
 
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, TryElseSeesConsumeBeforeErrorOnBranch)
+{
+  // #7062: a consume on a branch that leaves the body by error reaches else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      if c then\n"
+    "        Sink(consume x)\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryElseSeesConsumeBeforeErrorInMatchCase)
+{
+  // #7062: the same with a match case instead of an if.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      match c\n"
+    "      | true =>\n"
+    "        Sink(consume x)\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryThenSeesConsumeBeforeReturn)
+{
+  // #7062: a consume on a branch that leaves the body by return reaches then.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(x: C, c: Bool) =>\n"
+    "    try\n"
+    "      if c then\n"
+    "        Sink(consume x)\n"
+    "        return\n"
+    "      end\n"
+    "    then\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryElseIgnoresConsumeBeforeReturn)
+{
+  // A consume on a branch that returns before every error point doesn't reach
+  // else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      if c then\n"
+    "        Sink(consume x)\n"
+    "        return\n"
+    "      end\n"
+    "      Q()?\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TryRecoveryPatternOutsideLoop)
+{
+  // Outside a loop, else can assign again a local that the body consumed.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      Sink(consume x)\n"
+    "      Q()?\n"
+    "      x = C\n"
+    "    else\n"
+    "      x = C\n"
+    "    end\n"
+    "    x.touch()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TryRecoveryPatternWithIfOutsideLoop)
+{
+  // The recovery pattern with the error on a branch.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      if c then\n"
+    "        Sink(consume x)\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x = C\n"
+    "    end\n"
+    "    x.touch()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TryRecoveryPatternInsideLoop)
+{
+  // In a loop, else can't assign again a local that the body consumed until
+  // #7295 is fixed.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x = C\n"
+    "    while c do\n"
+    "      try\n"
+    "        x = P(consume x)?\n"
+    "      else\n"
+    "        x = C\n"
+    "      end\n"
+    "    end\n"
+    "primitive P\n"
+    "  fun apply(c: C): C^ ? => error\n";
+
+  TEST_ERRORS_3(src,
+    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
+    "left side must be something that can be assigned to",
+    "identifier 'x' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, TryErrorFromInnerElseReachesOuterElse)
+{
+  // An error raised in an inner try's else clause reaches the outer else
+  // clause with the inner else clause's consume.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      try\n"
+    "        Q()?\n"
+    "      else\n"
+    "        Sink(consume x)\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryErrorThroughInnerThenReachesOuterElse)
+{
+  // An error raised in an inner else clause runs the inner then clause before
+  // it reaches the outer else clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      try\n"
+    "        Q()?\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        Sink(consume x)\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryReturnThroughInnerThenReachesOuterThen)
+{
+  // A return runs the inner then clause before it reaches the outer then
+  // clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      try\n"
+    "        if c then return end\n"
+    "      then\n"
+    "        Sink(consume x)\n"
+    "      end\n"
+    "      x = C\n"
+    "    then\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryElseErrorBeforeReassignment)
+{
+  // An error point between a consume and the reassignment reaches else with
+  // the local consumed.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      Sink(consume x)\n"
+    "      Q()?\n"
+    "      x = C\n"
+    "      Q()?\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryElseErrorAfterReassignment)
+{
+  // An error point after the reassignment reaches else with the local
+  // defined.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      x = C\n"
+    "      Q()?\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TryElseTwoErrorPointsWorstStatus)
+{
+  // Of two error points, the one with the local consumed decides else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      Q()?\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryThenWithoutElseSeesBreakConsume)
+{
+  // #7062: a loop local consumed before a break reaches the then clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      let x = C\n"
+    "      try\n"
+    "        if c then\n"
+    "          Sink(consume x)\n"
+    "          break\n"
+    "        end\n"
+    "      then\n"
+    "        x.touch()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryThenSeesConsumeBeforeContinue)
+{
+  // #7062: a loop local consumed before a continue reaches the then clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      let x = C\n"
+    "      try\n"
+    "        if c then\n"
+    "          Sink(consume x)\n"
+    "          continue\n"
+    "        end\n"
+    "      then\n"
+    "        x.touch()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, BreakThroughConsumingThen)
+{
+  // #7234: a break runs a then clause that consumes a local from outside the
+  // loop.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y = C\n"
+    "    while true do\n"
+    "      try\n"
+    "        Q()?\n"
+    "        if c then break end\n"
+    "      then\n"
+    "        Sink(consume y)\n"
+    "      end\n"
+    "      y = C\n"
+    "    end\n"
+    "    y.touch()\n";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this break passes through consumes 'y'");
+}
+
+TEST_F(ReferTest, ContinueThroughConsumingThen)
+{
+  // #7234: a continue runs a then clause that consumes a local from outside
+  // the loop.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y = C\n"
+    "    while c do\n"
+    "      try\n"
+    "        Q()?\n"
+    "        if c then continue end\n"
+    "      then\n"
+    "        Sink(consume y)\n"
+    "      end\n"
+    "      y = C\n"
+    "    end\n"
+    "    y.touch()\n";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this continue passes through consumes 'y'");
+}
+
+TEST_F(ReferTest, ConditionBreakThroughConsumingThen)
+{
+  // #7234: a break in a loop's condition runs a then clause that consumes a
+  // local from outside the loop.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y = C\n"
+    "    while (try if c then break end then Sink(consume y) end; y = C; c) do\n"
+    "      None\n"
+    "    end\n"
+    "    y.touch()\n";
+
+  TEST_ERRORS_2(src,
+    "a then clause that this break passes through consumes 'y'",
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ValueBreakThenDefinesLocal)
+{
+  // #7234: an assignment in a then clause counts on the path of a break that
+  // runs it.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: String\n"
+    "    let r = while true do\n"
+    "      try\n"
+    "        if c then break U8(1) end\n"
+    "        y = \"a\"\n"
+    "        error\n"
+    "      then\n"
+    "        y = \"t\"\n"
+    "      end\n"
+    "      break U8(0)\n"
+    "    else\n"
+    "      y = \"e\"\n"
+    "      U8(0)\n"
+    "    end\n"
+    "    Use(y)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConditionBreakThenDefinesLocal)
+{
+  // #7234: a break in a loop's condition carries the then clause's
+  // assignment to the else clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: String\n"
+    "    while (try if c then break end then y = \"t\" end; c) do\n"
+    "      None\n"
+    "    else\n"
+    "      Use(y)\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakFromLoopElseRunsThen)
+{
+  // #7063: a break in an inner loop's else clause runs the then clause of the
+  // try around the inner loop.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      let x = C\n"
+    "      try\n"
+    "        while false do None else\n"
+    "          Sink(consume x)\n"
+    "          break\n"
+    "        end\n"
+    "      then\n"
+    "        x.touch()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryElseLocalReusesBodyLocalName)
+{
+  // A local in else that reuses the name of a body local consumed before an
+  // error point is a different local.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    try\n"
+    "      let x = C\n"
+    "      Sink(consume x)\n"
+    "      Q()?\n"
+    "    else\n"
+    "      let x = C\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TryThenLocalReusesBodyLocalName)
+{
+  // A local in then that reuses the name of a body local consumed before a
+  // return is a different local.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    try\n"
+    "      let x = C\n"
+    "      if c then\n"
+    "        Sink(consume x)\n"
+    "        return\n"
+    "      end\n"
+    "    then\n"
+    "      let x = C\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TryLocalAfterTryReusesBodyLocalName)
+{
+  // A local after the try that reuses the name of a consumed body local is a
+  // different local.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    try\n"
+    "      let x = C\n"
+    "      Sink(consume x)\n"
+    "      Q()?\n"
+    "    end\n"
+    "    let x = C\n"
+    "    x.touch()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConditionBreakThenConsumesConditionLocal)
+{
+  // A while loop's condition local belongs to the loop, so a then clause on a
+  // condition break may consume it.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while (let z = C; try if c then break end then Sink(consume z) end; c) do\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConsumeThisAtErrorPointReachesElse)
+{
+  // `this` consumed by a partial call's argument reaches else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class iso K\n"
+    "  var x: U32 = 0\n"
+    "  fun iso f(): (K iso^ | None) =>\n"
+    "    try\n"
+    "      KP(consume this)?\n"
+    "    else\n"
+    "      Use(x)\n"
+    "      None\n"
+    "    end\n"
+    "primitive KP\n"
+    "  fun apply(k: K) ? => error\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed 'this' in an expression");
+}
+
+TEST_F(ReferTest, ConsumeThisBeforeReturnReachesThen)
+{
+  // `this` consumed by a return reaches the then clause that the return runs.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class iso K\n"
+    "  var x: U32 = 0\n"
+    "  fun iso f(c: Bool): (K iso^ | None) =>\n"
+    "    try\n"
+    "      if c then return consume this end\n"
+    "    then\n"
+    "      Use(x)\n"
+    "    end\n"
+    "    None\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed 'this' in an expression");
+}
+
+TEST_F(ReferTest, FieldPathRootDeclaredInLoopBody)
+{
+  // A consumed field path whose root is a body local doesn't reach the code
+  // after the loop. The expr pass rejects this program for other reasons.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      let r = while true do\n"
+    "        let inner = Inner\n"
+    "        inner.c = (consume inner.c; break U32(1))\n"
+    "        U32(0)\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConstructorReturnThroughThenDefinesField)
+{
+  // A then clause that a constructor's return runs can define a field.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class K\n"
+    "  var f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then return end\n"
+    "    then\n"
+    "      f = 1\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConstructorReturnThroughThenLeavesFieldUndefined)
+{
+  // A return still needs every field defined after the then clauses it runs.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class K\n"
+    "  var f: U32\n"
+    "  var g: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then return end\n"
+    "    then\n"
+    "      g = 1\n"
+    "    end\n"
+    "    f = 2\n";
+
+  TEST_ERRORS_1(src,
+    "all fields must be defined before constructor returns");
+}
+
+TEST_F(ReferTest, LetFieldAssignedBeforeErrorAndInElse)
+{
+  // A let field assigned on every path to else can't be assigned again there.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class K\n"
+    "  let f: U32\n"
+    "  new create() =>\n"
+    "    try\n"
+    "      f = 1\n"
+    "      Q()?\n"
+    "    else\n"
+    "      f = 2\n"
+    "    end\n";
+
+  TEST_ERRORS_2(src,
+    "can't assign to a let or embed definition more than once",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(ReferTest, ThenConditionalAssignmentKeepsFallThroughDefinition)
+{
+  // A then clause that assigns a local on one branch keeps the definition
+  // from the body's end, even when a return reaches the then clause first.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    var y: U32\n"
+    "    try\n"
+    "      if c then return 1 end\n"
+    "      y = 1\n"
+    "      Q()?\n"
+    "    else\n"
+    "      y = 3\n"
+    "    then\n"
+    "      if c then y = 2 end\n"
+    "    end\n"
+    "    y\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatConditionErrorAfterContinueSkipsDefinition)
+{
+  // A continue that skips the body's assignment reaches the repeat condition's
+  // error point with the local undefined.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      x = 1\n"
+    "    until (try Q()?; true else Use(x); true end) end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, ErrorPointAsReachesElse)
+{
+  // An `as` is an error point.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(y: (C | None)) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Sink(consume x)\n"
+    "      y as C\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ErrorPointInLambdaCaptureValue)
+{
+  // A partial call in a lambda's capture value is an error point.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "primitive Q2\n"
+    "  fun apply(): U32 ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Sink(consume x)\n"
+    "      let l = {()(v: U32 = Q2()?): U32 => v}\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ErrorPointInObjectFieldInitialiser)
+{
+  // A partial call in an object literal's field initialiser is an error point.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "primitive Q2\n"
+    "  fun apply(): U32 ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Sink(consume x)\n"
+    "      let o = object let v: U32 = Q2()? end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, PartialCallConsumingArgumentReachesElse)
+{
+  // A partial call raises its error after its arguments consume.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      P(consume x)?\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n"
+    "primitive P\n"
+    "  fun apply(c: C) ? => error\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, PartialCallSameExpressionReachesElse)
+{
+  // An error raised before an assignment finishes leaves its consume in place.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      x = P(consume x)?\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n"
+    "primitive P\n"
+    "  fun apply(c: C): C^ ? => error\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ReturnInSameExpressionReachesThen)
+{
+  // A return inside an assignment leaves its consume in place.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      x = if c then Sink(consume x); return else consume x end\n"
+    "    then\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ConditionBreakLeavesTryThenDefines)
+{
+  // A break in a loop's condition that leaves a try runs its then clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: String\n"
+    "    while (try if c then break end then y = \"t\" end; c) do\n"
+    "      None\n"
+    "    else\n"
+    "      Use(y)\n"
+    "    end\n"
+    "    Use(y)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakThroughConsumingThenLocalInIfInLoop)
+{
+  // A local declared in an if inside the loop body may be consumed by a then
+  // clause that a break runs.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      if c then\n"
+    "        let x = C\n"
+    "        try\n"
+    "          if c then break end\n"
+    "        then\n"
+    "          Sink(consume x)\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakThroughConsumingThenLocalBeforeLoop)
+{
+  // A local declared before the loop can't be consumed by a then clause that a
+  // break runs.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x = C\n"
+    "    while c do\n"
+    "      if c then\n"
+    "        try\n"
+    "          if c then break end\n"
+    "        then\n"
+    "          Sink(consume x)\n"
+    "        end\n"
+    "        x = C\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this break passes through consumes 'x'");
+}
+
+TEST_F(ReferTest, ThenReassignmentVisibleAfterTry)
+{
+  // An assignment in then is visible after the try.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    var x = C\n"
+    "    try\n"
+    "      Sink(consume x)\n"
+    "      Q()?\n"
+    "    then\n"
+    "      x = C\n"
+    "    end\n"
+    "    x.touch()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ReturnConsumeInTryThenUseAfter)
+{
+  // A consume on a branch that returns from a try doesn't reach the code after
+  // the try.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool): C^ =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      if c then\n"
+    "        return consume x\n"
+    "      end\n"
+    "    end\n"
+    "    consume x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ForLoopInTry)
+{
+  // A for loop in a try body: its own try catches next's error.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(a: Array[U8]) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      for v in a.values() do None end\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, WithInTryConsumeBeforeError)
+{
+  // A consume in a with block reaches else through an error after it.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class D\n"
+    "  fun dispose() => None\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      with d = D do\n"
+    "        Sink(consume x)\n"
+    "        Q()?\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, EnclosingIfAroundTryConsumeOnReturn)
+{
+  // A try inside an if: a return branch's consume doesn't reach else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    if c then\n"
+    "      try\n"
+    "        if c then\n"
+    "          Sink(consume x)\n"
+    "          return\n"
+    "        end\n"
+    "        Q()?\n"
+    "      else\n"
+    "        x.touch()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BodyLocalConsumedThenValueAndConditionBreaks)
+{
+  // A body local consumed before a value break and read in then: rejected;
+  // a condition break with a then that reads its own local: accepted.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let r = while (try if c then break end then None; c end; c) do\n"
+    "      let x = C\n"
+    "      try\n"
+    "        if c then\n"
+    "          Sink(consume x)\n"
+    "          break U8(1)\n"
+    "        end\n"
+    "      then\n"
+    "        x.touch()\n"
+    "      end\n"
+    "      U8(0)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryInLoopElseClause)
+{
+  // A try in a loop's else clause sees a break's consume in its then clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      while c do\n"
+    "        None\n"
+    "      else\n"
+    "        let x = C\n"
+    "        try\n"
+    "          if c then\n"
+    "            Sink(consume x)\n"
+    "            break\n"
+    "          end\n"
+    "        then\n"
+    "          x.touch()\n"
+    "        end\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TryBetweenLoops)
+{
+  // A try between two loops sees the inner loop's else-clause break.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      let x = C\n"
+    "      try\n"
+    "        while c do\n"
+    "          None\n"
+    "        else\n"
+    "          Sink(consume x)\n"
+    "          break\n"
+    "        end\n"
+    "      then\n"
+    "        x.touch()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, LocalDeclaredAndConsumedInCrossedThenThenBreak)
+{
+  // A local declared and consumed in a then clause that a break runs belongs
+  // to that clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then break end\n"
+    "      then\n"
+    "        let z = C\n"
+    "        Sink(consume z)\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatConditionLocalReadInElseThenReusedAfterLoop)
+{
+  // A condition local read in a try's else clause, and a later local with
+  // the same name after the loop.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "    var n: USize = 0\n"
+    "    repeat\n"
+    "      n = n + 1\n"
+    "      if c then continue end\n"
+    "    until\n"
+    "      let z: String = \"a\"\n"
+    "      try a(n)?; n > 2 else Use(z); true end\n"
+    "    end\n"
+    "    let z: String = \"q\"\n"
+    "    Use(z)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, NestedRepeatConditionLocalReadInInnerElse)
+{
+  // A local of the outer repeat's condition read in a try's else clause in
+  // the inner repeat's condition.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "    var n: USize = 0\n"
+    "    var m: USize = 0\n"
+    "    repeat\n"
+    "      n = n + 1\n"
+    "      if c then continue end\n"
+    "    until\n"
+    "      let z: String = \"a\"\n"
+    "      repeat\n"
+    "        m = m + 1\n"
+    "        if c then continue end\n"
+    "      until\n"
+    "        try a(m)?; m > 2 else Use(z); true end\n"
+    "      end\n"
+    "      n > 2\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatConditionBodyAssignsBeforeContinue)
+{
+  // Valid, but rejected until #7296 is fixed. The body assigns x before
+  // its continue.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "    var x: String\n"
+    "    var n: USize = 0\n"
+    "    repeat\n"
+    "      n = n + 1\n"
+    "      x = \"a\"\n"
+    "      if c then continue end\n"
+    "    until (try a(n)?; n > 2 else Use(x); true end) end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatConditionBodyReassignsConsumedBeforeContinue)
+{
+  // Valid, but rejected until #7296 is fixed. The body assigns y again
+  // before its continue.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  var keep: (C | None) = None\n"
+    "  fun ref f(c: Bool, a: Array[U8]) =>\n"
+    "    var y = C\n"
+    "    var n: USize = 0\n"
+    "    keep = consume y\n"
+    "    repeat\n"
+    "      n = n + 1\n"
+    "      y = C\n"
+    "      if c then continue end\n"
+    "    until (try a(n)?; n > 2 else y.touch(); true end) end\n"
+    "    y = C\n";
+
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, RepeatConditionAssignsBeforeTry)
+{
+  // Valid, but rejected until #7296 is fixed. The condition assigns x
+  // before the try.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "    var x: String\n"
+    "    var n: USize = 0\n"
+    "    repeat\n"
+    "      n = n + 1\n"
+    "      if c then continue end\n"
+    "    until (x = \"a\"; try a(n)?; n > 2 else Use(x); true end) end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatConditionReturnThroughThenConstructor)
+{
+  // Valid, but rejected until #7296 is fixed. The body sets f before its
+  // continue, and the condition returns through a then clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class K\n"
+    "  var f: String\n"
+    "  new create(c: Bool) =>\n"
+    "    var n: USize = 0\n"
+    "    try\n"
+    "      repeat\n"
+    "        n = n + 1\n"
+    "        f = \"a\"\n"
+    "        if c then continue end\n"
+    "      until (if n > 1 then return end; n > 2) end\n"
+    "      f = \"z\"\n"
+    "    then\n"
+    "      Use(c)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "all fields must be defined before constructor returns");
+}
+
+TEST_F(ReferTest, BreakThroughThenNotTouchingConsumedLocal)
+{
+  // A local consumed before the loop and a break through a then clause
+  // that doesn't touch it.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  var keep: (C | None) = None\n"
+    "  fun ref f(c: Bool) =>\n"
+    "    var y = C\n"
+    "    keep = consume y\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then break end\n"
+    "        Use(c)\n"
+    "      then\n"
+    "        Use(c)\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatConditionErrorAfterConditionAssignsInOuterTry)
+{
+  // Valid, but rejected until #7296 is fixed. The condition assigns x
+  // before its error point, and an outer try's else clause reads x.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "    var x: String\n"
+    "    var n: USize = 0\n"
+    "    try\n"
+    "      repeat\n"
+    "        n = n + 1\n"
+    "        if c then continue end\n"
+    "      until (x = \"a\"; a(n)?; n > 2) end\n"
+    "      x = \"b\"\n"
+    "    else\n"
+    "      Use(x)\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatConditionReassignsConsumedBeforeTry)
+{
+  // Valid, but rejected until #7296 is fixed. The condition assigns y
+  // again before the try's error point.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  var keep: (C | None) = None\n"
+    "  fun ref f(c: Bool, a: Array[U8]) =>\n"
+    "    var y = C\n"
+    "    var n: USize = 0\n"
+    "    keep = consume y\n"
+    "    repeat\n"
+    "      n = n + 1\n"
+    "      if c then continue end\n"
+    "      y = C\n"
+    "    until (y = C; try a(n)?; n > 2 else y.touch(); true end) end\n"
+    "    y = C\n";
+
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, RepeatConditionElseReadsConsumedAfterSkippingContinue)
+{
+  // A continue skips the body's assignment, so the condition's else
+  // clause reads a local consumed before the loop.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  var keep: (C | None) = None\n"
+    "  fun ref f(c: Bool, a: Array[U8]) =>\n"
+    "    var y = C\n"
+    "    var n: USize = 0\n"
+    "    keep = consume y\n"
+    "    repeat\n"
+    "      n = n + 1\n"
+    "      if c then continue end\n"
+    "      y = C\n"
+    "    until (try a(n)?; true else y.touch(); true end) end\n"
+    "    y = C\n";
+
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ObjectFieldInitialiserConsumeThenErrorReachesElse)
+{
+  // A consume and an error in an object literal's field initialiser reach
+  // else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let z: U8 = (if c then Sink(consume x); error end; 0)\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, LambdaCaptureValueConsumeThenErrorReachesElse)
+{
+  // A consume and an error in a lambda's capture value reach else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      let l = {()(z: U8 = (if c then Sink(consume x); error end; 0)): U8 => z}\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, WithBodyConsumeThenErrorReachesElse)
+{
+  // A consume and an error in a with block's body reach else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class D\n"
+    "  fun dispose() => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      with d = D do\n"
+    "        if c then Sink(consume x); error end\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, MatchGuardConsumeThenErrorReachesElse)
+{
+  // A consume and an error in a match guard reach else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      match c\n"
+    "      | let b: Bool if (if b then Sink(consume x); error end; true) => None\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ErrorThroughInnerElseAndThenReachesOuterElse)
+{
+  // An inner body's consume reaches the inner else clause, and the inner else
+  // clause's error carries it through the inner then clause to the outer
+  // else clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      try\n"
+    "        if c then Sink(consume x); error end\n"
+    "      else\n"
+    "        if c then error end\n"
+    "      then\n"
+    "        None\n"
+    "        None\n"
+    "      end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, ElseConsumeThenErrorReachesOwnThen)
+{
+  // A consume before an error in else reaches the same try's then clause.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      try\n"
+    "        Q()?\n"
+    "      else\n"
+    "        if c then Sink(consume x); error end\n"
+    "      then\n"
+    "        x.touch()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, BreakThroughTwoThensConsumingSameName)
+{
+  // A break that runs two then clauses that consume the same local gets one
+  // error.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "primitive Use\n"
+    "  fun apply(a: Any box) => None\n"
+    "primitive Id\n"
+    "  fun apply(c: C): C^ => consume c\n"
+    "class H\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y = C\n"
+    "    while c do\n"
+    "      try\n"
+    "        try\n"
+    "          if c then break end\n"
+    "        then\n"
+    "          y = Id(consume y)\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(consume y)\n"
+    "      end\n"
+    "      y = C\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this break passes through consumes 'y'");
 }
