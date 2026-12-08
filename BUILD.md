@@ -275,6 +275,7 @@ Additional Requirements:
 Distribution | Requires
 --- | ---
 Alpine 3.17+ | clang, clang-dev, cmake, libressl-dev, make, zlib-dev
+Debian | clang, cmake, libssl-dev, make, zlib1g-dev
 Fedora | clang, cmake, libatomic, libstdc++-static, make, openssl-devel, zlib-devel
 OpenSuse Leap | cmake, libopenssl-devel, zlib-devel
 openSUSE Tumbleweed | clang, cmake, findutils, gcc-c++, libopenssl-devel, llvm-gold, make, zlib-devel

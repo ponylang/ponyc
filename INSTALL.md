@@ -10,7 +10,7 @@ If you are running on a supported Linux platform, ponyup should correctly select
 
 If we aren't creating packages for your distribution and you would like us to, please stop by the [release stream](https://ponylang.zulipchat.com/#narrow/stream/190364-release) in the [ponylang Zulip](https://ponylang.zulipchat.com) to discuss adding support. Please note, we are almost assuredly going to ask you to help support your distribution.
 
-At the moment, we support all supported LTS Ubuntu versions and any distributions built on top of Ubuntu (like Linux Mint and Pop!_OS). Additionally, we support recent Alpine Linux releases.
+At the moment, we support all supported LTS Ubuntu versions and any distributions built on top of Ubuntu (like Linux Mint and Pop!_OS). Additionally, we support Debian 13 and recent Alpine Linux releases.
 
 ### Install the latest release
 
@@ -21,9 +21,11 @@ ponyup update ponyc release
 
 ### Linux additional requirements
 
-Install your distribution's libc development package — for example `libc6-dev` on Debian/Ubuntu-based systems or `musl-dev` on Alpine. Installing a C compiler package also works since it pulls these in as dependencies.
+On Debian, Ubuntu, and distributions based on them, install `gcc`. ponyc's own binaries need `libatomic` to start, and the programs ponyc builds link against gcc's runtime libraries (`libgcc`, `libgcc_s`, and `libatomic`). Installing `gcc` installs those along with `libc6-dev`, the C library development package. `libc6-dev` alone isn't enough.
 
-ponyc bundles its own linker, so you don't need a C or C++ compiler. What it links against is the system C library and the standard CRT startup objects from your libc-dev package.
+On Alpine, install `musl-dev`. Installing a C compiler package also works since it pulls it in as a dependency.
+
+ponyc bundles its own linker and doesn't run a C compiler. It links your program against the system C library and its CRT startup objects, plus gcc's runtime libraries on Debian and Ubuntu.
 
 ## macOS
 

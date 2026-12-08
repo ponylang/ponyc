@@ -64,10 +64,10 @@ canonical spelling per ISA by `cache_arch.canonical` (`amd64` becomes `x86_64`,
 silent passthrough — add it to `ARCH_ALIASES` deliberately. Normalization is
 essential twice over:
 
-1. The alpine and ubuntu26.04 builder images are multi-arch, built on both the
-   x86-64 and the arm64 warmer jobs. Without the arch component the two would
-   push to the same `package:tag` and clobber each other, and an arm64 consumer
-   would then pull x86-64 libs.
+1. Both the x86-64 and the arm64 warmer jobs build libs in each multi-arch
+   builder image, under the same image reference. Without the arch component
+   the two jobs would push to the same `package:tag` and clobber each other, and
+   an arm64 consumer would then pull x86-64 libs.
 2. The same ISA is spelled differently across operating systems — Linux says
    `x86_64` where FreeBSD and OpenBSD say `amd64`. The BSD warmer's host-side
    existence check runs on the Linux runner while the push happens inside the VM,

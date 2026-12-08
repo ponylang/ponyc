@@ -12,6 +12,7 @@ on:
           - alpine3.24-builder
           - arm64-unknown-linux-ubuntu24.04-builder
           - cross-riscv64
+          - debian13-builder
           - ubuntu26.04-builder
           - ubuntu26.04-builder-with-libressl-3.9.2
           - ubuntu26.04-builder-with-libressl-4.3.3
@@ -133,6 +134,30 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push
         run: bash .ci-dockerfiles/cross-riscv64/build-and-push.bash
+
+  debian13-builder:
+    if: ${{ github.event.inputs.builder-name == 'debian13-builder' }}
+    runs-on: ubuntu-latest
+
+    name: debian13-builder
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          version: v0.23.0
+          cache-binary: false
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        run: bash .ci-dockerfiles/debian13-builder/build-and-push.bash
 
   ubuntu26_04-builder:
     if: ${{ github.event.inputs.builder-name == 'ubuntu26.04-builder' }}

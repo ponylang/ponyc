@@ -26,9 +26,9 @@ Package naming (assembled in one place, `cache_package`):
   - `<platform>` is the builder image's name + date (`registry.derive_platform`),
     or a literal label for the non-container platforms (macOS/Windows/BSD).
   - `<arch>` is read from the build machine (`platform.machine()`) and normalized
-    to one canonical spelling per ISA by `cache_arch.canonical`; the multi-arch
-    builder images build the same reference on x86-64 and arm64, so arch must be
-    in the name or the two would clobber each other. `package-name` and `exists`
+    to one canonical spelling per ISA by `cache_arch.canonical`; CI uses each
+    multi-arch builder image reference on x86-64 and arm64, so arch must be in
+    the name or the two would clobber each other. `package-name` and `exists`
     take `--arch` to name a different arch, for host-side checks of a package
     that a VM of another arch builds; `pull` and `push` always use this
     machine's.
