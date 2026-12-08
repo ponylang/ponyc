@@ -588,3 +588,14 @@ TEST_F(BareTest, BareType_NonBareIftypeReturnIsect)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(BareTest, BareLambda_UntypedParameterInferredFromContext)
+{
+  // The parameter's type comes from the bare lambda type it's assigned to.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f: @{(U8): U8} = @{(x) => x}";
+
+  TEST_COMPILE(src);
+}
