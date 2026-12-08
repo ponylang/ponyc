@@ -902,6 +902,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   // Assignment is based on the alias of the right hand side.
+  bool retyped = false;
   errorframe_t info = NULL;
   errorframe_t frame = NULL;
   if(wl_type == NULL)
@@ -917,7 +918,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     errorframe_report(&frame, opt->check.errors);
     return false;
   }
-  else if(!is_subtype(r_type, wl_type, &info, opt))
+  else if(!is_subtype(r_type, wl_type, &info, opt) &&
+    !(retyped = iftype_retype_to_fit(opt, right, wl_type, &info)))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");
 
@@ -932,6 +934,10 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     ast_free_unattached(recovered_left_type);
     return false;
   }
+
+  // An iftype whose branches each fit has the left side's type now.
+  if(retyped)
+    r_type = ast_type(right);
 
   // Unfold type aliases to check the underlying type for tuple destructuring.
   ast_t* check_r_type = r_type;

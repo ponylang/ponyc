@@ -270,18 +270,24 @@ ast_t* control_type_add_branch(pass_opt_t* opt, ast_t* control_type,
     return control_type;
   }
 
+  return control_type_add_type(opt, control_type, branch_type);
+}
+
+ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
+  ast_t* type)
+{
   if(control_type != NULL && ast_id(control_type) == TK_LITERAL)
   {
     // New branch is not literal, but the control structure is
     // Add new branch type to the control structure's non-literal aspect
     ast_t* non_literal_type = ast_type(control_type);
-    non_literal_type = type_union(opt, non_literal_type, branch_type);
+    non_literal_type = type_union(opt, non_literal_type, type);
     ast_settype(control_type, non_literal_type);
     return control_type;
   }
 
   // No literals here, just union the types
-  return type_union(opt, control_type, branch_type);
+  return type_union(opt, control_type, type);
 }
 
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)

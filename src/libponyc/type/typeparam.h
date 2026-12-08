@@ -32,6 +32,46 @@ ast_t* typeparam_narrowing_store(ast_t* ast);
 // a narrowing. An `or` guard keeps its one narrowing on its first clause.
 ast_t* typeparam_origin(ast_t* def);
 
+// The definition that a narrowing narrows, or NULL if `def` is not a
+// narrowing:
+// - for a guard clause, the narrowing of the same type parameter that the
+//   nearest earlier clause makes;
+// - otherwise the narrowing of the same type parameter that the nearest
+//   iftype makes whose then branch holds `def`'s iftype;
+// - otherwise, inside a guarded method's body, the guard's narrowing;
+// - otherwise typeparam_root(def).
+// A narrowing result is in the same tree as `def`. When several narrowings of
+// the same root are in scope, as in a trait copy that passes one type for two
+// parameters, the result is one of them.
+ast_t* typeparam_parent(ast_t* def);
+
+// A copy of `type`, a type from inside the then branch of the iftype `owner`,
+// written in types that hold outside it. At the top level of the type (the
+// type itself, a union or intersection member, a tuple element, or an arrow's
+// right side), one of the iftype's narrowings becomes its condition's
+// supertype, with the narrowing's capability (a capability set is made
+// concrete: `#read` gives `box`, other sets give `tag`): an iftype on
+// `A <: Bar` gives `Bar` for `A`. If that supertype breaks a constraint, the
+// narrowing becomes typeparam_parent of it. Inside a type argument, a
+// narrowing becomes typeparam_parent of it, because the type argument is part
+// of the runtime type. On the left of an arrow it does too. A type alias at
+// the top level is written as what it stands for. A nominal type whose
+// rewritten type arguments break its definition's constraints, such as
+// `Inc[A]` for `class Inc[X: U8] is Show`, becomes what its class provides
+// (`Show`). NULL if that leaves nothing valid, or if a type inside a type
+// argument breaks its constraint, because then no type outside the branch
+// describes the value.
+ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt);
+
+// The innermost iftype whose then branch holds `ast`, inside the method that
+// holds `ast` and below `stop`, or NULL. `stop` can be NULL.
+ast_t* typeparam_then_iftype(ast_t* ast, ast_t* stop);
+
+// A copy of `type` with each narrowing that the iftype `owner` makes replaced
+// by typeparam_parent of it, everywhere. The result names no narrowing of
+// `owner`, but a type argument in it can break a constraint.
+ast_t* typeparam_write_parents(ast_t* type, ast_t* owner);
+
 // The position in `typeparams` of the type parameter whose root is `root`, or
 // -1 if there is none.
 int typeparam_root_index(ast_t* typeparams, ast_t* root);
@@ -114,19 +154,46 @@ bool typeparam_narrow(ast_t* type, ast_t* typeparam_store);
  */
 ast_t* typeparam_current(pass_opt_t* opt, ast_t* typeparamref, ast_t* scope);
 
-/**
- * For each top-level TK_TYPEPARAMREF in `type` that has a narrowed iftype
- * constraint in scope, wraps it in an explicit intersection so the constraint
- * survives sanitise_type. Does not recurse into TK_NOMINAL type arguments;
- * those are covered by the expr_object type-parameter narrowing in lambda.c.
- */
-ast_t* typeparam_embed_narrowing(pass_opt_t* opt, ast_t* type, ast_t* scope);
+// A copy of `type`, the type of a value that the literal at `scope`
+// captures, written for the literal's class, which is defined outside every
+// iftype. Each type parameter is first taken as the narrowing of it in scope
+// at `scope`. Then the narrowings that the iftypes enclosing `scope` in its
+// method make are written as typeparam_write_outside writes them, innermost
+// first. A method guard's narrowings stay, because the guard holds for the
+// whole method. NULL if a narrowing can't be written that way.
+ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
+  ast_t* scope);
+
+// Whether `type` names a narrowing that an iftype makes whose then branch
+// holds `at`, inside the method that holds `at`.
+bool typeparam_names_enclosing_narrowing(ast_t* type, ast_t* at);
+
+// A copy of `type` with each narrowing that an iftype makes whose then branch
+// holds `at` replaced by typeparam_parent of it, innermost iftype first.
+ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at);
+
+// A copy of `type`, a type in the text of the literal at `scope`, with the
+// narrowings that the iftypes enclosing `scope` in its method make written as
+// typeparam_write_outside writes them, innermost first, except that a nominal
+// type that breaks its constraint is never replaced by what it provides. Each
+// reference in `type` must already name the narrowing it means. `top` says
+// whether the type is at the top level of a value's type; a type argument
+// isn't.
+ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
+  ast_t* scope, bool top);
 
 /**
  * Whether a type refers to a type parameter anywhere in it. NULL refers to
  * none.
  */
 bool type_mentions_typeparam(ast_t* type);
+
+#ifndef PONY_NDEBUG
+// Asserts that the type of `ast` names a narrowing only where it holds: an
+// iftype's narrowing in the iftype's then branch, and a method guard's
+// narrowing in the guarded method.
+void typeparam_check_narrowings_in_scope(ast_t* ast, pass_opt_t* opt);
+#endif
 
 PONY_EXTERN_C_END
 

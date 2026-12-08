@@ -6,6 +6,7 @@
 #include <type/typeparam.h>
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 
@@ -17,7 +18,11 @@
 
 
 class IftypeTest : public PassTest
-{};
+{
+protected:
+  void check_merged_trait_copy(const char* nested_param,
+    const char* nested_value);
+};
 
 
 TEST_F(IftypeTest, ThenClause_TypeConstraint)
@@ -2061,4 +2066,1331 @@ TEST_F(IftypeTest, OriginOfNarrowingIsIftypeOrGuardClause)
   ASSERT_ID(TK_TYPEPARAM, g_narrowing);
   ASSERT_EQ(guards[1], typeparam_origin(g_narrowing));
   ASSERT_ID(TK_NONE, typeparam_narrowing_store(guards[2]));
+}
+
+// The single narrowing an iftype on one type parameter makes.
+static ast_t* iftype_narrowing(ast_t* iftype)
+{
+  return ast_child(ast_childidx(iftype, 3));
+}
+
+static const char* nested_narrowing_src =
+  "trait val Bar\n"
+  "  fun bar(): U8\n"
+
+  "trait val Qux\n"
+  "  fun qux(): U8\n";
+
+TEST_F(IftypeTest, NestedNarrowingParentIsOuterNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U8 =>\n"
+    "    iftype A <: Bar then\n"
+    "      iftype A <: Qux then a.qux() else a.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+  ast_t* param = ast_child(ast_childidx(method, 2));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(iftypes[0], typeparam_origin(outer));
+  ASSERT_EQ(iftypes[1], typeparam_origin(inner));
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+  ASSERT_EQ(param, typeparam_root(inner));
+  ASSERT_EQ(NULL, typeparam_parent(param));
+}
+
+TEST_F(IftypeTest, NestedNarrowingParentInTraitDefaultCopy)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A: Any val]\n"
+    "  fun f(a: A): U8 =>\n"
+    "    iftype A <: Bar then\n"
+    "      iftype A <: Qux then a.qux() else a.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "primitive P[B: Any val] is T[B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+  ASSERT_EQ(param, typeparam_root(inner));
+
+  ASSERT_STREQ("B", ast_name(ast_child(outer)));
+  ASSERT_STREQ("B", ast_name(ast_child(inner)));
+}
+
+TEST_F(IftypeTest, NestedNarrowingParentInLambda)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): {(): U8} val =>\n"
+    "    {()(a): U8 =>\n"
+    "      iftype A <: Bar then\n"
+    "        iftype A <: Qux then a.qux() else a.bar() end\n"
+    "      else\n"
+    "        0\n"
+    "      end\n"
+    "    } val\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  // The lambda's class is the only anonymous type.
+  std::vector<ast_t*> iftypes;
+  ast_t* module = ast_child(ast_child(program));
+
+  for(ast_t* entity = ast_child(module); entity != NULL;
+    entity = ast_sibling(entity))
+  {
+    ast_t* id = ast_child(entity);
+    if((ast_id(id) == TK_ID) && (ast_name(id)[0] == '$'))
+      collect_nodes(entity, TK_IFTYPE, iftypes);
+  }
+
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ast_t* lambda_class = ast_nearest(outer, TK_CLASS);
+  ASSERT_NE((ast_t*)NULL, lambda_class);
+  ast_t* lambda_param = ast_child(ast_childidx(lambda_class, 1));
+  ASSERT_ID(TK_TYPEPARAM, lambda_param);
+
+  ASSERT_EQ(lambda_param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NarrowingInGuardedMethodParentIsGuardNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar =>\n"
+    "    iftype A <: Qux then a.qux() else a.bar() end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(1u, guards.size());
+  ast_t* guard_narrowing = ast_child(ast_childidx(guards[0], 2));
+  ASSERT_ID(TK_TYPEPARAM, guard_narrowing);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+  ast_t* inner = iftype_narrowing(iftypes[0]);
+
+  ASSERT_EQ(guards[0], typeparam_origin(guard_narrowing));
+  ASSERT_EQ(param, typeparam_parent(guard_narrowing));
+  ASSERT_EQ(guard_narrowing, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NarrowingInGuardedTraitDefaultCopyParentIsGuardNarrowing)
+{
+  // The body's narrowing narrows the guard's, which is not an ancestor of the
+  // body in the tree.
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar =>\n"
+    "    iftype A <: Qux then a.qux() else a.bar() end\n"
+
+    "primitive P[B: Any val] is T[B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(1u, guards.size());
+  ast_t* guard_narrowing = ast_child(ast_childidx(guards[0], 2));
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+  ast_t* inner = iftype_narrowing(iftypes[0]);
+
+  ASSERT_STREQ("B", ast_name(ast_child(guard_narrowing)));
+  ASSERT_STREQ("B", ast_name(ast_child(inner)));
+  ASSERT_EQ(param, typeparam_parent(guard_narrowing));
+  ASSERT_EQ(guard_narrowing, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NestedNarrowingOfMethodParamParentInTraitDefault)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T\n"
+    "  fun f[X: Any val](x: X): U8 =>\n"
+    "    iftype X <: Bar then\n"
+    "      iftype X <: Qux then x.qux() else x.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "primitive P is T\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+  ast_t* param = ast_child(ast_childidx(method, 2));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, AndGuardSecondClauseParentIsFirstClauseNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar and A <: Qux =>\n"
+    "    a.bar() + a.qux()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ASSERT_ID(TK_TYPEPARAM, param);
+
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(2u, guards.size());
+  ast_t* first = ast_child(ast_childidx(guards[0], 2));
+  ast_t* second = ast_child(ast_childidx(guards[1], 2));
+  ASSERT_ID(TK_TYPEPARAM, first);
+  ASSERT_ID(TK_TYPEPARAM, second);
+
+  ASSERT_EQ(param, typeparam_parent(first));
+  ASSERT_EQ(first, typeparam_parent(second));
+}
+
+// U passes B for both of T's parameters, so its copy of f keeps one
+// narrowing of B for the tuple condition. A trait keeps its copy of T's
+// method after the traits pass, so that copy can be inspected.
+void IftypeTest::check_merged_trait_copy(const char* nested_param,
+  const char* nested_value)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A1: Any val, A2: Any val]\n"
+    "  fun f(a: A1, b: A2): U8 =>\n"
+    "    iftype (A1, A2) <: (Bar, Bar) then\n"
+    "      iftype " + nested_param + " <: Qux then " + nested_value +
+      ".qux() else 0 end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "trait U[B: Any val] is T[B, B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "traits"));
+
+  ast_t* method = lookup_member("U", "f");
+  ASSERT_ID(TK_FUN, method);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer_store = ast_childidx(iftypes[0], 3);
+  ASSERT_EQ(1u, ast_childcount(outer_store));
+  ast_t* outer = ast_child(outer_store);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+TEST_F(IftypeTest, NestedNarrowingOfFirstMergedParamParentIsMergedNarrowing)
+{
+  DO(check_merged_trait_copy("A1", "a"));
+}
+
+TEST_F(IftypeTest, NestedNarrowingOfSecondMergedParamParentIsMergedNarrowing)
+{
+  DO(check_merged_trait_copy("A2", "b"));
+}
+
+TEST_F(IftypeTest, NestedNarrowingParentInTraitDefaultCopyWithSharedArg)
+{
+  // P passes B for both of T's parameters.
+  std::string src = std::string(nested_narrowing_src) +
+    "trait T[A1: Any val, A2: Any val]\n"
+    "  fun f(a: A1, b: A2): U8 =>\n"
+    "    iftype A1 <: Bar then\n"
+    "      iftype A1 <: Qux then a.qux() else a.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "primitive P[B: Any val] is T[B, B]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+
+  ast_t* entity = lookup_type("P");
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  ast_t* method = lookup_member("P", "f");
+  ASSERT_ID(TK_FUN, method);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(method, TK_IFTYPE, iftypes);
+  ASSERT_EQ(2u, iftypes.size());
+  ast_t* outer = iftype_narrowing(iftypes[0]);
+  ast_t* inner = iftype_narrowing(iftypes[1]);
+
+  ASSERT_STREQ("B", ast_name(ast_child(inner)));
+  ASSERT_EQ(param, typeparam_parent(outer));
+  ASSERT_EQ(outer, typeparam_parent(inner));
+}
+
+// The narrowing of `param_name` in an iftype's or guard clause's store.
+static ast_t* narrowing_named(ast_t* owner, const char* param_name)
+{
+  ast_t* store = typeparam_narrowing_store(owner);
+
+  for(ast_t* n = ast_child(store); n != NULL; n = ast_sibling(n))
+  {
+    if(strcmp(ast_name(ast_child(n)), param_name) == 0)
+      return n;
+  }
+
+  return NULL;
+}
+
+TEST_F(IftypeTest, NarrowingParentIsTheOuterNarrowingOfItsOwnParam)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+    "    iftype (A, B) <: (Bar, Bar) then\n"
+    "      iftype B <: Qux then b.qux() else b.bar() end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun g[A: Any val, B: Any val](a: A, b: B): U8 =>\n"
+    "    iftype B <: Bar then\n"
+    "      iftype A <: Qux then a.qux() else 1 end\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* f = lookup_member("P", "f");
+  std::vector<ast_t*> f_iftypes;
+  collect_nodes(f, TK_IFTYPE, f_iftypes);
+  ASSERT_EQ(2u, f_iftypes.size());
+  ast_t* outer_b = narrowing_named(f_iftypes[0], "B");
+  ASSERT_NE((ast_t*)NULL, outer_b);
+  ASSERT_EQ(outer_b, typeparam_parent(iftype_narrowing(f_iftypes[1])));
+
+  // The outer iftype narrows only B, so A's narrowing narrows A itself.
+  ast_t* g = lookup_member("P", "g");
+  ast_t* a_param = ast_child(ast_childidx(g, 2));
+  std::vector<ast_t*> g_iftypes;
+  collect_nodes(g, TK_IFTYPE, g_iftypes);
+  ASSERT_EQ(2u, g_iftypes.size());
+  ASSERT_EQ(a_param, typeparam_parent(iftype_narrowing(g_iftypes[1])));
+}
+
+TEST_F(IftypeTest, NarrowingInElseOrElseifParentIsTheParam)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U8 =>\n"
+    "    iftype A <: Bar then\n"
+    "      a.bar()\n"
+    "    elseif A <: Qux then\n"
+    "      a.qux()\n"
+    "    else\n"
+    "      iftype A <: Qux then a.qux() else 0 end\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* f = lookup_member("P", "f");
+  ast_t* param = ast_child(ast_childidx(f, 2));
+  std::vector<ast_t*> iftypes;
+  collect_nodes(f, TK_IFTYPE, iftypes);
+  ASSERT_EQ(3u, iftypes.size());
+
+  for(size_t i = 0; i < iftypes.size(); i++)
+    ASSERT_EQ(param, typeparam_parent(iftype_narrowing(iftypes[i])));
+}
+
+TEST_F(IftypeTest, NarrowingUnderOrGuardParentIsTheGuardNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait val Baz\n"
+    "  fun baz(): U8\n"
+
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar or A <: Qux =>\n"
+    "    iftype A <: Baz then a.baz() else 1 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(2u, guards.size());
+  ast_t* guard_narrowing = ast_child(typeparam_narrowing_store(guards[0]));
+  ASSERT_ID(TK_TYPEPARAM, guard_narrowing);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+
+  ASSERT_EQ(param, typeparam_parent(guard_narrowing));
+  ASSERT_EQ(guard_narrowing, typeparam_parent(iftype_narrowing(iftypes[0])));
+}
+
+TEST_F(IftypeTest, NarrowingUnderAndGuardParentIsTheLastClauseNarrowing)
+{
+  std::string src = std::string(nested_narrowing_src) +
+    "trait val Baz\n"
+    "  fun baz(): U8\n"
+
+    "trait val Zed\n"
+    "  fun zed(): U8\n"
+
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A): U8 => 0\n"
+    "  fun f(a: A): U8 iftype A <: Bar and A <: Qux and A <: Baz =>\n"
+    "    iftype A <: Zed then a.zed() else a.baz() end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(3u, guards.size());
+  ast_t* second = ast_child(typeparam_narrowing_store(guards[1]));
+  ast_t* third = ast_child(typeparam_narrowing_store(guards[2]));
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+
+  ASSERT_EQ(second, typeparam_parent(third));
+  ASSERT_EQ(third, typeparam_parent(iftype_narrowing(iftypes[0])));
+}
+
+TEST_F(IftypeTest, NarrowingInGuardedMethodDefaultArgParentIsTheParam)
+{
+  // The scope pass makes a default argument's narrowings before the guard's.
+  std::string src = std::string(nested_narrowing_src) +
+    "primitive P[A: Any val]\n"
+    "  fun f(a: A, y: U8 = 0): U8 => y\n"
+    "  fun f(a: A, y: U8 = iftype A <: Qux then 1 else 2 end): U8\n"
+    "    iftype A <: Bar\n"
+    "  =>\n"
+    "    y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ast_t* param = ast_child(ast_childidx(entity, 1));
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+
+  ASSERT_EQ(param, typeparam_parent(iftype_narrowing(iftypes[0])));
+}
+
+static const char* bar_baz_src =
+  "trait val Bar\n"
+  "  fun bar(): None\n"
+
+  "class val Baz is Bar\n"
+  "  new val create() => None\n"
+  "  fun bar(): None => None\n";
+
+static const char* bar_baz_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.f[Baz](Baz)\n";
+
+TEST_F(IftypeTest, PlainParamCantGoIntoTheIftypeResult)
+{
+  // The iftype's type is Bar (a Baz is a Bar), so `w` can't take a plain A.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = iftype A <: Bar then a else Baz end\n"
+    "    w = a\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, IftypeResultHasTheConditionType)
+{
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    let w: (Bar | Baz) = iftype A <: Bar then a else Baz end\n"
+    "    let v = iftype A <: Bar then a else return end\n"
+    "    var u = iftype A <: Bar then a else return end\n"
+    "    u = Baz\n"
+    "    w.bar()\n"
+    "    v.bar()\n"
+    "    u.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, ConcreteValueOutsideBranchFitsTheConditionType)
+{
+  // `w` is a (U8 | Baz), so storing a U8 in it doesn't store it as an A.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = iftype A <: U8 then a else Baz end\n"
+    "    w = U8(200)\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, PlainParamCantGoIntoABreakValueFromABranch)
+{
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = while true do\n"
+    "      iftype A <: Bar then break a else break Baz end\n"
+    "    else\n"
+    "      Baz\n"
+    "    end\n"
+    "    w = a\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, InnerIftypeResultKeepsTheOuterNarrowing)
+{
+  // Inside the outer branch, `a` is still the outer narrowing, a Bar.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Qux\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let w = iftype A <: Qux then Baz else a end\n"
+    "      w.bar()\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, IftypeValueFitsADeclaredTypeThroughEachBranch)
+{
+  // Most of these iftypes have the type (U8 | A), which isn't an A, but each
+  // branch's value is an A where that branch runs: `a` is the narrowed A,
+  // and `b` is an A.
+  const char* src =
+    "primitive P\n"
+    "  fun take[A: (U8 | U16)](a: A): A => a\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A, c: Bool): A =>\n"
+    "    let x: A = (iftype A <: U8 then a else b end)\n"
+    "    let y: A = take[A](iftype A <: U8 then a else b end)\n"
+    "    take[A](x)\n"
+    "    take[A](y)\n"
+    "    if c then\n"
+    "      return (iftype A <: U8 then a else b end)\n"
+    "    end\n"
+    "    if not c then\n"
+    "      return iftype A <: U8 then a else b end\n"
+    "    end\n"
+    "    iftype A <: U8 then a elseif A <: U16 then a else b end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8](3, 4, true)\n"
+    "    P.f[U16](3, 4, false)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LiteralOutsideTheBranchHasTheThenBranchType)
+{
+  // Outside the then branch, the then branch's value `a` has the condition's
+  // type U8, so the literal in the else branch unifies with U8, as it would
+  // in an `if`.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A): U8 =>\n"
+    "    let y = iftype A <: U8 then a else 7 end\n"
+    "    y.mul(2)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U16](3)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LiteralOutsideTheBranchIsNotAnA)
+{
+  // The else branch's literal is a U8, which isn't an A, so the iftype
+  // doesn't fit A even branch by branch.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A): A =>\n"
+    "    iftype A <: U8 then a else 7 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U16](3)\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+static const char* inc_src =
+  "interface Show\n"
+  "  fun show(): None\n"
+
+  "class val Inc[B: U8 val]\n"
+  "  new val create(b: B) => None\n";
+
+static const char* inc_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.make[U8](4)\n"
+  "    P.make[U16](4)\n";
+
+TEST_F(IftypeTest, UsedResultWhoseClassProvidesNothingIsRejected)
+{
+  // Outside the branch, Inc[B] breaks Inc's constraint, and Inc provides
+  // nothing to write it as.
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    iftype B <: U8 then Inc[B](b) else None end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, UnusedResultWhoseClassBreaksItsConstraintIsAccepted)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B) =>\n"
+    "    iftype B <: U8 then Inc[B](b) else None end\n"
+    "    None\n" +
+    inc_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, UsedResultWithAConstraintBreakingTypeArgumentIsRejected)
+{
+  // A type argument is part of the runtime type, so Array[Inc[B]] can't be
+  // written as anything else, even though Inc provides Show.
+  std::string src =
+    "interface Show\n"
+    "  fun show(): None\n"
+
+    "class val Inc[B: U8 val] is Show\n"
+    "  new val create(b: B) => None\n"
+    "  fun show(): None => None\n"
+
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    iftype B <: U8 then\n"
+    "      recover val Array[Inc[B]] end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n" +
+    std::string(inc_main_src);
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, ConditionTypeBreakingAConstraintFallsBackToTheParam)
+{
+  // For A, the condition's type is Foo[B], which breaks Foo's constraint
+  // outside the branch, so A's value is written as A: `w` is an (A | None)
+  // and can take a plain A.
+  const char* src =
+    "trait val Foo[Y: U8 val]\n"
+
+    "class val C is Foo[U8]\n"
+    "  new val create() => None\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B) =>\n"
+    "    var w = iftype (A, B) <: (Foo[B], U8) then a else None end\n"
+    "    w = a\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C, U8](C, 1)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LiteralClassKeepsTheParameterConstraint)
+{
+  // The lambda's class is outside the iftype, where G.g[A] breaks G.g's
+  // constraint.
+  std::string src = std::string(bar_baz_src) +
+    "primitive G\n"
+    "  fun g[X: Bar val](x: X) => None\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(x: A) => G.g[A](x)}\n"
+    "      l(a)\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+}
+
+static const char* fit_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.f[U8](3, 4)\n"
+  "    P.f[U16](3, 4)\n";
+
+TEST_F(IftypeTest, IftypeAssignedToADeclaredTypeWithAnElseThatDoesntFit)
+{
+  // The else branch's U16 isn't an A, so the error names that branch.
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A = iftype A <: U8 then a else U16(1) end\n" +
+    std::string(fit_main_src);
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    "this branch's value has type U16 val",
+    "is not a subtype of A val", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+}
+
+TEST_F(IftypeTest, IftypeAssignedToAFieldWithAThenThatDoesntFit)
+{
+  std::string src =
+    "class H[A: (U8 | U16)]\n"
+    "  var x: A\n"
+    "  new create(a: A) => x = a\n"
+    "  fun ref set(a: A, b: A) =>\n"
+    "    x = iftype A <: U8 then U16(1) else b end\n"
+
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) => H[A](a).set(a, b)\n" +
+    std::string(fit_main_src);
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, IftypeAssignedToAVarWithAnElseThatDoesntFit)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    var x: A = b\n"
+    "    x = iftype A <: U8 then a else U8(1) end\n" +
+    std::string(fit_main_src);
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, IftypeWithANestedIftypeInItsElseThatDoesntFit)
+{
+  // The check goes into an iftype at the end of a branch, so the inner else
+  // branch's U8 is checked too.
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A =\n"
+    "      iftype A <: U8 then\n"
+    "        a\n"
+    "      else\n"
+    "        iftype A <: U16 then a else U8(1) end\n"
+    "      end\n" +
+    std::string(fit_main_src);
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {"this branch's value has type U8 val", "", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+}
+
+TEST_F(IftypeTest, IftypeWithANestedIftypeInItsElseThatFits)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A =\n"
+    "      iftype A <: U8 then\n"
+    "        a\n"
+    "      else\n"
+    "        iftype A <: U16 then a else b end\n"
+    "      end\n" +
+    std::string(fit_main_src);
+
+  TEST_COMPILE(src.c_str());
+}
+
+static const char* show_src =
+  "interface Show\n"
+  "  fun show(): None\n"
+
+  "class val Other is Show\n"
+  "  new val create() => None\n"
+  "  fun show(): None => None\n";
+
+static const char* show_main_src =
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    P.make[U8](4)\n"
+  "    P.make[U16](4)\n";
+
+TEST_F(IftypeTest, ProvidedTypesThatBreakAConstraintAreLeftOut)
+{
+  // Outside the branch, Inc[B] is written as what Inc provides: Show holds,
+  // and Sized[B] breaks Sized's constraint and provides nothing, so it is
+  // left out.
+  std::string src = std::string(show_src) +
+    "trait val Sized[X: U8 val]\n"
+
+    "class val Inc[B: U8 val] is (Show & Sized[B])\n"
+    "  new val create(b: B) => None\n"
+    "  fun show(): None => None\n"
+
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Show val =>\n"
+    "    let w = iftype B <: U8 then Inc[B](b) else Other end\n"
+    "    w\n" +
+    show_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, ProvidedTypeThatBreaksAConstraintIsWrittenAsWhatItProvides)
+{
+  // Inc provides Shown[B], which breaks Shown's constraint outside the branch
+  // and provides Show in turn.
+  std::string src = std::string(show_src) +
+    "trait val Shown[X: U8 val] is Show\n"
+
+    "class val Inc[B: U8 val] is Shown[B]\n"
+    "  new val create(b: B) => None\n"
+    "  fun show(): None => None\n"
+
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Show val =>\n"
+    "    let w = iftype B <: U8 then Inc[B](b) else Other end\n"
+    "    w\n" +
+    show_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, UsedBreakValueWhoseClassBreaksItsConstraintIsRejected)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    while true do\n"
+    "      iftype B <: U8 then break Inc[B](b) else break None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, UnusedBreakValueWhoseClassBreaksItsConstraintIsAccepted)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B) =>\n"
+    "    while true do\n"
+    "      iftype B <: U8 then break Inc[B](b) else break None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    None\n" +
+    inc_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, BreakValueLeavesEachEnclosingIftype)
+{
+  // The array's type argument is the inner narrowing, which is written as
+  // its parent, the outer narrowing, and then as the outer one's parent, A.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Qux\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    let w = while true do\n"
+    "      iftype A <: Bar then\n"
+    "        iftype A <: Qux then break recover val [a] end end\n"
+    "      end\n"
+    "      break recover val Array[A] end\n"
+    "    else\n"
+    "      recover val Array[A] end\n"
+    "    end\n"
+    "    let v: Array[A] val = w\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, TypeTestInALiteralKeepsNamingTheParameter)
+{
+  // In the lambda's class, the type a value is matched against is still A,
+  // so the matched value isn't a subtype of Bar.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(y: Any val) =>\n"
+    "        match y\n"
+    "        | let z: A => z.bar()\n"
+    "        end\n"
+    "      }\n"
+    "      l(a)\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "couldn't find 'bar' in 'Any'");
+}
+
+TEST_F(IftypeTest, LiteralTextVariantsThatNeedNoNarrowingAreAccepted)
+{
+  // A nested literal names A, the literal's own text narrows A again, and an
+  // A in a type argument stays A.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Qux\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(x: A) =>\n"
+    "        let m = {(y: A) => y.bar()}\n"
+    "        m(x)\n"
+    "        iftype A <: Qux then x.bar() end\n"
+    "      }\n"
+    "      l(a)\n"
+    "      let n = {(xs: Array[A] val) => None}\n"
+    "      n(recover val [a] end)\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, CaptureWhoseTypeBreaksAConstraintOutsideIsRejected)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B) =>\n"
+    "    iftype B <: U8 then\n"
+    "      let arr: Array[Inc[B]] val = recover val Array[Inc[B]] end\n"
+    "      let l = {() => arr}\n"
+    "      l()\n"
+    "    end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(), "this value can't be captured");
+}
+
+TEST_F(IftypeTest, AliasInTheResultIsWrittenAsWhatItStandsFor)
+{
+  // Opt[A] stands for (A | Baz), so outside the branch the then branch's
+  // value is a Bar (a Baz is a Bar), as if the union were written out.
+  std::string src = std::string(bar_baz_src) +
+    "type Opt[X] is (X | Baz)\n"
+
+    "primitive Mk\n"
+    "  fun alias[X: Any val](x: X): Opt[X] => x\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    let w = iftype A <: Bar val then Mk.alias[A](a) else Baz end\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(IftypeTest, IftypeInAnIfArmIsNotCheckedBranchByBranch)
+{
+  // Only an iftype that is directly the value of a declared type is checked
+  // a branch at a time. In an if arm, its type (Bar | A) isn't an A.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A, b: A, c: Bool): A =>\n"
+    "    if c then\n"
+    "      iftype A <: Bar then a else b end\n"
+    "    else\n"
+    "      b\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[Baz](Baz, Baz, true)\n";
+
+  TEST_ERROR(src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, IftypeResultLosesTheParameterOwnConstraint)
+{
+  // `w` is a (Bar | A), and Bar has no foo.
+  std::string src = std::string(bar_baz_src) +
+    "trait val Foo\n"
+    "  fun foo(): None\n"
+
+    "class val C3 is (Foo & Bar)\n"
+    "  new val create() => None\n"
+    "  fun foo(): None => None\n"
+    "  fun bar(): None => None\n"
+
+    "primitive P\n"
+    "  fun f[A: Foo val](a: A, b: A) =>\n"
+    "    let w = iftype A <: Bar val then a else b end\n"
+    "    w.foo()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C3](C3, C3)\n";
+
+  const char* errs[] = {"couldn't find 'foo' in 'Bar'",
+    "couldn't find foo in Bar val", NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+}
+
+TEST_F(IftypeTest, ThenBranchWithALiteralTypeDoesntCarryTheNarrowingOut)
+{
+  // The then branch's type is a literal type whose other part is the
+  // narrowed A, which is written as the condition's type outside the branch.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = iftype A <: Bar then (a, 7) else (Baz, U8(1)) end\n"
+    "    w = (a, U8(2))\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, BreakWithALiteralTypeDoesntCarryTheNarrowingOut)
+{
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    var w = while true do\n"
+    "      iftype A <: Bar then break (a, 7) end\n"
+    "      break (Baz, U8(1))\n"
+    "    else\n"
+    "      (Baz, U8(0))\n"
+    "    end\n"
+    "    w = (a, U8(2))\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, LambdaWhoseTypeLeavesTheBranchHasTheConditionType)
+{
+  // The lambda built in the then branch takes and returns a U8, and the one
+  // in the else branch an A, so the members of `l`'s union type have
+  // incompatible apply methods.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | F32)](a: A) =>\n"
+    "    let l =\n"
+    "      iftype A <: U8 then {(x: A): A => x} else {(x: A): A => x} end\n"
+    "    l(a)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8](1)\n";
+
+  TEST_ERROR(src,
+    "a member of the union type has an incompatible method signature");
+}
+
+TEST_F(IftypeTest, ShareCapabilitySetIsWrittenAsTag)
+{
+  // #share is made concrete as tag, the capability every one of its members
+  // can be seen as, so the value can't be read.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any #share](a: A) =>\n"
+    "    let w = iftype A <: Bar #share then a else Baz end\n"
+    "    w.bar()\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "receiver type is not a subtype of target type");
+}
+
+TEST_F(IftypeTest, LambdaTypeInLiteralTextIsWrittenAsATypeArgument)
+{
+  // In the literal's class, the parameter `f`'s lambda type keeps taking an
+  // A, and `x` is a Bar, so `f(x)` doesn't fit.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let l = {(f: {(A)} val, x: A) => f(x)}\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "argument not assignable to parameter");
+}
+
+TEST_F(IftypeTest, IftypeArgumentErrorNamesTheBranch)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun take[A: (U8 | U16)](a: A): A => a\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    take[A](iftype A <: U8 then a else U8(1) end)\n" +
+    std::string(fit_main_src);
+
+  const char* errs[] = {"argument not assignable to parameter", NULL};
+  const char* frame0[] = {"argument type is", "parameter type requires",
+    "this branch's value has type U8 val", "is not a subtype of", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+}
+
+TEST_F(IftypeTest, IftypeThenBranchErrorNamesTheBranch)
+{
+  std::string src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A, b: A) =>\n"
+    "    let x: A = iftype A <: U8 then U16(1) else b end\n" +
+    std::string(fit_main_src);
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {"this branch's value has type U16 val", "", "",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+}
+
+TEST_F(IftypeTest, LiteralTypedThenBranchErrorIsReportedOnce)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    iftype B <: U8 then (Inc[B](b), 7) else (None, U8(1)) end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, LiteralTypedBreakErrorIsReportedOnce)
+{
+  std::string src = std::string(inc_src) +
+    "primitive P\n"
+    "  fun make[B: (U8 | U16)](b: B): Any val =>\n"
+    "    while true do\n"
+    "      iftype B <: U8 then break (Inc[B](b), 7) end\n"
+    "      break (None, U8(1))\n"
+    "    else\n"
+    "      (None, U8(0))\n"
+    "    end\n" +
+    inc_main_src;
+
+  TEST_ERROR(src.c_str(),
+    "this value is used outside the iftype, but its type is valid only "
+    "where the iftype's condition holds");
+}
+
+TEST_F(IftypeTest, MethodTypeParameterConstraintInLiteralKeepsTheParameter)
+{
+  // In the literal's class, X's constraint is still A, so an X isn't known
+  // to be a Bar.
+  std::string src = std::string(bar_baz_src) +
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: Bar then\n"
+    "      let o = object\n"
+    "        fun g[X: A](x: X) => x.bar()\n"
+    "      end\n"
+    "    end\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "couldn't find 'bar' in 'Any'");
+}
+
+TEST_F(IftypeTest, TraitLiteralTextBreakingAConstraintOutsideIsRejected)
+{
+  // In a trait default, a pass has already resolved the literal's text. The
+  // field type Inc[B] is still written for the literal's class, where it
+  // breaks Inc's constraint.
+  const char* src =
+    "class val Inc[B: U8 val]\n"
+    "  new val create(b: B) => None\n"
+
+    "trait T[B: (U8 | U16)]\n"
+    "  fun make(b: B): USize =>\n"
+    "    iftype B <: U8 then\n"
+    "      let o = object\n"
+    "        let _i: Inc[B] = Inc[B](b)\n"
+    "        fun apply(): USize => 1\n"
+    "      end\n"
+    "      o()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "class C is T[U8]\n"
+    "  new create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.make(4)\n";
+
+  TEST_ERROR(src, "the literal's class is defined outside the enclosing iftype");
+}
+
+TEST_F(IftypeTest, NarrowingOnTheRightOfAnArrowIsWrittenAsTheCondition)
+{
+  // `_a` is this->A, narrowed in the branch, so outside it the value is a
+  // Bar, and `w` can't take a plain A.
+  std::string src = std::string(bar_baz_src) +
+    "class H[A: Any val]\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = a\n"
+    "  fun f(b: A) =>\n"
+    "    var w = iftype A <: Bar then _a else Baz end\n"
+    "    w = b\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) => H[A](a).f(a)\n" +
+    bar_baz_main_src;
+
+  TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, LiteralOutsideTheBranchBoundAsAnAIsRejected)
+{
+  // The else branch's literal is a U8, which isn't an A.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A) =>\n"
+    "    let x: A = iftype A <: U8 then a else 7 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U16](3)\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
 }

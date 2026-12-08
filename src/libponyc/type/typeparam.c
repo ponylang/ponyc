@@ -4,6 +4,7 @@
 #include "subtype.h"
 #include "matchtype.h"
 #include "typealias.h"
+#include "reify.h"
 #include "../ast/astbuild.h"
 #include "../ast/token.h"
 #include "../../libponyrt/mem/pool.h"
@@ -1028,6 +1029,511 @@ static bool is_method(ast_t* ast)
   return (id == TK_FUN) || (id == TK_BE) || (id == TK_NEW);
 }
 
+// The first narrowing of `root` in an iftype's or guard's store, or NULL.
+static ast_t* narrowing_of(ast_t* owner, ast_t* root)
+{
+  ast_t* store = typeparam_narrowing_store(owner);
+
+  for(ast_t* n = (store != NULL) ? ast_child(store) : NULL; n != NULL;
+    n = ast_sibling(n))
+  {
+    if(typeparam_root(n) == root)
+      return n;
+  }
+
+  return NULL;
+}
+
+// The last narrowing of `root` that a method guard's clauses make before
+// `stop`, a clause of that guard, or in all of them if `stop` is NULL. An
+// `or` guard keeps its one narrowing on its first clause.
+static ast_t* guard_narrowing_of(ast_t* guard, ast_t* root, ast_t* stop)
+{
+  switch(ast_id(guard))
+  {
+    case TK_IFTYPEGUARD:
+      return (guard == stop) ? NULL : narrowing_of(guard, root);
+
+    case TK_IFTYPEGUARD_AND:
+    {
+      ast_t* found = NULL;
+
+      for(ast_t* clause = ast_child(guard);
+        (clause != NULL) && (clause != stop); clause = ast_sibling(clause))
+      {
+        ast_t* n = narrowing_of(clause, root);
+        if(n != NULL)
+          found = n;
+      }
+
+      return found;
+    }
+
+    case TK_IFTYPEGUARD_OR:
+    {
+      ast_t* first = ast_child(guard);
+      return (first == stop) ? NULL : narrowing_of(first, root);
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+ast_t* typeparam_parent(ast_t* def)
+{
+  ast_t* origin = typeparam_origin(def);
+
+  if(origin == NULL)
+    return NULL;
+
+  ast_t* root = typeparam_root(def);
+
+  if(ast_id(origin) == TK_IFTYPEGUARD)
+  {
+    ast_t* guard = origin;
+
+    if((ast_id(ast_parent(guard)) == TK_IFTYPEGUARD_AND) ||
+      (ast_id(ast_parent(guard)) == TK_IFTYPEGUARD_OR))
+      guard = ast_parent(guard);
+
+    ast_t* n = guard_narrowing_of(guard, root, origin);
+    return (n != NULL) ? n : root;
+  }
+
+  ast_t* child = origin;
+
+  for(ast_t* p = ast_parent(origin); p != NULL;
+    child = p, p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_IFTYPE) && (child == ast_childidx(p, 2)))
+    {
+      ast_t* n = narrowing_of(p, root);
+      if(n != NULL)
+        return n;
+    }
+
+    // The scope pass makes the narrowings in a method's default arguments
+    // before its guard's, so only a narrowing in the body has a guard
+    // narrowing as its parent.
+    if(is_method(p))
+    {
+      if(child != ast_childidx(p, 7))
+        return root;
+
+      ast_t* n = guard_narrowing_of(ast_childidx(p, 5), root, NULL);
+      return (n != NULL) ? n : root;
+    }
+  }
+
+  return root;
+}
+
+// Whether `def` is a narrowing that the iftype `owner` makes.
+static bool narrowed_by(ast_t* def, ast_t* owner)
+{
+  pony_assert(ast_id(owner) == TK_IFTYPE);
+  return typeparam_origin(def) == owner;
+}
+
+// Whether `type` names a narrowing that the iftype `owner` makes, anywhere in
+// it.
+static bool names_narrowing_of(ast_t* type, ast_t* owner);
+
+// A reference to the parent of the narrowing that `ref` names, keeping the
+// reference's capability and recorded changes.
+static ast_t* parent_ref(ast_t* ref)
+{
+  ast_t* p = ast_dup(ref);
+  ast_setdata(p, typeparam_parent((ast_t*)ast_data(ref)));
+  return p;
+}
+
+// Replace each reference to a narrowing that `owner` makes, anywhere in the
+// type at `astp`, with its parent.
+static void narrowings_to_parents(ast_t** astp, ast_t* owner)
+{
+  ast_t* ast = *astp;
+
+  if((ast_id(ast) == TK_TYPEPARAMREF) &&
+    narrowed_by((ast_t*)ast_data(ast), owner))
+  {
+    ast_replace(astp, parent_ref(ast));
+    return;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    narrowings_to_parents(&c, owner);
+    child = c;
+  }
+}
+
+// The element of the condition's supertype, in the iftype `owner`, that
+// matches the subject element naming the narrowed parameter `name`, or NULL.
+static ast_t* condition_super_for(ast_t* owner, const char* name)
+{
+  ast_t* sub = ast_child(owner);
+  ast_t* super = ast_sibling(sub);
+
+  if(ast_id(sub) != TK_TUPLETYPE)
+    return (ast_name(ast_child(sub)) == name) ? super : NULL;
+
+  for(ast_t* s = ast_child(sub), *t = ast_child(super);
+    (s != NULL) && (t != NULL); s = ast_sibling(s), t = ast_sibling(t))
+  {
+    if(ast_name(ast_child(s)) == name)
+      return t;
+  }
+
+  return NULL;
+}
+
+// The concrete capability a value of a narrowing has, given the narrowing's
+// capability, which can be a set.
+static token_id written_cap(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_CAP_READ: return TK_BOX;
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY: return TK_TAG;
+    default: return cap;
+  }
+}
+
+// Gives each type parameter reference in `type` without a capability, as in
+// a sanitised type, the one its constraint gives, so constraints can be
+// checked against it.
+static void set_missing_caps(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    (ast_id(ast_childidx(type, 1)) == TK_NONE))
+    typeparam_set_cap(type);
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    set_missing_caps(c);
+}
+
+// Whether the type arguments `typeargs` meet the constraints `typeparams`.
+static bool typeargs_meet(ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  ast_t* capped = ast_dup(typeargs);
+  set_missing_caps(capped);
+  bool ok = check_constraints(NULL, typeparams, capped, false, opt);
+  ast_free_unattached(capped);
+  return ok;
+}
+
+// Whether each nominal type in `type`, at any depth, has type arguments that
+// meet its definition's constraints.
+static bool constraints_hold(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* typeargs = ast_childidx(type, 2);
+
+    if((def != NULL) && (ast_id(typeargs) != TK_NONE) &&
+      !typeargs_meet(ast_childidx(def, 1), typeargs, opt))
+      return false;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!constraints_hold(child, opt))
+      return false;
+  }
+
+  return true;
+}
+
+// The condition's supertype for the narrowing that `ref` names, with the
+// capability and ephemerality of `ref`, a capability set made concrete, and
+// with the iftype's own narrowings replaced by their parents. NULL if the
+// supertype breaks a constraint once they are.
+static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
+  pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  ast_t* t = condition_super_for(owner, ast_name(ast_child(def)));
+  pony_assert(t != NULL);
+  ast_t* super = ast_dup(t);
+  narrowings_to_parents(&super, owner);
+
+  if(!constraints_hold(super, opt))
+  {
+    ast_free_unattached(super);
+    return NULL;
+  }
+
+  // A reference in a literal's text can have no capability yet, whether the
+  // text named the parameter or a pass resolved it. It gets the one its
+  // constraint gives, as the names pass would.
+  ast_t* capped = ref;
+
+  if(ast_id(ast_childidx(ref, 1)) == TK_NONE)
+  {
+    capped = ast_dup(ref);
+    typeparam_set_cap(capped);
+  }
+
+  ast_t* typed = set_start_cap_and_ephemeral(super,
+    written_cap(type_cap(capped)), type_eph(capped));
+
+  if(capped != ref)
+    ast_free_unattached(capped);
+
+  ast_free_unattached(super);
+  return typed;
+}
+
+// The type of a value of the nominal type `type`, whose type arguments break
+// its definition's constraints: the intersection of the types its
+// definition provides, with the value's capability. A provided type that
+// breaks a constraint is replaced by what it provides in turn, and is left
+// out if nothing valid remains. NULL if nothing valid remains at all.
+static ast_t* provided_type(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if(def == NULL)
+    return NULL;
+
+  ast_t* provides = ast_childidx(def, 3);
+  ast_t* result = NULL;
+
+  for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* r = reify(p, ast_childidx(def, 1), ast_childidx(type, 2), opt,
+      true);
+
+    if(r == NULL)
+      continue;
+
+    ast_t* w = NULL;
+
+    if(constraints_hold(r, opt))
+      w = r;
+    else if(ast_id(r) == TK_NOMINAL)
+      w = provided_type(r, opt);
+
+    if(w != r)
+      ast_free_unattached(r);
+
+    if(w == NULL)
+      continue;
+
+    ast_t* both = (result == NULL) ? w : type_isect(opt, result, w);
+
+    if(both != result)
+      ast_free_unattached(result);
+
+    if(both != w)
+      ast_free_unattached(w);
+
+    result = both;
+  }
+
+  if(result == NULL)
+    return NULL;
+
+  ast_t* typed = set_start_cap_and_ephemeral(result, type_cap(type),
+    type_eph(type));
+  ast_free_unattached(result);
+  return typed;
+}
+
+typedef struct write_ctx_t
+{
+  ast_t* owner;
+  bool provide;
+  pass_opt_t* opt;
+  bool ok;
+} write_ctx_t;
+
+static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top);
+
+static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
+{
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    write_outside(&c, ctx, top);
+    child = c;
+  }
+}
+
+// Writes the type arguments of the nominal type or alias reference `ast`, with
+// each narrowing replaced by its parent (typeparam_parent). Returns whether
+// they meet the constraints of `ast`'s own definition. A type argument is
+// part of the runtime type, so a type in one that breaks its own constraint
+// sets `ctx->ok` to false.
+static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
+{
+  for(ast_t* child = ast_child(typeargs); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* c = child;
+    write_outside(&c, ctx, false);
+    child = c;
+
+    if(!constraints_hold(c, ctx->opt))
+      ctx->ok = false;
+  }
+
+  ast_t* def = (ast_t*)ast_data(ast);
+
+  return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
+    typeargs_meet(ast_childidx(def, 1), typeargs, ctx->opt);
+}
+
+// Writes the type at `astp` for use outside the then branch of the iftype
+// `ctx->owner`. `top` says whether the type is at the top level of a value's
+// type. Sets `ctx->ok` to false if a type the rewrite produces breaks a
+// constraint and can't be replaced.
+static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
+{
+  ast_t* ast = *astp;
+
+  switch(ast_id(ast))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      if(!narrowed_by((ast_t*)ast_data(ast), ctx->owner))
+        return;
+
+      ast_t* written = top ?
+        narrowing_written_type(ast, ctx->owner, ctx->opt) : NULL;
+
+      if(written == NULL)
+        written = parent_ref(ast);
+
+      ast_replace(astp, written);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      write_children(ast, ctx, top);
+      return;
+
+    case TK_ARROW:
+    {
+      ast_t* left = ast_child(ast);
+      ast_t* right = ast_sibling(left);
+      write_outside(&left, ctx, false);
+      write_outside(&right, ctx, top);
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(!names_narrowing_of(ast, ctx->owner))
+        return;
+
+      // At the top level, an alias is written as what it stands for, so the
+      // rules for its parts apply. The type alias recursion pass rejects an
+      // alias that refers to itself at the top level of what it stands for,
+      // so this ends.
+      if(top)
+      {
+        ast_t* unfolded = typealias_unfold(ast);
+
+        if(unfolded != NULL)
+        {
+          ast_replace(astp, unfolded);
+          write_outside(astp, ctx, true);
+          return;
+        }
+      }
+
+      if(!write_typeargs(ast, ast_childidx(ast, 1), ctx))
+        ctx->ok = false;
+
+      return;
+    }
+
+    case TK_NOMINAL:
+    {
+      if(!names_narrowing_of(ast, ctx->owner))
+        return;
+
+      if(write_typeargs(ast, ast_childidx(ast, 2), ctx) ||
+        !ctx->ok)
+        return;
+
+      // The type arguments meet the constraints only where the condition
+      // holds. A value of the type exists only where the branch ran, so it
+      // can be written as what its type provides.
+      ast_t* provided = (top && ctx->provide) ?
+        provided_type(ast, ctx->opt) : NULL;
+
+      if(provided == NULL)
+        ctx->ok = false;
+      else
+        ast_replace(astp, provided);
+
+      return;
+    }
+
+    default:
+      write_children(ast, ctx, false);
+      return;
+  }
+}
+
+static bool names_narrowing_of(ast_t* type, ast_t* owner)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    narrowed_by((ast_t*)ast_data(type), owner))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(names_narrowing_of(child, owner))
+      return true;
+  }
+
+  return false;
+}
+
+ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
+{
+  ast_t* r = ast_dup(type);
+  narrowings_to_parents(&r, owner);
+  return r;
+}
+
+static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool top,
+  bool provide, pass_opt_t* opt)
+{
+  write_ctx_t ctx = {owner, provide, opt, true};
+  ast_t* r = ast_dup(type);
+  write_outside(&r, &ctx, top);
+
+  if(!ctx.ok)
+  {
+    ast_free_unattached(r);
+    return NULL;
+  }
+
+  return r;
+}
+
+ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt)
+{
+  return write_outside_from(type, owner, true, true, opt);
+}
+
 int typeparam_root_index(ast_t* typeparams, ast_t* root)
 {
   if(root == NULL)
@@ -1307,87 +1813,82 @@ ast_t* typeparam_current(pass_opt_t* opt, ast_t* type, ast_t* scope)
   return type;
 }
 
-static void embed_narrowing(ast_t** astp, ast_t* scope, strtable_t* strtab)
+ast_t* typeparam_then_iftype(ast_t* ast, ast_t* stop)
 {
-  ast_t* type = *astp;
+  ast_t* child = ast;
 
-  switch(ast_id(type))
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != stop) && !is_method(p);
+    child = p, p = ast_parent(p))
   {
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* current_def = typeparam_resolve(type, scope, strtab);
-
-      if((current_def != NULL) && (ast_id(current_def) == TK_TYPEPARAM) &&
-        (ast_data(current_def) != NULL) &&
-        ((ast_t*)ast_data(current_def) != current_def))
-      {
-        ast_t* tpref_dup = ast_dup(type);
-        ast_t* constraint;
-
-        // The narrowed constraint describes the type argument. The value
-        // has had the reference's recorded changes since, so they apply to
-        // the constraint too.
-        if(cap_series_empty(type))
-          constraint = ast_dup(ast_childidx(current_def, 1));
-        else
-          constraint = typeparam_apply_series(ast_childidx(current_def, 1),
-            type);
-
-        BUILD(isect, type,
-          NODE(TK_ISECTTYPE,
-            TREE(tpref_dup)
-            TREE(constraint)));
-
-        ast_replace(astp, isect);
-      }
-      return;
-    }
-
-    case TK_NOMINAL:
-    case TK_TYPEALIASREF:
-      break;
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
-        embed_narrowing(&p, scope, strtab);
-      break;
-    }
-
-    case TK_ARROW:
-    {
-      ast_t* left = ast_child(type);
-      ast_t* right = ast_sibling(left);
-
-      embed_narrowing(&left, scope, strtab);
-      embed_narrowing(&right, scope, strtab);
-      break;
-    }
-
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-    case TK_THISTYPE:
-      break;
-
-    default:
-      break;
+    if((ast_id(p) == TK_IFTYPE) && (child == ast_childidx(p, 2)))
+      return p;
   }
+
+  return NULL;
 }
 
-ast_t* typeparam_embed_narrowing(pass_opt_t* opt, ast_t* type, ast_t* scope)
+bool typeparam_names_enclosing_narrowing(ast_t* type, ast_t* at)
 {
-  if(opt->check.frame->iftype_body == NULL)
-    return type;
+  for(ast_t* p = typeparam_then_iftype(at, NULL); p != NULL;
+    p = typeparam_then_iftype(p, NULL))
+  {
+    if(names_narrowing_of(type, p))
+      return true;
+  }
 
-  type = ast_dup(type);
-  embed_narrowing(&type, scope, opt->strtab);
-  return type;
+  return false;
+}
+
+ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at)
+{
+  ast_t* r = ast_dup(type);
+
+  for(ast_t* p = typeparam_then_iftype(at, NULL); p != NULL;
+    p = typeparam_then_iftype(p, NULL))
+    narrowings_to_parents(&r, p);
+
+  return r;
+}
+
+static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
+  bool top, bool provide);
+
+ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
+  ast_t* scope)
+{
+  ast_t* current = typeparam_current(opt, type, scope);
+  ast_t* r = write_for_literal(opt, current, scope, true, true);
+
+  if(current != type)
+    ast_free_unattached(current);
+
+  return r;
+}
+
+ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
+  ast_t* scope, bool top)
+{
+  return write_for_literal(opt, type, scope, top, false);
+}
+
+static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
+  bool top, bool provide)
+{
+  ast_t* r = ast_dup(type);
+
+  for(ast_t* p = typeparam_then_iftype(scope, NULL); p != NULL;
+    p = typeparam_then_iftype(p, NULL))
+  {
+    ast_t* outer = write_outside_from(r, p, top, provide, opt);
+    ast_free_unattached(r);
+
+    if(outer == NULL)
+      return NULL;
+
+    r = outer;
+  }
+
+  return r;
 }
 
 bool type_mentions_typeparam(ast_t* type)
@@ -1406,3 +1907,68 @@ bool type_mentions_typeparam(ast_t* type)
 
   return false;
 }
+
+#ifndef PONY_NDEBUG
+static void check_narrowings_in_scope(ast_t* type, ast_t* node,
+  pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* origin = typeparam_origin((ast_t*)ast_data(type));
+    ast_t* scope = NULL;
+
+    if(origin != NULL)
+    {
+      if(ast_id(origin) == TK_IFTYPE)
+      {
+        scope = ast_childidx(origin, 2);
+      } else {
+        // A guard selects the method, so its narrowing holds in the
+        // method's signature as well as its body.
+        scope = origin;
+
+        while((scope != NULL) && !is_method(scope))
+          scope = ast_parent(scope);
+      }
+    }
+
+    if(scope != NULL)
+    {
+      ast_t* p = node;
+
+      while((p != NULL) && (p != scope))
+        p = ast_parent(p);
+
+      if(p == NULL)
+      {
+        fprintf(stderr,
+          "%s:" __zu ":" __zu ": the type %s names a narrowing outside "
+          "the scope where it holds\n",
+          ast_source(node)->file, ast_line(node), ast_pos(node),
+          ast_print_type(ast_type(node), opt->strtab));
+        pony_assert(0);
+      }
+    }
+  }
+
+  // A function type's parameters hold their default arguments, which are
+  // code that is checked where it is written, not a type.
+  if(ast_id(type) == TK_PARAM)
+  {
+    check_narrowings_in_scope(ast_childidx(type, 1), node, opt);
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    check_narrowings_in_scope(child, node, opt);
+}
+
+void typeparam_check_narrowings_in_scope(ast_t* ast, pass_opt_t* opt)
+{
+  ast_t* type = ast_type(ast);
+
+  if(type != NULL)
+    check_narrowings_in_scope(type, ast, opt);
+}
+#endif

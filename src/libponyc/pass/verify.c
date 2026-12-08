@@ -1125,6 +1125,13 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
   ast_t* ast = *astp;
   bool r = true;
 
+#ifndef PONY_NDEBUG
+  // A copy that verify only records flags for, such as a default argument
+  // copied into a call, is checked where it is written.
+  if(!options->verify_flags_only)
+    typeparam_check_narrowings_in_scope(ast, options);
+#endif
+
   // Each case records whether the node can raise an error or send a message
   // before any check that can fail: verify_assign, verify_is, verify_try and
   // the verify_*_call functions say so where they set the flags. When verify

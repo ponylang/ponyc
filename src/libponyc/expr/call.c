@@ -18,6 +18,7 @@
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/safeto.h"
+#include "../type/typeparam.h"
 #include "../type/sanitise.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -441,7 +442,8 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
       return false;
     }
     else if(!is_subtype(arg_type, wp_type, &info, opt) &&
-      (!is_bare || (!void_star_param(wp_type, arg_type))))
+      (!is_bare || (!void_star_param(wp_type, arg_type))) &&
+      !iftype_retype_to_fit(opt, arg, wp_type, &info))
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, arg, "argument not assignable to parameter");
@@ -1438,12 +1440,20 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // a clean one.
       AST_GET_CHILDREN(target_param, p_id, p_type, p_default);
 
+      // The lambda's class is defined outside the iftypes around the partial
+      // application, so the parameter's type is written without their
+      // narrowings. The lambda passes the argument straight to the method,
+      // whose parameter types come from the captured receiver's type
+      // arguments, and those are written the same way.
+      ast_t* p_written = typeparam_write_parents_leaving(p_type, ast);
+
       // Parameter: `b: B = b_default`
       BUILD(lambda_param, target_param,
         NODE(TK_PARAM,
           TREE(p_id)
-          TREE(sanitise_type(p_type, opt))
+          TREE(sanitise_type(p_written, opt))
           TREE(p_default)));
+      ast_free_unattached(p_written);
 
       // ISSUE-2480: the default argument was already typed at the method
       // definition and is a self-contained expression. Mark it PRESERVE so it
@@ -1476,11 +1486,26 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // Like `a` in example above.
       // Capture: `a = foo`
       ast_take(given_arg);
+
+      // Inside an iftype, the captured value is passed straight to the
+      // method, so it is captured with the parameter's type, written without
+      // the iftypes' narrowings like the lambda's own parameters.
+      ast_t* p_type = ast_childidx(target_param, 1);
+      ast_t* c_type = typeparam_names_enclosing_narrowing(p_type, ast) ?
+        typeparam_write_parents_leaving(p_type, ast) : NULL;
+
       BUILD(capture, given_arg,
         NODE(TK_LAMBDACAPTURE,
           ID(target_p_name)
           NONE
           TREE(given_arg)));
+
+      if(c_type != NULL)
+      {
+        ast_t* c_none = ast_childidx(capture, 1);
+        ast_replace(&c_none, sanitise_type(c_type, opt));
+        ast_free_unattached(c_type);
+      }
 
       ast_append(captures, capture);
 
@@ -1510,6 +1535,8 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     call_receiver = qualified;
   }
 
+  ast_t* result_written = typeparam_write_parents_leaving(result, ast);
+
   REPLACE(astp,
     NODE((bare ? TK_BARELAMBDA : TK_LAMBDA),
       NODE(apply_cap)
@@ -1517,7 +1544,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       NONE  // Lambda type params.
       TREE(lambda_params)
       TREE(captures)
-      TREE(sanitise_type(result, opt))
+      TREE(sanitise_type(result_written, opt))
       NODE(can_error)
       NODE(TK_SEQ,
         NODE(TK_CALL,
@@ -1526,6 +1553,8 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
           NONE  // Named args.
           NODE(can_error)))
       NONE)); // Lambda reference capability.
+
+  ast_free_unattached(result_written);
 
   // Need to preserve various lambda children.
   ast_setflag(ast_childidx(*astp, 2), AST_FLAG_PRESERVE); // Type params.

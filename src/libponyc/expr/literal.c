@@ -8,6 +8,7 @@
 #include "../type/reify.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "control.h"
 #include "../ast/token.h"
 #include "../ast/stringtab.h"
 #include "ponyassert.h"
@@ -685,6 +686,19 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
 
     ast_t* prev_block = block_type;
     ast_t* branch_type = ast_type(branch);
+
+    // A branch's value can leave the then branches of iftypes on its way to
+    // the control structure, so its type is written without their
+    // narrowings.
+    branch_type = iftype_write_leaving(opt, branch_type, branch, literal_expr,
+      branch, literal_expr, report_errors);
+
+    if(branch_type == NULL)
+    {
+      ast_free_unattached(block_type);
+      return false;
+    }
+
     block_type = type_union(opt, prev_block, branch_type);
 
     // type_union may return prev_block, branch_type, or a freshly-built
@@ -856,65 +870,6 @@ bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* opt)
 }
 
 
-// Whether every type a type parameter's own constraint allows is a numeric
-// machine word, so a literal typed as the parameter has a numeric type in
-// every instantiation.
-static bool param_only_numeric(ast_t* constraint)
-{
-  switch(ast_id(constraint))
-  {
-    case TK_UNIONTYPE:
-      for(ast_t* c = ast_child(constraint); c != NULL; c = ast_sibling(c))
-      {
-        if(!param_only_numeric(c))
-          return false;
-      }
-      return true;
-
-    case TK_NOMINAL:
-      return is_machine_word(constraint) && !is_bool(constraint);
-
-    default:
-      return false;
-  }
-}
-
-// A type parameter narrowed by an iftype is narrowed only in that iftype's
-// branch. A literal written outside the branch can keep the narrowing as its
-// type only when every type the parameter allows is numeric, so that the
-// literal has a numeric type in every instantiation. Otherwise replace the
-// narrowing in the type at `astp` with the narrowed constraint.
-static void widen_narrowings(ast_t** astp)
-{
-  ast_t* ast = *astp;
-
-  if(ast_id(ast) == TK_TYPEPARAMREF)
-  {
-    ast_t* def = (ast_t*)ast_data(ast);
-
-    if(typeparam_origin(def) != NULL)
-    {
-      if(param_only_numeric(ast_childidx(typeparam_root(def), 1)))
-        return;
-
-      ast_t* constraint = typeparam_constraint(ast);
-
-      if(constraint != NULL)
-      {
-        ast_replace(astp, ast_dup(constraint));
-        return;
-      }
-    }
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    ast_t* c = child;
-    widen_narrowings(&c);
-    child = c;
-  }
-}
-
 // Unify all the branches of the given AST to the same type
 static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
 {
@@ -935,18 +890,6 @@ static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
     // Type has a non-literal element, coerce literals to that
     lit_chain_t chain;
     chain_init_head(&chain);
-
-    // The non-literal branches of an iftype can have types narrowed by the
-    // iftype, which the literal branches are outside of.
-    if(ast_id(ast) == TK_IFTYPE_SET)
-    {
-      ast_t* widened = ast_dup(non_literal);
-      widen_narrowings(&widened);
-      bool ok = coerce_literal_to_type(&ast, widened, &chain, opt,
-        report_errors);
-      ast_free_unattached(widened);
-      return ok;
-    }
 
     return coerce_literal_to_type(&ast, non_literal, &chain, opt,
       report_errors);
