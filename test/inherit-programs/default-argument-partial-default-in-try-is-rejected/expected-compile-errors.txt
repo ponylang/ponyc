@@ -1,0 +1,1 @@
+main.pony:10:26: the default argument for 'x' can raise an error inside this try, and no '?' marks it; pass 'x' explicitly
