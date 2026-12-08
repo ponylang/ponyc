@@ -448,6 +448,16 @@ actor Main
 
 A `let` is a capture only when it is the whole pattern, an element of a tuple pattern, or alone in parentheses. A `let` in a sequence with other expressions declares a local, as it does in any other expression.
 
+#### `match` and `as` test runtime type descriptors, never capabilities
+
+Except for `struct` types and bare types (see [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor)), values carry a runtime type descriptor. For nominal generics, that descriptor includes the type arguments, their capabilities, and their ephemerality. For tuples, it includes the arity and the descriptors of elements that have one (`struct` and bare elements carry no runtime type descriptor). Values never carry the reference's own capability or ephemerality at runtime. `match` and `as` test runtime type descriptors, trait or interface membership, and tuple structure, never the reference's capability or ephemerality. For example, `Array[String ref]` and `Array[String val]` are distinct at runtime, while `String ref` and `String val` are not.
+
+`expr as T` tests `expr`'s runtime type against `T` and raises an error on mismatch (see [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written)). When a tuple target matches, `expr as T` recursively drops `_` elements (and inner tuples with no remaining elements) from its result. If that leaves a one-element tuple, `expr as T` unwraps it to that element's type. Pony rejects an `as` target when no element remains overall (including bare `_`). On match, `expr as T` preserves `T`'s (or each remaining element's) capability, `^`, and `!`.
+
+#### Static `match` exhaustiveness comes from unguarded type-covering cases
+
+A `match` is statically exhaustive when its qualifying unguarded cases cover the operand's static type. Qualifying patterns are captures (including `let _: T`), `_` tuple elements, `true` and `false` literals, qualifying `primitive` value patterns, and tuples of those. Together, `true` and `false` cover `Bool`. A `primitive` value pattern qualifies only if the `primitive` is not `Bool`, an integer primitive, or a floating-point primitive. Every applicable definition of that `primitive`'s `eq()` (its base `eq()` method, when applicable, and every applicable `iftype` specialization of `eq()`) must accept that `primitive` type and have the body `this is <param>` (comparing `this` with its parameter). A qualifying `primitive` value pattern covers that `primitive` at every capability that `eq()` accepts. When a `match` is statically exhaustive, Pony rejects any case after the shortest covering prefix and any `else` clause.
+
 ### Subtyping and method lookup
 
 #### A call is typed by the receiver's static type
@@ -2021,4 +2031,97 @@ actor Main
     env.out.print(w.id().string())
     // Compile error: Worker tag is not a subtype of Worker val:
     // w.read_val()
+```
+
+### Matching and casting
+
+#### Pony proves capability and ephemerality safety statically in `match` and `as`
+
+Because runtime checks never test a reference's capability or ephemerality, Pony proves capability and ephemerality safety statically across every runtime-matching alternative of the operand's static type.
+
+Two capabilities are *pairwise alias-compatible* when two distinct references in the same actor can safely have those capabilities for the same object or shared object graph. After Pony resolves any alias modifier (`!`) and strips any ephemeral modifier (`^`), the pairwise alias-incompatible concrete capability pairs are `iso` with `iso`, `trn`, `ref`, `val`, or `box`; `trn` with `trn`, `ref`, or `val`; and `ref` with `val`. (Unlike intersection capability compatibility on one reference, `iso` with `iso` and `trn` with `trn` are pairwise alias-incompatible.)
+
+Pony enforces three static rules across every valid instantiation of enclosing type parameters (within their constraints and any enclosing `iftype` bounds) and `this`. For each instantiation, Pony first expands type aliases, distributes unions over intersections and tuples, and resolves viewpoints and alias modifiers (`!`). In each instantiation, every occurrence of the same type parameter takes the same type, and every occurrence of `this` takes the same capability.
+
+For any operand alternative `A` that is an intersection with no tuple member, `A` has the narrowest capability across its members and is ephemeral when any member is `iso^` or `trn^`. For a tuple or an intersection containing a tuple member, each element position has the narrowest capability across its aligned members and is ephemeral when any aligned member is `iso^` or `trn^`. A *mixed operand intersection* is an operand intersection (at top level or at a matching tuple position, after distributing unions over intersections and tuples) that contains both a tuple member and one or more empty-interface members. When a non-tuple empty interface matches a tuple — whether on the operand side (standalone or inside a mixed operand intersection) or on the pattern or target side — its capability and ephemerality apply recursively to every element position of that tuple.
+
+- **Capabilities and ephemerality of `match` captures and `eq()` parameters**:
+  - A `match` capture or value-pattern `eq()` parameter type `P` cannot produce ephemeral `iso^` or `trn^` outside type arguments. This applies whether `iso^` or `trn^` appears directly or inside a tuple element, union or intersection member, or viewpoint-adapted component. At a generic definition, Pony tests `P` across all valid instantiations in which every enclosing type parameter takes a type with no ephemeral `iso^` or `trn^` component outside type arguments, except where that parameter's constraints or enclosing `iftype` bounds require one. Pony rejects `P` if `P` produces `iso^` or `trn^` outside type arguments under any such instantiation. At an instantiation (including inside another generic), Pony substitutes the type arguments into `P` and applies the same test under any remaining enclosing type parameters. Pony therefore rejects top-level `iso^` or `trn^`, ephemeral components in tuples, unions, intersections, or viewpoints, and type parameters or substituted type arguments (such as `B^` or `iftype`-constrained `B`) that produce `iso^` or `trn^` outside type arguments.
+  - For each valid instantiation that satisfies the ephemeral rule above, Pony checks each runtime-matching operand alternative `A` and each concrete runtime type `R` that matches both `A` and `P` under the runtime type check (ignoring only each reference's own capability and ephemerality). Applying `A`'s capability and ephemerality to `R` (elementwise when `R` is a tuple) must yield a type that is both a subtype of `P` and assignable to a `let` binding or parameter of type `P`. Under those rules, `A` must be ephemeral whenever the capture or parameter capability changes on aliasing, or when the `match` converts `iso` or `trn` to a capability that requires `iso^` or `trn^`.
+- **Cross-case fallthrough on ephemeral operands**:
+  - An earlier `match` case `C1` can expose an ephemeral (`iso^` or `trn^`) operand or tuple element and still fall through to a later case `C2`.
+  - Pony checks static pattern reachability for a concrete runtime value `v` (of a runtime-matching operand alternative) without evaluating guards or non-qualifying value-pattern expressions:
+    - **Reaching a case's guard or body**: `v` can reach a case's guard or body when `v` matches that case's full pattern. For full patterns, Pony distinguishes `true` from `false`, distinct runtime types, and qualifying `primitive` patterns from other types.
+    - **Reaching a value pattern `V` at position `p`**: `v` can reach `V` when `v` passes three checks. First, `v` must match the tuple structure and arity of every enclosing tuple of `p`. Second, `v` must match every pattern element strictly before `p` in left-to-right order (distinguishing `true` from `false`, distinct runtime types, and qualifying `primitive` patterns from other types). Third, `v` must match `V`'s `eq()` parameter runtime type at `p` (ignoring only each reference's own capability and ephemerality, without distinguishing `true` from `false` or narrowing a wider `eq()` parameter type to a `primitive`). Pony treats pattern elements strictly after `p` as unchecked (`_`).
+  - An exposing point `E` in `C1` is `C1`'s guard when that guard references a capture from an ephemeral operand or tuple element. `E` can also be a value pattern `V1` at position `p1` in `C1` that passes an ephemeral operand or tuple element to `V1`'s `eq()` parameter, or whose expression references an earlier capture from an ephemeral operand or tuple element.
+  - When `E` is `C1`'s guard, `C1` can always fall through after `E`. When `E` is `V1` at `p1`, `C1` can fall through on `v` if `C1` has a guard, if `V1` or any pattern element strictly after `p1` (at any nesting depth) is a non-qualifying value pattern, or if `v` does not match `C1`'s full pattern. For example, `v` fails to match `C1`'s full pattern when `v` has the opposite `Bool` value at `p1`, fails a qualifying `primitive`'s identity check at `p1` (when `eq()` accepts a wider type), or fails any check strictly after `p1`.
+  - A use point `U` in a later case `C2` is `C2`'s guard, `C2`'s body, or a value pattern `V2` at position `p2` in `C2`. `C2`'s guard or body uses every capability `C2` captures or passes to `eq()`. `V2` uses every capability `V2` passes to `eq()` or references through earlier captures in `C2`.
+  - When some `v` can reach `E` in `C1`, fall through `C1`, and reach `U` in `C2`, every capability that `E` passes to `eq()` or references through a capture from an ephemeral operand or tuple element must be pairwise alias-compatible with every capability that `U` uses from that same ephemeral operand or tuple element. Pony checks pairwise alias compatibility whether those capabilities come directly, through an enclosing tuple or empty interface, or through an extracted element. For a mixed operand intersection whose empty-interface members have narrowest capability `iso^` or `trn^`, if the non-empty-interface members alone do not satisfy both `E` and `U` at that intersection, Pony checks pairwise alias compatibility across all positions of that intersection as if those positions came from one ephemeral empty-interface operand.
+- **Capability and ephemerality preservation in `expr as T`**: For every runtime-matching operand alternative `A` of `expr` and every concrete runtime type `R` that matches both `A` and `T` under the runtime type check (ignoring only each reference's own capability and ephemerality), applying `A`'s capability and ephemerality to `R` (elementwise when `R` is a tuple) must yield a subtype of `T`. Under that rule, `A` must be ephemeral whenever `T` is ephemeral, or when the `as` cast converts `iso` or `trn` to a capability that requires `iso^` or `trn^`. When the operand's runtime-matching alternatives already satisfy `T`'s capability and ephemerality under every valid instantiation and viewpoint (including when a matching alternative and `T` become ephemeral together), `expr as T` requires no `consume`.
+
+This follows from [`match` and `as` test runtime type descriptors, never capabilities](#match-and-as-test-runtime-type-descriptors-never-capabilities), [Static `match` exhaustiveness comes from unguarded type-covering cases](#static-match-exhaustiveness-comes-from-unguarded-type-covering-cases), [Tuple elements keep their own subtyping rules](#tuple-elements-keep-their-own-subtyping-rules), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order), [A value pattern is an expression](#a-value-pattern-is-an-expression), [An intersection type cannot contain incompatible capabilities](#an-intersection-type-cannot-contain-incompatible-capabilities), [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). Because `match` and `as` test runtime type descriptors without testing capabilities, Pony must prove capability and ephemerality safety statically across every runtime-matching alternative after expanding transparent type aliases and resolving intersection and tuple capabilities elementwise. Because `match` captures bind `let` locals and value patterns pass operands to `eq()` parameters (whereas `expr as T` preserves `T`'s ephemerality), captures and `eq()` parameters forbid ephemeral `iso^` and `trn^` and require assignability and aliasing safety. Because `match` tests cases top-to-bottom and tuple elements left-to-right without evaluating guards or non-qualifying value patterns statically, static reachability (using the same distinctions as static exhaustiveness) determines when an earlier case can expose an ephemeral operand and fall through to a later case. Checking capabilities against only one alternative of a union, or skipping instantiation or viewpoint checks, would violate type and memory safety by creating invalid mutable or `val` aliases. Ignoring static cross-case fallthrough on ephemeral operands, or skipping aliasing or ephemerality checks on `match` captures, `eq()` parameters, or `as` targets, would likewise violate type and memory safety by duplicating `iso` or `trn` references or creating incompatible aliases.
+
+In the example below, `cast_ref` needs no `consume` and `take_val` consumes `s` so `String iso^` converts safely to `String val`. Matching non-ephemeral `s` against `String val`, or exposing `consume s` as `String box` in a guarded case before capturing `String iso` in a later case, is a compile error:
+
+```pony
+primitive MatchAsExample
+  fun cast_ref(x: (String ref | None)): String ref ? =>
+    x as String ref
+
+  fun take_val(s: String iso): String val =>
+    match consume s
+    | let v: String val => v
+    end
+
+  // Compile error: non-ephemeral `String iso` cannot bind to `String val`:
+  // fun bad_alias(s: String iso): String val =>
+  //   match s | let v: String val => v else "" end
+
+  // Compile error: `box` exposed in the guarded case is pairwise alias-incompatible with `iso`:
+  // fun bad_fallthrough(s: String iso): String iso^ =>
+  //   match consume s
+  //   | let a: String box if a.size() > 0 => recover String end
+  //   | let b: String iso => consume b
+  //   end
+```
+
+#### Extracting a tuple from an empty interface excludes opaque `tag` and requires element safety and pairwise alias compatibility
+
+Pony applies empty-interface tuple extraction rules to a `match` or `as` across every valid instantiation of enclosing type parameters (within their constraints and any enclosing `iftype` bounds) and `this`. These rules apply whenever a runtime-matching operand alternative (at top level or at a matching tuple position) is an empty interface and the corresponding part of the `match` pattern or `as` target matches a tuple against it. In each instantiation, every occurrence of the same type parameter takes the same type, and every occurrence of `this` takes the same capability.
+
+For every such instantiation, Pony first expands type aliases, distributes unions over intersections and tuples, and resolves viewpoints and alias modifiers (`!`). On the operand side, these rules apply to empty interfaces appearing directly or inside a tuple, union, type alias, viewpoint, or type parameter. They also apply to any operand intersection alternative whose every member is an empty interface under that instantiation. On a pure empty-interface operand intersection, Pony uses the narrowest capability and ephemerality across its members (for example, `tag` only when every member is `tag`, `val` for `(E1 val & E2 box)`, and `iso^` when any member is `iso^`). On a mixed operand intersection whose empty-interface members have narrowest capability `iso`, `iso^`, `trn`, or `trn^`, Pony also applies the pairwise alias compatibility rule below whenever the non-empty-interface members alone do not satisfy the corresponding part of the pattern or target under [Pony proves capability and ephemerality safety statically in `match` and `as`](#pony-proves-capability-and-ephemerality-safety-statically-in-match-and-as).
+
+On the pattern or target side, these rules apply to tuple patterns, tuple types (in captures, `as` targets, or value-pattern `eq()` parameters), and type parameters that can take a tuple type argument, whether directly or inside a tuple, union, intersection, type alias, or viewpoint. Each value pattern contributes its `eq()` parameter type (including all leaf elements when that parameter type is a tuple or a type parameter bound to a tuple), not the value-pattern expression's own type. For a union on the pattern or target side, Pony applies these rules to a matching operand alternative only when that alternative is not already a subtype of (and, for a `match` capture or value-pattern `eq()` parameter, assignable to) a non-tuple member of that union.
+
+Pony enforces three rules:
+
+- **Opaque `tag` exclusion**: Pony rejects any matching instantiation where the operand empty interface's capability is `tag`. A `tag` reference is opaque, and garbage collection does not trace fields or tuple elements through it, so reading tuple elements through `tag` risks use-after-free.
+- **Element capability safety**: Under every matching instantiation, Pony checks every leaf element other than untyped `_` across all nesting depths, including `let _: T` captures and value-pattern `eq()` parameter leaves. For each such leaf, the operand empty interface's capability and ephemerality must satisfy the static capability rules in [Pony proves capability and ephemerality safety statically in `match` and `as`](#pony-proves-capability-and-ephemerality-safety-statically-in-match-and-as) against that leaf's type.
+- **Pairwise alias compatibility**: Pony applies this rule whenever the checked empty-interface capability (the operand empty interface's capability, or the narrowest empty-interface capability of a mixed operand intersection) is `iso`, `iso^`, `trn`, or `trn^`:
+  - Pony checks every pair of distinct leaf positions other than untyped `_` across all nesting depths in that matched part of the pattern or target, including `let _: T` captures and value-pattern `eq()` parameter leaves. Every such pair must be pairwise alias-compatible (as defined in [Pony proves capability and ephemerality safety statically in `match` and `as`](#pony-proves-capability-and-ephemerality-safety-statically-in-match-and-as)).
+  - Pony checks pairwise alias compatibility across every matching instantiation, viewpoint, and union alternative (including repeated or mixed type parameters).
+  - For an intersection on the pattern or target side, Pony aligns positions across every member that can match a tuple (including tuple types, type parameters, and empty interfaces). Every pair of distinct leaf positions other than untyped `_` across all aligned members must be pairwise alias-compatible.
+  - When a matching instantiation binds a pattern-side or target-side type parameter `T` to a tuple (whether `T` appears directly or inside a compound type, type alias, viewpoint, or `eq()` parameter), Pony treats `T`'s leaf elements (after any viewpoint adaptation) as distinct leaf positions. Pony checks those leaf positions for pairwise alias compatibility both internally and against every other distinct leaf position other than untyped `_` in that matched part of the pattern or target. When the instantiation binds `T` to a non-tuple type, Pony treats `T` as a single leaf position and checks it against sibling leaf positions.
+
+This follows from [`match` and `as` test runtime type descriptors, never capabilities](#match-and-as-test-runtime-type-descriptors-never-capabilities), [Tuple elements keep their own subtyping rules](#tuple-elements-keep-their-own-subtyping-rules), [An intersection type cannot contain incompatible capabilities](#an-intersection-type-cannot-contain-incompatible-capabilities), [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body), [Pony proves capability and ephemerality safety statically in `match` and `as`](#pony-proves-capability-and-ephemerality-safety-statically-in-match-and-as), and type safety, memory safety, and no crashes in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). Because a tuple subtypes an empty interface when every element subtypes that interface with the same capability, an empty-interface operand guarantees each element satisfies that capability individually (after expanding type aliases and resolving intersection capabilities), not that distinct elements are unaliased. Because runtime checks never test capabilities, Pony must check element capability safety statically; because `iso` and `trn` empty interfaces can wrap aliased elements, Pony must enforce pairwise alias compatibility; and because `tag` is opaque to garbage collection, Pony cannot read tuple elements through `tag`. Reading tuple elements from an opaque `tag` reference violates memory safety and can crash by dereferencing garbage-collected elements. Skipping element capability checks upgrades or converts tuple elements (such as `tag` or `box` to `ref`, or `val` to `ref`), violating type and memory safety. Skipping pairwise alias compatibility checks splits an aliased object or shared object graph inside `Any iso` or `Any trn` into incompatible aliases such as `(String iso, String iso)` or `(String ref, String val)`, violating type and memory safety.
+
+In the example below, `extract_val` safely extracts two `String val` elements from `Any val`. Extracting a tuple from `Any tag`, upgrading `Any box` to `String ref`, or splitting `Any iso^` into `(String iso, String iso)` is a compile error:
+
+```pony
+primitive EmptyInterfaceTupleExample
+  fun extract_val(x: Any val): String val =>
+    match x
+    | (let a: String val, let b: String val) => a + b
+    else
+      ""
+    end
+
+  // Compile error: opaque `Any tag` cannot match a tuple:
+  // fun bad_tag(x: Any tag) => match x | (let a: String tag, let b: String tag) => None end
+
+  // Compile error: `Any box` cannot provide `String ref`:
+  // fun bad_elem(x: Any box) => match x | (let a: String ref, let b: String box) => None end
+
+  // Compile error: `(String iso, String iso)` is pairwise alias-incompatible:
+  // fun bad_iso(x: Any iso) => match consume x | (let a: String iso, let b: String iso) => None end
 ```
