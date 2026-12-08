@@ -944,6 +944,47 @@ actor Main
     let ys = P.id(xs)
 ```
 
+### Identity
+
+#### `is`, `isnt`, and `digestof` depend on the runtime value, never on static type
+
+`a is b` returns `true` if `a` and `b` are the same value and `false` otherwise. `a isnt b` returns `not (a is b)`. `digestof x` takes any expression (see [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type)) and returns an unspecified `USize` digest. For any given object, `digestof` returns the same `USize` throughout that object's lifetime within one program run. When `a is b` is `true`, `digestof a == digestof b` must also be `true`. When `a isnt b` is `true`, `digestof a` and `digestof b` may still be equal. `HashIs`, `MapIs`, and `SetIs` in `collections` rely on this consistency because they hash keys with `digestof` and compare keys with `is`.
+
+`is`, `isnt`, and `digestof` work on `tag` references. They do not read object fields or consume `iso` values. Except when typing a bare type as `Pointer[None]` (see [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor)), typing a value as a different static type never changes the result of `is`, `isnt`, or `digestof`. This rule covers reference capability supertypes, type aliases, traits, interfaces, unions, intersections, type parameters, and tuples whose elements have any of those static types.
+
+Identity depends on the kind of runtime value:
+
+- **Classes (standalone and embedded), actors, and `struct` types other than `Pointer` and `NullablePointer`**: Except for distinct zero-sized embedded `struct` fields noted below, `a is b` returns `true` if and only if `a` and `b` refer to the same constructed instance. Compiler optimizations (such as stack allocation) must not change `is` or `isnt` results. When `a is b` is `true`, `digestof a == digestof b` must remain `true` after those optimizations. Pony does not specify whether equal `String` literals, or constant `val` `Array` literals with equal contents, share an instance across separate occurrences or evaluations. Pony does not currently specify whether `a is b` returns `true` for distinct zero-sized embedded `struct` fields `a` and `b` of the same concrete type. For any such fields `a` and `b`, `a is a` still returns `true`, and when `a is b` is `true`, `digestof a == digestof b` still holds.
+- **`Bool` and integer primitives**: `a is b` returns `true` if and only if `a` and `b` have the same concrete type and the same value. For example, when two bindings have a shared supertype such as `Any val` or `(U32 | U64)` and hold `U32(0)` and `U64(0)`, `is` returns `false` and `isnt` returns `true` (see the example below).
+- **Floating-point primitives (`F32`, `F64`)**: `a is b` returns `true` only when `a` and `b` have the same concrete type. For values of the same concrete type, `a is b` returns `true` for equal non-`NaN` values other than `+0.0` with `-0.0` (including `+0.0` with `+0.0`, `-0.0` with `-0.0`, and matching infinities). It returns `false` for unequal non-`NaN` values and for any `NaN` with any non-`NaN` value. Pony does not currently specify the result of `a is b` for `+0.0` with `-0.0`, or when both `a` and `b` are `NaN` (including comparing a `NaN` value with itself, and whether the bit patterns match or differ). For every `F32` or `F64` value (including `+0.0`, `-0.0`, and `NaN`), `is`, `isnt`, and `digestof` must still return the same result under every static type. When `a is b` is `true`, `digestof a == digestof b` must also be `true`.
+- **Other primitives**: Each of these concrete primitive types has one instance, so `a is b` returns `true` if and only if `a` and `b` have the same concrete type. Outer reference capability does not change concrete type identity. Distinct type arguments (including type-argument capabilities) produce distinct concrete types. These primitives include object literals and regular lambdas with no declared or captured fields, no behaviours, and no written or inferred mutating capability (`ref`, `trn`, or `iso`).
+- **Tuples**: `a is b` returns `true` if and only if `a` and `b` have the same arity and `is` returns `true` for every pair of corresponding elements.
+- **Bare types (bare lambdas and bare lambda types)**: `a is b` returns `true` if and only if `a` and `b` refer to the same function address.
+- **Pointers (`Pointer`, `NullablePointer`)**: `a is b` returns `true` if and only if `a` and `b` have the same concrete pointer type and hold the same raw address. Outer reference capability does not change concrete pointer type identity. Distinct type arguments (including type-argument capabilities) produce distinct concrete types (for example, `Pointer[String val] ref` and `Pointer[String val] tag` have the same concrete pointer type, while `Pointer[String val]` and `Pointer[String ref]` do not).
+
+`a is b` returns `false` when `a` and `b` have distinct concrete primitive types, or belong to different kinds of runtime values (classes, actors, `struct` types other than `Pointer` and `NullablePointer`, primitives, tuples, bare types, and pointers). In particular, for a bare type and a `Pointer[None]`, `is` returns `false` and `isnt` returns `true`. The compiler may reject `is` or `isnt` comparisons whose result is statically fixed (see [The compiler may reject constructs that have no effect or cannot succeed](#the-compiler-may-reject-constructs-that-have-no-effect-or-cannot-succeed)).
+
+The example below prints "true", "false", "true", "false", "true". `a is a` returns `true`. `a is b` returns `false` because `a` and `b` are distinct `Cell(1)` instances. `None` has one instance. `u32 is u64` returns `false` even though both `u32` and `u64` have static type `Any val`. `digestof u32` and `digestof n` return the same value:
+
+```pony
+class Cell
+  let v: U64
+  new create(v': U64) => v = v'
+
+actor Main
+  new create(env: Env) =>
+    let a = Cell(1)
+    let b = Cell(1)
+    env.out.print((a is a).string()) // true
+    env.out.print((a is b).string()) // false
+    env.out.print((None is None).string()) // true
+    let n: U32 = 0
+    let u32: Any val = n
+    let u64: Any val = U64(0)
+    env.out.print((u32 is u64).string()) // false
+    env.out.print(((digestof u32) == (digestof n)).string()) // true
+```
+
 ## Implications
 
 An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
@@ -954,13 +995,13 @@ An implication describes a consequence of one or more language design principles
 
 An object literal written once in a trait's code is one type in every type that provides the trait. The same holds for a lambda, which is written as an object literal.
 
-This follows from two principles. By [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), a trait's code means the same thing in every type that provides the trait as it does in the trait. By the [Object literals principle](#substitution-of-a-named-equivalent), an object literal can be swapped for the named class it stands for, and a named class declared once is one type.
+This follows from two principles. By [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), a trait's code means the same thing in every type that provides the trait as it does in the trait. By the [Object literals principle](#substitution-of-a-named-equivalent), you can swap an object literal for the named type it stands for, and a named type declared once is one type.
 
-When an object literal in a generic trait's code mentions the trait's type parameter, it is one type for each type argument: every type that provides the trait with the same type argument uses the same type. This follows from the same two principles. By the Object literals principle, the literal can be swapped for the named class it stands for, and that class takes the trait's type parameter as its own. A generic class is one type for each type argument. By [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), the literal means the same in every type that provides the trait with a given type argument.
+When an object literal in a generic trait's code mentions the trait's type parameter, it is one type for each type argument: every type that provides the trait with the same type argument uses the same type. This follows from the same two principles. By the Object literals principle, you can swap the literal for the named type it stands for, and that type takes the trait's type parameter as its own. A generic type is one type for each type argument. By [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), the literal means the same in every type that provides the trait with a given type argument.
 
-`is` checks identity: whether two values are the same object. It doesn't compare types. An object literal that captures nothing has no fields, so it has one object. For it, being one type means `is` is true wherever the code runs. An object literal that captures values makes a new object each time it is evaluated, so `is` is false between two calls even within one type. For it, being one type doesn't show in what the program does.
+An object literal or regular lambda with no declared or captured fields, no behaviours, and no written or inferred mutating capability (`ref`, `trn`, or `iso`) is a primitive. By the [Identity principle](#is-isnt-and-digestof-depend-on-the-runtime-value-never-on-static-type), each concrete primitive type other than `Bool`, integer primitives, and floating-point primitives has one instance, so being one type means `is` returns `true` wherever the code runs. Evaluating any other object literal or regular lambda allocates a new instance each time, so `is` returns `false` between two calls even within one type. For such a literal, being one type does not affect what the program does.
 
-This prints "true". Both calls evaluate the object literal written once in `T`, so they give the same object:
+This prints "true". Both calls evaluate the object literal written once in `T`, so they return the same instance:
 
 ```pony
 trait T
@@ -1076,7 +1117,7 @@ actor Main
 
 A struct that provides a trait can take a default method whose body uses `this` only as the receiver of a call, or compares it with `is`, `isnt`, or `digestof`. The value of a chain on `this`, such as `this.>g()`, counts as `this`. A local bound to `this`, `let` or `var`, holds the struct as a value of the trait's type, so binding `this` to a local is a use the struct can't make. A body that uses `this` any other way can't be taken by a struct: one that returns it, stores it, passes it as an argument, or partially applies a method on it (`this~g()`). The struct has to define that method itself.
 
-This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), [A local method declaration overrides inherited default bodies](#a-local-method-declaration-overrides-inherited-default-bodies), the [`let` and `var` principle](#let-and-var-locals-differ-only-in-rebinding), and [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor). A trait's code means the same thing in every type that provides the trait as it does in the trait, where `this` is a value of the trait's type. A struct is not a subtype of the traits it provides, so a struct value can't be a value of the trait's type. Defining the method locally on the struct discards the trait's default body instead of inheriting it. A local bound to `this` is a value of the trait's type: a `var` has to be, since it can be assigned any value of the trait, and by the `let` and `var` principle a `let` has the same type. Calling a method on `this` or comparing its identity doesn't need it to be one. Every other use does.
+This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), [A local method declaration overrides inherited default bodies](#a-local-method-declaration-overrides-inherited-default-bodies), the [`let` and `var` principle](#let-and-var-locals-differ-only-in-rebinding), [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor), and the [Identity principle](#is-isnt-and-digestof-depend-on-the-runtime-value-never-on-static-type). A trait's code means the same thing in every type that provides the trait as it does in the trait, where `this` is a value of the trait's type. A struct is not a subtype of the traits it provides, so a struct value can't be a value of the trait's type. Defining the method locally on the struct discards the trait's default body instead of inheriting it. A local bound to `this` is a value of the trait's type: a `var` has to be, since it can be assigned any value of the trait, and by the `let` and `var` principle a `let` has the same type. Calling a method on `this` or comparing its identity doesn't need it to be one. Every other use does.
 
 This compiles and prints "n true":
 
@@ -1533,4 +1574,39 @@ class tag GoodClass is Ping
 
 // Compile error: class cannot inherit behaviour `ping`:
 // class tag BadClass is Ping
+```
+
+### Value identity across static types
+
+#### Tuple supertypes, tuple element supertypes, and intersections do not change `is`, `isnt`, or `digestof`
+
+For a tuple typed as a supertype (such as `Any val`) or a tuple with one or more supertype elements (such as `(Any val, U8)`), `is`, `isnt`, and `digestof` return the same result as for the tuple's concrete type. For a value typed as an intersection type (such as `(String & Stringable)` or `(U64 & Any val)`), `is`, `isnt`, and `digestof` also return the same result as for the value's concrete type.
+
+This follows from [`is`, `isnt`, and `digestof` depend on the runtime value, never on static type](#is-isnt-and-digestof-depend-on-the-runtime-value-never-on-static-type). The runtime may box a tuple typed as `Any val`, box a supertype element of `(Any val, U8)`, or box a primitive value such as `U64` typed as an intersection such as `(U64 & Any val)`. A heap-allocated object such as `String` can also have an intersection type such as `(String & Stringable)`. Under every representation and static type, `is` compares the underlying tuple elements or value, and `digestof` computes the same digest. Comparing or hashing the box address of a boxed tuple, boxed element, or boxed primitive would violate the Identity principle above. Treating an intersection type such as `(String & Stringable)` as distinct from the underlying value's concrete type would also violate it. In each case, `is` could return `false` or `digestof` could return a different value depending on static type.
+
+In the example below, the tuple checks compare `t0` (`(U64, U8)`), `t1` (`(Any val, U8)`), and `t2` (`Any val`) with `is` and `digestof`. The string checks compare `(String & Stringable)` against `String` with `is` and `digestof`. The integer checks compare `(U64 & Any val)` against `U64` with `is` and `digestof`. They also compare two `(U64 & Any val)` values with `is`. Every check prints "true":
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let t0: (U64, U8) = (7, 1)
+    let t1: (Any val, U8) = t0
+    let t2: Any val = t0
+    env.out.print((t0 is t1).string())
+    env.out.print((t0 is t2).string())
+    env.out.print((t1 is t2).string())
+    env.out.print(((digestof t0) == (digestof t1)).string())
+    env.out.print(((digestof t0) == (digestof t2)).string())
+
+    let s: String = "a"
+    let ts: (String & Stringable) = s
+    env.out.print((ts is s).string())
+    env.out.print(((digestof ts) == (digestof s)).string())
+
+    let x: (U64 & Any val) = 7
+    let y: (U64 & Any val) = 7
+    let u: U64 = 7
+    env.out.print((x is y).string())
+    env.out.print((x is u).string())
+    env.out.print(((digestof x) == (digestof u)).string())
 ```
