@@ -19,6 +19,15 @@ void ponyint_mpmcq_destroy(mpmcq_t* q)
   (void)q;
 }
 
+bool ponyint_mpmcq_is_empty(mpmcq_t* q)
+{
+  // `back == &front` exactly when the queue is empty: a push moves `back` off
+  // `&front` before it writes `front`, and a consumer sets `back` to `&front`
+  // only when it removes the last element. Acquire orders a consumer's later
+  // reads of the queue after the push that made it non-empty.
+  return atomic_load_explicit(&q->back, memory_order_acquire) == &q->front;
+}
+
 void ponyint_mpmcq_push(mpmcq_t* q, mpmcq_link_t* link)
 {
 #if !defined(PONY_NDEBUG) || defined(PONY_ALWAYS_ASSERT)
@@ -66,10 +75,7 @@ static mpmcq_link_t* mpmcq_try_pop(mpmcq_t* q, bool* retry)
 {
   *retry = false;
 
-  // `back == &front` exactly when the queue is empty: a push moves `back` off
-  // `&front` before it writes `front`, and a consumer sets `back` to `&front`
-  // only when it removes the last element.
-  if(atomic_load_explicit(&q->back, memory_order_acquire) == &q->front)
+  if(ponyint_mpmcq_is_empty(q))
     return NULL;
 
   *retry = true;

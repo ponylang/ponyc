@@ -195,6 +195,24 @@ static pony_actor_t* pop_global(scheduler_t* sched)
 }
 
 /**
+ * Pushes `actor`, and each pinned actor popped after it, onto the pinned
+ * actor thread's queue, popping from the inject queue and then this thread's
+ * own queue. Returns the first actor that is not pinned, or NULL when the
+ * queues run out. Returns `actor` unchanged when it is NULL or not pinned.
+ * The pinned thread's next visit finds a forwarded actor within a tick.
+ */
+static pony_actor_t* forward_pinned(scheduler_t* sched, pony_actor_t* actor)
+{
+  while((actor != NULL) && ponyint_actor_is_pinned(actor))
+  {
+    ponyint_mpmcq_push(&pinned_actor_scheduler->q, &actor->sched_link);
+    actor = pop_global(sched);
+  }
+
+  return actor;
+}
+
+/**
  * Sends a message to the pinned actor thread.
  */
 
@@ -1090,28 +1108,22 @@ static void run(scheduler_t* sched)
     // clear it so it cannot ride into a later passive stretch.
     sched->activate_requested = false;
 
-    // if it's a pinned actor, send it to the pinned_actor_scheduler and get
-    // another actor to process. The pinned thread's own visit finds it
-    // within a tick.
-    while(NULL != actor && ponyint_actor_is_pinned(actor))
-    {
-      ponyint_mpmcq_push(&pinned_actor_scheduler->q, &actor->sched_link);
-      actor = pop_global(sched);
-    }
+    actor = forward_pinned(sched, actor);
 
     while(actor == NULL)
     {
-      // We had an empty queue and no rescheduled actor.
+      // We had an empty queue and no rescheduled actor. Only this thread
+      // pushes onto its own queue, and the last pop found it empty.
+      pony_assert(ponyint_mpmcq_is_empty(&sched->q));
       actor = steal(sched);
 
-      // if it's a pinned actor, send it to the pinned_actor_scheduler and get
-      // another actor to process. The pinned thread's own visit finds
-      // it within a tick.
+      // steal() can return while our own queue still holds actors, and it
+      // can block without popping that queue. So after forwarding a pinned
+      // actor, pop inject and our own queue, and call steal() again only
+      // when both are empty.
       if(NULL != actor && ponyint_actor_is_pinned(actor))
       {
-        ponyint_mpmcq_push(&pinned_actor_scheduler->q, &actor->sched_link);
-        actor = NULL;
-        // try and steal again
+        actor = forward_pinned(sched, actor);
         continue;
       }
 

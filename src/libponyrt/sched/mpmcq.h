@@ -61,6 +61,12 @@ void ponyint_mpmcq_push(mpmcq_t* q, mpmcq_link_t* link);
  */
 mpmcq_link_t* ponyint_mpmcq_pop(mpmcq_t* q);
 
+/** Returns whether the queue was empty when the call read it. Another thread
+ * can push right after, so only a caller that knows no push can be in
+ * progress can rely on the answer.
+ */
+bool ponyint_mpmcq_is_empty(mpmcq_t* q);
+
 PONY_EXTERN_C_END
 
 #endif
