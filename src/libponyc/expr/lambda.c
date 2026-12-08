@@ -45,10 +45,11 @@ static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
 }
 
 // For a field definition, return the aliased type as seen through `this` in
-// the current method (viewpoint-adapted). For a local/parameter, return the
-// aliased type directly. Inside an iftype, the type is written for the
-// literal's class, which is outside the iftype (typeparam_write_for_literal).
-// `scope` is where the literal is written.
+// the current method (viewpoint-adapted). For a local or parameter, return its
+// aliased type, written for the literal's class, which is outside every
+// iftype (typeparam_write_for_literal). Inside a recover, a local or parameter
+// from outside it with a non-sendable type is a tag
+// (reads_outer_non_sendable). `scope` is where the literal is written.
 static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
   ast_t* scope)
 {
@@ -133,6 +134,9 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
 
       if(result != written)
         ast_free_unattached(written);
+
+      if(reads_outer_non_sendable(opt, def, result))
+        result = recover_outer_tag(result, capture);
 
       return result;
     }

@@ -694,9 +694,15 @@ bool expr_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// Returns type with cap tag and no ephemeral, recording the change at `pos`.
-// Frees type unless it is attached.
-static ast_t* replace_with_tag(ast_t* type, ast_t* pos)
+bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type)
+{
+  ast_t* recover = opt->check.frame->recover;
+
+  return (recover != NULL) && (ast_nearest(def, TK_RECOVER) != recover) &&
+    !sendable(type, opt);
+}
+
+ast_t* recover_outer_tag(ast_t* type, ast_t* pos)
 {
   ast_t* tag_type = convert_cap_and_ephemeral(type, TK_TAG, TK_NONE,
     CAPENTRY_RECOVER_OUTER, pos);
@@ -774,37 +780,29 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
 
   type = typeparam_current(opt, type, ast);
 
-  if(!sendable(type, opt))
+  if(reads_outer_non_sendable(opt, def, type))
   {
-    if(opt->check.frame->recover != NULL)
+    ast_t* parent = ast_parent(ast);
+    if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
+      type = recover_outer_tag(type, ast);
+
+    if(ast_id(ast) == TK_VARREF)
     {
-      ast_t* def_recover = ast_nearest(def, TK_RECOVER);
-
-      if(opt->check.frame->recover != def_recover)
+      ast_t* current = ast;
+      while(ast_id(parent) != TK_RECOVER && ast_id(parent) != TK_ASSIGN)
       {
-        ast_t* parent = ast_parent(ast);
-        if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
-          type = replace_with_tag(type, ast);
-
-        if(ast_id(ast) == TK_VARREF)
-        {
-          ast_t* current = ast;
-          while(ast_id(parent) != TK_RECOVER && ast_id(parent) != TK_ASSIGN)
-          {
-            current = parent;
-            parent = ast_parent(parent);
-          }
-          if(ast_id(parent) == TK_ASSIGN && ast_childidx(parent, 1) != current)
-          {
-            ast_error(opt->check.errors, ast, "can't access a non-sendable "
-              "local defined outside of a recover expression from within "
-              "that recover epression");
-            ast_error_continue(opt->check.errors, parent, "this would be "
-              "possible if the local wasn't assigned to");
-            ast_free_unattached(type);
-            return false;
-          }
-        }
+        current = parent;
+        parent = ast_parent(parent);
+      }
+      if(ast_id(parent) == TK_ASSIGN && ast_childidx(parent, 1) != current)
+      {
+        ast_error(opt->check.errors, ast, "can't access a non-sendable "
+          "local defined outside of a recover expression from within "
+          "that recover epression");
+        ast_error_continue(opt->check.errors, parent, "this would be "
+          "possible if the local wasn't assigned to");
+        ast_free_unattached(type);
+        return false;
       }
     }
   }
@@ -827,11 +825,11 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
 
   type = typeparam_current(opt, type, ast);
 
-  if(!sendable(type, opt) && (opt->check.frame->recover != NULL))
+  if(reads_outer_non_sendable(opt, def, type))
   {
     ast_t* parent = ast_parent(ast);
     if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
-      type = replace_with_tag(type, ast);
+      type = recover_outer_tag(type, ast);
   }
 
   // Get the type of the parameter and attach it to our reference.
