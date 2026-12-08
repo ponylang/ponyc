@@ -4393,6 +4393,19 @@ static const int64_t stand_in_next = 24;
 static const HeapTest stand_in_heap_test{stand_in_used, stand_in_next,
   llvm::CmpInst::ICMP_ULE};
 
+// Runs codegen_stamp_target_attrs on `module`, as ponyc does on the module that
+// it merges the runtime's bitcode into.
+static void stamp_target_attrs(llvm::Module& module, compile_t* c)
+{
+  // The function reads the module and the context from `c`, and reads the
+  // per-module states when there are any.
+  compile_t stamped = *c;
+  stamped.context = llvm::wrap(&module.getContext());
+  stamped.module = llvm::wrap(&module);
+  stamped.per_module_count = 0;
+  codegen_stamp_target_attrs(&stamped);
+}
+
 // Stands in for the runtime's ponyint_gc_poll, which the module of a post-link
 // test only declares: a heap test on loads from the context, then a call that
 // stands in for the rest of the poll.
@@ -4859,9 +4872,9 @@ static void read_runtime_poll(RuntimePoll* facts)
 
 // Links the runtime's bitcode into `module` and runs codegen_set_runtime_attrs
 // and codegen_stamp_target_attrs on it, as ponyc does when it finds
-// libponyrt.bc. The bitcode is built for its own CPU and features, and LLVM
-// doesn't inline a function into a caller whose features don't include its
-// features.
+// libponyrt.bc. The bitcode is built for its own CPU and features and can
+// carry no-builtin attributes. Either can stop LLVM from inlining a runtime
+// function into program code.
 static void link_runtime(llvm::Module& module, compile_t* c)
 {
   llvm::SMDiagnostic diagnostic;
@@ -4872,17 +4885,127 @@ static void link_runtime(llvm::Module& module, compile_t* c)
   runtime->setDataLayout(module.getDataLayout());
   runtime->setTargetTriple(module.getTargetTriple());
   ASSERT_FALSE(llvm::Linker::linkModules(module, std::move(runtime)));
-  // Both functions read the module and the context from `c`, and
-  // codegen_stamp_target_attrs reads the per-module states when there are
-  // any.
+  // codegen_set_runtime_attrs reads the module and the context from `c`.
   compile_t linked = *c;
   linked.context = llvm::wrap(&module.getContext());
   linked.module = llvm::wrap(&module);
-  linked.per_module_count = 0;
   codegen_set_runtime_attrs(&linked);
-  codegen_stamp_target_attrs(&linked);
+  stamp_target_attrs(module, c);
 }
 #endif
+
+TEST_F(CodegenOptimisationTest, StampRemovesNoBuiltinAttributes)
+{
+  // OpenBSD's clang adds no-builtin-malloc and the like; -fno-builtin adds
+  // no-builtins. A function of the program stands in for a runtime function.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+  TEST_COMPILE(src);
+  llvm::Module& module = *llvm::unwrap(compile->module);
+  llvm::Function* marked = nullptr;
+  llvm::CallBase* call = nullptr;
+  for(llvm::Function& fn : module)
+  {
+    if(fn.isDeclaration())
+      continue;
+    for(llvm::BasicBlock& block : fn)
+      for(llvm::Instruction& inst : block)
+        if(call == nullptr)
+          call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call != nullptr)
+    {
+      marked = &fn;
+      break;
+    }
+  }
+  ASSERT_NE(nullptr, marked);
+  marked->addFnAttr("no-builtin-malloc");
+  marked->addFnAttr("no-builtins");
+  marked->addFnAttr("no-builtin");
+  marked->addFnAttr("no-builtin-");
+  marked->addFnAttr("no-builtinsx");
+  marked->addFnAttr("pony-test-keep", "1");
+  call->addFnAttr(llvm::Attribute::NoBuiltin);
+  call->addFnAttr(llvm::Attribute::get(module.getContext(),
+    "no-builtin-calloc"));
+  codegen_stamp_target_attrs(compile);
+  for(llvm::Function& fn : module)
+  {
+    if(fn.isDeclaration())
+      continue;
+    for(const llvm::Attribute& attr : fn.getAttributes().getFnAttrs())
+    {
+      if(!attr.isStringAttribute())
+        continue;
+      llvm::StringRef key = attr.getKindAsString();
+      EXPECT_FALSE((key == "no-builtins") || ((key.size() > 11) &&
+        key.starts_with("no-builtin-")))
+        << fn.getName().str() << " keeps " << key.str();
+    }
+  }
+  // Keys that LLVM doesn't read as no-builtin attributes stay, and so do the
+  // attributes of calls.
+  EXPECT_TRUE(marked->hasFnAttribute("no-builtin"));
+  EXPECT_TRUE(marked->hasFnAttribute("no-builtin-"));
+  EXPECT_TRUE(marked->hasFnAttribute("no-builtinsx"));
+  EXPECT_EQ("1",
+    marked->getFnAttribute("pony-test-keep").getValueAsString().str());
+  EXPECT_TRUE(call->isNoBuiltin());
+  EXPECT_TRUE(call->hasFnAttr("no-builtin-calloc"));
+}
+
+// Whether `fn` has a loop without a poll and with runtime unrolling turned
+// off: a copy that UnswitchPolledLoops made.
+static bool has_copy_of_polled_loop(llvm::Function& fn)
+{
+  llvm::DominatorTree dominators(fn);
+  llvm::LoopInfo info(dominators);
+  for(llvm::Loop* loop : info.getLoopsInPreorder())
+  {
+    PolledLoop facts = polled_loop_facts(loop, info);
+    if(!facts.polls() && facts.runtime_unroll_disabled)
+      return true;
+  }
+  return false;
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkInlinesAStampedPollWithNoBuiltins)
+{
+  // A poll that carries no-builtin attributes, as each function of the
+  // runtime's bitcode does on OpenBSD, doesn't inline into the loop, so the
+  // loop gets no copy. After stamping, it inlines and the loop gets a copy.
+  set_builtin(nullptr);
+  for(bool stamped : {false, true})
+  {
+    SCOPED_TRACE(stamped ? "stamped" : "not stamped");
+    auto prepare = [&](llvm::Module& module)
+    {
+      define_stand_in_poll(module);
+      llvm::Function* poll = module.getFunction("ponyint_gc_poll");
+      ASSERT_NE(nullptr, poll);
+      poll->addFnAttr("no-builtin-malloc");
+      poll->addFnAttr("no-builtins");
+      if(stamped)
+        stamp_target_attrs(module, compile);
+    };
+    auto inspect = [&](llvm::Module& module, Lto lto)
+    {
+      llvm::Function* fn = function_with_polled_loop(module, "Main_");
+      if(stamped)
+      {
+        expect_copy_only_in_full_lto(module, lto == Lto::full, unswitched, fn,
+          stand_in_heap_test);
+        return;
+      }
+      ASSERT_NE(nullptr, fn);
+      EXPECT_FALSE(has_copy_of_polled_loop(*fn));
+    };
+    DO(post_link(rootless_loop, inspect, RootCopies::made, Modules::all,
+      prepare));
+  }
+}
 
 // Expects that `module` has a function for which pony::isAllocationFunction
 // holds, and that no such function only reads memory.
