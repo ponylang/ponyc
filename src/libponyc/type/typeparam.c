@@ -1374,7 +1374,7 @@ static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
 // each narrowing replaced by its parent (typeparam_parent). Returns whether
 // they meet the constraints of `ast`'s own definition. A type argument is
 // part of the runtime type, so a type in one that breaks its own constraint
-// makes typeparam_write_outside return NULL.
+// sets `ctx->ok` to false.
 static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
 {
   for(ast_t* child = ast_child(typeargs); child != NULL;

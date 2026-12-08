@@ -362,8 +362,8 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
 
     // The then branch's type can name the condition's narrowings, which hold
     // only inside the branch. The iftype's own type is written without them.
-    // It is the first branch added, so a type that isn't a literal is the
-    // whole type so far.
+    // The then branch is the first branch added, so when its type isn't a
+    // literal, the written type is the whole type so far.
     if(is_type_literal(ast_type(left)))
     {
       type = control_type_add_branch(opt, type, left);

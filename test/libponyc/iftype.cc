@@ -3052,7 +3052,7 @@ TEST_F(IftypeTest, BreakValueLeavesEachEnclosingIftype)
 TEST_F(IftypeTest, TypeTestInALiteralKeepsNamingTheParameter)
 {
   // In the lambda's class, the type a value is matched against is still A,
-  // so the matched value isn't known to be a Bar.
+  // so the matched value isn't a subtype of Bar.
   std::string src = std::string(bar_baz_src) +
     "primitive P\n"
     "  fun f[A: Any val](a: A) =>\n"
@@ -3332,9 +3332,9 @@ TEST_F(IftypeTest, MethodTypeParameterConstraintInLiteralKeepsTheParameter)
 
 TEST_F(IftypeTest, TraitLiteralTextBreakingAConstraintOutsideIsRejected)
 {
-  // A trait default's literal text is already resolved, so the field type
-  // Inc[B] is written for the literal's class, where it breaks Inc's
-  // constraint.
+  // In a trait default, a pass has already resolved the literal's text. The
+  // field type Inc[B] is still written for the literal's class, where it
+  // breaks Inc's constraint.
   const char* src =
     "class val Inc[B: U8 val]\n"
     "  new val create(b: B) => None\n"
@@ -3378,4 +3378,19 @@ TEST_F(IftypeTest, NarrowingOnTheRightOfAnArrowIsWrittenAsTheCondition)
     bar_baz_main_src;
 
   TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, LiteralOutsideTheBranchBoundAsAnAIsRejected)
+{
+  // The else branch's literal is a U8, which isn't an A.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | U16)](a: A) =>\n"
+    "    let x: A = iftype A <: U8 then a else 7 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U16](3)\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
 }

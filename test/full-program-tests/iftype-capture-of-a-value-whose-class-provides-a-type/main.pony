@@ -1,6 +1,6 @@
-// Captured by name or as `j = i`, the Inc[B] value is a field of the type
-// Inc provides, Show, so the lambdas' classes are valid for any B. Expects
-// "55" and "no".
+// Captured by name or as `j = i`, the Inc[B] value is stored in a field of
+// type Show, which Inc provides, so the lambdas' classes are valid for any B.
+// Expects "55" and "no".
 interface Show
   fun show(): String
 

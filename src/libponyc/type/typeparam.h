@@ -49,17 +49,18 @@ ast_t* typeparam_parent(ast_t* def);
 // written in types that hold outside it. At the top level of the type (the
 // type itself, a union or intersection member, a tuple element, or an arrow's
 // right side), one of the iftype's narrowings becomes its condition's
-// supertype, with the narrowing's capability, a capability set made concrete
-// (`#read` gives `box`, other sets `tag`): an iftype on `A <: Bar` gives `Bar`
-// for `A`. If that supertype breaks a constraint, the narrowing becomes
-// typeparam_parent of it. Inside a type argument, a narrowing becomes
-// typeparam_parent of it, because the type argument is part of the runtime
-// type. On the left of an arrow it does too. A type alias at the top level is
-// written as what it stands for. A nominal type whose rewritten type
-// arguments break its constraint, such as `Inc[A]` for
-// `class Inc[X: U8] is Show`, becomes what its class provides (`Show`). NULL
-// if that leaves nothing valid, or if a type inside a type argument breaks its
-// constraint, because then no type outside the branch describes the value.
+// supertype, with the narrowing's capability (a capability set is made
+// concrete: `#read` gives `box`, other sets give `tag`): an iftype on
+// `A <: Bar` gives `Bar` for `A`. If that supertype breaks a constraint, the
+// narrowing becomes typeparam_parent of it. Inside a type argument, a
+// narrowing becomes typeparam_parent of it, because the type argument is part
+// of the runtime type. On the left of an arrow it does too. A type alias at
+// the top level is written as what it stands for. A nominal type whose
+// rewritten type arguments break its definition's constraints, such as
+// `Inc[A]` for `class Inc[X: U8] is Show`, becomes what its class provides
+// (`Show`). NULL if that leaves nothing valid, or if a type inside a type
+// argument breaks its constraint, because then no type outside the branch
+// describes the value.
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt);
 
 // The innermost iftype whose then branch holds `ast`, inside the method that

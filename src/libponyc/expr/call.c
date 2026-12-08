@@ -1443,7 +1443,8 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // The lambda's class is defined outside the iftypes around the partial
       // application, so the parameter's type is written without their
       // narrowings. The lambda passes the argument straight to the method,
-      // whose receiver's type arguments are written the same way.
+      // whose parameter types come from the captured receiver's type
+      // arguments, and those are written the same way.
       ast_t* p_written = typeparam_write_parents_leaving(p_type, ast);
 
       // Parameter: `b: B = b_default`
