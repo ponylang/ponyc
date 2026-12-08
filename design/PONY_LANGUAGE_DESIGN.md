@@ -602,6 +602,57 @@ One reference to a value of an intersection type must satisfy every member's cap
 
 This rule applies to intersection types. It does not apply to `&` in provides lists (`is (T1 & T2)`). It also does not apply to `&` type constraints, whether in type parameter constraints or on the right-hand side of `<:` in `iftype` expressions and `iftype` method specialization guards. An `&` type constraint narrows the permitted capability set (for example, `(Any #read & Any #send)` narrows to `val`). Pony rejects an `&` type constraint where it appears if its members share no valid capability at that point (such as `(Any ref & Any val)`). When a generic method's `&` type parameter constraint becomes unsatisfiable only for a specific instantiation of its enclosing type, Pony accepts that enclosing instantiation and rejects calls to that method. For example, for `[U: (T & Any val)]` on `class C[T: Any #read]`, Pony accepts `C[Any ref]` and rejects calls to that method on `C[Any ref]`.
 
+#### Pony synthesizes an order-independent signature for method calls on unions and intersections
+
+Neither unions nor intersections have fields or constructors. For a method call on a union or intersection, Pony synthesizes an order-independent signature (see [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning)). All methods that contribute to the call must have compatible parameter counts and method type-parameter counts. Pony rejects the call if any synthesized union or intersection type in the signature is invalid (such as incompatible capabilities in an intersection, or a `struct` or bare type in a union or intersection):
+
+- **Unions `(A | B)`**: Every member must declare or inherit the method. Pony checks each member's receiver capability (and automatic receiver recovery) against that member's method individually. Each call argument must satisfy every member's parameter type. The call's return type is the union of the members' return types. The call is partial (`?`) if any member's method is partial.
+- **Intersections `(A & B)`**: At least one member must declare or inherit the method and satisfy the method's receiver capability (including through automatic receiver recovery); those members are the contributing members. When multiple members contribute, each parameter accepts the union of their parameter types. The return type is the intersection of their return types. The call is non-partial if any contributing member's method is non-partial.
+
+In the example below, `u.get()` returns `(String | None)`, and `u.put(U8(1))` satisfies both `A.put` and `B.put`. For `out.print("hi")`, Pony checks `OutActor tag` against `be print` and `OutClass ref` against `fun ref print` individually. For `both.tag_name()`, Pony intersects the return types of `HasA` and `HasB`:
+
+```pony
+class A
+  fun get(): String => "a"
+  fun put(x: (U8 | String)) => None
+
+class B
+  fun get(): None => None
+  fun put(x: (U8 | Bool)) => None
+
+interface tag OutActor
+  be print(s: String)
+
+interface ref OutClass
+  fun ref print(s: String)
+
+interface box HasA
+  fun tag_name(): Stringable val
+
+interface box HasB
+  fun tag_name(): Equatable[String] val
+
+primitive Use
+  fun call(
+    u: (A | B),
+    out: (OutActor tag | OutClass ref),
+    both: (HasA & HasB))
+  =>
+    let r: (String | None) = u.get()
+    u.put(U8(1))
+    out.print("hi")
+    let name: (Stringable val & Equatable[String] val) = both.tag_name()
+```
+
+#### Union and intersection subtyping is order-independent, handles recursive interfaces, and does not distribute
+
+Union and intersection subtyping follows these rules (see [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning)):
+
+- **Unions**: `(A | B) <: T` holds if and only if `A <: T` and `B <: T`. When `T` is a union, that left-hand rule applies first. For a non-union `T` (including an intersection such as `(X & Y)`), `T <: (A | B)` holds if `T <: A` or `T <: B`.
+- **Intersections**: `T <: (A & B)` holds if and only if `T <: A` and `T <: B`. `(A & B) <: T` holds if `A <: T` or `B <: T`. When `T` is an interface, `(A & B) <: T` also holds if `(A & B)`'s effective capability (the most specific capability among its members) satisfies `T`'s capability and the eligible combined members of `(A & B)` (excluding `\nosupertype\` members) satisfy `T`'s methods structurally. Pony expands type aliases and resolves type parameter constraints and viewpoints transparently during this check.
+- **Recursive interfaces**: When checking `(A & B) <: I` for a recursive interface `I`, Pony assumes `(A & B) <: I` holds while checking `I`'s methods, so recursive cycles terminate without a fixed nesting-depth limit (matching recursive `class C <: I`).
+- **No distributivity**: Pony does not distribute intersections over unions (for example, `((A | B) & C)` is not automatically a subtype of `((A & C) | (B & C))`).
+
 ### Type aliases
 
 #### A type alias is a transparent name for its body
@@ -1502,7 +1553,7 @@ Instantiations of a nominal generic type with statically equivalent type argumen
 - Match or pass a `Box[E1]` as `Box[E2]`.
 - Match or pass a `Box[U64]` as `Box[(U64 & Any val)]` (where `U64` is an unboxed machine integer and `(U64 & Any val)` is an intersection with an interface).
 
-This follows from [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation), [Type arguments of nominal generic types are invariant](#type-arguments-of-nominal-generic-types-are-invariant), [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor), [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning), [Interfaces and traits](#interfaces-and-traits), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). By those principles, each pair of type arguments in the list above is statically equivalent. Because two instantiations of the same nominal generic type with the same capability are subtypes of each other whenever their corresponding type arguments are statically equivalent, instantiations such as `Box[C]` and `Box[(C & Empty)]` are statically equivalent too. Therefore, statically equivalent instantiations of a nominal generic type share one memory representation and, except for `struct` types, share one runtime type identity. For a generic `primitive`, those instantiations also share one singleton object, so comparing values of those instantiations with `is` returns `true`.
+This follows from [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation), [Type arguments of nominal generic types are invariant](#type-arguments-of-nominal-generic-types-are-invariant), [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor), [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning), [Union and intersection subtyping is order-independent, handles recursive interfaces, and does not distribute](#union-and-intersection-subtyping-is-order-independent-handles-recursive-interfaces-and-does-not-distribute), [Interfaces and traits](#interfaces-and-traits), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). By those principles, each pair of type arguments in the list above is statically equivalent. Because two instantiations of the same nominal generic type with the same capability are subtypes of each other whenever their corresponding type arguments are statically equivalent, instantiations such as `Box[C]` and `Box[(C & Empty)]` are statically equivalent too. Therefore, statically equivalent instantiations of a nominal generic type share one memory representation and, except for `struct` types, share one runtime type identity. For a generic `primitive`, those instantiations also share one singleton object, so comparing values of those instantiations with `is` returns `true`.
 
 Giving statically equivalent instantiations of a nominal generic type distinct runtime type identities or mismatched memory representations would violate the language design principles above and break type safety and memory safety. In an exhaustive `match`, the compiler can skip the runtime type check on the last remaining case. If Pony gave statically equivalent instantiations distinct runtime type identities, the runtime check on the case for the equivalent type would fail, and the program could enter another case with a value of the wrong runtime type. Reading a field of type `T` from a `Box[U64]` passed as `Box[(U64 & Any val)]` would violate memory safety if Pony stored an unboxed integer in `Box[U64]` and read it through `Box[(U64 & Any val)]` as a pointer to a boxed value. Giving statically equivalent instantiations of a generic `primitive` distinct singleton objects would make `is` return `false`. Distinguishing `Box[(U8 | None)]` from `Box[(None | U8)]` would make union member order change program meaning. Distinguishing `Box[E1]` from `Box[E2]` would violate structural subtyping for interfaces.
 
@@ -1610,7 +1661,7 @@ Every `be` has receiver capability `tag`, returns `None`, is non-partial, and is
 
 On a polymorphic receiver (trait, interface, union, intersection, or type parameter), Pony runs the method synchronously when the runtime type implements a `fun` and sends an asynchronous message when the runtime type implements a `be`. Call-site signature checks still use the receiver's static method signature.
 
-This follows from [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other), [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), [A call is typed by the receiver's static type](#a-call-is-typed-by-the-receivers-static-type), [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not), and [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written). A `be` widens any receiver capability to `tag` and omits `?`, so it satisfies a non-bare `fun` returning `None` or a supertype of `None`. Conversely, a non-partial, non-bare `fun tag` returning `None` matches every requirement of a `be`. Dispatching synchronously or asynchronously by runtime type while checking the call against the static signature preserves both runtime dispatch and static call typing. Requiring the call site's static type to specify whether the runtime target is a `fun` or a `be` would violate [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not).
+This follows from [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other), [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), [A call is typed by the receiver's static type](#a-call-is-typed-by-the-receivers-static-type), [Pony synthesizes an order-independent signature for method calls on unions and intersections](#pony-synthesizes-an-order-independent-signature-for-method-calls-on-unions-and-intersections), [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not), and [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written). A `be` widens any receiver capability to `tag` and omits `?`, so it satisfies a non-bare `fun` returning `None` or a supertype of `None`. Conversely, a non-partial, non-bare `fun tag` returning `None` matches every requirement of a `be`. Dispatching synchronously or asynchronously by runtime type while checking the call against the static signature preserves both runtime dispatch and static call typing. Requiring the call site's static type to specify whether the runtime target is a `fun` or a `be` would violate [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not).
 
 In the example below, `Main` calls `run()` through `Task tag`. The call runs synchronously on `SyncTask` and asynchronously on `AsyncTask`:
 
