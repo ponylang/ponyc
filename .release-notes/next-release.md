@@ -3326,3 +3326,7 @@ This change doesn't fix a related problem with named arguments. The compiler che
 
 When a scheduler thread runs out of work, it now takes several actors at once from another thread instead of one. This makes some programs that keep many actors busy across threads run faster: in our benchmarks, throughput rose by up to 2.1 times. Programs that rarely need to move work between threads run about the same.
 
+## Debian 13 added as a supported platform
+
+We've added arm64 and amd64 builds for Debian 13. We'll keep building ponyc releases for Debian 13 until two newer Debian releases have shipped.
+
