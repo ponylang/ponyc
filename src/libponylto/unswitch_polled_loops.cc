@@ -337,9 +337,9 @@ UnswitchPolledLoops::UnswitchPolledLoops()
 }
 
 // A poll calls ponyint_gc_poll and, when that returns a context, makes an
-// ending call. In a runtime built without its asserts, the first branch of
-// ponyint_gc_poll (in src/libponyrt/gc/marklocal.c) is the heap test, which
-// skips the collection when the actor's heap has not grown past its next
+// ending call. In a runtime built without its asserts or a sanitizer, the first
+// branch of ponyint_gc_poll (in src/libponyrt/gc/marklocal.c) is the heap test,
+// which skips the collection when the actor's heap has not grown past its next
 // collection threshold. Once LLVM inlines ponyint_gc_poll, partial unswitching
 // gives a loop that polls a copy that runs when the heap test holds on entry to
 // the loop. SimpleLoopUnswitch makes that copy only when MemorySSA shows that

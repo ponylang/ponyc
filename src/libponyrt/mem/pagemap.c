@@ -9,9 +9,7 @@
 #include <platform.h>
 #include <pony/detail/atomics.h>
 
-#ifdef USE_VALGRIND
-#include <valgrind/helgrind.h>
-#endif
+#include "../sched/annotate.h"
 
 #ifdef PLATFORM_IS_ILP32
 # define PAGEMAP_ADDRESSBITS 32
@@ -190,15 +188,11 @@ void ponyint_pagemap_set(const void* addr, chunk_t* chunk, pony_actor_t* actor)
 #endif
       memset(new_node, 0, level[i].size);
 
-#ifdef USE_VALGRIND
-      ANNOTATE_HAPPENS_BEFORE(next_node);
-#endif
+      PONY_HAPPENS_BEFORE(next_node);
       if(!atomic_compare_exchange_strong_explicit(next_node, &node, new_node,
         memory_order_acq_rel, memory_order_acquire))
       {
-#ifdef USE_VALGRIND
-        ANNOTATE_HAPPENS_AFTER(next_node);
-#endif
+        PONY_HAPPENS_AFTER(next_node);
         ponyint_pool_free(level[i].size_index, new_node);
 #ifdef USE_RUNTIMESTATS
         atomic_fetch_sub_explicit(&mem_used, level[i].size, memory_order_relaxed);
@@ -210,9 +204,7 @@ void ponyint_pagemap_set(const void* addr, chunk_t* chunk, pony_actor_t* actor)
       }
     } else {
       atomic_thread_fence(memory_order_acquire);
-#ifdef USE_VALGRIND
-      ANNOTATE_HAPPENS_AFTER(next_node);
-#endif
+      PONY_HAPPENS_AFTER_FENCE(next_node);
     }
 
     ix = ((uintptr_t)addr >> level[i].shift) & level[i].mask;
@@ -270,15 +262,11 @@ void ponyint_pagemap_set_bulk(const void* addr, chunk_t* chunk, pony_actor_t* ac
 #endif
         memset(new_node, 0, level[i].size);
 
-#ifdef USE_VALGRIND
-        ANNOTATE_HAPPENS_BEFORE(next_node);
-#endif
+        PONY_HAPPENS_BEFORE(next_node);
         if(!atomic_compare_exchange_strong_explicit(next_node, &node, new_node,
           memory_order_acq_rel, memory_order_acquire))
         {
-#ifdef USE_VALGRIND
-          ANNOTATE_HAPPENS_AFTER(next_node);
-#endif
+          PONY_HAPPENS_AFTER(next_node);
           ponyint_pool_free(level[i].size_index, new_node);
 #ifdef USE_RUNTIMESTATS
           atomic_fetch_sub_explicit(&mem_used, level[i].size, memory_order_relaxed);
@@ -290,9 +278,7 @@ void ponyint_pagemap_set_bulk(const void* addr, chunk_t* chunk, pony_actor_t* ac
         }
       } else {
         atomic_thread_fence(memory_order_acquire);
-#ifdef USE_VALGRIND
-        ANNOTATE_HAPPENS_AFTER(next_node);
-#endif
+        PONY_HAPPENS_AFTER_FENCE(next_node);
       }
 
       ix = (addr_ptr >> level[i].shift) & level[i].mask;

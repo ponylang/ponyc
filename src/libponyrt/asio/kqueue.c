@@ -6,6 +6,7 @@
 
 #include "../actor/messageq.h"
 #include "../mem/pool.h"
+#include "../sched/annotate.h"
 #include "../sched/cpu.h"
 #include "../sched/scheduler.h"
 #include "../tracing/tracing.h"
@@ -343,6 +344,7 @@ PONY_API void pony_asio_event_resubscribe_read(asio_event_t* ev)
   }
 
   struct kevent results[1];
+  PONY_HAPPENS_BEFORE_SYSCALL(ev);
   int rc = kevent(b->kq, event, i, results, i, NULL);
 
   if((rc == -1) || kevent_receipt_has_error(results, i))
@@ -386,6 +388,7 @@ PONY_API void pony_asio_event_resubscribe_write(asio_event_t* ev)
   }
 
   struct kevent results[1];
+  PONY_HAPPENS_BEFORE_SYSCALL(ev);
   int rc = kevent(b->kq, event, i, results, i, NULL);
 
   if((rc == -1) || kevent_receipt_has_error(results, i))
@@ -434,6 +437,17 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
     ponyint_pool_suspend_flush();
 
     int count = kevent(b->kq, NULL, 0, fired, MAX_EVENTS, timeout);
+
+    // The hand-off from each registration ends when the event arrives, so
+    // record it now, not when the event is handled: by then a later
+    // registration may have released on the same event. Only events are
+    // released on, so acquiring on a signal entry is a no-op. The wakeup
+    // pipe carries no udata.
+    for(int i = 0; i < count; i++)
+    {
+      if(fired[i].udata != NULL)
+        PONY_HAPPENS_AFTER_SYSCALL(fired[i].udata);
+    }
 
     // This thread is running again: reclaim what arrived.
     ponyint_pool_drain();
@@ -777,6 +791,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
   }
 
   struct kevent results[4];
+  PONY_HAPPENS_BEFORE_SYSCALL(ev);
   int rc = kevent(b->kq, event, i, results, i, NULL);
 
   if((proc_index >= 0) && (rc > proc_index) &&
@@ -839,6 +854,7 @@ PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
   }
 
   struct kevent results[1];
+  PONY_HAPPENS_BEFORE_SYSCALL(ev);
   int rc = kevent(b->kq, event, i, results, i, NULL);
 
   if((rc == -1) || kevent_receipt_has_error(results, i))

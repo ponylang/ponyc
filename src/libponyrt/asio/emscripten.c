@@ -14,10 +14,6 @@
 #include <unistd.h>
 #include <string.h>
 
-#ifdef USE_VALGRIND
-#include <valgrind/helgrind.h>
-#endif
-
 #define MAX_SIGNAL 128
 
 struct asio_backend_t

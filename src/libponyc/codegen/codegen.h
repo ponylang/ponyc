@@ -309,6 +309,9 @@ void codegen_cleanup(compile_t* c);
 
 void codegen_dispose_modules(compile_t* c);
 
+// Gives every defined function the target CPU and features, and the sanitizer
+// attributes of the runtime bitcode, so that LLVM can inline the merged
+// runtime into Pony code.
 void codegen_stamp_target_attrs(compile_t* c);
 
 // Places a global the compiler emits as a constant object in the target's

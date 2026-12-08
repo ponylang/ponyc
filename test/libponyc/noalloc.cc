@@ -808,6 +808,61 @@ TEST_F(NoAllocLTOTest, NoAllocAssertFailCallPasses)
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
+TEST_F(NoAllocLTOTest, NoAllocSanitizerCallsPass)
+{
+  // A sanitizer build instruments the runtime bitcode, so inlined runtime code
+  // calls the sanitizers' functions. This test calls them by name.
+  const char* src =
+    "use @__asan_report_load8[None](address: Pointer[U8] tag)\n"
+    "use @__tsan_read8[None](address: Pointer[U8] tag)\n"
+    "use @__ubsan_handle_type_mismatch_v1[None](data: Pointer[U8] tag,\n"
+    "  pointer: Pointer[U8] tag)\n"
+    "\n"
+    "class Helper\n"
+    "  fun check(p: Pointer[U8] tag): U32 =>\n"
+    "    @__asan_report_load8(p)\n"
+    "    @__tsan_read8(p)\n"
+    "    @__ubsan_handle_type_mismatch_v1(p, p)\n"
+    "    0\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(h: Helper, p: Pointer[U8] tag): U32 =>\n"
+    "    h.check(p)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go(Helper, Pointer[U8])";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocCallContainingASanitizerNameFails)
+{
+  // Only a name that starts with a sanitizer's prefix is the sanitizer's.
+  const char* src =
+    "use @x__tsan_read8[None](address: Pointer[U8] tag)\n"
+    "\n"
+    "class Helper\n"
+    "  fun check(p: Pointer[U8] tag): U32 =>\n"
+    "    @x__tsan_read8(p)\n"
+    "    0\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(h: Helper, p: Pointer[U8] tag): U32 =>\n"
+    "    h.check(p)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go(Helper, Pointer[U8])";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("an FFI call")) << errors_text();
+}
+
 // A call to either allocator for a struct that starts with an embedded field
 // is reported as a heap allocation, not as a call into unknown code.
 TEST_F(NoAllocLTOTest, SharedStartAllocatorIsAHeapAllocation)

@@ -201,6 +201,7 @@ endif()
 if(PONY_USE_THREAD_SANITIZER)
     set(PONY_OUTPUT_SUFFIX "${PONY_OUTPUT_SUFFIX}-thread_sanitizer")
     list(APPEND PONY_SANITIZERS_ENABLED "thread")
+    list(APPEND PONY_RUNTIME_DEFINES -DUSE_THREAD_SANITIZER)
 endif()
 
 if(PONY_USE_ADDRESS_SANITIZER)
@@ -984,17 +985,21 @@ else()
     endif()
 
     if(PONY_RUNTIME_BITCODE)
-        set(_check_bitcode_macos_args "")
+        set(_check_bitcode_args "")
         if(APPLE)
-            set(_check_bitcode_macos_args
-                -DPONY_OSX_PLATFORM=${PONY_OSX_PLATFORM}
-                -DLLVM_DIS=${LLVM_TOOLS_BINARY_DIR}/llvm-dis)
+            list(APPEND _check_bitcode_args
+                -DPONY_OSX_PLATFORM=${PONY_OSX_PLATFORM})
+        endif()
+        if(PONY_SANITIZERS_VALUE)
+            list(APPEND _check_bitcode_args
+                -DSANITIZERS=${PONY_SANITIZERS_VALUE})
         endif()
 
         add_test(NAME check-runtime-bitcode
             COMMAND ${CMAKE_COMMAND}
                 -DDIR=${PONY_OUTPUT_DIR}
-                ${_check_bitcode_macos_args}
+                -DLLVM_DIS=${LLVM_TOOLS_BINARY_DIR}/llvm-dis
+                ${_check_bitcode_args}
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckRuntimeBitcode.cmake)
         set_tests_properties(check-runtime-bitcode PROPERTIES LABELS ci-core)
 

@@ -24,11 +24,25 @@ static const char* const non_alloc_runtime_names[] = {
   "ponyint_gc_native_alias",
 };
 
+// A sanitizer build of ponyc instruments the runtime bitcode, so runtime code
+// calls the sanitizers' own functions. None of them allocates on the Pony heap.
+static const char* const sanitizer_prefixes[] = {
+  "__asan_",
+  "__tsan_",
+  "__ubsan_",
+};
+
 static bool is_non_alloc_runtime_function(StringRef name)
 {
   for(const char* runtime_name : non_alloc_runtime_names)
   {
     if(name == runtime_name)
+      return true;
+  }
+
+  for(const char* prefix : sanitizer_prefixes)
+  {
+    if(name.starts_with(prefix))
       return true;
   }
 

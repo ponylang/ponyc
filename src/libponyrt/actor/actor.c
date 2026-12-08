@@ -19,9 +19,7 @@
 #include <stdio.h>
 #endif
 
-#ifdef USE_VALGRIND
-#include <valgrind/helgrind.h>
-#endif
+#include "../sched/annotate.h"
 
 // default actor batch size — defined in actor.h
 
@@ -866,9 +864,7 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
   } while(((uintptr_t)head & (uintptr_t)1) != (uintptr_t)1);
 
   atomic_thread_fence(memory_order_acquire);
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_AFTER(&actor->q.head);
-#endif
+  PONY_HAPPENS_AFTER_FENCE(&actor->q.head);
 
   ponyint_messageq_destroy(&actor->q, false);
   ponyint_gc_destroy(&actor->gc);
@@ -896,9 +892,7 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
   // descriptor as an actor, so clear the descriptor before the block is freed.
   actor->type = NULL;
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(&actor->sched_link.next);
-#endif
+  PONY_HAPPENS_BEFORE_FORGET_ALL(&actor->sched_link.next);
 
   // Free variable sized actors correctly.
   ponyint_pool_free_size(request_size, actor);

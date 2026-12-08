@@ -4135,7 +4135,8 @@ TEST(Pool, SizeInArenaMatchesBase)
 
 TEST(PoolDeath, AllocationTooLargeIsOutOfMemory)
 {
-#if defined(USE_ADDRESS_SANITIZER) || defined(__SANITIZE_THREAD__)
+#if !defined(POOL_USE_ARENA) && \
+  (defined(USE_ADDRESS_SANITIZER) || defined(USE_THREAD_SANITIZER))
   GTEST_SKIP() << "the sanitizer's allocator reports an oversized allocation "
     "itself";
 #endif

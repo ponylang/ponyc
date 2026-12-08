@@ -1681,16 +1681,80 @@ void codegen_place_in_descriptor_section(compile_t* c, LLVMValueRef global)
   LLVMSetSection(global, section);
 }
 
+// The function attributes of the sanitizers that a ponyc build can instrument
+// the runtime bitcode with. LLVM inlines a function only into a caller with
+// the same ones.
+static const char* const sanitize_attrs[] =
+{
+  "sanitize_address",
+  "sanitize_thread",
+};
+
+#define SANITIZE_ATTR_COUNT (sizeof(sanitize_attrs) / sizeof(sanitize_attrs[0]))
+
+// Sets found[i] if a function in the module has sanitize_attrs[i].
+static void find_sanitize_attrs(LLVMModuleRef module, bool* found)
+{
+  for(size_t i = 0; i < SANITIZE_ATTR_COUNT; i++)
+  {
+    unsigned kind = LLVMGetEnumAttributeKindForName(sanitize_attrs[i],
+      strlen(sanitize_attrs[i]));
+
+    for(LLVMValueRef fn = LLVMGetFirstFunction(module);
+      (fn != NULL) && !found[i]; fn = LLVMGetNextFunction(fn))
+    {
+      if(LLVMGetEnumAttributeAtIndex(fn, LLVMAttributeFunctionIndex, kind)
+        != NULL)
+        found[i] = true;
+    }
+  }
+}
+
+// The attributes add no instrumentation, because ponyc runs no sanitizer pass:
+// clang already instrumented the runtime. They do make LLVM's optimiser more
+// careful, for example about speculative loads, so Pony code in a sanitizer
+// build gives up some optimisations.
+static void stamp_module_sanitize_attrs(compile_t* c, LLVMModuleRef module,
+  const bool* found)
+{
+  for(size_t i = 0; i < SANITIZE_ATTR_COUNT; i++)
+  {
+    if(!found[i])
+      continue;
+
+    unsigned kind = LLVMGetEnumAttributeKindForName(sanitize_attrs[i],
+      strlen(sanitize_attrs[i]));
+    LLVMAttributeRef attr = LLVMCreateEnumAttribute(c->context, kind, 0);
+
+    for(LLVMValueRef fn = LLVMGetFirstFunction(module); fn != NULL;
+      fn = LLVMGetNextFunction(fn))
+    {
+      if(!LLVMIsDeclaration(fn))
+        LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, attr);
+    }
+  }
+}
+
 void codegen_stamp_target_attrs(compile_t* c)
 {
+  bool found[SANITIZE_ATTR_COUNT] = {false};
+
   if(c->per_module_count > 0)
   {
     for(size_t i = 0; i < c->per_module_count; i++)
+      find_sanitize_attrs(c->per_module_states[i].module, found);
+
+    for(size_t i = 0; i < c->per_module_count; i++)
+    {
       stamp_module_target_attrs(c, c->per_module_states[i].module);
+      stamp_module_sanitize_attrs(c, c->per_module_states[i].module, found);
+    }
   }
   else
   {
+    find_sanitize_attrs(c->module, found);
     stamp_module_target_attrs(c, c->module);
+    stamp_module_sanitize_attrs(c, c->module, found);
   }
 }
 
