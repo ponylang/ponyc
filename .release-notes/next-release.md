@@ -1,3 +1,98 @@
+## Fix unsound types after an `iftype`
+
+Inside `iftype A <: Bar then ... end`, the compiler treats the type parameter `A` as a `Bar`. It kept treating it that way in the type of the `iftype` expression, which is used after the `iftype`, where the condition might not hold. Code after the `iftype` could then store a value of the condition's type where the program expected an `A`, even when `A` didn't meet the condition. Programs like this compiled and then crashed:
+
+```pony
+primitive P
+  fun f[A: Stringable val](a: A): String =>
+    var w = iftype A <: U8 then a else "x" end
+    w = U8(200)
+    match w
+    | let s: String => "string: " + s
+    else
+      "other"
+    end
+```
+
+`P.f[String]("a")` crashed. The type of an `iftype` now works the way a `match` expression's type does: where the `then` branch's value has the narrowed type `A`, the `iftype`'s type has the condition's type instead. Here `w` is a `(U8 | String)`, so `w = U8(200)` stores a `U8` in a variable whose type allows one, and the program prints `other`. A `break` value from inside an `iftype` branch gets its type the same way.
+
+This also fixes these related problems:
+
+- An `iftype` branch that creates an object of a generic class with the narrowed type parameter as its type argument, such as `Inc[B](b)` for `class Inc[X: U8 val] is Show` under `iftype B <: U8`, failed in code generation when the `iftype`'s value was used. Outside the branch, such a value now has the types its class provides (`Show`).
+- A lambda, object literal, or partial application built in an `iftype` branch and used after it failed in code generation or crashed the compiler for type arguments where the branch doesn't run. Its type is now valid for every type argument: a captured narrowed value is a field of the condition's type.
+- Code that passed an `iftype`'s value to a generic method, such as `Show(v)` where `Show.apply` is `fun apply[T: Stringable val](t: T)`, failed in code generation when the type argument for `A` didn't meet the condition. It now compiles and runs.
+- A number literal in an `iftype`'s `else` branch was checked as if the condition held. `iftype A <: U16 then a else 300 end` returned `44` when `A` was `U8`, and `iftype A <: F32 then a else 1.5 end` crashed the compiler when `A` was `U8`. The literal now gets its type from the `then` branch's value outside the branch, as it would in an `if`: here `U16` and `F32`.
+
+## Some programs that rely on an `iftype` condition after the `iftype` no longer compile or behave differently
+
+Fixing the unsound `iftype` types above means the type of an `iftype` expression no longer includes the narrowed `A`, an `A` that meets the condition. Some programs that were safe relied on that and now fail to type-check. For example:
+
+```pony
+trait val Foo
+  fun foo(): String
+
+trait val Bar
+
+primitive P
+  fun f[A: Foo val](a: A, b: A): String =>
+    let w = iftype A <: Bar val then a else b end
+    w.foo()
+```
+
+`w` is now a `(Bar val | A)`, and `Bar` has no `foo`. Write the type you need, or do the work inside the branch:
+
+```pony
+primitive P
+  fun f[A: Foo val](a: A, b: A): String =>
+    let w: A = iftype A <: Bar val then a else b end
+    w.foo()
+```
+
+An `iftype` whose value goes straight to a declared type (a `let` or `var` with a type, an assignment, an argument, a default argument, a `return`, or a method's result, also inside parentheses) is checked one branch at a time, so `let w: A = ...` is accepted. An `iftype` in another position, such as inside an `if` branch or a tuple, gets the `iftype`'s own type instead. Move it to its own `let` with a declared type.
+
+The type of a lambda, object literal, or partial application built in an `iftype` branch is now valid outside the branch. In the literal's text, the narrowed parameter's name now means the condition's type, except inside a type argument, in a type that a value is matched against or cast to with `as`, and in a method's type parameter constraint, where it means the parameter itself. So under `iftype A <: Bar`, `{(x: A): Array[A] => [x]}` takes a `Bar` and returns an `Array[A]`, and `[x]` isn't an `Array[A]`. Write the literal's types without relying on the condition, or test the value's type with `match` inside the literal:
+
+```pony
+// Before: compiled, now a type error
+{(x: A): Array[A] => [x]}
+
+// After
+{(x: A): Array[A] => match x | let y: A => [y] else [] end}
+```
+
+A lambda that captures a narrowed value, or takes a parameter of type `A`, has the condition's type for it, so an `iftype` on `A` inside the lambda doesn't narrow that value. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
+
+A lambda, object literal, or partial application in the branch can't capture a value whose type has the narrowed `A` as a type argument of a class that requires the condition, such as a `Holder[A]` for `class Holder[X: U8 val]`, because the class built for it is defined outside the branch. Call the method in the branch and capture its result instead.
+
+A number literal in one branch of an `iftype` now unifies with the types the other branches' values have outside the `iftype`, as in an `if`. Before, a literal in the `else` branch had the type `A`, so it took the type argument's type (`U16` for `P.f[U16]`). A program can now compute a different value, without a compile error:
+
+```pony
+primitive P
+  fun f[A: (U8 | U16)](a: A): String =>
+    (iftype A <: U8 then a else 250 + 10 end).string()
+```
+
+`P.f[U16](0)` printed `260` and now prints `4`: the literal is a `U8`, so `250 + 10` wraps. Using such an `iftype` as an `A`, by returning it or binding it with `let x: A = ...`, is now a type error, because the `else` branch's `U8` isn't an `A`. With the same `A`, when the condition's type isn't a number type, as in `iftype A <: Integer[A] val then a else 300 end`, the literal now fails to compile with "could not infer literal type". Give the literal the type you want, such as `U16(250) + 10`. To produce an `A`, compute the value in a branch whose condition gives `A` a number type, such as `elseif A <: U16 then A(250) + 10`.
+
+A type argument that the compiler infers from a value can also change without a compile error. A captured narrowed value, and an `iftype`'s value after the `iftype`, have the condition's type, so a generic method called with them infers that type instead of the narrowed `A`:
+
+```pony
+primitive Show
+  fun show[T: Stringable val](t: T): String =>
+    iftype T <: U8 then "u8 " + t.string() else "other " + t.string() end
+
+primitive P
+  fun f[A: Any val](a: A): String =>
+    iftype A <: Stringable val then
+      let l = {(): String => Show.show(a)}
+      l()
+    else
+      "no"
+    end
+```
+
+`P.f[U8](7)` printed `u8 7` and now prints `other 7`, because `Show.show` is called with `T = Stringable val` inside the lambda. Make the call in the branch, as in `let s = Show.show(a)`, and capture its result, to keep the old behavior.
+
 ## Speed up scheduling actors
 
 Scheduling an actor to run is now cheaper. In our message-passing benchmarks, throughput rose by up to 7%. One benchmark, where thousands of actors flood a single receiver, got a few percent slower.
