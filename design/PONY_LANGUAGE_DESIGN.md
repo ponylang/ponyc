@@ -230,6 +230,14 @@ primitive P
     make_p().f(expr_a() where d = expr_d())
 ```
 
+#### Return-position auto-consume acts as an implicit `consume` in evaluation order
+
+In a function (`fun`), Pony auto-consumes a local variable or parameter at a reference in a return position if its type at that reference loses capability when aliased. That type includes `iftype` narrowing (see [Pony does not have flow typing](#pony-does-not-have-flow-typing)) and Pony converting an outer non-sendable variable's capability to `tag` inside `recover`. Auto-consume depends on the variable's type at the reference, not on whether the function's return type requires the unaliased capability (for example, returning a `String iso` local from a `fun` returning `String tag`), except for the implicit `None` rule for a `fun` returning `None` below. Return-position auto-consume acts as an implicit `consume` at that reference in evaluation order (see [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order) and [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths)). Auto-consume never applies to `this` or fields.
+
+A type loses capability when aliased if it has either of these forms, directly or inside a tuple, union, or intersection, or after expanding a type alias (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)): an `iso`, `trn`, `#send`, or `#any` type without `!`, or a viewpoint-adapted type whose adapted capability can be `iso` or `trn` (for example, `this->A` in a non-primitive `fun box`, where `this` can be `ref`; see [Pony rejects `iso` and `trn` initializers in `with` blocks](#pony-rejects-iso-and-trn-initializers-in-with-blocks) for how Pony determines type-parameter constraint capabilities, `!` resolution, and viewpoint-adapted capabilities). Pony does not auto-consume a variable whose type at that reference keeps its capability when aliased. Types that keep their capability when aliased include `ref`, `val`, `box`, `tag`, `#read`, `#share`, `#alias`, already-aliased (`!`) types, and viewpoint-adapted types whose adapted capability cannot be `iso` or `trn` (such as `val->A`, `box->A`, `this->A!`, or `this->A` in a `primitive` method or `fun val`). A nominal type keeps its capability when aliased whenever its own capability does, regardless of its type arguments (such as `Array[String iso] val`). A tuple keeps its capability when aliased if all its elements do, and a union or intersection keeps its capability when aliased if all its members do.
+
+Return positions of a `fun` are the final expression of the function body and the value of a `return` expression. Return positions also propagate into these sub-expressions: the final expression of a sequence (including a parenthesized expression); the `then`, `elseif`, and `else` branches of `if`, `ifdef`, and `iftype`; the case bodies and `else` of `match`; the body and `else` of `try`; the body of `with`; the body and `else` of a loop; the body of `recover`; and the elements of a tuple literal. Sub-expressions outside that list (including `break` values, `try ... then` clauses, conditions, call arguments, and array literal elements) are not return positions. Constructors (`new`) and behaviours (`be`) have no return positions. For a `fun` returning `None` (written or omitted), Pony appends an implicit `None` to the function body, so the body's final written expression is not a return position. The value of an explicit `return` in that function remains a return position.
+
 ### Loops
 
 #### `break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause
@@ -1265,4 +1273,49 @@ type Loop[X] is (X | Array[X])
 
 // Compile error (no base case after expanding Loop):
 // type Bad is Array[Loop[Bad]]
+```
+
+### Return-position auto-consume
+
+#### Pony rejects any use of an auto-consumed variable while it remains consumed
+
+When Pony auto-consumes a variable at a reference, Pony marks that variable consumed at that point in evaluation order. Code cannot read that variable, consume it again, or use its previous value in an assignment at any later point unless every statically reachable path from the auto-consume to that point reassigns that variable (for a `var` local). In particular:
+
+- Returning two distinct auto-consumed variables in a tuple such as `(x, y)` compiles without explicit `consume`. Like `(consume x, consume x)`, returning the same auto-consumed variable twice in a tuple such as `(x, x)` without reassigning it is a compile error. This compile error applies even when the function's return type has compatible capabilities such as `(String val, String val)` or `(String tag, String tag)`.
+- Returning an auto-consumed variable from a `try` body, a `try`'s `else` clause, a `with` body, or an early `return` compiles without explicit `consume` when no crossed `try ... then` or `with` disposal clause uses that variable while it remains consumed. Returning an outer auto-consumed variable across a `with` block compiles because `with` disposal calls `dispose()` only on `with` bindings. However, if a crossed `try ... then` clause, a crossed `with` disposal clause (for example, when an `iftype` inside the `with` body narrows a `box`- or `tag`-constrained `with` binding to `trn` or `iso`; see [Pony rejects `iso` and `trn` initializers in `with` blocks](#pony-rejects-iso-and-trn-initializers-in-with-blocks)), or an enclosing `try`'s `else` clause reached after the auto-consume uses that variable while it remains consumed, that use is a compile error.
+- Like explicit `consume`, auto-consuming an outer variable in a loop's condition or body is a compile error unless every statically reachable path from the auto-consume reassigns that variable before the condition or body ends and before any `break` or `continue`. A `return` path that exits the function does not reach the end of the condition or body or a `break` or `continue`. A path after an auto-consume in a loop condition or before `break` or `continue` can still stay inside the loop if, for example, an inner `try` catches an error raised after the auto-consume in a `return` tuple or a crossed `then` clause executes `break` or `continue`.
+
+This follows from [Return-position auto-consume acts as an implicit `consume` in evaluation order](#return-position-auto-consume-acts-as-an-implicit-consume-in-evaluation-order), [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), [Variable state in a `try` comes from the paths that reach each clause](#variable-state-in-a-try-comes-from-the-paths-that-reach-each-clause), [Pony rejects `iso` and `trn` initializers in `with` blocks](#pony-rejects-iso-and-trn-initializers-in-with-blocks), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics).
+
+Pony evaluates tuple elements left to right, so a later tuple element runs after Pony auto-consumes a variable in an earlier element. Crossed `try ... then` and `with` disposal clauses run after the returned expression. When an expression raises an error after an auto-consume (such as in a later tuple element or a crossed inner `then` clause), the enclosing `try` runs its `else` clause. A loop's condition and body can run more than once. The loop-iteration principle requires reassigning any outer consumed variable before the condition or body ends and before any `break` or `continue`.
+
+Treating return-position auto-consume differently from explicit `consume` in any of these cases violates the auto-consume and variable-state principles, together with the rules below:
+
+- Returning `(x, x)` for compatible capabilities such as `(String val, String val)` or `(String tag, String tag)` also violates the evaluation-order principle. Returning `(x, x)` for incompatible aliases (such as `(String iso^, String iso^)` or `(String iso^, String val)`) also violates type safety and memory safety.
+- Letting a crossed `try ... then` clause use an auto-consumed variable while it remains consumed also violates the `try` and evaluation-order principles, as well as type safety and memory safety (the `then` clause accesses the object after ownership has moved out of the variable). Letting a crossed `with` disposal clause use an auto-consumed variable while it remains consumed also violates the evaluation-order principle.
+- Letting an enclosing `try`'s `else` clause use an auto-consumed variable while it remains consumed also violates the `try` and evaluation-order principles.
+- Letting a loop's condition, body, `break`, or `continue` path leave an outer auto-consumed variable consumed without reassignment also violates the loop-iteration principle. Allowing a loop body to complete without reassigning an outer auto-consumed variable also violates type safety and memory safety (a subsequent iteration can read or consume the already-moved value again).
+
+In the example below, `pair` compiles without explicit `consume`, while `dup_iso`, `dup_val`, `then_use`, and `loop_use` are compile errors. To return two `val` aliases, consume `x` into a `val` local first, as in `explicit_val`:
+
+```pony
+primitive P
+  fun pair(x: String iso, y: String iso): (String iso^, String iso^) =>
+    (x, y)
+
+  fun explicit_val(x: String iso): (String val, String val) =>
+    let v: String val = consume x
+    (v, v)
+
+  // Compile errors: Pony auto-consumes `x` at the first element:
+  // fun dup_iso(x: String iso): (String iso^, String iso^) => (x, x)
+  // fun dup_val(x: String iso): (String val, String val) => (x, x)
+  //
+  // Compile error: `then` uses `x` after Pony auto-consumes `x` in `try`:
+  // fun then_use(x: String iso): String iso^ =>
+  //   try x then x.size() end
+  //
+  // Compile error: loop body finishes without reassigning outer `x`:
+  // fun loop_use(cond: Bool, x: String iso): (String iso^ | None) =>
+  //   while cond do x end
 ```
