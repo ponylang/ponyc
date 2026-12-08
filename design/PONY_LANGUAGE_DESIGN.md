@@ -188,6 +188,48 @@ Pony determines statically reachable paths from control-flow structure and stati
 
 Tracking statically reachable paths for variable state never narrows the static type of any variable or type parameter (see [Pony does not have flow typing](#pony-does-not-have-flow-typing)).
 
+#### Every expression has one defined evaluation order
+
+Pony defines one evaluation order for every expression. Static checks for variable state and error points follow that order (see [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths)). Compiler optimizations (such as inlining builtin operators) must not change evaluation order.
+
+Pony has no infix binary operator precedence. Pony requires parentheses to mix different infix binary operators. Repeated uses of the same infix binary operator associate left to right.
+
+- **Sequences, tuples, array literals, literal captures, and FFI calls**: Pony evaluates sub-expressions and FFI arguments (`@f(a, b)`) left to right. In an object literal, Pony evaluates declared field initializers in declaration order before implicit captures. In a lambda, Pony evaluates explicit captures (including `_` capture values) in written order before implicit captures.
+- **Infix binary operators (`a + b`, `a == b`, `a and b`, `a or b`, `a is b`, and similar)**: Pony evaluates the left operand first, including any field lookup when an operator name resolves to a field (such as `b.add` in `b + c`) and any chained field lookups from implicit `.apply` calls. That resulting value is the resolved receiver. Pony then evaluates the right operand (except when static `Bool` `and` or `or` short-circuits), followed by any omitted default arguments in parameter order. For a tuple right operand such as `a + (b, c)`, Pony evaluates the elements left to right before any omitted default arguments. This order applies to every infix binary operator — builtin, user-defined, partial, unsafe, `is`, `isnt`, generic, or trait-dispatched — regardless of platform or inlining.
+- **Short-circuiting `Bool` `and` and `or`**: Infix `and` and `or` short-circuit when two conditions hold on the unreified static types: the left operand's type is a subtype of `Bool` ignoring capability, and `Bool.op_and` (or `Bool.op_or`) is a subtype of the resolved method. Short-circuiting depends only on the unreified static types, not on generic specialization. Pony evaluates the left operand first, and evaluates the right operand only when the left operand is `true` for `and` or `false` for `or`, merging variable state from the skipped and evaluated paths. Explicit calls `a.op_and(b)` and `a.op_or(b)` do not short-circuit and follow the method-call rule below.
+- **Method calls and related call forms**: Pony evaluates positional arguments left to right, then `where` named arguments in written order, then any omitted default arguments in parameter order, and finally the receiver. This order applies to method calls (including explicit operator calls such as `a.add(b)`), chains (`.>`), unary operators (`-a`, `-~a`, `not a`), constructors, index reads (`a(i)`), index updates (`a(i) = v`), and partial applications (`r~f(a)`).
+  - **Constructors**: Pony evaluates receiver-expression side effects after arguments, then runs declared field initializers in declaration order followed by the constructor body. For an actor, both the declared field initializers and the constructor body run asynchronously in the actor's creation message.
+  - **Index updates**: `a(i) = v` desugars to `a.update(i where value = v)`. Pony evaluates `v` after positional and explicit `where` arguments, and before omitted default arguments and `a`.
+  - **Partial applications**: Pony leaves default arguments for omitted parameters on the generated lambda, and evaluates each default only when a call to that lambda omits that parameter.
+- **Assignment and tuple assignment**: Pony evaluates the right-hand side before the left-hand side. Chained assignments (`a = b = c`) associate right to left. In a tuple assignment `(t1.x, t2.x) = expr`, Pony evaluates the right-hand side first (left to right for a tuple literal), then evaluates and assigns each target left to right.
+- **Conditionals and loops**: Pony evaluates `if` and `elseif` conditions top to bottom until one is `true` (or runs `else`). For `ifdef` and `iftype`, Pony selects the first matching branch top to bottom (or `else`) at compile time. In a `while` loop, Pony evaluates the condition before the body. In a `repeat` loop, Pony runs the body before the condition. In a `for` loop, Pony evaluates the iterator once (left to right for tuple iterators), and on each iteration calls `has_next()` (short-circuiting left to right) and `next()` (left to right) before running the body.
+- **`match`**: Pony evaluates the operand first and tests cases top to bottom. For a tuple pattern, Pony checks tuple type and arity first and then matches elements left to right until the first mismatch. For a value pattern, Pony checks that the matched value has the runtime type required by the pattern's `eq()` parameter before evaluating the pattern expression and calling `eq()`. Pony evaluates a guard only if its pattern matches, and runs the body of the first matching case (or `else`).
+- **`with` and exit clauses**: In a `with` block, Pony evaluates initializers left to right, binds the variables once all initializers complete, runs the body, and calls `dispose()` on each binding in reverse written order (including across tuple bindings) on exit. If a `with` initializer jumps or raises an error, Pony exits without running the body or calling `dispose()` on earlier bindings. Pony evaluates a block's normal result, `return` value, or `break` value before running the `try ... then` and `with` `dispose()` clauses crossed on exit, from innermost to outermost (see [Variable state in a `try` comes from the paths that reach each clause](#variable-state-in-a-try-comes-from-the-paths-that-reach-each-clause)).
+
+In the example below, Pony evaluates infix `+` left to right, and evaluates arguments before the receiver for explicit `.add` and `.f` calls:
+
+```pony
+primitive P
+  fun def_b(): U64 => 0
+  fun def_c(): U64 => 0
+  fun expr_a(): U64 => 0
+  fun expr_d(): U64 => 0
+  fun make_p(): P => P
+
+  fun f(a: U64, b: U64 = P.def_b(), c: U64 = P.def_c(), d: U64 = 0) => None
+
+  fun run() =>
+    // Infix `+`: `expr_a()`, then `expr_d()`:
+    let sum = expr_a() + expr_d()
+
+    // Explicit `.add`: `expr_d()`, then `expr_a()`:
+    let sum2 = expr_a().add(expr_d())
+
+    // Method call: `expr_a()`, `expr_d()`, `P.def_b()`, `P.def_c()`,
+    // then `make_p()`:
+    make_p().f(expr_a() where d = expr_d())
+```
+
 ### Loops
 
 #### `break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause
@@ -924,4 +966,54 @@ actor Main
       | let s: String => buf = recover String .> append(s) end
       end
     end
+```
+
+### Evaluation order
+
+#### Pony aliases an infix binary operator's receiver unless the receiver is an unmodified local, parameter, or `this`
+
+Because Pony evaluates an infix binary operator's resolved receiver before its right operand, Pony type checks the call as if it bound the resolved receiver to an anonymous `let` before the right operand and consumed that temporary. Ephemeral capabilities (including ephemeral components of compound types) stay ephemeral. Non-ephemeral capabilities alias: `iso` becomes `tag`, `trn` becomes `box`, `#send` becomes `#share`, `#any` becomes `#alias`, a type parameter `A` becomes `A!`, and a viewpoint-adapted type aliases its instantiated capability.
+
+Pony keeps the unaliased receiver type only when two conditions hold: the resolved receiver (ignoring enclosing parentheses) is a reference to a local variable, parameter, or `this`, and the right operand (including every element of a tuple right operand) does not consume, reassign, or take the address of that local variable, parameter, or `this`. When a receiver aliases (such as a field `b.s` or `b.add`) and its aliased capability does not satisfy the operator method's receiver capability, a caller can use an explicit method call (`b.s.eq("hi")` or `b.add.apply(c)`) or supply an ephemeral value by destructive read or `consume`.
+
+This follows from [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order) and Pony's type and memory safety guarantees (see [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics)). When Pony evaluates the resolved receiver before the right operand, that value stays live while the right operand runs. Treating a non-local receiver (such as a field `b.s` or a field `b.add` implementing `+`) as unaliased would violate type and memory safety because the right operand can overwrite that field by destructive read and mutate or send the previous object while the pending call still refers to it. Treating a local variable, parameter, or `this` as unaliased when the right operand consumes, reassigns, or takes its address would violate type and memory safety for the same reason. When the right operand does none of those to a local variable, parameter, or `this`, that binding still refers to the same object with the same capability after the right operand runs, so keeping that binding unaliased is safe. In contrast, in explicit method calls (`b.s.eq("hi")`), Pony evaluates arguments before the receiver, so Pony keeps unaliased receiver capabilities on non-local receivers without restricting argument expressions. Under that order, Pony also keeps automatic receiver recovery, `.>` chains, and `this->` signatures valid.
+
+In `Holder` below, replacing `s.eq(...)` with `s == ...` fails because `s` is a field and aliases from `String iso` to `String tag` before the right operand runs. The explicit method call compiles because Pony evaluates the argument before reading `s`:
+
+```pony
+class Holder
+  var s: String iso = recover String .> append("a") end
+
+  fun ref compare(): Bool =>
+    // Pony evaluates the argument before reading `s`, so `s` stays
+    // `String iso`; with sendable argument and return types, Pony uses
+    // automatic receiver recovery to call `String.eq` (`box` receiver):
+    s.eq(
+      (let old: String iso = (s = recover String end)
+      old.append("b")
+      consume old))
+```
+
+#### Pony evaluates outer arguments before inner calls in chained calls
+
+In chained calls such as `r.>f(a).>g(b)` or `r.f(a).g(b)`, Pony evaluates outer arguments before inner calls. For `r.>f(a).>g(b)`, Pony evaluates `b`, then `a`, then `r`, then calls `f`, and then calls `g`.
+
+This follows from [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order). Because `.` and `.>` associate left to right, the receiver of `g(b)` is the inner call `r.>f(a)`. Evaluating `r.>f(a)` before `b` would violate [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order), because Pony evaluates a method call's arguments before its receiver.
+
+In the example below, Pony evaluates `expr_c()` and the outer default before the inner `f` call:
+
+```pony
+primitive P
+  fun def_b(): U64 => 0
+  fun expr_a(): U64 => 0
+  fun expr_c(): U64 => 0
+  fun make_p(): P => P
+
+  fun f(a: U64, b: U64 = P.def_b()) => None
+
+  fun run() =>
+    // `expr_c()`, then `P.def_b()` for the outer `f`, then `expr_a()`,
+    // then `P.def_b()` for the inner `f`, then `make_p()`,
+    // then inner `f`, then outer `f`:
+    make_p().>f(expr_a()).>f(expr_c())
 ```
