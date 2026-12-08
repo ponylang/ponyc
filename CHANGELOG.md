@@ -207,6 +207,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crashes and dropped methods on inherited trait method clashes ([PR #7292](https://github.com/ponylang/ponyc/pull/7292))
 - Check the receiver's capability when taking a method's address ([PR #7287](https://github.com/ponylang/ponyc/pull/7287))
 - Fix actors left unrun in programs that use pinned actors ([PR #7303](https://github.com/ponylang/ponyc/pull/7303))
+- Fix variable state in a try's else and then clauses ([PR #7304](https://github.com/ponylang/ponyc/pull/7304))
 
 ### Added
 
