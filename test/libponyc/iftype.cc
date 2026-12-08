@@ -3394,3 +3394,36 @@ TEST_F(IftypeTest, LiteralOutsideTheBranchBoundAsAnAIsRejected)
 
   TEST_ERROR(src, "right side must be a subtype of left side");
 }
+
+TEST_F(IftypeTest, NestedTupleSubjectIsAnError)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B) =>\n"
+    "    iftype ((B, A), A) <: ((U8, U8), U8) then None end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8, U8](1, 2)\n";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type "
+    "parameter or a tuple of type parameters");
+}
+
+TEST_F(IftypeTest, NestedTupleGuardSubjectIsAnError)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
+    "    iftype (A, (B, A)) <: (U8, (U8, U8))\n"
+    "  =>\n"
+    "    1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8, U8](1, 2)\n";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type "
+    "parameter or a tuple of type parameters");
+}

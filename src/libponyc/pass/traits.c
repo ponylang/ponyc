@@ -1658,6 +1658,22 @@ static bool is_literal_name(literal_names_t* scope, const char* name)
 static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
   pass_opt_t* opt);
 
+// Whether `type` names, anywhere in it, a type whose name is in `literal`.
+static bool names_literal_name(ast_t* type, literal_names_t* literal)
+{
+  if((ast_id(type) == TK_NOMINAL) && (ast_id(ast_child(type)) == TK_NONE) &&
+    is_literal_name(literal, ast_name(ast_childidx(type, 1))))
+    return true;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(names_literal_name(c, literal))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether every type named in an iftype's subject is a nominal declared
 // outside the literal.
 static bool written_iftype_subject(ast_t* subject, literal_names_t* literal)
@@ -1676,6 +1692,49 @@ static bool written_iftype_subject(ast_t* subject, literal_names_t* literal)
   return (ast_id(subject) == TK_NOMINAL) &&
     (ast_id(ast_child(subject)) == TK_NONE) &&
     !is_literal_name(literal, ast_name(ast_childidx(subject, 1)));
+}
+
+// Adds to `scope` the name of each type written in `cond`, an iftype's
+// subject or a method's guard.
+static void add_subject_names(ast_t* cond, literal_names_t* scope)
+{
+  switch(ast_id(cond))
+  {
+    case TK_NOMINAL:
+      if(ast_id(ast_child(cond)) == TK_NONE)
+        add_literal_name(scope, ast_name(ast_childidx(cond, 1)));
+      return;
+
+    case TK_IFTYPEGUARD:
+      add_subject_names(ast_child(cond), scope);
+      return;
+
+    case TK_TUPLETYPE:
+    case TK_IFTYPEGUARD_AND:
+    case TK_IFTYPEGUARD_OR:
+      for(ast_t* c = ast_child(cond); c != NULL; c = ast_sibling(c))
+        add_subject_names(c, scope);
+      return;
+
+    default: {}
+  }
+}
+
+static void bind_written_children(ast_t* ast, literal_names_t* literal,
+  pass_opt_t* opt);
+
+// Binds the names in `ast`, an iftype or a method in a literal's text, except
+// the names of the types that its subject or guard `cond` narrows.
+static void bind_written_names_under_subject(ast_t* ast, ast_t* cond,
+  literal_names_t* literal, pass_opt_t* opt)
+{
+  literal_names_t narrowed = {NULL, 0, 0, literal};
+  add_subject_names(cond, &narrowed);
+  bind_written_children(ast, &narrowed, opt);
+
+  if(narrowed.size > 0)
+    ponyint_pool_free_size(narrowed.size * sizeof(const char*),
+      narrowed.names);
 }
 
 static void bind_written_children(ast_t* ast, literal_names_t* literal,
@@ -1747,6 +1806,34 @@ static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
         if(!narrowed)
           return;
       }
+
+      // The scope pass narrows an iftype not narrowed above when the
+      // literal's class is made, and finds its type parameters by the names
+      // written in its subject. Leave those names as written everywhere in
+      // the iftype, as the literal's own names are, so the subject, the
+      // supertype and the body all name the narrowing.
+      if((literal != NULL) && (ast_id(ast_childidx(ast, 3)) == TK_NONE))
+      {
+        bind_written_names_under_subject(ast, ast_child(ast), literal, opt);
+        return;
+      }
+      break;
+    }
+
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    {
+      // The scope pass narrows a guard's type parameters for the whole
+      // method when the literal's class is made, and finds them by name.
+      // Leave those names as written everywhere in the method.
+      ast_t* guard = ast_childidx(ast, 5);
+
+      if((literal != NULL) && (ast_id(guard) != TK_NONE))
+      {
+        bind_written_names_under_subject(ast, guard, literal, opt);
+        return;
+      }
       break;
     }
 
@@ -1757,13 +1844,17 @@ static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
       // names pass runs on a literal's methods only when the literal is
       // expanded, in whatever type the method was copied into, and on its
       // field initialisers when the refer pass reaches the literal. A name
-      // declared in the literal itself is left for that pass.
+      // declared in the literal itself, or narrowed by an iftype or guard in
+      // it, is left for that pass, and so is a nominal whose type arguments
+      // name one, because the names pass resolves a nominal's type arguments
+      // with it.
       //
       // A name that doesn't resolve, or names a type its writer can't use,
       // is left as written, so the names pass reports it where it reports
       // the same error outside a literal.
       if((literal != NULL) && (ast_data(ast) == NULL) &&
-        !is_literal_name(literal, ast_name(ast_childidx(ast, 1))))
+        !is_literal_name(literal, ast_name(ast_childidx(ast, 1))) &&
+        !names_literal_name(ast_childidx(ast, 2), literal))
       {
         ast_t* written = ast_dup(ast);
         errors_t* errors = opt->check.errors;
