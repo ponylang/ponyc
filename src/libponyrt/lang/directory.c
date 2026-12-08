@@ -16,9 +16,7 @@
 #include <stdlib.h>
 #endif
 
-#ifdef USE_VALGRIND
-#include <valgrind/helgrind.h>
-#endif
+#include "../sched/annotate.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -62,24 +60,18 @@ PONY_API char* pony_os_cwd()
         *p = '/';
 #endif
 
-#ifdef USE_VALGRIND
-    ANNOTATE_HAPPENS_BEFORE(&cwd_cache);
-#endif
+    PONY_HAPPENS_BEFORE(&cwd_cache);
     if(!atomic_compare_exchange_strong_explicit(&cwd_cache, &cwd,
       (const char*)cwd_alloc, memory_order_acq_rel, memory_order_acquire))
     {
-#ifdef USE_VALGRIND
-      ANNOTATE_HAPPENS_AFTER(&cwd_cache);
-#endif
+      PONY_HAPPENS_AFTER(&cwd_cache);
       free(cwd_alloc);
     } else {
       cwd = cwd_alloc;
     }
   } else {
     atomic_thread_fence(memory_order_acquire);
-#ifdef USE_VALGRIND
-    ANNOTATE_HAPPENS_AFTER(&cwd_cache);
-#endif
+    PONY_HAPPENS_AFTER_FENCE(&cwd_cache);
   }
 
   size_t len = strlen(cwd) + 1;

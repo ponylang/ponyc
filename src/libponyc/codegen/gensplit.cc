@@ -85,6 +85,22 @@ static bool write_module_bitcode(compile_t* c, Module& mod,
   return true;
 }
 
+void gensplit_name_local_values(LLVMModuleRef module, size_t index)
+{
+  Module& mod = *unwrap(module);
+  unsigned anon_id = 0;
+
+  for(auto& G : mod.global_values())
+  {
+    if(!G.hasName() && G.hasLocalLinkage())
+    {
+      char name[128];
+      snprintf(name, sizeof(name), "__pony_priv.%zu.%u", index, anon_id++);
+      G.setName(name);
+    }
+  }
+}
+
 static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
   size_t* out_count)
 {
@@ -115,28 +131,7 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
     Module& mod = *unwrap(c->per_module_states[i].module);
     mod.setSourceFileName(file_bc);
 
-    // ThinLTO's renameModuleForThinLTO crashes on unnamed private globals.
-    // Name them so the summary index can reference them; keep private
-    // linkage so they stay module-local.
-    unsigned anon_id = 0;
-    for(auto& G : mod.globals())
-    {
-      if(!G.hasName() && G.hasLocalLinkage())
-      {
-        char name[128];
-        snprintf(name, sizeof(name), "__pony_priv.%zu.g%u", i, anon_id++);
-        G.setName(name);
-      }
-    }
-    for(auto& F : mod.functions())
-    {
-      if(!F.hasName() && F.hasLocalLinkage())
-      {
-        char name[128];
-        snprintf(name, sizeof(name), "__pony_priv.%zu.f%u", i, anon_id++);
-        F.setName(name);
-      }
-    }
+    gensplit_name_local_values(c->per_module_states[i].module, i);
 
     if(!write_module_bitcode(c, mod, file_bc, errors))
     {

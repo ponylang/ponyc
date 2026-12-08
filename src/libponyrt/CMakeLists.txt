@@ -134,6 +134,12 @@ if(PONY_RUNTIME_BITCODE)
         list(APPEND _c_flags -fno-stack-check)
     endif()
 
+    # ponyc merges this bitcode into every program it compiles, so a sanitizer
+    # build instruments it too.
+    if(PONY_SANITIZERS_VALUE)
+        list(APPEND _c_flags -fsanitize=${PONY_SANITIZERS_VALUE})
+    endif()
+
     # On macOS, LLVM_TARGET_TRIPLE carries the macOS version of the machine
     # that builds ponyc. Compile the bitcode for PONY_OSX_PLATFORM, the version
     # ponyc links programs for.

@@ -14,6 +14,7 @@
 
 #include <codegen/codegen.h>
 #include <codegen/genopt.h>
+#include <codegen/gensplit.h>
 #include <copy_stack_roots.h>
 #include <gc_calls.h>
 #include <heap_to_stack.h>
@@ -25,6 +26,7 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/IR/GlobalAlias.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/CFG.h>
@@ -554,6 +556,144 @@ protected:
   }
 };
 
+
+// The modules of the compiled program: one per Pony module when codegen
+// splits them, otherwise the one module.
+static std::vector<llvm::Module*> program_modules(compile_t* c)
+{
+  std::vector<llvm::Module*> modules;
+  if(c->per_module_count == 0)
+    modules.push_back(llvm::unwrap(c->module));
+  for(size_t i = 0; i < c->per_module_count; i++)
+    modules.push_back(llvm::unwrap(c->per_module_states[i].module));
+  return modules;
+}
+
+static const char* const stamp_src =
+  "class C\n"
+  "  fun apply(x: U32): U32 => x\n"
+  "\n"
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    C(1)";
+
+// A sanitizer build instruments the runtime bitcode. LLVM inlines it into Pony
+// code only if the Pony functions carry the same sanitizer attribute, in every
+// module the program is split into. Gives one definition in the first module
+// `kind`, stamps, and expects every definition, and no declaration, to have
+// `kind` and none to have `other`.
+static void expect_stamp_spreads(compile_t* c, llvm::Attribute::AttrKind kind,
+  llvm::Attribute::AttrKind other)
+{
+  auto modules = program_modules(c);
+  ASSERT_GT(modules.size(), 1u);
+
+  llvm::Function* instrumented = nullptr;
+  for(auto& fn : *modules[0])
+  {
+    if(!fn.isDeclaration())
+    {
+      instrumented = &fn;
+      break;
+    }
+  }
+  ASSERT_NE(nullptr, instrumented);
+  instrumented->addFnAttr(kind);
+
+  codegen_stamp_target_attrs(c);
+
+  size_t definitions = 0;
+  size_t declarations = 0;
+  for(llvm::Module* module : modules)
+  {
+    for(auto& fn : *module)
+    {
+      EXPECT_EQ(!fn.isDeclaration(), fn.hasFnAttribute(kind))
+        << fn.getName().str();
+      EXPECT_FALSE(fn.hasFnAttribute(other)) << fn.getName().str();
+      if(fn.isDeclaration())
+        declarations++;
+      else
+        definitions++;
+    }
+  }
+  EXPECT_GT(definitions, 1u);
+  EXPECT_GT(declarations, 0u);
+}
+
+TEST_F(CodegenOptimisationTest, StampSpreadsSanitizeThread)
+{
+  TEST_COMPILE(stamp_src);
+  DO(expect_stamp_spreads(compile, llvm::Attribute::SanitizeThread,
+    llvm::Attribute::SanitizeAddress));
+}
+
+TEST_F(CodegenOptimisationTest, StampSpreadsSanitizeAddress)
+{
+  TEST_COMPILE(stamp_src);
+  DO(expect_stamp_spreads(compile, llvm::Attribute::SanitizeAddress,
+    llvm::Attribute::SanitizeThread));
+}
+
+// ThinLTO's renameModuleForThinLTO crashes on an unnamed value with local
+// linkage. AddressSanitizer's instrumentation adds unnamed private aliases.
+TEST(GenSplit, NamesEveryUnnamedLocalValue)
+{
+  llvm::LLVMContext context;
+  llvm::Module module("names", context);
+  auto* i8 = llvm::Type::getInt8Ty(context);
+  auto* global = new llvm::GlobalVariable(module, i8, true,
+    llvm::GlobalValue::PrivateLinkage, llvm::ConstantInt::get(i8, 0));
+  auto* function = llvm::Function::Create(
+    llvm::FunctionType::get(llvm::Type::getVoidTy(context), false),
+    llvm::GlobalValue::InternalLinkage, "", &module);
+  llvm::ReturnInst::Create(context,
+    llvm::BasicBlock::Create(context, "", function));
+  auto* alias = llvm::GlobalAlias::create(i8, 0,
+    llvm::GlobalValue::PrivateLinkage, "", global, &module);
+  auto* external = new llvm::GlobalVariable(module, i8, true,
+    llvm::GlobalValue::ExternalLinkage, llvm::ConstantInt::get(i8, 0),
+    "external");
+
+  gensplit_name_local_values(llvm::wrap(&module), 3);
+
+  for(llvm::GlobalValue* value : {(llvm::GlobalValue*)global,
+    (llvm::GlobalValue*)function, (llvm::GlobalValue*)alias})
+  {
+    EXPECT_TRUE(value->hasName());
+    EXPECT_TRUE(value->getName().starts_with("__pony_priv.3."))
+      << value->getName().str();
+    EXPECT_TRUE(value->hasLocalLinkage()) << value->getName().str();
+  }
+  EXPECT_NE(global->getName(), function->getName());
+  EXPECT_NE(function->getName(), alias->getName());
+  EXPECT_EQ("external", external->getName());
+}
+
+TEST_F(CodegenOptimisationTest, StampAddsNoSanitizerAttributeWhenNoneIsFound)
+{
+  TEST_COMPILE(stamp_src);
+  auto modules = program_modules(compile);
+  auto sanitized = [](llvm::Function& fn)
+  {
+    return fn.hasFnAttribute(llvm::Attribute::SanitizeAddress) ||
+      fn.hasFnAttribute(llvm::Attribute::SanitizeThread);
+  };
+  for(llvm::Module* module : modules)
+  {
+    for(auto& fn : *module)
+    {
+      ASSERT_FALSE(sanitized(fn)) << fn.getName().str()
+        << " has a sanitizer attribute before the stamp";
+    }
+  }
+
+  codegen_stamp_target_attrs(compile);
+
+  for(llvm::Module* module : modules)
+    for(auto& fn : *module)
+      EXPECT_FALSE(sanitized(fn)) << fn.getName().str();
+}
 
 TEST_F(CodegenOptimisationTest, MergeSendCrossMessaging)
 {
@@ -4623,6 +4763,8 @@ struct RuntimePoll
 {
   // Whether ponyint_gc_poll calls ponyint_assert_fail.
   bool asserts = false;
+  // Whether a sanitizer instruments ponyint_gc_poll.
+  bool sanitized = false;
   // Whether the first conditional branch of ponyint_gc_poll is a heap test: a
   // compare of two fields of one object, with one side on which the poll
   // returns null. When it is, `heap_test` is that compare.
@@ -4668,12 +4810,22 @@ static void read_runtime_poll(RuntimePoll* facts)
   ASSERT_NE(nullptr, poll);
   llvm::Error error = poll->materialize();
   ASSERT_FALSE(bool(error)) << llvm::toString(std::move(error));
+  facts->sanitized = poll->hasFnAttribute(llvm::Attribute::SanitizeAddress) ||
+    poll->hasFnAttribute(llvm::Attribute::SanitizeThread);
   for(auto& block : *poll)
+  {
     for(auto& inst : block)
-      if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
-        if(call->getCalledFunction() != nullptr &&
-          call->getCalledFunction()->getName() == "ponyint_assert_fail")
-          facts->asserts = true;
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr)
+        continue;
+      llvm::StringRef name = call->getCalledFunction()->getName();
+      if(name == "ponyint_assert_fail")
+        facts->asserts = true;
+      if(name.starts_with("__ubsan_handle_"))
+        facts->sanitized = true;
+    }
+  }
   const llvm::DataLayout& layout = runtime->getDataLayout();
   for(auto& block : *poll)
   {
@@ -4779,10 +4931,22 @@ TEST_F(CodegenOptimisationTest, PostLinkGivesACopyWithTheRealRuntimePoll)
 #else
   RuntimePoll runtime_poll;
   ASSERT_NO_FATAL_FAILURE(read_runtime_poll(&runtime_poll));
+  // A sanitizer build of ponyc instruments the runtime bitcode, and no other
+  // build does, so the skip below can't hide this test in a normal build.
+#if defined(USE_ADDRESS_SANITIZER) || defined(USE_THREAD_SANITIZER)
+  EXPECT_TRUE(runtime_poll.sanitized);
+#elif !defined(PONY_SANITIZER)
+  EXPECT_FALSE(runtime_poll.sanitized);
+#endif
   if(runtime_poll.asserts)
   {
     GTEST_SKIP() << "the runtime bitcode keeps its asserts, and in "
       "ponyint_gc_poll they come before the heap test";
+  }
+  if(runtime_poll.sanitized)
+  {
+    GTEST_SKIP() << "a sanitizer instruments the runtime bitcode, and in "
+      "ponyint_gc_poll its checks come before the heap test";
   }
   ASSERT_TRUE(runtime_poll.has_heap_test);
   // UnswitchPolledLoops makes a copy only while the heap test is the first

@@ -4,9 +4,7 @@
 #include "../sched/cpu.h"
 #include <ponyassert.h>
 
-#ifdef USE_VALGRIND
-#include <valgrind/helgrind.h>
-#endif
+#include "annotate.h"
 
 void ponyint_mpmcq_init(mpmcq_t* q)
 {
@@ -38,9 +36,7 @@ void ponyint_mpmcq_push(mpmcq_t* q, mpmcq_link_t* link)
 
   atomic_store_explicit(&link->next, NULL, memory_order_relaxed);
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE(&q->back);
-#endif
+  PONY_HAPPENS_BEFORE(&q->back);
 
   // Release publishes `link->next` and the pusher's earlier writes to the
   // next thread that exchanges `back`. Acquire orders this push after the
@@ -48,18 +44,14 @@ void ponyint_mpmcq_push(mpmcq_t* q, mpmcq_link_t* link)
   PONY_ATOMIC(mpmcq_link_t*)* prev = atomic_exchange_explicit(&q->back,
     &link->next, memory_order_acq_rel);
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_AFTER(&q->back);
-#endif
+  PONY_HAPPENS_AFTER(&q->back);
 
   // `prev` is `&q->front` or the previous last element's `next`. When it is an
   // element's `next`, that element can't be taken before this store: a
   // consumer that reads its `next` as NULL must CAS `back` from that `next` to
   // `&front`, and `back` no longer points there, so the CAS fails. Release
   // pairs with the consumer's acquire read of `front` or `next`.
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE(prev);
-#endif
+  PONY_HAPPENS_BEFORE(prev);
   atomic_store_explicit(prev, link, memory_order_release);
 }
 
@@ -89,10 +81,8 @@ static mpmcq_link_t* mpmcq_claim(mpmcq_t* q, bool* retry)
   if(atomic_load_explicit(&q->front, memory_order_relaxed) != NULL)
     first = atomic_exchange_explicit(&q->front, NULL, memory_order_acquire);
 
-#ifdef USE_VALGRIND
   if(first != NULL)
-    ANNOTATE_HAPPENS_AFTER(&q->front);
-#endif
+    PONY_HAPPENS_AFTER(&q->front);
 
   return first;
 }
@@ -100,9 +90,7 @@ static mpmcq_link_t* mpmcq_claim(mpmcq_t* q, bool* retry)
 /** Gives up the claim, with `new_front` as the queue's first element. */
 static void mpmcq_release(mpmcq_t* q, mpmcq_link_t* new_front)
 {
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE(&q->front);
-#endif
+  PONY_HAPPENS_BEFORE(&q->front);
   atomic_store_explicit(&q->front, new_front, memory_order_release);
 }
 
@@ -117,9 +105,7 @@ static bool mpmcq_take_last(mpmcq_t* q, mpmcq_link_t* first)
 {
   PONY_ATOMIC(mpmcq_link_t*)* expected = &first->next;
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE(&q->back);
-#endif
+  PONY_HAPPENS_BEFORE(&q->back);
 
   if(!atomic_compare_exchange_strong_explicit(&q->back, &expected,
     &q->front, memory_order_acq_rel, memory_order_relaxed))
@@ -160,9 +146,7 @@ static mpmcq_link_t* mpmcq_try_pop(mpmcq_t* q, bool* retry)
 
   if(next != NULL)
   {
-#ifdef USE_VALGRIND
-    ANNOTATE_HAPPENS_AFTER(&first->next);
-#endif
+    PONY_HAPPENS_AFTER(&first->next);
     mpmcq_release(q, next);
   } else if(!mpmcq_take_last(q, first)) {
     return NULL;
@@ -213,9 +197,7 @@ static mpmcq_link_t* mpmcq_try_steal_half(mpmcq_t* q, bool* retry)
     return first;
   }
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_AFTER(&first->next);
-#endif
+  PONY_HAPPENS_AFTER(&first->next);
 
   // Collect elements that have a successor. The last element's `next`, which
   // `back` points at, is NULL, so that element is never collected, and no
@@ -234,9 +216,7 @@ static mpmcq_link_t* mpmcq_try_steal_half(mpmcq_t* q, bool* retry)
     if(after == NULL)
       break;
 
-#ifdef USE_VALGRIND
-    ANNOTATE_HAPPENS_AFTER(&cur->next);
-#endif
+    PONY_HAPPENS_AFTER(&cur->next);
     takeable[t++] = cur;
     cur = after;
   }

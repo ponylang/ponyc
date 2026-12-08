@@ -5,9 +5,7 @@
 #include "ponyassert.h"
 #include <string.h>
 
-#ifdef USE_VALGRIND
-#include <valgrind/helgrind.h>
-#endif
+#include "../sched/annotate.h"
 
 #ifndef PONY_NDEBUG
 
@@ -45,9 +43,7 @@ static bool messageq_push(messageq_t* q, pony_msg_t* first, pony_msg_t* last)
   bool was_empty = ((uintptr_t)prev & 1) != 0;
   prev = (pony_msg_t*)((uintptr_t)prev & ~(uintptr_t)1);
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE(&prev->next);
-#endif
+  PONY_HAPPENS_BEFORE(&prev->next);
   // Release so ponyint_actor_messageq_pop's acquire load of tail->next
   // synchronises with the stores above.
   atomic_store_explicit(&prev->next, first, memory_order_release);
@@ -73,9 +69,7 @@ static bool messageq_push_single(messageq_t* q,
   bool was_empty = ((uintptr_t)prev & 1) != 0;
   prev = (pony_msg_t*)((uintptr_t)prev & ~(uintptr_t)1);
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE(&prev->next);
-#endif
+  PONY_HAPPENS_BEFORE(&prev->next);
   atomic_store_explicit(&prev->next, first, memory_order_release);
 
   return was_empty;
@@ -110,9 +104,7 @@ void ponyint_messageq_destroy(messageq_t* q, bool maybe_non_empty)
     (((uintptr_t)atomic_load_explicit(&q->head, memory_order_acquire) &
     ~(uintptr_t)1)) == (uintptr_t)tail));
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(tail);
-#endif
+  PONY_HAPPENS_BEFORE_FORGET_ALL(tail);
 
   ponyint_pool_free(tail->index, tail);
   atomic_store_explicit(&q->head, NULL, memory_order_relaxed);
@@ -152,10 +144,8 @@ pony_msg_t* ponyint_actor_messageq_pop(messageq_t* q)
   {
     q->tail = next;
     atomic_thread_fence(memory_order_acquire);
-#ifdef USE_VALGRIND
-    ANNOTATE_HAPPENS_AFTER(&tail->next);
-    ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(tail);
-#endif
+    PONY_HAPPENS_AFTER(&tail->next);
+    PONY_HAPPENS_BEFORE_FORGET_ALL(tail);
     ponyint_pool_free(tail->index, tail);
   }
 
@@ -171,10 +161,8 @@ pony_msg_t* ponyint_thread_messageq_pop(messageq_t* q)
   {
     q->tail = next;
     atomic_thread_fence(memory_order_acquire);
-#ifdef USE_VALGRIND
-    ANNOTATE_HAPPENS_AFTER(&tail->next);
-    ANNOTATE_HAPPENS_BEFORE_FORGET_ALL(tail);
-#endif
+    PONY_HAPPENS_AFTER_FENCE(&tail->next);
+    PONY_HAPPENS_BEFORE_FORGET_ALL(tail);
     ponyint_pool_free(tail->index, tail);
   }
 
@@ -194,9 +182,7 @@ bool ponyint_messageq_markempty(messageq_t* q)
 
   head = (pony_msg_t*)((uintptr_t)head | 1);
 
-#ifdef USE_VALGRIND
-  ANNOTATE_HAPPENS_BEFORE(&q->head);
-#endif
+  PONY_HAPPENS_BEFORE(&q->head);
   return atomic_compare_exchange_strong_explicit(&q->head, &tail, head,
     memory_order_acq_rel, memory_order_acquire);
 }

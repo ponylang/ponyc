@@ -6,6 +6,7 @@
 
 #include "../actor/messageq.h"
 #include "../mem/pool.h"
+#include "../sched/annotate.h"
 #include "../sched/cpu.h"
 #include "../sched/scheduler.h"
 #include "../tracing/tracing.h"
@@ -355,6 +356,7 @@ PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
   // only resubscribe if there is something to resubscribe to
   if (something_to_resub)
   {
+    PONY_HAPPENS_BEFORE_SYSCALL(ev);
     if(epoll_ctl(b->epfd, EPOLL_CTL_MOD, ev->fd, &ep) == -1)
       pony_asio_event_send(ev, ASIO_ERROR, 0);
   }
@@ -397,6 +399,13 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
     ponyint_pool_suspend_flush();
 
     int event_cnt = epoll_wait(b->epfd, b->events, MAX_EVENTS, wait_time);
+
+    // The hand-off from each registration ends when the event arrives, so
+    // record it now, not when the event is handled: by then a later
+    // registration may have released on the same event. Only events are
+    // released on, so acquiring on the backend or a signal entry is a no-op.
+    for(int i = 0; i < event_cnt; i++)
+      PONY_HAPPENS_AFTER_SYSCALL(b->events[i].data.ptr);
 
     // This thread is running again: reclaim what arrived.
     ponyint_pool_drain();

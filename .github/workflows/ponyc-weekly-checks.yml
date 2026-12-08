@@ -411,9 +411,11 @@ jobs:
     runs-on: ubuntu-latest
 
     # One job per runtime and suite, so each gets its own job time limit. The
-    # stdlib tests run one package at a time (stdlib-per-package): a ponyc built
-    # with AddressSanitizer runs out of the runner's memory when it compiles the
-    # whole stdlib as one program.
+    # thin LTO tests are two suites: with the runtime instrumented too, the
+    # debug runtime's four thin LTO test sets take more than the six-hour job
+    # limit. The stdlib tests run one package at a time (stdlib-per-package): a
+    # ponyc built with AddressSanitizer runs out of the runner's memory when it
+    # compiles the whole stdlib as one program.
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -423,7 +425,7 @@ jobs:
         directives:
           - pool_memalign,address_sanitizer,undefined_behavior_sanitizer
         runtime: [debug, release]
-        suite: [core, thin-lto]
+        suite: [core, thin-lto-programs, thin-lto-libs]
 
     name: with sanitizers ${{ matrix.directives }} (${{ matrix.runtime }} runtime, ${{ matrix.suite }})
     container:
@@ -461,9 +463,12 @@ jobs:
       - name: Test stdlib per package
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'core' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^stdlib-per-package$"
-      - name: Test with thin LTO
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto' }}
-        run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(stdlib-per-package|full-programs|midbehavior-gc|inherit-programs)$"
+      - name: Test programs with thin LTO
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto-programs' }}
+        run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(full-programs|midbehavior-gc)$"
+      - name: Test inherit-programs and stdlib with thin LTO
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto-libs' }}
+        run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(stdlib-per-package|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
