@@ -6,6 +6,7 @@
 PONY_EXTERN_C_BEGIN
 
 typedef struct errors_t errors_t;
+typedef struct refer_points_t refer_points_t;
 
 typedef struct typecheck_frame_t
 {
@@ -34,6 +35,10 @@ typedef struct typecheck_frame_t
   ast_t* ifdef_clause;
   ast_t* iftype_constraint;
   ast_t* iftype_body;
+
+  // The refer pass's records for the method being checked. The refer pass
+  // owns them; other passes leave this NULL.
+  refer_points_t* refer_points;
 
   struct typecheck_frame_t* prev;
 } typecheck_frame_t;

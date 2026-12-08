@@ -1004,6 +1004,11 @@ static void error_undefined_but_used(pass_opt_t* opt, ast_t* ast)
   errorframe_report(&frame, opt->check.errors);
 }
 
+bool refer_try_reassign_restricted(typecheck_t* t)
+{
+  return (t->frame->try_expr != NULL) && (t->frame->loop != NULL);
+}
+
 static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast, bool need_value)
 {
   pony_assert(ast_id(ast) == TK_DOT);
@@ -1043,7 +1048,7 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast, bool need_value)
         ok = ERR_LVALUE;
       }
 
-      if(opt->check.frame->try_expr != NULL)
+      if(refer_try_reassign_restricted(&opt->check))
       {
         if(status == SYM_CONSUMED)
         {
@@ -1121,7 +1126,7 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let, bool need_value
         ok = ok == ERR_LVALUE ? ERR_LVALUE : NOT_LVALUE;
       }
 
-      if(opt->check.frame->try_expr != NULL)
+      if(refer_try_reassign_restricted(&opt->check))
       {
         if(status == SYM_CONSUMED)
         {
@@ -1569,450 +1574,6 @@ static bool refer_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// Check if an AST node syntactically contains an expression that can error.
-// CAN_ERROR is not set until the verify pass, so this uses syntactic markers
-// (TK_QUESTION on calls, TK_ERROR, TK_AS) to approximate.
-static bool can_error_syntactic(ast_t* ast)
-{
-  switch(ast_id(ast))
-  {
-    case TK_ERROR:
-    case TK_AS:
-      return true;
-
-    case TK_CALL:
-    {
-      ast_t* question = ast_childidx(ast, 3);
-      if((question != NULL) && (ast_id(question) == TK_QUESTION))
-        return true;
-      break;
-    }
-
-    case TK_FFICALL:
-    {
-      ast_t* question = ast_childidx(ast, 4);
-      if((question != NULL) && (ast_id(question) == TK_QUESTION))
-        return true;
-      break;
-    }
-
-    case TK_TRY:
-    case TK_TRY_NO_CHECK:
-      return false;
-
-    default:
-      break;
-  }
-
-  ast_t* child = ast_child(ast);
-  while(child != NULL)
-  {
-    if(can_error_syntactic(child))
-      return true;
-    child = ast_sibling(child);
-  }
-
-  return false;
-}
-
-// Name set for tracking consumed variables at error points.
-// Uses interned string pointers (compared by address).
-#define NAME_SET_MAX 64
-
-typedef struct name_set_t
-{
-  const char* names[NAME_SET_MAX];
-  size_t count;
-  bool overflow;
-} name_set_t;
-
-static void name_set_init(name_set_t* set)
-{
-  set->count = 0;
-  set->overflow = false;
-}
-
-static bool name_set_contains(name_set_t* set, const char* name)
-{
-  for(size_t i = 0; i < set->count; i++)
-  {
-    if(set->names[i] == name)
-      return true;
-  }
-  return false;
-}
-
-static void name_set_add(name_set_t* set, const char* name)
-{
-  if(name_set_contains(set, name))
-    return;
-
-  if(set->count >= NAME_SET_MAX)
-  {
-    set->overflow = true;
-    return;
-  }
-
-  set->names[set->count++] = name;
-}
-
-static void name_set_remove(name_set_t* set, const char* name)
-{
-  for(size_t i = 0; i < set->count; i++)
-  {
-    if(set->names[i] == name)
-    {
-      set->names[i] = set->names[set->count - 1];
-      set->count--;
-      return;
-    }
-  }
-}
-
-static void name_set_union(name_set_t* dst, name_set_t* src)
-{
-  if(src->overflow)
-    dst->overflow = true;
-
-  for(size_t i = 0; i < src->count; i++)
-    name_set_add(dst, src->names[i]);
-}
-
-static void name_set_copy(name_set_t* dst, name_set_t* src)
-{
-  dst->count = src->count;
-  dst->overflow = src->overflow;
-  for(size_t i = 0; i < src->count; i++)
-    dst->names[i] = src->names[i];
-}
-
-// Collect the names of all local/param/this variables consumed in this
-// subtree. Does not recurse into nested try blocks.
-static void collect_consumes(ast_t* ast, name_set_t* out,
-  strtable_t* strtab)
-{
-  if(ast_id(ast) == TK_CONSUME)
-  {
-    ast_t* term = ast_childidx(ast, 1);
-
-    if((ast_id(term) == TK_VARREF) || (ast_id(term) == TK_LETREF) ||
-      (ast_id(term) == TK_PARAMREF))
-    {
-      name_set_add(out, ast_name(ast_child(term)));
-    }
-    else if(ast_id(term) == TK_THIS)
-    {
-      name_set_add(out, stringtab(strtab, "this"));
-    }
-
-    return;
-  }
-
-  if((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK))
-    return;
-
-  ast_t* child = ast_child(ast);
-  while(child != NULL)
-  {
-    collect_consumes(child, out, strtab);
-    child = ast_sibling(child);
-  }
-}
-
-// Collect variables that are consumed and reassigned in the same expression
-// within this subtree (net effect: variable goes back to SYM_DEFINED).
-static void collect_same_expr_reassigns(ast_t* ast, name_set_t* out)
-{
-  if(ast_id(ast) == TK_CONSUME)
-  {
-    ast_t* term = ast_childidx(ast, 1);
-
-    if((ast_id(term) == TK_VARREF) || (ast_id(term) == TK_LETREF) ||
-      (ast_id(term) == TK_PARAMREF))
-    {
-      const char* name = ast_name(ast_child(term));
-
-      // Walk up to see if this consume is inside an assignment to the same var
-      ast_t* p = ast_parent(ast);
-      while(p != NULL)
-      {
-        if(ast_id(p) == TK_ASSIGN)
-        {
-          ast_t* lhs = ast_child(p);
-          if(lhs != NULL)
-          {
-            const char* lhs_name = NULL;
-            if((ast_id(lhs) == TK_VARREF) || (ast_id(lhs) == TK_LETREF) ||
-              (ast_id(lhs) == TK_PARAMREF))
-            {
-              lhs_name = ast_name(ast_child(lhs));
-            }
-            if((lhs_name != NULL) && (lhs_name == name))
-              name_set_add(out, name);
-          }
-          break;
-        }
-        if(ast_has_scope(p))
-          break;
-        p = ast_parent(p);
-      }
-    }
-
-    return;
-  }
-
-  if((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK))
-    return;
-
-  ast_t* child = ast_child(ast);
-  while(child != NULL)
-  {
-    collect_same_expr_reassigns(child, out);
-    child = ast_sibling(child);
-  }
-}
-
-// Recursively walk the AST to find which variables are consumed on the path
-// to each error point. `running` tracks the variables consumed before
-// entering this node. Results accumulate in `result`.
-static void consumed_at_errors(ast_t* ast, name_set_t* running,
-  name_set_t* result, strtable_t* strtab)
-{
-  switch(ast_id(ast))
-  {
-    case TK_ERROR:
-    {
-      name_set_union(result, running);
-      return;
-    }
-
-    case TK_AS:
-    {
-      name_set_union(result, running);
-      name_set_t child_consumes;
-      name_set_init(&child_consumes);
-      ast_t* child = ast_child(ast);
-      while(child != NULL)
-      {
-        collect_consumes(child, &child_consumes, strtab);
-        child = ast_sibling(child);
-      }
-      name_set_union(result, &child_consumes);
-      return;
-    }
-
-    case TK_CALL:
-    {
-      ast_t* question = ast_childidx(ast, 3);
-      if((question != NULL) && (ast_id(question) == TK_QUESTION))
-      {
-        name_set_union(result, running);
-        name_set_t arg_consumes;
-        name_set_init(&arg_consumes);
-        ast_t* child = ast_child(ast);
-        while(child != NULL)
-        {
-          collect_consumes(child, &arg_consumes, strtab);
-          child = ast_sibling(child);
-        }
-        name_set_union(result, &arg_consumes);
-        return;
-      }
-      break;
-    }
-
-    case TK_FFICALL:
-    {
-      ast_t* question = ast_childidx(ast, 4);
-      if((question != NULL) && (ast_id(question) == TK_QUESTION))
-      {
-        name_set_union(result, running);
-        name_set_t arg_consumes;
-        name_set_init(&arg_consumes);
-        ast_t* child = ast_child(ast);
-        while(child != NULL)
-        {
-          collect_consumes(child, &arg_consumes, strtab);
-          child = ast_sibling(child);
-        }
-        name_set_union(result, &arg_consumes);
-        return;
-      }
-      break;
-    }
-
-    default:
-      break;
-  }
-
-  // Don't recurse into nested try blocks — they catch their own errors.
-  if((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK))
-    return;
-
-  // For sequences, process children left to right updating the running set.
-  if(ast_id(ast) == TK_SEQ)
-  {
-    name_set_t current;
-    name_set_copy(&current, running);
-
-    ast_t* child = ast_child(ast);
-    while(child != NULL)
-    {
-      if(can_error_syntactic(child))
-        consumed_at_errors(child, &current, result, strtab);
-
-      name_set_t child_consumes;
-      name_set_init(&child_consumes);
-      collect_consumes(child, &child_consumes, strtab);
-      name_set_union(&current, &child_consumes);
-
-      name_set_t child_reassigns;
-      name_set_init(&child_reassigns);
-      collect_same_expr_reassigns(child, &child_reassigns);
-      for(size_t i = 0; i < child_reassigns.count; i++)
-        name_set_remove(&current, child_reassigns.names[i]);
-
-      child = ast_sibling(child);
-    }
-    return;
-  }
-
-  // For if/ifdef, branches are mutually exclusive.
-  if((ast_id(ast) == TK_IF) || (ast_id(ast) == TK_IFDEF))
-  {
-    AST_GET_CHILDREN(ast, cond, then_clause, else_clause);
-
-    name_set_t after_cond;
-    name_set_copy(&after_cond, running);
-    name_set_t cond_consumes;
-    name_set_init(&cond_consumes);
-    collect_consumes(cond, &cond_consumes, strtab);
-    name_set_union(&after_cond, &cond_consumes);
-
-    if(can_error_syntactic(cond))
-      consumed_at_errors(cond, running, result, strtab);
-
-    if(can_error_syntactic(then_clause))
-      consumed_at_errors(then_clause, &after_cond, result, strtab);
-
-    if(can_error_syntactic(else_clause))
-      consumed_at_errors(else_clause, &after_cond, result, strtab);
-
-    return;
-  }
-
-  // For iftype_set, branches are mutually exclusive (same as if/ifdef).
-  if(ast_id(ast) == TK_IFTYPE_SET)
-  {
-    AST_GET_CHILDREN(ast, left_clause, right);
-    AST_GET_CHILDREN(left_clause, sub, super, left);
-
-    if(can_error_syntactic(left))
-      consumed_at_errors(left, running, result, strtab);
-
-    if(can_error_syntactic(right))
-      consumed_at_errors(right, running, result, strtab);
-
-    return;
-  }
-
-  // For match, each case is independent.
-  if(ast_id(ast) == TK_MATCH)
-  {
-    AST_GET_CHILDREN(ast, expr, cases, else_clause);
-
-    name_set_t after_expr;
-    name_set_copy(&after_expr, running);
-    name_set_t expr_consumes;
-    name_set_init(&expr_consumes);
-    collect_consumes(expr, &expr_consumes, strtab);
-    name_set_union(&after_expr, &expr_consumes);
-
-    if(can_error_syntactic(expr))
-      consumed_at_errors(expr, running, result, strtab);
-
-    ast_t* the_case = ast_child(cases);
-    while(the_case != NULL)
-    {
-      if(can_error_syntactic(the_case))
-        consumed_at_errors(the_case, &after_expr, result, strtab);
-      the_case = ast_sibling(the_case);
-    }
-
-    if(can_error_syntactic(else_clause))
-      consumed_at_errors(else_clause, &after_expr, result, strtab);
-
-    return;
-  }
-
-  // For while/repeat, conservative: treat as sequential.
-  if(ast_id(ast) == TK_WHILE)
-  {
-    AST_GET_CHILDREN(ast, cond, body, else_clause);
-
-    name_set_t after_cond;
-    name_set_copy(&after_cond, running);
-    name_set_t cond_consumes;
-    name_set_init(&cond_consumes);
-    collect_consumes(cond, &cond_consumes, strtab);
-    name_set_union(&after_cond, &cond_consumes);
-
-    if(can_error_syntactic(cond))
-      consumed_at_errors(cond, running, result, strtab);
-
-    if(can_error_syntactic(body))
-      consumed_at_errors(body, &after_cond, result, strtab);
-
-    if(can_error_syntactic(else_clause))
-      consumed_at_errors(else_clause, &after_cond, result, strtab);
-
-    return;
-  }
-
-  if(ast_id(ast) == TK_REPEAT)
-  {
-    AST_GET_CHILDREN(ast, body, cond, else_clause);
-
-    if(can_error_syntactic(body))
-      consumed_at_errors(body, running, result, strtab);
-
-    name_set_t after_body;
-    name_set_copy(&after_body, running);
-    name_set_t body_consumes;
-    name_set_init(&body_consumes);
-    collect_consumes(body, &body_consumes, strtab);
-    name_set_union(&after_body, &body_consumes);
-
-    if(can_error_syntactic(cond))
-      consumed_at_errors(cond, &after_body, result, strtab);
-
-    if(can_error_syntactic(else_clause))
-      consumed_at_errors(else_clause, &after_body, result, strtab);
-
-    return;
-  }
-
-  // Default: recurse into children sequentially with conservative tracking.
-  {
-    name_set_t current;
-    name_set_copy(&current, running);
-
-    ast_t* child = ast_child(ast);
-    while(child != NULL)
-    {
-      if(can_error_syntactic(child))
-        consumed_at_errors(child, &current, result, strtab);
-
-      name_set_t child_consumes;
-      name_set_init(&child_consumes);
-      collect_consumes(child, &child_consumes, strtab);
-      name_set_union(&current, &child_consumes);
-
-      child = ast_sibling(child);
-    }
-  }
-}
-
 // How far a status is from defined: a path merge takes the worst of them.
 static int status_rank(sym_status_t status)
 {
@@ -2027,17 +1588,280 @@ static int status_rank(sym_status_t status)
   return 0;
 }
 
-// A `break` in a loop's condition, or one with a value in its body, leaves the
-// loop with the statuses at the break, not those at the end of the condition
-// or the body. Record them on the break, from its own scope out to the loop.
-// Each entry's definition is the break, because symtab_find returns NULL for
-// an entry with no definition.
-static void record_break_statuses(pass_opt_t* opt, ast_t* brk, ast_t* loop,
-  bool in_cond)
+// The worse of two statuses on paths that merge. SYM_NONE means that a path
+// gives a name no status, so any other status of the same rank replaces it.
+static sym_status_t status_worse(sym_status_t a, sym_status_t b)
 {
-  symtab_t* snapshot = symtab_new();
+  if((status_rank(b) > status_rank(a)) ||
+    ((status_rank(b) == status_rank(a)) && (a == SYM_NONE)))
+    return b;
 
-  for(ast_t* node = brk; node != NULL; node = ast_parent(node))
+  return a;
+}
+
+// The better of two statuses, for a name that a `then` clause doesn't consume.
+static sym_status_t status_better(sym_status_t a, sym_status_t b)
+{
+  if((status_rank(b) < status_rank(a)) ||
+    ((status_rank(b) == status_rank(a)) && (a == SYM_NONE)))
+    return b;
+
+  return a;
+}
+
+// A path that leaves an assignment before it finishes leaves its consume in
+// place.
+static sym_status_t path_status(sym_status_t status)
+{
+  return (status == SYM_CONSUMED_SAME_EXPR) ? SYM_CONSUMED : status;
+}
+
+typedef enum
+{
+  POINT_ERROR,
+  POINT_JUMP
+} point_kind_t;
+
+// A consume in a `then` clause that a recorded point's path runs.
+typedef struct then_consume_t
+{
+  const char* name;
+  ast_t* consume;
+  struct then_consume_t* next;
+} then_consume_t;
+
+// An error point or a jump, with the statuses on its path. The snapshot holds
+// each name that has a status from the point out to the method, with the
+// innermost definition of the name. A `then` clause that the path runs
+// changes the snapshot when the refer pass leaves that `try`.
+typedef struct refer_point_t
+{
+  ast_t* point;
+  point_kind_t kind;
+  symtab_t* snapshot;
+
+  // For a break or a continue, the part of the loop that it leaves.
+  ast_t* loop_part;
+
+  // The consumes in the `then` clauses that the path has run.
+  then_consume_t* crossed;
+
+  // Whether the path has run a `then` clause.
+  bool then_crossed;
+
+  struct refer_point_t* next;
+} refer_point_t;
+
+// The records for one method. The method's post-visit frees them.
+struct refer_points_t
+{
+  refer_point_t* head;
+};
+
+// Where a record enters a `try`: its `else` clause or its `then` clause.
+typedef enum
+{
+  ENTER_ELSE,
+  ENTER_THEN
+} enter_kind_t;
+
+// A list of records on a `try` or a loop, kept in ast_data. The list holds
+// pointers to records that the method owns.
+typedef struct point_list_t
+{
+  refer_point_t* rec;
+  enter_kind_t kind;
+  struct point_list_t* next;
+} point_list_t;
+
+static void list_push(ast_t* node, refer_point_t* rec, enter_kind_t kind)
+{
+  point_list_t* entry = POOL_ALLOC(point_list_t);
+  entry->rec = rec;
+  entry->kind = kind;
+  entry->next = (point_list_t*)ast_data(node);
+  ast_setdata(node, entry);
+}
+
+// The list on `node`, in the order the records were added.
+static point_list_t* list_take(ast_t* node)
+{
+  point_list_t* list = (point_list_t*)ast_data(node);
+  point_list_t* reversed = NULL;
+  ast_setdata(node, NULL);
+
+  while(list != NULL)
+  {
+    point_list_t* next = list->next;
+    list->next = reversed;
+    reversed = list;
+    list = next;
+  }
+
+  return reversed;
+}
+
+static void list_free(point_list_t* list)
+{
+  while(list != NULL)
+  {
+    point_list_t* next = list->next;
+    POOL_FREE(point_list_t, list);
+    list = next;
+  }
+}
+
+static refer_points_t* points_new()
+{
+  refer_points_t* points = POOL_ALLOC(refer_points_t);
+  points->head = NULL;
+  return points;
+}
+
+static void points_free(refer_points_t* points)
+{
+  refer_point_t* rec = points->head;
+
+  while(rec != NULL)
+  {
+    refer_point_t* next = rec->next;
+    symtab_free(rec->snapshot);
+
+    then_consume_t* c = rec->crossed;
+
+    while(c != NULL)
+    {
+      then_consume_t* c_next = c->next;
+      POOL_FREE(then_consume_t, c);
+      c = c_next;
+    }
+
+    POOL_FREE(refer_point_t, rec);
+    rec = next;
+  }
+
+  POOL_FREE(refer_points_t, points);
+}
+
+// The variable at the root of `name`: `a` for the field path `a.b.c`.
+static const char* root_name(pass_opt_t* opt, const char* name)
+{
+  const char* dot = strchr(name, '.');
+
+  if(dot == NULL)
+    return name;
+
+  size_t len = (size_t)(dot - name);
+  char* buf = (char*)ponyint_pool_alloc_size(len + 1);
+  memcpy(buf, name, len);
+  buf[len] = '\0';
+  return stringtab_consume(opt->strtab, buf, len + 1);
+}
+
+// The definition of the variable at the root of a name in a snapshot. `this`
+// has none.
+static ast_t* entry_root_def(pass_opt_t* opt, refer_point_t* rec,
+  const char* name, ast_t* def)
+{
+  const char* root = root_name(opt, name);
+
+  if(root == name)
+    return def;
+
+  return ast_get(rec->point, root, NULL);
+}
+
+// The status of `name` at `target` on the path of `rec`. The snapshot's
+// status applies when `target` sees the same variable: a name declared
+// between the point and `target` isn't visible there, and a later declaration
+// can reuse it. Otherwise the status is the one at `target`.
+static sym_status_t status_on_path(pass_opt_t* opt, refer_point_t* rec,
+  ast_t* target, const char* name, bool* applies)
+{
+  sym_status_t status;
+  ast_t* def = symtab_find(rec->snapshot, name, &status);
+
+  if(status != SYM_NONE)
+  {
+    if(ast_get(target, root_name(opt, name), NULL) ==
+      entry_root_def(opt, rec, name, def))
+    {
+      if(applies != NULL)
+        *applies = true;
+
+      return status;
+    }
+  }
+
+  ast_get(target, name, &status);
+  return status;
+}
+
+// A `continue` in the body of a `repeat` reaches its condition without
+// finishing the body, so a point in the condition can have a name from
+// outside the loop with its status from before the loop. TODO: this rejects
+// some valid programs where the body assigns the name before every
+// `continue`; merge the statuses on the continue paths instead (#7296).
+static void merge_before_repeat(pass_opt_t* opt, refer_point_t* rec,
+  ast_t* repeat)
+{
+  ast_t* before = ast_parent(repeat);
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(rec->snapshot, &i)) != NULL)
+  {
+    if(ast_get(before, root_name(opt, sym->name), NULL) !=
+      entry_root_def(opt, rec, sym->name, sym->def))
+      continue;
+
+    sym_status_t status;
+    ast_get(before, sym->name, &status);
+    sym->status = status_worse(sym->status, path_status(status));
+  }
+}
+
+static void merge_before_repeats(pass_opt_t* opt, refer_point_t* rec)
+{
+  ast_t* child = rec->point;
+
+  for(ast_t* p = ast_parent(child); p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return;
+
+      case TK_REPEAT:
+        if((ast_childidx(p, 1) == child) &&
+          ast_checkflag(ast_child(p), AST_FLAG_MAY_CONTINUE))
+          merge_before_repeat(opt, rec, p);
+        break;
+
+      default: {}
+    }
+
+    child = p;
+  }
+}
+
+// Record the statuses at `point`. Returns NULL when nothing records points:
+// the expr pass runs the refer pass again on subtrees it builds, and the main
+// refer pass has already recorded the points in them.
+static refer_point_t* record_point(pass_opt_t* opt, ast_t* point,
+  point_kind_t kind)
+{
+  refer_points_t* points = opt->check.frame->refer_points;
+
+  if(points == NULL)
+    return NULL;
+
+  symtab_t* snapshot = symtab_new();
+  bool done = false;
+
+  for(ast_t* node = point; (node != NULL) && !done; node = ast_parent(node))
   {
     symtab_t* symtab = ast_get_symtab(node);
 
@@ -2048,203 +1872,139 @@ static void record_break_statuses(pass_opt_t* opt, ast_t* brk, ast_t* loop,
 
       while((sym = symtab_next(symtab, &i)) != NULL)
       {
-        // Keep a name only if the loop resolves it to the same definition. A
-        // name declared between the break and the loop isn't visible after
-        // the loop, and a later declaration can reuse it. A while loop's
-        // condition declares its locals in the loop's own scope, so they stay.
-        ast_t* def = ast_get(brk, sym->name, NULL);
+        if(sym->status == SYM_NOCASE)
+          continue;
 
-        if((sym->status != SYM_NOCASE) &&
-          (def == ast_get(loop, sym->name, NULL)) &&
-          (symtab_find(snapshot, sym->name, NULL) == NULL))
-          symtab_add(snapshot, sym->name, brk, sym->status, opt->strtab);
+        sym_status_t status;
+        symtab_find(snapshot, sym->name, &status);
+
+        if(status != SYM_NONE)
+          continue;
+
+        ast_t* def = ast_get(node, sym->name, &status);
+
+        if(status == SYM_NONE)
+          continue;
+
+        symtab_set_status(snapshot, sym->name, path_status(status));
+        symtab_replace(snapshot, sym->name, def);
       }
     }
 
-    if(node == loop)
-      break;
-  }
-
-  // A repeat's condition starts with the statuses at the end of its body. A
-  // continue in the body reaches the condition without finishing the body, so
-  // a definition from the body may not have happened by the break: use the
-  // status from before the loop instead.
-  if((ast_id(loop) == TK_REPEAT) &&
-    ast_checkflag(ast_child(loop), AST_FLAG_MAY_CONTINUE) && in_cond)
-  {
-    size_t i = HASHMAP_BEGIN;
-    symbol_t* sym;
-
-    while((sym = symtab_next(snapshot, &i)) != NULL)
+    switch(ast_id(node))
     {
-      sym_status_t before;
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        done = true;
+        break;
 
-      if((status_rank(sym->status) == 0) &&
-        (ast_get(ast_parent(loop), sym->name, &before) != NULL) &&
-        (status_rank(before) > 0))
-        sym->status = before;
+      default: {}
     }
   }
 
-  // free_loop_break_statuses frees the snapshot on the break and the list of
-  // breaks on the loop. The list also holds a break in a lambda's capture value
-  // or an object literal's field initialiser, which leaves this loop too.
-  pony_assert(ast_data(brk) == NULL);
-  ast_setdata(brk, snapshot);
-  ast_setdata(loop, astlist_push((astlist_t*)ast_data(loop), brk));
-}
+  refer_point_t* rec = POOL_ALLOC(refer_point_t);
+  rec->point = point;
+  rec->kind = kind;
+  rec->snapshot = snapshot;
+  rec->loop_part = NULL;
+  rec->crossed = NULL;
+  rec->then_crossed = false;
+  rec->next = points->head;
+  points->head = rec;
 
-typedef void (*loop_break_fn)(ast_t* brk, void* arg);
-
-// Call `fn` on each break that `loop` recorded: those in its condition, and
-// those with a value in its body.
-static void each_loop_break(ast_t* loop, loop_break_fn fn, void* arg)
-{
-  for(astlist_t* p = (astlist_t*)ast_data(loop); p != NULL;
-    p = astlist_next(p))
-    fn(astlist_data(p), arg);
-}
-
-typedef struct break_merge_t
-{
-  ast_t* loop;
-  ast_t* target;
-  bool with_value;
-} break_merge_t;
-
-// The status of `name` on the path of the break whose snapshot is `snapshot`.
-// A name the snapshot doesn't hold has its status from before the loop.
-static sym_status_t status_at_break(symtab_t* snapshot, ast_t* loop,
-  const char* name)
-{
-  sym_status_t status;
-
-  if(symtab_find(snapshot, name, &status) != NULL)
-    return status;
-
-  if(ast_get(ast_parent(loop), name, &status) != NULL)
-    return status;
-
-  return SYM_UNDEFINED;
-}
-
-static void merge_name_at_break(break_merge_t* m, symtab_t* snapshot,
-  const char* name)
-{
-  sym_status_t at_break = status_at_break(snapshot, m->loop, name);
-  sym_status_t current;
-
-  if(ast_get(m->target, name, &current) == NULL)
-    return;
-
-  if(status_rank(at_break) > status_rank(current))
-    ast_setstatus(m->target, name, at_break);
-}
-
-// Merge the statuses on one break's path into `target`, for every name that
-// the loop or the break's snapshot has a status for.
-static void merge_break_statuses(ast_t* brk, void* arg)
-{
-  break_merge_t* m = (break_merge_t*)arg;
-
-  if((ast_id(ast_child(brk)) != TK_NONE) != m->with_value)
-    return;
-
-  symtab_t* snapshot = (symtab_t*)ast_data(brk);
-
-  if(snapshot == NULL)
-    return;
-
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(ast_get_symtab(m->loop), &i)) != NULL)
-  {
-    if(sym->status != SYM_NOCASE)
-      merge_name_at_break(m, snapshot, sym->name);
-  }
-
-  i = HASHMAP_BEGIN;
-
-  while((sym = symtab_next(snapshot, &i)) != NULL)
-    merge_name_at_break(m, snapshot, sym->name);
-}
-
-static void free_break_statuses(ast_t* brk, void* arg)
-{
-  (void)arg;
-  symtab_t* snapshot = (symtab_t*)ast_data(brk);
-
-  if(snapshot != NULL)
-  {
-    symtab_free(snapshot);
-    ast_setdata(brk, NULL);
-  }
+  merge_before_repeats(opt, rec);
+  return rec;
 }
 
 // Raise each status in `target` to the worst on the paths of the loop's
 // recorded breaks: those without a value run the else clause, those with one
 // leave the loop.
-static void apply_break_statuses(ast_t* loop, ast_t* target,
+static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
-  break_merge_t m = {loop, target, with_value};
-  each_loop_break(loop, merge_break_statuses, &m);
+  for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
+    p = p->next)
+  {
+    refer_point_t* rec = p->rec;
+
+    if((ast_id(ast_child(rec->point)) != TK_NONE) != with_value)
+      continue;
+
+    size_t i = HASHMAP_BEGIN;
+    symbol_t* sym;
+
+    while((sym = symtab_next(rec->snapshot, &i)) != NULL)
+    {
+      bool applies = false;
+      sym_status_t at_break = status_on_path(opt, rec, target, sym->name,
+        &applies);
+
+      if(!applies)
+        continue;
+
+      sym_status_t current;
+      ast_get(target, sym->name, &current);
+
+      if(status_rank(at_break) > status_rank(current))
+        ast_setstatus(target, sym->name, at_break);
+    }
+  }
 }
 
-typedef struct break_worst_t
+// Set each status in `else_clause` to the worst on the paths of the loop's
+// recorded breaks without a value.
+static void set_break_statuses(pass_opt_t* opt, ast_t* loop,
+  ast_t* else_clause)
 {
-  ast_t* loop;
-  symtab_t* names;
-  const char* name;
-  sym_status_t worst;
-  strtable_t* strtab;
-} break_worst_t;
+  symtab_t* names = symtab_new();
 
-// Collect in `w->names` every name that a break without a value has a status
-// for.
-static void break_names(ast_t* brk, void* arg)
-{
-  break_worst_t* w = (break_worst_t*)arg;
-  symtab_t* snapshot = (symtab_t*)ast_data(brk);
+  for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
+    p = p->next)
+  {
+    if(ast_id(ast_child(p->rec->point)) != TK_NONE)
+      continue;
 
-  if(ast_id(ast_child(brk)) != TK_NONE)
-    return;
+    size_t i = HASHMAP_BEGIN;
+    symbol_t* sym;
+
+    while((sym = symtab_next(p->rec->snapshot, &i)) != NULL)
+      symtab_set_status(names, sym->name, SYM_DEFINED);
+  }
 
   size_t i = HASHMAP_BEGIN;
   symbol_t* sym;
 
-  while((sym = symtab_next(snapshot, &i)) != NULL)
+  while((sym = symtab_next(names, &i)) != NULL)
   {
-    if(symtab_find(w->names, sym->name, NULL) == NULL)
-      symtab_add(w->names, sym->name, brk, SYM_NONE, w->strtab);
+    bool applies = false;
+    sym_status_t worst = SYM_NONE;
+
+    for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
+      p = p->next)
+    {
+      if(ast_id(ast_child(p->rec->point)) != TK_NONE)
+        continue;
+
+      worst = status_worse(worst,
+        status_on_path(opt, p->rec, else_clause, sym->name, &applies));
+    }
+
+    if(applies && (worst != SYM_NONE))
+      ast_setstatus(else_clause, sym->name, worst);
   }
-}
 
-// Make `w->worst` the worst status of `w->name` over the paths of the
-// condition's breaks without a value.
-static void break_worst_status(ast_t* brk, void* arg)
-{
-  break_worst_t* w = (break_worst_t*)arg;
-
-  if(ast_id(ast_child(brk)) != TK_NONE)
-    return;
-
-  sym_status_t status = status_at_break((symtab_t*)ast_data(brk), w->loop,
-    w->name);
-
-  if(status_rank(status) > status_rank(w->worst))
-    w->worst = status;
+  symtab_free(names);
 }
 
 // Whether a recorded break without a value leaves `loop` from its condition.
 // Only a break in the condition is recorded without a value.
 static bool cond_breaks_without_value(ast_t* loop)
 {
-  for(astlist_t* p = (astlist_t*)ast_data(loop); p != NULL;
-    p = astlist_next(p))
+  for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
+    p = p->next)
   {
-    if(ast_id(ast_child(astlist_data(p))) == TK_NONE)
+    if(ast_id(ast_child(p->rec->point)) == TK_NONE)
       return true;
   }
 
@@ -2253,9 +2013,197 @@ static bool cond_breaks_without_value(ast_t* loop)
 
 static void free_loop_break_statuses(ast_t* loop)
 {
-  each_loop_break(loop, free_break_statuses, NULL);
-  astlist_free((astlist_t*)ast_data(loop));
+  list_free((point_list_t*)ast_data(loop));
   ast_setdata(loop, NULL);
+}
+
+// Whether `ast` can raise an error where it is written. Every error point is
+// marked: an FFI call can't be partial, and the verify pass rejects a default
+// argument that raises an error that a `try` would catch.
+static bool is_error_point(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_ERROR:
+    case TK_AS:
+      return true;
+
+    case TK_CALL:
+      return ast_id(ast_childidx(ast, 3)) == TK_QUESTION;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// The `try` that an error raised in `from` reaches next, or NULL if it leaves
+// the method. An error in a body enters the `else` clause. An error in an
+// `else` clause enters the `then` clause. An error in a `then` clause leaves
+// that `try`.
+static ast_t* error_target(ast_t* from, enter_kind_t* kind)
+{
+  ast_t* last = from;
+
+  for(ast_t* parent = ast_parent(from); parent != NULL;
+    parent = ast_parent(parent))
+  {
+    switch(ast_id(parent))
+    {
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+      {
+        AST_GET_CHILDREN(parent, body, else_clause);
+
+        if(last == body)
+        {
+          *kind = ENTER_ELSE;
+          return parent;
+        }
+
+        if(last == else_clause)
+        {
+          *kind = ENTER_THEN;
+          return parent;
+        }
+
+        break;
+      }
+
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return NULL;
+
+      default: {}
+    }
+
+    last = parent;
+  }
+
+  return NULL;
+}
+
+static void record_error_point(pass_opt_t* opt, ast_t* ast)
+{
+  enter_kind_t kind;
+  ast_t* target = error_target(ast, &kind);
+
+  if(target == NULL)
+    return;
+
+  refer_point_t* rec = record_point(opt, ast, POINT_ERROR);
+
+  if(rec != NULL)
+    list_push(target, rec, kind);
+}
+
+static void add_names(symtab_t* names, symtab_t* from, bool outer_only)
+{
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(from, &i)) != NULL)
+  {
+    if((sym->status != SYM_NOCASE) && (!outer_only || (sym->def == NULL)))
+      symtab_set_status(names, sym->name, SYM_DEFINED);
+  }
+}
+
+// The paths that reach a point: the ends of the clauses that fall through to
+// it, and the records of one kind in a list.
+typedef struct paths_t
+{
+  ast_t* ends[2];
+  size_t end_count;
+  point_list_t* list;
+  enter_kind_t kind;
+} paths_t;
+
+// Set in `dst` each status at `x` that the paths change: the worst status over
+// the paths, for each name that `x` sees.
+static void merge_paths(pass_opt_t* opt, ast_t* x, paths_t* paths,
+  symtab_t* dst)
+{
+  symtab_t* names = symtab_new();
+
+  for(size_t i = 0; i < paths->end_count; i++)
+    add_names(names, ast_get_symtab(paths->ends[i]), true);
+
+  for(point_list_t* p = paths->list; p != NULL; p = p->next)
+  {
+    if(p->kind == paths->kind)
+      add_names(names, p->rec->snapshot, false);
+  }
+
+  const char* this_name = stringtab(opt->strtab, "this");
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(names, &i)) != NULL)
+  {
+    const char* root = root_name(opt, sym->name);
+    ast_t* x_root = ast_get(x, root, NULL);
+
+    if((x_root == NULL) && (root != this_name))
+      continue;
+
+    sym_status_t at_x;
+    ast_get(x, sym->name, &at_x);
+
+    sym_status_t worst = SYM_NONE;
+
+    for(size_t j = 0; j < paths->end_count; j++)
+    {
+      sym_status_t status = at_x;
+
+      if(ast_get(paths->ends[j], root, NULL) == x_root)
+        ast_get(paths->ends[j], sym->name, &status);
+
+      worst = status_worse(worst, status);
+    }
+
+    for(point_list_t* p = paths->list; p != NULL; p = p->next)
+    {
+      if(p->kind == paths->kind)
+        worst = status_worse(worst,
+          status_on_path(opt, p->rec, x, sym->name, NULL));
+    }
+
+    if((worst != SYM_NONE) && (worst != at_x))
+      symtab_set_status(dst, sym->name, worst);
+  }
+
+  symtab_free(names);
+}
+
+// The `else` clause of `try_ast` starts with the worst status over the error
+// points that reach it.
+static void refer_pre_try_else(pass_opt_t* opt, ast_t* try_ast,
+  ast_t* else_clause)
+{
+  paths_t paths = {{NULL, NULL}, 0, (point_list_t*)ast_data(try_ast),
+    ENTER_ELSE};
+  merge_paths(opt, else_clause, &paths, ast_get_symtab(else_clause));
+}
+
+// The paths that enter the `then` clause of `try_ast`: the ends of the body
+// and the `else` clause that fall through, the errors from the `else` clause,
+// and the jumps that leave the body or the `else` clause.
+static void refer_pre_try_then(pass_opt_t* opt, ast_t* try_ast,
+  ast_t* then_clause)
+{
+  AST_GET_CHILDREN(try_ast, body, else_clause);
+  paths_t paths = {{NULL, NULL}, 0, (point_list_t*)ast_data(try_ast),
+    ENTER_THEN};
+
+  if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
+    paths.ends[paths.end_count++] = body;
+
+  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
+    paths.ends[paths.end_count++] = else_clause;
+
+  merge_paths(opt, then_clause, &paths, ast_get_symtab(then_clause));
 }
 
 static bool refer_seq(pass_opt_t* opt, ast_t* ast)
@@ -2274,64 +2222,6 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
 
     switch(ast_id(parent))
     {
-      case TK_TRY:
-      case TK_TRY_NO_CHECK:
-      {
-        AST_GET_CHILDREN(parent, body, else_clause, then_clause);
-
-        if(body == ast)
-        {
-          // Push our consumes, but not defines, to the else clause.
-          ast_inheritbranch(else_clause, body);
-
-          // The else clause runs when any error point in the body fires.
-          // A variable should appear consumed in the else clause only if
-          // it was consumed on the path to some error point — not if it
-          // was consumed only after all error points.
-          //
-          // Walk the body to compute which variables are consumed at any
-          // error point, then revert consumed entries in the else clause
-          // that don't appear in that set.
-          if(can_error_syntactic(body))
-          {
-            name_set_t at_errors;
-            name_set_init(&at_errors);
-            name_set_t running;
-            name_set_init(&running);
-            consumed_at_errors(body, &running, &at_errors,
-              opt->strtab);
-
-            if(!at_errors.overflow)
-            {
-              const char* this_name =
-                stringtab(opt->strtab, "this");
-              symtab_t* symtab = ast_get_symtab(else_clause);
-              size_t i = HASHMAP_BEGIN;
-              symbol_t* sym;
-              while((sym = symtab_next(symtab, &i)) != NULL)
-              {
-                if((sym->status == SYM_CONSUMED) ||
-                  (sym->status == SYM_CONSUMED_SAME_EXPR))
-                {
-                  if(!name_set_contains(&at_errors, sym->name))
-                    sym->status =
-                      (sym->name == this_name) ?
-                        SYM_NONE : SYM_DEFINED;
-                }
-              }
-            }
-          }
-
-          ast_consolidate_branches(else_clause, 2);
-        } else if(else_clause == ast) {
-          // Push our consumes, but not defines, to the then clause. This
-          // includes the consumes from the body.
-          ast_inheritbranch(then_clause, else_clause);
-          ast_consolidate_branches(then_clause, 2);
-        }
-      }
-      break;
-
       case TK_DISPOSING_BLOCK:
       {
         AST_GET_CHILDREN(parent, body, dispose_clause);
@@ -2364,26 +2254,7 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
             // Only the condition's breaks reach the else clause, so it has
             // the worst of their statuses for each name from outside the
             // loop.
-            break_worst_t w = {loop, symtab_new(), NULL, SYM_NONE,
-              opt->strtab};
-            each_loop_break(loop, break_names, &w);
-
-            size_t i = HASHMAP_BEGIN;
-            symbol_t* sym;
-
-            while((sym = symtab_next(w.names, &i)) != NULL)
-            {
-              if((sym->status == SYM_NOCASE) ||
-                (ast_get(ast_parent(loop), sym->name, NULL) == NULL))
-                continue;
-
-              w.name = sym->name;
-              w.worst = SYM_DEFINED;
-              each_loop_break(loop, break_worst_status, &w);
-              ast_setstatus(else_clause, sym->name, w.worst);
-            }
-
-            symtab_free(w.names);
+            set_break_statuses(opt, loop, else_clause);
           } else {
             // Push our consumes, but not defines, to the else clause. This
             // includes the consumes from the body.
@@ -2499,7 +2370,7 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
   // directly, with the statuses at the break.
   if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) ||
     ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
-    apply_break_statuses(ast, ast, true);
+    apply_break_statuses(opt, ast, ast, true);
 
   // A break without a value in the condition leaves the loop through the else
   // clause, which started from the break's statuses. Merging the else
@@ -2673,7 +2544,7 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
   // directly, with the statuses at the break.
   if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) ||
     ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
-    apply_break_statuses(ast, ast, true);
+    apply_break_statuses(opt, ast, ast, true);
 
   // The loop jumps away only when no exit yields a value. Both continue
   // and valueless break route through the else clause (see gen_repeat),
@@ -2773,24 +2644,377 @@ static bool refer_cases(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static bool refer_try(pass_opt_t* opt, ast_t* ast)
+// Whether a `then` clause is only `None`, such as the one that sugar adds to a
+// `try` without one. Running it changes no status.
+static bool is_synthetic_then(pass_opt_t* opt, ast_t* then_clause)
+{
+  ast_t* child = ast_child(then_clause);
+
+  if((child == NULL) || (ast_sibling(child) != NULL))
+    return false;
+
+  const char* none = stringtab(opt->strtab, "None");
+
+  switch(ast_id(child))
+  {
+    case TK_REFERENCE:
+      return ast_name(ast_child(child)) == none;
+
+    case TK_TYPEREF:
+      return ast_name(ast_childidx(child, 1)) == none;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// The next `try`, from `from` out, whose `then` clause `jump` runs and can
+// change a status.
+static ast_t* next_crossed_try(pass_opt_t* opt, ast_t* jump, ast_t* from)
+{
+  for(ast_t* block = ast_jump_next_cleanup(jump, from); block != NULL;
+    block = ast_jump_next_cleanup(jump, block))
+  {
+    if((ast_id(block) != TK_DISPOSING_BLOCK) &&
+      !is_synthetic_then(opt, ast_childidx(block, 2)))
+      return block;
+  }
+
+  return NULL;
+}
+
+// Record a jump if a target needs the statuses on its path: a `then` clause
+// that it runs, or `loop` when that isn't NULL. Returns NULL when nothing
+// records the jump.
+static refer_point_t* record_jump(pass_opt_t* opt, ast_t* jump,
+  ast_t* loop_part, ast_t* loop)
+{
+  ast_t* first = next_crossed_try(opt, jump, jump);
+
+  if((loop == NULL) && (first == NULL))
+    return NULL;
+
+  refer_point_t* rec = record_point(opt, jump, POINT_JUMP);
+
+  if(rec == NULL)
+    return NULL;
+
+  rec->loop_part = loop_part;
+
+  if(loop != NULL)
+    list_push(loop, rec, ENTER_THEN);
+
+  if(first != NULL)
+    list_push(first, rec, ENTER_THEN);
+
+  return rec;
+}
+
+// Whether a field of the constructor's type is not defined on the path of
+// `rec`.
+static bool fields_incomplete_on_path(pass_opt_t* opt, refer_point_t* rec)
+{
+  ast_t* members = ast_childidx(opt->check.frame->type, 4);
+
+  for(ast_t* member = ast_child(members); member != NULL;
+    member = ast_sibling(member))
+  {
+    switch(ast_id(member))
+    {
+      case TK_FLET:
+      case TK_FVAR:
+      case TK_EMBED:
+      {
+        sym_status_t status;
+        symtab_find(rec->snapshot, ast_name(ast_child(member)), &status);
+
+        if(status != SYM_DEFINED)
+          return true;
+
+        break;
+      }
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
+// The scope in which every consume must be restored before a jump out of
+// `loop_part`. A while loop's condition has no scope of its own; its statuses
+// are the loop's.
+static ast_t* loop_part_scope(ast_t* loop_part)
+{
+  if(ast_has_scope(loop_part))
+    return loop_part;
+
+  return ast_parent(loop_part);
+}
+
+// Check the path of a jump that has run its last `then` clause. A break or a
+// continue must not reach its loop with a name from outside the loop that a
+// `then` clause consumed. A return from a constructor must reach the end with
+// every field defined.
+static bool jump_reaches_target(pass_opt_t* opt, refer_point_t* rec)
+{
+  ast_t* jump = rec->point;
+
+  if(ast_id(jump) == TK_RETURN)
+  {
+    if((ast_id(opt->check.frame->method) == TK_NEW) &&
+      fields_incomplete_on_path(opt, rec))
+    {
+      ast_error(opt->check.errors, jump,
+        "all fields must be defined before constructor returns");
+      return false;
+    }
+
+    return true;
+  }
+
+  ast_t* scope = loop_part_scope(rec->loop_part);
+  bool ok = true;
+
+  for(then_consume_t* c = rec->crossed; c != NULL; c = c->next)
+  {
+    bool seen = false;
+
+    for(then_consume_t* d = rec->crossed; d != c; d = d->next)
+    {
+      if(d->name == c->name)
+      {
+        seen = true;
+        break;
+      }
+    }
+
+    if(seen)
+      continue;
+
+    sym_status_t status;
+    ast_t* def = symtab_find(rec->snapshot, c->name, &status);
+
+    if(status != SYM_CONSUMED)
+      continue;
+
+    ast_t* root_def = entry_root_def(opt, rec, c->name, def);
+
+    if((root_def != NULL) && ast_is_within(root_def, scope))
+      continue;
+
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, jump,
+      "a then clause that this %s passes through consumes '%s'",
+      (ast_id(jump) == TK_BREAK) ? "break" : "continue", c->name);
+    ast_error_frame(&frame, c->consume, "'%s' is consumed here", c->name);
+    errorframe_report(&frame, opt->check.errors);
+    ok = false;
+  }
+
+  return ok;
+}
+
+// The name that a consume gives a status, or NULL.
+static const char* consume_name(pass_opt_t* opt, ast_t* consume)
+{
+  AST_GET_CHILDREN(consume, cap, term);
+
+  switch(ast_id(term))
+  {
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      return ast_name(ast_child(term));
+
+    case TK_THIS:
+      return stringtab(opt->strtab, "this");
+
+    case TK_DOT:
+    {
+      AST_GET_CHILDREN(term, left, right);
+
+      if(ast_id(left) == TK_THIS)
+        return ast_name(right);
+
+      return generate_multi_dot_name(opt, term, NULL, false, NULL);
+    }
+
+    default: {}
+  }
+
+  return NULL;
+}
+
+static void then_consumes_free(then_consume_t* list)
+{
+  while(list != NULL)
+  {
+    then_consume_t* next = list->next;
+    POOL_FREE(then_consume_t, list);
+    list = next;
+  }
+}
+
+static then_consume_t* then_consume_push(then_consume_t* list,
+  const char* name, ast_t* consume)
+{
+  then_consume_t* c = POOL_ALLOC(then_consume_t);
+  c->name = name;
+  c->consume = consume;
+  c->next = list;
+  return c;
+}
+
+// Collect the consumes that run when `ast` runs. An object literal's methods
+// and a lambda's body run later; its field initialisers and capture values
+// run in place.
+static void collect_consumes(pass_opt_t* opt, ast_t* ast,
+  then_consume_t** list)
+{
+  switch(ast_id(ast))
+  {
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      return;
+
+    case TK_CONSUME:
+    {
+      const char* name = consume_name(opt, ast);
+
+      if(name != NULL)
+        *list = then_consume_push(*list, name, ast);
+
+      return;
+    }
+
+    default: {}
+  }
+
+  bool lambda = (ast_id(ast) == TK_LAMBDA) || (ast_id(ast) == TK_BARELAMBDA);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!lambda || !ast_checkflag(child, AST_FLAG_PRESERVE))
+      collect_consumes(opt, child, list);
+  }
+}
+
+static bool then_consumes(then_consume_t* list, const char* name)
+{
+  for(; list != NULL; list = list->next)
+  {
+    if(list->name == name)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether a status at the end of `then_clause` is for a variable declared
+// outside it.
+static bool then_end_applies(pass_opt_t* opt, ast_t* then_clause,
+  symbol_t* sym)
+{
+  if((sym->def != NULL) || (sym->status == SYM_NOCASE) ||
+    (sym->status == SYM_NONE))
+    return false;
+
+  ast_t* def = ast_get(then_clause, root_name(opt, sym->name), NULL);
+  return (def == NULL) || !ast_is_within(def, then_clause);
+}
+
+// Run the `then` clause of `try_ast` on the path of `rec`. A name that the
+// clause consumes has its status at the end of the clause. Any other name has
+// the better of its status on the path and at the end of the clause: the
+// clause only reads it or assigns it.
+static void pass_through_then(pass_opt_t* opt, refer_point_t* rec,
+  ast_t* try_ast, then_consume_t* consumes)
+{
+  ast_t* then_clause = ast_childidx(try_ast, 2);
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  rec->then_crossed = true;
+
+  while((sym = symtab_next(ast_get_symtab(then_clause), &i)) != NULL)
+  {
+    if(!then_end_applies(opt, then_clause, sym))
+      continue;
+
+    sym_status_t on_path;
+    ast_t* def = symtab_find(rec->snapshot, sym->name, &on_path);
+    bool found = on_path != SYM_NONE;
+
+    if(found && (entry_root_def(opt, rec, sym->name, def) !=
+      ast_get(then_clause, root_name(opt, sym->name), NULL)))
+      continue;
+
+    sym_status_t at_end = path_status(sym->status);
+
+    if(then_consumes(consumes, sym->name))
+    {
+      symtab_set_status(rec->snapshot, sym->name, at_end);
+
+      if(!found)
+        symtab_replace(rec->snapshot, sym->name,
+          ast_get(try_ast, sym->name, NULL));
+    } else if(found) {
+      symtab_set_status(rec->snapshot, sym->name,
+        status_better(at_end, on_path));
+    }
+  }
+
+  for(then_consume_t* c = consumes; c != NULL; c = c->next)
+    rec->crossed = then_consume_push(rec->crossed, c->name, c->consume);
+}
+
+// Send each record that leaves `try_ast` through its `then` clause on to the
+// next `try` it reaches.
+static bool forward_points(pass_opt_t* opt, ast_t* try_ast,
+  then_consume_t* consumes)
+{
+  point_list_t* list = list_take(try_ast);
+  bool ok = true;
+
+  for(point_list_t* p = list; p != NULL; p = p->next)
+  {
+    if(p->kind != ENTER_THEN)
+      continue;
+
+    refer_point_t* rec = p->rec;
+    pass_through_then(opt, rec, try_ast, consumes);
+
+    if(rec->kind == POINT_ERROR)
+    {
+      enter_kind_t kind;
+      ast_t* target = error_target(try_ast, &kind);
+
+      if(target != NULL)
+        list_push(target, rec, kind);
+    } else {
+      ast_t* next = next_crossed_try(opt, rec->point, try_ast);
+
+      if(next != NULL)
+        list_push(next, rec, ENTER_THEN);
+      else if(!jump_reaches_target(opt, rec))
+        ok = false;
+    }
+  }
+
+  list_free(list);
+  return ok;
+}
+
+// After the `try`, a name has the status from the ends of the body and the
+// `else` clause that fall through, passed through the `then` clause.
+static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
+  then_consume_t* consumes)
 {
   pony_assert((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK));
   AST_GET_CHILDREN(ast, body, else_clause, then_clause);
-
-  size_t branch_count = 0;
-
-  if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    ast_inheritbranch(then_clause, body);
-  }
-
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    ast_inheritbranch(then_clause, else_clause);
-  }
 
   if(ast_checkflag(then_clause, AST_FLAG_JUMPS_AWAY))
   {
@@ -2799,16 +3023,76 @@ static bool refer_try(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  ast_consolidate_branches(then_clause, branch_count);
+  ast_t* parent = ast_parent(ast);
+  paths_t paths = {{NULL, NULL}, 0, NULL, ENTER_THEN};
+
+  if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
+    paths.ends[paths.end_count++] = body;
+
+  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
+    paths.ends[paths.end_count++] = else_clause;
 
   // If all branches jump away with no value, then we do too.
-  if(branch_count == 0)
+  if(paths.end_count == 0)
+  {
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
+    ast_inheritstatus(parent, then_clause);
+    return true;
+  }
 
-  // Push the symbol status from the then clause to our parent scope.
-  ast_inheritstatus(ast_parent(ast), then_clause);
+  symtab_t* ends = symtab_new();
+  merge_paths(opt, parent, &paths, ends);
 
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(ast_get_symtab(then_clause), &i)) != NULL)
+  {
+    if(!then_end_applies(opt, then_clause, sym))
+      continue;
+
+    sym_status_t before;
+    symtab_find(ends, sym->name, &before);
+
+    if(before == SYM_NONE)
+      ast_get(parent, sym->name, &before);
+    else
+      symtab_set_status(ends, sym->name, SYM_NONE);
+
+    sym_status_t after = then_consumes(consumes, sym->name) ? sym->status :
+      status_better(sym->status, before);
+
+    sym_status_t current;
+    ast_get(parent, sym->name, &current);
+
+    if((after != SYM_NONE) && (after != current))
+      ast_setstatus(parent, sym->name, after);
+  }
+
+  i = HASHMAP_BEGIN;
+
+  while((sym = symtab_next(ends, &i)) != NULL)
+  {
+    if(sym->status != SYM_NONE)
+      ast_setstatus(parent, sym->name, sym->status);
+  }
+
+  symtab_free(ends);
   return true;
+}
+
+static bool refer_try(pass_opt_t* opt, ast_t* ast)
+{
+  then_consume_t* consumes = NULL;
+  collect_consumes(opt, ast_childidx(ast, 2), &consumes);
+
+  bool r = refer_try_statuses(opt, ast, consumes);
+
+  if(!forward_points(opt, ast, consumes))
+    r = false;
+
+  then_consumes_free(consumes);
+  return r;
 }
 
 static bool refer_disposing_block(ast_t* ast)
@@ -2846,17 +3130,6 @@ static bool refer_recover(pass_opt_t* opt, ast_t* ast)
   ast_inheritstatus(ast_parent(ast), expr);
 
   return true;
-}
-
-// The scope in which every consume must be restored before a jump out of
-// `loop_part`. A while loop's condition has no scope of its own; its statuses
-// are the loop's.
-static ast_t* loop_part_scope(ast_t* loop_part)
-{
-  if(ast_has_scope(loop_part))
-    return loop_part;
-
-  return ast_parent(loop_part);
 }
 
 static bool refer_break(pass_opt_t* opt, ast_t* ast)
@@ -2899,12 +3172,13 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
   // statuses after the loop, or into the else clause for a break without a
   // value in the condition. A break without a value in the body runs the else
   // clause, which doesn't see the body's definitions. Every break restores
-  // the body's consumes first.
+  // the body's consumes first. A then clause that the break runs can change
+  // the statuses on its path.
   ast_t* loop = opt->check.frame->loop;
   bool in_cond = loop_part == frame_loop_cond(loop);
 
-  if(in_cond || (ast_id(ast_child(ast)) != TK_NONE))
-    record_break_statuses(opt, ast, loop, in_cond);
+  record_jump(opt, ast, loop_part,
+    (in_cond || (ast_id(ast_child(ast)) != TK_NONE)) ? loop : NULL);
 
   return true;
 }
@@ -2939,6 +3213,9 @@ static bool refer_continue(pass_opt_t* opt, ast_t* ast)
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
+  // A then clause that the continue runs can change the statuses on its path.
+  record_jump(opt, ast, loop_part, NULL);
+
   return true;
 }
 
@@ -2950,6 +3227,11 @@ static bool refer_return(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_sibling(ast) == NULL);
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
+
+  // A then clause that the return runs can define a field, so when the return
+  // runs one, jump_reaches_target checks the fields after the last one.
+  if(record_jump(opt, ast, NULL, NULL) != NULL)
+    return true;
 
   if((ast_id(opt->check.frame->method) == TK_NEW) &&
     is_this_incomplete(opt, ast))
@@ -3304,23 +3586,46 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
 
   switch(ast_id(ast))
   {
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      // The post-visit frees the records, and it runs even when this
+      // pre-visit fails.
+      pony_assert(options->check.frame->method == ast);
+      options->check.frame->refer_points = points_new();
+      break;
+
+    default: {}
+  }
+
+  switch(ast_id(ast))
+  {
     case TK_NEW:    r = refer_pre_new(options, ast); break;
     case TK_CALL:   r = refer_pre_call(options, ast); break;
     case TK_ASSIGN: r = refer_pre_assign(options, ast); break;
 
     case TK_SEQ:
     {
+      ast_t* parent = ast_parent(ast);
+
+      if((ast_id(parent) == TK_TRY) || (ast_id(parent) == TK_TRY_NO_CHECK))
+      {
+        if(ast_childidx(parent, 1) == ast)
+          refer_pre_try_else(options, parent, ast);
+        else if(ast_childidx(parent, 2) == ast)
+          refer_pre_try_then(options, parent, ast);
+      }
+
       // A break without a value in a while loop's condition runs the else
       // clause with the statuses at the break, not those at the end of the
       // condition.
-      ast_t* parent = ast_parent(ast);
 
       if((ast_id(parent) == TK_WHILE) && (ast_childidx(parent, 2) == ast))
       {
         ast_t* cond = ast_child(parent);
 
         if(ast_checkflag(cond, AST_FLAG_MAY_BREAK))
-          apply_break_statuses(parent, ast, false);
+          apply_break_statuses(options, parent, ast, false);
       }
 
       // A while loop's condition runs on each iteration, so every consume it
@@ -3355,6 +3660,9 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
   bool r = true;
+
+  if(is_error_point(ast))
+    record_error_point(options, ast);
 
   switch(ast_id(ast))
   {
@@ -3395,6 +3703,14 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     case TK_LAMBDACAPTURE:
                        r = refer_lambda_capture(options, ast); break;
     case TK_OBJECT:    r = refer_object(options, ast); break;
+
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      points_free(options->check.frame->refer_points);
+      options->check.frame->refer_points = NULL;
+      break;
+
     default: {}
   }
 

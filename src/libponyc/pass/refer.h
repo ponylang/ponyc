@@ -34,6 +34,15 @@ void refer_copy_capture_status(pass_opt_t* opt, ast_t* dst, ast_t* src,
 bool refer_field_init_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
   const char* name);
 
+/** Whether a consumed local or field can't be assigned again here unless the
+ * same expression consumes it: in a `try` inside a loop's condition or body,
+ * or in an assignment in a loop's condition or body inside a `try`. A path
+ * that leaves a `try` clause there with the name consumed can reach the next
+ * iteration, and the loop's consume check doesn't see a name that such a path
+ * leaves undefined. TODO: remove the rule when #7295 is fixed.
+ */
+bool refer_try_reassign_restricted(typecheck_t* t);
+
 ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options);
 ast_result_t pass_refer(ast_t** astp, pass_opt_t* options);
 

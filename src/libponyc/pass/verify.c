@@ -1,4 +1,5 @@
 #include "verify.h"
+#include "refer.h"
 #include "traits.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -825,7 +826,7 @@ static bool verify_reassign_consumed(pass_opt_t* opt, ast_t* ast)
   }
   else if(((ast_flags & (AST_FLAG_CAN_ERROR | AST_FLAG_CNSM_REASGN)) ==
     (AST_FLAG_CAN_ERROR | AST_FLAG_CNSM_REASGN))
-    && (opt->check.frame->try_expr != NULL))
+    && refer_try_reassign_restricted(&opt->check))
   {
     ast_error(opt->check.errors, ast,
       "can't reassign to a consumed identifier in a try expression if there is a"
@@ -1146,6 +1147,10 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
     case TK_BECHAIN:
     case TK_NEWBEREF:     r = verify_behaviour_call(options, ast); break;
     case TK_FFICALL:      r = verify_ffi_call(options, ast); break;
+    case TK_CALL:
+      ast_inheritflags(ast);
+      r = verify_call_defaults(options, ast);
+      break;
     case TK_TRY:
     case TK_TRY_NO_CHECK: r = verify_try(options, ast); break;
     case TK_DISPOSING_BLOCK:

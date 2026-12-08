@@ -2,6 +2,8 @@
 #include "../ast/id.h"
 #include "../pkg/package.h"
 #include "../type/lookup.h"
+#include "../pass/traits.h"
+#include "../expr/call.h"
 #include "ponyassert.h"
 
 
@@ -187,6 +189,85 @@ bool verify_ffi_call(pass_opt_t* opt, ast_t* ast)
   {
     ast_error(opt->check.errors, ast, "this module isn't allowed to do C FFI");
     return false;
+  }
+
+  return true;
+}
+
+// Whether an error raised at `ast` reaches a try's else or then clause. An
+// error in a try's body or else clause does; one in a then clause leaves that
+// try, so the walk goes on outward.
+static bool error_reaches_try_clause(ast_t* ast)
+{
+  ast_t* last = ast;
+
+  for(ast_t* node = ast_parent(ast); node != NULL; node = ast_parent(node))
+  {
+    switch(ast_id(node))
+    {
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+        if(ast_index(last) != 2)
+          return true;
+        break;
+
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+        return false;
+
+      default: {}
+    }
+
+    last = node;
+  }
+
+  return false;
+}
+
+bool verify_call_defaults(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_CALL);
+  AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
+
+  // A call marked with `?` is an error point, which refer accounts for.
+  if((ast_id(question) == TK_QUESTION) || !error_reaches_try_clause(ast))
+    return true;
+
+  ast_t* type = ast_type(lhs);
+
+  if((type == NULL) || (ast_id(type) != TK_FUNTYPE))
+    return true;
+
+  // Refer runs before default arguments are copied into calls, so it can't
+  // see an error a default argument raises. A try's else or then clause
+  // would then miss that error's path.
+  ast_t* param = ast_child(ast_childidx(type, 2));
+  ast_t* arg = ast_child(positional);
+
+  while((param != NULL) && (arg != NULL))
+  {
+    if(ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION, opt->strtab) &&
+      ast_canerror(arg))
+    {
+      const char* name = ast_name(ast_child(param));
+      ast_t* receiver = ast_child(method_ref_unqualified(lhs));
+
+      if(is_sugared_receiver(receiver))
+        ast_error(opt->check.errors, ast,
+          "a for loop calls this method without passing '%s', and its "
+          "default argument can raise an error inside this try, which no "
+          "'?' marks", name);
+      else
+        ast_error(opt->check.errors, ast,
+          "the default argument for '%s' can raise an error inside this "
+          "try, and no '?' marks it; pass '%s' explicitly", name, name);
+
+      return false;
+    }
+
+    param = ast_sibling(param);
+    arg = ast_sibling(arg);
   }
 
   return true;
