@@ -270,6 +270,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject out-of-range runtime options set through RuntimeOptions ([PR #7183](https://github.com/ponylang/ponyc/pull/7183))
 - Reject type parameters that shadow visible types by case or when unused ([PR #7290](https://github.com/ponylang/ponyc/pull/7290))
 - Reject primitives that clash with synthesized eq or ne ([PR #7293](https://github.com/ponylang/ponyc/pull/7293))
+- Align object literal field initialiser and lambda capture scoping with classes ([PR #7373](https://github.com/ponylang/ponyc/pull/7373))
 
 ## [0.78.2] - 2026-11-12
 
