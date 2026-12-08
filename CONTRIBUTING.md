@@ -173,7 +173,7 @@ See `./build/debug/ponyc --help` for mutation options. The [mutation category an
 
 ### Run CI manually on a branch
 
-Use the automatic pull request checks for routine CI. Run Release-Mode Checks, Tier 2, or Tier 3 manually only when you have a specific reason to think your change could cause a failure in that tier. The automatic pull request checks build and test ponyc on x86-64 Linux with glibc. They also build the runtime, but not the compiler, with GCC for 32-bit x86. Tier 2 tests Windows, macOS, Alpine Linux, and arm64 Linux. For example, use Tier 2 if you suspect a failure on one of those platforms and can't test it locally.
+Use the automatic pull request checks for routine CI. Run Release-Mode Checks, Tier 2, or Tier 3 manually only when you have a specific reason to think your change could cause a failure in that tier. The automatic pull request checks build and test ponyc on x86-64 Linux with glibc. They also build the runtime, but not the compiler, with GCC for 32-bit x86. Tier 2 tests Windows, macOS, Alpine Linux, Debian 13, and arm64 Linux. For example, use Tier 2 if you suspect a failure on one of those platforms and can't test it locally.
 
 Only project contributors with write access to `ponylang/ponyc` can start CI workflows manually in that repository. Sign in to the GitHub CLI (`gh`) with an account that has write access. To run the Tier 2 tests, replace both occurrences of `my-branch` with the name of a branch in `ponylang/ponyc`.
 

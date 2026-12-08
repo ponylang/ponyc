@@ -362,6 +362,8 @@ jobs:
             name: x86-64 Linux musl alpine3.23
           - image: ghcr.io/ponylang/ponyc-ci-alpine3.24-builder:20261016
             name: x86-64 Linux musl alpine3.24
+          - image: ghcr.io/ponylang/ponyc-ci-debian13-builder:20261207
+            name: x86-64 Linux glibc debian13
 
     name: ${{ matrix.name }}
     container:
@@ -443,11 +445,13 @@ jobs:
       matrix:
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
-            name: arm64 Linux glibc
+            name: arm64 Linux glibc ubuntu26.04
           - image: ghcr.io/ponylang/ponyc-ci-alpine3.23-builder:20261016
             name: arm64 Linux musl alpine3.23
           - image: ghcr.io/ponylang/ponyc-ci-alpine3.24-builder:20261016
             name: arm64 Linux musl alpine3.24
+          - image: ghcr.io/ponylang/ponyc-ci-debian13-builder:20261207
+            name: arm64 Linux glibc debian13
 
     name: ${{ matrix.name }}
     steps:

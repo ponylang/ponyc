@@ -19,9 +19,9 @@ Package naming (the full GHCR package name is assembled in one place,
   - `<arch>` is read from the machine doing the build (`platform.machine()`) and
     normalized to one canonical spelling per ISA by `cache_arch.canonical` (so a
     FreeBSD `amd64` build and a Linux `x86_64` build of the same artifact share a
-    package). The alpine and ubuntu26.04 builder images are multi-arch: the same
-    image reference is built on both x86-64 and arm64 runners, so the arch must be
-    in the package name or the two arches would clobber each other's artifact.
+    package). CI uses each multi-arch builder image reference on both x86-64 and
+    arm64 runners, so the arch must be in the package name or the two arches
+    would clobber each other's artifact.
     `package-name` and `exists` take `--arch` to name a different arch, for
     host-side checks of a package that a VM of another arch builds. `pull` and
     `push` always use this machine's arch, so a host can't move its own build
