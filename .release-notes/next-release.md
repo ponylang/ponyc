@@ -3517,3 +3517,23 @@ actor Main
     try k(1)? end
 ```
 
+## Fix iftype conditions in an object literal or lambda in a trait's default method
+
+In a trait's default method, an `iftype` inside an object literal or lambda didn't compile when its subject named both a type parameter from outside the literal and one declared in it, such as `iftype (A, X) <: (Stringable val, Stringable val)`. A release build of ponyc rejected it with errors such as "can't find definition of 'A'", and a debug build crashed. An `iftype` guard on a method of such a literal was rejected with "the subtype in an iftype guard must be a type parameter or a tuple of type parameters". Both now compile and narrow as they do in an object literal in a class's method:
+
+```pony
+trait T[A: Any val]
+  fun f(a: A): String =>
+    let o = object
+      fun k[X: Any val](x: X): String =>
+        iftype (A, X) <: (Stringable val, Stringable val) then
+          a.string() + " " + x.string()
+        else
+          "no"
+        end
+    end
+    o.k[U8](1)
+```
+
+An `iftype` condition or an `iftype` guard on a method whose subject is a tuple inside a tuple, such as `iftype ((A, B), C) <: ...`, crashed a debug build of ponyc. A debug build now reports the same error as a release build: "the subtype in an iftype condition must be a type parameter or a tuple of type parameters".
+
