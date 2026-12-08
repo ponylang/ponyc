@@ -613,6 +613,14 @@ static bool quiescent(scheduler_t* sched, uint64_t tsc, uint64_t tsc2)
         sched->ack_token++;
         sched->ack_count = scheduler_count;
         pony_assert(sched->ack_count > 0);
+
+        // The other threads and the pinned actor thread stop when they read
+        // TERMINATE, so this thread must not schedule more work. The rest of
+        // steal()'s loop can run the cycle detector, whose probes can hand a
+        // pinned actor to the pinned actor thread after TERMINATE was sent to
+        // it; that actor never runs.
+        sched->terminate = true;
+        return true;
       } else if(ponyint_asio_stoppable()) {
         sched->asio_stoppable = true;
         sched->ack_token++;
@@ -726,9 +734,9 @@ static void sched_tick_pause(uint64_t ns)
  * caller answers with the latch-guarded unblock — or NULL to resume
  * stealing empty-handed: an ACTIVATE was consumed, scheduler 0 lost
  * its noisy events, or termination was requested.  A termination
- * exit may carry a non-NULL actor that landed on the inject queue
- * between the TERMINATE decision and the pop; the caller runs it
- * harmlessly and terminates on the next quiescent check.
+ * exit may carry a non-NULL actor popped from the inject queue on the
+ * visit that read TERMINATE; the caller takes it as work and
+ * terminates on the next quiescent check.
  */
 static pony_actor_t* passive_wait(scheduler_t* sched)
 {
@@ -1449,8 +1457,8 @@ static void ponyint_sched_shutdown()
 {
   uint32_t start = 0;
 
-  // Every scheduler thread reads TERMINATE within a tick and exits on
-  // its own; nothing needs waking.
+  // Every scheduler thread exits on its own within a tick of the
+  // termination decision; nothing needs waking.
   while(start < scheduler_count)
   {
     if (ponyint_thread_join(scheduler_tids[start]))
