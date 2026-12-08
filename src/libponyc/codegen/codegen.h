@@ -355,9 +355,17 @@ void codegen_pushscope_in_source(compile_t* c, ast_t* ast);
 
 void codegen_popscope(compile_t* c);
 
-void codegen_local_lifetime_start(compile_t* c, const char* name);
+/** Mark the visible local named name that decl declared as alive and emit a
+ * lifetime start intrinsic if it was not already alive. Matches decl with the
+ * same rules as codegen_getlocal.
+ */
+void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl);
 
-void codegen_local_lifetime_end(compile_t* c, const char* name);
+/** Mark the visible local named name that decl declared as no longer alive and
+ * emit a lifetime end intrinsic if it was alive. Matches decl with the same
+ * rules as codegen_getlocal.
+ */
+void codegen_local_lifetime_end(compile_t* c, const char* name, ast_t* decl);
 
 void codegen_scope_lifetime_end(compile_t* c);
 
@@ -402,15 +410,12 @@ void codegen_poptry(compile_t* c);
 
 void codegen_debugloc(compile_t* c, ast_t* ast);
 
-LLVMValueRef codegen_getlocal(compile_t* c, const char* name);
-
 /** The alloca for the visible local named name that decl declared, or NULL if
  * there is none. A same-named local from another declaration, such as the
  * caller's local when decl is in a default argument, does not match. A NULL
  * decl finds a parameter or the receiver.
  */
-LLVMValueRef codegen_getlocal_declared(compile_t* c, const char* name,
-  ast_t* decl);
+LLVMValueRef codegen_getlocal(compile_t* c, const char* name, ast_t* decl);
 
 /** Record alloca as the local named name in the current scope. decl is the
  * declaration that made it, or NULL for a parameter or the receiver.

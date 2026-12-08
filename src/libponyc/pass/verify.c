@@ -10,6 +10,7 @@
 #include "../verify/call.h"
 #include "../verify/control.h"
 #include "../expr/control.h"
+#include "../expr/lambda.h"
 #include "../verify/fun.h"
 #include "../verify/type.h"
 #include "expr.h"
@@ -709,15 +710,34 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
   token_id tk = ast_id(ast);
 
   // pass/refer.c (check_assigned_same_expression) pairs each field consume
-  // only with its nearest enclosing TK_ASSIGN. If that changes to allow
-  // pairing with an outer TK_ASSIGN, stopping here will skip verifying it.
+  // only with its nearest enclosing TK_ASSIGN; if that changes, stopping at a
+  // nested TK_ASSIGN skips verifying it. Synthetic assignments inside a
+  // LITERAL_FIELDS_ANNOTATION sequence wrap field initialisers and lambda
+  // captures after refer, so keep walking through them to avoid missing
+  // references to a consumed outer field in later initialisers.
   if((ast != assign_ast) && (tk == TK_ASSIGN))
-    return true;
+  {
+    ast_t* parent = ast_parent(ast);
+
+    if((parent == NULL) ||
+      !ast_has_annotation(parent, LITERAL_FIELDS_ANNOTATION, opt->strtab))
+      return true;
+  }
 
   if(tk == TK_CONSUME)
   {
     ast_t* cfield = ast_sibling(ast_child(ast));
-    if(ast_id(cfield) != TK_FVARREF)
+    bool is_literal_field_var = (ast_id(cfield) == TK_VARREF) &&
+      (literal_field_for_decl(opt, (ast_t*)ast_data(cfield)) != NULL);
+
+    // Skip synthetic constructor arguments (`$0.create(consume f)`) emitted by
+    // expr_object; they are not user consumes of an earlier literal field.
+    if(is_literal_field_var && (ast_parent(ast) != NULL) &&
+      ast_has_annotation(ast_parent(ast), LITERAL_FIELD_BINDING_ANNOTATION,
+        opt->strtab))
+      return true;
+
+    if((ast_id(cfield) != TK_FVARREF) && !is_literal_field_var)
       return true;
 
     ast_t* assign_branch = ast;
@@ -737,6 +757,11 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
         "Cannot consume a field on the left-hand side of an assignment.");
       return false;
     }
+
+    // Lowered literal var fields have no receiver object yet and cannot be
+    // aliased via method calls; PASS_REFER already rejects post-consume reads.
+    if(is_literal_field_var)
+      return true;
 
     consume_field_ctx_t ctx;
     ctx.consume_ast = ast;

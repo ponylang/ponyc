@@ -248,3 +248,16 @@ class AgentLiteralHostU8 is AgentLiteralSource
 
 class AgentLiteralHostString is AgentLiteralSource
   fun v(): String => "s"
+
+class ScopeLiteralCell
+  var v: U32 = 1
+
+primitive ScopeLiteralFields
+  fun demo(): U32 =>
+    let o = object
+      let a: U32 = 10
+      let cell: ScopeLiteralCell ref = ScopeLiteralCell
+      let b: U32 = recover val a + 1 end
+      fun get(): U32 => a + b
+    end
+    o.get()

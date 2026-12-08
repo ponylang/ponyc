@@ -109,7 +109,7 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast)
         case TK_VARREF:
         {
           const char* name = ast_name(ast_child(ref));
-          codegen_local_lifetime_end(c, name);
+          codegen_local_lifetime_end(c, name, (ast_t*)ast_data(ref));
           break;
         }
         case TK_FVARREF:
@@ -270,7 +270,8 @@ static LLVMValueRef assign_union_to_tuple(compile_t* c, LLVMTypeRef l_type,
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);
-  pony_assert(t->underlying == TK_UNIONTYPE);
+  pony_assert((t->underlying == TK_UNIONTYPE) ||
+    (t->underlying == TK_ISECTTYPE));
 
   LLVMValueRef r_desc = gendesc_fetch(c, r_value);
   LLVMValueRef r_typeid = gendesc_typeid(c, r_desc);

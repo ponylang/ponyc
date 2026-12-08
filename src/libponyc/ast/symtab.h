@@ -22,10 +22,14 @@ typedef enum
   SYM_ERROR
 } sym_status_t;
 
+// Layout mirrored by `struct _Symbol` in
+// tools/lib/ponylang/pony_compiler/pony_compiler/_symtab.pony; keep field
+// order and types in sync or FFI reads in tools will corrupt memory.
 typedef struct symbol_t
 {
   const char* name;
   ast_t* def;
+  ast_t* nocase_def;
   sym_status_t status;
   size_t branch_count;
 } symbol_t;
@@ -40,14 +44,19 @@ symtab_t* symtab_dup(symtab_t* symtab);
 
 void symtab_free(symtab_t* symtab);
 
-/** Remove every entry whose definition is `def`.
+/** Remove every definition and case-folding reference pointing to `def`.
  */
 void symtab_remove_def(symtab_t* symtab, ast_t* def);
+
+/** Remove every definition and case-folding reference pointing inside `root`.
+ */
+void symtab_remove_within(symtab_t* symtab, ast_t* root);
 
 bool symtab_add(symtab_t* symtab, const char* name, ast_t* def,
   sym_status_t status, strtable_t* strtab);
 
-bool symtab_replace(symtab_t* symtab, const char* name, ast_t* def);
+bool symtab_replace(symtab_t* symtab, const char* name, ast_t* def,
+  strtable_t* strtab);
 
 ast_t* symtab_find(symtab_t* symtab, const char* name, sym_status_t* status);
 
@@ -64,6 +73,13 @@ ast_t* symtab_find_case(symtab_t* symtab, const char* name,
 sym_status_t symtab_get_status(symtab_t* symtab, const char* name);
 
 void symtab_set_status(symtab_t* symtab, const char* name,
+  sym_status_t status);
+
+/** Store an exact-key `(def, status)` entry without collision checks or
+ * `nocase_def` maintenance. Use only on status/snapshot tables, not lexical
+ * scope tables.
+ */
+void symtab_set_status_def(symtab_t* symtab, const char* name, ast_t* def,
   sym_status_t status);
 
 void symtab_inherit_status(symtab_t* dst, symtab_t* src);

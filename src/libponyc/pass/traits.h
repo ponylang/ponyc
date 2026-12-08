@@ -90,6 +90,18 @@ bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt);
  */
 bool is_written_binding(ast_t* def);
 
+/** Whether `ast` starts a nested scope whose locals belong to another entity
+ * or a copied default argument and must not be checked against the enclosing
+ * entity's members.
+ */
+bool is_shadow_walk_boundary(ast_t* ast, pass_opt_t* opt);
+
+/** Check local declarations in `ast` (past `PASS_SCOPE`) against `entity`'s
+ * fields and methods (past `PASS_TRAITS`), stopping at
+ * `is_shadow_walk_boundary`. Reports errors and returns false on any clash.
+ */
+bool check_entity_shadowing(ast_t* ast, ast_t* entity, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

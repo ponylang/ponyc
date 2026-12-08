@@ -250,3 +250,177 @@ TEST_F(SymtabTest, FfiNamesAreExactCase)
 
   symtab_free(symtab);
 }
+
+
+TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
+{
+  symtab_t* symtab = symtab_new();
+  const char* lower = stringtab(tab, "foo");
+  const char* mixed = stringtab(tab, "fOo");
+
+  // Outer status entry on "foo" coexists with local declaration "fOo".
+  symtab_set_status(symtab, lower, SYM_CONSUMED);
+  ASSERT_TRUE(symtab_add(symtab, mixed, (ast_t*)10, SYM_DEFINED, tab));
+
+  sym_status_t status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find(symtab, lower, &status));
+  ASSERT_EQ(SYM_CONSUMED, status);
+
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)10, symtab_find_case(symtab, lower, &status, tab));
+  ASSERT_EQ(SYM_NOCASE, status);
+
+  // symtab_replace updates both exact def and companion nocase_def.
+  ASSERT_TRUE(symtab_replace(symtab, mixed, (ast_t*)11, tab));
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)11, symtab_find(symtab, mixed, &status));
+  ASSERT_EQ(SYM_DEFINED, status);
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)11, symtab_find_case(symtab, lower, &status, tab));
+  ASSERT_EQ(SYM_NOCASE, status);
+
+  // symtab_remove_def clears both exact and nocase_def while keeping status.
+  symtab_remove_def(symtab, (ast_t*)11);
+  ASSERT_EQ((ast_t*)NULL, symtab_find(symtab, mixed, NULL));
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find_case(symtab, lower, &status, tab));
+  ASSERT_EQ(SYM_NONE, status);
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find(symtab, lower, &status));
+  ASSERT_EQ(SYM_CONSUMED, status);
+
+  // symtab_remove_within removes both exact and nocase_def inside a subtree.
+  ast_t* root = ast_blank(TK_SEQ);
+  ast_t* inside = ast_blank(TK_LET);
+  ast_t* outside = ast_blank(TK_LET);
+  ast_add(root, inside);
+  const char* bar_mixed = stringtab(tab, "bAr");
+  const char* bar_lower = stringtab(tab, "bar");
+  const char* baz_mixed = stringtab(tab, "bAz");
+  const char* baz_lower = stringtab(tab, "baz");
+  ASSERT_TRUE(symtab_add(symtab, bar_mixed, inside, SYM_DEFINED, tab));
+  ASSERT_TRUE(symtab_add(symtab, baz_mixed, outside, SYM_DEFINED, tab));
+
+  symtab_remove_within(symtab, root);
+  ASSERT_EQ((ast_t*)NULL, symtab_find(symtab, bar_mixed, NULL));
+  ASSERT_EQ((ast_t*)NULL, symtab_find_case(symtab, bar_lower, NULL, tab));
+  ASSERT_EQ(outside, symtab_find(symtab, baz_mixed, NULL));
+  ASSERT_EQ(outside, symtab_find_case(symtab, baz_lower, NULL, tab));
+
+  // symtab_inherit_branch promotes a nocase_def-only entry (status == SYM_NONE)
+  // across two defining branches.
+  symtab_t* dst = symtab_new();
+  symtab_t* br1 = symtab_new();
+  symtab_t* br2 = symtab_new();
+  ASSERT_TRUE(symtab_add(dst, mixed, outside, SYM_DEFINED, tab));
+  symtab_set_status(br1, lower, SYM_DEFINED);
+  symtab_set_status(br2, lower, SYM_DEFINED);
+  symtab_inherit_branch(dst, br1);
+  symtab_inherit_branch(dst, br2);
+
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+  bool found_lower = false;
+  while((sym = symtab_next(dst, &i)) != NULL)
+  {
+    if(sym->name == lower)
+    {
+      found_lower = true;
+      ASSERT_EQ((ast_t*)NULL, sym->def);
+      ASSERT_EQ(outside, sym->nocase_def);
+      ASSERT_EQ(SYM_UNDEFINED, sym->status);
+      ASSERT_EQ((size_t)2, sym->branch_count);
+    }
+  }
+  ASSERT_TRUE(found_lower);
+
+  symtab_free(br1);
+  symtab_free(br2);
+  symtab_free(dst);
+
+  // symtab_inherit_status and symtab_inherit_branch clear nocase_def when
+  // copying a status-bearing entry from src.
+  symtab_t* src_both = symtab_new();
+  symtab_t* dst_status = symtab_new();
+  symtab_t* dst_branch = symtab_new();
+  symtab_set_status(src_both, lower, SYM_CONSUMED);
+  ASSERT_TRUE(symtab_add(src_both, mixed, outside, SYM_DEFINED, tab));
+
+  symtab_inherit_status(dst_status, src_both);
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find(dst_status, lower, &status));
+  ASSERT_EQ(SYM_CONSUMED, status);
+  ASSERT_EQ((ast_t*)NULL, symtab_find_case(dst_status, lower, NULL, tab));
+
+  symtab_inherit_branch(dst_branch, src_both);
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find(dst_branch, lower, &status));
+  ASSERT_EQ(SYM_CONSUMED, status);
+  ASSERT_EQ((ast_t*)NULL, symtab_find_case(dst_branch, lower, NULL, tab));
+
+  symtab_free(src_both);
+  symtab_free(dst_status);
+  symtab_free(dst_branch);
+
+  // symtab_inherit_branch with SYM_CONSUMED into a nocase_def-only dst entry
+  // preserves nocase_def and sets SYM_CONSUMED without incrementing branches.
+  symtab_t* dst_cons = symtab_new();
+  symtab_t* src_cons = symtab_new();
+  ASSERT_TRUE(symtab_add(dst_cons, mixed, outside, SYM_DEFINED, tab));
+  symtab_set_status(src_cons, lower, SYM_CONSUMED);
+  symtab_inherit_branch(dst_cons, src_cons);
+  status = SYM_ERROR;
+  ASSERT_EQ((ast_t*)NULL, symtab_find(dst_cons, lower, &status));
+  ASSERT_EQ(SYM_CONSUMED, status);
+  ASSERT_EQ(outside, symtab_find_case(dst_cons, lower, NULL, tab));
+  symtab_free(dst_cons);
+  symtab_free(src_cons);
+
+  // symtab_add updates an existing status-only entry on exact and mixed-case
+  // keys, and symtab_replace returns false on status-only or nocase-only keys.
+  symtab_t* st2 = symtab_new();
+  symtab_set_status(st2, lower, SYM_CONSUMED);
+  ASSERT_FALSE(symtab_replace(st2, lower, outside, tab));
+  ASSERT_TRUE(symtab_add(st2, lower, outside, SYM_DEFINED, tab));
+  status = SYM_ERROR;
+  ASSERT_EQ(outside, symtab_find(st2, lower, &status));
+  ASSERT_EQ(SYM_DEFINED, status);
+
+  symtab_t* st_mixed = symtab_new();
+  symtab_set_status(st_mixed, mixed, SYM_CONSUMED);
+  ASSERT_TRUE(symtab_add(st_mixed, mixed, outside, SYM_DEFINED, tab));
+  status = SYM_ERROR;
+  ASSERT_EQ(outside, symtab_find(st_mixed, mixed, &status));
+  ASSERT_EQ(SYM_DEFINED, status);
+  ASSERT_EQ(outside, symtab_find_case(st_mixed, lower, NULL, tab));
+  symtab_free(st_mixed);
+
+  symtab_t* st3 = symtab_new();
+  ASSERT_TRUE(symtab_add(st3, mixed, outside, SYM_DEFINED, tab));
+  ASSERT_FALSE(symtab_replace(st3, lower, (ast_t*)12, tab));
+  ASSERT_EQ(outside, symtab_find_case(st3, lower, NULL, tab));
+  symtab_free(st2);
+  symtab_free(st3);
+
+  // ast_dup_closed remaps sym->nocase_def onto the copied declaration so the
+  // copy does not dangle after the original subtree is freed.
+  ast_t* orig_seq = ast_blank(TK_SEQ);
+  ast_scope(orig_seq);
+  ast_t* orig_let = ast_blank(TK_LET);
+  ast_add(orig_seq, orig_let);
+  ASSERT_TRUE(symtab_add(ast_get_symtab(orig_seq), mixed, orig_let,
+    SYM_DEFINED, tab));
+  ast_t* copy_seq = ast_dup_closed(orig_seq);
+  ast_t* copy_let = ast_child(copy_seq);
+  ASSERT_NE(orig_let, copy_let);
+  ast_free_unattached(orig_seq);
+  status = SYM_ERROR;
+  ASSERT_EQ(copy_let,
+    symtab_find_case(ast_get_symtab(copy_seq), lower, &status, tab));
+  ASSERT_EQ(SYM_NOCASE, status);
+  ast_free_unattached(copy_seq);
+
+  ast_free_unattached(root);
+  ast_free_unattached(outside);
+  symtab_free(symtab);
+}

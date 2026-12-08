@@ -69,17 +69,30 @@ ast_t* ast_from_int(ast_t* ast, uint64_t value);
  */
 ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high);
 ast_t* ast_from_float(ast_t* ast, double value);
+/** Copy a subtree, keeping existing `ast_data` and symbol-table pointers into
+ * the original tree except inside `TK_PARAM` default-argument expressions,
+ * which are closed onto their own copies. Duplicating a default-argument
+ * subtree directly (outside its `TK_PARAM`) still requires `ast_dup_closed`.
+ */
 ast_t* ast_dup(ast_t* ast);
 
 /** Copy a subtree so that the copy refers to its own nodes: every data pointer
  * and symbol table entry that points at a node of the original subtree points
  * at the corresponding node of the copy. Pointers that leave the subtree are
- * kept. A plain ast_dup keeps them pointing into the original.
+ * kept. A plain ast_dup keeps them pointing into the original, except inside
+ * TK_PARAM default-argument expressions.
  */
 ast_t* ast_dup_closed(ast_t* ast);
+
+/** Partially copy a node and selected children/metadata (`dup_child[i]` selects
+ * each child). Follows `ast_dup` pointer retention, closing `TK_PARAM` child 2
+ * (default-argument expression) when `dup_child[2]` is true.
+ */
 ast_t* ast_dup_partial(ast_t* ast, bool* dup_child, bool dup_type,
   bool dup_annotation, bool dup_symtab);
 void ast_scope(ast_t* ast);
+/** Free and detach `ast`'s symbol table if it has one; no-op otherwise. */
+void ast_unscope(ast_t* ast);
 bool ast_has_scope(ast_t* ast);
 void ast_set_scope(ast_t* ast, ast_t* scope);
 // The lexical scope link, including the retained scope of an orphaned node.
@@ -170,8 +183,6 @@ bool ast_is_within(ast_t* ast, ast_t* outer);
  */
 ast_t* ast_jump_next_cleanup(ast_t* jump, ast_t* from);
 
-bool ast_all_consumes_in_scope(ast_t* outer, ast_t* inner,
-  errorframe_t* errorf);
 void ast_clear(ast_t* ast);
 void ast_clear_local(ast_t* ast);
 

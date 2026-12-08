@@ -4,6 +4,7 @@
 #include "names.h"
 #include "scope.h"
 #include "expr.h"
+#include "../expr/lambda.h"
 #include "../ast/token.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
@@ -1219,8 +1220,7 @@ static void move_body_symbols(ast_t* from_method, ast_t* body,
   // taken, so it is left to be made again.
   while((sym = symtab_next(symtab, &i)) != NULL)
   {
-    if((sym->def != NULL) && (sym->status != SYM_NOCASE) &&
-      ast_is_within(sym->def, body))
+    if((sym->def != NULL) && ast_is_within(sym->def, body))
       ast_set(to_method, sym->name, sym->def, sym->status, true, opt->strtab);
   }
 }
@@ -1233,20 +1233,7 @@ static void remove_body_symbols(ast_t* method, ast_t* body)
   if(symtab == NULL)
     return;
 
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(symtab, &i)) != NULL)
-  {
-    if((sym->def != NULL) && ast_is_within(sym->def, body))
-    {
-      // Removing an entry shifts a later one into its slot, so look at the
-      // same slot again.
-      symtab_removeindex(symtab, i);
-      i--;
-      POOL_FREE(symbol_t, sym);
-    }
-  }
+  symtab_remove_within(symtab, body);
 }
 
 // A body taken from another trait's method refers to that method's own type
@@ -1520,7 +1507,7 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
       return false;
 
     ast_swap(existing, group);
-    symtab_replace(ast_get_symtab(entity), method_name, group);
+    symtab_replace(ast_get_symtab(entity), method_name, group, opt->strtab);
 
     if(match != NULL)
     {
@@ -1997,16 +1984,35 @@ static bool is_entity_method(token_id id)
     id == TK_METHODGROUP;
 }
 
-// Walk an AST subtree checking each scope's local declarations against the
-// entity's member table. Stops at nested entities (object literals, lambdas).
-static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
-  pass_opt_t* opt)
+static bool is_entity_field(token_id id)
 {
-  if(ast == NULL)
+  return id == TK_FVAR || id == TK_FLET || id == TK_EMBED;
+}
+
+static bool is_shadow_target(token_id id, bool check_fields)
+{
+  return is_entity_method(id) || (check_fields && is_entity_field(id));
+}
+
+bool is_shadow_walk_boundary(ast_t* ast, pass_opt_t* opt)
+{
+  token_id id = ast_id(ast);
+
+  if((id == TK_OBJECT) || (id == TK_LAMBDA) || (id == TK_BARELAMBDA))
     return true;
 
-  token_id id = ast_id(ast);
-  if(id == TK_OBJECT || id == TK_LAMBDA || id == TK_BARELAMBDA)
+  if(ast_has_annotation(ast, LITERAL_FIELDS_ANNOTATION, opt->strtab) ||
+    ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, opt->strtab) ||
+    ast_has_annotation(ast, FIELD_INIT_ANNOTATION, opt->strtab))
+    return true;
+
+  return false;
+}
+
+static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
+  bool check_fields, bool is_root, pass_opt_t* opt)
+{
+  if((ast == NULL) || (!is_root && is_shadow_walk_boundary(ast, opt)))
     return true;
 
   bool ok = true;
@@ -2022,7 +2028,7 @@ static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
 
     while((sym = symtab_next(symtab, &i)) != NULL)
     {
-      if(sym->def == NULL || sym->status == SYM_NOCASE)
+      if(sym->def == NULL)
         continue;
 
       if(!is_local_decl(ast_id(sym->def)))
@@ -2031,7 +2037,7 @@ static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
       sym_status_t member_status;
       ast_t* member = symtab_find(entity_symtab, sym->name, &member_status);
 
-      if(member != NULL && is_entity_method(ast_id(member)))
+      if(member != NULL && is_shadow_target(ast_id(member), check_fields))
       {
         ast_error(opt->check.errors, sym->def,
           "can't reuse name '%s'", sym->name);
@@ -2045,15 +2051,11 @@ static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
         ast_t* member_nocase = symtab_find_case(entity_symtab, sym->name,
           NULL, opt->strtab);
 
-        if(member_nocase != NULL && is_entity_method(ast_id(member_nocase)))
+        if(member_nocase != NULL &&
+          is_shadow_target(ast_id(member_nocase), check_fields))
         {
-          const char* member_name;
-          if(is_method(member_nocase))
-            member_name = ast_name(ast_childidx(member_nocase, 1));
-          else if(ast_id(member_nocase) == TK_METHODGROUP)
-            member_name = ast_name(ast_childidx(ast_child(member_nocase), 1));
-          else
-            member_name = ast_name(ast_child(member_nocase));
+          const char* member_name = symtab_clash_name(entity, member_nocase,
+            sym->name, NULL, opt);
 
           ast_error(opt->check.errors, sym->def,
             "can't reuse name '%s'", sym->name);
@@ -2067,11 +2069,16 @@ static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(!check_shadows_in_subtree(child, entity, opt))
+    if(!check_shadows_in_subtree(child, entity, check_fields, false, opt))
       ok = false;
   }
 
   return ok;
+}
+
+bool check_entity_shadowing(ast_t* ast, ast_t* entity, pass_opt_t* opt)
+{
+  return check_shadows_in_subtree(ast, entity, true, true, opt);
 }
 
 // A method the entity gets from a trait or interface, rather than declaring
@@ -2113,7 +2120,7 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
     if(is_method(member))
     {
       if(should_check_method_shadowing(entity, member, finished) &&
-        !check_shadows_in_subtree(member, entity, opt))
+        !check_shadows_in_subtree(member, entity, false, true, opt))
         ok = false;
     }
     else if(ast_id(member) == TK_METHODGROUP)
@@ -2121,7 +2128,7 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
       for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
       {
         if(should_check_method_shadowing(entity, m, finished) &&
-          !check_shadows_in_subtree(m, entity, opt))
+          !check_shadows_in_subtree(m, entity, false, true, opt))
           ok = false;
       }
     }
@@ -2381,7 +2388,8 @@ static void strip_provided_bodies(ast_t* entity)
 // A copy of `ast`, part of a method of `trait_ref`'s trait, with the trait's
 // type parameters replaced by `trait_ref`'s arguments, or NULL when the
 // arguments don't fit the parameters.
-static ast_t* reify_from_trait(ast_t* ast, ast_t* trait_ref, pass_opt_t* opt)
+static ast_t* reify_from_trait_impl(ast_t* ast, ast_t* trait_ref, bool closed,
+  pass_opt_t* opt)
 {
   ast_t* trait = (ast_t*)ast_data(trait_ref);
   ast_t* typeparams = ast_childidx(trait, 1);
@@ -2390,7 +2398,15 @@ static ast_t* reify_from_trait(ast_t* ast, ast_t* trait_ref, pass_opt_t* opt)
   if(!reify_defaults(typeparams, typeargs, true, opt))
     return NULL;
 
+  if(closed)
+    return reify(ast_dup_closed(ast), typeparams, typeargs, opt, false);
+
   return reify(ast, typeparams, typeargs, opt, true);
+}
+
+static ast_t* reify_from_trait(ast_t* ast, ast_t* trait_ref, pass_opt_t* opt)
+{
+  return reify_from_trait_impl(ast, trait_ref, false, opt);
 }
 
 // The method of the trait or interface `ref` names that corresponds to
@@ -2785,12 +2801,12 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // entry is skipped: adding the name it was made for makes it again.
   while((sym = symtab_next(symtab, &i)) != NULL)
   {
-    if(sym->status == SYM_NOCASE)
-      continue;
-
     ast_t* def = sym->def;
 
-    if((def != NULL) && (ast_id(def) == TK_TYPEPARAM))
+    if(def == NULL)
+      continue;
+
+    if(ast_id(def) == TK_TYPEPARAM)
     {
       int index = typeparam_root_index(ast_childidx(reified, 2), def);
       def = (index >= 0) ?
@@ -2953,10 +2969,11 @@ bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
     return false;
 
   // The default as the trait checked it, with the trait's method type
-  // parameters replaced by the provider method's, by position.
+  // parameters replaced by the provider method's, by position. Close the copy
+  // so internal local references stay paired with declarations in `from`.
   ast_t* source = ast_childidx(ast_childidx(ast_childidx(member, 3),
     ast_index(param)), 2);
-  ast_t* from = reify_from_trait(source, trait_ref, opt);
+  ast_t* from = reify_from_trait_impl(source, trait_ref, true, opt);
   ast_free_unattached(trait_ref);
 
   if(from == NULL)

@@ -67,10 +67,16 @@ primitive DefinitionResolver
     Try to resolve the definitions.
     """
     match ast.id()
-    // locals
+    // locals (and synthetic bindings for lowered literal fields/captures)
     | TokenIds.tk_varref()
     | TokenIds.tk_letref() =>
-      _data_ast(ast)
+      let defs = _data_ast(ast)
+      try
+        match defs(0)?.literal_field_def()
+        | let field: AST => return [field]
+        end
+      end
+      defs
     // parameters
     | TokenIds.tk_paramref() => _data_ast(ast)
     // functions, behaviours and constructors

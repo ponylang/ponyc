@@ -4,6 +4,7 @@
 #include "../ast/parser.h"
 #include "../ast/stringtab.h"
 #include "../ast/token.h"
+#include "../expr/lambda.h"
 #include "../pkg/package.h"
 #include "../pkg/platformfuns.h"
 #include "../type/assemble.h"
@@ -315,7 +316,14 @@ static bool check_members(pass_opt_t* opt, ast_t* members, int entity_def_index)
           r = false;
         }
 
-        if(!check_id_field(opt, ast_child(member)))
+        ast_t* field_id = ast_child(member);
+        bool lambda_dontcare = (ast_id(member) == TK_FVAR) &&
+          (ast_id(ast_parent(members)) == TK_OBJECT) &&
+          ast_has_annotation(ast_parent(members), LAMBDA_OBJECT_ANNOTATION,
+            opt->strtab) &&
+          is_name_dontcare(ast_name(field_id));
+
+        if(!lambda_dontcare && !check_id_field(opt, field_id))
           r = false;
 
         break;

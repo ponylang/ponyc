@@ -1,4 +1,2 @@
-lib/lib.pony:7:25: argument not assignable to parameter
-    lib/lib.pony:7:25: argument type is this->T ref
-    lib/lib.pony:7:17: parameter type requires U8 val^
+lib/lib.pony:7:25: right side must be a subtype of left side
     lib/lib.pony:6:14: T ref is not a subtype of U8 val^

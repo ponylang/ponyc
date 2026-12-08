@@ -515,7 +515,7 @@ TEST_F(StableTypeTest, PartialEphemeralUnionLambdaDontcareCapture)
     "    let f = {()(_: (U8 | String iso^) = U8(1)) => None}\n"
     "    None\n";
 
-  const char* errs[] = {"invalid parameter type", NULL};
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 

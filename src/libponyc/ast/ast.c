@@ -285,7 +285,14 @@ static void print_verbose(FILE* fp, ast_t* ast, size_t indent,
     symbol_t* sym;
 
     while((sym = symtab_next(ast->symtab, &i)) != NULL)
-      fprintf(fp, "  %s (%d): %p\n", sym->name, sym->status, sym->def);
+    {
+      fprintf(fp, "  %s (%d): %p", sym->name, sym->status, sym->def);
+
+      if(sym->nocase_def != NULL)
+        fprintf(fp, " [nocase=%p]", sym->nocase_def);
+
+      fprintf(fp, "\n");
+    }
 
     fprintf(fp, "}");
   }
@@ -367,7 +374,58 @@ static void make_orphan_leave_scope(ast_t* ast)
   ast_setflag(ast, AST_ORPHAN);
 }
 
-static ast_t* duplicate(ast_t* parent, ast_t* ast)
+static void close_subtree(ast_t* orig, ast_t* copy);
+
+static bool subtree_needs_close(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if((ast->symtab != NULL) && (symtab_size(ast->symtab) > 0))
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_LET:
+    case TK_VAR:
+    case TK_MATCH_CAPTURE:
+    case TK_PARAM:
+    case TK_FLET:
+    case TK_FVAR:
+    case TK_EMBED:
+    case TK_LAMBDACAPTURE:
+    case TK_TYPEPARAM:
+    case TK_OBJECT:
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return true;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast->child; child != NULL; child = child->sibling)
+  {
+    if(subtree_needs_close(child))
+      return true;
+  }
+
+  if(subtree_needs_close(ast_type(ast)) ||
+    subtree_needs_close(ast_annotation(ast)))
+    return true;
+
+  return false;
+}
+
+static void close_param_default(ast_t* orig_param, ast_t* copy_param)
+{
+  ast_t* orig_def = ast_childidx(orig_param, 2);
+
+  if((orig_def != NULL) && (ast_id(orig_def) != TK_NONE) &&
+    subtree_needs_close(orig_def))
+    close_subtree(orig_def, ast_childidx(copy_param, 2));
+}
+
+static ast_t* duplicate(ast_t* parent, ast_t* ast, bool close_params)
 {
   if(ast == NULL)
     return NULL;
@@ -386,16 +444,23 @@ static ast_t* duplicate(ast_t* parent, ast_t* ast)
   else
     set_scope_and_parent(n, parent);
 
-  n->child = duplicate(n, ast->child);
+  bool close_this_param = close_params && (ast_id(ast) == TK_PARAM);
+  n->child = duplicate(n, ast->child, close_this_param ? false : close_params);
 
-  ast_setannotation(n, duplicate(NULL, ast_annotation(ast)));
-  ast_settype(n, duplicate(NULL, ast_type(ast)));
+  ast_setannotation(n, duplicate(NULL, ast_annotation(ast), close_params));
+  ast_settype(n, duplicate(NULL, ast_type(ast), close_params));
 
   if(ast->symtab != NULL)
     n->symtab = symtab_dup(ast->symtab);
 
+  // Close copied default-argument expressions so internal local references
+  // stay paired with their declarations in the duplicate regardless of which
+  // pass duplicated the enclosing TK_PARAM or TK_FUNTYPE.
+  if(close_this_param)
+    close_param_default(ast, n);
+
   if(parent != NULL)
-    n->sibling = duplicate(parent, ast->sibling);
+    n->sibling = duplicate(parent, ast->sibling, close_params);
 
   return n;
 }
@@ -493,7 +558,7 @@ ast_t* ast_from_float(ast_t* ast, double value)
 
 ast_t* ast_dup(ast_t* ast)
 {
-  return duplicate(NULL, ast);
+  return duplicate(NULL, ast, true);
 }
 
 typedef struct node_pair_t
@@ -587,6 +652,13 @@ static void remap_tree(node_map_t* map, ast_t* ast)
         if(to != NULL)
           sym->def = to;
       }
+
+      if(sym->nocase_def != NULL)
+      {
+        ast_t* to = mapped_node(map, sym->nocase_def);
+        if(to != NULL)
+          sym->nocase_def = to;
+      }
     }
   }
 
@@ -600,16 +672,19 @@ static void remap_tree(node_map_t* map, ast_t* ast)
     remap_tree(map, ast_annotation(ast));
 }
 
-ast_t* ast_dup_closed(ast_t* ast)
+static void close_subtree(ast_t* orig, ast_t* copy)
 {
-  ast_t* copy = duplicate(NULL, ast);
-
   node_map_t map;
   node_map_init(&map, 64);
-  map_tree(&map, ast, copy);
+  map_tree(&map, orig, copy);
   remap_tree(&map, copy);
   node_map_destroy(&map);
+}
 
+ast_t* ast_dup_closed(ast_t* ast)
+{
+  ast_t* copy = duplicate(NULL, ast, false);
+  close_subtree(ast, copy);
   return copy;
 }
 
@@ -628,10 +703,10 @@ ast_t* ast_dup_partial(ast_t* ast, bool* dup_child, bool dup_type,
   set_scope_no_parent(n, ast->parent);
 
   if(dup_annotation)
-    ast_setannotation(n, duplicate(NULL, ast_annotation(ast)));
+    ast_setannotation(n, duplicate(NULL, ast_annotation(ast), true));
 
   if(dup_type)
-    ast_settype(n, duplicate(NULL, ast_type(ast)));
+    ast_settype(n, duplicate(NULL, ast_type(ast), true));
 
   if(dup_symtab && (ast->symtab != NULL))
     n->symtab = symtab_dup(ast->symtab);
@@ -643,7 +718,7 @@ ast_t* ast_dup_partial(ast_t* ast, bool* dup_child, bool dup_type,
     ast_t* dst_child;
 
     if(dup_child[0])
-      dst_child = duplicate(NULL, src_child);
+      dst_child = duplicate(NULL, src_child, true);
     else
       dst_child = ast_blank(TK_NONE);
 
@@ -658,7 +733,8 @@ ast_t* ast_dup_partial(ast_t* ast, bool* dup_child, bool dup_type,
       ast_t* dst_sibling;
 
       if(dup_child[idx])
-        dst_sibling = duplicate(NULL, src_child);
+        dst_sibling = duplicate(NULL, src_child,
+          !((ast_id(ast) == TK_PARAM) && (idx == 2)));
       else
         dst_sibling = ast_blank(TK_NONE);
 
@@ -666,6 +742,9 @@ ast_t* ast_dup_partial(ast_t* ast, bool* dup_child, bool dup_type,
       dst_child = dst_sibling;
       set_scope_and_parent(dst_sibling, n);
     }
+
+    if((ast_id(ast) == TK_PARAM) && (idx > 2) && dup_child[2])
+      close_param_default(ast, n);
   }
 
   return n;
@@ -678,6 +757,20 @@ void ast_scope(ast_t* ast)
   pony_assert(!ast->frozen);
 #endif
   ast->symtab = symtab_new();
+}
+
+void ast_unscope(ast_t* ast)
+{
+  pony_assert(ast != NULL);
+#ifndef PONY_NDEBUG
+  pony_assert(!ast->frozen);
+#endif
+
+  if(ast->symtab != NULL)
+  {
+    symtab_free(ast->symtab);
+    ast->symtab = NULL;
+  }
 }
 
 bool ast_has_scope(ast_t* ast)
@@ -1004,7 +1097,7 @@ static void settype(ast_t* ast, ast_t* type, bool allow_free)
   if(type != NULL)
   {
     if(hasparent(type))
-      type = duplicate(ast, type);
+      type = duplicate(ast, type, true);
 
     set_scope_and_parent(type, ast);
   }
@@ -1064,7 +1157,7 @@ void setannotation(ast_t* ast, ast_t* annotation, bool allow_free)
     pony_assert(annotation->annotation_type == NULL);
 
     if(hasparent(annotation))
-      annotation = duplicate(ast, annotation);
+      annotation = duplicate(ast, annotation, true);
 
     if(prev_annotation != NULL)
     {
@@ -1471,6 +1564,9 @@ void ast_consolidate_branches(ast_t* ast, size_t count)
 
   while((sym = symtab_next(ast->symtab, &i)) != NULL)
   {
+    if(sym->def != NULL)
+      continue;
+
     sym_status_t status;
     ast_get(ast->parent, sym->name, &status);
 
@@ -1571,92 +1667,6 @@ bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name)
   } while((inner != NULL) && (token_get_id(inner->t) != TK_PROGRAM));
 
   return false;
-}
-
-// Whether the variable at the root of `name` is declared from `inner` out to
-// `outer`. A consumed field path such as `inner.c` is named by its whole
-// path, and only its root `inner` is declared.
-static bool root_within_scope(ast_t* outer, ast_t* inner, const char* name)
-{
-  const char* dot = strchr(name, '.');
-
-  if(dot == NULL)
-    return ast_within_scope(outer, inner, name);
-
-  size_t len = (size_t)(dot - name);
-
-  do
-  {
-    if(inner->symtab != NULL)
-    {
-      size_t i = HASHMAP_BEGIN;
-      symbol_t* sym;
-
-      while((sym = symtab_next(inner->symtab, &i)) != NULL)
-      {
-        if((sym->def != NULL) && (strlen(sym->name) == len) &&
-          (strncmp(sym->name, name, len) == 0))
-          return true;
-      }
-    }
-
-    if(inner == outer)
-      break;
-
-    inner = inner->parent;
-  } while((inner != NULL) && (token_get_id(inner->t) != TK_PROGRAM));
-
-  return false;
-}
-
-bool ast_all_consumes_in_scope(ast_t* outer, ast_t* inner, errorframe_t* errorf)
-{
-  pony_assert(outer != NULL);
-  pony_assert(inner != NULL);
-
-  ast_t* from = inner;
-  bool ok = true;
-
-  do
-  {
-    if(inner->symtab != NULL)
-    {
-      size_t i = HASHMAP_BEGIN;
-      symbol_t* sym;
-
-      while((sym = symtab_next(inner->symtab, &i)) != NULL)
-      {
-        // If it's consumed, and has a null value, it's from outside of this
-        // scope. We need to know if it's outside the loop scope.
-        if(((sym->status == SYM_CONSUMED) || (sym->status == SYM_CONSUMED_SAME_EXPR))
-          && (sym->def == NULL))
-        {
-          if(!root_within_scope(outer, inner, sym->name))
-          {
-            // `this` and a consumed field path have no definition.
-            ast_t* def = ast_get(inner, sym->name, NULL);
-            if(errorf != NULL)
-            {
-              ast_error_frame(errorf, from,
-                "identifier '%s' is consumed when the loop exits", sym->name);
-
-              if(def != NULL)
-                ast_error_frame(errorf, def,
-                  "consumed identifier is defined here");
-            }
-            ok = false;
-          }
-        }
-      }
-    }
-
-    if(inner == outer)
-      break;
-
-    inner = inner->parent;
-  } while((inner != NULL) && (token_get_id(inner->t) != TK_PROGRAM));
-
-  return ok;
 }
 
 void ast_clear(ast_t* ast)

@@ -480,9 +480,13 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
 
   fun visit(visitor: ASTVisitor ref): VisitResult =>
     """
-    visit all the child nodes of this node, not this node itself. Nodes for
-    which `is_inherited_code()` is true are skipped, with everything below
-    them: their text is visited in the trait or interface where it is written.
+    Visit all child nodes of this node, not this node itself. Skips nodes for
+    which `is_inherited_code()` is true (their text is visited in the trait or
+    interface where it is written), as well as synthetic bindings and wrapper
+    assignments generated when lowering object literal fields and lambda
+    captures (the anonymous type holds the declared `TK_FLET`/`TK_FVAR`/
+    `TK_EMBED` nodes, and user-authored initialiser expressions are still
+    visited).
     """
     let source' = source_file()
     // skip nodes not being set i.e. TK_NONE
@@ -505,13 +509,18 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       else
         false
       end
-    // regular iteration through all the children, except inherited code
     for child' in children() do
-      if child'._from_same_source(source') and not child'.is_inherited_code()
+      if child'._from_same_source(source') and
+        not child'.is_inherited_code() and
+        not child'._is_synthetic_literal_field_node()
       then
         if filter_none and (child'.id() == TokenIds.tk_none()) then
           // filtered out
           None
+        elseif _is_literal_field_wrapper_assign(child') then
+          if child'.visit(visitor) is Stop then
+            return Stop
+          end
         else
           // Debug("Visiting: " + child'.debug(true))
           if visitor.visit(child') is Stop then
@@ -529,6 +538,42 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       end
     end
     Continue
+
+  fun literal_field_def(): (AST | None) =>
+    """
+    For a synthetic local binding created when lowering an object literal field
+    or lambda capture, returns the backing field declaration (`TK_FLET`,
+    `TK_FVAR`, or `TK_EMBED`) on the anonymous type. Returns `None` for other
+    nodes.
+    """
+    match id()
+    | TokenIds.tk_let() | TokenIds.tk_var() =>
+      // Matches `LITERAL_FIELD_BINDING_ANNOTATION` in
+      // `src/libponyc/expr/lambda.h` and `ast_data(local_decl)` in
+      // `lower_literal_fields` (`src/libponyc/expr/lambda.c`); if either
+      // drifts, this method always returns `None`.
+      if has_annotation("ponyint_literal_field_binding") then
+        let ptr = @ast_data[Pointer[_AST] val](raw)
+        if not ptr.is_null() then
+          return AST(ptr, strtab)
+        end
+      end
+    end
+    None
+
+  fun _is_literal_fields_seq(): Bool =>
+    // Matches `LITERAL_FIELDS_ANNOTATION` in `src/libponyc/expr/lambda.h`;
+    // if this string drifts, this method always returns false.
+    has_annotation("ponyint_literal_fields")
+
+  fun _is_literal_field_wrapper_assign(child': AST box): Bool =>
+    (child'.id() == TokenIds.tk_assign()) and _is_literal_fields_seq()
+
+  fun _is_synthetic_literal_field_node(): Bool =>
+    // Matches `LITERAL_FIELD_BINDING_ANNOTATION` in
+    // `src/libponyc/expr/lambda.h`; if this string drifts, this method always
+    // returns false.
+    has_annotation("ponyint_literal_field_binding")
 
   fun _from_same_source(source': (String val | None)): Bool =>
     match (source', this.source_file())

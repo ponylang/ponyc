@@ -1,5 +1,7 @@
 #include "completeness.h"
+#include "refer.h"
 #include "scope.h"
+#include "../expr/lambda.h"
 #include "ponyassert.h"
 
 static bool completeness_match(pass_opt_t* opt, ast_t* ast)
@@ -39,33 +41,19 @@ static bool completeness_match(pass_opt_t* opt, ast_t* ast)
 }
 
 // A field initialiser, or a lambda's capture value, can be its own scope
-// (scope_field_init in scope.c). The refer pass counts a match with no else as
-// a branch that sets nothing. If the match is exhaustive, a name from outside
-// that every case sets, such as a field, stays undefined in the enclosing
-// scope. Mark it defined there. Change no other status: the enclosing scope
-// already holds the statuses of the code after the initialiser.
+// (scope_field_init in scope.c), and a lowered field-bearing literal wraps its
+// initialisers in LITERAL_FIELDS_ANNOTATION scopes. The refer pass counts a
+// match with no else as a branch that sets nothing. If the match is exhaustive,
+// a name from outside that every case sets, such as a field, stays undefined in
+// the enclosing scope. Mark it defined there. Change no other status: the
+// enclosing scope already holds the statuses of the code after the initialiser.
 static void completeness_field_init(pass_opt_t* opt, ast_t* ast)
 {
-  if(!ast_has_annotation(ast, FIELD_INIT_ANNOTATION, opt->strtab))
+  if(!ast_has_annotation(ast, FIELD_INIT_ANNOTATION, opt->strtab) &&
+    !ast_has_annotation(ast, LITERAL_FIELDS_ANNOTATION, opt->strtab))
     return;
 
-  pony_assert(ast_has_scope(ast));
-  ast_t* parent = ast_parent(ast);
-  symtab_t* symtab = ast_get_symtab(ast);
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(symtab, &i)) != NULL)
-  {
-    if((sym->def != NULL) || (sym->status != SYM_DEFINED))
-      continue;
-
-    sym_status_t outer;
-    ast_get(parent, sym->name, &outer);
-
-    if(outer == SYM_UNDEFINED)
-      ast_setstatus(parent, sym->name, SYM_DEFINED);
-  }
+  refer_propagate_field_init_defined(opt, ast);
 }
 
 ast_result_t pass_completeness(ast_t** astp, pass_opt_t* options)

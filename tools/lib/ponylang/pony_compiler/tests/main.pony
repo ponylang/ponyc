@@ -27,6 +27,8 @@ actor \nodoc\ Main is TestList
     test(_CompileSessionAttachesProvidedBodies)
     test(_CompileSessionKeepsAttachFailure)
     test(_TokenIdsMatchCompiler)
+    test(_SymbolTableIterSkipsNocase)
+    test(_ASTVisitSkipsLiteralFieldWrappers)
 
 class \nodoc\ iso _CompileSimple is UnitTest
   fun name(): String => "compile/simple"
@@ -189,6 +191,12 @@ class \nodoc\ iso _PositionIndexFind is UnitTest
       // The inferred type of `y` records the consume at this position, and
       // the index skips that record.
       (123, 13, TokenIds.tk_consume())
+      // Object literal field declaration, RHS initialiser, and earlier ref.
+      (129, 11, TokenIds.tk_fvar())
+      (129, 20, TokenIds.tk_paramref())
+      (130, 20, TokenIds.tk_varref())
+      // Typed don't-care capture RHS expression is not shadowed by `_`.
+      (134, 26, TokenIds.tk_paramref())
     ]
 
   fun name(): String => "position-index/find"
@@ -320,6 +328,14 @@ class \nodoc\ _DefinitionTest is UnitTest
       // method referred to via this.method_name
       (Position(100, 12),
         [Position(106, 3)], TokenIds.tk_fun())
+      // earlier object literal fields referenced in later initialisers and
+      // methods resolve to the canonical TK_FVAR/TK_FLET on the anonymous class
+      (Position(130, 20),
+        [Position(129, 7)], TokenIds.tk_fvar())
+      (Position(131, 36),
+        [Position(130, 7)], TokenIds.tk_flet())
+      (Position(132, 25),
+        [Position(129, 7)], TokenIds.tk_fvar())
     ]
 
   fun name(): String => "definition/test"
@@ -678,4 +694,105 @@ class \nodoc\ _ParallelCompilerTest is UnitTest
       h.expect_action(token)
       ParallelCompiler.create(
         token, source_dir, h)
+    end
+
+class \nodoc\ iso _SymbolTableIterSkipsNocase is UnitTest
+  """
+  Iterating a symbol table skips case-folding entries whose def is NULL
+  and yields valid AST nodes for every declared name.
+  """
+  fun name(): String => "symtab/iter_skips_nocase"
+
+  fun apply(h: TestHelper) =>
+    let source_dir =
+      Path.join(Path.dir(__loc.file()), "simple")
+    let pony_path =
+      try
+        PonyPath(h.env) as String
+      else
+        h.fail("PONYPATH not set")
+        return
+      end
+    match \exhaustive\ Compiler.compile(
+      FilePath(FileAuth(h.env.root), source_dir),
+      [pony_path] where limit = PassFinaliser)
+    | let p: Program =>
+      try
+        let pkg = p.module() as Module
+        let st = pkg.ast.symbol_table() as SymbolTable
+        var saw_main = false
+        var saw_folded = false
+        for (sym_name, def) in st.iter() do
+          let id = def.id()
+          h.assert_ne[TokenId](TokenIds.tk_none(), id)
+          if sym_name == "Main" then
+            saw_main = true
+          elseif sym_name == "MAIN" then
+            saw_folded = true
+          end
+        end
+        h.assert_true(saw_main, "Expected Main in module symbol table")
+        h.assert_false(saw_folded, "Case-folded MAIN must not be yielded")
+      else
+        h.fail("Expected module symbol table")
+      end
+    | let e: Array[Error] val =>
+      h.fail(
+        "Compiling simple failed: " +
+        try
+          e(0)?.msg
+        else
+          "0 errors"
+        end)
+    end
+
+class \nodoc\ _AssignCounter is ASTVisitor
+  var count: USize = 0
+
+  fun ref visit(ast: AST box): VisitResult =>
+    if ast.id() == TokenIds.tk_assign() then
+      count = count + 1
+    end
+    Continue
+
+class \nodoc\ iso _ASTVisitSkipsLiteralFieldWrappers is UnitTest
+  """
+  AST.visit() skips synthetic TK_ASSIGN wrappers inside lowered literal-field
+  sequences while still visiting user-authored assignments and initialisers.
+  """
+  fun name(): String => "ast/visit_skips_literal_field_wrappers"
+
+  fun apply(h: TestHelper) =>
+    let source_dir =
+      Path.join(Path.dir(__loc.file()), "constructs")
+    let pony_path =
+      try
+        PonyPath(h.env) as String
+      else
+        h.fail("PONYPATH not set")
+        return
+      end
+    match \exhaustive\ Compiler.compile(
+      FilePath(FileAuth(h.env.root), source_dir),
+      [pony_path] where limit = PassExpr)
+    | let p: Program =>
+      try
+        let pkg = p.module() as Module
+        let def =
+          pkg.ast.find_in_scope("ObjectLiteralFieldDefs") as AST box
+        let counter: _AssignCounter ref = _AssignCounter
+        def.visit(counter)
+        // Only the three user assignments (`let o`, `let tmp`, `let f`).
+        h.assert_eq[USize](3, counter.count)
+      else
+        h.fail("Expected ObjectLiteralFieldDefs in constructs")
+      end
+    | let e: Array[Error] val =>
+      h.fail(
+        "Compiling constructs failed: " +
+        try
+          e(0)?.msg
+        else
+          "0 errors"
+        end)
     end

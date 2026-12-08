@@ -1736,7 +1736,7 @@ TEST_F(LambdaTest, ObjectLiteralInitThisRefBeforeFieldsSet)
     "    _a = 1";
 
   const char* errs[] = {
-    "argument not assignable to parameter",
+    "right side must be a subtype of left side",
     NULL};
   DO(test_errors_at(src, errs, 9, 32));
 }
@@ -2344,7 +2344,7 @@ TEST_F(LambdaTest, LambdaCaptureValueLocalNotVisibleAfter)
   DO(test_errors_at(src, errs, 4, 5));
 }
 
-TEST_F(LambdaTest, LambdaNoValueCaptureCantNameCaptureValueLocal)
+TEST_F(LambdaTest, LambdaCaptureValueLocalClashesWithLaterNoValueCapture)
 {
   const char* src =
     "primitive P\n"
@@ -2353,9 +2353,9 @@ TEST_F(LambdaTest, LambdaNoValueCaptureCantNameCaptureValueLocal)
     "    l()";
 
   const char* errs[] = {
-    "cannot capture \"q\", variable not defined",
+    "can't reuse name 'q'",
     NULL};
-  DO(test_errors_at(src, errs, 3, 45));
+  DO(test_errors_at(src, errs, 3, 26));
 }
 
 TEST_F(LambdaTest, LambdaLaterCaptureCantConsumeCaptureValueLocal)
@@ -2520,13 +2520,29 @@ TEST_F(LambdaTest, BarePartialApplicationReceiverDeclaresLocal)
   TEST_COMPILE(src);
 }
 
-TEST_F(LambdaTest, LambdaNoValueCaptureCheckedBeforeLaterCaptureValues)
+TEST_F(LambdaTest, LambdaCaptureShadowReassignDoesNotDefineOuter)
 {
   const char* src =
     "primitive P\n"
     "  fun apply(): U8 =>\n"
     "    var x: U8\n"
     "    let f = {()(x, y: U8 = (x = 42; 0)): U8 => x}\n"
+    "    x";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 17));
+}
+
+TEST_F(LambdaTest, LambdaNoValueCaptureCheckedBeforeLaterCaptureDefinesThisField)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create() =>\n"
+    "    let f = {()(x, y: U8 = (this.x = 42; 0)): U8 => x}\n"
     "    x";
 
   const char* errs[] = {
@@ -2545,6 +2561,24 @@ TEST_F(LambdaTest, LambdaNoValueCaptureBeforeCaptureValueThatConsumes)
     "  fun apply() =>\n"
     "    let x: C ref = C\n"
     "    let f = {()(x, y: C ref = consume x) => None}";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 31));
+}
+
+TEST_F(LambdaTest, LambdaCaptureValueBeforeLaterCaptureThatConsumesOuter)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: C ref = C\n"
+    "    let f = {()(a: C ref = x, y: C ref = consume x) => None}";
 
   TEST_COMPILE(src);
 }
@@ -2664,7 +2698,9 @@ TEST_F(LambdaTest, DeclaredLocalsReachCodeGeneration)
     "      let n: U8 = (let t1: U8 = 2; t1)\n"
     "    end\n"
     "    let x: U8 = 4\n"
-    "    let k = {()(x, w: U8 = consume x) => None}\n"
+    "    let k = {()(a: U8 = x, w: U8 = consume x) => None}\n"
+    "    let y3: U8 = 4\n"
+    "    let k3 = {()(y3, w: U8 = (y3 = 5; y3)) => None}\n"
     "    let pr = (let u: C = C; u)~f(1)\n"
     "    let e = u\n"
     "    let bp = (let v: U8 = 1; @{(): U8 => 5})~apply()\n"
@@ -2724,7 +2760,7 @@ TEST_F(LambdaTest, ObjectLiteralInClassFieldInitThisRefBeforeFieldsSet)
     "    _c = 1";
 
   const char* errs[] = {
-    "argument not assignable to parameter",
+    "right side must be a subtype of left side",
     NULL};
   DO(test_errors_at(src, errs, 2, 39));
 }
@@ -3196,18 +3232,16 @@ TEST_F(LambdaTest, ObjectLiteralScopesEveryInitAfterAFailure)
   const char* src =
     "primitive P\n"
     "  fun apply() =>\n"
-    "    let q: U8 = 0\n"
-    "    let r: U8 = 0\n"
     "    let o = object\n"
-    "      let a: U8 = (let q: U8 = 1; q)\n"
-    "      let b: U8 = (let r: U8 = 2; r)\n"
+    "      let a: U8 = (let q: U8 = 1; let q: U8 = 2; q)\n"
+    "      let b: U8 = (let r: U8 = 1; let r: U8 = 2; r)\n"
     "    end";
 
   const char* errs[] = {
     "can't reuse name 'q'",
     "can't reuse name 'r'",
     NULL};
-  DO(test_errors_at(src, errs, 6, 24));
+  DO(test_errors_at(src, errs, 4, 39));
 }
 
 TEST_F(LambdaTest, ObjectLiteralMethodUsesFieldBeforeConsumeThis)
@@ -3892,16 +3926,17 @@ TEST_F(LambdaTest, NoValueCapturePointsAtCaptureValueLocal)
   const char* src =
     "primitive P\n"
     "  fun apply(): U8 =>\n"
-    "    let l = {()(a: U8 = (let q: U8 = 1; q), q): U8 => q}\n"
-    "    l()";
+    "    let l1 = {()(a: U8 = (let q: U8 = 1; q)) => None}\n"
+    "    let l2 = {()(q): U8 => q}\n"
+    "    l2()";
 
   const char* errs[] = {
     "cannot capture \"q\", variable not defined",
     NULL};
-  DO(test_errors_at(src, errs, 3, 45));
+  DO(test_errors_at(src, errs, 4, 18));
   DO(test_first_info_at(
     "'q' is declared here, and it is visible only in this capture value",
-    3, 26));
+    3, 27));
 }
 
 TEST_F(LambdaTest, UseAfterHidingBranchHasNoFieldInitInfo)
@@ -4287,7 +4322,6 @@ TEST_F(LambdaTest, PartialApplicationOfThisViewOnOtherReceivers)
   TEST_COMPILE(src.c_str());
 }
 
-
 TEST_F(LambdaTest, LambdaCaptureByNameOfThisAliasInBoxMethod)
 {
   // The lambda's field holds me as a C box.
@@ -4512,4 +4546,4052 @@ TEST_F(LambdaTest, LambdaImplicitCaptureOfNonSendableVarInRecover)
     "    recover val {(): U8 => x.id()} val end";
 
   TEST_COMPILE(src.c_str());
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitReadsEarlierField)
+{
+  const char* src =
+    "class Box\n"
+    "  let v: U8\n"
+    "  new create(v': U8) => v = v'\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let _a: U8 = 10\n"
+    "      var b: U8 = _a + 5\n"
+    "      let _c: Box = Box(b)\n"
+    "      let d: U8 = _c.v + b\n"
+    "      fun get(): U8 => _a + b + _c.v + d\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaCaptureReadsEarlierCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let base: U8 = 10\n"
+    "    let f = {()(base, _x: U8 = base + 1, y = _x + 2, _z = y + 3): U8 =>\n"
+    "      base + _x + y + _z\n"
+    "    }\n"
+    "    f()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitMutatesEarlierVarField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U8\n"
+    "  new create(v': U8) => v = v'\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var a: U8 = 1\n"
+    "      let b: U8 = (a = 2; a)\n"
+    "      var c: Cell iso = recover Cell(3) end\n"
+    "      let d: Cell iso = (c = recover Cell(4) end)\n"
+    "      var e: Cell iso = recover Cell(5) end\n"
+    "      let f: U8 = (e = consume e; 6)\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitCannotReassignEarlierLetField)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let a: U8 = 1\n"
+    "      let b: U8 = (a = 2; a)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't assign to a let or embed definition more than once",
+    "left side must be something that can be assigned to",
+    NULL};
+  DO(test_errors_at(src, errs, 5, 20));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitCannotConsumeEarlierLetField)
+{
+  const char* src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let a: Cell iso = recover Cell end\n"
+    "      let b: Cell iso = consume a\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't consume a let or embed field",
+    NULL};
+  DO(test_errors_at(src, errs, 8, 25));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitCannotConsumeEarlierVarWithoutReassign)
+{
+  const char* src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      var a: Cell iso = recover Cell end\n"
+    "      let b: Cell iso = consume a\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_errors_at(src, errs, 8, 25));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitSelfAndForwardRefFallThroughToOuter)
+{
+  const char* src =
+    "class OuterA\n"
+    "  fun box val_a(): U8 => 10\n"
+    "class OuterB\n"
+    "  fun box val_b(): U8 => 20\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: OuterA val = OuterA\n"
+    "    let b: OuterB val = OuterB\n"
+    "    let o = object\n"
+    "      let a: U8 = a.val_a() + b.val_b()\n"
+    "      let b: U8 = a + 1\n"
+    "      fun get(): U8 => a + b\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaCaptureSelfAndForwardRefFallThroughToOuter)
+{
+  const char* src =
+    "class OuterA\n"
+    "  fun box val_a(): U8 => 10\n"
+    "class OuterC\n"
+    "  fun box val_c(): U8 => 20\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: OuterA val = OuterA\n"
+    "    let c: OuterC val = OuterC\n"
+    "    let f = {()(a: U8 = a.val_a(), b: U8 = c.val_c(), c: U8 = b + a): U8 =>\n"
+    "      a + b + c\n"
+    "    }\n"
+    "    f()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitNestedLambdaAndObjectCaptureEarlierField)
+{
+  const char* src =
+    "interface HasGet\n"
+    "  fun get(): U8\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = 7\n"
+    "      let f: {(): U8} val = {(): U8 => a} val\n"
+    "      let g: {(): U8} val = {()(a): U8 => a} val\n"
+    "      let inner: HasGet = object is HasGet\n"
+    "        let x: U8 = a\n"
+    "        fun get(): U8 => x\n"
+    "      end\n"
+    "      fun get(): U8 => f() + g() + inner.get()\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaCaptureNestedBareCaptureOfEarlierCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {()(a = U8(2), g = {()(a): U8 => a}): U8 => g()}\n"
+    "    f()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaDontCareCaptureEvaluatedInOrderAndPrimitive)
+{
+  const char* src =
+    "class Mutable\n"
+    "  var v: U8 = 1\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Mutable ref = Mutable\n"
+    "    let p: {(): U8} val = {()(_ = (r.v = 2; r)): U8 => 3}\n"
+    "    let q = {()(a: U8 = 4, _ = (a = 5; a), b: U8 = a): U8 => b}\n"
+    "    p() + q()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaDontCareTypedCaptureRejectsMismatch)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {()(_: U8 = \"bad\") => None}";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 25));
+}
+
+TEST_F(LambdaTest, ObjectLiteralMethodNestedLambdaChainedCaptures)
+{
+  const char* src =
+    "class Mutable\n"
+    "  var v: U8 = 1\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Mutable ref = Mutable\n"
+    "    let o = object val\n"
+    "      fun m(): U8 =>\n"
+    "        let f = {()(a = U8(1), b = a + 1): U8 => b}\n"
+    "        f()\n"
+    "    end\n"
+    "    o.m() + a.v";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralWithFieldsAutoRecovers)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o: Any iso = object\n"
+    "      let a: U8 = 1\n"
+    "      let b: U8 = a + 1\n"
+    "    end\n"
+    "    take(object\n"
+    "      let a: U8 = 1\n"
+    "      let b: U8 = a + 1\n"
+    "    end)\n"
+    "  fun take(x: Any iso) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLocalShadowsEnclosingScope)
+{
+  const char* src =
+    "class C\n"
+    "  let outer_field: U8 = 1\n"
+    "  fun outer_method(): U8 => 2\n"
+    "\n"
+    "  fun f(p: U8): U8 =>\n"
+    "    let local_var: U8 = 3\n"
+    "    let o = object\n"
+    "      let a: U8 = (let local_var: U8 = 10; local_var)\n"
+    "      let b: U8 = (let lOcal_var: U8 = 11; lOcal_var)\n"
+    "      let c: U8 = (let p: U8 = 12; p)\n"
+    "      let d: U8 = (let outer_field: U8 = 13; outer_field)\n"
+    "      let e: U8 = (let outer_method: U8 = 14; outer_method)\n"
+    "      let g: U8 = (let oUter_field: U8 = 15; oUter_field)\n"
+    "      fun get(): U8 => a + b + c + d + e + g\n"
+    "    end\n"
+    "    o.get() + local_var + p + outer_field + outer_method()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f(4)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaCaptureValueLocalShadowsEnclosingScope)
+{
+  const char* src =
+    "class C\n"
+    "  let cf: U8 = 1\n"
+    "  fun cm(): U8 => 2\n"
+    "\n"
+    "  fun f(p: U8): U8 =>\n"
+    "    let lv: U8 = 3\n"
+    "    let l = {()(\n"
+    "      a: U8 = (let lv: U8 = 10; lv),\n"
+    "      b: U8 = (let lV: U8 = 11; lV),\n"
+    "      c: U8 = (let p: U8 = 12; p),\n"
+    "      d: U8 = (let cf: U8 = 13; cf),\n"
+    "      e: U8 = (let cm: U8 = 14; cm)): U8 => a + b + c + d + e}\n"
+    "    l() + lv + p + cf + cm()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => C.f(4)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, NestedObjectLiteralFieldMatchesOuterFieldInitLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (\n"
+    "        let f: U8 = 10\n"
+    "        let inner = object\n"
+    "          let f: U8 = 20\n"
+    "          let g: U8 = f\n"
+    "          fun get(): U8 => g\n"
+    "        end\n"
+    "        inner.get() + f)\n"
+    "      fun get(): U8 => a\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitDuplicateLocalStillRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (let qa: U8 = 1; let qA: U8 = 2; qa + qA)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'qA'",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 40));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLocalClashesWithOwnAndLaterField)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let aa: U8 = (let aA: U8 = 1; aA)\n"
+    "      let bb: U8 = (let cc: U8 = 2; cc)\n"
+    "      let cc: U8 = (let aa: U8 = 3; aa)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'aA'",
+    "can't reuse name 'cc'",
+    "can't reuse name 'aa'",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 21));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLocalClashesWithImplicitCapture)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let cap: U8 = 1\n"
+    "    let o = object\n"
+    "      let a: U8 = (let cAp: U8 = 2; cAp)\n"
+    "      fun get(): U8 => cap\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'cAp'",
+    NULL};
+  DO(test_errors_at(src, errs, 5, 20));
+}
+
+TEST_F(LambdaTest, LambdaCaptureValueLocalClashesWithImplicitCapture)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let cap: U8 = 1\n"
+    "    let f = {()(a: U8 = (let cap: U8 = 2; cap)): U8 => cap}";
+
+  const char* errs[] = {
+    "can't reuse name 'cap'",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 26));
+}
+
+TEST_F(LambdaTest, LambdaDontCareCaptureValueLocalClashesWithMember)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {()(_ = (let aPply: U8 = 1; aPply)) => None}";
+
+  const char* errs[] = {
+    "can't reuse name 'aPply'",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 22));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLocalClashesWithDeclaredMethodAndCreate)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let b: U8 = (let foo: U8 = 2; foo)\n"
+    "      let c: U8 = (let cReate: U8 = 3; cReate)\n"
+    "      fun foo(): U8 => 4\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'foo'",
+    "can't reuse name 'cReate'",
+    NULL};
+  DO(test_errors_at(src, errs, 4, 20));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLocalClashesWithInheritedMethod)
+{
+  const char* src =
+    "trait T\n"
+    "  fun inherited(): U8 => 1\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object is T\n"
+    "      let a: U8 = (let iNherited: U8 = 1; iNherited)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'iNherited'",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 20));
+}
+
+TEST_F(LambdaTest, LambdaCaptureValueLocalClashesWithCustomName)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {run()(a: U8 = (let rUn: U8 = 1; rUn)) => None}";
+
+  const char* errs[] = {
+    "can't reuse name 'rUn'",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 29));
+}
+
+TEST_F(LambdaTest, LambdaCaptureValueLocalClashesWithPrimitiveEq)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let g = {()(_ = (let eq: U8 = 1; eq)) => None}";
+
+  const char* errs[] = {
+    "can't reuse name 'eq'",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 22));
+}
+
+TEST_F(LambdaTest, LambdaCaptureValueLocalClashesWithPrimitiveNe)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let h = {()(_ = (let nE: U8 = 1; nE)) => None}";
+
+  const char* errs[] = {
+    "can't reuse name 'nE'",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 22));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLocalClashesWithFileUseAlias)
+{
+  const char* src =
+    "use mypkg = \"builtin\"\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (let mYpkg: U8 = 1; mYpkg)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'mYpkg'",
+    NULL};
+  DO(test_errors_at(src, errs, 6, 24));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitReadsOuterNameMatchingOwnMethod)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let foo: U8 = 42\n"
+    "    let o = object\n"
+    "      let a: U8 = foo\n"
+    "      fun foo(): U8 => a\n"
+    "    end\n"
+    "    o.foo()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, PartialApplicationDoesNotShadowCallerArgsWithParamNames)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, y: String, z: U8): U8 => x + z\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C val = C\n"
+    "    let x: String = \"hello\"\n"
+    "    let p1 = c~f(1, x, (let xX: U8 = 2; xX))\n"
+    "    var s: String iso = recover String end\n"
+    "    let p2 = c~f(1, consume val s, 3)\n"
+    "    let p3 = c~f(1, {(): String => x}(), 4)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, DefaultArgWithFieldBearingObjectLiteralInSameNameCaller)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun make(o: Any = object\n"
+    "    let x: U8 = 1\n"
+    "    let y: U8 = x\n"
+    "  end): Any => o\n"
+    "\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String = \"outer\"\n"
+    "    let r = make()\n"
+    "    let s = x";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, IsoDoubleAliasOuterAssignWithEarlierVarRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    var x: Any = None\n"
+    "    x = object\n"
+    "      var x: Cell iso = recover Cell end\n"
+    "      let y: Cell iso = consume x\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_errors_at(src, errs, 9, 25));
+}
+
+TEST_F(LambdaTest, IsoDoubleAliasThisDotWithEarlierVarRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "\n"
+    "class C\n"
+    "  var a: Cell iso = recover Cell end\n"
+    "\n"
+    "  fun ref bad1() =>\n"
+    "    this.a = (object\n"
+    "      var a: Cell iso = recover Cell end\n"
+    "      let y: Cell iso = consume a\n"
+    "    end; recover Cell end)\n"
+    "\n"
+    "  fun ref bad2() =>\n"
+    "    let o = object\n"
+    "      var a: Cell iso = recover Cell end\n"
+    "      let y: Cell iso = (a = consume this.a; recover Cell end)\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_errors_at(src, errs, 10, 25));
+}
+
+TEST_F(LambdaTest, MultiDotFieldConsumeReassignInObjectLiteralInit)
+{
+  const char* src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "\n"
+    "class Box\n"
+    "  var inner: Cell iso = recover Cell end\n"
+    "\n"
+    "actor Main\n"
+    "  var b: Box = Box\n"
+    "\n"
+    "  new create(env: Env) =>\n"
+    "    let b2 = Box\n"
+    "    b2.inner = (object let y: Cell iso = consume b2.inner end; recover Cell end)\n"
+    "    this.b.inner = (object let y: Cell iso = consume this.b.inner end; recover Cell end)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, TryElseOuterConsumeInObjectLiteralInitRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  fun size(): USize => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    var s: Cell iso = recover Cell end\n"
+    "    try\n"
+    "      let o = object let a: Cell iso = consume s end\n"
+    "      error\n"
+    "    else\n"
+    "      s.size()\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 11, 7));
+}
+
+TEST_F(LambdaTest, TryElseErrorInObjectLiteralInitAfterOuterConsumeRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  fun size(): USize => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    var s: Cell iso = recover Cell end\n"
+    "    try\n"
+    "      let t = consume s\n"
+    "      let o = object let a: U8 = (if cond then error end; 0) end\n"
+    "    else\n"
+    "      s.size()\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 11, 7));
+}
+
+TEST_F(LambdaTest, TryElseOuterConsumeThenShadowingReassignBeforeErrorRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  fun size(): USize => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    var s: Cell iso = recover Cell end\n"
+    "    try\n"
+    "      let t = consume s\n"
+    "      let o = object\n"
+    "        let a: U8 = (\n"
+    "          var s: Cell iso = recover Cell end\n"
+    "          s = consume s\n"
+    "          if cond then error end\n"
+    "          0)\n"
+    "      end\n"
+    "    else\n"
+    "      s.size()\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 17, 7));
+}
+
+TEST_F(LambdaTest, TryElseShadowingLocalConsumeLeavesOuterUsableInElse)
+{
+  const char* src =
+    "class Cell\n"
+    "  fun size(): USize => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+    "  fun run(cond: Bool): USize =>\n"
+    "    var s: Cell iso = recover Cell end\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let a: U8 = (\n"
+    "          var s: Cell iso = recover Cell end\n"
+    "          let t = consume s\n"
+    "          if cond then error end\n"
+    "          0)\n"
+    "      end\n"
+    "      0\n"
+    "    else\n"
+    "      s.size()\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, IncompleteThisBlockedWhenShadowedByInitLocal)
+{
+  const char* src =
+    "class C\n"
+    "  let secret: U8\n"
+    "\n"
+    "  new create() =>\n"
+    "    let o1 = object\n"
+    "      let a: U8 = (let secret: U8 = 1; this.crash(); secret)\n"
+    "    end\n"
+    "    secret = 3\n"
+    "\n"
+    "  fun crash(): U8 => secret";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type",
+    NULL};
+  DO(test_errors_at(src, errs, 6, 50));
+}
+
+TEST_F(LambdaTest, IncompleteThisBlockedWhenShadowedByEarlierField)
+{
+  const char* src =
+    "class C\n"
+    "  let secret: U8\n"
+    "\n"
+    "  new create() =>\n"
+    "    let o2 = object\n"
+    "      let secret: U8 = 2\n"
+    "      let b: U8 = (this.crash(); secret)\n"
+    "    end\n"
+    "    secret = 3\n"
+    "\n"
+    "  fun crash(): U8 => secret";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 30));
+}
+
+TEST_F(LambdaTest, IncompleteThisReturnBlockedWhenShadowedInLiteralInit)
+{
+  const char* src =
+    "class C\n"
+    "  let secret: U8\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let secret: U8 = 1\n"
+    "      let a: U8 = (if cond then return end; secret)\n"
+    "    end\n"
+    "    secret = 2";
+
+  const char* errs[] = {
+    "all fields must be defined before constructor returns",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, BreakBeforeThisFieldAssignInLiteralInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    while cond do\n"
+    "      let o = object\n"
+    "        let f: U8 = 1\n"
+    "        let a: U8 = (if cond then break None end; f)\n"
+    "      end\n"
+    "      this.f = 2\n"
+    "    else\n"
+    "      this.f = 3\n"
+    "    end\n"
+    "    let x = this.f";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 14, 17));
+}
+
+TEST_F(LambdaTest, BreakInWhileCondBeforeThisFieldAssignInLiteralInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    while\n"
+    "      let o = object\n"
+    "        let f: U8 = 1\n"
+    "        let a: U8 = (if cond then break None end; f)\n"
+    "      end\n"
+    "      this.f = 2\n"
+    "      cond\n"
+    "    do\n"
+    "      None\n"
+    "    else\n"
+    "      this.f = 3\n"
+    "    end\n"
+    "    let x = this.f";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 17, 17));
+}
+
+TEST_F(LambdaTest, WhileInFieldInitBreakAndElseThisFieldDefined)
+{
+  const char* ok_src =
+    "class C\n"
+    "  let f: U8\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let a: U8 = (\n"
+    "        while cond do\n"
+    "          this.f = 2\n"
+    "          break None\n"
+    "        else\n"
+    "          this.f = 3\n"
+    "        end\n"
+    "        f)\n"
+    "    end\n"
+    "    let x = this.f";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(LambdaTest, WhileInFieldInitBreakBeforeThisFieldAssignRejected)
+{
+  const char* bad_src =
+    "class C\n"
+    "  let f: U8\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let a: U8 = (\n"
+    "        while cond do\n"
+    "          if cond then break None end\n"
+    "          this.f = 2\n"
+    "        else\n"
+    "          this.f = 3\n"
+    "        end\n"
+    "        f)\n"
+    "    end\n"
+    "    let x = this.f";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_errors_at(bad_src, errs, 16, 17));
+}
+
+TEST_F(LambdaTest, SingleBranchIfThisFieldAssignInLiteralInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: String\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let a: U8 = (if cond then this.f = \"ok\" end; f)\n"
+    "    end";
+
+  const char* errs[] = {
+    "field left undefined in constructor",
+    "constructor with undefined fields is here",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, BothBranchIfAndExhaustiveMatchThisFieldAssignInLiteralInit)
+{
+  const char* src =
+    "interface HasGet\n"
+    "  fun get(): String\n"
+    "\n"
+    "class C\n"
+    "  let f: String\n"
+    "  let g: String\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    var y: U8\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let g: U8 = 2\n"
+    "      let a: U8 = (\n"
+    "        if cond then this.f = \"a\"; y = 1 else this.f = \"b\"; y = 2 end\n"
+    "        match cond\n"
+    "        | true => this.g = \"c\"\n"
+    "        | false => this.g = \"d\"\n"
+    "        end\n"
+    "        f + g)\n"
+    "      let inner: HasGet = object is HasGet\n"
+    "        let s: String = this.f\n"
+    "        fun get(): String => s\n"
+    "      end\n"
+    "    end\n"
+    "    let o2 = object\n"
+    "      let a: U8 = (let f: U8 = 1; f)\n"
+    "      let fn: {(): String} val = {(): String => f} val\n"
+    "    end\n"
+    "    let z = y\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => C(true)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, WhileBreakWithShadowingLocalInLiteralInit)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: U8 = 10\n"
+    "    let o = object\n"
+    "      let a: U8 = (\n"
+    "        var i: U8 = 0\n"
+    "        while true do\n"
+    "          i = i + 1\n"
+    "          break\n"
+    "        end\n"
+    "        i)\n"
+    "      fun get(): U8 => a\n"
+    "    end\n"
+    "    o.get() + i";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitPrimitiveIsectAndIftypeChainedCapture)
+{
+  const char* src =
+    "type PrimIsect is (U8 & Any val)\n"
+    "\n"
+    "interface val Empty\n"
+    "\n"
+    "trait T1\n"
+    "  fun a(): U8 => 1\n"
+    "\n"
+    "trait T2\n"
+    "  fun b(): U8 => 2\n"
+    "\n"
+    "class Both is (T1 & T2)\n"
+    "\n"
+    "class Wrapper[A: Any val]\n"
+    "  let _v: A\n"
+    "  new create(v: A) => _v = v\n"
+    "\n"
+    "  fun run_u8(): U8 =>\n"
+    "    iftype A <: U8 val then\n"
+    "      let f = {()(_v, doubled: U8 = _v + _v): U8 => doubled}\n"
+    "      f()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "  fun run_tuple(): A iftype A <: Empty =>\n"
+    "    let f = {()(_v, copy: A = _v): A => copy}\n"
+    "    f()\n"
+    "\n"
+    "  fun run_tuple(): A =>\n"
+    "    _v\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let both: (T1 & T2) = Both\n"
+    "    let o = object\n"
+    "      let a: (U8 & Any val) = U8(7)\n"
+    "      let b: PrimIsect = U8(11)\n"
+    "      let c: (T1 & T2) = both\n"
+    "      let sum: U8 = a + b + c.a() + c.b()\n"
+    "      fun get(): U8 => sum\n"
+    "    end\n"
+    "    o.get() + Wrapper[U8](3).run_u8() + Wrapper[(U8, U8)]((4, 5)).run_u8()\n"
+    "    (let x, let y) = Wrapper[(U8, U8)]((4, 5)).run_tuple()\n"
+    "    x + y";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLongThisFieldName)
+{
+  const char* src =
+    "class C\n"
+    "  let field_with_twenty_seven_ch: U8\n"
+    "\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      let field_with_twenty_seven_ch: U8 = 1\n"
+    "      let a: U8 = (\n"
+    "        this.field_with_twenty_seven_ch = 2\n"
+    "        field_with_twenty_seven_ch)\n"
+    "    end\n"
+    "    let x = this.field_with_twenty_seven_ch";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByInnerFieldInitLocal)
+{
+  const char* src =
+    "class Holder\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(a: Holder ref) =>\n"
+    "    let prev: String iso =\n"
+    "      (a.f =\n"
+    "        (Sink.take(consume a.f)\n"
+    "         object\n"
+    "           let b: U8 = (\n"
+    "             let a: Holder ref = Holder\n"
+    "             a.f = (Sink.take(consume a.f); recover String end)\n"
+    "             0)\n"
+    "         end\n"
+    "         recover String end))\n"
+    "    None";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 10, 9));
+}
+
+TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByNestedIfFieldInitLocal)
+{
+  const char* if_src =
+    "class Holder\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(a: Holder ref, cond: Bool) =>\n"
+    "    let prev: String iso =\n"
+    "      (a.f =\n"
+    "        (Sink.take(consume a.f)\n"
+    "         object\n"
+    "           let b: U8 = (\n"
+    "             if cond then\n"
+    "               let a: Holder ref = Holder\n"
+    "               a.f = (Sink.take(consume a.f); recover String end)\n"
+    "             end\n"
+    "             0)\n"
+    "         end\n"
+    "         recover String end))\n"
+    "    None";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_errors_at(if_src, errs, 10, 9));
+}
+
+TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByEarlierLiteralField)
+{
+  const char* src =
+    "class Holder\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(a: Holder ref) =>\n"
+    "    let prev: String iso =\n"
+    "      (a.f =\n"
+    "        (Sink.take(consume a.f)\n"
+    "         object\n"
+    "           let a: Holder ref = Holder\n"
+    "           let b: U8 = (\n"
+    "             a.f = (Sink.take(consume a.f); recover String end)\n"
+    "             0)\n"
+    "         end\n"
+    "         recover String end))\n"
+    "    None";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_errors_at(src, errs, 10, 9));
+}
+
+TEST_F(LambdaTest, MultiDotInnerLocalReadWhileOuterConsumedAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box get(): U8 => 1\n"
+    "\n"
+    "class Holder\n"
+    "  var f: Box iso = recover Box end\n"
+    "\n"
+    "class Other\n"
+    "  var f: U8 = 7\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(a: Holder ref): U8 =>\n"
+    "    var n: U8 = 0\n"
+    "    a.f =\n"
+    "      (Sink.take(consume a.f)\n"
+    "       let o = object\n"
+    "         let b: U8 = (\n"
+    "           let a: Other ref = Other\n"
+    "           a.f)\n"
+    "         fun get(): U8 => b\n"
+    "       end\n"
+    "       n = o.get()\n"
+    "       recover Box end)\n"
+    "    n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, MultiDotConsumeThisShadowedByFieldMismatchRejected)
+{
+  const char* src1 =
+    "class Holder\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "class C\n"
+    "  let a: Holder ref = Holder\n"
+    "  fun ref run() =>\n"
+    "    let o = object\n"
+    "      let a: Holder ref = Holder\n"
+    "      let b: U8 = (\n"
+    "        a.f = (Sink.take(consume this.a.f); recover String end)\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_expected_errors(src1, "refer", errs));
+}
+
+TEST_F(LambdaTest, MultiDotConsumeFieldShadowingThisMismatchRejected)
+{
+  const char* src2 =
+    "class Holder\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "class C\n"
+    "  let a: Holder ref = Holder\n"
+    "  fun ref run() =>\n"
+    "    let o = object\n"
+    "      let a: Holder ref = Holder\n"
+    "      let b: U8 = (\n"
+    "        this.a.f = (Sink.take(consume a.f); recover String end)\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_expected_errors(src2, "refer", errs));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitLetDeclCannotPairConsumeThisField)
+{
+  const char* src =
+    "class C\n"
+    "  var a: String iso = recover String end\n"
+    "  fun ref run() =>\n"
+    "    let o = object\n"
+    "      let b: U8 = (let a: String iso = consume this.a; 0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, ObjectLiteralInitNestedLambdaBareAndImplicitCaptureEarlierRefField)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U8 = 42\n"
+    "\n"
+    "class Host\n"
+    "  fun box from_box(): U8 =>\n"
+    "    let o = object\n"
+    "      let c: Cell ref = Cell\n"
+    "      let fn: {ref(): U8} = {ref()(c): U8 => c.v = 1; c.v}\n"
+    "      let imp: {ref(): U8} = {ref(): U8 => c.v = 2; c.v}\n"
+    "      fun ref get(): U8 => fn() + imp()\n"
+    "    end\n"
+    "    o.get()\n"
+    "\n"
+    "  fun tag from_tag(): U8 =>\n"
+    "    let o = object\n"
+    "      let c: Cell ref = Cell\n"
+    "      let fn: {ref(): U8} = {ref()(c): U8 => c.v = 3; c.v}\n"
+    "      let imp: {ref(): U8} = {ref(): U8 => c.v = 4; c.v}\n"
+    "      fun ref get(): U8 => fn() + imp()\n"
+    "    end\n"
+    "    o.get()\n"
+    "\n"
+    "  fun box from_default(x: U8 = (\n"
+    "    let o = object\n"
+    "      let c: Cell ref = Cell\n"
+    "      let fn: {ref(): U8} = {ref()(c): U8 => c.v = 5; c.v}\n"
+    "      let imp: {ref(): U8} = {ref(): U8 => c.v = 6; c.v}\n"
+    "      fun ref get(): U8 => fn() + imp()\n"
+    "    end\n"
+    "    o.get())): U8 => x\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Host\n"
+    "    h.from_box() + h.from_tag() + h.from_default()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, EnclosingFieldCaptureBeforeConsumeInSameExprAllowed)
+{
+  const char* ok_src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var f: String iso = recover String end\n"
+    "  fun ref run(cond: Bool): String tag =>\n"
+    "    var out: String tag = \"\"\n"
+    "    f = if cond then\n"
+    "      let o = object\n"
+    "        let x: U8 = 1\n"
+    "        fun get(): String tag => f\n"
+    "      end\n"
+    "      let fn: {(): String tag} = {()(f): String tag => f}\n"
+    "      out = o.get()\n"
+    "      out = fn()\n"
+    "      Sink.take(consume f)\n"
+    "      recover String end\n"
+    "    else\n"
+    "      recover String end\n"
+    "    end\n"
+    "    out";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(LambdaTest, EnclosingFieldCaptureInEarlierInitBeforeLaterInitConsume)
+{
+  const char* ok_src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var f: String iso = recover String end\n"
+    "  fun ref run(cond: Bool): U8 =>\n"
+    "    let outer = object\n"
+    "      let u: U8 = (\n"
+    "        this.f = if cond then\n"
+    "          object\n"
+    "            let x: U8 = 1\n"
+    "            fun get(): String tag => f\n"
+    "          end\n"
+    "          {()(f, w: U8 = (Sink.take(consume this.f); 0))\n"
+    "            : String tag => f}\n"
+    "          recover String end\n"
+    "        else\n"
+    "          recover String end\n"
+    "        end\n"
+    "        0)\n"
+    "      fun get(): U8 => u\n"
+    "    end\n"
+    "    outer.get()";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(LambdaTest, EnclosingFieldCaptureAfterConsumeInSameExprRejected)
+{
+  const char* bad_src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var f: String iso = recover String end\n"
+    "  fun ref run() =>\n"
+    "    f = (\n"
+    "      Sink.take(consume f)\n"
+    "      let o = object\n"
+    "        let x: U8 = 1\n"
+    "        fun get(): String tag => f\n"
+    "      end\n"
+    "      recover String end)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(bad_src, "expr", errs));
+}
+
+TEST_F(LambdaTest, NestedObjectLiteralIfSingleBranchThisFieldAssignRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: String\n"
+    "\n"
+    "  new create(cond: Bool) =>\n"
+    "    let outer = object\n"
+    "      let f: U8 = 1\n"
+    "      let inner: Any = object\n"
+    "        let f: U8 = 2\n"
+    "        let a: U8 = (if cond then this.f = \"ok\" end; f)\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "field left undefined in constructor",
+    "constructor with undefined fields is here",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, LambdaCaptureCallsMethodWithShadowingDefaultArg)
+{
+  const char* src =
+    "primitive Helper\n"
+    "  fun f(x: U8 = (let apply: U8 = 1; apply)): U8 => x\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let fn = {()(a: U8 = Helper.f()): U8 => a}\n"
+    "    fn()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, DuplicateObjectLiteralFieldNameRejected)
+{
+  const char* obj_dup =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let foo: U8 = 1\n"
+    "      let foo: U8 = 2\n"
+    "    end";
+  TEST_ERRORS_1(obj_dup, "can't reuse name 'foo'");
+}
+
+TEST_F(LambdaTest, CaseCollidingObjectLiteralFieldNameRejected)
+{
+  const char* obj_case =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let foo: U8 = 1\n"
+    "      let fOo: U8 = 2\n"
+    "    end";
+  TEST_ERRORS_1(obj_case, "can't reuse name 'fOo'");
+}
+
+TEST_F(LambdaTest, DuplicateLambdaCaptureNameRejected)
+{
+  const char* lam_dup =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {()(foo: U8 = 1, foo: U8 = 2): U8 => foo}";
+  TEST_ERRORS_1(lam_dup, "can't reuse name 'foo'");
+}
+
+TEST_F(LambdaTest, DuplicateLambdaBareCaptureNameRejected)
+{
+  const char* lam_bare_dup =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {()(x: U8 = 1, x): U8 => x}";
+  TEST_ERRORS_1(lam_bare_dup, "can't reuse name 'x'");
+}
+
+TEST_F(LambdaTest, ObjectLiteralDontcareFieldRejected)
+{
+  const char* obj_dontcare =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      var _: U8 = 1\n"
+    "    end";
+  TEST_ERRORS_1(obj_dontcare, "field name cannot be \"_\"");
+}
+
+TEST_F(LambdaTest, UndefinedThisFieldReadWhenShadowedRejected)
+{
+  const char* undef_src =
+    "class C\n"
+    "  let f: U8\n"
+    "\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let a: U8 = this.f\n"
+    "    end\n"
+    "    f = 2";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(undef_src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryElseIgnoresErrorInUnevaluatedLiteralAndLambda)
+{
+  const char* try_ok =
+    "class Box\n"
+    "  fun iso use_self(cond: Bool): Box iso^ =>\n"
+    "    try\n"
+    "      let o = object\n"
+    "        fun iso boom() => consume this\n"
+    "      end\n"
+    "      let fn = {iso() => consume this}\n"
+    "      if cond then error end\n"
+    "      consume this\n"
+    "    else\n"
+    "      consume this\n"
+    "    end\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool): String iso^ =>\n"
+    "    let x: String iso = recover String end\n"
+    "    try\n"
+    "      if cond then error end\n"
+    "      let t = consume x\n"
+    "      let o = object fun boom()? => error end\n"
+    "      let fn = {()? => error}\n"
+    "      consume t\n"
+    "    else\n"
+    "      consume x\n"
+    "    end";
+
+  DO(test_compile(try_ok, "verify"));
+}
+
+TEST_F(LambdaTest, NestedLiteralConsumeOuterLiteralVarFieldAllowed)
+{
+  const char* ok_src =
+    "class Box\n"
+    "  fun tag get(): U8 => 1\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: Box iso) => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let outer = object\n"
+    "      var x: Box iso = recover Box end\n"
+    "      let inner: Any = object\n"
+    "        let y: U8 = (\n"
+    "          x = (Sink.take(consume x); recover Box end)\n"
+    "          1)\n"
+    "      end\n"
+    "      fun get(): U8 => x.get()\n"
+    "    end\n"
+    "    outer.get()";
+
+  DO(test_compile(ok_src, "ir"));
+}
+
+TEST_F(LambdaTest, NestedLiteralConsumeOuterLiteralVarFieldWithoutReassignRejected)
+{
+  const char* bad_src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let outer = object\n"
+    "      var x: String iso = recover String end\n"
+    "      let inner: Any = object\n"
+    "        let y: String iso = consume x\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_expected_errors(bad_src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryElseInsideFieldInitWithConsumeThisFieldBeforeError)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box get(): U8 => 1\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(s: Box iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var x: Box iso = recover Box end\n"
+    "\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let x: U8 = 1\n"
+    "      let a: U8 = (\n"
+    "        this.x =\n"
+    "          try\n"
+    "            Sink.take(consume this.x)\n"
+    "            if cond then error end\n"
+    "            recover Box end\n"
+    "          else\n"
+    "            this.x.get()\n"
+    "            recover Box end\n"
+    "          end\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, FieldInitNestedBlocksAndNestedLiteralReuseAllowed)
+{
+  const char* nested_ok =
+    "interface HasVal2\n"
+    "  fun val2(): U8\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: U8 = 1\n"
+    "    let o = object\n"
+    "      let a: U8 = (\n"
+    "        let r1: U8 = if true then let k: U8 = 2; k else 0 end\n"
+    "        let r2: U8 = match U8(3) | let m: U8 => m end\n"
+    "        let r3: U8 = try if false then error end; let t: U8 = 4; t else 0 end\n"
+    "        r1 + r2 + r3)\n"
+    "      let inner: HasVal2 = object is HasVal2\n"
+    "        let b: U8 = (let a: U8 = 5; let get: U8 = 6; a + get)\n"
+    "        fun val2(): U8 => b\n"
+    "      end\n"
+    "      fun get(): U8 => a + inner.val2()\n"
+    "    end\n"
+    "    o.get() + k";
+
+  DO(test_compile(nested_ok, "ir"));
+}
+
+TEST_F(LambdaTest, FieldInitDuplicateLocalAcrossNestedIfRejected)
+{
+  const char* dup_if =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (\n"
+    "        let q: U8 = 1\n"
+    "        if true then let q: U8 = 2; q else 0 end)\n"
+    "    end";
+  TEST_ERRORS_1(dup_if, "can't reuse name 'q'");
+}
+
+TEST_F(LambdaTest, FieldInitMatchCaptureClashingWithMemberRejected)
+{
+  const char* match_clash =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (match U8(1) | let foo: U8 => foo else 0 end)\n"
+    "      fun foo(): U8 => a\n"
+    "    end";
+  TEST_ERRORS_1(match_clash, "can't reuse name 'foo'");
+}
+
+TEST_F(LambdaTest, GenericMethodDefaultArgWithShadowingObjectLiteral)
+{
+  const char* src =
+    "class Gen[A: Any val]\n"
+    "  fun box run(v: A, extra: U8 = (\n"
+    "    let x: U8 = 10\n"
+    "    let o = object\n"
+    "      let x: U8 = x + 5\n"
+    "      let y: U8 = x + 1\n"
+    "      fun get(): U8 => y\n"
+    "    end\n"
+    "    o.get() + x)): U8 => extra\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = 99\n"
+    "    Gen[U8].run(1) + x";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, CaseDifferingShadowReadOuterVarInObjectLiteralField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let foo: U8 = 1\n"
+    "    let o = object\n"
+    "      let fOo: U8 = 2\n"
+    "      let bar: U8 = foo\n"
+    "      fun get(): U8 => fOo + bar\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, CaseDifferingShadowReadOuterVarInFieldInitLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let foo: U8 = 1\n"
+    "    let o = object\n"
+    "      let a: U8 = (let fOo: U8 = 2; foo + fOo)\n"
+    "      fun get(): U8 => a\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, CaseDifferingShadowReadOuterVarInLambdaCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let foo: U8 = 1\n"
+    "    let f = {()(fOo: U8 = 2, bar: U8 = foo): U8 => fOo + bar}\n"
+    "    f()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, CaseDifferingShadowConsumeOuterIsoPropagatesRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let foo: Box iso = recover Box end\n"
+    "    let o = object\n"
+    "      let a: U8 = (let fOo: U8 = 1; Sink.take(consume foo); fOo)\n"
+    "    end\n"
+    "    let b: Box tag = foo";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, CaseDifferingShadowDefinesOuterVar)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(): U8 =>\n"
+    "    var foo: U8\n"
+    "    let o = object\n"
+    "      let a: U8 = (\n"
+    "        let fOo: U8 = 1\n"
+    "        foo = 2\n"
+    "        fOo)\n"
+    "    end\n"
+    "    foo";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, CaseDifferingShadowBreakSnapshotPreservesUndefinedOuterRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(cond: Bool): U8 =>\n"
+    "    var foo: U8\n"
+    "    let o = object\n"
+    "      let b: U8 = (\n"
+    "        var fOo: U8 = 3\n"
+    "        while cond do\n"
+    "          fOo = 4\n"
+    "          if cond then break None end\n"
+    "          foo = 5\n"
+    "        else\n"
+    "          foo = 6\n"
+    "        end\n"
+    "        fOo)\n"
+    "    end\n"
+    "    foo";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, CaseDifferingShadowBreakSnapshotPreservesConsumedOuterRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    var foo: Box iso = recover Box end\n"
+    "    let o = object\n"
+    "      let b: U8 = (\n"
+    "        var fOo: U8 = 3\n"
+    "        Sink.take(consume foo)\n"
+    "        while cond do\n"
+    "          fOo = 4\n"
+    "          if cond then break None end\n"
+    "          foo = recover Box end\n"
+    "        else\n"
+    "          foo = recover Box end\n"
+    "        end\n"
+    "        fOo)\n"
+    "    end\n"
+    "    let r: Box tag = foo";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, CaseCollidingThisFieldNameRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8 = 1\n"
+    "  fun run() =>\n"
+    "    let o = object\n"
+    "      let tHis: U8 = 1\n"
+    "      let b: U8 = this.x\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't use the name 'tHis', which differs from 'this' only by case");
+}
+
+TEST_F(LambdaTest, CaseCollidingThisLambdaCaptureRejected)
+{
+  const char* this_src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {()(tHis: U8 = 1) => None}";
+
+  TEST_ERRORS_1(this_src,
+    "can't use the name 'tHis', which differs from 'this' only by case");
+}
+
+TEST_F(LambdaTest, CaseCollidingCreateLocalInLambdaCaptureRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {()(a: U8 = (let cReate: U8 = 1; cReate)) => None}";
+
+  TEST_ERRORS_1(src, "can't reuse name 'cReate'");
+}
+
+TEST_F(LambdaTest, GenericAndPartialAppDefaultArgsWithLocalsCodegen)
+{
+  const char* src =
+    "primitive Helper\n"
+    "  fun qual[A](x: U8 = (var n: U8 = 1; n = n + 2; n)): U8 => x\n"
+    "  fun def_tp[A = U8](x: U8 = (let n: U8 = 4; n)): U8 => x\n"
+    "  fun inf[A](a: A, x: U8 = (let n: U8 = 5; n)): U8 => x\n"
+    "\n"
+    "class Host\n"
+    "  fun bar(a: U8, b: U8 = (var k: U8 = 6; k = k + 1; k)): U8 => a + b\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n: U8 = 99\n"
+    "    let k: U8 = 88\n"
+    "    let p = Host~bar(2)\n"
+    "    Helper.qual[U8]() + Helper.def_tp() + Helper.inf(U8(1)) + p() + n + k";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, VerifyConsumeEnclosingFieldReferencedInLiteralInitRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var _f: Box iso = recover Box end\n"
+    "  fun box read_f(): Box tag => _f\n"
+    "  fun ref run() =>\n"
+    "    _f = (\n"
+    "      object\n"
+    "        let a: U8 = (Sink.take(consume _f); 0)\n"
+    "        let b: Box tag = read_f()\n"
+    "      end\n"
+    "      recover Box end)";
+
+  const char* errs[] = {
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, VerifyConsumeEnclosingFieldReferencedInLambdaCaptureRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var _f: Box iso = recover Box end\n"
+    "  fun box read_f(): Box tag => _f\n"
+    "  fun ref run() =>\n"
+    "    _f = (\n"
+    "      {()(a: U8 = (Sink.take(consume _f); 0), b: Box tag = read_f()) => None}\n"
+    "      recover Box end)";
+
+  const char* errs[] = {
+    "Cannot reference consumed field or a field of the same type after consume"
+    " or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, EarlierObjectFieldConsumedInTryBeforeErrorRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      var a: Box iso = recover Box end\n"
+    "      let b: U8 =\n"
+    "        try\n"
+    "          a = (Sink.take(consume a); if cond then error end; recover Box end)\n"
+    "          1\n"
+    "        else\n"
+    "          0\n"
+    "        end\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reassign to a consumed field in an expression if there is a partial"
+    " call involved",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, EarlierLambdaCaptureConsumedInTryBeforeErrorRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let fn = {()(a: Box iso = recover Box end, b: U8 =\n"
+    "      try\n"
+    "        a = (Sink.take(consume a); if cond then error end; recover Box end)\n"
+    "        1\n"
+    "      else\n"
+    "        0\n"
+    "      end) => None}";
+
+  const char* errs[] = {
+    "can't reassign to a consumed field in an expression if there is a partial"
+    " call involved",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, EarlierFieldConsumeReassignBeforeErrorInTryAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      var a: Box iso = recover Box end\n"
+    "      let b: U8 =\n"
+    "        try\n"
+    "          if cond then\n"
+    "            a = (Sink.take(consume a); recover Box end)\n"
+    "            error\n"
+    "          end\n"
+    "          1\n"
+    "        else\n"
+    "          0\n"
+    "        end\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, EarlierVarFieldAndCaptureReconstructedViaCreate)
+{
+  const char* pkg =
+    "class Box\n"
+    "  new iso create() => None";
+
+  const char* src =
+    "use pkg = \"pkg\"\n"
+    "type BoxAlias1 is pkg.Box\n"
+    "type BoxAlias2 is BoxAlias1\n"
+    "\n"
+    "class LocalBox\n"
+    "  new iso create() => None\n"
+    "type LocalAlias1 is LocalBox\n"
+    "type LocalAlias2 is LocalAlias1\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take_pkg(b: pkg.Box iso) => None\n"
+    "  fun take_local(b: LocalBox iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      var a: LocalBox iso = LocalBox\n"
+    "      var a1: LocalAlias1 iso = LocalBox\n"
+    "      var a2: LocalAlias2 iso = LocalBox\n"
+    "      var p1: pkg.Box iso = pkg.Box\n"
+    "      var p2: BoxAlias2 iso = pkg.Box\n"
+    "      let b: U8 = (\n"
+    "        a = (Sink.take_local(consume a); a.create())\n"
+    "        a1 = (Sink.take_local(consume a1); a1.create())\n"
+    "        a2 = (Sink.take_local(consume a2); a2.create())\n"
+    "        p1 = (Sink.take_pkg(consume p1); p1.create())\n"
+    "        p2 = (Sink.take_pkg(consume p2); p2.create())\n"
+    "        1)\n"
+    "    end\n"
+    "    let fn = {()(a: LocalAlias2 iso = LocalBox,\n"
+    "      b: U8 = (a = (Sink.take_local(consume a); a.create()); 1)) => None}";
+
+  add_module("pkg", pkg);
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, EarlierVarFieldConsumedNonConstructorCallRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  new iso create() => None\n"
+    "  fun box make(): Box iso^ => Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      var a: Box iso = Box\n"
+    "      let b: U8 = (a = (Sink.take(consume a); a.make()); 1)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, EarlierVarFieldConsumeReassignWithPartialCallOutsideTryRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "  fun fail(): Box iso^ ? => error\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply()? =>\n"
+    "    let o = object\n"
+    "      var a: Box iso = recover Box end\n"
+    "      let b: U8 = (a = (Sink.take(consume a); Sink.fail()?); 1)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reassign to a consumed field in an expression if there is a partial"
+    " call involved",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, ScopedMultiDotConsumeLoopExitStripsPrefixRejected)
+{
+  const char* src =
+    "class Box\n"
+    "class Holder\n"
+    "  var f: Box iso = recover Box end\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let a: Holder ref = Holder\n"
+    "      let b: U8 = (\n"
+    "        a.f = (\n"
+    "          while cond do\n"
+    "            Sink.take(consume a.f)\n"
+    "          end\n"
+    "          recover Box end)\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'a.f' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, ScopedMultiDotLoopLocalAndNestedLiteralConsumeAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "class Holder\n"
+    "  var f: Box iso = recover Box end\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let outer_a: Holder ref = Holder\n"
+    "      let b: U8 = (\n"
+    "        while cond do\n"
+    "          let a: Holder ref = Holder\n"
+    "          a.f = (Sink.take(consume a.f); if cond then break end; recover Box end)\n"
+    "        end\n"
+    "        outer_a.f = (\n"
+    "          object\n"
+    "            let c: U8 = (Sink.take(consume outer_a.f); 0)\n"
+    "          end\n"
+    "          recover Box end)\n"
+    "        0)\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ScopedMultiDotOuterConsumeBreakInShadowingInitRejected)
+{
+  const char* src =
+    "class Box\n"
+    "class Holder\n"
+    "  var f: Box iso = recover Box end\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let a: Holder ref = Holder\n"
+    "      let b: U8 = (\n"
+    "        a.f = (\n"
+    "          while cond do\n"
+    "            Sink.take(consume a.f)\n"
+    "            let inner = object\n"
+    "              let c: U8 = (let a: U8 = 1; break None)\n"
+    "            end\n"
+    "            a.f = recover Box end\n"
+    "          end\n"
+    "          recover Box end)\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'a.f' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, ScopedMultiDotBreakSnapshotKeepsConsumedStatusRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box ok(): U8 => 1\n"
+    "class Holder\n"
+    "  var f: Box iso = recover Box end\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let a: Holder ref = Holder\n"
+    "      let b: U8 = (\n"
+    "        a.f = (\n"
+    "          Sink.take(consume a.f)\n"
+    "          while cond do\n"
+    "            if cond then break None end\n"
+    "            a.f = recover Box end\n"
+    "          else\n"
+    "            a.f = recover Box end\n"
+    "          end\n"
+    "          a.f.ok()\n"
+    "          recover Box end)\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, WhileCondValuelessBreakShadowedThisFieldElseStatus)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let x: U8 = 1\n"
+    "      let a: U8 =\n"
+    "        while (if cond then break end; this.x = 2; false) do\n"
+    "          0\n"
+    "        else\n"
+    "          this.x\n"
+    "        end\n"
+    "    end\n"
+    "    x = 3";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryElseInsideFieldInitWithSameExprReassignThisFieldAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box get(): U8 => 1\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var x: Box iso = recover Box end\n"
+    "  fun ref run(cond: Bool): U8 =>\n"
+    "    let o = object\n"
+    "      let x: U8 = 1\n"
+    "      let a: U8 =\n"
+    "        try\n"
+    "          this.x = (Sink.take(consume this.x); recover Box end)\n"
+    "          if cond then error end\n"
+    "          0\n"
+    "        else\n"
+    "          this.x.get()\n"
+    "        end\n"
+    "      fun get(): U8 => a\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, LoopExitConsumeThisFieldInFieldInitStripsThisPrefix)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "class C\n"
+    "  var x: Box iso = recover Box end\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let x: U8 = 1\n"
+    "      let a: U8 = (\n"
+    "        this.x = (\n"
+    "          while cond do\n"
+    "            Sink.take(consume this.x)\n"
+    "          end\n"
+    "          recover Box end)\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, InheritedTraitDefaultArgWithLocalCodegen)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun box f(x: U8 = (let y: U8 = 7; y)): U8 => x\n"
+    "\n"
+    "class C is T[U8]\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: U8 = 99\n"
+    "    C.f() + y";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, IftypeIsectConstraintAndAliasIntersectionCodegen)
+{
+  const char* src =
+    "type PrimIsect is (U8 & Any val)\n"
+    "type PairAlias is (U8, U8)\n"
+    "\n"
+    "interface val Empty\n"
+    "\n"
+    "trait val T1\n"
+    "  fun a(): U8 => 1\n"
+    "\n"
+    "trait val T2\n"
+    "  fun b(): U8 => 2\n"
+    "\n"
+    "class val Both is (T1 & T2)\n"
+    "\n"
+    "class Wrapper[A: Any val]\n"
+    "  let _v: A\n"
+    "  let _i: (A & Any val)\n"
+    "  new create(v: A) => _v = v; _i = v\n"
+    "\n"
+    "  fun run_both(): U8 =>\n"
+    "    iftype A <: (T1 & T2) then\n"
+    "      let f = {()(_v, _i, s: U8 = _v.a() + _v.b()): U8 => s}\n"
+    "      f()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "  fun run_pair(fail: Bool = false): (A & Empty) iftype A <: Empty ? =>\n"
+    "    if fail then error end\n"
+    "    let o = object\n"
+    "      let pr: A = _v\n"
+    "      fun get(): A => pr\n"
+    "    end\n"
+    "    o.get()\n"
+    "\n"
+    "  fun run_pair(fail: Bool = false): (A & Empty) ? =>\n"
+    "    error\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let p: (PrimIsect & Any val) = U8(3)\n"
+    "      let q: U8 = p\n"
+    "      fun get(): U8 => q\n"
+    "    end\n"
+    "    try\n"
+    "      let pt: (U8, U8) = Wrapper[PairAlias]((U8(4), U8(5))).run_pair()?\n"
+    "      o.get() + Wrapper[Both](Both).run_both() +\n"
+    "        Wrapper[PairAlias]((U8(4), U8(5))).run_both() + pt._1 + pt._2\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, StatefulLiteralAllowsEqAndNeLocalsAndMultipleDontcareCaptures)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var v: U8 = 1\n"
+    "      let a: U8 = (let eq: U8 = 1; let ne: U8 = 2; eq + ne + v)\n"
+    "      fun get(): U8 => a\n"
+    "    end\n"
+    "    let r = object ref\n"
+    "      fun get(): U8 => (let eq: U8 = 1; let ne: U8 = 2; eq + ne)\n"
+    "    end\n"
+    "    let f_ref = {()(_ = (let eq: U8 = 1; let ne: U8 = 2; eq + ne)): U8 => 3} ref\n"
+    "    let f = {()(_ = U8(1), _ = U8(2)): U8 => 3}\n"
+    "    o.get() + r.get() + f_ref() + f()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, AbstractAndMixedTupleIntersectionsCodegen)
+{
+  const char* src =
+    "interface val Empty\n"
+    "\n"
+    "class Wrapper[A: Any val]\n"
+    "  let _u: A\n"
+    "  new create(u: A) => _u = u\n"
+    "\n"
+    "  fun run(fail: Bool = false): (A & Empty) iftype A <: Empty ? =>\n"
+    "    if fail then error end\n"
+    "    let o = object\n"
+    "      let x: A = _u\n"
+    "      fun get(): A => x\n"
+    "    end\n"
+    "    o.get()\n"
+    "\n"
+    "  fun run(fail: Bool = false): (A & Empty) ? =>\n"
+    "    error\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try\n"
+    "      let b1: (U8, Any val) =\n"
+    "        Wrapper[(U8, Any val)]((U8(1), U8(2))).run()?\n"
+    "      let b2: (U8, U8) =\n"
+    "        Wrapper[(U8, U8)]((U8(3), U8(4))).run()?\n"
+    "      let b3: (U8 | U16, U8 | U16) =\n"
+    "        Wrapper[((U8, U8) | (U16, U16))]((U8(5), U8(6))).run()?\n"
+    "      let c: ((U8, Any val) & (U8, U8)) = (U8(7), U8(8))\n"
+    "      let b4: (U8, U8) = c\n"
+    "      b1._1 + b2._1 + b2._2 + b4._1 + b4._2\n"
+    "      b3._1\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, StrippedTraitMethodWithMixedCaseLocalAndOverload)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): U8 =>\n"
+    "    let fooBar: U8 = 1\n"
+    "    fooBar\n"
+    "  fun g[A: Any val](x: A): U8 =>\n"
+    "    let mixCase: U8 = 2\n"
+    "    mixCase\n"
+    "\n"
+    "class C[A: Any val] is T\n"
+    "  fun f(): U8 =>\n"
+    "    let fOobar: U8 = 3\n"
+    "    fOobar\n"
+    "  fun mIxed(x: A): U8 iftype A <: U8 => x\n"
+    "  fun mIxed(x: A): U8 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[U8].f() + C[U8].g[U8](U8(1)) + C[U8].mIxed(U8(4))";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, TryElseWithNocaseEntryConsumedRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let foo: Box iso = recover Box end\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        try\n"
+    "          Sink.take(consume foo)\n"
+    "          if cond then error end\n"
+    "          1\n"
+    "        else\n"
+    "          let fOo: U8 = 2\n"
+    "          let r: Box tag = foo\n"
+    "          fOo\n"
+    "        end\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, SymtabInheritBranchWithNocaseEntryUndefinedRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(cond: Bool): U8 =>\n"
+    "    var foo: U8\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        if cond then\n"
+    "          foo = 1\n"
+    "          1\n"
+    "        else\n"
+    "          let fOo: U8 = 2\n"
+    "          fOo\n"
+    "        end\n"
+    "    end\n"
+    "    foo";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryMergePathsWithNocaseEntryUndefinedRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(cond: Bool): U8 =>\n"
+    "    var foo: U8\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        try\n"
+    "          if cond then error end\n"
+    "          foo = 1\n"
+    "          1\n"
+    "        else\n"
+    "          let fOo: U8 = 2\n"
+    "          fOo\n"
+    "        end\n"
+    "    end\n"
+    "    foo";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryElseAfterShadowedOuterConsumeInFieldInitRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let x: Box iso = recover Box end\n"
+    "    try\n"
+    "      Sink.take(consume x)\n"
+    "      let o = object\n"
+    "        let x: U8 = 2\n"
+    "        let g: U8 = if cond then error else x end\n"
+    "      end\n"
+    "    else\n"
+    "      let r: Box tag = x\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, ConstructorReturnInFieldInitWithShadowingFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create() =>\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let f: U8 = 1\n"
+    "        let g: U8 = (return)\n"
+    "      end\n"
+    "    then\n"
+    "      let k: U8 = 0\n"
+    "    end\n"
+    "    this.f = 2";
+
+  const char* errs[] = {
+    "all fields must be defined before constructor returns",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, ConstructorReturnInFieldInitWithShadowingFieldDefinedAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create() =>\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let f: U8 = 1\n"
+    "        let g: U8 = (this.f = 2; return)\n"
+    "      end\n"
+    "    then\n"
+    "      let k: U8 = 0\n"
+    "    end\n"
+    "    this.f = 3";
+
+  DO(test_compile(src, "refer"));
+}
+
+TEST_F(LambdaTest, ConstructorReturnInFieldInitDefinedInOuterThenAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create() =>\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let f: U8 = 1\n"
+    "        let g: U8 = (return)\n"
+    "      end\n"
+    "    then\n"
+    "      f = 2\n"
+    "    end";
+
+  DO(test_compile(src, "refer"));
+}
+
+TEST_F(LambdaTest, TryThenInFieldInitConsumingFieldInitLocalInLoopRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (\n"
+    "        let b: Box iso = recover Box end\n"
+    "        while cond do\n"
+    "          try\n"
+    "            break\n"
+    "          then\n"
+    "            Sink.take(consume b)\n"
+    "          end\n"
+    "        end\n"
+    "        U8(1))\n"
+    "    end";
+
+  const char* errs[] = {
+    "a then clause that this break passes through consumes 'b'",
+    "identifier 'b' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryThenInFieldInitConsumingLoopLocalAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (\n"
+    "        while cond do\n"
+    "          let b: Box iso = recover Box end\n"
+    "          try\n"
+    "            break\n"
+    "          then\n"
+    "            Sink.take(consume b)\n"
+    "          end\n"
+    "        end\n"
+    "        U8(1))\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, TryThenInFieldInitDefinesShadowedThisFieldAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let g: U8 =\n"
+    "        try\n"
+    "          if cond then error end\n"
+    "          1\n"
+    "        else\n"
+    "          2\n"
+    "        then\n"
+    "          this.f = 3\n"
+    "        end\n"
+    "    end\n"
+    "    let r: U8 = this.f";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, TryElseShadowingOuterIsoConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    let o = object\n"
+    "      let f: U32 =\n"
+    "        try\n"
+    "          Sink.take(consume x)\n"
+    "          error\n"
+    "        else\n"
+    "          let x: U32 = 1\n"
+    "          x\n"
+    "        end\n"
+    "    end\n"
+    "    let r: Box tag = x";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryThenShadowingOuterIsoConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    let o = object\n"
+    "      let f: U32 =\n"
+    "        try\n"
+    "          Sink.take(consume x)\n"
+    "          if cond then error end\n"
+    "          1\n"
+    "        else\n"
+    "          2\n"
+    "        then\n"
+    "          let x: U32 = 3\n"
+    "          x\n"
+    "        end\n"
+    "    end\n"
+    "    let r: Box tag = x";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TryElseShadowingOuterErrorPropagatesConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let f: U32 =\n"
+    "          try\n"
+    "            Sink.take(consume x)\n"
+    "            error\n"
+    "          else\n"
+    "            let x: U32 = 1\n"
+    "            error\n"
+    "          end\n"
+    "      end\n"
+    "    else\n"
+    "      let r: Box tag = x\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, WhileCondBreakElseShadowingOuterUndefinedRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(b: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    let o = object\n"
+    "      let f: U32 = (\n"
+    "        while (if b then break end; x = 1; false) do\n"
+    "          None\n"
+    "        else\n"
+    "          let x: U32 = 2\n"
+    "          None\n"
+    "        end\n"
+    "        0)\n"
+    "    end\n"
+    "    x";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, RepeatElseShadowingOuterUninitVarRejected)
+{
+  const char* src =
+    "class A\n"
+    "  var v: U32 = 42\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: U32 = 1\n"
+    "    let o = object\n"
+    "      let f: U32 =\n"
+    "        repeat\n"
+    "          None\n"
+    "        until\n"
+    "          true\n"
+    "        else\n"
+    "          var x: A iso\n"
+    "          let crash: U32 = x.v\n"
+    "          0\n"
+    "        end\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, RepeatUntilShadowingOuterUninitVarRejected)
+{
+  const char* src =
+    "class A\n"
+    "  var v: U32 = 42\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    var x: U32\n"
+    "    let o = object\n"
+    "      let f: U32 =\n"
+    "        repeat\n"
+    "          x = 1\n"
+    "          0\n"
+    "        until\n"
+    "          var x: A iso\n"
+    "          let crash: U32 = x.v\n"
+    "          true\n"
+    "        end\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, RepeatUntilAndElseShadowingOuterLetAllowed)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(): U32 =>\n"
+    "    var x: U32 = 1\n"
+    "    let o = object\n"
+    "      let f: U32 =\n"
+    "        repeat\n"
+    "          x = 2\n"
+    "          0\n"
+    "        until\n"
+    "          let x: U32 = 3\n"
+    "          x == 3\n"
+    "        else\n"
+    "          let x: U32 = 4\n"
+    "          x\n"
+    "        end\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, RepeatElseWithNocaseEntryConsumedRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let foo: Box iso = recover Box end\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        repeat\n"
+    "          if cond then continue end\n"
+    "          1\n"
+    "        until\n"
+    "          true\n"
+    "        else\n"
+    "          let fOo: U8 = 2\n"
+    "          Sink.take(consume foo)\n"
+    "          fOo\n"
+    "        end\n"
+    "    end\n"
+    "    let r: Box tag = foo";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, WithDisposingBlockShadowingOuterVarPreservesConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let x: Box iso = recover Box end\n"
+    "    let r: U32 = 1\n"
+    "    let o = object\n"
+    "      let f: U32 =\n"
+    "        with r = Res do\n"
+    "          Sink.take(consume x)\n"
+    "          0\n"
+    "        end\n"
+    "    end\n"
+    "    let bad: Box tag = x";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, IftypeExplicitTypedLambdaCaptureReassignU64Codegen)
+{
+  const char* src =
+    "interface val HasU64\n"
+    "  fun val u64(): U64\n"
+    "\n"
+    "class Test[A: Any val]\n"
+    "  fun val foo(x: A, y: A): U64 =>\n"
+    "    iftype A <: HasU64 then\n"
+    "      let f = {()(c: A = x, d: U32 = (c = y; 0)): U64 =>\n"
+    "        c.u64()\n"
+    "      }\n"
+    "      f()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Test[U64].foo(42, 99)\n"
+    "    Test[None].foo(None, None)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, IftypeDontcareCaptureAllowed)
+{
+  const char* src =
+    "interface val HasN\n"
+    "  fun val n(): U32\n"
+    "\n"
+    "class val Boxed[T: HasN]\n"
+    "  let v: T\n"
+    "  new val create(v': T) => v = v'\n"
+    "\n"
+    "class val Item is HasN\n"
+    "  fun val n(): U32 => 7\n"
+    "\n"
+    "class Test[A: Any val]\n"
+    "  fun val foo(x: A): U32 =>\n"
+    "    iftype A <: HasN then\n"
+    "      let f1 = {()(_: Boxed[A] = Boxed[A](x)): U32 => 2}\n"
+    "      let f2 = {()(_ = Boxed[A](x)): U32 => 3}\n"
+    "      f1()\n"
+    "      f2()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Test[Item].foo(Item)\n"
+    "    Test[U32].foo(1)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, IftypeUnwritableExplicitCaptureRejected)
+{
+  const char* src =
+    "class Inc[X: U8]\n"
+    "  new create() => None\n"
+    "\n"
+    "class Test[B: Any val]\n"
+    "  fun apply() =>\n"
+    "    iftype B <: U8 then\n"
+    "      let f = {()(x = recover val Array[Inc[B]] end, y = x) => y}\n"
+    "      f()\n"
+    "    end";
+
+  const char* errs[] = {
+    "this value can't be captured",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, IftypeChainedObjectLiteralFieldsCodegen)
+{
+  const char* src =
+    "class Wrapper[A: Any val]\n"
+    "  let _v: A\n"
+    "  new create(v: A) => _v = v\n"
+    "\n"
+    "  fun run(): U8 =>\n"
+    "    iftype A <: U8 val then\n"
+    "      let o = object\n"
+    "        let x: A = _v\n"
+    "        let y: U8 = x + x\n"
+    "        fun get(): U8 => x + y\n"
+    "      end\n"
+    "      o.get()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Wrapper[U8](3).run() + Wrapper[Bool](true).run()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, NestedLambdaAndInnerFieldInitStopBoundariesAllowed)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let member: U8 = 1\n"
+    "      let a: U8 = (\n"
+    "        let outer_local: U8 = 2\n"
+    "        let lam = {()(v: U8 = (let member: U8 = 3; let outer_local: U8 = 4; member + outer_local)): U8 => v}\n"
+    "        let inner = object\n"
+    "          let x: U8 = (let outer_local: U8 = 5; outer_local)\n"
+    "          fun get(): U8 => x\n"
+    "        end\n"
+    "        outer_local + lam() + inner.get())\n"
+    "      fun get(): U8 => member + a\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, AddressOfEarlierObjectVarFieldRejected)
+{
+  const char* src =
+    "use @take_ptr[None](p: Pointer[U8])\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var a: U8 = 1\n"
+    "      let b: None = @take_ptr(addressof a)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't take the address of a field in an object literal initialiser or"
+    " lambda capture",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, AddressOfEarlierLambdaCaptureRejected)
+{
+  const char* src =
+    "use @take_ptr[None](p: Pointer[U8])\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {()(a: U8 = 1, b: None = @take_ptr(addressof a)) => None}";
+
+  const char* errs[] = {
+    "can't take the address of a field in an object literal initialiser or"
+    " lambda capture",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, AddressOfEarlierObjectLetFieldReportsLetFieldError)
+{
+  const char* src =
+    "use @take_ptr[None](p: Pointer[U8])\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = 1\n"
+    "      let b: None = @take_ptr(addressof a)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't take the address of a let field",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, AddressOfOuterVarInLambdaCaptureAllowed)
+{
+  const char* src =
+    "use @take_ptr[None](p: Pointer[U8])\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: U8 = 1\n"
+    "    let f = {()(b: None = @take_ptr(addressof x)) => None}";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, TryThenWithNocaseEntryPromotesDefinedAcrossBranches)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(cond: Bool): U8 =>\n"
+    "    var foo: U8\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        try\n"
+    "          if cond then error end\n"
+    "          foo = 1\n"
+    "          1\n"
+    "        else\n"
+    "          foo = 2\n"
+    "          2\n"
+    "        then\n"
+    "          let fOo: U8 = 3\n"
+    "          fOo\n"
+    "        end\n"
+    "    end\n"
+    "    foo";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, NestedObjectLiteralFieldInitDefinesEnclosingThisFieldAcrossBranches)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  new create(cond: Bool) =>\n"
+    "    let outer = object\n"
+    "      let x: U8 = 1\n"
+    "      let a: U8 =\n"
+    "        if cond then\n"
+    "          let inner = object\n"
+    "            let x: U8 = 2\n"
+    "            let b: U8 = (this.x = 10; x)\n"
+    "          end\n"
+    "          1\n"
+    "        else\n"
+    "          this.x = 20\n"
+    "          2\n"
+    "        end\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, EarlierLiteralFieldInRecoverSendableAllowed)
+{
+  const char* ok_src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = 10\n"
+    "      let b: U8 = recover val a + 1 end\n"
+    "      fun get(): U8 => b\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(ok_src, "ir"));
+}
+
+TEST_F(LambdaTest, EarlierLiteralFieldInRecoverNonSendableRejected)
+{
+  const char* bad_src =
+    "class Cell\n"
+    "  var v: U8 = 1\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let c: Cell ref = Cell\n"
+    "      let b: U8 = recover val c.v = 2; 0 end\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't access non-sendable field of non-sendable object inside of a recover"
+    " expression",
+    "left side must be something that can be assigned to",
+    NULL};
+  DO(test_expected_errors(bad_src, "expr", errs));
+}
+
+TEST_F(LambdaTest, MultiAliasedPackageImportCaseClashReportsMatchingAlias)
+{
+  const char* pkg = "primitive Helper\n";
+  const char* src =
+    "use a = \"pkg\"\n"
+    "use fOo = \"pkg\"\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let x: U8 = (let foo: U8 = 1; foo)\n"
+    "    end";
+
+  add_module("pkg", pkg);
+  TEST_ERRORS_1(src, "can't reuse name 'foo'");
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, err);
+  ASSERT_NE((void*)NULL, err->frame);
+  ASSERT_NE((void*)NULL, strstr(err->frame->msg, "previous use of 'fOo'"));
+}
+
+TEST_F(LambdaTest, TupleLhsConsumeEarlierObjectVarFieldAfterTargetRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "actor Sink\n"
+    "  be take(b: Box iso) => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let sink = Sink\n"
+    "    let bx = Box\n"
+    "    let o = object\n"
+    "      var a: Box iso = recover Box end\n"
+    "      let b: U8 = (\n"
+    "        (a, (sink.take(consume a); bx).f) =\n"
+    "          (recover Box end, recover String end)\n"
+    "        0)\n"
+    "      fun get(): Box tag => a\n"
+    "    end";
+
+  const char* errs[] = {
+    "Cannot consume a field on the left-hand side of an assignment.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, TupleLhsConsumeEarlierObjectVarFieldBeforeTargetRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "actor Sink\n"
+    "  be take(b: Box iso) => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let sink = Sink\n"
+    "    let bx = Box\n"
+    "    let o = object\n"
+    "      var a: Box iso = recover Box end\n"
+    "      let b: U8 = (\n"
+    "        ((sink.take(consume a); bx).f, a) =\n"
+    "          (recover String end, recover Box end)\n"
+    "        0)\n"
+    "      fun get(): Box tag => a\n"
+    "    end";
+
+  const char* errs[] = {
+    "Cannot consume a field on the left-hand side of an assignment.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, TupleLhsConsumeEarlierLambdaCaptureRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "actor Sink\n"
+    "  be take(b: Box iso) => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let sink = Sink\n"
+    "    let bx = Box\n"
+    "    let fn = {()(a: Box iso = recover Box end,\n"
+    "      b: U8 = ((a, (sink.take(consume a); bx).f) =\n"
+    "        (recover Box end, recover String end); 0)): Box tag => a}";
+
+  const char* errs[] = {
+    "Cannot consume a field on the left-hand side of an assignment.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, ObjectLiteralOnTupleLhsWithConsumedThisFieldAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "  var g: U8 = 0\n"
+    "\n"
+    "class Host\n"
+    "  var f: String iso = recover String end\n"
+    "  fun ref run() =>\n"
+    "    let bx = Box\n"
+    "    (this.f, (object\n"
+    "        var a: Box iso = recover Box end\n"
+    "        fun get(): Box tag => a\n"
+    "      end; bx).g) = (consume this.f, 1)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedLambdaShadowsUninitializedEnclosingFieldAllowed)
+{
+  const char* src =
+    "class Outer\n"
+    "  var a: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      let g = {()(a: U8 = 1, b: U8 = a): U8 => b}\n"
+    "      g()\n"
+    "    }\n"
+    "    a = f()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => Outer";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectShadowsUninitializedEnclosingFieldAllowed)
+{
+  const char* src =
+    "class Outer\n"
+    "  var a: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      let o = object\n"
+    "        let a: U8 = 1\n"
+    "        let b: U8 = a\n"
+    "        fun get(): U8 => b\n"
+    "      end\n"
+    "      o.get()\n"
+    "    }\n"
+    "    a = f()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => Outer";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, TryBodyConsumeReassignOuterLocalInsideObjectInitBeforeErrorAllowed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "  fun fail() ? => error\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(x': String iso): String iso^ =>\n"
+    "    var x: String iso = consume x'\n"
+    "    try\n"
+    "      x = object\n"
+    "        let a: None = Sink.take(consume x)\n"
+    "        fun make(): String iso^ => recover String end\n"
+    "      end.make()\n"
+    "      Sink.fail()?\n"
+    "      let y: String iso = consume x\n"
+    "      consume y\n"
+    "    else\n"
+    "      consume x\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, TryBodyConsumeReassignThisFieldInsideObjectInitBeforeErrorAllowed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "  fun fail() ? => error\n"
+    "\n"
+    "class C\n"
+    "  var f: String iso = recover String end\n"
+    "  fun ref run(): String tag =>\n"
+    "    try\n"
+    "      this.f = object\n"
+    "        let a: None = Sink.take(consume this.f)\n"
+    "        fun make(): String iso^ => recover String end\n"
+    "      end.make()\n"
+    "      Sink.fail()?\n"
+    "      this.f = (Sink.take(consume this.f); recover String end)\n"
+    "      this.f\n"
+    "    else\n"
+    "      this.f\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, TryBodyObjectLiteralEarlierInitReassignsOuterBeforeLaterInitErrorAllowed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "  fun fail(): U8 ? => error\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(x': String iso): String iso^ =>\n"
+    "    var x: String iso = consume x'\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let a: U8 = (x = (Sink.take(consume x); recover String end); 1)\n"
+    "        let b: U8 = Sink.fail()?\n"
+    "      end\n"
+    "      consume x\n"
+    "    else\n"
+    "      consume x\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, TryBodyTupleReassignOuterLocalInsideObjectInitBeforeErrorAllowed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "  fun fail() ? => error\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(x': String iso): String iso^ =>\n"
+    "    var x: String iso = consume x'\n"
+    "    var n: U8 = 0\n"
+    "    try\n"
+    "      (n, x) = (1, object\n"
+    "        let a: None = Sink.take(consume x)\n"
+    "        fun make(): String iso^ => recover String end\n"
+    "      end.make())\n"
+    "      Sink.fail()?\n"
+    "      consume x\n"
+    "    else\n"
+    "      consume x\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, SingleBranchIfMultiDotConsumeReassignEarlierLiteralFieldAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U8 = 1\n"
+    "\n"
+    "class Inner\n"
+    "  var f: Cell iso = recover Cell end\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(c: Cell iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool): (U8, U8) =>\n"
+    "    let o = object\n"
+    "      let inner: Inner ref = Inner\n"
+    "      let a: U8 =\n"
+    "        if cond then\n"
+    "          inner.f = (Sink.take(consume inner.f); recover Cell end)\n"
+    "          1\n"
+    "        else\n"
+    "          2\n"
+    "        end\n"
+    "      let b: U8 = inner.f.v\n"
+    "      fun get(): (U8, U8) => (a, b)\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, SingleBranchIfMultiDotConsumeReassignEnclosingThisFieldInInitAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U8 = 1\n"
+    "\n"
+    "class Inner\n"
+    "  var f: Cell iso = recover Cell end\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take(c: Cell iso) => None\n"
+    "\n"
+    "class Outer\n"
+    "  let inner: Inner ref = Inner\n"
+    "  fun ref run(cond: Bool): (U8, U8) =>\n"
+    "    let o = object\n"
+    "      let inner: U8 = 1\n"
+    "      let a: U8 =\n"
+    "        if cond then\n"
+    "          this.inner.f = (Sink.take(consume this.inner.f); recover Cell end)\n"
+    "          inner\n"
+    "        else\n"
+    "          2\n"
+    "        end\n"
+    "      let b: U8 = this.inner.f.v\n"
+    "      fun get(): (U8, U8) => (a, b)\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, RepeatUntilBreakInFieldInitMayContinueLeavesThisFieldUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let a: U8 =\n"
+    "        repeat\n"
+    "          if cond then continue end\n"
+    "          this.f = 1\n"
+    "          0\n"
+    "        until\n"
+    "          if cond then break 0 end\n"
+    "          true\n"
+    "        else\n"
+    "          1\n"
+    "        end\n"
+    "    end\n"
+    "    let x = this.f";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, RepeatUntilValuelessBreakInFieldInitReachesElseWithThisFieldUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 1\n"
+    "      let a: U8 =\n"
+    "        repeat\n"
+    "          if cond then continue end\n"
+    "          this.f = 1\n"
+    "          0\n"
+    "        until\n"
+    "          if cond then break end\n"
+    "          true\n"
+    "        else\n"
+    "          this.f\n"
+    "        end\n"
+    "    end\n"
+    "    this.f = 2";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, RepeatBodyConditionalBreakInsideFieldInitTracked)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(cond: Bool) =>\n"
+    "    repeat\n"
+    "      let o = object\n"
+    "        let x: U8 = if cond then break else 1 end\n"
+    "      end\n"
+    "      f = 1\n"
+    "    until true end\n"
+    "    let y = f";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, InnerLambdaInFieldInitReadsShadowedEarlierFieldWhileEnclosingUndefinedAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      let f: U8 = 5\n"
+    "      let fn: {(): U8} = {(): U8 => f}\n"
+    "      fun get(): U8 => fn()\n"
+    "    end\n"
+    "    f = o.get()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => C";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, InnerLambdaInFieldInitUnshadowedUninitializedEnclosingFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      let fn: {(): U8} = {(): U8 => f}\n"
+    "      fun get(): U8 => fn()\n"
+    "    end\n"
+    "    f = o.get()";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, InnerLambdaInFieldInitReadsEnclosingFieldDefinedByEarlierInitAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (this.f = 7; 1)\n"
+    "      let fn: {(): U8} = {(): U8 => f}\n"
+    "      let cap: {(): U8} = {()(f): U8 => f}\n"
+    "      fun get(): (U8, U8) => (fn(), cap())\n"
+    "    end\n"
+    "    o.get()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => C";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, InnerLambdaNoValueCaptureInFieldInitUndefinedEnclosingFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      let cap: {(): U8} = {()(f): U8 => f}\n"
+    "      fun get(): U8 => cap()\n"
+    "    end\n"
+    "    f = o.get()";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, EarlierEmbedFieldReassignRejected)
+{
+  const char* reassign_src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      embed a: Cell = Cell\n"
+    "      let b: U8 = (a = Cell; 1)\n"
+    "    end";
+
+  const char* reassign_errs[] = {
+    "can't assign to a let or embed definition more than once",
+    "left side must be something that can be assigned to",
+    NULL};
+  DO(test_expected_errors(reassign_src, "refer", reassign_errs));
+}
+
+TEST_F(LambdaTest, EarlierEmbedFieldConsumeRejected)
+{
+  const char* consume_src =
+    "class Cell\n"
+    "  new create() => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      embed a: Cell = Cell\n"
+    "      let b: Cell = consume a\n"
+    "    end";
+
+  const char* consume_errs[] = {
+    "can't consume a let or embed field",
+    NULL};
+  DO(test_expected_errors(consume_src, "refer", consume_errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralBehaviourShadowingRejected)
+{
+  const char* bad_src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      let x: U8 = (let ping: U8 = 1; ping)\n"
+    "      be ping() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'ping'",
+    NULL};
+  DO(test_expected_errors(bad_src, "scope", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralChainedFieldsAllowed)
+{
+  const char* ok_src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      let x: U8 = 10\n"
+    "      let y: U8 = x\n"
+    "      be ping() => let s: (U8, U8) = (x, y)\n"
+    "    end\n"
+    "    a.ping()";
+
+  DO(test_compile(ok_src, "ir"));
+}
+
+TEST_F(LambdaTest, StatelessIsoAndTrnLambdasAllowEqAndNeLocals)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f_iso = {()(_: U8 = (let eq: U8 = 1; let ne: U8 = 2; ne))\n"
+    "      : U8 => 3} iso\n"
+    "    let f_trn = {()(_: U8 = (let eq: U8 = 1; let ne: U8 = 2; ne))\n"
+    "      : U8 => 4} trn\n"
+    "    f_iso()\n"
+    "    f_trn()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ThisDotEarlierLiteralFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let outer_field: U8 = 1\n"
+    "  fun run() =>\n"
+    "    let o = object\n"
+    "      let lit_field: U8 = 2\n"
+    "      let b: U8 = this.lit_field\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't find declaration of 'lit_field'",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, CopiedDefaultArgWithMixedCaseLocalRemapsNocaseDef)
+{
+  const char* src =
+    "primitive Target\n"
+    "  fun box f(a: U8, b: U8 = (let nAm: U8 = 1; nAm)): (U8, U8) => (a, b)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let nam: U8 = 10\n"
+    "    let p = Target~f(3)\n"
+    "    p()\n"
+    "    nam";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectMethodCapturesUninitializedFieldRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): Any =>\n"
+    "      object\n"
+    "        fun get(): U8 => x\n"
+    "      end\n"
+    "    }\n"
+    "    x = 1";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectMethodShadowsUninitializedFieldAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      let o = object\n"
+    "        fun x(): U8 => 42\n"
+    "        fun y(): U8 => x()\n"
+    "      end\n"
+    "      o.y()\n"
+    "    }\n"
+    "    x = f()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => Foo";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedLambdaBareCaptureUninitializedFieldRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      let g = {()(x): U8 => x}\n"
+    "      g()\n"
+    "    }\n"
+    "    x = 1";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, LambdaCaptureErrorLeavingEarlierCaptureConsumedDoesNotCrash)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let f = {()(a: String iso = recover String end,\n"
+    "      b: String iso = (a = consume a)) => None}";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "left side must be something that can be assigned to",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, NestedLambdaBareCaptureReferencedByLaterCaptureCompiles)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = 42\n"
+    "    let outer = {(): {(): U8} =>\n"
+    "      {()(x, y: U8 = x): U8 => y}\n"
+    "    }\n"
+    "    let inner = outer()\n"
+    "    inner()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, TupleIntersectionBoxingIsOrderIndependent)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: ((U8, Any val) & (U8, U8)) = (U8(1), U8(2))\n"
+    "    let b: ((U8, U8) & (U8, Any val)) = (U8(3), U8(4))\n"
+    "    let x: Any val = a\n"
+    "    let y: Any val = b\n"
+    "    (x, y)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, AddressOfEarlierObjectEmbedFieldInDefaultArgReportsEmbedError)
+{
+  const char* src =
+    "use @take_ptr[None](p: Pointer[Cell])\n"
+    "\n"
+    "class Cell\n"
+    "  var v: U8 = 1\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(o: Any = object\n"
+    "    embed a: Cell = Cell\n"
+    "    let b: None = @take_ptr(addressof a)\n"
+    "  end) => None";
+
+  const char* errs[] = {
+    "can't take the address of an embed field",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, RecursiveLambdaOwnMethodNameShadowsUninitializedFieldAllowed)
+{
+  const char* src =
+    "class Outer\n"
+    "  var apply: U8\n"
+    "  var go: U8\n"
+    "  new create(flag: Bool) =>\n"
+    "    let f = {(): U8 => if flag then apply() else 1 end}\n"
+    "    let g = {go(): U8 => if flag then go() else 2 end}\n"
+    "    let h = {()(flag): U8 =>\n"
+    "      let inner = {go(): U8 => if flag then go() else 3 end}\n"
+    "      inner.go()\n"
+    "    }\n"
+    "    apply = f()\n"
+    "    go = g.go()\n"
+    "    h()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => Outer(false)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralRecoverReadsSendableEarlierField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = 1\n"
+    "      var b: U8 = 2\n"
+    "      let c: U8 = recover val a + b end\n"
+    "      fun get(): U8 => c\n"
+    "    end\n"
+    "    o.get()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralRecoverRejectsNonSendableEarlierFieldAsTag)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let s: String ref = String\n"
+    "      let b: String tag = recover val s end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't access non-sendable field of non-sendable object inside of a "
+    "recover expression");
+}
+
+TEST_F(LambdaTest, ObjectLiteralRecoverRejectsNonSendableEarlierFieldSubfield)
+{
+  const char* src =
+    "class Holder\n"
+    "  let count: U8 = 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let h: Holder ref = Holder\n"
+    "      let b: U8 = recover val h.count end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't access non-sendable field of non-sendable object inside of a "
+    "recover expression");
+}
+
+TEST_F(LambdaTest, ObjectLiteralRecoverRejectsAssignToSendableEarlierVarField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var a: U8 = 1\n"
+    "      let b: U8 = recover val a = 2 end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(LambdaTest, ObjectLiteralRecoverRejectsTupleAssignToEarlierVarField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var a: U8 = 1\n"
+    "      let b: U8 = recover val (a, _) = (2, 3); 0 end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(LambdaTest, ObjectLiteralInsideOuterRecoverCanReadNonSendableEarlierField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = recover val\n"
+    "      object\n"
+    "        let s: String ref = String\n"
+    "        let b: String ref = s\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaCaptureRecoverReadsSendableEarlierCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {()(a: U8 = 1, b: U8 = recover val a end): U8 => b}\n"
+    "    f()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, LambdaCaptureRecoverRejectsNonSendableEarlierCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {()(s: String ref = String, b: String tag = recover val s end) => b}";
+
+  TEST_ERRORS_1(src,
+    "can't access non-sendable field of non-sendable object inside of a "
+    "recover expression");
+}
+
+TEST_F(LambdaTest, LambdaCaptureRecoverRejectsAssignToSendableEarlierCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {()(a: U8 = 1, b: U8 = recover val a = 2 end) => b}";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(LambdaTest, ObjectLiteralRecoverRejectsNestedValLambdaCapturingNonSendableEarlierField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let s: String ref = String\n"
+    "      let f: {(): String tag} val = recover val {()(s): String tag => s} val end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(LambdaTest, ObjectLiteralRecoverRejectsNestedRefLambdaCapturingNonSendableEarlierField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let s: String ref = String\n"
+    "      let x: U8 = recover val let f = {ref ()(s): String tag => s}; 0 end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't access non-sendable field of non-sendable object inside of a "
+    "recover expression");
 }

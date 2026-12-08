@@ -5,7 +5,54 @@
 #include "genname.h"
 #include "gentagged.h"
 #include "gentype.h"
+#include "../type/typealias.h"
 #include "ponyassert.h"
+
+// Find the concrete boxed representation inside an intersection or typealias.
+// Boxing accepts tuples (`c_t->primitive != NULL`), while unboxing restricts
+// to `TK_PRIMITIVE` because tuple intersections unbox via
+// `assign_union_to_tuple` in genexpr.c.
+static ast_t* find_isect_primitive(compile_t* c, ast_t* type,
+  LLVMTypeRef l_type, bool primitives_only)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    pony_assert(unfolded != NULL);
+    ast_t* found = find_isect_primitive(c, unfolded, l_type, primitives_only);
+    ast_free_unattached(unfolded);
+    return found;
+  }
+
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      ast_t* found = find_isect_primitive(c, child, l_type, primitives_only);
+
+      if(found != NULL)
+        return found;
+    }
+
+    return NULL;
+  }
+
+  reach_type_t* ct = reach_type(c->reach, type, c->opt);
+
+  if(ct == NULL)
+    return NULL;
+
+  compile_type_t* c_t = (compile_type_t*)ct->c_type;
+
+  if((c_t->primitive != NULL) &&
+    (!primitives_only || (ct->underlying == TK_PRIMITIVE)) &&
+    ((l_type == NULL) || (l_type == c_t->primitive) ||
+      (l_type == c_t->mem_type)))
+    return ast_dup(type);
+
+  return NULL;
+}
 
 LLVMValueRef gen_box(compile_t* c, ast_t* type, LLVMValueRef value)
 {
@@ -13,6 +60,26 @@ LLVMValueRef gen_box(compile_t* c, ast_t* type, LLVMValueRef value)
 
   if(LLVMGetTypeKind(l_type) == LLVMPointerTypeKind)
     return value;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    pony_assert(unfolded != NULL);
+    LLVMValueRef result = gen_box(c, unfolded, value);
+    ast_free_unattached(unfolded);
+    return result;
+  }
+
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    ast_t* prim = find_isect_primitive(c, type, l_type, false);
+    if(prim == NULL)
+      return NULL;
+
+    LLVMValueRef boxed = gen_box(c, prim, value);
+    ast_free_unattached(prim);
+    return boxed;
+  }
 
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);
@@ -43,6 +110,26 @@ LLVMValueRef gen_unbox(compile_t* c, ast_t* type, LLVMValueRef object)
 
   if(LLVMGetTypeKind(l_type) != LLVMPointerTypeKind)
     return object;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    pony_assert(unfolded != NULL);
+    LLVMValueRef result = gen_unbox(c, unfolded, object);
+    ast_free_unattached(unfolded);
+    return result;
+  }
+
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    ast_t* prim = find_isect_primitive(c, type, NULL, true);
+    if(prim == NULL)
+      return object;
+
+    LLVMValueRef unboxed = gen_unbox(c, prim, object);
+    ast_free_unattached(prim);
+    return (unboxed != NULL) ? unboxed : object;
+  }
 
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);

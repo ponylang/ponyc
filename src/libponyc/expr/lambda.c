@@ -31,6 +31,97 @@
 #define TYPED_LAMBDA_ANNOTATION "ponyint_typed_lambda"
 
 
+bool is_literal_field_def(ast_t* def)
+{
+  if(def == NULL)
+    return false;
+
+  token_id id = ast_id(def);
+
+  if(id == TK_LAMBDACAPTURE)
+    return true;
+
+  if((id != TK_FVAR) && (id != TK_FLET) && (id != TK_EMBED))
+    return false;
+
+  ast_t* members = ast_parent(def);
+  return (members != NULL) && (ast_parent(members) != NULL) &&
+    (ast_id(ast_parent(members)) == TK_OBJECT);
+}
+
+
+ast_t* literal_field_for_decl(pass_opt_t* opt, ast_t* decl)
+{
+  if(decl == NULL)
+    return NULL;
+
+  if(is_literal_field_def(decl))
+    return decl;
+
+  if(((ast_id(decl) == TK_LET) || (ast_id(decl) == TK_VAR)) &&
+    ast_has_annotation(decl, LITERAL_FIELD_BINDING_ANNOTATION, opt->strtab))
+    return (ast_t*)ast_data(decl);
+
+  return NULL;
+}
+
+
+void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast)
+{
+  pony_assert(ast_id(assign_ast) == TK_ASSIGN);
+  AST_GET_CHILDREN(assign_ast, left, right);
+  ast_t* l_type = ast_type(left);
+
+  if(((ast_id(left) != TK_VAR) && (ast_id(left) != TK_LET)) ||
+    (l_type == NULL) ||
+    (ast_id(l_type) != TK_INFERTYPE) ||
+    (ast_id(right) != TK_CONSUME) ||
+    !ast_has_annotation(left, LITERAL_FIELD_BINDING_ANNOTATION, opt->strtab))
+    return;
+
+  ast_t* consumed = ast_sibling(ast_child(right));
+  ast_t* tmp_type = (consumed != NULL) ? ast_type(consumed) : NULL;
+
+  if((tmp_type == NULL) || is_typecheck_error(tmp_type))
+    return;
+
+  ast_t* exact = ast_dup(tmp_type);
+  ast_settype(left, exact);
+  ast_settype(ast_child(left), exact);
+  ast_t* speced_type = ast_childidx(left, 1);
+  pony_assert(ast_id(speced_type) == TK_NONE);
+  ast_replace(&speced_type, exact);
+}
+
+
+static void strip_internal_annotation(ast_t** annotationp, const char* name,
+  strtable_t* strtab)
+{
+  ast_t* annotation = *annotationp;
+
+  if((annotation == NULL) || (ast_id(annotation) != TK_ANNOTATION))
+    return;
+
+  const char* target = stringtab(strtab, name);
+
+  for(ast_t* elem = ast_child(annotation); elem != NULL; )
+  {
+    ast_t* next = ast_sibling(elem);
+
+    if(ast_name(elem) == target)
+      ast_remove(elem);
+
+    elem = next;
+  }
+
+  if(ast_child(annotation) == NULL)
+  {
+    ast_free_unattached(annotation);
+    *annotationp = NULL;
+  }
+}
+
+
 // Reports that `capture`, whose type is `type`, can't be a field of the
 // literal's class, and returns NULL.
 static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
@@ -44,12 +135,14 @@ static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
   return NULL;
 }
 
-// For a field definition, return the aliased type as seen through `this` in
-// the current method (viewpoint-adapted). For a local or parameter, return its
-// aliased type, written for the literal's class, which is outside every
-// iftype (typeparam_write_for_literal). Inside a recover, a local or parameter
-// from outside it with a non-sendable type is a tag
-// (reads_outer_non_sendable). `scope` is where the literal is written.
+// For an enclosing-type field definition, return the aliased type as seen
+// through `this` in the current method (viewpoint-adapted). For a local,
+// parameter, or earlier literal field/capture, return its aliased type,
+// written for the literal's class, which is outside every iftype
+// (typeparam_write_for_literal). Inside a recover, a local or parameter from
+// outside it with a non-sendable type is a tag (reads_outer_non_sendable);
+// earlier literal fields/captures keep their type so expr_localref rejects
+// them like named-class fields. `scope` is where the literal is written.
 static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
   ast_t* scope)
 {
@@ -58,47 +151,49 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:
-    {
-      token_id cap = cap_for_this(&opt->check);
-      ast_t* f_type = typeparam_write_for_literal(opt, ast_type(def),
-        scope);
-
-      if(f_type == NULL)
-        return capture_type_unwritable(opt, capture, ast_type(def));
-
-      BUILD(cap_ast, f_type, NODE(cap));
-      ast_t* adapted = viewpoint_type(cap_ast, f_type, opt);
-      ast_free_unattached(cap_ast);
-      ast_free_unattached(f_type);
-
-      if(adapted == NULL)
-        return NULL;
-
-      if(ast_id(adapted) == TK_ARROW)
+      if(!is_literal_field_def(def))
       {
-        ast_t* upper = viewpoint_upper(adapted, opt);
+        token_id cap = cap_for_this(&opt->check);
+        ast_t* f_type = typeparam_write_for_literal(opt, ast_type(def),
+          scope);
 
-        if(upper == NULL)
-        {
-          ast_t* this_type = type_for_this(opt, capture, cap, TK_NONE);
-          ast_error(opt->check.errors, capture,
-            "can't read a field through %s",
-            ast_print_type(this_type, opt->strtab));
-          ast_free_unattached(this_type);
-          ast_free_unattached(adapted);
+        if(f_type == NULL)
+          return capture_type_unwritable(opt, capture, ast_type(def));
+
+        BUILD(cap_ast, f_type, NODE(cap));
+        ast_t* adapted = viewpoint_type(cap_ast, f_type, opt);
+        ast_free_unattached(cap_ast);
+        ast_free_unattached(f_type);
+
+        if(adapted == NULL)
           return NULL;
+
+        if(ast_id(adapted) == TK_ARROW)
+        {
+          ast_t* upper = viewpoint_upper(adapted, opt);
+
+          if(upper == NULL)
+          {
+            ast_t* this_type = type_for_this(opt, capture, cap, TK_NONE);
+            ast_error(opt->check.errors, capture,
+              "can't read a field through %s",
+              ast_print_type(this_type, opt->strtab));
+            ast_free_unattached(this_type);
+            ast_free_unattached(adapted);
+            return NULL;
+          }
+
+          ast_free_unattached(upper);
         }
 
-        ast_free_unattached(upper);
+        ast_t* result = alias(adapted, opt);
+
+        if(result != adapted)
+          ast_free_unattached(adapted);
+
+        return result;
       }
-
-      ast_t* result = alias(adapted, opt);
-
-      if(result != adapted)
-        ast_free_unattached(adapted);
-
-      return result;
-    }
+      // fallthrough for literal-owned earlier fields
 
     default:
     {
@@ -135,7 +230,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(result != written)
         ast_free_unattached(written);
 
-      if(reads_outer_non_sendable(opt, def, result))
+      if((literal_field_for_decl(opt, def) == NULL) &&
+        reads_outer_non_sendable(opt, def, result))
         result = recover_outer_tag(result, capture);
 
       return result;
@@ -175,9 +271,15 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
     case TK_MATCH_CAPTURE:
       return def_before_use(opt, def, use_ast, name);
 
+    case TK_LAMBDACAPTURE:
+      return true;
+
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:
+      if(is_literal_field_def(def))
+        return def_before_use(opt, def, use_ast, name);
+
       if(opt->check.frame->def_arg != NULL)
       {
         ast_error(opt->check.errors, err_ast,
@@ -212,64 +314,186 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
 }
 
 
-// Process the given capture and create the AST for the corresponding field.
-// A capture value written in the lambda moves into the field.
-// Returns the create field AST in out_field, which must be freed by the caller,
-// or NULL if there is no field to create.
-// Returns false on error. members holds the fields made from the captures
-// before this one.
+bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_LAMBDACAPTURE);
+  AST_GET_CHILDREN(ast, id_node, type, value);
+  const char* name = ast_name(id_node);
+  bool is_dontcare = is_name_dontcare(name);
+  ast_t* captures = ast_parent(ast);
+  ast_t* lambda = ast_parent(captures);
+
+  ast_t* computed_type = NULL;
+  bool ok = true;
+
+  if(jumps_away_no_value(opt, value, "a lambda capture"))
+  {
+    ok = false;
+  }
+  else if(ast_id(value) == TK_NONE)
+  {
+    pony_assert(ast_id(type) == TK_NONE);
+
+    if(!is_dontcare)
+    {
+      sym_status_t status;
+      // Look up from `lambda` so we bypass `captures` while preserving
+      // `lambda`'s recorded status snapshot from refer_lambda.
+      ast_t* def = ast_get(lambda, name, &status);
+
+      if(def == NULL)
+      {
+        ast_error(opt->check.errors, id_node,
+          "cannot capture \"%s\", variable not defined", name);
+        refer_field_init_local_info(opt, captures, ast, name);
+        ok = false;
+      }
+      else if(!validate_capture_def(opt, id_node, ast, def, name, status))
+      {
+        ok = false;
+      }
+      else
+      {
+        computed_type = capture_type(opt, ast, def, ast);
+        if(is_typecheck_error(computed_type))
+          ok = false;
+      }
+    }
+  }
+  else if(ast_id(type) == TK_NONE)
+  {
+    if(is_typecheck_error(ast_type(value)))
+    {
+      ok = false;
+    }
+    else if(!coerce_literals(&value, NULL, opt))
+    {
+      ok = false;
+    }
+    else if(is_dontcare)
+    {
+      computed_type = ast_type(value);
+    }
+    else
+    {
+      // The type becomes a field's type in the lambda's object, where `this`
+      // is the lambda. A viewpoint of `this` in it means the enclosing method's
+      // receiver, so it takes that receiver's capability.
+      ast_t* r_type = viewpoint_this_as_receiver(ast_type(value), opt);
+      computed_type = alias(r_type, opt);
+
+      if(computed_type != r_type)
+        ast_free_unattached(r_type);
+
+      if(is_typecheck_error(computed_type))
+      {
+        ok = false;
+      }
+      else
+      {
+        // The field is in the literal's class, outside every iftype.
+        ast_t* written = typeparam_write_for_literal(opt, computed_type, ast);
+        ast_free_unattached(computed_type);
+
+        if(written == NULL)
+        {
+          capture_type_unwritable(opt, ast, ast_type(value));
+          ok = false;
+          computed_type = NULL;
+        }
+        else
+        {
+          computed_type = written;
+        }
+      }
+    }
+  }
+  else
+  {
+    if(is_typecheck_error(type))
+    {
+      ok = false;
+    }
+    else if(!is_dontcare && (opt->check.frame->iftype_body != NULL) &&
+      typeparam_names_enclosing_narrowing(type, ast))
+    {
+      ast_t* written = typeparam_write_literal_type(opt, type, ast, true);
+
+      if(written == NULL)
+      {
+        errorframe_t frame = NULL;
+        ast_error_frame(&frame, lambda,
+          "the literal's class is defined outside the enclosing iftype, and "
+          "there a type in the literal has a type argument outside its "
+          "constraint");
+        ast_error_frame(&frame, type, "this type names a type parameter that "
+          "the iftype narrows: %s", ast_print_type(type, opt->strtab));
+        errorframe_report(&frame, opt->check.errors);
+        ok = false;
+      }
+      else if(!coerce_literals(&value, written, opt))
+      {
+        ast_free_unattached(written);
+        ok = false;
+      }
+      else
+      {
+        computed_type = written;
+      }
+    }
+    else if(!coerce_literals(&value, type, opt))
+    {
+      ok = false;
+    }
+    else
+    {
+      computed_type = type;
+    }
+  }
+
+  if(!ok)
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+  else if(computed_type != NULL)
+    ast_settype(ast, computed_type);
+
+  // Partial-application lambdas leave captures unscoped.
+  if(ast_has_scope(captures) && !is_dontcare)
+  {
+    symtab_t* tab = ast_get_symtab(captures);
+
+    if(symtab_find(tab, name, NULL) == NULL)
+      symtab_add(tab, name, ast, SYM_DEFINED, opt->strtab);
+  }
+
+  return ok;
+}
+
+
+// Preserve `_ = expr` captures as dontcare TK_FVAR entries so expr_object
+// lowers them in declaration order and checks them for member shadowing.
 static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
-  ast_t* members, ast_t** out_field)
+  ast_t** out_field)
 {
   pony_assert(capture != NULL);
   pony_assert(out_field != NULL);
 
-  AST_GET_CHILDREN(capture, id_node, type, value);
+  AST_GET_CHILDREN(capture, id_node, explicit_type, value);
   const char* name = ast_name(id_node);
-
   bool is_dontcare = is_name_dontcare(name);
 
-  // There are 3 varieties of capture:
-  // x -> capture variable x, type from defn of x
-  // x = y -> capture expression y, type inferred from expression type
-  // x: T = y -> capture expression y, type T
+  if(is_dontcare && (ast_id(value) == TK_NONE))
+  {
+    *out_field = NULL;
+    return true;
+  }
 
-  // The two `= y` forms capture an arbitrary expression, which can't jump away
-  // with no value. (The bare `x` form has a TK_NONE value, which the helper
-  // ignores.)
-  if(jumps_away_no_value(opt, value, "a lambda capture"))
+  ast_t* cap_type = ast_type(capture);
+
+  if(is_typecheck_error(cap_type))
     return false;
 
   if(ast_id(value) == TK_NONE)
   {
-    // Variable capture
-    pony_assert(ast_id(type) == TK_NONE);
-
-    if(is_dontcare)
-    {
-      *out_field = NULL;
-      return true;
-    }
-
-    sym_status_t status;
-    ast_t* def = ast_get(capture, name, &status);
-
-    if(def == NULL)
-    {
-      ast_error(opt->check.errors, id_node,
-        "cannot capture \"%s\", variable not defined", name);
-      refer_field_init_local_info(opt, members, capture, name);
-      return false;
-    }
-
-    if(!validate_capture_def(opt, id_node, capture, def, name, status))
-      return false;
-
-    type = capture_type(opt, capture, def, capture);
-
-    if(is_typecheck_error(type))
-      return false;
-
     // The refer pass replaces the reference, so the status of 'this' at the
     // capture (refer_lambda_capture) goes on a sequence around it.
     // refer_object (pass/refer.c) checks the read against it and replaces the
@@ -285,90 +509,19 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
     }
 
     value = capture_rhs;
-  } else if(ast_id(type) == TK_NONE) {
-    // No type specified, use type of the captured expression
-    if(ast_type(value) == NULL)
-      return false;
-
-    // A literal must get its type from the value alone, as for a local.
-    if(!coerce_literals(&value, NULL, opt))
-      return false;
-
-    // The type becomes a field's type in the lambda's object, where `this`
-    // is the lambda. A viewpoint of `this` in it means the enclosing method's
-    // receiver, so it takes that receiver's capability.
-    // The lambda's constructor call still checks the value against it.
-    ast_t* r_type = viewpoint_this_as_receiver(ast_type(value), opt);
-    type = alias(r_type, opt);
-
-    if(type != r_type)
-      ast_free_unattached(r_type);
-
-    if(type == NULL)
-      return false;
-
-    // The field is in the literal's class, outside every iftype.
-    ast_t* written = typeparam_write_for_literal(opt, type, capture);
-    ast_free_unattached(type);
-
-    if(written == NULL)
-    {
-      capture_type_unwritable(opt, capture, ast_type(value));
-      return false;
-    }
-
-    type = written;
-  } else {
-    // Type given, infer literals
-    if(!coerce_literals(&value, type, opt))
-      return false;
-
-    // Check subtyping now if we're capturing into '_', since the field will be
-    // discarded.
-    if(is_dontcare)
-    {
-      ast_t* p_type = consume_type(type, TK_NONE, false, NULL, opt);
-      ast_t* v_type = ast_type(value);
-      errorframe_t info = NULL;
-      errorframe_t frame = NULL;
-
-      if(p_type == NULL)
-      {
-        ast_error_frame(&frame, type,
-          "invalid parameter type: %s",
-          ast_print_type(type, opt->strtab));
-        errorframe_append(&frame, &info);
-        errorframe_report(&frame, opt->check.errors);
-        ast_free_unattached(p_type);
-        return false;
-      }
-      else if(!is_subtype(v_type, p_type, &info, opt))
-      {
-        ast_error_frame(&frame, value, "argument not assignable to parameter");
-        ast_error_frame(&frame, value, "argument type is %s",
-                        ast_print_type(v_type, opt->strtab));
-        ast_error_frame(&frame, id_node, "parameter type requires %s",
-                        ast_print_type(p_type, opt->strtab));
-        errorframe_append(&frame, &info);
-        errorframe_report(&frame, opt->check.errors);
-        ast_free_unattached(p_type);
-        return false;
-      }
-
-      ast_free_unattached(p_type);
-    }
   }
 
-  if(is_typecheck_error(type))
-    return false;
+  ast_t* field_type;
 
   if(is_dontcare)
   {
-    *out_field = NULL;
-    return true;
+    field_type = (ast_id(explicit_type) != TK_NONE) ?
+      sanitise_type(explicit_type, opt) : ast_from(id_node, TK_NONE);
   }
-
-  type = sanitise_type(type, opt);
+  else
+  {
+    field_type = sanitise_type(cap_type, opt);
+  }
 
   // The sequence built for a capture with no value has no parent yet.
   if(ast_parent(value) != NULL)
@@ -377,12 +530,44 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
   BUILD(field, id_node,
     NODE(TK_FVAR,
       TREE(id_node)
-      TREE(type)
+      TREE(field_type)
       TREE(value)
       NONE));
 
   *out_field = field;
   return true;
+}
+
+
+typedef struct ast_rebind_pair_t
+{
+  ast_t* from;
+  ast_t* to;
+} ast_rebind_pair_t;
+
+
+static void rebind_ast_data_many(ast_t* ast, const ast_rebind_pair_t* pairs,
+  size_t count)
+{
+  if((ast == NULL) || (count == 0))
+    return;
+
+  ast_t* data = (ast_t*)ast_data(ast);
+
+  if(data != NULL)
+  {
+    for(size_t i = 0; i < count; i++)
+    {
+      if(data == pairs[i].from)
+      {
+        ast_setdata(ast, pairs[i].to);
+        break;
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    rebind_ast_data_many(child, pairs, count);
 }
 
 
@@ -509,7 +694,10 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       written_types = false;
   }
 
+  bool is_partial_app =
+    ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab);
   ast_t* annotation = ast_consumeannotation(ast);
+  strip_internal_annotation(&annotation, PARTIAL_APP_ANNOTATION, opt->strtab);
 
   // Try to find an antecedent type, and find possible lambda interfaces in it.
   ast_t* antecedent_owner = NULL;
@@ -689,21 +877,54 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   ast_t* last_member = NULL;
   bool failed = false;
 
+  ast_unscope(captures);
+
   if(bare)
     pony_assert(ast_id(captures) == TK_NONE);
+
+  size_t cap_count = (ast_id(captures) == TK_LAMBDACAPTURES) ?
+    ast_childcount(captures) : 0;
+  ast_rebind_pair_t* pairs = NULL;
+  size_t mapped = 0;
+
+  if(cap_count > 0)
+    pairs = (ast_rebind_pair_t*)ponyint_pool_alloc_size(
+      cap_count * sizeof(ast_rebind_pair_t));
 
   // Process captures
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
   {
     ast_t* field = NULL;
-    bool ok = make_capture_field(opt, p, members, &field);
+    bool ok = make_capture_field(opt, p, &field);
 
     if(field != NULL)
+    {
       ast_list_append(members, &last_member, field);
+
+      if(pairs != NULL)
+      {
+        pairs[mapped].from = p;
+        pairs[mapped].to = field;
+        mapped++;
+      }
+    }
     else if(!ok)
+    {
       // An error occurred, just keep going to potentially find more errors
       failed = true;
+    }
   }
+
+  // Remap ast_data references from earlier TK_LAMBDACAPTURE nodes to their
+  // newly created TK_FVAR fields before ast_replace frees the TK_LAMBDA.
+  if(mapped > 1)
+  {
+    for(size_t i = 1; i < mapped; i++)
+      rebind_ast_data_many(ast_childidx(pairs[i].to, 2), pairs, i);
+  }
+
+  if(pairs != NULL)
+    ponyint_pool_free_size(cap_count * sizeof(ast_rebind_pair_t), pairs);
 
   if(failed)
   {
@@ -724,9 +945,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   if(ast_id(name) == TK_ID)
     fn_name = ast_name(name);
 
-  // The body's nodes can refer to each other, such as a reference to a
-  // narrowing that an iftype in the body declares. Copy it so those refer to
-  // the copy's nodes; the lambda and its body are freed below.
+  // Copy params and body as closed subtrees so internal references (default
+  // argument locals, iftype narrowings) stay paired after the lambda is freed.
+  ast_t* params_copy = ast_dup_closed(params);
   ast_t* body_copy = ast_dup_closed(body);
 
   // Make the apply function
@@ -736,7 +957,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       TREE(receiver_cap)
       ID(fn_name)
       TREE(t_params)
-      TREE(params)
+      TREE(params_copy)
       TREE(ret_type)
       NONE
       TREE(raises)
@@ -799,6 +1020,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   if(written_types)
     ast_add_internal_annotation(*astp, TYPED_LAMBDA_ANNOTATION, opt->strtab);
 
+  if(is_partial_app)
+    ast_add_internal_annotation(*astp, PARTIAL_APP_ANNOTATION, opt->strtab);
+
   ast_add_internal_annotation(*astp, LAMBDA_OBJECT_ANNOTATION, opt->strtab);
 
   // Catch up passes
@@ -810,18 +1034,11 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 
 
 // inits holds the literal's field initialisers, which have already moved into
-// the arguments of its constructor call.
-static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
-  ast_t* ast, ast_t* captures, ast_t** last_capture)
+// the lowered field-binding sequence or the arguments of its constructor call.
+static bool capture_by_name(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+  ast_t* ast, const char* name, ast_t* captures, ast_t** last_capture)
 {
-  const char* name = ast_name(ast_child(ast));
-
   if(is_name_dontcare(name))
-    return true;
-
-  // A pre-bound definition may not be in local scope.
-  ast_t* bound = (ast_t*)ast_data(ast);
-  if((bound != NULL) && is_written_binding(bound))
     return true;
 
   ast_t* refdef = ast_get(ast, name, NULL);
@@ -874,6 +1091,19 @@ static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
 }
 
 
+static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+  ast_t* ast, ast_t* captures, ast_t** last_capture)
+{
+  // A pre-bound definition may not be in local scope.
+  ast_t* bound = (ast_t*)ast_data(ast);
+  if((bound != NULL) && is_written_binding(bound))
+    return true;
+
+  return capture_by_name(opt, ctx, inits, ast, ast_name(ast_child(ast)),
+    captures, last_capture);
+}
+
+
 static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
   ast_t* ast, ast_t* capture, ast_t** last_capture)
 {
@@ -888,7 +1118,62 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
     // Try to capture references.
     if(!capture_from_reference(opt, ctx, inits, ast, capture, last_capture))
       ok = false;
-  } else {
+  }
+  else if(ast_id(ast) == TK_LAMBDA)
+  {
+    // Process nested lambda captures sequentially with a transient scope so
+    // references to earlier captures of the inner lambda are not captured
+    // from the outer context.
+    ast_t* cap_list = ast_childidx(ast, 4);
+    bool scoped = false;
+
+    if((ast_id(cap_list) == TK_LAMBDACAPTURES) && !ast_has_scope(cap_list))
+    {
+      ast_scope(cap_list);
+      scoped = true;
+    }
+
+    for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
+    {
+      if(p == cap_list)
+      {
+        for(ast_t* c = ast_child(cap_list); c != NULL; c = ast_sibling(c))
+        {
+          ast_t* val = ast_childidx(c, 2);
+          const char* cname = ast_name(ast_child(c));
+
+          if(ast_id(val) == TK_NONE)
+          {
+            if(!capture_by_name(opt, ctx, inits, c, cname, capture,
+              last_capture))
+              ok = false;
+          }
+          else if(!capture_from_expr(opt, ctx, inits, val, capture,
+            last_capture))
+          {
+            ok = false;
+          }
+
+          if(scoped && !is_name_dontcare(cname))
+          {
+            symtab_t* tab = ast_get_symtab(cap_list);
+
+            if(symtab_find(tab, cname, NULL) == NULL)
+              symtab_add(tab, cname, c, SYM_DEFINED, opt->strtab);
+          }
+        }
+      }
+      else if(!capture_from_expr(opt, ctx, inits, p, capture, last_capture))
+      {
+        ok = false;
+      }
+    }
+
+    if(scoped)
+      ast_unscope(cap_list);
+  }
+  else
+  {
     // Proceed down through all child ASTs.
     for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
     {
@@ -964,22 +1249,42 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
 }
 
 
-// Returns the argument of the literal's constructor call that holds the
-// field's initialiser.
-static ast_t* add_field_to_object(pass_opt_t* opt, ast_t* field,
-  ast_t* class_members, ast_t* create_params, ast_t* create_body,
-  ast_t* call_args)
+static ast_t* add_field_param_to_object(pass_opt_t* opt, ast_t* field,
+  ast_t* assign_from, ast_t* arg, ast_t* class_members, ast_t* create_params,
+  ast_t* create_body, ast_t* call_args, ast_t** out_class_field)
 {
-  AST_GET_CHILDREN(field, id, type, init);
-  ast_t* p_id = ast_from_string(id, module_hygienic_id(&opt->check, opt), opt->strtab);
+  AST_GET_CHILDREN(field, id, type);
+  ast_t* p_id = ast_from_string(id, module_hygienic_id(&opt->check, opt),
+    opt->strtab);
 
-  // The param is: $0: type
   BUILD(param, field,
     NODE(TK_PARAM,
       TREE(p_id)
       TREE(type)
       NONE));
 
+  BUILD(assign, assign_from,
+    NODE(TK_ASSIGN,
+      NODE(TK_REFERENCE, TREE(id))
+      NODE(TK_CONSUME, NODE(TK_NONE) NODE(TK_REFERENCE, TREE(p_id)))));
+
+  ast_t* class_field = ast_add(class_members, field);
+  if(out_class_field != NULL)
+    *out_class_field = class_field;
+  ast_append(create_params, param);
+  ast_append(create_body, assign);
+  ast_append(call_args, arg);
+  return arg;
+}
+
+
+// Returns the argument of the literal's constructor call that holds the
+// field's initialiser.
+static ast_t* add_field_to_object(pass_opt_t* opt, ast_t* field,
+  ast_t* class_members, ast_t* create_params, ast_t* create_body,
+  ast_t* call_args)
+{
+  ast_t* init = ast_childidx(field, 2);
   ast_take(init);
 
   // Reuse the initialiser's scope seq when it has one.
@@ -993,17 +1298,8 @@ static ast_t* add_field_to_object(pass_opt_t* opt, ast_t* field,
     arg = seq;
   }
 
-  // The body of create contains: id = consume $0
-  BUILD(assign, init,
-    NODE(TK_ASSIGN,
-      NODE(TK_REFERENCE, TREE(id))
-      NODE(TK_CONSUME, NODE(TK_NONE) NODE(TK_REFERENCE, TREE(p_id)))));
-
-  ast_add(class_members, field);
-  ast_append(create_params, param);
-  ast_append(create_body, assign);
-  ast_append(call_args, arg);
-  return arg;
+  return add_field_param_to_object(opt, field, init, arg, class_members,
+    create_params, create_body, call_args, NULL);
 }
 
 
@@ -1645,6 +1941,9 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
     case TK_FLET:
     case TK_EMBED:
     {
+      if(is_name_dontcare(ast_name(ast_child(ast))))
+        return true;
+
       ast_t* type = ast_childidx(ast, 1);
       return write_literal_text(opt, &type, literal, true);
     }
@@ -1652,6 +1951,133 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
     default:
       return write_literal_text_children(opt, ast, literal, top);
   }
+}
+
+typedef struct lowered_field_t
+{
+  ast_t* field;
+  ast_t* class_field;
+  ast_t* init;
+  ast_t* src_type;
+  ast_t* local_decl;
+  const char* name;
+  token_id kind;
+  bool is_dontcare;
+} lowered_field_t;
+
+static ast_t* lower_literal_fields(pass_opt_t* opt, ast_t* ast,
+  lowered_field_t* fields, size_t field_count, ast_t* call)
+{
+  BUILD(root_seq, ast, NODE(TK_SEQ, AST_SCOPE));
+  ast_add_internal_annotation(root_seq, LITERAL_FIELDS_ANNOTATION,
+    opt->strtab);
+  ast_t* cur_seq = root_seq;
+
+  for(size_t k = 0; k < field_count; k++)
+  {
+    lowered_field_t* lf = &fields[k];
+
+    if(lf->is_dontcare)
+    {
+      if(lf->src_type != NULL)
+      {
+        ast_t* field_id = ast_child(lf->field);
+        BUILD(let_dc, lf->field,
+          NODE(TK_LET,
+            TREE(ast_from_string(field_id, "_", opt->strtab))
+            TREE(lf->src_type)));
+        BUILD(assign, lf->init,
+          NODE(TK_ASSIGN, TREE(let_dc) TREE(lf->init)));
+        ast_append(cur_seq, assign);
+      }
+      else
+      {
+        ast_append(cur_seq, lf->init);
+      }
+      continue;
+    }
+
+    const char* tmp_name = module_hygienic_id(&opt->check, opt);
+    ast_t* tmp_type = (lf->src_type != NULL) ?
+      lf->src_type : ast_from(lf->field, TK_NONE);
+
+    BUILD(tmp_let, lf->field,
+      NODE(TK_LET, ID(tmp_name) TREE(tmp_type)));
+    ast_add_internal_annotation(tmp_let, LITERAL_FIELD_BINDING_ANNOTATION,
+      opt->strtab);
+    BUILD(assign_tmp, lf->init,
+      NODE(TK_ASSIGN,
+        TREE(tmp_let)
+        TREE(lf->init)));
+    ast_append(cur_seq, assign_tmp);
+
+    BUILD(next_seq, lf->field, NODE(TK_SEQ, AST_SCOPE));
+    ast_add_internal_annotation(next_seq, LITERAL_FIELDS_ANNOTATION,
+      opt->strtab);
+
+    // Leave the declared type as NONE so expr_assign_literal_field_type copies
+    // tmp_let's exact type without infer_locals simplifying intersection types.
+    ast_t* field_id = ast_child(lf->field);
+    token_id local_tok = (lf->kind == TK_FVAR) ? TK_VAR : TK_LET;
+    BUILD(local_decl, lf->field,
+      NODE(local_tok,
+        TREE(ast_from_string(field_id, lf->name, opt->strtab))
+        NONE));
+    ast_add_internal_annotation(local_decl, LITERAL_FIELD_BINDING_ANNOTATION,
+      opt->strtab);
+    // `ast_data(local_decl)` stores the canonical `TK_FLET`/`TK_FVAR`/
+    // `TK_EMBED` on the anonymous class; read by `AST.literal_field_def` in
+    // `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony` (dropping it
+    // causes `AST.literal_field_def` to return None).
+    ast_setdata(local_decl, lf->class_field);
+
+    // The identifier was already validated by check_id_field; skip
+    // syntax_local so private field names starting with '_' are accepted.
+    ast_pass_record(local_decl, PASS_SYNTAX);
+
+    bool installed = ast_set(next_seq, lf->name, local_decl,
+      SYM_UNDEFINED, true, opt->strtab);
+    pony_assert(installed);
+    (void)installed;
+
+    lf->local_decl = local_decl;
+
+    BUILD(assign_field, lf->init,
+      NODE(TK_ASSIGN,
+        TREE(local_decl)
+        NODE(TK_CONSUME, NODE(TK_NONE) NODE(TK_REFERENCE, ID(tmp_name)))));
+    ast_add_internal_annotation(assign_field,
+      LITERAL_FIELD_BINDING_ANNOTATION, opt->strtab);
+    ast_append(next_seq, assign_field);
+    ast_append(cur_seq, next_seq);
+    cur_seq = next_seq;
+  }
+
+  ast_append(cur_seq, call);
+
+  if(field_count > 1)
+  {
+    ast_rebind_pair_t* pairs = (ast_rebind_pair_t*)ponyint_pool_alloc_size(
+      field_count * sizeof(ast_rebind_pair_t));
+    size_t pair_count = 0;
+
+    for(size_t i = 0; i < field_count; i++)
+    {
+      if(pair_count > 0)
+        rebind_ast_data_many(fields[i].init, pairs, pair_count);
+
+      if(fields[i].local_decl != NULL)
+      {
+        pairs[pair_count].from = fields[i].field;
+        pairs[pair_count].to = fields[i].local_decl;
+        pair_count++;
+      }
+    }
+
+    ponyint_pool_free_size(field_count * sizeof(ast_rebind_pair_t), pairs);
+  }
+
+  return root_seq;
 }
 
 bool expr_object(pass_opt_t* opt, ast_t** astp)
@@ -1669,7 +2095,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_clearflag(provides, AST_FLAG_PRESERVE);
   ast_clearflag(members, AST_FLAG_PRESERVE);
 
+  bool is_partial_app =
+    ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab);
   ast_t* annotation = ast_consumeannotation(ast);
+  strip_internal_annotation(&annotation, PARTIAL_APP_ANNOTATION, opt->strtab);
 
   // The anonymous type goes in the file where the literal is written, so the
   // names in its text resolve there, and takes its name from that module.
@@ -1738,6 +2167,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     (!write_literal_text(opt, &provides, ast, true) ||
       !write_literal_text(opt, &members, ast, true)))
   {
+    ast_free_unattached(annotation);
     ast_free_unattached(t_params);
     ast_free_unattached(t_args);
     return false;
@@ -1811,6 +2241,25 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   if(opt->mutate)
     ast_setflag(call, AST_FLAG_OBJECT_LITERAL);
 
+  size_t field_cap = 0;
+
+  if(!is_partial_app)
+  {
+    for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+    {
+      token_id mid = ast_id(m);
+      if((mid == TK_FVAR) || (mid == TK_FLET) || (mid == TK_EMBED))
+        field_cap++;
+    }
+  }
+
+  lowered_field_t* fields = NULL;
+  size_t field_count = 0;
+
+  if(field_cap > 0)
+    fields = (lowered_field_t*)ponyint_pool_alloc_size(
+      field_cap * sizeof(lowered_field_t));
+
   bool has_fields = false;
   bool has_behaviours = false;
   uint16_t exclusions = opt->mutate ? ast_mutation_exclusions(ast) : 0;
@@ -1823,10 +2272,61 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       case TK_FLET:
       case TK_EMBED:
       {
-        add_field_to_object(opt, member, class_members, create_params,
-          create_body, call_args);
+        if(is_partial_app)
+        {
+          add_field_to_object(opt, member, class_members, create_params,
+            create_body, call_args);
+          has_fields = true;
+          break;
+        }
 
-        has_fields = true;
+        AST_GET_CHILDREN(member, id, type, init);
+        const char* fname = ast_name(id);
+        bool is_dontcare = is_name_dontcare(fname);
+
+        ast_take(init);
+
+        // Drop an empty FIELD_INIT_ANNOTATION wrapper after refer has run;
+        // non-empty wrappers remain for completeness_field_init and error info.
+        if(ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab) &&
+          (symtab_size(ast_get_symtab(init)) == 0))
+        {
+          ast_t* inner = ast_take(ast_child(init));
+          ast_free_unattached(init);
+          init = inner;
+        }
+
+        if(ast_id(init) != TK_SEQ)
+        {
+          BUILD(seq, init, NODE(TK_SEQ, TREE(init)));
+          init = seq;
+        }
+
+        lowered_field_t* lf = &fields[field_count++];
+        lf->field = member;
+        lf->class_field = NULL;
+        lf->init = init;
+        lf->src_type = (ast_id(type) != TK_NONE) ? ast_dup(type) : NULL;
+        lf->local_decl = NULL;
+        lf->name = fname;
+        lf->kind = ast_id(member);
+        lf->is_dontcare = is_dontcare;
+
+        if(!is_dontcare)
+        {
+          BUILD(arg, member,
+            NODE(TK_SEQ,
+              NODE(TK_CONSUME,
+                NODE(TK_NONE)
+                NODE(TK_REFERENCE, ID(fname)))));
+          ast_add_internal_annotation(arg, LITERAL_FIELD_BINDING_ANNOTATION,
+            opt->strtab);
+
+          add_field_param_to_object(opt, member, init, arg, class_members,
+            create_params, create_body, call_args, &lf->class_field);
+          has_fields = true;
+        }
+
         break;
       }
 
@@ -1859,6 +2359,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     member = ast_sibling(member);
   }
 
+  ast_t* replacement = (field_count > 0) ?
+    lower_literal_fields(opt, ast, fields, field_count, call) : call;
+
   // Add the create function at the end.
   ast_append(class_members, create);
 
@@ -1868,13 +2371,15 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   // Turn any free variables into fields.
   ast_t* captures = ast_from(ast, TK_MEMBERS);
   ast_t* last_capture = NULL;
+  ast_t* inits_root = (field_count > 0) ? replacement : call_args;
 
-  if(!capture_from_type(opt, *astp, call_args, &def, captures,
+  if(!capture_from_type(opt, *astp, inits_root, &def, captures,
     &last_capture))
   {
     ast_free_unattached(captures);
-    ast_free_unattached(call);
-    return false;
+    ast_free_unattached(replacement);
+    ok = false;
+    goto cleanup;
   }
 
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
@@ -1946,7 +2451,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   // Catch up provides before catching up the entire type.
   if(!catch_up_provides(opt, provides))
-    return false;
+  {
+    ast_free_unattached(replacement);
+    ok = false;
+    goto cleanup;
+  }
 
   // A class made while a default argument is checked is checked when that
   // check has finished.
@@ -1954,27 +2463,39 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   if(defer)
     program_defer_class(def);
 
-  // Replace object..end with $0.create(...) and bring the call through
-  // PASS_REFER before type-checking the anonymous type; the call's PASS_EXPR
-  // waits until the anonymous type is checked.
-  ast_replace(astp, call);
+  // def's check requires replacement past PASS_REFER; replacement's PASS_EXPR
+  // waits until def is checked.
+  ast_replace(astp, replacement);
 
-  if(ast_visit(astp, pass_syntax, NULL, opt, PASS_SYNTAX) != AST_OK)
-    return false;
+  if((ast_visit(astp, pass_syntax, NULL, opt, PASS_SYNTAX) != AST_OK) ||
+    !ast_passes_subtree(astp, opt, PASS_REFER) ||
+    !ast_passes_type(&def, opt, defer ? PASS_REFER : PASS_EXPR))
+  {
+    ok = false;
+    goto cleanup;
+  }
 
-  if(!ast_passes_subtree(astp, opt, PASS_REFER))
-    return false;
+  // Check initialiser locals against def's full member table, now that
+  // capture_from_type and PASS_TRAITS have populated implicit captures,
+  // inherited methods, and primitive eq/ne.
+  if(!is_partial_app)
+  {
+    for(size_t k = 0; k < field_count; k++)
+    {
+      if(!check_entity_shadowing(fields[k].init, def, opt))
+        ok = false;
+    }
+  }
 
-  // Type check the anonymous type, or, if it waits for a default argument's
-  // check, bring it to the refer pass so the call to it can be checked now.
-  if(!ast_passes_type(&def, opt, defer ? PASS_REFER : PASS_EXPR))
-    return false;
-
-  // Finish processing the replacement call through the expression pass, now
+  // Finish processing the replacement through the expression pass, now
   // that the anonymous type is type-checked, or brought to the refer pass
   // when its check waits for a default argument's.
   if(!ast_passes_subtree(astp, opt, PASS_EXPR))
-    return false;
+    ok = false;
+
+cleanup:
+  if(fields != NULL)
+    ponyint_pool_free_size(field_cap * sizeof(lowered_field_t), fields);
 
   return ok;
 }

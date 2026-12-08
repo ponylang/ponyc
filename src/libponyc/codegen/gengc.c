@@ -100,7 +100,7 @@ static bool borrowed_pointer(compile_t* c, ast_t* expr)
     strcmp(ast_name(ast_childidx(ctor, 1)), "copy_cstring") == 0;
 }
 
-static bool local_only_borrowed(compile_t* c, const char* name);
+static bool local_only_borrowed(compile_t* c, const char* name, ast_t* decl);
 
 static bool borrowed_result(compile_t* c, ast_t* expr)
 {
@@ -111,7 +111,7 @@ static bool borrowed_result(compile_t* c, ast_t* expr)
     return false;
   ast_t* left = ast_child(parent);
   return ast_id(left) == TK_LET &&
-    local_only_borrowed(c, ast_name(ast_child(left)));
+    local_only_borrowed(c, ast_name(ast_child(left)), left);
 }
 
 void gengc_pointer_result(compile_t* c, ast_t* expr, LLVMValueRef value)
@@ -151,7 +151,7 @@ static bool contains_local_in_scope(compile_t* c, ast_t* ast)
     case TK_VAR:
     case TK_MATCH_CAPTURE:
       return c == NULL ||
-        codegen_getlocal_declared(c, ast_name(ast_child(ast)), ast) != NULL;
+        codegen_getlocal(c, ast_name(ast_child(ast)), ast) != NULL;
     default: {}
   }
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
@@ -170,6 +170,7 @@ static bool contains_local(ast_t* ast)
 typedef struct gc_use_t
 {
   const char* name;
+  ast_t* decl;
   size_t last_mention;
   size_t first_consume;
   bool may_escape;
@@ -194,9 +195,16 @@ typedef struct root_site_t
   size_t statement;
 } root_site_t;
 
-static bool same_name(void* a, void* b)
+static size_t use_hash(const char* name, ast_t* decl)
 {
-  return ((const gc_use_t*)a)->name == ((const gc_use_t*)b)->name;
+  return ponyint_hash_ptr(name) ^ ponyint_hash_ptr(decl);
+}
+
+static bool same_use(void* a, void* b)
+{
+  const gc_use_t* ua = (const gc_use_t*)a;
+  const gc_use_t* ub = (const gc_use_t*)b;
+  return (ua->name == ub->name) && (ua->decl == ub->decl);
 }
 
 static void free_use(void* p)
@@ -247,37 +255,45 @@ static gc_statement_t* index_statement(root_site_t site, ast_t* ast,
 static bool record_uses(compile_t* c, root_site_t site, ast_t* ast)
 {
   const char* name = NULL;
+  ast_t* decl = NULL;
   bool consume = ast_id(ast) == TK_CONSUME;
   ast_t* ref = consume ? ast_childidx(ast, 1) : ast;
   switch(ast_id(ref))
   {
-    case TK_THIS: name = c->str_this; break;
-    case TK_ID:
-      if(!consume)
-        name = ast_name(ref);
-      break;
-    case TK_LETREF:
-      name = ast_name(ast_child(ref));
+    case TK_THIS:
+      name = c->str_this;
       break;
     case TK_PARAMREF:
+      name = ast_name(ast_child(ref));
+      break;
+    case TK_LETREF:
     case TK_VARREF:
-      if(consume)
+      name = ast_name(ast_child(ref));
+      decl = (ast_t*)ast_data(ref);
+      break;
+    case TK_LET:
+    case TK_VAR:
+    case TK_MATCH_CAPTURE:
+      if(!consume)
+      {
         name = ast_name(ast_child(ref));
+        decl = ref;
+      }
       break;
     default: {}
   }
   if(name != NULL)
   {
-    gc_use_t key = {name, site.statement, SIZE_MAX, false};
+    gc_use_t key = {name, decl, site.statement, SIZE_MAX, false};
     size_t index = HASHMAP_UNKNOWN;
-    size_t hash = ponyint_hash_ptr(name);
+    size_t hash = use_hash(name, decl);
     gc_use_t* use = (gc_use_t*)ponyint_hashmap_get(&site.liveness->uses, &key,
-      hash, same_name, &index);
+      hash, same_use, &index);
     if(use == NULL)
     {
       use = POOL_ALLOC(gc_use_t);
       *use = key;
-      ponyint_hashmap_putindex(&site.liveness->uses, use, hash, same_name,
+      ponyint_hashmap_putindex(&site.liveness->uses, use, hash, same_use,
         index);
     }
     use->last_mention = site.statement;
@@ -329,17 +345,17 @@ static gc_liveness_t* method_liveness(compile_t* c, compile_frame_t* f)
   return f->gc_liveness;
 }
 
-static gc_use_t* get_use(gc_liveness_t* live, const char* name)
+static gc_use_t* get_use(gc_liveness_t* live, const char* name, ast_t* decl)
 {
-  gc_use_t key = {name, 0, 0, false};
+  gc_use_t key = {name, decl, 0, 0, false};
   size_t index = HASHMAP_UNKNOWN;
   return (gc_use_t*)ponyint_hashmap_get(&live->uses, &key,
-    ponyint_hash_ptr(name), same_name, &index);
+    use_hash(name, decl), same_use, &index);
 }
 
-static bool local_only_borrowed(compile_t* c, const char* name)
+static bool local_only_borrowed(compile_t* c, const char* name, ast_t* decl)
 {
-  gc_use_t* use = get_use(method_liveness(c, c->frame->function), name);
+  gc_use_t* use = get_use(method_liveness(c, c->frame->function), name, decl);
   return use == NULL || !use->may_escape;
 }
 
@@ -432,8 +448,8 @@ static bool add_root(compile_t* c, root_site_t position, const char* name,
   bool eligible = need != ROOT_UNTRACEABLE;
   if(need == ROOT_NEEDED)
   {
-    gc_use_t* use = get_use(position.liveness, name);
-    LLVMValueRef slot = codegen_getlocal_declared(c, name, decl);
+    gc_use_t* use = get_use(position.liveness, name, decl);
+    LLVMValueRef slot = codegen_getlocal(c, name, decl);
     eligible = slot != NULL &&
       (use == NULL || use->first_consume > position.statement);
     if(eligible && use != NULL && use->last_mention >= position.statement)

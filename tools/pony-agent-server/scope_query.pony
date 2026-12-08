@@ -123,7 +123,12 @@ primitive ScopeQuery
 
   fun _classify(def: AST box): String val =>
     match def.id()
-    | TokenIds.tk_let() | TokenIds.tk_var() => "local"
+    | TokenIds.tk_let() | TokenIds.tk_var() =>
+      if def.literal_field_def() isnt None then
+        "field"
+      else
+        "local"
+      end
     | TokenIds.tk_flet() | TokenIds.tk_fvar()
     | TokenIds.tk_embed() => "field"
     | TokenIds.tk_param() => "parameter"
@@ -177,12 +182,16 @@ primitive ScopeQuery
   =>
     if not in_recover then return (true, None) end
 
-    if kind == "field" then
+    let is_literal_field = def.literal_field_def() isnt None
+
+    if (kind == "field") and (not is_literal_field) then
       return (false, "this is tag in recover block")
     end
 
     // Only value bindings need the sendability check
-    if (kind != "local") and (kind != "parameter") then
+    if (kind != "local") and (kind != "parameter") and
+      (not is_literal_field)
+    then
       return (true, None)
     end
 
