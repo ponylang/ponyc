@@ -550,33 +550,49 @@ LLVMValueRef gen_recover(compile_t* c, ast_t* ast)
   return ret;
 }
 
-// The error target outside `try_ast`, a try or with block: an error in its then
-// clause goes there, not to the try's own else block.
-static LLVMBasicBlockRef error_target_outside(compile_t* c, ast_t* try_ast)
+// The frame that encloses `try_ast`, a try or with block: the frame before the
+// one codegen_pushtry pushed for it.
+static compile_frame_t* frame_outside(compile_t* c, ast_t* try_ast)
 {
   for(compile_frame_t* f = c->frame; f != NULL; f = f->prev)
   {
     if(f->try_ast == try_ast)
-      return f->prev->error_target;
+      return f->prev;
   }
 
   pony_assert(0);
-  return c->frame->error_target;
+  return c->frame;
 }
 
 // Generate a try's then clause or a with block's dispose clause where a jump
-// leaves `try_ast`, with the error target outside it.
+// leaves `try_ast`. Its errors and jumps go where they would from the clause's
+// own place: an error to the target outside the try, not to the try's else
+// block, and a break or continue to the loop around the try, not the loop
+// around the jump.
 static void gen_clause_outside(compile_t* c, ast_t* try_ast, ast_t* clause)
 {
-  LLVMBasicBlockRef error_target = c->frame->error_target;
-  c->frame->error_target = error_target_outside(c, try_ast);
+  compile_frame_t* frame = c->frame;
+  compile_frame_t* outside = frame_outside(c, try_ast);
+  LLVMBasicBlockRef error_target = frame->error_target;
+  LLVMBasicBlockRef break_target = frame->break_target;
+  LLVMBasicBlockRef break_novalue_target = frame->break_novalue_target;
+  LLVMBasicBlockRef continue_target = frame->continue_target;
+
+  frame->error_target = outside->error_target;
+  frame->break_target = outside->break_target;
+  frame->break_novalue_target = outside->break_novalue_target;
+  frame->continue_target = outside->continue_target;
   gen_expr(c, clause);
-  c->frame->error_target = error_target;
+  frame->error_target = error_target;
+  frame->break_target = break_target;
+  frame->break_novalue_target = break_novalue_target;
+  frame->continue_target = continue_target;
 }
 
 // Generate the then and dispose clauses that the jump `ast` runs on its way to
-// its target.
-static void gen_then_clauses(compile_t* c, ast_t* ast)
+// its target. Returns false if a clause leaves no block to continue in; a jump
+// in the clause has then taken the place of `ast`.
+static bool gen_then_clauses(compile_t* c, ast_t* ast)
 {
   pony_assert(ast != NULL);
 
@@ -587,7 +603,12 @@ static void gen_then_clauses(compile_t* c, ast_t* ast)
       gen_clause_outside(c, block, ast_childidx(block, 1));
     else
       gen_clause_outside(c, block, ast_childidx(block, 2));
+
+    if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) != NULL)
+      return false;
   }
+
+  return true;
 }
 
 LLVMValueRef gen_break(compile_t* c, ast_t* ast)
@@ -628,7 +649,8 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
       return NULL;
   }
 
-  gen_then_clauses(c, ast);
+  if(!gen_then_clauses(c, ast))
+    return GEN_NOVALUE;
 
   // Add break value to the post block phi node.
   if(needed)
@@ -648,7 +670,8 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
 
 LLVMValueRef gen_continue(compile_t* c, ast_t* ast)
 {
-  gen_then_clauses(c, ast);
+  if(!gen_then_clauses(c, ast))
+    return GEN_NOVALUE;
 
   // Jump to the continue target.
   codegen_scope_lifetime_end(c);
@@ -664,7 +687,8 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
   ast_t* expr = ast_child(ast);
   LLVMValueRef value = gen_expr(c, expr);
 
-  gen_then_clauses(c, ast);
+  if(!gen_then_clauses(c, ast))
+    return GEN_NOVALUE;
 
   LLVMTypeRef f_type = LLVMGlobalGetValueType(codegen_fun(c));
   LLVMTypeRef r_type = LLVMGetReturnType(f_type);
