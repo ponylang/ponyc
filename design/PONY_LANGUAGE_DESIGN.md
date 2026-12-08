@@ -529,7 +529,7 @@ actor AsyncLogger is Logger
 
 #### Tuple elements keep their own subtyping rules
 
-A tuple has no reference capability of its own. Pony forbids applying a capability to a type alias whose expanded body is a top-level tuple (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)). Sendability and aliasing apply elementwise.
+A tuple has no reference capability of its own. Pony forbids applying a capability to a type alias whose expanded body is a top-level tuple (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)). Sendability (see [A type is sendable when its capability prevents data races across actors](#a-type-is-sendable-when-its-capability-prevents-data-races-across-actors)) and aliasing apply elementwise.
 
 A tuple is a subtype of another tuple when both have the same arity and each element is a subtype of the corresponding element. A tuple is a subtype of an empty interface (such as `Any` with a given capability and ephemeral modifier) if and only if every element of the tuple is a subtype of that interface with the same capability and ephemeral modifier. Likewise, a tuple satisfies an empty-interface constraint (in a type parameter or `iftype` condition) with a capability or capability set (such as `Any val`, `Any #read`, `Any #send`, `Any #share`, `Any #alias`, or `Any #any`) if and only if every element satisfies that constraint. Both empty-interface rules apply recursively to nested tuples. Because a `struct`, a bare type, a `\nosupertype\` type, and an unconstrained type parameter are not subtypes of `Any` on their own, a tuple holding one is not either.
 
@@ -1142,6 +1142,22 @@ The `\noalloc\` annotation applies only to `fun`, `be`, and `new` declarations. 
 - **Non-concrete receivers**: Inside a `\noalloc\` method, a call (including a `.>` chain) whose receiver's static type does not identify a single concrete type is valid only if the method resolved on that static type is a `\noalloc\` `fun`. For a union receiver, every member's method must be a `\noalloc\` `fun`. Because interfaces cannot declare or inherit `\noalloc\` methods (see [Interfaces and traits](#interfaces-and-traits)), Pony rejects calls through interface receivers inside `\noalloc\` methods.
 - **Verification**: Before code generation in every build, Pony checks annotation placement, interface restrictions, subtyping (see [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones)), direct FFI calls, direct bare-lambda calls, and non-concrete receiver calls. Whole-program checks run only in optimised release builds, after optimisations that place non-escaping local objects on the stack; non-optimised builds skip them. Whole-program checks inspect every reachable `\noalloc\` method (even if inlined into every caller) and skip unreachable ones. They reject heap allocation, actor creation, message sends, bare-lambda calls, unverified FFI calls, and dynamic-dispatch calls not resolved to allocation-free targets, whether directly in the method or in a called method.
 
+### Capabilities and isolation
+
+#### A type is sendable when its capability prevents data races across actors
+
+A type is sendable when its capability is `iso`, `val`, `tag`, `#send`, or `#share`. A tuple is sendable if and only if every element is sendable, and a union or intersection is sendable if and only if every member is sendable. A viewpoint-adapted type (`L->R`) is sendable if and only if every concrete instantiation of its adapted capability is defined and sendable.
+
+### Actors and behaviours
+
+#### Only sendable values can cross actor boundaries
+
+An actor's default capability is `tag`. Every actor constructor returns `tag`. Inside an actor's constructor and behaviours, `this` has `ref` capability. Actor constructors and behaviours require sendable parameters (see [A type is sendable when its capability prevents data races across actors](#a-type-is-sendable-when-its-capability-prevents-data-races-across-actors)).
+
+#### Each actor runs one message at a time in the order received
+
+Calling an actor constructor or behaviour enqueues a message and returns immediately (the `tag` reference for a constructor, `None` for a behaviour). Each actor runs one message at a time in the order received, without interleaving. Because calling an actor constructor enqueues the creation message before returning the actor reference, every actor finishes construction before running any behaviour message it receives. By contrast, actor `fun` methods run synchronously in the caller without enqueuing a message or requiring sendable parameters.
+
 ## Implications
 
 An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
@@ -1717,7 +1733,7 @@ Every `be` has receiver capability `tag`, returns `None`, is non-partial, and is
 
 On a polymorphic receiver (trait, interface, union, intersection, or type parameter), Pony runs the method synchronously when the runtime type implements a `fun` and sends an asynchronous message when the runtime type implements a `be`. Call-site signature checks still use the receiver's static method signature.
 
-This follows from [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other), [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), [A call is typed by the receiver's static type](#a-call-is-typed-by-the-receivers-static-type), [Pony synthesizes an order-independent signature for method calls on unions and intersections](#pony-synthesizes-an-order-independent-signature-for-method-calls-on-unions-and-intersections), [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not), and [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written). A `be` widens any receiver capability to `tag` and omits `?`, so it satisfies a non-bare `fun` returning `None` or a supertype of `None`. Conversely, a non-partial, non-bare `fun tag` returning `None` matches every requirement of a `be`. Dispatching synchronously or asynchronously by runtime type while checking the call against the static signature preserves both runtime dispatch and static call typing. Requiring the call site's static type to specify whether the runtime target is a `fun` or a `be` would violate [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not).
+This follows from [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other), [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), [A call is typed by the receiver's static type](#a-call-is-typed-by-the-receivers-static-type), [Pony synthesizes an order-independent signature for method calls on unions and intersections](#pony-synthesizes-an-order-independent-signature-for-method-calls-on-unions-and-intersections), [Each actor runs one message at a time in the order received](#each-actor-runs-one-message-at-a-time-in-the-order-received), [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not), and [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written). A `be` widens any receiver capability to `tag` and omits `?`, so it satisfies a non-bare `fun` returning `None` or a supertype of `None`. Conversely, a non-partial, non-bare `fun tag` returning `None` matches every requirement of a `be`. Dispatching synchronously or asynchronously by runtime type while checking the call against the static signature preserves both runtime dispatch and static call typing. Requiring the call site's static type to specify whether the runtime target is a `fun` or a `be` would violate [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not).
 
 In the example below, `Main` calls `run()` through `Task tag`. The call runs synchronously on `SyncTask` and asynchronously on `AsyncTask`:
 
@@ -1847,4 +1863,32 @@ class Runner
       end
     end
     "fell"
+```
+
+### Actors
+
+#### `fun iso`, `fun trn`, and `fun val` on an actor are unreachable without FFI
+
+No non-FFI code can produce an `iso`, `trn`, or `val` reference to an actor. No `ref` or `box` reference to an actor can leave that actor. Therefore, `fun iso`, `fun trn`, and `fun val` methods declared on or inherited by an actor are unreachable without FFI.
+
+This follows from [A type is sendable when its capability prevents data races across actors](#a-type-is-sendable-when-its-capability-prevents-data-races-across-actors), [Only sendable values can cross actor boundaries](#only-sendable-values-can-cross-actor-boundaries), [Each actor runs one message at a time in the order received](#each-actor-runs-one-message-at-a-time-in-the-order-received), and [Using the FFI can violate Pony's safety guarantees](#using-the-ffi-can-violate-ponys-safety-guarantees). Actor constructors return `tag`. Inside reachable actor code, `this` has only `ref`, `box`, or `tag` capability. Because `ref` and `box` are not sendable, code cannot send `ref` or `box` references across actor boundaries. Because `iso` and `val` are sendable (and `trn` converts to `val`), if non-FFI code produced an `iso`, `trn`, or `val` reference to an actor, or sent a `ref` or `box` reference across actor boundaries, another actor could hold a non-`tag` reference and access fields while a behaviour or constructor runs. That would violate [Only sendable values can cross actor boundaries](#only-sendable-values-can-cross-actor-boundaries) and [Each actor runs one message at a time in the order received](#each-actor-runs-one-message-at-a-time-in-the-order-received).
+
+In `Worker` below, `run()` calls `_bump()` through `this: Worker ref`, and `Main` calls `id()` through `Worker tag`. `read_val()` is unreachable without FFI because no non-FFI code produces a `Worker val` reference:
+
+```pony
+actor Worker
+  var _count: U64 = 0
+
+  be run() => _bump()
+  fun ref _bump() => _count = _count + 1
+  fun tag id(): USize => digestof this
+  fun val read_val(): U64 => _count
+
+actor Main
+  new create(env: Env) =>
+    let w: Worker tag = Worker
+    w.run()
+    env.out.print(w.id().string())
+    // Compile error: Worker tag is not a subtype of Worker val:
+    // w.read_val()
 ```
