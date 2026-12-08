@@ -213,6 +213,54 @@ static pony_actor_t* forward_pinned(scheduler_t* sched, pony_actor_t* actor)
 }
 
 /**
+ * Pops the inject queue. If that is empty and `victim` is not NULL, steals a
+ * batch from the front of `victim`'s run queue. Returns an actor to run, or
+ * NULL, and pushes any other stolen actors onto `sched`'s run queue.
+ *
+ * Only the thread that owns `sched` calls this. That keeps the rule that only
+ * a scheduler thread pushes onto its own run queue. The extras are pushed only
+ * when this returns an actor, and steal() then returns without reading
+ * messages, so no ACK goes out while they sit on the queue.
+ */
+static pony_actor_t* steal_from(scheduler_t* sched, scheduler_t* victim)
+{
+  pony_actor_t* actor = actor_from_link(ponyint_mpmcq_pop(&inject));
+
+  if(actor != NULL)
+  {
+    if(victim != NULL)
+      TRACING_STEAL_SUCCESSFUL(victim->index, actor);
+    return actor;
+  }
+
+  if(victim == NULL)
+    return NULL;
+
+  mpmcq_link_t* first = ponyint_mpmcq_steal_half(&victim->q);
+
+  if(first == NULL)
+    return NULL;
+
+  TRACING_STEAL_SUCCESSFUL(victim->index, actor_from_link(first));
+
+  mpmcq_link_t* link = ponyint_mpmcq_chain_next(first);
+
+  while(link != NULL)
+  {
+    // Read `next` and trace the actor before the push: the push resets
+    // `next`, and once the actor is on this thread's run queue another
+    // thread can steal it, run it and destroy it.
+    mpmcq_link_t* next = ponyint_mpmcq_chain_next(link);
+    TRACING_STEAL_SUCCESSFUL(victim->index, actor_from_link(link));
+    push(sched, actor_from_link(link));
+    link = next;
+    SYSTEMATIC_TESTING_YIELD();
+  }
+
+  return actor_from_link(first);
+}
+
+/**
  * Sends a message to the pinned actor thread.
  */
 
@@ -626,8 +674,9 @@ static scheduler_t* choose_victim(scheduler_t* sched)
     if(victim == sched)
       continue;
 
-    // Skip victims this thread has marked blocked: their queues are
-    // empty. The map can lag — a stale bit costs one missed steal
+    // Skip victims this thread has marked blocked: a blocked thread's run
+    // queue holds only work that its own thread takes before it can answer
+    // a quiescence probe. The map can lag — a stale bit costs one missed steal
     // opportunity until the unblock broadcast is read, never a lost
     // one.
     uint32_t victim_index = (uint32_t)victim->index;
@@ -804,13 +853,9 @@ static pony_actor_t* steal(scheduler_t* sched)
   {
     victim = choose_victim(sched);
 
-    actor = pop_global(victim);
+    actor = steal_from(sched, victim);
     if(actor != NULL)
-    {
-      if(victim != NULL)
-        TRACING_STEAL_SUCCESSFUL(victim->index, actor);
       break;
-    }
     if(victim == NULL)
       TRACING_STEAL_FAILURE_ROUND();
 
