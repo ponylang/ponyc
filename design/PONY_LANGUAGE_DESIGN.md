@@ -485,9 +485,31 @@ actor Main
 
 #### Tuple elements keep their own subtyping rules
 
-A tuple has its own subtyping rules, such as matching arity and checking the tuple's combined capability. Each element inside a tuple still follows the same subtyping rules as it does on its own.
+A tuple has no reference capability of its own. Pony forbids applying a capability to a type alias whose expanded body is a top-level tuple (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)). Sendability and aliasing apply elementwise.
 
-A tuple is a subtype of another tuple when both have the same arity and each element is a subtype of the corresponding element. A tuple is a subtype of `Any`, or of another interface with no methods, only when the tuple's capability satisfies the interface's capability and each element is a subtype of that interface on its own, ignoring element capability. Because a `struct`, a bare lambda, a `\nosupertype\` type, and an unconstrained type parameter aren't subtypes of `Any` alone, a tuple holding one isn't either.
+A tuple is a subtype of another tuple when both have the same arity and each element is a subtype of the corresponding element. A tuple is a subtype of an empty interface (such as `Any` with a given capability and ephemeral modifier) if and only if every element of the tuple is a subtype of that interface with the same capability and ephemeral modifier. Likewise, a tuple satisfies an empty-interface constraint (in a type parameter or `iftype` condition) with a capability or capability set (such as `Any val`, `Any #read`, `Any #send`, `Any #share`, `Any #alias`, or `Any #any`) if and only if every element satisfies that constraint. Both empty-interface rules apply recursively to nested tuples. Because a `struct`, a bare type, a `\nosupertype\` type, and an unconstrained type parameter are not subtypes of `Any` on their own, a tuple holding one is not either.
+
+For example, `(USize, Worker tag)` is a subtype of `Any tag` and satisfies `Any #send`. It is not a subtype of `Any val` and does not satisfy `Any #read`, because `Worker tag` is not a subtype of `Any val` and does not satisfy `Any #read`. Similarly, `(String ref, String val)` is a subtype of `Any box` and satisfies `Any #read`, and is not a subtype of `Any ref`.
+
+In the example below, `(USize, Worker tag)` satisfies `Any #send` because both `USize` (`val`) and `Worker tag` (`tag`) are sendable, while instantiating `ReadQueue[Entry]` (`Any #read`) is a compile error:
+
+```pony
+actor Worker
+
+type Entry is (USize, Worker tag)
+
+class SendQueue[T: Any #send]
+  fun ref push(x: T) => None
+
+class ReadQueue[T: Any #read]
+  fun ref push(x: T) => None
+
+actor Main
+  new create(env: Env) =>
+    SendQueue[Entry].push((1, Worker))
+    // Compile error: Worker tag does not satisfy Any #read:
+    // ReadQueue[Entry].push((1, Worker))
+```
 
 #### Structs and bare types have no runtime type descriptor
 
@@ -781,6 +803,89 @@ When a control-flow expression has at least one bare-type branch, it does not fo
   - Otherwise, when the context supplies a bare lambda target type or a `Pointer[None]` target type (with any capability) and every value-producing branch is a subtype of it, the expression has that target type.
   - Otherwise, combining branches with different bare lambda types, or combining a bare type with another kind of type, is a compile error.
 
+### Generics and type inference
+
+#### Type arguments of nominal generic types are invariant
+
+For a `class`, `actor`, `primitive`, `struct`, or `trait`, generic type arguments are invariant: two instantiations of the same generic type are subtypes only when their corresponding type arguments are statically equivalent (see [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation)). For an interface, Pony compares reference capabilities and instantiated method signatures instead. One instantiation of a generic interface is a subtype of another when its capability satisfies the supertype's capability and every method satisfies Pony's override rules (see [Interfaces and traits](#interfaces-and-traits) and [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones)).
+
+In the example below, assigning `Array[U8]` to `Array[(U8 | String)]` is a compile error because `Array` is a nominal generic class:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let xs: Array[U8] = [1; 2]
+    // Compile error: Array[U8] is not a subtype of Array[(U8 | String)]:
+    // let wide: Array[(U8 | String)] = xs
+```
+
+#### Type parameter constraints are upper bounds only
+
+Type parameter constraints in Pony are upper bounds only; Pony has no lower-bound constraint syntax. A type parameter `B` constrained by another type parameter `A` (such as `B: A`) is a subtype of `A`. A named type (`class`, `actor`, `primitive`, `struct`, `trait`, or `interface`) is a subtype of a type parameter `A` only when `A`'s constraint restricts `A` to a concrete type (`class`, `actor`, `primitive`, or `struct`), because no other type can inherit or implement a concrete type. The constraint can restrict `A` to that concrete type directly, through an intersection, type alias, or constraining type parameter, or inside an `iftype` narrowing scope. In particular, a trait `T[A: T[A] box]` does not guarantee `this <: A`, because a concrete type can provide `T` with another subtype as `A`.
+
+In the example below, `B` is a subtype of `A`, while `this` inside `SelfBound` is not a subtype of `A`:
+
+```pony
+trait SelfBound[A: SelfBound[A] box]
+  fun box widen[B: A](b: B): A => b
+  // Compile error: this (SelfBound[A] box) is not a subtype of A:
+  // fun box as_a(): A => this
+```
+
+#### Default type arguments resolve left to right
+
+Pony resolves default type arguments left to right. A default type argument may refer to earlier type parameters in the same list. Pony substitutes already-resolved type arguments before checking the default against its constraint.
+
+In the example below, Pony resolves `S` in `Boxed[U8]` to `Array[U8]`:
+
+```pony
+class Boxed[T: Stringable val, S: Seq[T] ref = Array[T]]
+  fun inspect(s: S) => None
+
+actor Main
+  new create(env: Env) =>
+    let xs: Array[U8] = [1; 2]
+    Boxed[U8].inspect(xs)
+```
+
+#### Contextual type inference is local and flows from expected types
+
+Pony performs local contextual type inference from expected types without inferring types backward from later uses in a function:
+
+- **Expected-type propagation**: Pony propagates expected types top-down from known target types — typed assignments and bindings, parameter types (into default arguments and call arguments), typed lambda capture values, explicit array element types, and function return types. Expected types pass through sequences, `return`, `break`, `recover`, matching tuple elements, and control-flow branches. Untyped `let` or `var` bindings and untyped lambda captures do not supply an expected type.
+- **Untyped numeric literals**: Untyped numeric literals propagate through wrapping arithmetic and bitwise operators (not `%%`, unsafe `~` operators, or partial `?` operators), sequences, tuples, arrays, `recover`, and control-flow branches (unifying with non-literal sibling branches). Untyped numeric literals do not propagate through comparison operators (`==`, `!=`, `<`, `<=`, `>`, `>=`, `is`, `isnt`). For those operators, Pony requires at least one typed operand and types an untyped literal operand from the other operand's type (or, for an operator method on a typed left operand, from that method's parameter type). An untyped numeric literal requires a single unambiguous numeric target type (or numeric type parameter); ambiguity is a compile error.
+- **Array literals and lambdas**: For an array literal, Pony infers an omitted element type from the expected type when a unique matching target type exists. When the array literal has a known element type (written explicitly or inferred from the expected type), no `recover` appears between the literal and that expected type, and the array satisfies the expected type except for its `ref` capability, Pony automatically wraps the literal in `recover iso`. For a lambda, Pony infers omitted parameter types, return type, and capabilities from the expected type when a unique matching target type exists.
+
+In the example below, Pony infers `Array[U8]` for `[1; 2]` from the annotation on `xs` and wraps it in `recover iso` to satisfy `Array[U8] val`:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let xs: Array[U8] val = [1; 2]
+```
+
+#### Call-site type arguments are inferred locally from call arguments
+
+When a method or constructor call omits its entire type argument list, Pony infers the omitted type arguments from call arguments only (not from the call's expected return type):
+
+- Pony uses a parameter for inference when its written type — or an element of a top-level or nested tuple parameter, without expanding top-level type aliases (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)) — is an omitted type parameter or a generic named type (`class`, `actor`, `primitive`, `struct`, `trait`, or `interface`) whose type arguments include an omitted type parameter.
+- During matching, Pony extracts type arguments through the type parameter itself, generic named type arguments, tuple elements, and nested type aliases (which Pony expands), never through a union, intersection, or viewpoint. Pony matches a call argument against a generic named type parameter when the argument's type (or an expanded type alias, intersection member, or type parameter constraint of its type) is that named type or explicitly provides that trait or interface. Structural interface conformance alone does not produce a match.
+- Pony defers untyped array literals (those without an explicit element type), lambdas with untyped parameters, and untyped numeric literals until after inference. Pony types object literals, typed array literals, and lambdas whose parameters all have types before inference, and matches them under the rules above.
+- When multiple direct parameter positions match the same type parameter, Pony uses the supertype when one matched type is a subtype of the other; when neither matched type is a subtype of the other, inference fails with a compile error (Pony does not synthesize a union or common supertype). For a nested position (inside a generic type argument or tuple), Pony requires an exact type that overrides direct matches. When multiple nested positions match the same type parameter, Pony requires those matched types to be statically equivalent.
+- Pony resolves omitted type arguments in declaration order and keeps a default type argument when every call argument satisfies it without conflicting matches.
+
+In the example below, Pony infers `A` as `Array[U8] ref` in `P.id(xs)` from the call argument `xs`:
+
+```pony
+primitive P
+  fun id[A](x: A): A => x
+
+actor Main
+  new create(env: Env) =>
+    let xs: Array[U8] = [1; 2]
+    let ys = P.id(xs)
+```
+
 ## Implications
 
 An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
@@ -998,7 +1103,7 @@ primitive Q
 
 Inside a `while` or `repeat` condition, a conditional `break` or `continue` is valid and targets that construct, whether it is at the top level of a method or nested inside another loop construct. An unconditional `break` or `continue` directly as the condition is rejected because it produces no value (not `Bool`). Any outer variable consumed in the condition must be reassigned before the condition ends and before any `break` or `continue`. A valueless `break` enters the `else` clause with every variable in its jump-point definedness and consume state (not the end-of-condition state), and code after the construct gets the state that exits the `else` clause. A `break` with a value skips `else`, leaves every variable in its jump-point state for code after the construct, contributes to that construct's type, and uses that construct's expected type for contextual type inference. A `continue` returns to the start of the condition with the jump-point state and no carried body value.
 
-This follows from [Jumps produce no value](#jumps-produce-no-value), [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), and [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one). Treating the condition as belonging to an enclosing loop construct would violate the first Loops principle above by misdirecting jumps or rejecting them at the top level.
+This follows from [Jumps produce no value](#jumps-produce-no-value), [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one), and [Contextual type inference is local and flows from expected types](#contextual-type-inference-is-local-and-flows-from-expected-types). Treating the condition as belonging to an enclosing loop construct would violate the first Loops principle above by misdirecting jumps or rejecting them at the top level.
 
 In the example below, `y` is consumed before the `while` construct, and `break` can leave before `y` is reassigned. Because no `else` clause reassigns `y`, code after the `while` cannot use `y`, so `ponyc` rejects this:
 
@@ -1214,7 +1319,7 @@ primitive P
 
 #### Instantiations of a nominal generic type with statically equivalent type arguments share one memory representation, and one runtime type identity except for structs
 
-One instantiation of a nominal generic type (`class`, `actor`, `primitive`, `struct`, or `trait`) is a subtype of another instantiation of the same type if and only if its capability is a subcapability of the other's and every corresponding pair of type arguments is statically equivalent. Type arguments that are subtypes in one direction only do not make the instantiations subtypes. For generic interfaces, Pony uses structural subtyping and compares the instantiated method signatures. Two instantiations of a generic interface can be statically equivalent even when their type arguments are not statically equivalent.
+By [Type arguments of nominal generic types are invariant](#type-arguments-of-nominal-generic-types-are-invariant), two instantiations of the same nominal generic type (`class`, `actor`, `primitive`, `struct`, or `trait`) are subtypes of each other if and only if they have the same capability and statically equivalent type arguments. Two instantiations of a generic interface can be statically equivalent even when their type arguments are not statically equivalent.
 
 Instantiations of a nominal generic type with statically equivalent type arguments and the same capability share one memory representation. A program can pass a value of one instantiation as the other without conversion. Except for `struct` types, those instantiations also share one runtime type identity for runtime type checks such as `match` and `as`. For a generic `primitive`, those instantiations also share one singleton object. Comparing values of those instantiations with `is` returns `true`. With a generic class `Box[T]` that has a field of type `T`, a class `C`, an empty interface `Empty`, and structurally identical interfaces `E1` and `E2` with the same capability, a program can:
 
@@ -1223,7 +1328,7 @@ Instantiations of a nominal generic type with statically equivalent type argumen
 - Match or pass a `Box[E1]` as `Box[E2]`.
 - Match or pass a `Box[U64]` as `Box[(U64 & Any val)]` (where `U64` is an unboxed machine integer and `(U64 & Any val)` is an intersection with an interface).
 
-This follows from [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation), [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor), [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning), [Interfaces and traits](#interfaces-and-traits), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). By those principles, each pair of type arguments in the list above is statically equivalent. Because two instantiations of the same nominal generic type with the same capability are subtypes of each other whenever their corresponding type arguments are statically equivalent, instantiations such as `Box[C]` and `Box[(C & Empty)]` are statically equivalent too. Therefore, statically equivalent instantiations of a nominal generic type share one memory representation and, except for `struct` types, share one runtime type identity. For a generic `primitive`, those instantiations also share one singleton object, so comparing values of those instantiations with `is` returns `true`.
+This follows from [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation), [Type arguments of nominal generic types are invariant](#type-arguments-of-nominal-generic-types-are-invariant), [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor), [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning), [Interfaces and traits](#interfaces-and-traits), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). By those principles, each pair of type arguments in the list above is statically equivalent. Because two instantiations of the same nominal generic type with the same capability are subtypes of each other whenever their corresponding type arguments are statically equivalent, instantiations such as `Box[C]` and `Box[(C & Empty)]` are statically equivalent too. Therefore, statically equivalent instantiations of a nominal generic type share one memory representation and, except for `struct` types, share one runtime type identity. For a generic `primitive`, those instantiations also share one singleton object, so comparing values of those instantiations with `is` returns `true`.
 
 Giving statically equivalent instantiations of a nominal generic type distinct runtime type identities or mismatched memory representations would violate the language design principles above and break type safety and memory safety. In an exhaustive `match`, the compiler can skip the runtime type check on the last remaining case. If Pony gave statically equivalent instantiations distinct runtime type identities, the runtime check on the case for the equivalent type would fail, and the program could enter another case with a value of the wrong runtime type. Reading a field of type `T` from a `Box[U64]` passed as `Box[(U64 & Any val)]` would violate memory safety if Pony stored an unboxed integer in `Box[U64]` and read it through `Box[(U64 & Any val)]` as a pointer to a boxed value. Giving statically equivalent instantiations of a generic `primitive` distinct singleton objects would make `is` return `false`. Distinguishing `Box[(U8 | None)]` from `Box[(None | U8)]` would make union member order change program meaning. Distinguishing `Box[E1]` from `Box[E2]` would violate structural subtyping for interfaces.
 
