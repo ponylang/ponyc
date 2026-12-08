@@ -328,9 +328,7 @@ static bool names_package(ast_t* nominal)
 static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
   ast_t* supertype, ast_t* scope)
 {
-  pony_assert(ast_id(subtype) == TK_NOMINAL);
-
-  if(names_package(subtype))
+  if((ast_id(subtype) != TK_NOMINAL) || names_package(subtype))
   {
     ast_error(opt->check.errors, subtype, "the subtype in an iftype condition "
       "must be a type parameter or a tuple of type parameters");
