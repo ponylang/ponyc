@@ -149,11 +149,11 @@ Because the two namespaces are separate, a type name and a value or package-alia
 
 The rule applies across all visible enclosing and inherited scopes:
 
-- **Packages and imports**: Two types visible in the same file (declared in the same package, imported without an alias, or from `builtin`) cannot match or differ only by case. Two `use` package aliases in the same file also cannot match or differ only by case.
+- **Packages and imports**: Two types visible in the same file (declared in the same package, imported without an alias, or from `builtin`) cannot match or differ only by case. Two `use` package aliases in the same file also cannot match or differ only by case (see [Each directory is a package with one flat type namespace and file-scoped imports](#each-directory-is-a-package-with-one-flat-type-namespace-and-file-scoped-imports)).
 - **Types and inheritance**: Fields, methods, and inherited trait or interface methods on the same type cannot match or differ only by case. Two exact-name exceptions apply: overriding or merging an inherited method, and declaring `iftype` method specializations for the same method. A type parameter cannot match or differ only by case from a visible type or enclosing type parameter.
 - **Methods and blocks**: Parameters, locals, fields, methods, and visible `use` package aliases in enclosing scopes cannot shadow one another or differ only by case. Disjoint scopes can reuse names, including separate methods, sibling `if` and `else` branches, sibling sub-expressions, and an object literal's or lambda's own fields, methods, parameters, and locals for outer names it does not capture. An object literal's field initializers and a lambda's capture values follow the class rule (see [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables)). A local declared in a field initializer or capture value collides with the literal's fields, methods, and file-level `use` aliases, not with names in the enclosing method or type. When a name is undefined in the literal, the literal captures a matching outer variable if one exists. File-level `use` aliases remain visible inside the literal.
 - **The receiver `this`**: No value or package-alias name may differ from `this` only by case (such as `tHis`), even though `this` is a keyword rather than a declaration.
-- **Exceptions**: Code can reuse the don't-care name `_` freely. FFI declarations (`@name`) use exact C symbol names and do not case-fold. Narrowing a type parameter in an `iftype` branch or an `iftype` method specialization guard rebinds that exact type parameter name inside that branch or method.
+- **Exceptions**: Code can reuse the don't-care name `_` freely. FFI declarations (`use @name`) use exact C symbol names and do not case-fold (see [FFI declarations apply across a package](#ffi-declarations-apply-across-a-package)). Narrowing a type parameter in an `iftype` branch or an `iftype` method specialization guard rebinds that exact type parameter name inside that branch or method.
 
 In `Foo` below, `foo` and `_foo` are valid, and `fOo` fails because it differs from `foo` only by case:
 
@@ -684,11 +684,53 @@ type Tree is (None | Array[Tree])
 // type Infinite is Array[Infinite]           // no union base case
 ```
 
+### Packages
+
+#### Each directory is a package with one flat type namespace and file-scoped imports
+
+Every directory of `.pony` source files is one package. A package directory can also contain C shim `.c` files that Pony compiles and links with the package. Each package has one flat type namespace across all files in its directory. Subdirectories are independent packages. Package imports apply per file, not across the entire package. Pony implicitly imports `builtin` without an alias (an unqualified import) into every file outside `builtin`. Pony reserves the bare package path `"builtin"` for the standard library, while qualified or relative paths such as `"sub/builtin"` or `"./builtin"` are allowed.
+
+- **Unqualified imports (`use "pkg"`)**: With `use "pkg"` in a file, Pony imports `pkg`'s public types (excluding `Main`) into that file's scope. The name-collision rules in [Visible names in the same namespace cannot match or differ only by case](#visible-names-in-the-same-namespace-cannot-match-or-differ-only-by-case) apply to imported type names.
+- **Aliased imports (`use a = "pkg"`)**: With `use a = "pkg"` in a file, Pony binds the package alias `a` in that file's scope. Code in that file names `pkg`'s public types (including `Main`) as `a.Type`. The name-collision rules in [Visible names in the same namespace cannot match or differ only by case](#visible-names-in-the-same-namespace-cannot-match-or-differ-only-by-case) apply to the package alias `a`.
+
+#### FFI declarations apply across a package
+
+FFI declarations (`use @name`) apply across the entire package that contains them, unlike file-scoped package imports. Pony never imports a package's FFI declarations into other packages. FFI declarations use exact C symbol names without case-folding (see [Visible names in the same namespace cannot match or differ only by case](#visible-names-in-the-same-namespace-cannot-match-or-differ-only-by-case)). A package can guard `use @name` declarations with `use ... if`. At each `@name` call site, every build configuration reachable under that call site's enclosing `ifdef` guards must resolve to the same single `use @name` declaration (neither zero nor multiple declarations).
+
 ### Privacy
+
+#### Privacy has three tiers: public, package-private, and type-private
+
+Privacy of types, methods, and fields in Pony depends on whether a declaration's name begins with an underscore (`_`) and on what kind of declaration it is:
+
+- **Public (no leading `_`)**: Code in any package can name public types. Code in any package can read or assign public fields, call public methods, and call public constructors wherever the declaring type is accessible (see [Private types are published through public types](#private-types-are-published-through-public-types)).
+- **Package-private (leading `_` on types and methods)**:
+  - Code in other packages cannot name a private type (`_Type`). Code in other packages also cannot look up that type's public members unless a public type alias of its defining package publishes that type (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) and [Private types are published through public types](#private-types-are-published-through-public-types)).
+  - Only code in the package of the type that holds a private method (`new _m`, `fun _m`, or `be _m`) can call or refer to that method. Each type holds every private method it provides, even when it inherits the method's default body from a trait in another package. Only code in a trait's package can call or refer to a private method through that trait's type (see [A trait's private methods can be provided outside its package](#a-traits-private-methods-can-be-provided-outside-its-package)).
+- **Type-private (leading `_` on fields)**: Only code inside the type that declares a private field (`_field`) can read or assign that field, on `this` or on any other instance of that type. Code in other types in the same package cannot read or assign it. An object literal or lambda defines a separate anonymous type in the same package, so its methods cannot read or assign the enclosing type's private fields. Its field initialisers and capture values still run in the enclosing type (see [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables) and [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method)).
+
+Interfaces cannot declare or inherit private methods, including private constructors (see [Interfaces and traits](#interfaces-and-traits)). Pony code cannot call or refer to the runtime lifecycle methods `_final` or a primitive's `_init`, not even inside the declaring type.
+
+In the example below, `Vault.same` reads `other._secret` on another `Vault` instance. Code in `PeerInSamePackage` can call `v._helper()` (package-private) and `v.read()` (public). Reading `v._secret` (type-private) is a compile error:
+
+```pony
+class Vault
+  let _secret: U64 = 42
+
+  fun _helper(): U64 => _secret
+  fun read(): U64 => _helper()
+  fun same(other: Vault box): Bool => _secret == other._secret
+
+class PeerInSamePackage
+  fun check(v: Vault box): U64 =>
+    // Compile error: only code inside Vault can read or assign _secret:
+    // v._secret
+    v._helper() + v.read()
+```
 
 #### Private types are published through public types
 
-A type is accessible outside its package if it is public or a public type alias of its package names it. You can call any public method on a value whose type is accessible, and any public constructor of the type itself. A package that wants to be the only one to create values of an accessible type gives the type's constructors private names. You can call private methods only from the package of the type that holds them, whatever type you reach them through. You can read or assign private fields only from inside the type that declares them. A type holds each private method it provides, including one whose body it takes from a trait in another package (see "A trait's private methods can be provided outside its package" below).
+A type is accessible outside its package if it is public or if a public type alias of its package publishes it (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)). Code in any package can read or assign any public field or call any public method on a value whose type is accessible. Code in any package can also call any public constructor of an accessible type. To restrict creation of an accessible type to its own package, give the type's constructors private names. Publishing a private type exposes only its public members. Private methods and private fields still follow [Privacy has three tiers: public, package-private, and type-private](#privacy-has-three-tiers-public-package-private-and-type-private).
 
 `_H` is private to `lib`, but the public alias `PubH` names it, so `main` can call `name()` on it. This compiles and prints "lib._H":
 
@@ -767,13 +809,13 @@ actor Main
 
 A library can rely on this to require a method that only its own code calls, as lori's `TCPConnectionActor` trait does with `fun ref _connection()`.
 
-The type that provides a private method holds it, so code in that type's package can call it by name, even when the type takes the trait's body. If `C` above didn't define `_p`, `main` could still call `C._p()`, and it would run lib's body.
+By [Privacy has three tiers: public, package-private, and type-private](#privacy-has-three-tiers-public-package-private-and-type-private), the type that provides a private method holds it, so code in that type's package can call it by name, even when the type takes the trait's body. If `C` above didn't define `_p`, `main` could still call `C._p()`, and it would run lib's body.
 
 ### Traits
 
 #### Inherited code means what it means where it's written
 
-A trait's code means the same thing in every type that provides the trait as it does in the trait. Inside a default method, `this` has the trait's type. So by the principles above, calls on `this` are typed by the trait's declarations, even in a type that overrides them with narrower ones. Names in the trait's code resolve where the trait is written, and calls in the trait's code are the trait's package's calls, so privacy follows the Privacy principle as the trait's package sees it. At runtime, calls still run the implementing type's method bodies.
+A trait's code means the same thing in every type that provides the trait as it does in the trait. Inside a default method, `this` has the trait's type. So by the principles above, calls on `this` are typed by the trait's declarations, even in a type that overrides them with narrower ones. Names in the trait's code resolve where the trait is written, and calls in the trait's code are the trait's package's calls, so Pony checks privacy from the trait's package under [Privacy has three tiers: public, package-private, and type-private](#privacy-has-three-tiers-public-package-private-and-type-private). At runtime, calls still run the implementing type's method bodies.
 
 The test: if a trait's code compiles in the trait, it compiles in every type that provides the trait. Nothing an implementer does, such as a legal narrower override, can make it fail.
 
@@ -863,7 +905,7 @@ trait SubTrait is BaseTrait
 Interfaces behave like traits with three exceptions:
 
 - Interfaces use structural typing for subtyping, whereas traits use nominal typing. A type must still nominally provide an interface with `is` to inherit default bodies.
-- Interfaces cannot declare or inherit private methods (such as `_final`).
+- Interfaces cannot declare or inherit private methods (such as `_final`), including private constructors.
 - Interfaces cannot declare or inherit `\noalloc\` methods.
 
 ### Object literals
