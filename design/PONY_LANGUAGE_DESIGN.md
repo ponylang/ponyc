@@ -422,7 +422,7 @@ primitive P
 
 #### Private types are published through public types
 
-A type is accessible outside its package if it is public or a public type alias of its package names it. You can call any public method on a value whose type is accessible, and any public constructor of the type itself. A package that wants to be the only one to create values of an accessible type gives the type's constructors private names. Private methods can only be called, and private fields only read or assigned, from the package of the type that holds them, whatever type you reach them through. A type holds each private method it provides, including one whose body it takes from a trait in another package (see "A trait's private methods can be provided outside its package" below).
+A type is accessible outside its package if it is public or a public type alias of its package names it. You can call any public method on a value whose type is accessible, and any public constructor of the type itself. A package that wants to be the only one to create values of an accessible type gives the type's constructors private names. You can call private methods only from the package of the type that holds them, whatever type you reach them through. You can read or assign private fields only from inside the type that declares them. A type holds each private method it provides, including one whose body it takes from a trait in another package (see "A trait's private methods can be provided outside its package" below).
 
 `_H` is private to `lib`, but the public alias `PubH` names it, so `main` can call `name()` on it. This compiles and prints "lib._H":
 
