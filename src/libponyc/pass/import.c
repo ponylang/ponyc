@@ -39,9 +39,9 @@ static bool import_use(pass_opt_t* opt, ast_t* ast)
 
   while((sym = symtab_next(src_symtab, &i)) != NULL)
   {
-    if(is_name_private(sym->name) || // Public symbols only.
+    if((sym->def == NULL) ||
+      is_name_private(sym->name) || // Public symbols only.
       is_name_ffi(sym->name) ||  // Don't merge FFI declarations.
-      (sym->status == SYM_NOCASE) ||
       (strcmp(sym->name, "Main") == 0))
       continue;
 

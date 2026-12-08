@@ -21,6 +21,7 @@ actor \nodoc\ Main is TestList
     test(_ScopeRecoverTest)
     test(_ScopeErrorTest)
     test(_ScopeInheritedMethodTypeParamTest)
+    test(_ScopeLiteralFieldsTest)
     test(_ExportsBasicTest)
     test(_ExportsPrivateFilterTest)
     test(_ExportsDocstringTest)
@@ -2010,6 +2011,55 @@ class \nodoc\ iso _ImplementorsInheritedLiteralTest is UnitTest
       end
     | let err: String val =>
       h.fail("implementors AgentLiteralMarker failed: " + err)
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _ScopeLiteralFieldsTest is UnitTest
+  """
+  ScopeQuery classifies earlier object literal fields as `field` inside later
+  initialisers while applying sendability checks inside `recover` blocks.
+  """
+  fun name(): String => "scope/object_literal_fields"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+    let fixture_file = _FixtureHelper.fixture_path(h)
+
+    // `a` at line 260 col 32 inside `recover val a + 1 end`
+    match ScopeQuery(session, fixture_file, 260, 32)
+    | let result: ScopeResult val =>
+      h.assert_true(result.in_recover, "expected in_recover=true")
+      match _FixtureHelper.find_scope_entry(result, "a")
+      | let e: ScopeEntry val =>
+        h.assert_eq[String val]("field", e.kind)
+        h.assert_true(e.accessible, "sendable earlier literal field accessible")
+      | None =>
+        h.fail("expected earlier literal field 'a' in scope")
+      end
+
+      match _FixtureHelper.find_scope_entry(result, "cell")
+      | let e: ScopeEntry val =>
+        h.assert_eq[String val]("field", e.kind)
+        h.assert_false(
+          e.accessible,
+          "non-sendable earlier literal field must not be accessible")
+        match e.reason
+        | let r: String val =>
+          h.assert_true(
+            r.contains("ref not accessible in recover block"),
+            "unexpected reason: " + r)
+        | None =>
+          h.fail("expected recover inaccessibility reason for 'cell'")
+        end
+      | None =>
+        h.fail("expected earlier literal field 'cell' in scope")
+      end
+    | let err: String val =>
+      h.fail("scope at 260:32 failed: " + err)
     end
 
     session.dispose()

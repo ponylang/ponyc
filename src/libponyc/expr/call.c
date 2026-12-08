@@ -1,4 +1,5 @@
 #include "call.h"
+#include "lambda.h"
 #include "../pass/traits.h"
 #include "ffi.h"
 #include "infer.h"
@@ -274,6 +275,27 @@ bool normalise_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
   return apply_named_args(opt, params, positional, namedargs);
 }
 
+#ifndef PONY_NDEBUG
+// Codegen matches locals by declaration, so copied default-arg refs must point
+// inside the copy.
+static void assert_default_arg_closed(ast_t* root, ast_t* node)
+{
+  if(node == NULL)
+    return;
+
+  token_id id = ast_id(node);
+
+  if((id == TK_LETREF) || (id == TK_VARREF))
+  {
+    ast_t* decl = (ast_t*)ast_data(node);
+    pony_assert((decl == NULL) || ast_is_within(decl, root));
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    assert_default_arg_closed(root, child);
+}
+#endif
+
 static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
 {
   // Pick up a default argument.
@@ -305,7 +327,10 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
   {
     // Just use default argument. Its errors are reported where it is
     // written; verify only records its flags here (pass_pre_verify).
-    ast_replace(argp, def_arg);
+    ast_replace(argp, ast_dup_closed(def_arg));
+#ifndef PONY_NDEBUG
+    assert_default_arg_closed(*argp, *argp);
+#endif
     ast_add_internal_annotation(*argp, COPIED_DEFAULT_ANNOTATION,
       opt->strtab);
   }
@@ -338,7 +363,13 @@ bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
     return false;
 
   while (ast != NULL && ast_id(ast) != TK_CALL)
-    ast = ast_child(ast);
+  {
+    if((ast_id(ast) == TK_SEQ) &&
+      ast_has_annotation(ast, LITERAL_FIELDS_ANNOTATION, opt->strtab))
+      ast = ast_childlast(ast);
+    else
+      ast = ast_child(ast);
+  }
 
   if (ast == NULL)
     return false;
@@ -1449,13 +1480,15 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // whose parameter types come from the captured receiver's type
       // arguments, and those are written the same way.
       ast_t* p_written = typeparam_write_parents_leaving(p_type, ast);
+      ast_t* p_default_copy = (ast_id(p_default) != TK_NONE) ?
+        ast_dup_closed(p_default) : ast_from(p_default, TK_NONE);
 
       // Parameter: `b: B = b_default`
       BUILD(lambda_param, target_param,
         NODE(TK_PARAM,
           TREE(p_id)
           TREE(sanitise_type(p_written, opt))
-          TREE(p_default)));
+          TREE(p_default_copy)));
       ast_free_unattached(p_written);
 
       // ISSUE-2480: the default argument was already typed at the method
@@ -1558,6 +1591,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       NONE)); // Lambda reference capability.
 
   ast_free_unattached(result_written);
+  ast_add_internal_annotation(*astp, PARTIAL_APP_ANNOTATION, opt->strtab);
 
   // Need to preserve various lambda children.
   ast_setflag(ast_childidx(*astp, 2), AST_FLAG_PRESERVE); // Type params.

@@ -740,8 +740,11 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
     {
       // The result is the previous value of the local.
       const char* name = ast_name(ast_child(left));
-      codegen_local_lifetime_start(c, name);
-      LLVMValueRef l_value = codegen_getlocal(c, name);
+      ast_t* decl = (ast_t*)ast_data(left);
+      codegen_local_lifetime_start(c, name, decl);
+      LLVMValueRef l_value = codegen_getlocal(c, name, decl);
+      pony_assert(l_value != NULL);
+
       ast_t* l_type = deferred_reify(reify, ast_type(left), c->opt);
 
       LLVMValueRef ret = assign_local(c, l_value, r_value, l_type, r_type);
@@ -911,8 +914,11 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
     {
       // We have recursed here from a VAR, LET or MATCH_CAPTURE.
       const char* name = ast_name(left);
-      codegen_local_lifetime_start(c, name);
-      LLVMValueRef l_value = codegen_getlocal(c, name);
+      ast_t* decl = ast_parent(left);
+      codegen_local_lifetime_start(c, name, decl);
+      LLVMValueRef l_value = codegen_getlocal(c, name, decl);
+      pony_assert(l_value != NULL);
+
       ast_t* l_type = deferred_reify(reify, ast_type(ast_parent(left)), c->opt);
 
       LLVMValueRef ret = assign_local(c, l_value, r_value, l_type, r_type);

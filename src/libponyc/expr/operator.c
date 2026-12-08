@@ -5,6 +5,7 @@
 #include "control.h"
 #include "reference.h"
 #include "call.h"
+#include "lambda.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../ast/lexer.h"
@@ -861,6 +862,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
       "the right hand side jumps away without a value");
     return false;
   }
+
+  expr_assign_literal_field_type(opt, ast);
 
   if(!infer_locals(opt, left, r_type))
     return false;

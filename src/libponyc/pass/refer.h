@@ -12,15 +12,23 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp);
 bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);
 
+/** Propagate SYM_DEFINED status entries for outer names (including enclosing
+ * `this.<field>` entries) from a FIELD_INIT_ANNOTATION or
+ * LITERAL_FIELDS_ANNOTATION sequence into its parent scope when the parent
+ * scope holds SYM_UNDEFINED for them.
+ */
+void refer_propagate_field_init_defined(pass_opt_t* opt, ast_t* ast);
+
 /** Give dst a scope that holds the statuses recorded on src. dst must not
  * have a scope yet. The scope only records statuses: a lookup from inside dst
  * finds the status there and the definition in an enclosing scope.
  */
 void refer_copy_statuses(ast_t* dst, ast_t* src);
 
-/** Give dst a scope that holds the statuses recorded on src for name and for
- * this. dst must not have a scope yet. If src records no status for a name, a
- * lookup from inside dst finds the status in the enclosing scopes.
+/** Give dst a scope that holds the statuses recorded on src for name,
+ * this.<name>, and this. dst must not have a scope yet. If src records no
+ * status for a name, a lookup from inside dst finds the status in the
+ * enclosing scopes.
  */
 void refer_copy_capture_status(pass_opt_t* opt, ast_t* dst, ast_t* src,
   const char* name);

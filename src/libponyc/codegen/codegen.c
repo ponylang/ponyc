@@ -1947,10 +1947,7 @@ void codegen_popscope(compile_t* c)
   pop_frame(c);
 }
 
-// The visible local named name. With match_decl, only one that decl declared;
-// otherwise the nearest.
-static compile_local_t* find_local(compile_t* c, const char* name,
-  bool match_decl, ast_t* decl)
+static compile_local_t* find_local(compile_t* c, const char* name, ast_t* decl)
 {
   compile_frame_t* frame = c->frame;
 
@@ -1962,7 +1959,7 @@ static compile_local_t* find_local(compile_t* c, const char* name,
   {
     compile_local_t* p = compile_locals_get(&frame->locals, &k, &index);
 
-    if((p != NULL) && (!match_decl || (p->decl == decl)))
+    if((p != NULL) && (p->decl == decl))
       return p;
 
     if(frame->is_function)
@@ -1974,9 +1971,9 @@ static compile_local_t* find_local(compile_t* c, const char* name,
   return NULL;
 }
 
-void codegen_local_lifetime_start(compile_t* c, const char* name)
+void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl)
 {
-  compile_local_t* p = find_local(c, name, false, NULL);
+  compile_local_t* p = find_local(c, name, decl);
 
   if((p != NULL) && !p->alive)
   {
@@ -1985,9 +1982,9 @@ void codegen_local_lifetime_start(compile_t* c, const char* name)
   }
 }
 
-void codegen_local_lifetime_end(compile_t* c, const char* name)
+void codegen_local_lifetime_end(compile_t* c, const char* name, ast_t* decl)
 {
-  compile_local_t* p = find_local(c, name, false, NULL);
+  compile_local_t* p = find_local(c, name, decl);
 
   if((p != NULL) && p->alive)
   {
@@ -2182,20 +2179,9 @@ void codegen_debugloc(compile_t* c, ast_t* ast)
   }
 }
 
-LLVMValueRef codegen_getlocal(compile_t* c, const char* name)
+LLVMValueRef codegen_getlocal(compile_t* c, const char* name, ast_t* decl)
 {
-  compile_local_t* p = find_local(c, name, false, NULL);
-
-  if(p == NULL)
-    return NULL;
-
-  return p->alloca;
-}
-
-LLVMValueRef codegen_getlocal_declared(compile_t* c, const char* name,
-  ast_t* decl)
-{
-  compile_local_t* p = find_local(c, name, true, decl);
+  compile_local_t* p = find_local(c, name, decl);
 
   if(p == NULL)
     return NULL;

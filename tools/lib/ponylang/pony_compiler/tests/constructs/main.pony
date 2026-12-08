@@ -122,3 +122,14 @@ primitive ConsumeVal
   fun apply(x: String iso): String val =>
     let y = consume val x
     y
+
+primitive ObjectLiteralFieldDefs
+  fun apply(x: U32): U32 =>
+    let o = object
+      var a: U32 = x
+      let b: U32 = a
+      let c: U32 = (let tmp: U32 = b; tmp)
+      fun get(): U32 => a + b + c
+    end
+    let f = {()(_: U32 = x): U32 => 0}
+    o.get() + f()

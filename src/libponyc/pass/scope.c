@@ -1,4 +1,6 @@
 #include "scope.h"
+#include "traits.h"
+#include "../expr/lambda.h"
 #include "../type/assemble.h"
 #include "../type/typeparam.h"
 #include "../pkg/package.h"
@@ -10,6 +12,112 @@
 #include "../ast/id.h"
 #include "ponyassert.h"
 #include <string.h>
+
+static bool check_not_this_case(pass_opt_t* opt, ast_t* name_node)
+{
+  const char* s = ast_name(name_node);
+
+  if(symtab_name_without_case(s, opt->strtab) ==
+    stringtab(opt->strtab, "this"))
+  {
+    ast_error(opt->check.errors, name_node,
+      "can't use the name '%s', which differs from 'this' only by case", s);
+    return false;
+  }
+
+  return true;
+}
+
+static const char* name_for_def(ast_t* def, ast_t* found_scope,
+  const char* fallback, strtable_t* strtab)
+{
+  if((found_scope != NULL) && ast_has_scope(found_scope))
+  {
+    const char* folded = symtab_name_without_case(fallback, strtab);
+    symtab_t* tab = ast_get_symtab(found_scope);
+    size_t i = HASHMAP_BEGIN;
+    symbol_t* sym;
+
+    while((sym = symtab_next(tab, &i)) != NULL)
+    {
+      if((sym->def == def) &&
+        (symtab_name_without_case(sym->name, strtab) == folded))
+        return sym->name;
+    }
+  }
+
+  ast_t* first = ast_child(def);
+
+  if((first != NULL) && (ast_id(first) == TK_ID))
+    return ast_name(first);
+
+  return fallback;
+}
+
+static bool set_scope_in_field_init(pass_opt_t* opt, ast_t* scope,
+  ast_t* nearest, ast_t* field_init, ast_t* name, const char* s,
+  ast_t* value, sym_status_t status)
+{
+  ast_t* prev = NULL;
+  ast_t* prev_nocase = NULL;
+  ast_t* prev_nocase_scope = NULL;
+
+  for(ast_t* p = nearest; p != NULL; p = ast_scope_parent(p))
+  {
+    if(ast_has_scope(p))
+    {
+      symtab_t* tab = ast_get_symtab(p);
+
+      if(prev == NULL)
+        prev = (ast_t*)symtab_find(tab, s, NULL);
+
+      if(prev_nocase == NULL)
+      {
+        prev_nocase = (ast_t*)symtab_find_case(tab, s, NULL, opt->strtab);
+
+        if(prev_nocase != NULL)
+          prev_nocase_scope = p;
+      }
+    }
+
+    if(p == field_init)
+      break;
+  }
+
+  if((prev == NULL) && (prev_nocase == NULL))
+  {
+    ast_t* file = ast_nearest(field_init, TK_FILE);
+
+    if(file != NULL)
+    {
+      prev = ast_get(file, s, NULL);
+      prev_nocase = ast_get_case(file, s, NULL, opt->strtab);
+
+      if(prev_nocase != NULL)
+      {
+        prev_nocase_scope =
+          (symtab_find_case(ast_get_symtab(file), s, NULL, opt->strtab) ==
+            prev_nocase) ? file : ast_parent(file);
+      }
+    }
+  }
+
+  if((prev_nocase != NULL) && (prev_nocase != value))
+  {
+    const char* prev_name = (prev == NULL) ?
+      name_for_def(prev_nocase, prev_nocase_scope, s, opt->strtab) : s;
+    ast_error(opt->check.errors, name, "can't reuse name '%s'", s);
+    ast_error_continue(opt->check.errors, prev_nocase,
+      "previous use of '%s'%s",
+      prev_name, (prev == NULL) ? " differs only by case" : "");
+    return false;
+  }
+
+  bool ok = ast_set(scope, s, value, status, true, opt->strtab);
+  pony_assert(ok);
+  (void)ok;
+  return true;
+}
 
 /**
  * Insert a name->AST mapping into the specified scope.
@@ -23,15 +131,8 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
   if(is_name_dontcare(s))
     return true;
 
-  // symtab_add stores a case-folded entry for each name. If a name folds to
-  // `this`, a lookup of the receiver `this` finds that entry.
-  if(symtab_name_without_case(s, opt->strtab) ==
-    stringtab(opt->strtab, "this"))
-  {
-    ast_error(opt->check.errors, name,
-      "can't use the name '%s', which differs from 'this' only by case", s);
+  if(!check_not_this_case(opt, name))
     return false;
-  }
 
   sym_status_t status = SYM_NONE;
 
@@ -68,6 +169,38 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
     default:
       pony_assert(0);
       return false;
+  }
+
+  ast_t* nearest = scope;
+
+  while((nearest != NULL) && !ast_has_scope(nearest))
+    nearest = ast_scope_parent(nearest);
+
+  // Lowered object-literal field bindings are pre-installed in their
+  // LITERAL_FIELDS_ANNOTATION scope with allow_shadowing=true; accept them
+  // directly without walking into outer FIELD_INIT_ANNOTATION scopes.
+  if((nearest != NULL) &&
+    ast_has_annotation(nearest, LITERAL_FIELDS_ANNOTATION, opt->strtab) &&
+    (symtab_find(ast_get_symtab(nearest), s, NULL) == value))
+    return true;
+
+  if(!allow_shadowing && (nearest != NULL))
+  {
+    ast_t* field_init = NULL;
+
+    for(ast_t* p = nearest; (p != NULL) && (ast_id(p) != TK_FILE);
+      p = ast_scope_parent(p))
+    {
+      if(ast_has_annotation(p, FIELD_INIT_ANNOTATION, opt->strtab))
+      {
+        field_init = p;
+        break;
+      }
+    }
+
+    if(field_init != NULL)
+      return set_scope_in_field_init(opt, scope, nearest, field_init, name, s,
+        value, status);
   }
 
   if(!ast_set(scope, s, value, status, allow_shadowing, opt->strtab))
@@ -253,7 +386,7 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
           add_to_method_group(group, member);
 
           symtab_t* symtab = ast_get_symtab(ast);
-          symtab_replace(symtab, name, group);
+          symtab_replace(symtab, name, group, opt->strtab);
         }
         break;
       }
@@ -572,7 +705,7 @@ static bool set_scope_guard(pass_opt_t* opt, ast_t* method, ast_t* typeparam)
   // the existing entry; replace it.
   symtab_t* symtab = ast_get_symtab(method);
 
-  if((symtab != NULL) && symtab_replace(symtab, name, typeparam))
+  if((symtab != NULL) && symtab_replace(symtab, name, typeparam, opt->strtab))
     return true;
 
   ast_error(opt->check.errors, id, "can't reuse name '%s'", name);
@@ -827,8 +960,8 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
 // capture value goes through the passes with the rest of the lambda.
 //
 // The scope is a seq marked with FIELD_INIT_ANNOTATION around the initialiser.
-// An initialiser that declares no name keeps no seq: a scope with nothing in it
-// changes nothing.
+// Keep the seq even when empty so set_scope isolates nested-block locals and
+// pass_scope/pass_refer find the FIELD_INIT_ANNOTATION boundary.
 static bool scope_field_init(pass_opt_t* opt, ast_t* init, bool capture)
 {
   if(ast_id(init) == TK_NONE)
@@ -838,9 +971,10 @@ static bool scope_field_init(pass_opt_t* opt, ast_t* init, bool capture)
 
   // A value the refer pass has checked was scoped where it is written: a
   // capture value in a literal made from a lambda, or a capture value of a
-  // partial application. Its names are declared there, so a seq around it
-  // would declare nothing and be removed again.
-  if(pass >= PASS_REFER)
+  // partial application. RHS nodes for lambda captures without a value carry
+  // LAMBDA_CAPTURE_STATUS_ANNOTATION and must not be wrapped.
+  if((pass >= PASS_REFER) ||
+    ast_has_annotation(init, LAMBDA_CAPTURE_STATUS_ANNOTATION, opt->strtab))
     return true;
 
   // The scope pass runs again on a literal inside the class made from another
@@ -860,16 +994,207 @@ static bool scope_field_init(pass_opt_t* opt, ast_t* init, bool capture)
   if(capture)
     ast_add_internal_annotation(seq, CAPTURE_VALUE_ANNOTATION, opt->strtab);
 
-  if(!ast_passes_subtree(&seq, opt, PASS_SCOPE))
-    return false;
+  return ast_passes_subtree(&seq, opt, PASS_SCOPE);
+}
 
-  if(symtab_size(ast_get_symtab(seq)) == 0)
+static bool find_literal_declared_member(pass_opt_t* opt, ast_t* literal,
+  const char* name, const char* folded, const char** out_name,
+  ast_t** out_site)
+{
+  const char* create_name = stringtab(opt->strtab, "create");
+
+  if(folded == create_name)
   {
-    ast_t* inner = ast_take(ast_child(seq));
-    ast_replace(&seq, inner);
+    *out_name = create_name;
+    *out_site = literal;
+    return true;
   }
 
-  return true;
+  if((ast_id(literal) == TK_LAMBDA) || (ast_id(literal) == TK_BARELAMBDA))
+  {
+    ast_t* fn_name_node = ast_childidx(literal, 1);
+    const char* fn_name = (ast_id(fn_name_node) == TK_ID) ?
+      ast_name(fn_name_node) : stringtab(opt->strtab, "apply");
+
+    if(folded == symtab_name_without_case(fn_name, opt->strtab))
+    {
+      *out_name = fn_name;
+      *out_site = (ast_id(fn_name_node) == TK_ID) ? fn_name_node : literal;
+      return true;
+    }
+
+    ast_t* captures = ast_childidx(literal, 4);
+
+    for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
+    {
+      ast_t* id = ast_child(p);
+      const char* cap_name = ast_name(id);
+
+      if(is_name_dontcare(cap_name))
+        continue;
+
+      if((cap_name == name) ||
+        (symtab_name_without_case(cap_name, opt->strtab) == folded))
+      {
+        *out_name = cap_name;
+        *out_site = p;
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  ast_t* members = ast_childidx(literal, 2);
+
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    const char* mem_name = NULL;
+
+    switch(ast_id(p))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+        mem_name = ast_name(ast_child(p));
+        break;
+
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+        mem_name = ast_name(ast_childidx(p, 1));
+        break;
+
+      default:
+        break;
+    }
+
+    if((mem_name == NULL) || is_name_dontcare(mem_name))
+      continue;
+
+    if((mem_name == name) ||
+      (symtab_name_without_case(mem_name, opt->strtab) == folded))
+    {
+      *out_name = mem_name;
+      *out_site = p;
+      return true;
+    }
+  }
+
+  return false;
+}
+
+static bool check_duplicate_literal_names(pass_opt_t* opt, ast_t* list)
+{
+  bool is_captures = (ast_id(list) == TK_LAMBDACAPTURES);
+  symtab_t* seen = symtab_new();
+  bool ok = true;
+
+  for(ast_t* p = ast_child(list); p != NULL; p = ast_sibling(p))
+  {
+    if(!is_captures)
+    {
+      token_id id = ast_id(p);
+
+      if((id != TK_FVAR) && (id != TK_FLET) && (id != TK_EMBED))
+        continue;
+    }
+
+    ast_t* id_node = ast_child(p);
+    const char* name = ast_name(id_node);
+
+    if(is_name_dontcare(name))
+      continue;
+
+    if(!check_not_this_case(opt, id_node))
+    {
+      ok = false;
+      continue;
+    }
+
+    if(!symtab_add(seen, name, p, SYM_DEFINED, opt->strtab))
+    {
+      ast_t* prev = symtab_find(seen, name, NULL);
+      ast_t* prev_nocase = symtab_find_case(seen, name, NULL, opt->strtab);
+      ast_error(opt->check.errors, id_node, "can't reuse name '%s'", name);
+      ast_error_continue(opt->check.errors, prev_nocase,
+        "previous use of '%s'%s",
+        (prev == NULL) ? ast_name(ast_child(prev_nocase)) : name,
+        (prev == NULL) ? " differs only by case" : "");
+      ok = false;
+    }
+  }
+
+  symtab_free(seen);
+  return ok;
+}
+
+// Check initialiser locals against syntactically visible literal members
+// during PASS_SCOPE so clashes report before PASS_REFER can fail on a
+// self-reference or undefined capture. expr/lambda.c (expr_object) runs
+// pass/traits.c (check_entity_shadowing) after the anonymous type completes
+// PASS_TRAITS to check against inherited methods, implicit captures, and
+// primitive eq/ne.
+static bool check_init_declared_clashes_walk(pass_opt_t* opt, ast_t* ast,
+  ast_t* literal, bool is_root)
+{
+  if((ast == NULL) || (!is_root && is_shadow_walk_boundary(ast, opt)))
+    return true;
+
+  bool ok = true;
+
+  if(ast_has_scope(ast))
+  {
+    symtab_t* tab = ast_get_symtab(ast);
+    size_t i = HASHMAP_BEGIN;
+    symbol_t* sym;
+
+    while((sym = symtab_next(tab, &i)) != NULL)
+    {
+      if(sym->def == NULL)
+        continue;
+
+      token_id def_id = ast_id(sym->def);
+
+      if((def_id != TK_VAR) && (def_id != TK_LET) &&
+        (def_id != TK_MATCH_CAPTURE))
+        continue;
+
+      const char* folded = symtab_name_without_case(sym->name, opt->strtab);
+      const char* mem_name = NULL;
+      ast_t* mem_site = NULL;
+
+      if(find_literal_declared_member(opt, literal, sym->name, folded,
+        &mem_name, &mem_site))
+      {
+        ast_error(opt->check.errors, sym->def,
+          "can't reuse name '%s'", sym->name);
+
+        if(mem_name == sym->name)
+          ast_error_continue(opt->check.errors, mem_site,
+            "previous use of '%s'", sym->name);
+        else
+          ast_error_continue(opt->check.errors, mem_site,
+            "previous use of '%s' differs only by case", mem_name);
+
+        ok = false;
+      }
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!check_init_declared_clashes_walk(opt, child, literal, false))
+      ok = false;
+  }
+
+  return ok;
+}
+
+static bool check_init_declared_clashes(pass_opt_t* opt, ast_t* init,
+  ast_t* literal)
+{
+  return check_init_declared_clashes_walk(opt, init, literal, true);
 }
 
 static ast_result_t scope_lambda(pass_opt_t* opt, ast_t* ast)
@@ -881,6 +1206,21 @@ static ast_result_t scope_lambda(pass_opt_t* opt, ast_t* ast)
   {
     if(!scope_field_init(opt, ast_childidx(p, 2), true))
       r = AST_ERROR;
+  }
+
+  if(!ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab))
+  {
+    if(!check_duplicate_literal_names(opt, captures))
+      r = AST_ERROR;
+
+    for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
+    {
+      ast_t* val = ast_childidx(p, 2);
+
+      if(ast_has_annotation(val, FIELD_INIT_ANNOTATION, opt->strtab) &&
+        !check_init_declared_clashes(opt, val, ast))
+        r = AST_ERROR;
+    }
   }
 
   return r;
@@ -906,6 +1246,34 @@ static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
       }
 
       default: {}
+    }
+  }
+
+  if(!ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab) &&
+    !ast_has_annotation(ast, LAMBDA_OBJECT_ANNOTATION, opt->strtab))
+  {
+    if(!check_duplicate_literal_names(opt, members))
+      r = AST_ERROR;
+
+    for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+    {
+      switch(ast_id(p))
+      {
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+        {
+          ast_t* init = ast_childidx(p, 2);
+
+          if(ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab) &&
+            !check_init_declared_clashes(opt, init, ast))
+            r = AST_ERROR;
+
+          break;
+        }
+
+        default: {}
+      }
     }
   }
 

@@ -127,6 +127,7 @@ RULE(rawseq,
 RULE(seq_or_rawseq,
   MAYBE_SCOPE
   HAS_TYPE(type)
+  HAS_DATA  // Array literal marker.
   ONE_OR_MORE(jump, intrinsic, compile_error, expr, semi),
   TK_SEQ);
 
@@ -150,11 +151,13 @@ GROUP(expr,
   tilde, chain, qualify, call, ffi_call, match_capture,
   if_expr, ifdef, iftypeset, whileloop, repeat, for_loop, with,
   disposing_block, match, try_expr, lambda, barelambda, array_literal,
-  object_literal, int_literal, float_literal, string, bool_literal, id, rawseq,
-  module_ref, location, this_ref, ref, fun_ref, type_ref, field_ref,
-  tuple_elem_ref, local_ref, param_ref);
+  object_literal, int_literal, float_literal, string, bool_literal, id,
+  seq_or_rawseq, module_ref, location, this_ref, ref, fun_ref, type_ref,
+  field_ref, tuple_elem_ref, local_ref, param_ref);
 
 RULE(local,
+  // Backing field (TK_FLET/TK_FVAR/TK_EMBED) on literal-field bindings.
+  HAS_DATA
   HAS_TYPE(type)
   CHILD(id)
   CHILD(type, none),
@@ -428,6 +431,7 @@ RULE(lambda_captures, ONE_OR_MORE(lambda_capture), TK_LAMBDACAPTURES);
 
 RULE(lambda_capture,
   MAYBE_SCOPE  // this -> status where the capture is written
+  HAS_TYPE(type)
   CHILD(id)
   CHILD(type, none)
   CHILD(expr, seq, none),

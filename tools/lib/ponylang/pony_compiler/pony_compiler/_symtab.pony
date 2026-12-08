@@ -39,16 +39,21 @@ use @symtab_next[NullablePointer[_Symbol]](
 
 struct _Symbol
   """
+  Layout mirror of `struct symbol_t` in `src/libponyc/ast/symtab.h`; keep field
+  order and types in sync or FFI reads will corrupt memory.
+
   typedef struct symbol_t
   {
     const char* name;
     ast_t* def;
+    ast_t* nocase_def;
     sym_status_t status;
     size_t branch_count;
   } symbol_t;
   """
   let name: Pointer[U8] val = name.create()
   let def: Pointer[_AST] val = def.create()
+  let nocase_def: Pointer[_AST] val = nocase_def.create()
   embed status: SymStatus = SymStatus
   let branch_count: USize = 0
 
@@ -135,6 +140,10 @@ class ref SymbolTable
     end
 
   fun box size(): USize =>
+    """
+    Raw entry count of the underlying C symbol table, including internal
+    status-only and case-folding entries that `iter()` skips.
+    """
     @symtab_size(ptr)
 
   fun box _final() =>
@@ -161,23 +170,38 @@ class _SymbolTableIter[S: SymbolTable #read]
   is Iterator[(String, AST)]
   let _table: S
   var _i: USize
-  var _count: USize
+  var _next: ((String, AST) | None)
 
   new create(table: S) =>
     _table = table
     _i = -1 // HASHMAP_BEGIN
-    _count = 0
+    _next = None
+    _advance()
+
+  fun ref _advance() =>
+    _next = None
+    while true do
+      let ptr = @symtab_next(_table.ptr, addressof _i)
+      try
+        let symbol = ptr()?
+        if not symbol.def.is_null() then
+          let symbol_name = recover val String.copy_cstring(symbol.name) end
+          _next = (symbol_name, AST(symbol.def, _table.strtab))
+          return
+        end
+      else
+        return
+      end
+    end
 
   fun has_next(): Bool =>
-    _count < _table.size()
+    _next isnt None
 
   fun ref next(): (String, AST) ? =>
-    let ptr =
-      @symtab_next(_table.ptr, addressof _i)
-    let symbol = ptr()?
-    _count = _count + 1
-    let symbol_name =
-      recover val
-        String.copy_cstring(symbol.name)
-      end
-    (symbol_name, AST(symbol.def, _table.strtab))
+    match _next
+    | (let n: String, let d: AST) =>
+      _advance()
+      (n, d)
+    else
+      error
+    end

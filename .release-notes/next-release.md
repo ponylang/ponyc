@@ -2416,7 +2416,7 @@ class C[A: Any #any] is T1[Id[A] val]
 - Code after an object literal used a variable that the literal's field initialiser consumed.
 - A field initialiser, a method of the literal, or a lambda capture read a variable or field before it had a value. The same happened for an object literal in a class's field initialiser.
 - A field initialiser used `this` as a `ref` before the constructor had set every field.
-- A lambda capture written without a value, such as `x` in `{()(x, y: U8 = (x = 1; 0)) => x}`, read `x` as if the capture values written after it had already run. Here `x` had no value until `y`'s capture value assigned it.
+- A lambda capture written without a value, such as `x` in `{()(x, y: U8 = (this.x = 1; 0)) => x}` inside a constructor, read the field `x` as if the capture values written after it had already run. Here `x` had no value until `y`'s capture value assigned `this.x`.
 
 This program compiled. The `Sink` actor changed the `val` string after `Main` printed it:
 
@@ -2451,7 +2451,7 @@ Some correct programs that `ponyc` rejected now compile:
 - An object literal consumes a variable in one branch of an `if`, and the other branch consumes it too.
 - An object literal or a lambda captures a local that the code consumes later.
 - A method of an object literal, or a lambda's body, uses a field, and the code consumes `this` later.
-- A lambda has a capture `x` written without a value before a capture value that consumes `x`, as in `{()(x, w: U8 = (consume x; 0)) => x}`.
+- A lambda has a capture value that reads `x` before a later capture value that consumes `x`, as in `{()(a: U8 = x, w: U8 = (consume x; 0)) => a}`.
 - A field initialiser assigns a local or field and the code after the literal uses it, or it assigns a field and a method of the literal uses it.
 - Two field initialisers of an object literal, or two object literals in the same block, declare locals with the same name. A local declared later in the same block can also have that name.
 - Two capture values of a lambda declare locals with the same name. A local declared later in the same block can also have that name.
@@ -2475,7 +2475,7 @@ primitive P
 `ponyc` also no longer crashes on these programs:
 
 - An `iftype` in a field initialiser of an object literal in a trait's generic default method.
-- A lambda capture written without a value names a local that an earlier capture value declares, as in `{()(a: U8 = (let q: U8 = 1; q), q) => None}`. `ponyc` now reports that it can't capture `q`, and it points at the declaration in the earlier capture value.
+- A lambda capture written without a value names a local that an earlier capture value declares, as in `{()(a: U8 = (let q: U8 = 1; q), q) => None}`. `ponyc` now reports a name reuse error instead of crashing.
 - A capture value for `_` declares a local, and code after the lambda uses it. `ponyc` now reports that it can't find the local, because the local is visible only in the capture value.
 - An `iftype` in a lambda's capture value, as in `{()(c: U8 = iftype A <: U8 then 1 else 2 end): U8 => c}` in a generic method.
 

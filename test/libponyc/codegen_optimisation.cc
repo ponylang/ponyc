@@ -4987,3 +4987,40 @@ TEST_F(CodegenOptimisationTest, PostLinkGivesACopyWithTheRealRuntimePoll)
   }
 #endif
 }
+
+TEST_F(CodegenOptimisationTest, LoopPollsAfterLiteralAndLambdaShadowingOuterParam)
+{
+  const char* src =
+    "class val Item\n"
+    "  let v: U64\n"
+    "  new val create(v': U64) => v = v'\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(Item(1), 42)\n"
+    "  be run(items: Item val, n: U64) =>\n"
+    "    let o = object\n"
+    "      let items: Item val = items\n"
+    "      fun get(): U64 => items.v\n"
+    "    end\n"
+    "    let f = {()(items): U64 => items.v}\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      sink(Array[U64])\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    sink_u64(o.get() + f() + items.v)\n"
+    "  fun sink(a: Array[U64]) => None\n"
+    "  fun sink_u64(x: U64) => None";
+  TEST_COMPILE(src);
+  for(auto& fn : *llvm::unwrap(compile->module))
+    if(fn.getName().contains("Main_tag_run"))
+      for(auto& block : fn)
+        if(block.getName().starts_with("while_body"))
+          for(auto& inst : block)
+            if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+              if(call->getCalledFunction() != nullptr &&
+                call->getCalledFunction()->getName() == "ponyint_gc_poll")
+                return;
+  FAIL() << "expected ponyint_gc_poll in Main.run after literal/lambda capture"
+    " sharing parameter name";
+}

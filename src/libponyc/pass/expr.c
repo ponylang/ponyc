@@ -1,5 +1,4 @@
 #include "expr.h"
-#include "../expr/lambda.h"
 #include "traits.h"
 #include "../pkg/program.h"
 #include "../expr/literal.h"
@@ -783,6 +782,11 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
   {
     case TK_ARRAY: return expr_pre_array(options, astp);
     case TK_CALL: return expr_pre_call(options, astp);
+    case TK_LAMBDACAPTURES:
+      if(!ast_has_annotation(ast_parent(ast), PARTIAL_APP_ANNOTATION,
+        options->strtab))
+        ast_scope(ast);
+      break;
     case TK_SEQ:
       // Default expressions can be copied into calls in a different scope.
       if(options->mutate && (options->check.frame->def_arg == ast))
@@ -913,6 +917,14 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     case TK_OBJECT:
       if(!expr_object(options, astp))
         return AST_FATAL;
+      break;
+
+    case TK_LAMBDACAPTURES:
+      ast_unscope(ast);
+      break;
+
+    case TK_LAMBDACAPTURE:
+      r = expr_lambdacapture(options, ast);
       break;
 
     case TK_LAMBDA:

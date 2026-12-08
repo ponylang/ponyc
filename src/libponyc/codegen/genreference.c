@@ -252,7 +252,7 @@ LLVMValueRef gen_localdecl(compile_t* c, ast_t* ast)
   // If this local has already been generated, don't create another copy. This
   // can happen when the same ast node is generated more than once, such as
   // the condition block of a while expression.
-  LLVMValueRef value = codegen_getlocal_declared(c, name, ast);
+  LLVMValueRef value = codegen_getlocal(c, name, ast);
 
   if(value != NULL)
     return GEN_NOTNEEDED;
@@ -301,8 +301,9 @@ LLVMValueRef gen_localptr(compile_t* c, ast_t* ast)
 {
   ast_t* id = ast_child(ast);
   const char* name = ast_name(id);
+  ast_t* decl = (ast_t*)ast_data(ast);
 
-  LLVMValueRef value = codegen_getlocal(c, name);
+  LLVMValueRef value = codegen_getlocal(c, name, decl);
   pony_assert(value != NULL);
 
   return value;

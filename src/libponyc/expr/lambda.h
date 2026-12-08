@@ -10,15 +10,56 @@ PONY_EXTERN_C_BEGIN
 /** Marks an object literal that expr_lambda made from a lambda. */
 #define LAMBDA_OBJECT_ANNOTATION "ponyint_lambda_object"
 
+/** Marks a lambda or object literal synthesized by partial application. */
+#define PARTIAL_APP_ANNOTATION "ponyint_partial_app"
+
+/** Marks nested field-binding sequences emitted when lowering a literal with
+ * declared fields or discarded capture values.
+ * Matched by `AST._is_literal_fields_seq` in
+ * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony`; if this string
+ * drifts, `AST._is_literal_fields_seq` always returns false.
+ */
+#define LITERAL_FIELDS_ANNOTATION "ponyint_literal_fields"
+
+/** Marks synthetic nodes generated inside a LITERAL_FIELDS_ANNOTATION sequence
+ * (`let $tmp: T`, `let/var f = consume $tmp`, the `TK_LET`/`TK_VAR` binding
+ * `f`, and the `consume f` constructor argument).
+ * Matched by `AST._is_synthetic_literal_field_node` and
+ * `AST.literal_field_def` in
+ * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony`; if this string
+ * drifts, both methods always return false / None.
+ */
+#define LITERAL_FIELD_BINDING_ANNOTATION "ponyint_literal_field_binding"
+
 /** Marks the sequence around the field initialiser of a lambda capture without
  * a value. Its scope holds the status of 'this' at the capture, for
  * refer_object, which then replaces the sequence with its only child.
  */
 #define LAMBDA_CAPTURE_STATUS_ANNOTATION "ponyint_lambda_capture_status"
 
+bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast);
+
 bool expr_lambda(pass_opt_t* opt, ast_t** astp);
 
 bool expr_object(pass_opt_t* opt, ast_t** astp);
+
+/** Returns whether `def` is a pre-lowering lambda capture or a field declared
+ * directly on an object literal.
+ */
+bool is_literal_field_def(ast_t* def);
+
+/** Returns the canonical `TK_LAMBDACAPTURE`/`TK_FVAR`/`TK_FLET`/`TK_EMBED`
+ * declaration backing `decl` across both pre- and post-lowering ASTs, or NULL
+ * if `decl` is not a literal field or lambda capture binding.
+ */
+ast_t* literal_field_for_decl(pass_opt_t* opt, ast_t* decl);
+
+/** For a synthetic literal-field binding (`let/var f = consume $t`) whose
+ * left-hand side carries `LITERAL_FIELD_BINDING_ANNOTATION` with
+ * `TK_INFERTYPE`, copy the consumed temporary's exact type onto `assign_ast`'s
+ * left-hand side so `infer_locals` does not simplify intersection types.
+ */
+void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast);
 
 /** Finish the anonymous classes made while a default argument was checked,
  * once no default argument check is running (program_defer_class).

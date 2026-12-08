@@ -1,4 +1,5 @@
 #include "reference.h"
+#include "lambda.h"
 #include "../pass/traits.h"
 #include "literal.h"
 #include "control.h"
@@ -780,29 +781,68 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
 
   type = typeparam_current(opt, type, ast);
 
-  if(reads_outer_non_sendable(opt, def, type))
+  if(opt->check.frame->recover != NULL)
   {
-    ast_t* parent = ast_parent(ast);
-    if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
-      type = recover_outer_tag(type, ast);
+    ast_t* def_recover = ast_nearest(def, TK_RECOVER);
 
-    if(ast_id(ast) == TK_VARREF)
+    if(opt->check.frame->recover != def_recover)
     {
-      ast_t* current = ast;
-      while(ast_id(parent) != TK_RECOVER && ast_id(parent) != TK_ASSIGN)
+      if(literal_field_for_decl(opt, def) != NULL)
       {
-        current = parent;
-        parent = ast_parent(parent);
+        // Earlier object-literal fields and lambda captures follow named-class
+        // field rules inside recover: a sendable field can be read, a
+        // non-sendable field can't be accessed at all, and no field can be
+        // assigned to.
+        if(!sendable(type, opt))
+        {
+          ast_error(opt->check.errors, ast, "can't access non-sendable field "
+            "of non-sendable object inside of a recover expression");
+          ast_free_unattached(type);
+          return false;
+        }
+
+        ast_t* parent = ast_parent(ast);
+        ast_t* current = ast;
+
+        while((ast_id(parent) != TK_RECOVER) && (ast_id(parent) != TK_ASSIGN))
+        {
+          current = parent;
+          parent = ast_parent(parent);
+        }
+
+        if((ast_id(parent) == TK_ASSIGN) && (ast_childidx(parent, 1) != current))
+        {
+          ast_error(opt->check.errors, ast, "can't assign to field of "
+            "non-sendable object inside of a recover expression");
+          ast_free_unattached(type);
+          return false;
+        }
       }
-      if(ast_id(parent) == TK_ASSIGN && ast_childidx(parent, 1) != current)
+      else if(!sendable(type, opt))
       {
-        ast_error(opt->check.errors, ast, "can't access a non-sendable "
-          "local defined outside of a recover expression from within "
-          "that recover epression");
-        ast_error_continue(opt->check.errors, parent, "this would be "
-          "possible if the local wasn't assigned to");
-        ast_free_unattached(type);
-        return false;
+        ast_t* parent = ast_parent(ast);
+        if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN))
+          type = recover_outer_tag(type, ast);
+
+        if(ast_id(ast) == TK_VARREF)
+        {
+          ast_t* current = ast;
+          while(ast_id(parent) != TK_RECOVER && ast_id(parent) != TK_ASSIGN)
+          {
+            current = parent;
+            parent = ast_parent(parent);
+          }
+          if(ast_id(parent) == TK_ASSIGN && ast_childidx(parent, 1) != current)
+          {
+            ast_error(opt->check.errors, ast, "can't access a non-sendable "
+              "local defined outside of a recover expression from within "
+              "that recover epression");
+            ast_error_continue(opt->check.errors, parent, "this would be "
+              "possible if the local wasn't assigned to");
+            ast_free_unattached(type);
+            return false;
+          }
+        }
       }
     }
   }
@@ -867,10 +907,22 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
   switch(ast_id(expr))
   {
     case TK_FVARREF:
-    case TK_VARREF:
     case TK_FUNREF:
     case TK_BEREF:
       break;
+
+    case TK_VARREF:
+    {
+      if(literal_field_for_decl(opt, (ast_t*)ast_data(expr)) != NULL)
+      {
+        ast_error(opt->check.errors, ast,
+          "can't take the address of a field in an object literal initialiser"
+          " or lambda capture");
+        return false;
+      }
+
+      break;
+    }
 
     case TK_FLETREF:
       ast_error(opt->check.errors, ast,
@@ -888,9 +940,26 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       return false;
 
     case TK_LETREF:
-      ast_error(opt->check.errors, ast,
-        "can't take the address of a let local");
+    {
+      ast_t* field = literal_field_for_decl(opt, (ast_t*)ast_data(expr));
+
+      if(field != NULL)
+      {
+        if(ast_id(field) == TK_EMBED)
+          ast_error(opt->check.errors, ast,
+            "can't take the address of an embed field");
+        else
+          ast_error(opt->check.errors, ast,
+            "can't take the address of a let field");
+      }
+      else
+      {
+        ast_error(opt->check.errors, ast,
+          "can't take the address of a let local");
+      }
+
       return false;
+    }
 
     case TK_PARAMREF:
       ast_error(opt->check.errors, ast,

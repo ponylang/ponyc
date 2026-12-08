@@ -40,6 +40,7 @@ primitive \nodoc\ _InlayHintIntegrationTests is TestList
     test(_InlayHintLambdaNestedLambdaTest.create(server))
     test(_InlayHintLambdaUnionParamTest.create(server))
     test(_InlayHintConsumeCapTest.create(server))
+    test(_InlayHintObjectLiteralFieldsTest.create(server))
 
 class \nodoc\ iso _InlayHintDemoTest is UnitTest
   let _server: _LspTestServer
@@ -898,4 +899,35 @@ class \nodoc\ iso _InlayHintConsumeCapTest is UnitTest
             (6, 9, ": String val")     // v: consume val
             (9, 5, " box")             // generic receiver cap
             (10, 9, ": T val") ]       // w: consume val on a type parameter
+          ) ])
+
+class \nodoc\ iso _InlayHintObjectLiteralFieldsTest is UnitTest
+  """
+  Inlay hints must skip synthetic local bindings inside lowered object literal
+  field initialisers and lambda captures while preserving hints for locals
+  inside initialisers and after the literal.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/object_literal_fields"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_object_literal_fields.pony",
+      [ _InlayHintChecker(
+          [ (7, 9, ": ")             // inferred type for `let o`
+            (12, 17, ": U32 val")    // inferred type for `let tmp` in init RHS
+            // `let f`; untyped capture `c` on this line emits no hint because
+            // its anonymous class is visited after the monotonic cursor passes
+            // line 18 (the synthetic `var c` binding is skipped).
+            (17, 9, ": ")
+            (18, 13, ": U32 val")    // inferred type for `let after`
+            (19, 9, ": ")            // inferred type for `let g`
+            (19, 21, ": U32 val") ]  // inferred type for bare capture `after`
           ) ])

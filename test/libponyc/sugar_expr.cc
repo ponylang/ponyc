@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <vector>
 
 #include "util.h"
+#include "../libponyc/expr/lambda.h"
 
 
 // Tests for sugar that is applied during the expr pass
@@ -9,6 +11,7 @@
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
 #define TEST_EQUIV(src, expect) DO(test_equiv(src, "expr", expect, "expr"))
+#define TEST_PARTIAL_EQUIV(src, expect) DO(test_partial_equiv(src, expect))
 
 #define TEST_ERRORS_1(src, err1) \
   { const char* errs[] = {err1, NULL}; \
@@ -20,7 +23,118 @@
 
 
 class SugarExprTest : public PassTest
-{};
+{
+protected:
+  // Partial application evaluates its receiver and supplied arguments in the
+  // caller's scope and invokes the anonymous class's constructor directly,
+  // whereas a user-written lambda lowers its captures through sequential
+  // LITERAL_FIELDS_ANNOTATION scopes. Compare the generated anonymous classes
+  // and verify the call site passes the same callee and arguments directly.
+  void test_partial_equiv(const char* actual_src, const char* expect_src)
+  {
+    struct AstGuard
+    {
+      ast_t* ast;
+      ~AstGuard() { ast_free(ast); }
+    };
+
+    DO(test_compile(expect_src, "expr"));
+    AstGuard expect_guard{program};
+    size_t expect_file_count = ast_childcount(file);
+    ast_t* expect_anon = ast_childlast(file);
+    ast_t* expect_f = lookup_member("Foo", "f");
+    ASSERT_NE((void*)NULL, expect_f);
+    ast_t* expect_body = ast_childidx(expect_f, 7);
+    ASSERT_EQ(TK_SEQ, ast_id(expect_body));
+    program = NULL;
+    module = NULL;
+    file = NULL;
+
+    std::vector<ast_t*> expect_inits;
+    ast_t* last_tmp_decl = NULL;
+    ast_t* cursor = ast_child(expect_body);
+    while((cursor != NULL) && (ast_id(cursor) == TK_SEQ) &&
+      ast_has_annotation(cursor, LITERAL_FIELDS_ANNOTATION, opt.strtab))
+    {
+      ast_t* next_cursor = NULL;
+      for(ast_t* stmt = ast_child(cursor); stmt != NULL;
+        stmt = ast_sibling(stmt))
+      {
+        if(ast_id(stmt) == TK_ASSIGN)
+        {
+          AST_GET_CHILDREN(stmt, lhs, rhs);
+          bool is_field_binding = (last_tmp_decl != NULL) &&
+            (ast_id(rhs) == TK_CONSUME) &&
+            (ast_data(ast_sibling(ast_child(rhs))) == last_tmp_decl);
+          if(is_field_binding)
+          {
+            last_tmp_decl = NULL;
+          }
+          else
+          {
+            last_tmp_decl = lhs;
+            expect_inits.push_back(rhs);
+          }
+        }
+        else
+        {
+          next_cursor = stmt;
+        }
+      }
+      cursor = next_cursor;
+    }
+    ASSERT_NE((void*)NULL, cursor);
+    ASSERT_EQ(TK_CALL, ast_id(cursor));
+    ast_t* expect_call = cursor;
+
+    DO(test_compile(actual_src, "expr"));
+    ASSERT_EQ(expect_file_count, ast_childcount(file));
+    ast_t* actual_anon = ast_childlast(file);
+    DO(check_ast_same(expect_anon, actual_anon));
+
+    ast_t* f = lookup_member("Foo", "f");
+    ASSERT_NE((void*)NULL, f);
+    ast_t* body = ast_childidx(f, 7);
+    ASSERT_EQ(TK_SEQ, ast_id(body));
+    ASSERT_EQ(ast_childcount(expect_body), ast_childcount(body));
+    ast_t* actual_call = ast_child(body);
+    ASSERT_NE((void*)NULL, actual_call);
+    ASSERT_EQ(TK_CALL, ast_id(actual_call));
+    ast_t* expect_sib = ast_sibling(ast_child(expect_body));
+    ast_t* actual_sib = ast_sibling(actual_call);
+    while((expect_sib != NULL) && (actual_sib != NULL))
+    {
+      DO(check_ast_same(expect_sib, actual_sib));
+      expect_sib = ast_sibling(expect_sib);
+      actual_sib = ast_sibling(actual_sib);
+    }
+    ASSERT_EQ((void*)NULL, expect_sib);
+    ASSERT_EQ((void*)NULL, actual_sib);
+
+    DO(check_ast_same(ast_child(expect_call), ast_child(actual_call)));
+    DO(check_ast_same(ast_childidx(expect_call, 2),
+      ast_childidx(actual_call, 2)));
+    DO(check_ast_same(ast_childidx(expect_call, 3),
+      ast_childidx(actual_call, 3)));
+
+    ast_t* actual_args = ast_childidx(actual_call, 1);
+    ASSERT_EQ(TK_POSITIONALARGS, ast_id(actual_args));
+    ASSERT_EQ(expect_inits.size(), ast_childcount(actual_args));
+
+    ast_t* actual_arg = ast_child(actual_args);
+    for(size_t i = 0; i < expect_inits.size(); i++)
+    {
+      ast_t* exp_rhs = expect_inits[i];
+      ast_t* act_rhs = actual_arg;
+      while((ast_id(exp_rhs) == TK_SEQ) && (ast_childcount(exp_rhs) == 1))
+        exp_rhs = ast_child(exp_rhs);
+      while((ast_id(act_rhs) == TK_SEQ) && (ast_childcount(act_rhs) == 1))
+        act_rhs = ast_child(act_rhs);
+      DO(check_ast_same(exp_rhs, act_rhs));
+      actual_arg = ast_sibling(actual_arg);
+    }
+  }
+};
 
 
 // Partial application
@@ -43,7 +157,7 @@ TEST_F(SugarExprTest, PartialMinimal)
     "  fun f(x: T) =>\n"
     "    {box()($1 = x) => $1.f() }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -65,7 +179,7 @@ TEST_F(SugarExprTest, PartialReceiverCapability)
     "  fun f(x: T ref) =>\n"
     "    {ref()($1 = x) => $1.f() }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -130,7 +244,7 @@ TEST_F(SugarExprTest, PartialSomeArgs)
     "      $1.f(a, consume b, c, consume d)\n"
     "    }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -155,7 +269,7 @@ TEST_F(SugarExprTest, PartialAllArgs)
     "      $1.f(a, b, c, d)\n"
     "    }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -180,7 +294,7 @@ TEST_F(SugarExprTest, PartialDefaultArgs)
     "      $1.f(a, consume b, c, consume d)\n"
     "    }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -202,7 +316,7 @@ TEST_F(SugarExprTest, PartialResult)
     "  fun f(x: T) =>\n"
     "    {box()($1 = x): U32 => $1.f() }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -224,7 +338,7 @@ TEST_F(SugarExprTest, PartialBehaviour)
     "  fun f(x: T) =>\n"
     "    {box()($1 = x) => $1.f() }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -246,7 +360,7 @@ TEST_F(SugarExprTest, PartialRaisesError)
     "  fun f(x: T) =>\n"
     "    {box()($1 = x): U32 ? => $1.f()? }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -268,7 +382,7 @@ TEST_F(SugarExprTest, PartialParameterTypeParameters)
     "  fun f(t: T box, a: A) =>\n"
     "    {box()($1 = t, a: A = (a)) => $1.f(a) }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -290,7 +404,7 @@ TEST_F(SugarExprTest, PartialReceiverTypeParameters)
     "  fun f(x: A) =>\n"
     "    {box()($1 = x) => $1.f() }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 
@@ -312,7 +426,7 @@ TEST_F(SugarExprTest, PartialFunctionTypeParameter)
     "  fun f(x: T) =>\n"
     "    {box()($1 = x, a: U32 = (3)) => $1.f[U32](a) }";
 
-  TEST_EQUIV(short_form, full_form);
+  TEST_PARTIAL_EQUIV(short_form, full_form);
 }
 
 

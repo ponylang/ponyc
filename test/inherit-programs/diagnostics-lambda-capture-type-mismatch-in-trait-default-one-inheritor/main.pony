@@ -1,7 +1,7 @@
 // A trait default binds `me = this` and captures it in a lambda as m: U8,
-// which the compiler rejects with "argument not assignable to parameter". One
-// class provides the trait. The test expects that error once, at the trait's
-// text.
+// which the compiler rejects with "right side must be a subtype of left side".
+// One class provides the trait. The test expects that error once, at the
+// trait's text.
 trait Foo
   fun g(): U8 ?
   fun f(): U8 =>

@@ -118,7 +118,9 @@ class val PositionIndex
 
     Like AST.visit(), it skips code a type holds because it inherited it
     (AST.is_inherited_code()): that text is indexed where it is written, in
-    the trait.
+    the trait. It also skips synthetic literal-field lowering nodes and wrapper
+    assignments while still indexing the user initialiser expressions
+    underneath.
     """
     let filter_none = _is_filter_none_parent(ast.id())
     for child' in ast.children() do
@@ -126,17 +128,20 @@ class val PositionIndex
         None // skip TK_NONE children of certain parent types
       elseif child'.is_inherited_code() then
         None // indexed where it is written, in the trait
+      elseif child'._is_synthetic_literal_field_node() then
+        None // anonymous type holds the real TK_FLET/TK_FVAR/TK_EMBED
       elseif (child'.id() == TokenIds.tk_typeargs()) and
         (not child'.data[None]().is_null())
       then
         None // skip inferred type arguments (non-null data on TK_TYPEARGS)
       else
+        let is_init_wrapper = ast._is_literal_field_wrapper_assign(child')
         let from_file =
           match child'.source_file()
           | let sf: String val => sf == source_file
           else true
           end
-        if from_file then visitor.visit(child') end
+        if from_file and (not is_init_wrapper) then visitor.visit(child') end
         // Always recurse regardless of source, so we reach user nodes
         // inside mixed-source subtrees
         _build_index(child', visitor, source_file)

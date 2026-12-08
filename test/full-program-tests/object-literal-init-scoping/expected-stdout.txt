@@ -1,0 +1,7 @@
+obj=346 outer_x=100
+lam=130 outer_lx=50
+nested=14
+shadow=9 outer=outer
+partial=263
+isect=18 u8=6 non_u8=0 pair=42 ut1=4 abs=13 u64=99
+this_field=40 literal_field=7
