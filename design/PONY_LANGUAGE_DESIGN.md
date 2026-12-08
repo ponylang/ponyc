@@ -1158,6 +1158,67 @@ An actor's default capability is `tag`. Every actor constructor returns `tag`. I
 
 Calling an actor constructor or behaviour enqueues a message and returns immediately (the `tag` reference for a constructor, `None` for a behaviour). Each actor runs one message at a time in the order received, without interleaving. Because calling an actor constructor enqueues the creation message before returning the actor reference, every actor finishes construction before running any behaviour message it receives. By contrast, actor `fun` methods run synchronously in the caller without enqueuing a message or requiring sendable parameters.
 
+### Construction and embedded fields
+
+#### Incomplete `this` during construction is `tag` except for direct field access
+
+During construction (in declared field initializers of a `class`, `actor`, `struct`, or actor object literal, and in any constructor body), `this` is incomplete while any field of `this` is not definitely assigned or is consumed. In a non-actor object literal, field initializers run in the enclosing scope, where `this` is the enclosing receiver rather than the literal (see [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables)). A partial constructor can exit with an error while `this` is still incomplete (see [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths)). If a partial constructor exits with an error, `_final` does not run on the enclosing object or its `embed` fields.
+
+- **Direct field access on incomplete `this`**: `this` has `ref` capability for direct field access (through `f` or `this.f`, not through a method call on `this`). Code can assign fields of `this`. Code can also call a constructor on an unassigned or consumed field by bare name (such as `f = f.create()`) because Pony uses the field's declared type without reading the field. For a field that is definitely assigned and not consumed, code can read the field or apply `digestof` to it. For a `var` field that is definitely assigned and not consumed, code can apply `addressof` to the field or use its previous value in a destructive read (`let old = (x = new_val)`). Code can also consume a `var` field that is definitely assigned and not consumed when the same assignment expression reassigns that field (such as `x = f(consume x)`). That assignment expression cannot contain an uncaught error point or use the consumed field before reassigning it (see [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written) and [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths)).
+- **Every other use of incomplete `this`**: `this` has `tag` capability. Code can use `this` in any operation that accepts `tag`, such as calling `fun tag` or `be` methods, comparing `this` with `is` or `isnt`, applying `digestof` to `this`, or passing `this` as a `tag` value. Pony rejects any operation on incomplete `this` that requires a non-`tag` capability.
+- **Complete `this`**: While every field is definitely assigned and not consumed, `this` has `ref` capability in classes, actors, and structs regardless of the constructor's capability. Primitives have no fields, so `this` is never incomplete in a primitive and always has `val` capability.
+
+In `Widget` below, `create` calls `tag_helper()` and reads `this.a` while `this` is incomplete. After `create` assigns `b`, `create` calls `setup()`. Calling `setup()` before assigning `b` is a compile error:
+
+```pony
+class Widget
+  let a: U8
+  let b: U8
+
+  new create() =>
+    a = 1
+    tag_helper()
+    // Compile error: `this` is still incomplete (`tag`), so Pony rejects `setup()`:
+    // setup()
+    b = this.a + 1
+    setup()
+
+  fun tag tag_helper() => None
+  fun ref setup() => None
+```
+
+#### Actor constructors and `iso`, `trn`, and `val` constructors require sendable parameters
+
+Every parameter of a `new iso`, `new trn`, or `new val` constructor on a `class` or `struct` must be sendable so Pony can recover `this` from `ref` to the constructor's capability when construction finishes (see [A type is sendable when its capability prevents data races across actors](#a-type-is-sendable-when-its-capability-prevents-data-races-across-actors)). Every parameter of an `actor` constructor must be sendable because Pony sends the arguments asynchronously in the actor's creation message (see [Only sendable values can cross actor boundaries](#only-sendable-values-can-cross-actor-boundaries)).
+
+#### Pony stores an `embed` field inline and constructs it in place
+
+Pony stores an `embed` field's object inline inside its enclosing `class`, `actor`, `struct`, or object literal (see [Substitution of a named equivalent](#substitution-of-a-named-equivalent) and [An object literal defines an actor, a primitive, or a class](#an-object-literal-defines-an-actor-a-primitive-or-a-class)). Code cannot declare a local variable with `embed`.
+
+- **Type**: After Pony expands type aliases (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)), an `embed` field's type must be a non-`tag` `class` or `struct` other than `Pointer` or `NullablePointer`. An `embed` field cannot form a direct or indirect recursive `embed` cycle.
+- **Initialization**: Code can assign an `embed` field at most once along any statically reachable path and cannot assign an `embed` field in a loop condition or body (see [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths) and [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause)). Every value-producing path of an `embed` field's initializer or assignment must end in a direct constructor call or an array literal so Pony constructs the embedded object in place (jumping paths produce no value; see [Jumps produce no value](#jumps-produce-no-value)). Pony checks value-producing paths through the final expression of a sequence (including a parenthesized expression); the `then`, `elseif`, and `else` branches of `if`, `ifdef`, and `iftype`; the case bodies and `else` of `match`; the `break` values and `else` clause of a loop (`while`, `repeat`, or `for`); the body of `with`; the body of `recover`; and the corresponding element of a tuple literal in a tuple assignment. Pony rejects loop bodies, `try` expressions, and any other expression form (including `.>` chains, local variables, and function calls) on a value-producing path of an `embed` field's initializer or assignment.
+- **Access and operations**: Reading an `embed` field returns a reference to the inline object under normal field capability and viewpoint rules. Code cannot consume an `embed` field or apply `addressof` to it. Code can apply `digestof` to an `embed` field.
+- **Finalisers**: A `struct` cannot embed a type that has `_final` (directly or through nested `embed` fields). When finalising a constructed `class`, `actor`, or object literal, Pony finalises each `embed` field in declaration order — finishing a field's nested `embed` fields and that field's own `_final` before moving to the next `embed` field — even when the enclosing type has no `_final` (see [Class and actor finalisation order is unspecified except for `embed` fields](#class-and-actor-finalisation-order-is-unspecified-except-for-embed-fields)). When the enclosing type also has `_final`, Pony runs the enclosing type's `_final` after every `embed` field's `_final`. If a partial constructor exits with an error, `_final` does not run on the enclosing object or its `embed` fields.
+
+In `Holder` below, Pony stores `counter` inline and constructs `counter` in place from `Counter(10)`. Initializing `counter` from a function call instead of a direct constructor call is a compile error:
+
+```pony
+class Counter
+  var count: U64
+  new create(start: U64) => count = start
+
+class Holder
+  embed counter: Counter
+  new create() =>
+    counter = Counter(10)
+
+  // Compile error: Pony rejects initializing an `embed` field from a function call:
+  // new from_call() =>
+  //   counter = make_counter()
+
+  fun tag make_counter(): Counter => Counter(10)
+```
+
 ## Implications
 
 An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
