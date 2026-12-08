@@ -1039,6 +1039,30 @@ trait SelfBound[A: SelfBound[A] box]
   // fun box as_a(): A => this
 ```
 
+#### Concrete capability constraints require an exact capability match
+
+When a type parameter's constraint specifies a concrete capability (`iso`, `trn`, `ref`, `val`, `box`, or `tag`), Pony requires a type argument to have that exact capability. Capability subtyping does not relax a concrete capability constraint: for example, `[A: String box]` accepts `String box`, not `String ref`, `String val`, or `String trn`.
+
+When a type parameter's constraint specifies a capability set (`#read` for `{ref, val, box}`, `#send` for `{iso, val, tag}`, `#share` for `{val, tag}`, `#alias` for `{ref, val, box, tag}`, or `#any` for `{iso, trn, ref, val, box, tag}`), Pony accepts any type argument whose capability is in that set (or a subset capability set). An unconstrained type parameter (`[A]`) has constraint capability `#any` with no `Any` upper bound, so it accepts valid type arguments that are not subtypes of `Any` (such as `\nosupertype\` types and other unconstrained type parameters), unlike `[A: Any #any]`.
+
+In the example below, `Exact[String box]` and `ReadOnly[String ref]` compile, while `Exact[String ref]` is a compile error:
+
+```pony
+class Exact[A: String box]
+class ReadOnly[A: String #read]
+
+actor Main
+  new create(env: Env) =>
+    let a = Exact[String box]
+    let b = ReadOnly[String ref]
+    // Compile error: String ref does not match exact constraint String box:
+    // let c = Exact[String ref]
+```
+
+#### Pony type checks generic types and methods once at definition
+
+Pony type checks a generic type or method body once at its definition against its type parameter constraints, not separately for each instantiation. Code inside a generic body can use only operations that its type parameter constraints and any enclosing `iftype` bounds guarantee, never properties of a specific instantiation. If a generic body fails type checking at definition, Pony rejects it even when no code instantiates it.
+
 #### Default type arguments resolve left to right
 
 Pony resolves default type arguments left to right. A default type argument may refer to earlier type parameters in the same list. Pony substitutes already-resolved type arguments before checking the default against its constraint.
