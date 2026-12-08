@@ -301,6 +301,109 @@ class Holder
     end
 ```
 
+### `with` blocks
+
+#### Pony rejects `iso` and `trn` initializers in `with` blocks
+
+A `with` binding has no syntax for a written type. A program cannot reassign a `with` binding, so the binding refers to the same value when Pony calls `dispose()` on every exit from the `with` body (see [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order)). Pony aliases the initializer's type for the binding. Because the binding has no written type and Pony calls `dispose()` on the binding on every exit, Pony rejects `iso` and `trn` initializers. Pony does not implicitly alias a non-ephemeral `iso` or `trn` initializer to `tag` or `box`. Pony does not implicitly widen an ephemeral `iso^` or `trn^` initializer. Pony also does not give the `with` body an `iso` or `trn` binding that Pony must dispose on exit.
+
+For each `with` binding, Pony checks the initializer's type before aliasing that type for the binding. For a tuple or nested tuple binding, Pony checks each bound element's type from the initializer before aliasing that element's type for the binding.
+
+Before applying the rules below, Pony resolves any alias modifier (`!`) already present on a checked type (such as `A!` or `this->A!`). Resolving `!` on an ephemeral capability strips `^` without weakening the capability (`iso^` resolves to `iso`, `trn^` to `trn`, `#send^` to `#send`, and `#any^` to `#any`). Resolving `!` on a non-ephemeral capability weakens `iso` to `tag`, `trn` to `box`, `#send` to `#share`, and `#any` to `#alias`. Pony checks each resulting type whether or not it has an ephemeral modifier (`^`). Pony rejects the `with` binding if any checked type matches a rule below:
+
+- **Concrete types, traits, and interfaces**: A concrete type, trait, or interface with capability `iso` or `trn`.
+- **Type parameters**: A type parameter `A` whose capability at the `with` initializer is `iso`, `trn`, `#send`, or `#any`. A type parameter's *constraint capability* comes from its constraint and any enclosing `iftype` bounds:
+  - An unconstrained type parameter (`[A]`) has constraint capability `#any`. A single-type constraint gives `A` that type's capability (written or default). For a union constraint (`|`), if every member has the same capability, `A` has that capability. Otherwise, `A` has the smallest capability set containing every member's capability (for example, for a class `Resource`, `A: (Resource iso | Resource ref)` has constraint capability `#any`). An intersection constraint (`&`) or an enclosing `iftype` bound narrows `A`'s constraint capability (for example, `A: (Resource #read & Resource #send)` narrows to `val`; see [An intersection type cannot contain incompatible capabilities](#an-intersection-type-cannot-contain-incompatible-capabilities)).
+  - In an expression, an occurrence of `A` has `A`'s constraint capability unless Pony sets another capability on that occurrence. Examples include `consume <cap>`, `recover`, a capability on a type alias reference, a constructor call on `A`, and typing an outer non-sendable binding as `tag` inside `recover`.
+  - Pony accepts `A` when its capability at the `with` initializer is `ref`, `val`, `box`, `tag`, `#read`, `#share`, or `#alias`. Pony rejects an unaliased `A` or ephemeral `A^` directly before aliasing for the binding when `A`'s capability at the `with` initializer is `iso`, `trn`, `#send`, or `#any`. When a program aliases a non-ephemeral `A` beforehand (`A!`), resolving `!` weakens the capability, so Pony accepts `A!`. When a program aliases an ephemeral `A^` beforehand (such as through `let b = consume a`), aliasing strips `^` without weakening the capability, so Pony still rejects the resulting `A` when its capability is `iso`, `trn`, `#send`, or `#any`. When `A`'s capability at the `with` initializer is `box` or `tag`, Pony accepts `A` even though `trn <: box` and `iso <: tag`. Pony checks a `with` binding inside a generic type or method body once against `A`'s capability at the `with` initializer, not per instantiation.
+- **Viewpoint-adapted types**: A viewpoint-adapted type whose adapted capability is `iso`, `trn`, or undefined for any combination of concrete capabilities of `this` and enclosing type parameters:
+  - Within each combination, `this` takes `val` in any `primitive` method. In a non-primitive `fun box`, `this` takes one of `ref`, `val`, or `box`. In any other non-primitive method or field initializer, `this` takes the capability of `this` in that context (for example, `ref` in `fun ref`, `new`, or `be`, and `val` in `fun val`). Every occurrence of `this` takes the same capability. Each enclosing type parameter takes one concrete capability `c` from its constraint capability (its single concrete capability, or any member of `#read`, `#send`, `#share`, `#alias`, or `#any`). Every occurrence of the same type parameter takes the same capability `c`.
+  - On an aliased occurrence (such as `A!`), Pony applies `!` to `c` (`c!`). On an ephemeral occurrence (such as `A^`), the occurrence has capability `c^`. Resolving `!` on `c^` strips `^` without weakening `c`. On an occurrence where Pony sets another capability (as listed under **Type parameters**), Pony replaces `c` with that occurrence's resulting capability. When an occurrence has both such a capability change and `!`, Pony replaces `c` before applying `!`.
+  - Pony rejects the `with` binding if any combination produces an undefined adapted capability (such as viewing through `tag`) when Pony checks either the binding's type or the call to `dispose()`.
+  - For example, in a `fun box` on a class with `A: TagResource #any` (for a class `TagResource` with `fun tag dispose()`), Pony rejects `this->A` (`ref->iso` adapts to `iso`, and `ref->trn` adapts to `trn`). In the same method, Pony accepts `this->A!` (`ref->iso!` adapts to `tag`, and `ref->trn!` adapts to `box`). In a non-primitive `fun box`, Pony accepts `this->Resource ref` (`ref->ref`, `val->ref`, and `box->ref` adapt to `ref`, `val`, and `box`). For `A: TagResource iso`, Pony accepts `A->A!` (`iso->iso!` adapts to `tag`).
+- **Type aliases**: A type alias whose expanded body matches a rule in this list (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body)).
+- **Unions and intersections**: A union or intersection with any member that matches a rule in this list.
+
+To bind an `iso` or `trn` value in a `with` block, convert the value to an allowed capability before or at the `with` initializer (for example, through a typed `let` or `consume ref`). For a non-ephemeral value, you can also alias the value through a `let` binding first when `dispose()` accepts the aliased capability (`tag` for `iso`, `box` for `trn`).
+
+In the example below, these cases compile: converting `consume x` to `Resource ref` in a `let` before the `with` block, writing `consume ref y` directly, aliasing `z2` through a `let`, binding `this->Resource ref` or `this->A!` in a `fun box`, and binding `A!`. Pony rejects these `with` initializers: an ephemeral `iso^`, a non-ephemeral `iso` (even when `dispose()` is `fun tag`), an ephemeral `trn^`, a tuple containing `iso^`, an unaliased `this->A`, and an unaliased `A` (`A: TagResource #any`).
+
+```pony
+class Resource
+  fun ref work() => None
+  fun box dispose() => None
+
+class TagResource
+  fun tag dispose() => None
+
+class Holder[A: TagResource #any]
+  embed _res: Resource = Resource
+  let _item: A
+
+  new create(item: A) =>
+    _item = consume item
+
+  fun box use_field() =>
+    with r = _res do
+      None
+    end
+
+  fun box use_aliased_field() =>
+    let a: this->A! = _item
+    with r = a do
+      None
+    end
+
+  // Compile error: `this->A` adapts to `iso` and `trn` when `this` is `ref`:
+  // fun box use_raw_field() =>
+  //   with r = _item do None end
+
+primitive Helper
+  fun use_aliased[A: TagResource #any](a: A!) =>
+    with r = a do
+      None
+    end
+
+  // Compile error: `A` has constraint capability `#any`:
+  // fun use_raw[A: TagResource #any](a: A) =>
+  //   with r = a do None end
+
+actor Main
+  new create(env: Env) =>
+    let x: Resource iso = recover iso Resource end
+    let ref_x: Resource ref = consume x
+    with r = ref_x do
+      r.work()
+    end
+
+    let y: Resource iso = recover iso Resource end
+    with r2 = consume ref y do
+      r2.work()
+    end
+
+    let z1: Resource iso = recover iso Resource end
+    let z2: TagResource iso = recover iso TagResource end
+    let z3: Resource iso = recover iso Resource end
+    let t: Resource trn = recover trn Resource end
+
+    let aliased_z2 = z2
+    with r3 = aliased_z2 do
+      None
+    end
+
+    let held: TagResource iso = recover iso TagResource end
+    Helper.use_aliased[TagResource iso](held)
+    let h = Holder[TagResource iso](consume held)
+    h.use_field()
+    h.use_aliased_field()
+
+    // Compile errors: Pony rejects `iso` and `trn` initializers in `with`:
+    // with bad1 = consume z1 do bad1.work() end
+    // with bad2 = z2 do None end
+    // with bad3 = consume t do bad3.work() end
+    // with (bad4, ok) = (consume z3, ref_x) do ok.work() end
+```
+
 ### Patterns
 
 #### A value pattern is an expression
