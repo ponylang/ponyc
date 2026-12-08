@@ -8,7 +8,9 @@
 
 PONY_EXTERN_C_BEGIN
 
-// The raw constraint. Returns null if unconstrained.
+// The raw constraint, following a chain of bare type-parameter constraints.
+// Returns null if unconstrained, which includes a chain that loops back to a
+// type parameter it has passed.
 ast_t* typeparam_constraint(ast_t* typeparamref);
 
 // Resolve a type-parameter definition (TK_TYPEPARAM) to the canonical root of

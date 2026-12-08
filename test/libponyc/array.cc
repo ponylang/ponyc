@@ -638,3 +638,14 @@ TEST_F(ArrayTest, InferElementTypeUndefinedElementInMultiCandidateLoop)
 
   TEST_ERRORS_1(src, "can't find declaration of 'undefined'");
 }
+
+TEST_F(ArrayTest, InferFromChainedTypeParamConstraint)
+{
+  // X's constraint is Y, whose constraint gives the element type.
+  const char* src =
+    "class C[X: Y, Y: Array[U8] ref]\n"
+    "  fun f() =>\n"
+    "    let a: X = [1; 2]";
+
+  TEST_COMPILE(src);
+}

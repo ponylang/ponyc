@@ -4364,3 +4364,17 @@ TEST_F(LambdaTest, ObjectLiteralCantMutateThisAliasFromBoxMethod)
 
   TEST_ERRORS_1(src, "left side is immutable");
 }
+
+TEST_F(LambdaTest, InferParamFromChainedTypeParamConstraint)
+{
+  // X's constraint is Y, whose constraint gives the parameter's type. The
+  // lambda is then typed, and only the assignment to X fails: a type parameter
+  // has no lower bound. Without the inference, the error would be that the
+  // lambda parameter needs a type.
+  const char* src =
+    "class C[X: Y, Y: {(U8): U8} val]\n"
+    "  fun f() =>\n"
+    "    let l: X = {(x) => x}";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}

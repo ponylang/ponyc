@@ -5938,3 +5938,57 @@ TEST_F(BadPonyTest, QuestionOnPartialApplicationWithTypeArgs)
 
   TEST_ERRORS_1(src, partial_app_question_msg);
 }
+
+TEST_F(BadPonyTest, UntypedLambdaAssignedToUnconstrainedTypeParam)
+{
+  // An unconstrained type parameter gives the lambda nothing to infer from.
+  const char* src =
+    "class C[X]\n"
+    "  fun f() =>\n"
+    "    let l: X = {(x) => x}";
+
+  TEST_ERRORS_1(src,
+    "a lambda parameter must specify a type or be inferable from context");
+}
+
+TEST_F(BadPonyTest, ArrayLiteralAssignedToUnconstrainedTypeParam)
+{
+  const char* src =
+    "class C[X]\n"
+    "  fun f() =>\n"
+    "    let a: X = [1; 2]";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+TEST_F(BadPonyTest, ArrayLiteralValuesAssignedToUnconstrainedTypeParam)
+{
+  const char* src =
+    "class C[X]\n"
+    "  fun f() =>\n"
+    "    let a: X = [1; 2].values()";
+
+  TEST_ERRORS_1(src, "Cannot look up member values on a literal");
+}
+
+TEST_F(BadPonyTest, ArrayLiteralAssignedToMutuallyConstrainedTypeParams)
+{
+  const char* src =
+    "class C[X: Y, Y: X]\n"
+    "  fun f() =>\n"
+    "    let a: X = [1; 2]";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+TEST_F(BadPonyTest, UntypedLambdaPassedToUnconstrainedTypeParam)
+{
+  const char* src =
+    "class C[X]\n"
+    "  fun g(a: X) => None\n"
+    "  fun f() =>\n"
+    "    g({(x) => x})";
+
+  TEST_ERRORS_1(src,
+    "a lambda parameter must specify a type or be inferable from context");
+}
