@@ -218,6 +218,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add viewpoint adaptation hint to assignment errors ([PR #6720](https://github.com/ponylang/ponyc/pull/6720))
 - Allow using a private type from another package through a public alias ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Add an `AST` method to identify inherited code ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
+- Debian 13 added as a supported platform ([PR #7312](https://github.com/ponylang/ponyc/pull/7312))
 
 ### Changed
 
