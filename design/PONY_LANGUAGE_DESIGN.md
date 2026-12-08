@@ -75,7 +75,7 @@ actor Main
     env.out.print(C.second().label())
 ```
 
-`label()` is written in `T0`, where `get()` returns `(U64 | None)`. That follows from the Traits principle below. The order `S1` and `S2` are listed in doesn't matter.
+`label()` is written in `T0`, where `get()` returns `(U64 | None)`. That follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written) below. The order `S1` and `S2` are listed in doesn't matter.
 
 A class may be declared before or after the trait it provides, with the same result. Here `Bar` comes before `Foo`, and `Bar.name()` returns "foo". With `Foo` declared first, it returns "foo" too.
 
@@ -456,6 +456,16 @@ actor Main
 
 A method that implements a trait's method may return a narrower type than the trait declares, and may accept wider parameter types. The reverse is a compile error: a class whose `get()` returns `(U64 | String)` cannot provide a trait whose `get()` returns `U64`. This rule is what makes typing a call by the static type safe. A value used as a `Source` never returns something a `Source` caller can't handle.
 
+In addition to the return-type rule above, for all method kinds (`new`, `fun`, and `be`), a subtype method must:
+
+- Match the supertype method's parameter count and method type-parameter count.
+- Match or widen each parameter type (compared as ephemeral `^`).
+- Match or widen each method type-parameter constraint under constraint inclusion (non-ephemeral; for example, `val` widens to `#read` or `#share`, not `box`).
+- Keep or omit (never add) `?`.
+- Preserve `\noalloc\` (no heap allocation).
+- Match bare-method status (`@`) (only `fun` can be bare).
+- Provide a compatible specialization with an equivalent guard for every `iftype` specialization on the supertype method.
+
 This compiles:
 
 ```pony
@@ -481,6 +491,30 @@ actor Main
     | let n: U64 => env.out.print("runs Narrow's get: " + n.string())
     | let t: String => env.out.print(t)
     end
+```
+
+#### Constructors subtype only constructors
+
+Only a constructor (`new`) can subtype a constructor, and a constructor cannot subtype a `fun` or `be`. A subtype constructor must match or narrow both the supertype constructor's return type (the constructed receiver type) and its capability. Constructor capability subtyping is non-ephemeral (for example, `new iso` subtypes `new iso` and `new tag`, not `new ref` or `new val`).
+
+#### Behaviours and functions can subtype each other
+
+Functions (`fun`) and behaviours (`be`) share one subtyping category with contravariant receiver capability (a subtype method may widen the receiver capability). Every `be` has receiver capability `tag`, returns `None`, is non-partial, and is non-bare. A `be` and a `fun` can therefore subtype each other whenever their signatures satisfy Pony's override rules (see [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones)). Only actors can have behaviours, so a `class`, `primitive`, or `struct` cannot inherit any `be` declaration or `iftype` specialization.
+
+In the example below, `SyncNotifier`'s `fun tag notify` implements `Notifiable`'s `be notify`, and `AsyncLogger`'s `be log` implements `Logger`'s `fun tag log`:
+
+```pony
+trait tag Notifiable
+  be notify(s: String val)
+
+class tag SyncNotifier is Notifiable
+  fun tag notify(s: String box) => None
+
+trait tag Logger
+  fun tag log(s: String ref)
+
+actor AsyncLogger is Logger
+  be log(s: String tag) => None
 ```
 
 #### Tuple elements keep their own subtyping rules
@@ -747,6 +781,30 @@ actor Main
 
 `Helper` in `Greeter`'s `helper()` is the primitive from `lib`, not `Bar`'s type parameter named `Helper`. `_Secret` is private to `lib`, and the call to it is `lib`'s code, so `Bar` can run it.
 
+#### A local method declaration overrides inherited default bodies
+
+When a type has local declarations for a method, what it discards from inherited declarations depends on whether those local declarations include `iftype` specializations:
+
+- **Single local unguarded declaration**: Overrides the inherited unguarded declaration and discards its default body, while keeping any inherited `iftype` specializations.
+- **Single local `iftype` specialization**: Keeps the inherited unguarded declaration and its default body. The local specialization replaces an inherited `iftype` specialization with the same guard at that guard's position, or precedes inherited specializations otherwise. Declaring two or more local `iftype` specializations without a local unguarded declaration is a compile error.
+- **Local unguarded declaration plus local `iftype` specializations**: Overrides both the inherited unguarded declaration and all inherited `iftype` specializations.
+
+This rule applies even when a subtrait or subinterface declares an abstract method (one with no body). A concrete subtype does not inherit any discarded default body and must supply an implementation unless another provided trait or interface supplies one.
+
+In the example below, `SubTrait` redeclares `name()` without a body, discarding `BaseTrait`'s default body, so `Broken` fails to compile without its own `name()`:
+
+```pony
+trait BaseTrait
+  fun name(): String => "base"
+
+trait SubTrait is BaseTrait
+  fun name(): String
+
+// Compile error: Broken must implement `name()`:
+// class Broken is SubTrait
+//   new create() => None
+```
+
 ### Interfaces
 
 #### Interfaces and traits
@@ -896,9 +954,9 @@ An implication describes a consequence of one or more language design principles
 
 An object literal written once in a trait's code is one type in every type that provides the trait. The same holds for a lambda, which is written as an object literal.
 
-This follows from two principles. By the [Traits principle](#inherited-code-means-what-it-means-where-its-written), a trait's code means the same thing in every type that provides the trait as it does in the trait. By the [Object literals principle](#substitution-of-a-named-equivalent), an object literal can be swapped for the named class it stands for, and a named class declared once is one type.
+This follows from two principles. By [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), a trait's code means the same thing in every type that provides the trait as it does in the trait. By the [Object literals principle](#substitution-of-a-named-equivalent), an object literal can be swapped for the named class it stands for, and a named class declared once is one type.
 
-When an object literal in a generic trait's code mentions the trait's type parameter, it is one type for each type argument: every type that provides the trait with the same type argument uses the same type. This follows from the same two principles. By the Object literals principle, the literal can be swapped for the named class it stands for, and that class takes the trait's type parameter as its own. A generic class is one type for each type argument. By the Traits principle, the literal means the same in every type that provides the trait with a given type argument.
+When an object literal in a generic trait's code mentions the trait's type parameter, it is one type for each type argument: every type that provides the trait with the same type argument uses the same type. This follows from the same two principles. By the Object literals principle, the literal can be swapped for the named class it stands for, and that class takes the trait's type parameter as its own. A generic class is one type for each type argument. By [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), the literal means the same in every type that provides the trait with a given type argument.
 
 `is` checks identity: whether two values are the same object. It doesn't compare types. An object literal that captures nothing has no fields, so it has one object. For it, being one type means `is` is true wherever the code runs. An object literal that captures values makes a new object each time it is evaluated, so `is` is false between two calls even within one type. For it, being one type doesn't show in what the program does.
 
@@ -990,7 +1048,7 @@ Without `let t: U8 = 1`, a class reports `t` in `get()` as undefined. Then the l
 
 A numeric literal in a trait's default method whose type is the trait's type parameter is checked once, in the trait, against the parameter's constraint. A type that provides the trait with a narrower type argument runs the same code, so a literal out of range for that argument isn't an error. Its value wraps, as it does in a generic function called with that type argument.
 
-This follows from the [Traits principle](#inherited-code-means-what-it-means-where-its-written). A trait's code means the same thing in every type that provides the trait as it does in the trait, and if it compiles in the trait, it compiles in every type that provides the trait. In the trait, `A` can be `U64`, so `300` is a valid literal there.
+This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written). A trait's code means the same thing in every type that provides the trait as it does in the trait, and if it compiles in the trait, it compiles in every type that provides the trait. In the trait, `A` can be `U64`, so `300` is a valid literal there.
 
 This prints "44 300 44":
 
@@ -1018,7 +1076,7 @@ actor Main
 
 A struct that provides a trait can take a default method whose body uses `this` only as the receiver of a call, or compares it with `is`, `isnt`, or `digestof`. The value of a chain on `this`, such as `this.>g()`, counts as `this`. A local bound to `this`, `let` or `var`, holds the struct as a value of the trait's type, so binding `this` to a local is a use the struct can't make. A body that uses `this` any other way can't be taken by a struct: one that returns it, stores it, passes it as an argument, or partially applies a method on it (`this~g()`). The struct has to define that method itself.
 
-This follows from the [Traits principle](#inherited-code-means-what-it-means-where-its-written), the [`let` and `var` principle](#let-and-var-locals-differ-only-in-rebinding), and [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor). A trait's code means the same thing in every type that provides the trait as it does in the trait, where `this` is a value of the trait's type. A struct is not a subtype of the traits it provides, so a struct value can't be a value of the trait's type. A local bound to `this` is a value of the trait's type: a `var` has to be, since it can be assigned any value of the trait, and by the `let` and `var` principle a `let` has the same type. Calling a method on `this` or comparing its identity doesn't need it to be one. Every other use does.
+This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), [A local method declaration overrides inherited default bodies](#a-local-method-declaration-overrides-inherited-default-bodies), the [`let` and `var` principle](#let-and-var-locals-differ-only-in-rebinding), and [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor). A trait's code means the same thing in every type that provides the trait as it does in the trait, where `this` is a value of the trait's type. A struct is not a subtype of the traits it provides, so a struct value can't be a value of the trait's type. Defining the method locally on the struct discards the trait's default body instead of inheriting it. A local bound to `this` is a value of the trait's type: a `var` has to be, since it can be assigned any value of the trait, and by the `let` and `var` principle a `let` has the same type. Calling a method on `this` or comparing its identity doesn't need it to be one. Every other use does.
 
 This compiles and prints "n true":
 
@@ -1143,7 +1201,7 @@ primitive P
 
 A `_final` method cannot create actors or send messages. When a trait defines a default `_final`, Pony checks it once in the trait, with `this` typed as that trait. A provider can implement or override any method on a trait to create an actor or send a message. Inside a trait's default `_final`, Pony rejects any call on `this`, just as it rejects calls on other trait or interface values. Pony checks calls on concrete types directly. A provider that needs `_final` to call methods on `this` must define its own `_final`. Interfaces cannot declare or inherit `_final` because `_final` is a private method (see [Interfaces and traits](#interfaces-and-traits)).
 
-This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written). If a trait's default `_final` compiles in the trait, no legal implementation or override in a provider can make the `_final` check fail. Checking `_final` only per provider would let a library author ship a trait whose default `_final` fails to compile when a user implements or overrides a called method to create an actor or send a message.
+This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), [A local method declaration overrides inherited default bodies](#a-local-method-declaration-overrides-inherited-default-bodies), and [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other). If a trait's default `_final` compiles in the trait, no legal implementation or override in a provider can make the `_final` check fail. In particular, a provider can legally override a trait's `fun` with a `be` that sends a message. A provider that needs `_final` to call methods on `this` can define a local `_final` to discard the trait's default body. Checking `_final` only per provider would let a library author ship a trait whose default `_final` fails to compile when a user implements or overrides a called method to create an actor or send a message.
 
 Pony rejects `Fu` below at the trait itself, even though `Res.close()` sends nothing, because a provider can legally implement `res()` to create an actor or send a message:
 
@@ -1229,7 +1287,7 @@ Pony synthesizes default methods in these cases:
 - `runtime_override_defaults` on `Main` when `Main` declares no `runtime_override_defaults` member.
 - `create` unconditionally on an object literal's anonymous type, and `apply` on a lambda or lambda type that omits an explicit method name (see [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method)). An object literal or lambda with no declared or captured fields, no behaviours, and no mutating capability (`ref`, `trn`, or `iso`) is a `primitive` and also gets `eq` and `ne` under the rules above.
 
-Each synthesized method is a regular member of its type. Once the conditions above trigger synthesis, the synthesized method collides with any visible name in the same namespace that matches its name or differs from it only by case. That includes another member of the type (declared or inherited, except when the synthesized method legally overrides an inherited method), a visible file-level `use` package alias, or a parameter or local in a method declared by that type or in a field initializer of that type. Pony rejects the type rather than skipping synthesis.
+Each synthesized method is a regular member of its type. Once the conditions above trigger synthesis, the synthesized method collides with any visible name in the same namespace that matches its name or differs from it only by case. That includes another member of the type (declared or inherited, except when the synthesized method legally overrides an inherited method under [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), [Constructors subtype only constructors](#constructors-subtype-only-constructors), and [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other)), a visible file-level `use` package alias, or a parameter or local in a method declared by that type or in a field initializer of that type. Pony rejects the type rather than skipping synthesis.
 
 This follows from [Visible names in the same namespace cannot match or differ only by case](#visible-names-in-the-same-namespace-cannot-match-or-differ-only-by-case). Writing `fun eq(that: P): Bool => this is that` explicitly alongside `fun eQ(that: P): Bool => false`, `use eq = "collections"`, or a parameter `eq: U8` fails as a name collision. Skipping synthesis on a collision would violate [Visible names in the same namespace cannot match or differ only by case](#visible-names-in-the-same-namespace-cannot-match-or-differ-only-by-case) and leave the type without the default method it would otherwise have.
 
@@ -1423,4 +1481,56 @@ primitive P
   // Compile error: loop body finishes without reassigning outer `x`:
   // fun loop_use(cond: Bool, x: String iso): (String iso^ | None) =>
   //   while cond do x end
+```
+
+### Method-kind subtyping
+
+#### A `be` and a compatible `fun` can satisfy each other with runtime dispatch
+
+Every `be` has receiver capability `tag`, returns `None`, is non-partial, and is non-bare. When two methods satisfy Pony's other override rules (parameter and type-parameter counts, parameter types, type-parameter constraints, `\noalloc\`, and `iftype` specializations):
+
+- A `be` subtypes any non-bare `fun` whose return type is `None` (or a supertype of `None`), whether partial or non-partial.
+- A non-partial, non-bare `fun tag` returning `None` (or a subtype of `None`) subtypes a `be`.
+
+On a polymorphic receiver (trait, interface, union, intersection, or type parameter), Pony runs the method synchronously when the runtime type implements a `fun` and sends an asynchronous message when the runtime type implements a `be`. Call-site signature checks still use the receiver's static method signature.
+
+This follows from [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other), [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), [A call is typed by the receiver's static type](#a-call-is-typed-by-the-receivers-static-type), [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not), and [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written). A `be` widens any receiver capability to `tag` and omits `?`, so it satisfies a non-bare `fun` returning `None` or a supertype of `None`. Conversely, a non-partial, non-bare `fun tag` returning `None` matches every requirement of a `be`. Dispatching synchronously or asynchronously by runtime type while checking the call against the static signature preserves both runtime dispatch and static call typing. Requiring the call site's static type to specify whether the runtime target is a `fun` or a `be` would violate [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not).
+
+In the example below, `Main` calls `run()` through `Task tag`. The call runs synchronously on `SyncTask` and asynchronously on `AsyncTask`:
+
+```pony
+trait tag Task
+  fun tag run()
+
+class tag SyncTask is Task
+  fun tag run() => None
+
+actor AsyncTask is Task
+  be run() => None
+
+actor Main
+  new create(env: Env) =>
+    let t1: Task tag = SyncTask
+    let t2: Task tag = AsyncTask
+    t1.run()
+    t2.run()
+```
+
+#### A non-actor type must override any inherited `be` with a local `fun tag`
+
+When a `class`, `primitive`, or `struct` would otherwise inherit a `be` from a provided trait or interface, it must declare a compatible local `fun tag`. If the inherited `be` has `iftype` specializations, that non-actor type must declare both a local unguarded `fun tag` and local `iftype` specializations matching each inherited specialization's guard so it does not inherit any `be` specialization.
+
+This follows from [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other), [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), and [A local method declaration overrides inherited default bodies](#a-local-method-declaration-overrides-inherited-default-bodies). Because only actors can have behaviours, a non-actor cannot inherit any `be` declaration or `iftype` specialization. A single local unguarded `fun tag` keeps inherited `iftype` specializations, so overriding a `be` with `iftype` specializations on a non-actor requires local `iftype` specializations too. Allowing a non-actor to inherit a `be` declaration or specialization would violate [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other) by giving a non-actor an asynchronous behaviour.
+
+In the example below, `GoodClass` provides `Ping` by declaring a local `fun tag ping`, while `BadClass` fails to compile because it would inherit `Ping`'s `be ping`:
+
+```pony
+trait tag Ping
+  be ping() => None
+
+class tag GoodClass is Ping
+  fun tag ping() => None
+
+// Compile error: class cannot inherit behaviour `ping`:
+// class tag BadClass is Ping
 ```
