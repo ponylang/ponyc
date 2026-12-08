@@ -920,6 +920,39 @@ actor Main
     end
 ```
 
+### Partial applications
+
+#### Pony rejects `?` on a partial application
+
+Pony rejects `?` on any partial application (such as `r~f()?`). This rule applies when the target method is a function, a bare method (`fun @...`), a constructor, or a behaviour. It applies whether or not the target method is partial. It also applies when the partial application binds every parameter of the target method. Evaluating a partial application produces a lambda (or a bare lambda for a bare method) without calling the target method. If the target method is partial, that result is also partial. Callers write `?` when they call that result. Forming the partial application itself cannot raise an error. Pony evaluates the bound argument expressions and receiver expression where the partial application appears (see [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order)). Any error point inside those sub-expressions belongs to the enclosing expression and keeps its own mark at that error point.
+
+This follows from [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written), [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order), [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method), [Bare lambdas combine as bare lambda types, not unions](#bare-lambdas-combine-as-bare-lambda-types-not-unions), and [Errors in a literal's methods belong to those methods, not the enclosing expression](#errors-in-a-literals-methods-belong-to-those-methods-not-the-enclosing-expression). Pony evaluates only the bound argument expressions and receiver expression where the partial application appears. Forming the partial application constructs the generated lambda (an object literal whose `apply` method holds the call to the target method and whose captures hold the bound values) or produces a function pointer for a bare method, without evaluating omitted default arguments or calling the target method. Allowing a trailing `?` on `r~f()?` to mark that the result is partial would violate [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written). Unlike `?` in a lambda literal (`{() ? => ...}`) or method signature, a trailing `?` on a call-shaped expression (`r.f()?`) is a call-site error mark. If Pony allowed `?` on `r~f()?`, a reader scanning a block would see a call-site error mark where forming the partial application cannot raise an error. Treating `?` on a partial application as an error point of the enclosing expression would violate [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written) and [Errors in a literal's methods belong to those methods, not the enclosing expression](#errors-in-a-literals-methods-belong-to-those-methods-not-the-enclosing-expression). The call to the target method runs when a caller calls the generated lambda or bare lambda, not when Pony evaluates the partial application.
+
+In the example below, `c~p()` and `c~p(1)` each produce a partial lambda without calling `p`. The calls `k(1)?`, `k0()?`, and `c~p()(1)?` each require `?`. In `c~h(c.p(1)?)`, the bound argument `c.p(1)?` has its own `?` in the enclosing `try`, and `c~h(...)` has no `?`. Pony rejects `c~h()?`, `c~p()?`, `c~p(1)?`, and `c~p()?(1)?` because each has `?` on a partial application:
+
+```pony
+class C
+  fun h(x: U8) => None
+  fun p(x: U8): U8 ? =>
+    if x == 0 then error end
+    x
+
+actor Main
+  new create(env: Env) =>
+    let c: C ref = C
+    let k = c~p()
+    try k(1)? end
+    let k0 = c~p(1)
+    try k0()? end
+    try c~p()(1)? end
+    try let k1 = c~h(c.p(1)?) end
+    // Compile errors:
+    // let bad1 = c~h()?
+    // let bad2 = c~p()?
+    // let bad3 = c~p(1)?
+    // try c~p()?(1)? end
+```
+
 ### Synthesized methods
 
 #### Compiler-synthesized methods follow the same name-collision rules as written methods
