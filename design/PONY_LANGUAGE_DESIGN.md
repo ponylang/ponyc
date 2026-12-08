@@ -1176,6 +1176,100 @@ The `\noalloc\` annotation applies only to `fun`, `be`, and `new` declarations. 
 
 A type is sendable when its capability is `iso`, `val`, `tag`, `#send`, or `#share`. A tuple is sendable if and only if every element is sendable, and a union or intersection is sendable if and only if every member is sendable. A viewpoint-adapted type (`L->R`) is sendable if and only if every concrete instantiation of its adapted capability is defined and sendable.
 
+#### Viewpoint adaptation maps a member's capability through the origin's capability
+
+Reading a field adapts the field's capability through the origin's capability and ephemeral modifier alone. Code cannot read a field or viewpoint-adapt a member through `tag` (`tag->R` is invalid). For concrete origins and members, reading (`L->R`) maps capabilities as follows:
+
+| Origin \ Member | `iso` | `trn` | `ref` | `val` | `box` | `tag` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `iso^` | `iso^` | `iso^` | `iso^` | `val` | `val` | `tag` |
+| `iso` | `iso` | `iso` | `iso` | `val` | `tag` | `tag` |
+| `trn^` | `iso^` | `trn^` | `trn^` | `val` | `val` | `tag` |
+| `trn` | `iso` | `trn` | `trn` | `val` | `box` | `tag` |
+| `ref` | `iso` | `trn` | `ref` | `val` | `box` | `tag` |
+| `val` | `val` | `val` | `val` | `val` | `val` | `tag` |
+| `box` | `tag` | `box` | `box` | `val` | `box` | `tag` |
+
+- **`this->` in `fun box`**: Each `this->` viewpoint binds to the receiver of the method where it is written, so `this->` viewpoints from different methods (for example, a method's own `this->` versus a `this->` carried in a type argument from an enclosing method) vary independently during subtyping. Pony checks a `fun box` body for `this` in `{ref, val, box}`. For a `fun box` declared directly on a `primitive`, `this->` ranges only over `{val, box}` (never `ref`), and this restriction does not affect traits or other types compared during subtyping. At each call site, Pony instantiates `this->` with a capability in `{ref, val, box}` (or a generic viewpoint over `{ref, val, box}`). For a `ref`, `val`, or `box` receiver, Pony uses that same capability. For a non-ephemeral `trn` receiver (`.` or `.>`) or a `.>`-chained `trn^` receiver, Pony uses `box`. For an unaliased `iso` receiver undergoing automatic receiver recovery (see [Automatic recovery lifts isolated calls and constructors when only safe values cross the boundary](#automatic-recovery-lifts-isolated-calls-and-constructors-when-only-safe-values-cross-the-boundary)), an `iso^` receiver (`.` or `.>`), or a non-chained `trn^` receiver, Pony uses `ref`.
+- **Whole-type operations**: Aliasing (`!`), consuming (`^`), recovering, chaining (`.>`), and sendability checks (see [A type is sendable when its capability prevents data races across actors](#a-type-is-sendable-when-its-capability-prevents-data-races-across-actors)) apply to the adapted capability `(L->R)` as a whole, never to `R` alone.
+- **Generic viewpoints**: Subtyping and sendability for a generic viewpoint (`this->` or a constrained type parameter) hold if and only if they hold for every concrete capability that viewpoint can take.
+- **Field writes**: Writing to a field requires an unaliased mutable origin (`iso`, `trn`, or `ref`). Pony checks the right-hand side against the field's unadapted type. Either the aliased right-hand side or the unadapted field type must be safe to write into the origin: sendable for `iso`, sendable or `trn` for `trn`, and any capability for `ref`.
+
+In the example below, `read_s()` adapts `String ref` to `String val` on `Boxed val`, and writing `recover iso String end` into `i.s` is safe for `iso`:
+
+```pony
+class Boxed
+  var s: String ref = String
+
+  fun box read_s(): this->String ref => s
+
+actor Main
+  new create(env: Env) =>
+    let v: Boxed val = recover val Boxed end
+    let sv: String val = v.read_s()
+    let i: Boxed iso = recover iso Boxed end
+    i.s = recover iso String end
+```
+
+#### A `recover` expression establishes a lexical isolation boundary
+
+Inside `recover`, code can use sendable outer variables (see [A type is sendable when its capability prevents data races across actors](#a-type-is-sendable-when-its-capability-prevents-data-races-across-actors)), but cannot leak non-sendable aliases of outer locals, parameters, `match` captures, or `this`:
+
+- Using a non-sendable outer variable or `this` as a value (or as the result of `.>`) downgrades it to `tag`. Code cannot reassign a non-sendable outer `var`.
+- On a non-sendable outer receiver, code can read sendable fields (never assign fields), call `tag` methods, or call methods whose arguments and return type are all sendable.
+
+When `recover` finishes, Pony lifts eligible result capabilities. Aliased capabilities act as their aliased form (`iso!` as `tag`, `trn!` as `box`, `#send!` as `#share`, `#any!` as `#alias`):
+
+- `ref` and unaliased `trn` (including `trn^`) lift to `iso^` by default, or convert to any written target (`iso` and `trn` targets become `iso^` and `trn^`).
+- `box` and `#read` lift to `val` by default, or convert to `val`, `box`, or `tag`.
+- Other capabilities do not lift. `iso^` converts to any target (with `iso` and `trn` targets staying ephemeral). `val` stays `val` or weakens to `box` or `tag`. Unaliased `iso` stays `iso` or weakens to `tag`. `tag`, `#send`, `#share`, `#alias`, and `#any` stay unchanged or weaken to `tag`.
+- In a tuple result, at most one element may lift to `iso` or `trn` (and never alongside another lifted element). Multiple elements may lift to `val`. Sendable non-lifted elements may appear alongside a lifted element, while `#alias` and `#any` cannot.
+
+In the example below, `outer` downgrades to `Cell tag` as a value, Pony allows `outer.bump()` because its arguments and return type are sendable, and `local` lifts from `Cell ref` to `Cell iso^`:
+
+```pony
+class Cell
+  var n: U8 = 0
+  fun tag id(): U8 => 1
+  fun ref bump(): U8 => n = n + 1
+
+actor Main
+  new create(env: Env) =>
+    let outer: Cell ref = Cell
+    let c: Cell iso = recover iso
+      let t: Cell tag = outer
+      let k: U8 = outer.bump()
+      let local: Cell ref = Cell
+      local.n = k + t.id()
+      local
+    end
+```
+
+#### Automatic recovery lifts isolated calls and constructors when only safe values cross the boundary
+
+Pony automatically recovers isolated calls and constructors without an explicit `recover`:
+
+- **Receiver recovery**: On an unaliased non-ephemeral `iso` receiver (calling `ref` or `box`) or `trn` receiver (calling `ref`), Pony temporarily treats the receiver as `ref` when two conditions hold. First, every argument's aliased type must be safe to write into the receiver (sendable for `iso`, and sendable or `trn` for `trn`). Second, any used result must be safe to extract (sendable for `iso`, and sendable or `box` for `trn`). Pony does not recover a `box` call on `trn` because `trn` already satisfies `box`. Pony does not recover aliased receivers (`iso!`, `trn!`) or adapted receivers that are not unaliased `iso` or `trn`.
+- **Chaining ephemeral receivers**: On a `.>` chain from `iso^` (to `ref` or `box`) or `trn^` (to `ref`), Pony discards the return value and preserves `iso^` or `trn^` when every argument's aliased type is safe to write into the receiver. Otherwise, Pony weakens the chain to `ref` or `box`. On `.>` from `trn^` to `box`, or from `iso^` or `trn^` to `tag` or `be`, Pony preserves `iso^` or `trn^` without checking arguments.
+- **Constructor recovery**: Pony recovers a direct constructor call into a single named target (`class`, `actor`, `primitive`, `struct`, `trait`, or `interface`, directly or through a type alias). Pony does not recover into a union, intersection, tuple, type parameter, or viewpoint. Recovery applies when the constructor's capability can lift to the target capability and every argument's aliased type is safe to write into the target (sendable for `iso`, and sendable or `trn` for `trn` or `val`).
+
+In the example below, Pony automatically recovers `Boxed("hi")` to `Boxed iso`, `b.append("!")` on `iso`, and `t.get_box()` on `trn`:
+
+```pony
+class Boxed
+  var inner: String ref = String
+  new ref create(s: String box) => None
+  fun ref append(s: String val) => inner.append(s)
+  fun ref get_box(): String box => inner
+
+actor Main
+  new create(env: Env) =>
+    let b: Boxed iso = Boxed("hi")
+    b.append("!")
+    let t: Boxed trn = recover trn Boxed("hi") end
+    let r: String box = t.get_box()
+```
+
 ### Actors and behaviours
 
 #### Only sendable values can cross actor boundaries
@@ -2307,4 +2401,47 @@ class HasFinal
     match _n
     | _n => None
     end
+```
+
+### Viewpoint and recovery
+
+#### Captures without a value and implicit captures inside `recover` downgrade non-sendable outer variables to `tag`
+
+Inside `recover`, a non-sendable outer local, parameter, or `match` capture downgrades to `tag` in `{()(x) => ...}`, implicit lambda captures, and implicit object literal captures — matching `{()(x = x) => ...}` and `let y = x`.
+
+This follows from [A `recover` expression establishes a lexical isolation boundary](#a-recover-expression-establishes-a-lexical-isolation-boundary), [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables), [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). Pony evaluates each capture where the literal is written (inside `recover`), so every capture form downgrades non-sendable outer variables to `tag`. Keeping `x`'s outer non-sendable capability in `{()(x) => ...}` or an implicit capture would leak a non-sendable alias across the `recover` boundary, violating [A `recover` expression establishes a lexical isolation boundary](#a-recover-expression-establishes-a-lexical-isolation-boundary) and type and memory safety. Treating `{()(x) => ...}` or implicit captures differently from `{()(x = x) => ...}` would violate [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables) and [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method).
+
+In the example below, `x` downgrades to `C tag` in all three lambdas (`f1`, `f2`, and `f3`):
+
+```pony
+class C
+  fun tag id(): U8 => 1
+
+actor Main
+  new create(env: Env) =>
+    let x: C ref = C
+    let f1: {(): U8} val = recover val {()(x = x): U8 => x.id()} val end
+    let f2: {(): U8} val = recover val {()(x): U8 => x.id()} val end
+    let f3: {(): U8} val = recover val {(): U8 => x.id()} val end
+```
+
+#### Calling a `box` method on a non-ephemeral `trn` or `.>`-chained `trn^` receiver adapts `this->` with `box`, not `ref` or `trn`
+
+Pony does not apply automatic receiver recovery when calling `fun box` on a non-ephemeral `trn` receiver or a `.>`-chained `trn^` receiver. Pony adapts `this->` with `box`, so `this->Array[U8] ref` becomes `Array[U8] box`.
+
+This follows from [A call is typed by the receiver's static type](#a-call-is-typed-by-the-receivers-static-type), [Viewpoint adaptation maps a member's capability through the origin's capability](#viewpoint-adaptation-maps-a-members-capability-through-the-origins-capability), [Automatic recovery lifts isolated calls and constructors when only safe values cross the boundary](#automatic-recovery-lifts-isolated-calls-and-constructors-when-only-safe-values-cross-the-boundary), and Pony's type safety and memory safety guarantees (see [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics)). Adapting `this->` with `ref` would leak a `ref` alias that survives converting `trn` to `val`. Switching between `ref` and `box` based on arguments would break call typing and subtyping monotonicity. Adapting `this->` with `trn` is also unsound because Pony checks `fun box` only for `{ref, val, box}`, where `this->T ref` aliases as itself (unlike `trn`). Under `trn` adaptation, code could store an unconsumed alias of a `ref` field as `T trn` in a mutable `Array[this->T ref] ref` parameter.
+
+In the example below, `h.get()` returns `Array[U8] box`, and assigning it to `Array[U8] ref` is a compile error:
+
+```pony
+class Holder
+  let arr: Array[U8] ref = Array[U8]
+  fun box get(): this->Array[U8] ref => arr
+
+actor Main
+  new create(env: Env) =>
+    let h: Holder trn = recover trn Holder end
+    let ok: Array[U8] box = h.get()
+    // Compile error: `box->Array[U8] ref` is `Array[U8] box`, not `ref`:
+    // let bad: Array[U8] ref = h.get()
 ```
