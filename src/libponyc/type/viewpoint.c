@@ -552,6 +552,14 @@ static void replace_typeparam(ast_t* tuple, ast_t* type, ast_t* typeparamref,
   ast_append(tuple, r_type);
 }
 
+ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* this_cap = ast_from(type, cap_for_this(&opt->check));
+  ast_t* r_type = viewpoint_replacethis(type, this_cap, true, opt);
+  ast_free_unattached(this_cap);
+  return r_type;
+}
+
 ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);

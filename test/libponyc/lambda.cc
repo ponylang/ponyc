@@ -4287,3 +4287,80 @@ TEST_F(LambdaTest, PartialApplicationOfThisViewOnOtherReceivers)
   TEST_COMPILE(src.c_str());
 }
 
+
+TEST_F(LambdaTest, LambdaCaptureByNameOfThisAliasInBoxMethod)
+{
+  // The lambda's field holds me as a C box.
+  const char* src =
+    "class C\n"
+    "  fun g(): U8 => 7\n"
+    "  fun f(): U8 =>\n"
+    "    let me = this\n"
+    "    let h = {()(me): U8 => me.g()}\n"
+    "    h()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralCaptureOfThisAliasInBoxMethod)
+{
+  const char* src =
+    "class C\n"
+    "  fun g(): U8 => 7\n"
+    "  fun f(): U8 =>\n"
+    "    let me = this\n"
+    "    let o = object\n"
+    "      fun apply(): U8 => me.g()\n"
+    "    end\n"
+    "    o()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaCaptureByNameOfThisAliasInBoxMethodCantCallRef)
+{
+  // The captured alias is a C box, so even a ref lambda can't call a ref
+  // method on it.
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 0\n"
+    "  fun ref bump() => x = x + 1\n"
+    "  fun f() =>\n"
+    "    let me = this\n"
+    "    let h = {ref ()(me) => me.bump()}\n"
+    "    h()";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(LambdaTest, LambdaCaptureByNameOfFieldReadInBoxMethod)
+{
+  // x has a's type viewed through this; the lambda's field holds it as an
+  // A box.
+  const char* src =
+    "class A\n"
+    "  fun g(): U8 => 7\n"
+    "class C\n"
+    "  let a: A ref = A\n"
+    "  fun f(): U8 =>\n"
+    "    let x = a\n"
+    "    let h = {()(x): U8 => x.g()}\n"
+    "    h()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralCantMutateThisAliasFromBoxMethod)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8 = 0\n"
+    "  fun f() =>\n"
+    "    let me = this\n"
+    "    let o = object\n"
+    "      fun ref apply() => me.x = 1\n"
+    "    end\n"
+    "    o()";
+
+  TEST_ERRORS_1(src, "left side is immutable");
+}
