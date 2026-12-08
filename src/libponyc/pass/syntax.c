@@ -1753,6 +1753,29 @@ static ast_result_t syntax_as(pass_opt_t* opt, ast_t* ast)
 }
 
 
+// Forming a partial application doesn't call the method, so a `?` on it marks
+// no error point. Rejecting it here, before refer, keeps refer from counting it
+// as one.
+static ast_result_t syntax_call(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_CALL);
+  AST_GET_CHILDREN(ast, lhs, positional, named, mark);
+
+  if(ast_id(mark) != TK_QUESTION)
+    return AST_OK;
+
+  if(ast_id(lhs) == TK_QUALIFY)
+    lhs = ast_child(lhs);
+
+  if(ast_id(lhs) != TK_TILDE)
+    return AST_OK;
+
+  ast_error(opt->check.errors, mark,
+    "a partial application can't raise an error, so it can't be marked with "
+    "'?'; remove it");
+  return AST_ERROR;
+}
+
 ast_result_t pass_syntax(ast_t** astp, pass_opt_t* options)
 {
   pony_assert(astp != NULL);
@@ -1779,6 +1802,7 @@ ast_result_t pass_syntax(ast_t** astp, pass_opt_t* options)
     case TK_MATCH:      r = syntax_match(options, ast); break;
     case TK_FFIDECL:    r = syntax_ffi_decl(options, ast); break;
     case TK_FFICALL:    r = syntax_ffi_call(options, ast); break;
+    case TK_CALL:       r = syntax_call(options, ast); break;
     case TK_ELLIPSIS:   r = syntax_ellipsis(options, ast); break;
     case TK_CONSUME:    r = syntax_consume(options, ast); break;
     case TK_RETURN:

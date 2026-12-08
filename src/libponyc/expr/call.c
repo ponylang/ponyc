@@ -1305,6 +1305,9 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   ast_t* ast = *astp;
   typecheck_t* t = &opt->check;
 
+  // The syntax pass rejects a `?` on a partial application.
+  pony_assert(ast_id(ast_childidx(ast, 3)) != TK_QUESTION);
+
   if(!method_application(opt, ast, true))
     return false;
 
