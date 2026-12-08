@@ -439,7 +439,7 @@ RULE(barelambda,
   CHILD(at, none) // Receiver cap
   CHILD(id, none)
   CHILD(none) // Typeparams
-  CHILD(params, none)
+  CHILD(lambda_params, none)
   CHILD(none) // Captures
   CHILD(type, none) // Return
   CHILD(question, none)
