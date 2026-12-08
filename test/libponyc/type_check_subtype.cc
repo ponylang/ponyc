@@ -390,6 +390,64 @@ TEST_F(SubTypeTest, IsSubTypeIntersect)
 }
 
 
+TEST_F(SubTypeTest, IsSubTypeIntersectSubUnionMember)
+{
+  // An intersection is a subtype of a union when it is a subtype of one of
+  // the union's members, even when no single element of the intersection
+  // is.
+  const char* src =
+    "trait T1\n"
+    "  fun f()\n"
+
+    "trait T2\n"
+    "  fun g()\n"
+
+    "interface I\n"
+    "  fun f()\n"
+    "  fun g()\n"
+
+    "class C1\n"
+    "class C2\n"
+
+    "interface Test\n"
+    "  fun z[X: (C1 box | C2 box)](t1valand2val: (T1 val & T2 val),\n"
+    "    t1boxand2box: (T1 box & T2 box),\n"
+    "    xand2box: (X & T2 box),\n"
+    "    t1boxand2box_or_c1: ((T1 box & T2 box) | C1 box),\n"
+    "    t1valand2val_or_c1: ((T1 val & T2 val) | C1 box),\n"
+    "    i_or_c1: (I box | C1 box),\n"
+    "    c1_or_c2: (C1 box | C2 box),\n"
+    "    t1_or_c1: (T1 box | C1 box))";
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  // A member of the union that the whole intersection is a subtype of.
+  ASSERT_TRUE(is_subtype(type_of("t1valand2val"),
+    type_of("t1boxand2box_or_c1"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("t1valand2val"), type_of("i_or_c1"), NULL,
+    &opt));
+  ASSERT_TRUE(is_subtype(type_of("t1valand2val"), type_of("t1_or_c1"), NULL,
+    &opt));
+
+  // The members' capabilities still apply.
+  ASSERT_FALSE(is_subtype(type_of("t1boxand2box"),
+    type_of("t1valand2val_or_c1"), NULL, &opt));
+
+  // No member of the union is a supertype of the intersection, but its
+  // element X is a subtype of the whole union.
+  ASSERT_TRUE(is_subtype(type_of("xand2box"), type_of("c1_or_c2"), NULL,
+    &opt));
+
+  ASSERT_FALSE(is_subtype(type_of("t1valand2val"), type_of("c1_or_c2"), NULL,
+    &opt));
+
+  pass_opt_init(&opt);
+}
+
+
 TEST_F(SubTypeTest, IsSubTypeIntersectInterface)
 {
   const char* src =
