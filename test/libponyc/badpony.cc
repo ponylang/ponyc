@@ -5792,3 +5792,149 @@ TEST_F(BadPonyTest, AddressOfBareMethodThroughValReceiver)
 
   TEST_COMPILE(src);
 }
+
+static const char* partial_app_question_msg =
+  "a partial application can't raise an error, so it can't be marked with "
+  "'?'; remove it";
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationOfFunction)
+{
+  const char* src =
+    "class C\n"
+    "  fun h(x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let k = c~h()?";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+
+  // The error is at the `?` that marks the partial application.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(6u, e->line);
+  EXPECT_EQ(18u, e->pos);
+}
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationOfPartialFunction)
+{
+  const char* src =
+    "class C\n"
+    "  fun p(x: U8): U8 ? => if x == 0 then error end; x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let k = c~p(1)?";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+}
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationOfBehaviour)
+{
+  const char* src =
+    "actor A\n"
+    "  be b(x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k = A~b()?";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+}
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationOfConstructor)
+{
+  const char* src =
+    "class C\n"
+    "  new create(x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k = C~create()?";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+}
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationOfBareMethod)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @bare(x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k = P~bare()?";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+}
+
+TEST_F(BadPonyTest, PartialApplicationOfPartialFunctionCalledWithQuestion)
+{
+  // The result of applying a partial method is partial; its calls are marked.
+  const char* src =
+    "class C\n"
+    "  fun p(x: U8): U8 ? => if x == 0 then error end; x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let k = c~p()\n"
+    "    try k(1)? end\n"
+    "    try c~p()(1)? end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationThenCalled)
+{
+  const char* src =
+    "class C\n"
+    "  fun p(x: U8): U8 ? => if x == 0 then error end; x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    try c~p()?(1)? end";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+}
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationInTryWithConsume)
+{
+  // The mark isn't an error point, so the else clause's use of x isn't what
+  // the compiler reports.
+  const char* src =
+    "class C\n"
+    "  fun h(x: U8) => None\n"
+    "  fun p(x: U8): U8 ? => if x == 0 then error end; x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let x: String iso = recover String end\n"
+    "    try\n"
+    "      c.p(1)?\n"
+    "      let y: String iso = consume x\n"
+    "      let k = c~h()?\n"
+    "    else\n"
+    "      x.size()\n"
+    "    end";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+}
+
+TEST_F(BadPonyTest, QuestionOnPartialApplicationWithTypeArgs)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[A](x: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let k = c~f[U8]()?";
+
+  TEST_ERRORS_1(src, partial_app_question_msg);
+}
