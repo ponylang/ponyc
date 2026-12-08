@@ -1,0 +1,4 @@
+main.pony:9:25: argument not assignable to parameter
+    main.pony:9:25: argument type is this->Foo ref
+    main.pony:9:17: parameter type requires U8 val^
+    main.pony:8:14: Foo ref is not a subtype of U8 val^

@@ -968,13 +968,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         // that view through `this`. A bare function's parameter can't refer to
         // a receiver, so view them through the method's receiver capability.
         if(type_contains_thistype(receiver_type))
-        {
-          ast_t* this_cap = ast_from(receiver_type,
-            cap_for_this(&opt->check));
-          receiver_type = viewpoint_replacethis(receiver_type, this_cap, true,
-            opt);
-          ast_free_unattached(this_cap);
-        }
+          receiver_type = viewpoint_this_as_receiver(receiver_type, opt);
 
         ast_add(lambdatype_params, receiver_type);
       }

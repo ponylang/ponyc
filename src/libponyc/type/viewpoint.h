@@ -29,6 +29,14 @@ ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate,
   pass_opt_t* opt);
 
 /**
+ * Returns a copy of `type` that views through the current method's receiver
+ * capability wherever it views through `this`. Use it when the type moves to
+ * a place where `this` means something else, such as a literal's class or a
+ * bare function's parameter.
+ */
+ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt);
+
+/**
  * Returns a tuple of type reified with every possible instantiation of
  * typeparamref. If there is only one possible instantiation, this returns
  * NULL.
