@@ -462,7 +462,7 @@ In addition to the return-type rule above, for all method kinds (`new`, `fun`, a
 - Match or widen each parameter type (compared as ephemeral `^`).
 - Match or widen each method type-parameter constraint under constraint inclusion (non-ephemeral; for example, `val` widens to `#read` or `#share`, not `box`).
 - Keep or omit (never add) `?`.
-- Preserve `\noalloc\` (no heap allocation).
+- Preserve `\noalloc\` (see [`\noalloc\`](#noalloc)).
 - Match bare-method status (`@`) (only `fun` can be bare).
 - Provide a compatible specialization with an equivalent guard for every `iftype` specialization on the supertype method.
 
@@ -809,7 +809,11 @@ trait SubTrait is BaseTrait
 
 #### Interfaces and traits
 
-Interfaces should behave exactly like traits with two exceptions. Interfaces use structural typing where traits use nominal typing, and interfaces cannot declare private methods.
+Interfaces behave like traits with three exceptions:
+
+- Interfaces use structural typing for subtyping, whereas traits use nominal typing. A type must still nominally provide an interface with `is` to inherit default bodies.
+- Interfaces cannot declare or inherit private methods (such as `_final`).
+- Interfaces cannot declare or inherit `\noalloc\` methods.
 
 ### Object literals
 
@@ -994,6 +998,42 @@ actor Main
     env.out.print((u32 is u64).string()) // false
     env.out.print(((digestof u32) == (digestof n)).string()) // true
 ```
+
+### Program lifecycle
+
+#### Program startup and shutdown follow a defined order
+
+A Pony program runs in a defined startup order and shutdown order:
+
+**Startup order:**
+
+1. The runtime applies runtime options (program-level defaults first, then command-line options override them).
+2. The runtime creates `Main` and initialises `Env`.
+3. The runtime runs `_init` sequentially in an unspecified order for every non-generic primitive in the program's packages that declares or inherits `_init` (including primitives nothing else references).
+4. The runtime runs `Main.create(env)`, and actors execute concurrently until quiescence (when no actor is running, no actor has pending messages, and no asynchronous event source keeps the program alive).
+
+**Shutdown order:**
+
+1. After quiescence, any actor and class instance `_final` methods that the runtime runs during shutdown complete. Pony does not guarantee that every actor's or class instance's `_final` runs before exit.
+2. After actor execution and any shutdown finalisation finish, the runtime runs `_final` sequentially in an unspecified order for every non-generic primitive in the program's packages that declares or inherits `_final` (including primitives nothing else references).
+
+#### `_final` cannot create actors or send messages
+
+`_final` runs during garbage collection or shutdown (for class instances and actors) or during shutdown (for primitives). Because actors may already be terminating or part of a collected cycle, `_final` cannot create actors or send messages, directly or through any called method. Inside `_final` and any method it calls, Pony rejects calls whose receiver type (after substituting the type arguments of a generic receiver) does not identify a single concrete type. Rejected receiver types include traits, interfaces, bare lambda types, unions, intersections without a concrete type, and type parameters whose constraint does not identify a concrete type.
+
+#### Class and actor finalisation order is unspecified except for `embed` fields
+
+Pony does not guarantee an order between different class instances' or actors' `_final` methods. The one exception is `embed` fields: each `embed` field's `_final` runs in field declaration order before the enclosing `class` or `actor`'s `_final` (even when the enclosing type has no `_final` of its own). Once the runtime collects a class instance or actor, no live actor can access it and the runtime delivers no further messages to that actor. Only another `_final` running during the same collection or shutdown may still access that class instance or actor, including after its `_final` has run.
+
+### `\noalloc\`
+
+#### A `\noalloc\` method body cannot allocate on the heap, create actors, send messages, call bare lambdas, make direct FFI calls, or reach unverified FFI calls
+
+The `\noalloc\` annotation applies only to `fun`, `be`, and `new` declarations. A `\noalloc\` method body cannot allocate on the heap, create actors, send messages, or call bare lambdas (directly or through any called method), cannot contain a direct FFI call, and cannot reach an FFI call that Pony does not verify as allocation-free (verification is compiler-determined, not user-annotated).
+
+- **Body versus call cost**: For `new`, `\noalloc\` covers declared field initialisers and the constructor body, not allocating the object or actor or sending the creation message at the caller. For `be`, `\noalloc\` covers the behaviour body, not allocating or sending the message at the caller. Calling a `be` (even a `be \noalloc\`) sends a message, so a `\noalloc\` method cannot call a `be`.
+- **Non-concrete receivers**: Inside a `\noalloc\` method, a call (including a `.>` chain) whose receiver's static type does not identify a single concrete type is valid only if the method resolved on that static type is a `\noalloc\` `fun`. For a union receiver, every member's method must be a `\noalloc\` `fun`. Because interfaces cannot declare or inherit `\noalloc\` methods (see [Interfaces and traits](#interfaces-and-traits)), Pony rejects calls through interface receivers inside `\noalloc\` methods.
+- **Verification**: Before code generation in every build, Pony checks annotation placement, interface restrictions, subtyping (see [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones)), direct FFI calls, direct bare-lambda calls, and non-concrete receiver calls. Whole-program checks run only in optimised release builds, after optimisations that place non-escaping local objects on the stack; non-optimised builds skip them. Whole-program checks inspect every reachable `\noalloc\` method (even if inlined into every caller) and skip unreachable ones. They reject heap allocation, actor creation, message sends, bare-lambda calls, unverified FFI calls, and dynamic-dispatch calls not resolved to allocation-free targets, whether directly in the method or in a called method.
 
 ## Implications
 
@@ -1252,7 +1292,7 @@ primitive P
 
 A `_final` method cannot create actors or send messages. When a trait defines a default `_final`, Pony checks it once in the trait, with `this` typed as that trait. A provider can implement or override any method on a trait to create an actor or send a message. Inside a trait's default `_final`, Pony rejects any call on `this`, just as it rejects calls on other trait or interface values. Pony checks calls on concrete types directly. A provider that needs `_final` to call methods on `this` must define its own `_final`. Interfaces cannot declare or inherit `_final` because `_final` is a private method (see [Interfaces and traits](#interfaces-and-traits)).
 
-This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), [A local method declaration overrides inherited default bodies](#a-local-method-declaration-overrides-inherited-default-bodies), and [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other). If a trait's default `_final` compiles in the trait, no legal implementation or override in a provider can make the `_final` check fail. In particular, a provider can legally override a trait's `fun` with a `be` that sends a message. A provider that needs `_final` to call methods on `this` can define a local `_final` to discard the trait's default body. Checking `_final` only per provider would let a library author ship a trait whose default `_final` fails to compile when a user implements or overrides a called method to create an actor or send a message.
+This follows from [Inherited code means what it means where it's written](#inherited-code-means-what-it-means-where-its-written), [`_final` cannot create actors or send messages](#_final-cannot-create-actors-or-send-messages), [A local method declaration overrides inherited default bodies](#a-local-method-declaration-overrides-inherited-default-bodies), and [Behaviours and functions can subtype each other](#behaviours-and-functions-can-subtype-each-other). If a trait's default `_final` compiles in the trait, no legal implementation or override in a provider can make the `_final` check fail. In particular, a provider can legally override a trait's `fun` with a `be` that sends a message. A provider that needs `_final` to call methods on `this` can define a local `_final` to discard the trait's default body. Checking `_final` only per provider would let a library author ship a trait whose default `_final` fails to compile when a user implements or overrides a called method to create an actor or send a message.
 
 Pony rejects `Fu` below at the trait itself, even though `Res.close()` sends nothing, because a provider can legally implement `res()` to create an actor or send a message:
 
