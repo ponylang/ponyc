@@ -431,9 +431,40 @@ One reference to a value of an intersection type must satisfy every member's cap
 - **Type parameters, `this`, and viewpoints**: Every pair of intersection members must be compatible under every valid instantiation of enclosing type parameters (within their constraints and any enclosing `iftype` bounds) and `this`. In each instantiation, every occurrence of the same type parameter or `this` (including inside `this->` viewpoints) takes the same capability. A viewpoint-adapted member whose adapted capability is undefined under an instantiation (such as `this->C ref` when `this` can be `tag`) is incompatible with every member, including a `tag` member.
 - **Union and tuple members**: When an intersection member is a union type, every member of that union must be compatible with every other intersection member. When two intersection members are tuple types, they must have the same arity and their corresponding elements must be compatible. When one intersection member is a tuple type and the other is not, compatibility follows [Tuple elements keep their own subtyping rules](#tuple-elements-keep-their-own-subtyping-rules).
 - **Where Pony checks**: Outside a type alias definition, Pony rejects any intersection type that fails this rule. Pony rejects intersection types that a programmer writes directly (including as a type argument or inside a generic type or method definition). Pony also rejects intersection types that it produces (such as by expanding a type alias or applying viewpoint adaptation).
-- **Type aliases**: Pony checks a type alias only after expanding it at each use site, not at the alias definition. During expansion, Pony applies any capability or modifier (`^` or `!`) written on the alias reference to the alias body (following Pony's type alias rules, without changing element capabilities on a literal tuple in the body) before substituting the alias's type arguments.
+- **Type aliases**: Pony checks a type alias only after expanding it at each use site, not at the alias definition (see [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) for expansion rules).
 
 This rule applies to intersection types. It does not apply to `&` in provides lists (`is (T1 & T2)`). It also does not apply to `&` type constraints, whether in type parameter constraints or on the right-hand side of `<:` in `iftype` expressions and `iftype` method specialization guards. An `&` type constraint narrows the permitted capability set (for example, `(Any #read & Any #send)` narrows to `val`). Pony rejects an `&` type constraint where it appears if its members share no valid capability at that point (such as `(Any ref & Any val)`). When a generic method's `&` type parameter constraint becomes unsatisfiable only for a specific instantiation of its enclosing type, Pony accepts that enclosing instantiation and rejects calls to that method. For example, for `[U: (T & Any val)]` on `class C[T: Any #read]`, Pony accepts `C[Any ref]` and rejects calls to that method on `C[Any ref]`.
+
+### Type aliases
+
+#### A type alias is a transparent name for its body
+
+A `type` declaration defines a transparent name for its body (the type after `is`), not a distinct type. In type positions, a type alias and its expanded body are statically equivalent (see [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation)). They have the same meaning at every type-position use site. Pony checks recursive-alias rules at the alias declaration and checks expanded alias bodies at each use site.
+
+- **Type parameters**: A type alias can declare type parameters with constraints and defaults. At each use site, Pony checks supplied or default type arguments against the alias's constraints.
+- **Capabilities and modifiers**:
+  - **Expansion order and scope**: A programmer can write a capability (or a capability set where capability sets are valid), a modifier (`^` or `!`), or both on a type alias reference. During expansion, Pony applies that capability or modifier to the alias body before substituting type arguments. Pony applies it to a top-level nominal type, type parameter, or nested alias reference, descending into union members, intersection members, and the right-hand side of `->` (replacing any written or default capability or modifier at those positions). Pony leaves nominal type arguments, nested alias type arguments, and the left-hand side of `->` unchanged.
+  - **Tuples**: Pony leaves element capabilities and modifiers unchanged on any tuple type written directly in the alias body (such as a tuple member inside a union). Pony rejects a capability on a type alias reference whose expanded body at that site (before instantiating enclosing type parameters) is a top-level tuple. When a capability or modifier applies to a type parameter in the alias body, Pony applies that capability or modifier to the substituted type argument. If an enclosing type parameter is later instantiated with a tuple type argument (for example, `Id[X] val` in `class G[X]` instantiated as `G[(A, B)]`), Pony applies that capability or modifier to each element of the substituted tuple.
+  - **Enclosing type parameters**: After substituting the alias's type arguments, Pony rejects a capability set when that capability set applies to an enclosing type parameter remaining at the use site (for example, `Id[T] #read`, while `Id[String] #read` is valid). In a type parameter constraint or an `iftype` condition (including an `iftype` method specialization guard), outside nominal type arguments (such as `Array[Id[T] val]`), Pony rejects any capability from the alias reference or from a nested alias body when that capability applies to an enclosing type parameter remaining after expansion.
+- **Privacy**: Any private type of a package that a public type alias of that package names (as its body, as a union, intersection, or tuple member, on the right-hand side of `->`, or through another type alias, not merely as a type argument) is accessible outside that package (see [Private types are published through public types](#private-types-are-published-through-public-types)).
+
+#### A recursive type alias must pass through a type argument and have a base case
+
+When a type alias's body (after expanding non-recursive aliases) refers to the alias, directly or through other recursive type aliases, two conditions must hold:
+
+- **Passing through a type argument**: Every recursive cycle through type aliases must pass through a type argument of a `class`, `actor`, `primitive`, `struct`, `trait`, or `interface` (such as `Array[Tree]`). A cycle that stays only in alias references (including type arguments of type aliases), unions, intersections, tuples, or viewpoint-adapted types (such as `box->T`) is a compile error. Expanding that cycle never reaches a finite type structure. A recursive cycle through a tuple also has no finite layout.
+- **Base case**: In a recursive type alias or a mutually recursive group of type aliases, at least one union on a recursive cycle of that alias or group must include a member that does not depend on that alias or group. That union can appear at the top level of the alias body or inside a type argument (such as `(None | Array[Tree])` or `Array[(None | Tree)]`). Pony checks recursive type aliases from the alias declarations alone. Pony does not check whether a generic type such as `Array` can be empty.
+
+`Tree` below is valid because its cycle passes through `Array`'s type argument and `None` is a base case. `Bare`, `PairList`, and `Infinite` are compile errors:
+
+```pony
+type Tree is (None | Array[Tree])
+
+// Compile errors:
+// type Bare is (None | Bare)                 // no type argument
+// type PairList is (None | (U32, PairList))  // cycle stays in a tuple
+// type Infinite is Array[Infinite]           // no union base case
+```
 
 ### Privacy
 
@@ -1108,4 +1139,27 @@ actor Main
     | let x: Box[(C & Empty)] => env.out.print("matched")
     | let o: Other => env.out.print(o.s)
     end
+```
+
+### Recursive type aliases
+
+#### Factoring a recursive type alias through a helper alias does not change whether the recursive alias is valid
+
+Factoring part of a valid recursive type alias through one or more non-recursive generic helper aliases keeps the recursive alias valid. Factoring part of an invalid recursive type alias through helper aliases keeps the recursive alias invalid. Whether the recursive alias satisfies both conditions (passing through a type argument and having a base case) depends only on its expanded body, not on how many helper aliases appear in the declaration.
+
+This follows from [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) and [A recursive type alias must pass through a type argument and have a base case](#a-recursive-type-alias-must-pass-through-a-type-argument-and-have-a-base-case). Rejecting a recursive type alias when a type argument appears inside a helper alias's body would violate [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body), because expanding the helper alias would change whether the program compiles. Treating a helper alias's type parameter as a base case before substituting the type argument for that parameter would violate both [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) and [A recursive type alias must pass through a type argument and have a base case](#a-recursive-type-alias-must-pass-through-a-type-argument-and-have-a-base-case).
+
+In the example below, `T` expands through two chained helper aliases (`G` and `W`) to `(None | Array[(T | U32)])`. `T`'s recursive cycle passes through `Array`'s type argument and includes base cases (`None` at the top level and `U32` inside `Array`'s type argument), so `T` is valid. `Loop` is a valid non-recursive helper alias. `Bad` expands to `Array[(Bad | Array[Bad])]`. `Bad`'s recursive cycle has no base case, so `Bad` is a compile error:
+
+```pony
+type W[X] is (X | U32)
+
+type G[X] is Array[W[X]]
+
+type T is (None | G[T])
+
+type Loop[X] is (X | Array[X])
+
+// Compile error (no base case after expanding Loop):
+// type Bad is Array[Loop[Bad]]
 ```
