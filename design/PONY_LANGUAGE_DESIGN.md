@@ -418,6 +418,23 @@ primitive P
     n
 ```
 
+#### Statically equivalent types share one runtime type identity and memory representation
+
+Two types that are subtypes of each other are statically equivalent (for example, `(U8 | None)` and `(None | U8)`, or `C` and `(C & Empty)` for a class `C` and an empty interface `Empty`). Statically equivalent types share one memory representation. Except for `struct` types and bare types (see [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor)), statically equivalent types also share one runtime type identity. Pony uses that runtime type identity for runtime type checks such as `match` and `as`. `Bool`, integer primitives, and floating-point primitives have multiple values. Every other `primitive` type has a single value. Pony creates one singleton object per runtime type identity for those `primitive` types. Comparing a value of one of those `primitive` types with a value of a statically equivalent type with `is` returns `true`. For example, for a single-value primitive `P`, comparing `P` with `(P & Any val)` with `is` returns `true`.
+
+Statically equivalent types can still differ in compile-time declarations and member lookup. For example, structurally identical interfaces with the same capability can declare different parameter names, default arguments, default type arguments, or default method bodies. With an empty interface `Empty` and a class `C`, you can look up fields and constructors directly on `C`, but not on `(C & Empty)`.
+
+#### An intersection type cannot contain incompatible capabilities
+
+One reference to a value of an intersection type must satisfy every member's capability at the same time. To test compatibility between two members, Pony resolves any alias modifier (`!`) and strips any ephemeral modifier (`^`) on each member. One resulting capability must be a subcapability of the other. The incompatible concrete capability pairs are `ref` with `val`, `trn` with `ref` or `val`, and `iso` with `trn`, `ref`, `val`, or `box`.
+
+- **Type parameters, `this`, and viewpoints**: Every pair of intersection members must be compatible under every valid instantiation of enclosing type parameters (within their constraints and any enclosing `iftype` bounds) and `this`. In each instantiation, every occurrence of the same type parameter or `this` (including inside `this->` viewpoints) takes the same capability. A viewpoint-adapted member whose adapted capability is undefined under an instantiation (such as `this->C ref` when `this` can be `tag`) is incompatible with every member, including a `tag` member.
+- **Union and tuple members**: When an intersection member is a union type, every member of that union must be compatible with every other intersection member. When two intersection members are tuple types, they must have the same arity and their corresponding elements must be compatible. When one intersection member is a tuple type and the other is not, compatibility follows [Tuple elements keep their own subtyping rules](#tuple-elements-keep-their-own-subtyping-rules).
+- **Where Pony checks**: Outside a type alias definition, Pony rejects any intersection type that fails this rule. Pony rejects intersection types that a programmer writes directly (including as a type argument or inside a generic type or method definition). Pony also rejects intersection types that it produces (such as by expanding a type alias or applying viewpoint adaptation).
+- **Type aliases**: Pony checks a type alias only after expanding it at each use site, not at the alias definition. During expansion, Pony applies any capability or modifier (`^` or `!`) written on the alias reference to the alias body (following Pony's type alias rules, without changing element capabilities on a literal tuple in the body) before substituting the alias's type arguments.
+
+This rule applies to intersection types. It does not apply to `&` in provides lists (`is (T1 & T2)`). It also does not apply to `&` type constraints, whether in type parameter constraints or on the right-hand side of `<:` in `iftype` expressions and `iftype` method specialization guards. An `&` type constraint narrows the permitted capability set (for example, `(Any #read & Any #send)` narrows to `val`). Pony rejects an `&` type constraint where it appears if its members share no valid capability at that point (such as `(Any ref & Any val)`). When a generic method's `&` type parameter constraint becomes unsatisfiable only for a specific instantiation of its enclosing type, Pony accepts that enclosing instantiation and rejects calls to that method. For example, for `[U: (T & Any val)]` on `class C[T: Any #read]`, Pony accepts `C[Any ref]` and rejects calls to that method on `C[Any ref]`.
+
 ### Privacy
 
 #### Private types are published through public types
@@ -1049,4 +1066,46 @@ primitive P
     // then `P.def_b()` for the inner `f`, then `make_p()`,
     // then inner `f`, then outer `f`:
     make_p().>f(expr_a()).>f(expr_c())
+```
+
+### Statically equivalent types
+
+#### Instantiations of a nominal generic type with statically equivalent type arguments share one memory representation, and one runtime type identity except for structs
+
+One instantiation of a nominal generic type (`class`, `actor`, `primitive`, `struct`, or `trait`) is a subtype of another instantiation of the same type if and only if its capability is a subcapability of the other's and every corresponding pair of type arguments is statically equivalent. Type arguments that are subtypes in one direction only do not make the instantiations subtypes. For generic interfaces, Pony uses structural subtyping and compares the instantiated method signatures. Two instantiations of a generic interface can be statically equivalent even when their type arguments are not statically equivalent.
+
+Instantiations of a nominal generic type with statically equivalent type arguments and the same capability share one memory representation. A program can pass a value of one instantiation as the other without conversion. Except for `struct` types, those instantiations also share one runtime type identity for runtime type checks such as `match` and `as`. For a generic `primitive`, those instantiations also share one singleton object. Comparing values of those instantiations with `is` returns `true`. With a generic class `Box[T]` that has a field of type `T`, a class `C`, an empty interface `Empty`, and structurally identical interfaces `E1` and `E2` with the same capability, a program can:
+
+- Match or pass a `Box[C]` as `Box[(C & Empty)]`.
+- Match or pass a `Box[(U8 | None)]` as `Box[(None | U8)]`.
+- Match or pass a `Box[E1]` as `Box[E2]`.
+- Match or pass a `Box[U64]` as `Box[(U64 & Any val)]` (where `U64` is an unboxed machine integer and `(U64 & Any val)` is an intersection with an interface).
+
+This follows from [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation), [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor), [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning), [Interfaces and traits](#interfaces-and-traits), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). By those principles, each pair of type arguments in the list above is statically equivalent. Because two instantiations of the same nominal generic type with the same capability are subtypes of each other whenever their corresponding type arguments are statically equivalent, instantiations such as `Box[C]` and `Box[(C & Empty)]` are statically equivalent too. Therefore, statically equivalent instantiations of a nominal generic type share one memory representation and, except for `struct` types, share one runtime type identity. For a generic `primitive`, those instantiations also share one singleton object, so comparing values of those instantiations with `is` returns `true`.
+
+Giving statically equivalent instantiations of a nominal generic type distinct runtime type identities or mismatched memory representations would violate the language design principles above and break type safety and memory safety. In an exhaustive `match`, the compiler can skip the runtime type check on the last remaining case. If Pony gave statically equivalent instantiations distinct runtime type identities, the runtime check on the case for the equivalent type would fail, and the program could enter another case with a value of the wrong runtime type. Reading a field of type `T` from a `Box[U64]` passed as `Box[(U64 & Any val)]` would violate memory safety if Pony stored an unboxed integer in `Box[U64]` and read it through `Box[(U64 & Any val)]` as a pointer to a boxed value. Giving statically equivalent instantiations of a generic `primitive` distinct singleton objects would make `is` return `false`. Distinguishing `Box[(U8 | None)]` from `Box[(None | U8)]` would make union member order change program meaning. Distinguishing `Box[E1]` from `Box[E2]` would violate structural subtyping for interfaces.
+
+In the example below, `Empty` is an empty interface, so `C` and `(C & Empty)` are statically equivalent. `Box[C]` and `Box[(C & Empty)]` share one runtime type identity. The first case matches and the program prints "matched":
+
+```pony
+interface Empty
+
+class C
+
+class Box[T]
+  let value: T
+
+  new create(v: T) =>
+    value = consume v
+
+class Other
+  let s: String = "other"
+
+actor Main
+  new create(env: Env) =>
+    let v: (Other | Box[C]) = Box[C](C)
+    match v
+    | let x: Box[(C & Empty)] => env.out.print("matched")
+    | let o: Other => env.out.print(o.s)
+    end
 ```
