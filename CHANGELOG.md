@@ -217,6 +217,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix iftype conditions in an object literal or lambda in a trait's default method ([PR #7377](https://github.com/ponylang/ponyc/pull/7377))
 - Fix a compiler crash when a lambda or array literal's expected type is an unconstrained type parameter ([PR #7378](https://github.com/ponylang/ponyc/pull/7378))
 - Fix capturing a non-sendable variable from outside a `recover` block ([PR #7398](https://github.com/ponylang/ponyc/pull/7398))
+- Sanitizers now check the Pony runtime in compiled programs ([PR #7355](https://github.com/ponylang/ponyc/pull/7355))
 
 ### Added
 
