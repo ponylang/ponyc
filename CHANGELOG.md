@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix an intersection not being a subtype of a union that contains a supertype of it ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))
 - Fix unsound types after an `iftype` ([PR #7329](https://github.com/ponylang/ponyc/pull/7329))
 - Speed up scheduling actors ([PR #7225](https://github.com/ponylang/ponyc/pull/7225))
 - Fix type alias capabilities that let a `box` method mutate its fields ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))
@@ -224,6 +225,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- A match on an intersection-typed value can now be exhaustive ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))
 - Some programs that rely on an `iftype` condition after the `iftype` no longer compile or behave differently ([PR #7329](https://github.com/ponylang/ponyc/pull/7329))
 - `--features=-cx16` now turns cx16 off on x86-64 ([PR #7225](https://github.com/ponylang/ponyc/pull/7225))
 - Apply a type alias's capability under the viewpoint in the alias ([PR #7145](https://github.com/ponylang/ponyc/pull/7145))

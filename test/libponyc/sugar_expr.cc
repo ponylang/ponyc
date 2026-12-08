@@ -1382,6 +1382,26 @@ TEST_F(SugarExprTest, MatchExhaustiveBoolUnreachableElse)
 }
 
 
+TEST_F(SugarExprTest, MatchExhaustiveIntersectionUnreachableElse)
+{
+  // The operand's intersection type is a subtype of the union of the case
+  // types, so the match is exhaustive.
+  const char* src =
+    "trait A\n"
+    "trait B\n"
+
+    "primitive Foo\n"
+    "  fun apply(x: (A & B)): U32 =>\n"
+    "    match x\n"
+    "    | let ab: (A & B) => 1\n"
+    "    else\n"
+    "      2\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "match is exhaustive, the else clause is unreachable");
+}
+
+
 TEST_F(SugarExprTest, MatchExhaustiveBoolInTupleLast)
 {
   const char* src =

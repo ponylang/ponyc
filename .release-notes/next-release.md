@@ -1,3 +1,37 @@
+## Fix an intersection not being a subtype of a union that contains a supertype of it
+
+The compiler didn't treat an intersection type such as `(Bar val & Qux val)` as a subtype of a union such as `((Bar box & Qux box) | A)`, even though the intersection is a subtype of the union's first member. A method call on a value of type `((Bar val & Qux val) | A)` needs that check, so it failed with "receiver type is not a subtype of target type". The intersection is now a subtype of the union, so this compiles:
+
+```pony
+trait val Bar
+  fun bar(): String
+
+trait val Qux
+
+primitive P
+  fun f[A: Bar val](x: ((Bar val & Qux val) | A)): String =>
+    x.bar()
+```
+
+## A match on an intersection-typed value can now be exhaustive
+
+A value whose type is an intersection is now a subtype of the union of a match's case types when it is a subtype of one of them, so the match is exhaustive. Code that compiled before can now fail because an `else`, or a later case, can never run:
+
+```pony
+trait A
+trait B
+
+primitive P
+  fun f(x: (A & B)): String =>
+    match x
+    | let ab: (A & B) => "ab"
+    else
+      "other"
+    end
+```
+
+This now fails with "match is exhaustive, the else clause is unreachable". Remove the `else`, or the later case that the error points at.
+
 ## Fix unsound types after an `iftype`
 
 Inside `iftype A <: Bar then ... end`, the compiler treats the type parameter `A` as a `Bar`. It kept treating it that way in the type of the `iftype` expression, which is used after the `iftype`, where the condition might not hold. Code after the `iftype` could then store a value of the condition's type where the program expected an `A`, even when `A` didn't meet the condition. Programs like this compiled and then crashed:

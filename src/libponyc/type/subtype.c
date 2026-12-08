@@ -1179,6 +1179,18 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       return ok;
     }
 
+    case TK_UNIONTYPE:
+      // (T1 & T2) <: T3
+      // ---
+      // (T1 & T2) <: (T3 | T4)
+      // No element of the intersection needs to be a subtype of the union.
+      // The per-element rule below still applies: an element that is itself
+      // a union can be a subtype of the whole union without being a subtype
+      // of any one of its members.
+      if(is_x_sub_union(sub, super, check_cap, NULL, opt))
+        return true;
+      break;
+
     default: {}
   }
 
