@@ -10,6 +10,14 @@ Pony has one type system, with no platform-specific type checking rules. If a Po
 
 This rule covers type checking, not every later check that can stop a build. A program that type checks everywhere can still fail a platform-specific check later in the build.
 
+#### Platform-sized integer width follows the active data models
+
+Pony supports three data models for platform-sized integers: `ilp32` (32-bit `USize`, `ISize`, `ULong`, and `ILong`), `llp64` (64-bit `USize` and `ISize`, 32-bit `ULong` and `ILong`), and `lp64` (64-bit for all four types). For platform-independent compile-time checks on platform-sized integers (such as integer literal range checks and literal shift-count checks), Pony uses the smallest width that the type has across all active data models that can reach that expression.
+
+- Outside any enclosing `ifdef`, all three data models (`ilp32`, `llp64`, `lp64`) are active, so the smallest width is 32 bits for all four types.
+- Only the three data-model flags (`ilp32`, `llp64`, `lp64`) and their boolean combinations (`and`, `or`, `not`, plus `elseif` and `else` branches inheriting the negation of earlier conditions) narrow the active data models over `{ilp32, llp64, lp64}`. OS, architecture, and feature flags do not narrow data models.
+- If an enclosing `ifdef` condition is unsatisfiable over `{ilp32, llp64, lp64}` (such as `ifdef lp64 and ilp32`), Pony falls back to 32 bits.
+
 ### Foreign function interface (FFI)
 
 #### Using the FFI can violate Pony's safety guarantees
@@ -1219,6 +1227,42 @@ class Holder
   fun tag make_counter(): Counter => Counter(10)
 ```
 
+### Arithmetic
+
+#### Builtin arithmetic has default, unsafe, partial, and checked operations
+
+Builtin numeric types have four groups of operations:
+
+- **Default operations**: These include `+`, `-`, `*`, `/`, `%`, `%%`, `<<`, `>>`, unary `-`, comparisons `==`, `!=`, `<`, `<=`, `>=`, `>`, their named methods `add`, `sub`, `mul`, `div`, `rem`, `mod`, `shl`, `shr`, `neg`, `eq`, `ne`, `lt`, `le`, `ge`, `gt`, plus `fld`, `divrem`, `clz`, `ctz`, `sqrt`, and numeric conversion methods such as `u8` and `f64`. Integer bitwise operations without unsafe variants (`and`, `or`, `xor`, `not`, `rotl`, `rotr`, `popcount`, `bit_reverse`, `bswap`) exist only as default operations. Default operations always produce a defined result without raising an error, crashing, or causing undefined behavior.
+  - Integer `+`, `-`, `*`, and unary `-` wrap in two's complement. For divisor `0`, integer `/`, `%`, `fld`, and `%%` return `0`. For divisor `0`, integer `divrem` returns `(0, 0)`. For the signed minimum value divided by `-1`, `/` and `fld` wrap to the minimum value. For that input, `%` and `%%` return `0`, and `divrem` returns a tuple of the minimum value and `0`. For integer `0`, `clz` and `ctz` return the type's bit width.
+  - Shift counts have the unsigned integer type of the same width as the shifted value (for example, `U64` for `U64` and `I64`, and `USize` for `USize` and `ISize`). Runtime integer shifts (`<<`, `>>`) clamp the runtime shift count to one less than the type's bit width. On signed integers, `>>` performs an arithmetic shift. On unsigned integers, `>>` performs a logical shift. On a concrete integer type, an integer literal shift count greater than or equal to the type's bit width is a compile error for both default and unsafe shifts. For platform-sized integers (`USize`, `ISize`, `ULong`, `ILong`), Pony checks integer literal shift counts against the smallest width across the active data models (see [Platform-sized integer width follows the active data models](#platform-sized-integer-width-follows-the-active-data-models)). On a type parameter, Pony does not require a compile-time literal shift-count check; shifts clamp at runtime for default shifts and follow runtime undefined-behavior rules for unsafe shifts. Later compiler passes may still reject other constant-folded shift counts against the target platform's width (see [Type checking is platform-independent](#type-checking-is-platform-independent)).
+  - Default floating-point arithmetic operations follow IEEE-754. Default floating-point comparisons (`==`, `!=`, `<`, `<=`, `>=`, `>`) are ordered: every comparison with `NaN`, including `!=`, returns `false`. Floating-point `%` (`rem`) computes the truncated remainder with the sign of the dividend. Floating-point `fld` and `%%` (`mod`) compute floored division and the modulo with the sign of the divisor. For negative inputs, `sqrt` returns `NaN`.
+  - Conversions from floating-point types to integer types saturate. In-range values truncate toward zero. These conversions map `NaN` to `0`, and clamp out-of-range values to the target type's minimum or maximum. When narrowing, integer-to-integer conversions truncate. At equal width, they keep the bit pattern. When widening, they sign-extend signed sources and zero-extend unsigned sources. Conversions to floating-point types follow IEEE-754 rounding.
+- **Unsafe operations**: These include `+~`, `-~`, `*~`, `/~`, `%~`, `%%~`, `<<~`, `>>~`, unary `-~`, floating-point comparisons `==~`, `!=~`, `<~`, `<=~`, `>=~`, `>~`, the corresponding `*_unsafe` methods such as `add_unsafe`, plus `fld_unsafe`, `divrem_unsafe`, `clz_unsafe`, `ctz_unsafe`, `sqrt_unsafe`, and `*_unsafe` numeric conversion methods such as `u8_unsafe`. Programmers opt into unsafe operations for performance (see [The Pony Philosophy](ENGINEERING.md#the-pony-philosophy)). Unsafe operations can violate Pony's safety and no-crash guarantees when preconditions fail (see [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics)). Unsafe operations omit shift clamping. They also omit runtime checks for integer division by zero, signed division, remainder, or modulo of the minimum value by `-1`, negative inputs to `sqrt_unsafe`, and `0` inputs to `clz_unsafe` and `ctz_unsafe`. All numeric types have `*_unsafe` conversion methods. Floating-point-to-integer `*_unsafe` conversions omit saturation and `NaN` checks. `F64.f32_unsafe()` omits `NaN` canonicalization and follows IEEE-754 rounding. Widening and same-type floating-point `*_unsafe` conversions, integer-to-integer `*_unsafe` conversions, and integer-to-floating-point `*_unsafe` conversions match the default conversions. For unsafe floating-point operations, the compiler may apply optimizations that do not follow IEEE-754 rules, such as reassociation. Unsafe operations cause undefined behavior in these cases:
+  - Integer overflow, integer division, remainder, or modulo with divisor `0`, signed integer division, remainder, or modulo of the minimum value by `-1`, or a `0` input to `clz_unsafe` or `ctz_unsafe`.
+  - A runtime shift count greater than or equal to the type's bit width, `<<~` shifting out non-zero bits (unsigned) or bits differing from the resulting sign bit (signed), or `>>~` shifting out non-zero bits. As in default shifts, an out-of-range integer literal shift count on a concrete integer type is a compile error.
+  - A negative input to `sqrt_unsafe`, an out-of-range or non-finite (`NaN` or infinity) input to a floating-point-to-integer `*_unsafe` conversion, a non-finite input or output in unsafe floating-point arithmetic (`+~`, `-~`, `*~`, `/~`, `%~`, `%%~`, unary `-~`, `fld_unsafe`, `divrem_unsafe`), or a non-finite input in an unsafe floating-point comparison.
+- **Partial integer operations**: These include `+?`, `-?`, `*?`, `/?`, `%?`, `%%?`, the corresponding `*_partial` methods `add_partial`, `sub_partial`, `mul_partial`, `div_partial`, `rem_partial`, and `mod_partial`, plus `fld_partial` and `divrem_partial`. Partial integer operations raise an error on overflow, on division, remainder, or modulo with divisor `0`, or on signed division, remainder, or modulo of the minimum value by `-1`. Floating-point types do not have partial operations.
+- **Checked integer operations**: These include `addc`, `subc`, `mulc`, `divc`, `remc`, `fldc`, and `modc`. Checked integer operations exist only as methods. They have no infix operators. Each method returns a tuple of the default operation's result and a `Bool`. That `Bool` is `true` on overflow, on division, remainder, or modulo with divisor `0`, or on signed division, remainder, or modulo of the minimum value by `-1`. Floating-point types do not have checked operations.
+
+In the example below, default `+` wraps `U8(255) + 1` to `0`. Unsafe `U8(10) +~ 20` computes `30`. Partial `U8(255) +? 1` raises an error, and the `else` branch produces `99`. Checked `U8(255).addc(1)` returns `(0, true)`. The example prints "0 30 99 0 true":
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let wrapped: U8 = U8(255) + 1
+    let unsafe_sum: U8 = U8(10) +~ 20
+    let partial_sum: U8 =
+      try
+        U8(255) +? 1
+      else
+        99
+      end
+    (let sum, let overflowed) = U8(255).addc(1)
+    env.out.print(wrapped.string() + " " + unsafe_sum.string() + " " +
+      partial_sum.string() + " " + sum.string() + " " + overflowed.string())
+```
+
 ## Implications
 
 An implication describes a consequence of one or more language design principles. When recording an implication, link to each principle you rely on. Explain why the result follows and which principle an alternative would violate.
@@ -1343,6 +1387,31 @@ primitive G
 actor Main
   new create(env: Env) =>
     env.out.print(C.f().string() + " " + D.f().string() + " " + G.g[U8]().string())
+```
+
+#### Platform-sized integer literals must fit the smallest supported width unless inside an enclosing `ifdef`
+
+When an untyped integer literal resolves to a platform-sized integer type (`USize`, `ISize`, `ULong`, or `ILong`, such as `let x: USize = 4294967296` or `USize(4294967296)`), Pony checks its range against the smallest width that type has across the active data models (`ilp32`, `llp64`, `lp64`) for that expression. Without an enclosing `ifdef` data-model guard, that smallest width is 32 bits.
+
+This follows from [Type checking is platform-independent](#type-checking-is-platform-independent), [Platform-sized integer width follows the active data models](#platform-sized-integer-width-follows-the-active-data-models), and [The Pony Philosophy](ENGINEERING.md#the-pony-philosophy) (Correctness). Checking every `ifdef` branch on every build platform using only the written data-model `ifdef` conditions preserves platform-independent type checking, because every build platform accepts or rejects the same program. Checking a literal against the build platform's width would violate platform-independent type checking. For example, `let x: USize = 4294967296` would compile on 64-bit platforms and fail on 32-bit platforms. Checking against 64 bits or skipping range checks would violate Correctness by silently wrapping out-of-range literals of concrete platform-sized integer types on platforms where the type is 32 bits wide (`ilp32` for all four types, and `llp64` for `ULong` and `ILong`).
+
+In the example below, `big_usize` compiles because Pony selects the `ifdef not ilp32` branch only on `llp64` and `lp64` platforms, where `USize` is 64 bits. Inside `ifdef not ilp32`, `ULong` is still 32 bits on `llp64`, so `big_ulong` requires `ifdef lp64`. A `4294967296` with type `USize` outside an enclosing `ifdef` is a compile error:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    // Compile error: exceeds 32-bit `USize` width without an enclosing `ifdef`:
+    // let bad_usize: USize = 4294967296
+    ifdef not ilp32 then
+      let big_usize: USize = 4294967296
+      // Compile error: `ULong` is 32 bits on `llp64`:
+      // let bad_ulong: ULong = 4294967296
+      env.out.print(big_usize.string())
+    end
+    ifdef lp64 then
+      let big_ulong: ULong = 4294967296
+      env.out.print(big_ulong.string())
+    end
 ```
 
 ### Structs
