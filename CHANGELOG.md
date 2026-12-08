@@ -214,6 +214,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a `break` or `continue` in a `then` clause that a jump runs ([PR #7345](https://github.com/ponylang/ponyc/pull/7345))
 - Reject `?` on a partial application ([PR #7357](https://github.com/ponylang/ponyc/pull/7357))
 - Fix capturing a local alias of `this` in a `box` method ([PR #7359](https://github.com/ponylang/ponyc/pull/7359))
+- Fix iftype conditions in an object literal or lambda in a trait's default method ([PR #7377](https://github.com/ponylang/ponyc/pull/7377))
 
 ### Added
 
