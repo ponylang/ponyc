@@ -1753,6 +1753,13 @@ static void reachable_pattern(reach_t* r, reach_method_t* m,
       ast_t* r_type = deferred_reify(reify, type, opt);
       add_type(r, r_type, opt);
       ast_free_unattached(r_type);
+
+      // genmatch.c's static_capture and dynamic_capture_* test and bind the
+      // capture with its own type, which in a provided method's copy can
+      // differ from the written type.
+      r_type = deferred_reify(reify, ast_type(ast), opt);
+      add_type(r, r_type, opt);
+      ast_free_unattached(r_type);
       break;
     }
 
@@ -2009,8 +2016,14 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         break;
       }
 
+      // Code generation loads a local or a tuple element with the reference's
+      // own type, which in a provided method's copy can differ from the
+      // declaration's.
       case TK_LET:
       case TK_VAR:
+      case TK_LETREF:
+      case TK_VARREF:
+      case TK_TUPLEELEMREF:
       case TK_FLETREF:
       case TK_FVARREF:
       case TK_EMBEDREF:
@@ -2112,6 +2125,13 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         if(is_result_needed(ast, opt) && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
         {
           ast_t* type = deferred_reify(reify, ast_type(ast), opt);
+          add_type(r, type, opt);
+          ast_free_unattached(type);
+        }
+
+        if(ast_id(ast) == TK_MATCH)
+        {
+          ast_t* type = deferred_reify(reify, ast_type(ast_child(ast)), opt);
           add_type(r, type, opt);
           ast_free_unattached(type);
         }
