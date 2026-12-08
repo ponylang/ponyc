@@ -429,9 +429,11 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* def = (ast_t*)ast_data(ast);
-      pony_assert(ast_id(def) == TK_TYPEPARAM);
-      find_possible_fun_defs(opt, ast_childidx(def, 1), fun_defs, obj_caps);
+      ast_t* constraint = typeparam_constraint(ast);
+
+      if(constraint != NULL)
+        find_possible_fun_defs(opt, constraint, fun_defs, obj_caps);
+
       break;
     }
 

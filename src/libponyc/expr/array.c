@@ -11,6 +11,7 @@
 #include "../type/cap.h"
 #include "../type/lookup.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "ponyassert.h"
 
 static char lowered_array_literal;
@@ -205,9 +206,11 @@ static void find_possible_element_types(pass_opt_t* opt, ast_t* ast,
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* def = (ast_t*)ast_data(ast);
-      pony_assert(ast_id(def) == TK_TYPEPARAM);
-      find_possible_element_types(opt, ast_childidx(def, 1), list);
+      ast_t* constraint = typeparam_constraint(ast);
+
+      if(constraint != NULL)
+        find_possible_element_types(opt, constraint, list);
+
       return;
     }
 
@@ -259,9 +262,11 @@ static void find_possible_iterator_element_types(pass_opt_t* opt, ast_t* ast,
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* def = (ast_t*)ast_data(ast);
-      pony_assert(ast_id(def) == TK_TYPEPARAM);
-      find_possible_iterator_element_types(opt, ast_childidx(def, 1), list);
+      ast_t* constraint = typeparam_constraint(ast);
+
+      if(constraint != NULL)
+        find_possible_iterator_element_types(opt, constraint, list);
+
       return;
     }
 
