@@ -681,6 +681,16 @@ Union and intersection subtyping follows these rules (see [Order of type declara
 - **Recursive interfaces**: When checking `(A & B) <: I` for a recursive interface `I`, Pony assumes `(A & B) <: I` holds while checking `I`'s methods, so recursive cycles terminate without a fixed nesting-depth limit (matching recursive `class C <: I`).
 - **No distributivity**: Pony does not distribute intersections over unions (for example, `((A | B) & C)` is not automatically a subtype of `((A & C) | (B & C))`).
 
+#### Pony selects `iftype` method specializations in declaration order
+
+When a call targets a method with `iftype` specializations, Pony substitutes the receiver's dispatched `this` capability, the receiver's type arguments, and the method's type arguments into each guard. For `fun box`, `iso`, `trn`, and `ref` dispatch as `ref`, `val` dispatches as `val`, and `box` dispatches as `box`. Pony then tests the guards in declaration order.
+
+Before full instantiation, when a guard still contains open type parameters or an open `this->` viewpoint, Pony evaluates each guard to `true`, `false`, or `undecided` (using standard three-valued `and` and `or` logic):
+
+- **`false`**: Pony skips that specialization.
+- **`true`**: Pony selects that specialization and skips all later specializations and the default method.
+- **`undecided`**: Pony treats that specialization as reachable and continues checking later guards (and the default method if no guard evaluates to `true`).
+
 ### Type aliases
 
 #### A type alias is a transparent name for its body
@@ -1629,6 +1639,29 @@ primitive Q
     iftype A <: F32 then a else 1.5 end
 ```
 
+#### Static safety checks apply across every reachable `iftype` specialization and default method
+
+When a call targets a method with `iftype` specializations, Pony applies `_final`, consumed-field, and pre-instantiation `\noalloc\` checks to every statically reachable specialization and, when reachable, the default method. Pony skips any specialization whose guard evaluates to `false`, and skips all later specializations and the default method after a guard evaluates to `true`. For whole-program `\noalloc\` checks, Pony checks the specialization or default method selected for each concrete instantiation and every method it calls.
+
+This follows from [Pony selects `iftype` method specializations in declaration order](#pony-selects-iftype-method-specializations-in-declaration-order), [`_final` cannot create actors or send messages](#_final-cannot-create-actors-or-send-messages), [A `\noalloc\` method body cannot allocate on the heap, create actors, send messages, call bare lambdas, make direct FFI calls, or reach unverified FFI calls](#a-noalloc-method-body-cannot-allocate-on-the-heap-create-actors-send-messages-call-bare-lambdas-make-direct-ffi-calls-or-reach-unverified-ffi-calls), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), and type safety, memory safety, and no crashes in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). Because Pony selects `iftype` specializations in declaration order using three-valued guard evaluation before instantiation, every specialization with a `true` or `undecided` guard before the first `true` guard (and the default method when no guard is `true`) can run for some valid instantiation, while whole-program `\noalloc\` checks inspect the concrete specialization selected for each instantiation. Checking only the default method, or skipping an `undecided` specialization before instantiation, would miss a safety violation in a specialization that Pony can select for a concrete instantiation, violating the `_final`, `\noalloc\`, variable-state, and `Safety and diagnostics` principles. Conversely, checking a specialization whose guard is `false`, or checking a later specialization or default method after a `true` guard, would reject valid calls based on unreachable code, violating [Pony selects `iftype` method specializations in declaration order](#pony-selects-iftype-method-specializations-in-declaration-order).
+
+In the example below, for `Helper.maybe_send[U8](_p)`, Pony selects the `iftype T <: U8` specialization. That specialization sends a message to `Ping`, so Pony rejects `HasFinal._final()`. With `Helper.maybe_send[U16](_p)` instead, Pony skips that specialization, selects the default method, and accepts `HasFinal._final()`:
+
+```pony
+actor Ping
+  be ping() => None
+
+primitive Helper
+  fun maybe_send[T: Any val](p: Ping) iftype T <: U8 => p.ping()
+  fun maybe_send[T: Any val](p: Ping) => None
+
+class HasFinal
+  let _p: Ping
+  new create(p: Ping) => _p = p
+  fun _final() =>
+    Helper.maybe_send[U8](_p)
+```
+
 ### Loop conditions
 
 #### `break` and `continue` in a `while` or `repeat` condition target that construct
@@ -2244,4 +2277,34 @@ primitive EmptyInterfaceTupleExample
 
   // Compile error: `(String iso, String iso)` is pairwise alias-incompatible:
   // fun bad_iso(x: Any iso) => match consume x | (let a: String iso, let b: String iso) => None end
+```
+
+### Compiler-generated calls
+
+#### Pony applies the same static safety checks to compiler-generated calls as to explicit method calls
+
+Pony applies the same static safety checks to compiler-generated calls as to explicit method calls. Compiler-generated calls include `eq()` in a `match` value pattern, `has_next()` and `next()` in a `for` loop, `dispose()` in a `with` block, `Array.create()` and `push()` in an array literal, implicit `create()` and `apply()` calls, operator calls, index reads, and `update()` in index updates. Pony applies three static safety checks to these calls: `_final`, `\noalloc\`, and the consumed-field check (an expression reassigning a consumed `var` field cannot use that consumed field).
+
+This follows from [`_final` cannot create actors or send messages](#_final-cannot-create-actors-or-send-messages), [A `\noalloc\` method body cannot allocate on the heap, create actors, send messages, call bare lambdas, make direct FFI calls, or reach unverified FFI calls](#a-noalloc-method-body-cannot-allocate-on-the-heap-create-actors-send-messages-call-bare-lambdas-make-direct-ffi-calls-or-reach-unverified-ffi-calls), [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), and type safety, memory safety, and no crashes in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). Each compiler-generated call runs its underlying method at runtime just as an explicit method call does. Skipping `_final`, `\noalloc\`, or consumed-field checks on compiler-generated calls would allow code to bypass the safety rules that Pony enforces on the equivalent explicit call.
+
+In the example below, `Notifier.eq()` sends a message to `Ping`, so Pony rejects matching `_n` against `_n` inside `HasFinal._final()` just as Pony rejects `_n.eq(_n)`:
+
+```pony
+actor Ping
+  be ping() => None
+
+class Notifier
+  let _p: Ping
+  new create(p: Ping) => _p = p
+  fun box eq(that: Notifier box): Bool =>
+    _p.ping()
+    true
+
+class HasFinal
+  let _n: Notifier
+  new create(p: Ping) => _n = Notifier(p)
+  fun _final() =>
+    match _n
+    | _n => None
+    end
 ```
