@@ -426,8 +426,8 @@ jobs:
           - pool_memalign,address_sanitizer,undefined_behavior_sanitizer
         runtime: [debug, release]
         suite: [core, thin-lto-programs, thin-lto-libs]
-        # ThreadSanitizer runs only the debug runtime's core suite for now;
-        # #7282 tracks running it on the rest.
+        # #7282 tracks adding ThreadSanitizer rows for the release runtime and
+        # the thin LTO suites.
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
             directives: thread_sanitizer,undefined_behavior_sanitizer

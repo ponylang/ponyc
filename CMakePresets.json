@@ -105,7 +105,7 @@
     },
     {
       "name": "debug-asan",
-      "displayName": "Debug + sanitizers (native)",
+      "displayName": "Debug + AddressSanitizer (native)",
       "inherits": "debug",
       "cacheVariables": {
         "PONY_USES": "pool_memalign,address_sanitizer,undefined_behavior_sanitizer"
@@ -113,7 +113,7 @@
     },
     {
       "name": "release-asan",
-      "displayName": "Release + sanitizers (native)",
+      "displayName": "Release + AddressSanitizer (native)",
       "inherits": "release",
       "cacheVariables": {
         "PONY_USES": "pool_memalign,address_sanitizer,undefined_behavior_sanitizer"

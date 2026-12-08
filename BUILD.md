@@ -435,10 +435,10 @@ cmake --preset debug-tsan
 cmake --build --preset debug-tsan
 ```
 
-The build lands in `build/debug-thread_sanitizer-undefined_behavior_sanitizer`. The instrumented `ponyc` needs no ThreadSanitizer runtime options to build the self-hosted tools or to compile your programs. To leave the known runtime races out of ThreadSanitizer's reports, run your programs with the suppressions file CI uses:
+The build lands in `build/debug-thread_sanitizer-undefined_behavior_sanitizer`. The instrumented `ponyc` needs no ThreadSanitizer runtime options to build the self-hosted tools or to compile your programs. To leave the known runtime races and the reports from inside OpenSSL out of ThreadSanitizer's reports, run your programs with the suppressions file CI uses. The suppressions match function names, so ThreadSanitizer also needs the symbolizer. From the repository root:
 
 ```bash
-TSAN_OPTIONS=suppressions=$PWD/.ci-scripts/tsan-suppressions.txt ./your-program
+TSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer:suppressions=$PWD/.ci-scripts/tsan-suppressions.txt path/to/your/program
 ```
 
 The sanitizers can't be built on OpenBSD or DragonFly BSD; see [Unsupported OpenBSD build options](#unsupported-openbsd-build-options) and [Unsupported DragonFly BSD build options](#unsupported-dragonfly-bsd-build-options).
