@@ -188,6 +188,16 @@ Pony determines statically reachable paths from control-flow structure and stati
 
 Tracking statically reachable paths for variable state never narrows the static type of any variable or type parameter (see [Pony does not have flow typing](#pony-does-not-have-flow-typing)).
 
+#### Pony inserts an implicit `else None` only when the missing `else` path is statically reachable
+
+Eight control-flow expressions (`if`, `ifdef`, `iftype`, `match`, `try`, `while`, `repeat`, and `for`) accept an optional `else` clause. When an expression omits `else`, Pony inserts an implicit `else None` only when a statically reachable path can enter `else`. Otherwise, no `else` path exists. `None` does not enter the expression's type, no unreachable `else` path affects variable state, and the expression jumps away if every statically reachable path jumps away (see [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths) and [Jumps produce no value](#jumps-produce-no-value)).
+
+- **`if`, `ifdef`, and `iftype`**: An omitted `else` is statically reachable, so Pony inserts `else None` (branches of an `if` with a constant condition, non-`compile_error` `ifdef` branches, and `iftype` branches stay reachable).
+- **`while` and `for`**: The `while` condition or `for` iterator's `has_next()` can be `false` before the body runs, so Pony inserts `else None`.
+- **`repeat`**: Pony inserts `else None` only when a statically reachable `continue` or valueless `break` in the body or condition targets that `repeat` loop (see [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one)).
+- **`match`**: A statically exhaustive `match` has no `else` path. A non-exhaustive `match` without `else` gets `else None` (or a compile error with `\exhaustive\`).
+- **`try`**: Paths enter `else` only from statically reachable error points in the body that no inner `try` catches (see [Variable state in a `try` comes from the paths that reach each clause](#variable-state-in-a-try-comes-from-the-paths-that-reach-each-clause)). Pony inserts `else None` when the `try` omits `else` and the body has at least one such error point. A `try ... then` that omits `else` and has no such error point in its body has no `else` path. Any other `try` whose body has no such error point is a compile error.
+
 #### Every expression has one defined evaluation order
 
 Pony defines one evaluation order for every expression. Static checks for variable state and error points follow that order (see [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths)). Compiler optimizations (such as inlining builtin operators) must not change evaluation order.
@@ -255,7 +265,7 @@ The `else` clause of a `while`, `repeat`, or `for` construct runs at most once w
 
 #### A loop's `else` clause supplies the value when the loop exits without one
 
-`break` with a value exits the loop construct and gives that value as the construct's value. When a `while`, `repeat`, or `for` construct exits without a value from its body or from a `break` with a value, its `else` clause runs and gives the construct's value (defaulting to `None` when no `else` is written).
+`break` with a value exits the loop construct and gives that value as the construct's value. When a `while`, `repeat`, or `for` construct exits without a value from its body or from a `break` with a value, its `else` clause runs and gives the construct's value (defaulting to `None` when the loop omits `else` and that `else` path is statically reachable; see [Pony inserts an implicit `else None` only when the missing `else` path is statically reachable](#pony-inserts-an-implicit-else-none-only-when-the-missing-else-path-is-statically-reachable)).
 
 This covers three exits:
 
@@ -279,13 +289,13 @@ Compiler-generated calls follow the same rule. A `for` loop catches errors from 
 
 #### Variable state in a `try` comes from the paths that reach each clause
 
-A `try` expression has a body, an optional `else` clause, and an optional `then` clause. A `try` catches errors raised in its body and runs its `else` clause (or an implicit `else` clause that produces `None` when no `else` is written). An error raised in the `else` clause runs the `then` clause and then leaves the `try`. An error raised in the `then` clause leaves the `try` directly.
+A `try` expression has a body, an optional `else` clause, and an optional `then` clause. A `try` catches errors raised in its body and runs its `else` clause (or an implicit `else None` when the `try` omits `else` and its body has a statically reachable error point that no inner `try` catches; see [Pony inserts an implicit `else None` only when the missing `else` path is statically reachable](#pony-inserts-an-implicit-else-none-only-when-the-missing-else-path-is-statically-reachable)). An error raised in the `else` clause runs the `then` clause and then leaves the `try`. An error, `break`, `continue`, or `return` leaving `then` exits the `try` directly and replaces any pending result, jump, or error from the body or `else` clause. On the way to its target, a `break`, `continue`, or `return` leaving `then` runs each crossed enclosing `try`'s `then` clause (when the jump leaves that `try`'s body or `else` clause) and each crossed enclosing `with`'s disposal clause (when the jump leaves that `with`'s body). An error leaving `then` follows the error rules above for enclosing `try` expressions and runs each crossed enclosing `with`'s disposal clause (when the error leaves that `with`'s body). A `then` clause whose statically reachable paths all jump away is a compile error (see [The compiler may reject constructs that have no effect or cannot succeed](#the-compiler-may-reject-constructs-that-have-no-effect-or-cannot-succeed)).
 
 In the `else` clause, in the `then` clause, or after the `try`, each variable has the combined state of the control-flow paths that reach that point. A variable is consumed if it is consumed on any reaching path. A variable is unassigned for reading if it is unassigned on any reaching path. A `let` or `embed` field cannot be assigned again if it is already assigned on any reaching path.
 
 - **Entering `else`**: Paths enter the `else` clause from each error point in the body that no inner `try` catches, including errors leaving an inner `try`'s `else` or `then` clause (see [Every error point is marked where it is written](#every-error-point-is-marked-where-it-is-written)). Each path carries each variable's state at that error point and the effects of any inner `then` clauses it crosses. A consume on a path that leaves the body by `return`, `break`, or `continue` does not reach `else`, unless a crossed inner `then` clause raises an error that no inner `try` catches.
-- **Entering `then`**: Paths enter the `then` clause from the end of the body, from the end of the `else` clause, from each error point in the `else` clause that no inner `try` catches, and from each `return`, `break`, or `continue` that leaves the body or the `else` clause. A path that crosses an inner `try` carries the effects of that inner `then` clause.
-- **Exiting the `try`**: After the `try`, each variable has the combined state of the paths that finish the body or the `else` clause normally and then finish the `then` clause normally. Paths that leave the `try` by `return`, `break`, `continue`, or an error carry the effects of each crossed `then` clause to their target (such as an enclosing `try`'s `else` clause, a loop's `else` clause, or the code after a loop), not to code after the `try`.
+- **Entering `then`**: Paths enter the `then` clause from a normal finish of the body, from a normal finish of the `else` clause (when the `try` has an explicit `else` clause or an implicit `else None`), from each error point in the `else` clause that no inner `try` catches, and from each `return`, `break`, or `continue` that leaves the body or the `else` clause. A path that crosses an inner `try` carries the effects of that inner `then` clause.
+- **Exiting the `try`**: After the `try`, each variable has the combined state of the paths that finish the body or the `else` clause normally and then finish the `then` clause normally. Paths leaving the `try` by `return`, `break`, or `continue` from the body or `else` clause, or by an error from the `else` clause, carry the effects of each crossed `then` and `with` disposal clause to their target, not to code after the `try`. An error, `break`, `continue`, or `return` leaving `then` carries its error-point or jump-point variable state in `then`, plus the effects of each crossed `then` and `with` disposal clause, to its target, not to code after the `try`.
 
 Reassigning a consumed `var` local in an `else` or `then` clause is valid, including when the body consumes the local before an error point and the `else` clause assigns it a new value.
 
@@ -1349,7 +1359,7 @@ primitive Q
 
 Inside a `while` or `repeat` condition, a conditional `break` or `continue` is valid and targets that construct, whether it is at the top level of a method or nested inside another loop construct. An unconditional `break` or `continue` directly as the condition is rejected because it produces no value (not `Bool`). Any outer variable consumed in the condition must be reassigned before the condition ends and before any `break` or `continue`. A valueless `break` enters the `else` clause with every variable in its jump-point definedness and consume state (not the end-of-condition state), and code after the construct gets the state that exits the `else` clause. A `break` with a value skips `else`, leaves every variable in its jump-point state for code after the construct, contributes to that construct's type, and uses that construct's expected type for contextual type inference. A `continue` returns to the start of the condition with the jump-point state and no carried body value.
 
-This follows from [Jumps produce no value](#jumps-produce-no-value), [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one), and [Contextual type inference is local and flows from expected types](#contextual-type-inference-is-local-and-flows-from-expected-types). Treating the condition as belonging to an enclosing loop construct would violate the first Loops principle above by misdirecting jumps or rejecting them at the top level.
+This follows from [Jumps produce no value](#jumps-produce-no-value), [Expression positions accept any expression of the required type](#expression-positions-accept-any-expression-of-the-required-type), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [Pony inserts an implicit `else None` only when the missing `else` path is statically reachable](#pony-inserts-an-implicit-else-none-only-when-the-missing-else-path-is-statically-reachable), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one), and [Contextual type inference is local and flows from expected types](#contextual-type-inference-is-local-and-flows-from-expected-types). Treating the condition as belonging to an enclosing loop construct would violate the first Loops principle above by misdirecting jumps or rejecting them at the top level.
 
 In the example below, `y` is consumed before the `while` construct, and `break` can leave before `y` is reassigned. Because no `else` clause reassigns `y`, code after the `while` cannot use `y`, so `ponyc` rejects this:
 
@@ -1517,7 +1527,7 @@ actor Main
 
 When a `match` is statically exhaustive — with or without the `\exhaustive\` annotation — no `else` path exists. Writing an `else` clause on an exhaustive `match` is a compile error, and omitting `else` leaves no implicit `else` path. After an exhaustive `match`, Pony merges variable state across only its non-jumping cases. If every case jumps away, the `match` itself jumps away.
 
-This follows from [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths) and [Jumps produce no value](#jumps-produce-no-value). Treating an omitted `else` as a reachable path would violate [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths). Pony forbids writing an `else` clause on an exhaustive `match`, so code cannot assign a local variable or field or restore a consumed `var` local in `else`. If Pony still treated an omitted `else` as reachable, no exhaustive `match` could definitely assign a local variable or field or restore a consumed `var` local.
+This follows from [Pony inserts an implicit `else None` only when the missing `else` path is statically reachable](#pony-inserts-an-implicit-else-none-only-when-the-missing-else-path-is-statically-reachable), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), and [Jumps produce no value](#jumps-produce-no-value). Treating an omitted `else` as a reachable path would violate the implicit-`else None` and variable-state principles. Pony forbids writing an `else` clause on an exhaustive `match`, so code cannot assign a local variable or field or restore a consumed `var` local in `else`. If Pony still treated an omitted `else` as reachable, no exhaustive `match` could definitely assign a local variable or field or restore a consumed `var` local.
 
 In the example below, the `match` covers every member of `(U64 | String)`, so no `else` path exists. Because both cases restore `buf` before the next iteration, Pony accepts this:
 
@@ -1781,4 +1791,60 @@ actor Main
     env.out.print((x is y).string())
     env.out.print((x is u).string())
     env.out.print(((digestof x) == (digestof u)).string())
+```
+
+### Try expressions
+
+#### A `try ... then` without `else` has no implicit `else None` when its body cannot raise an error
+
+When a `try ... then` omits `else` and its body has no statically reachable error point that no inner `try` catches, no `else` path exists. If the body has type `T`, the `try` expression has type `T` (not `(T | None)`), including when `T` is a `struct` or bare type. If the body jumps away, the `try` expression jumps away. If every path of the body reaching `then` leaves a variable assigned and unconsumed, that variable is available in `then`. If every path that finishes the body and `then` normally leaves a variable assigned and unconsumed, that variable is available after the `try`.
+
+This follows from [Pony inserts an implicit `else None` only when the missing `else` path is statically reachable](#pony-inserts-an-implicit-else-none-only-when-the-missing-else-path-is-statically-reachable), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [Variable state in a `try` comes from the paths that reach each clause](#variable-state-in-a-try-comes-from-the-paths-that-reach-each-clause), [Jumps produce no value](#jumps-produce-no-value), and [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor). Because no statically reachable error point in the body can enter `else`, the body is the only branch that can produce a value or reach `then`. Therefore, when the body jumps away, the `try` expression jumps away. A `struct` or bare type also forms no union with `None`. Inserting an implicit `else None` would violate the implicit-`else None` and variable-state principles by adding an unreachable `None` branch to the expression's type and variable state.
+
+In the example below, the `try` in `value()` has type `U32`, and the `try` in `early()` jumps away:
+
+```pony
+primitive P
+  fun cleanup() => None
+
+  fun value(): U32 =>
+    try U32(1) then cleanup() end
+
+  fun early(): U32 =>
+    try return U32(1) then cleanup() end
+```
+
+#### Conditional `break`, `continue`, and `return` leaving a `then` clause replace the pending exit
+
+Inside a `try`'s `then` clause, a conditional `break`, `continue`, or `return` is valid. A `then` clause whose statically reachable paths all jump away is a compile error. Jumps inside an object literal's method, or inside a lambda's body or default arguments (including a bare lambda), belong to that method or lambda, not to `then`. Jumps in an object literal's field initializers or a lambda's capture values run where the literal is written and belong to `then`.
+
+A `break` or `continue` leaving `then` (not targeting a loop inside `then`) targets the innermost enclosing loop whose condition or body contains the `try`, never a loop inside the `try`'s body or `else` clause, and fails to compile if no such enclosing loop exists. A `return` leaving `then` targets the enclosing method body, and fails to compile if no enclosing method body exists. Executing a `break`, `continue`, or `return` leaving `then` discards any pending result, jump, or error from the body or `else` clause and runs each crossed enclosing `try`'s `then` clause (when the jump leaves that `try`'s body or `else` clause) and each crossed enclosing `with`'s disposal clause (when the jump leaves that `with`'s body) on the way to its target.
+
+Before a conditional `break` or `continue` leaving `then`, code must reassign every outer variable consumed inside the target loop (before the `try`, on any path entering `then`, or earlier in `then`). If a crossed enclosing `then` clause inside the target loop consumes an outer variable, code must reassign that variable before control reaches the target loop. A `break` with a value leaving `then` skips the target loop's `else` clause, contributes to the loop's type, and uses the loop's expected type. A valueless `break` enters the target loop's `else` clause. A `continue` restarts the loop's continuation check with no carried body value. On a `repeat` loop, a statically reachable valueless `break` or `continue` leaving `then` makes the `repeat` loop's `else` clause reachable.
+
+This follows from [Variable state in a `try` comes from the paths that reach each clause](#variable-state-in-a-try-comes-from-the-paths-that-reach-each-clause), [Variable state follows statically reachable control-flow paths](#variable-state-follows-statically-reachable-control-flow-paths), [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause), [A loop's `else` clause supplies the value when the loop exits without one](#a-loops-else-clause-supplies-the-value-when-the-loop-exits-without-one), [Pony inserts an implicit `else None` only when the missing `else` path is statically reachable](#pony-inserts-an-implicit-else-none-only-when-the-missing-else-path-is-statically-reachable), [Contextual type inference is local and flows from expected types](#contextual-type-inference-is-local-and-flows-from-expected-types), [The compiler may reject constructs that have no effect or cannot succeed](#the-compiler-may-reject-constructs-that-have-no-effect-or-cannot-succeed), [Substitution of a named equivalent](#substitution-of-a-named-equivalent), [An object literal is a class that can capture variables](#an-object-literal-is-a-class-that-can-capture-variables), [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method), and [Bare lambdas combine as bare lambda types, not unions](#bare-lambdas-combine-as-bare-lambda-types-not-unions). Under the `try` and variable-state principles, `then` starts from the combined state of all entering paths and a conditional jump carries its jump-point state to its target. Under the loop-iteration, loop-`else`, implicit-`else None`, and contextual-inference principles, a `try` inside a loop's condition or body places its `then` inside that loop's iterating part. Therefore, `break` and `continue` leaving `then` target that loop, require reassigning outer consumed variables, propagate the loop's expected type through `break` values, supply the loop's value or trigger its `else` clause, and make a `repeat` loop's `else` clause reachable. Under the object-literal, lambda, and bare-lambda principles, methods and lambda bodies (including default arguments) belong to separate types or function pointers, while field initializers and capture values run in place.
+
+Letting `break` or `continue` leaving `then` target a loop inside the body or `else` clause would violate [`break`, `continue`, and iteration rules apply to a loop's condition and body, not its `else` clause](#break-continue-and-iteration-rules-apply-to-a-loops-condition-and-body-not-its-else-clause) because `then` is outside that inner loop. Allowing a `then` clause whose statically reachable paths all jump away would leave the `try`'s own exit unreachable under [The compiler may reject constructs that have no effect or cannot succeed](#the-compiler-may-reject-constructs-that-have-no-effect-or-cannot-succeed).
+
+In the example below, `break` inside `then` targets the outer `while` loop, replacing the inner `return` when `outer < 100`. Calling `run(true)` on a `Runner` pushes `"then"` once to `log` and returns `"fell"`:
+
+```pony
+class Runner
+  embed log: Array[String] = Array[String]
+
+  fun ref run(c: Bool): String =>
+    var outer: USize = 0
+    while outer < 3 do
+      outer = outer + 1
+      try
+        while true do
+          if c then return "from-return" end
+          break
+        end
+      then
+        log.push("then")
+        if outer < 100 then break end
+      end
+    end
+    "fell"
 ```
