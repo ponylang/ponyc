@@ -426,6 +426,13 @@ jobs:
           - pool_memalign,address_sanitizer,undefined_behavior_sanitizer
         runtime: [debug, release]
         suite: [core, thin-lto-programs, thin-lto-libs]
+        # ThreadSanitizer runs only the debug runtime's core suite for now;
+        # #7282 tracks running it on the rest.
+        include:
+          - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+            directives: thread_sanitizer,undefined_behavior_sanitizer
+            runtime: debug
+            suite: core
 
     name: with sanitizers ${{ matrix.directives }} (${{ matrix.runtime }} runtime, ${{ matrix.suite }})
     container:
@@ -446,6 +453,7 @@ jobs:
         run: |
           echo "ASAN_OPTIONS=detect_leaks=0:external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer" >> "$GITHUB_ENV"
           echo "UBSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer" >> "$GITHUB_ENV"
+          echo "TSAN_OPTIONS=external_symbolizer_path=$PWD/build/libs/bin/llvm-symbolizer:suppressions=$PWD/.ci-scripts/tsan-suppressions.txt" >> "$GITHUB_ENV"
           echo "PONY_FULL_PROGRAM_TIMEOUT=300" >> "$GITHUB_ENV"
       - name: Build
         id: build

@@ -1,0 +1,17 @@
+# ThreadSanitizer suppressions for known data races in the Pony runtime. Each
+# entry names the issue that tracks it; remove the entry when the issue is
+# fixed. Use the file with
+#   TSAN_OPTIONS=suppressions=<path to this file>
+
+# #7353: a heap chunk's tag word, written by the owning actor's GC and read by
+# ponyint_heap_size in another actor.
+race:ponyint_heap_size
+
+# #7354: asio event fields, written by the owning actor and read by the asio
+# thread's dispatch loop.
+race:ponyint_asio_backend_dispatch
+
+# OpenSSL isn't built with ThreadSanitizer, so it can't see OpenSSL's own
+# synchronization.
+called_from_lib:libcrypto.so
+called_from_lib:libssl.so
