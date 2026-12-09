@@ -225,6 +225,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Name the type parameter in a capability error ([PR #7446](https://github.com/ponylang/ponyc/pull/7446))
 - Fix a crash compiling a local used in a nested `iftype` in a trait's default method ([PR #7447](https://github.com/ponylang/ponyc/pull/7447))
 - Fix garbage collection that never finished on a reference cycle through memory Pony didn't allocate ([PR #7448](https://github.com/ponylang/ponyc/pull/7448))
+- Fix `F64.i128()` and `F64.u128()` for NaN on 32-bit and Windows targets ([PR #7450](https://github.com/ponylang/ponyc/pull/7450))
 
 ### Added
 
