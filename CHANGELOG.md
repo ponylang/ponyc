@@ -224,6 +224,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix macOS programs killed when they start a process while they make their first request for random bytes ([PR #7443](https://github.com/ponylang/ponyc/pull/7443))
 - Name the type parameter in a capability error ([PR #7446](https://github.com/ponylang/ponyc/pull/7446))
 - Fix a crash compiling a local used in a nested `iftype` in a trait's default method ([PR #7447](https://github.com/ponylang/ponyc/pull/7447))
+- Fix garbage collection that never finished on a reference cycle through memory Pony didn't allocate ([PR #7448](https://github.com/ponylang/ponyc/pull/7448))
 
 ### Added
 
