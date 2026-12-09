@@ -1,0 +1,19 @@
+# ThreadSanitizer suppressions. Remove a runtime race entry when the issue it
+# names is fixed. Use the file, with a symbolizer so that frames have names, as
+#   TSAN_OPTIONS=external_symbolizer_path=<llvm-symbolizer>:suppressions=<this file>
+
+# #7353: a heap chunk's tag word, written by the owning actor's GC and read by
+# ponyint_heap_size in another actor. One of its static helpers can be the top
+# frame, so this matches any frame.
+race:ponyint_heap_size
+
+# #7354: asio event fields, written by the owning actor and read and written
+# by the asio thread's dispatch loop. The function is the asio thread's entry
+# point, so it is in every stack on that thread; race_top matches only the
+# accesses in its own body.
+race_top:ponyint_asio_backend_dispatch
+
+# OpenSSL isn't built with ThreadSanitizer, so ThreadSanitizer has no record of
+# its atomics and reports races between memory operations inside it. Trials
+# have seen one, a memcpy and a memcmp both called from libcrypto.
+called_from_lib:libcrypto.so
