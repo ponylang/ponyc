@@ -1848,6 +1848,26 @@ class HasFinal
     Helper.maybe_send[U8](_p)
 ```
 
+#### An earlier overlapping `iftype` specialization in a subtype must satisfy the supertype's specialization or default signature
+
+When a subtype implements or provides a supertype method, an `iftype` specialization in the subtype can appear earlier in declaration order than the subtype's matching specialization or default method. If that earlier specialization's guard can overlap a supertype specialization or the supertype's default method, that earlier specialization must satisfy Pony's override rules against that supertype specialization's or default method's signature. An earlier overlapping specialization cannot return a wider type, add partiality (`?`) when the supertype signature is non-partial, drop `\noalloc\` when the supertype signature is `\noalloc\`, or narrow parameter types.
+
+This follows from [Pony selects `iftype` method specializations in declaration order](#pony-selects-iftype-method-specializations-in-declaration-order), [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not), [A call is typed by the receiver's static type](#a-call-is-typed-by-the-receivers-static-type), [An override may return a narrower type and accept wider ones](#an-override-may-return-a-narrower-type-and-accept-wider-ones), and type safety, memory safety, and no crashes in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). For an instantiation where Pony selects a specialization (or the default method) on the supertype and an earlier specialization in declaration order on the subtype, Pony types a call through the supertype using the supertype's signature. At runtime, dispatch runs the subtype's earlier specialization. Allowing that earlier specialization to return a wider type, add `?`, drop `\noalloc\`, or narrow parameter types violates Pony's override rules and breaks type safety, memory safety, no crashes, or `\noalloc\`. Changing dispatch to skip the subtype's earlier specialization for calls through the supertype would violate [Which body runs is decided at runtime, but the types are not](#which-body-runs-is-decided-at-runtime-but-the-types-are-not).
+
+In the example below, `C`'s earlier `iftype N <: U16` specialization overlaps `T`'s `iftype M <: U8` specialization for `[U8, U16]` and returns a wider type `(U8 | String)`, so Pony rejects `C is T`:
+
+```pony
+trait val T
+  fun f[M: Any val, N: Any val](m: M, n: N): U8 iftype M <: U8
+  fun f[M: Any val, N: Any val](m: M, n: N): (U8 | String)
+
+// Compile error: `iftype N <: U16` overlaps `iftype M <: U8` with wider return type:
+primitive C is T
+  fun f[M: Any val, N: Any val](m: M, n: N): (U8 | String) iftype N <: U16 => "oops"
+  fun f[M: Any val, N: Any val](m: M, n: N): U8 iftype M <: U8 => 42
+  fun f[M: Any val, N: Any val](m: M, n: N): (U8 | String) => "default"
+```
+
 ### Loop conditions
 
 #### `break` and `continue` in a `while` or `repeat` condition target that construct
