@@ -2387,7 +2387,7 @@ A capability written where you use a type alias is a capability override, such a
 
 `ponyc` now applies such an override to the type argument, both when it type-checks the generic code and when it compiles it. With `type Id[X] is X`, a parameter `x: Id[A] tag` is a `tag` for every type argument, and a parameter `x: Id[A] ref` is a `ref` for every type argument. The override also applies at call sites. For example, with `class Mutator[A: TMut #any]` and `fun mutate(x: ref->Id[A] ref)`, a call to `Mutator[Foo val].mutate` with a `Foo val` argument compiled and let `mutate` change a `val` object. That call is now rejected, because the parameter is a `ref`. When the alias has a viewpoint, such as `V[T] ref` with `type V[X] is box->X`, the viewpoint applies on top of the override: `V[T] ref` is `box->(T ref)`. When a type parameter's type argument is a tuple, the override applies to each element. For example, if `class G[A: Any #any]` has a parameter of type `Id[A] val`, then in `G[(Foo ref, Foo ref)]` that parameter is a `(Foo val, Foo val)`. The same holds for a tuple type argument written directly, when the alias body isn't itself a tuple: with `type U[X] is (X | None)`, `U[(Foo ref, Foo ref)] val` is `((Foo val, Foo val) | None)`, where it used to leave the elements as `Foo ref`.
 
-`ponyc` now rejects such an override where it applies to a type parameter in a constraint or an `iftype` condition, as in `U: Id[T] val`. Inside a nominal type's type arguments, as in `U: Array[Id[T] val]`, the override is a value's type and is accepted. A capability set, such as `fun f[T, U: Id[T] #read]`, gives `can't specify a capability for an alias to a type parameter`. A single capability, such as `fun f[T: Foo iso, U: Id[T] val]`, gives `can't specify a capability for an alias to a type parameter in a constraint`, or `... in an iftype condition` in an `iftype` condition.
+`ponyc` now rejects such an override where it applies to a type parameter in a constraint or an `iftype` condition, as in `U: Id[T] val`. Inside a nominal type's type arguments, as in `U: Array[Id[T] val]`, the override is a value's type and is accepted. A capability set, such as `fun f[T, U: Id[T] #read]`, gives `can't specify a capability for an alias to a type parameter`. A single capability, such as `fun f[T: Foo iso, U: Id[T] val]`, gives `can't specify a capability for an alias to a type parameter in a constraint`, or `... in an iftype condition` in an `iftype` condition, or `... in an iftype guard` in a method guard.
 
 To keep such a type or method compiling, remove the type parameter whose constraint has the override, and write the alias with its capability where you used that parameter. Code that names the type or calls the method then passes one fewer type argument:
 
@@ -3537,7 +3537,7 @@ trait T[A: Any val]
     o.k[U8](1)
 ```
 
-An `iftype` condition or an `iftype` guard on a method whose subject is a tuple inside a tuple, such as `iftype ((A, B), C) <: ...`, crashed a debug build of ponyc. A debug build now reports the same error as a release build: "the subtype in an iftype condition must be a type parameter or a tuple of type parameters".
+An `iftype` condition or an `iftype` guard on a method whose subject is a tuple inside a tuple, such as `iftype ((A, B), C) <: ...`, crashed ponyc. ponyc now reports "the subtype in an iftype condition must be a type parameter or a tuple of type parameters", or the same with "guard" for a guard.
 
 ## Fix a compiler crash when a lambda or array literal's expected type is an unconstrained type parameter
 

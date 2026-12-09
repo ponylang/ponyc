@@ -1962,7 +1962,7 @@ TEST_F(CapSeriesTest, ReceiverCheckThroughAliasNeedsRef)
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
 }
 
-// A method guard's condition gets the iftype wording.
+// A method guard gets the iftype wording, naming the guard.
 TEST_F(CapSeriesTest, AliasCapInMethodGuardRejected)
 {
   const char* src =
@@ -1973,7 +1973,7 @@ TEST_F(CapSeriesTest, AliasCapInMethodGuardRejected)
 
   TEST_ERRORS_1(src,
     "can't specify a capability for an alias to a type parameter in an "
-    "iftype condition");
+    "iftype guard");
 }
 
 // Unfolding an alias nested in a use of the same alias reaches the alias

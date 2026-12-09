@@ -187,7 +187,7 @@ TEST_F(IftypeTest, TupleGuard_PackageQualifiedSubtype)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
     "or a tuple of type parameters");
 }
 
@@ -206,7 +206,7 @@ TEST_F(IftypeTest, Guard_PackageQualifiedSubtype)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
     "or a tuple of type parameters");
 }
 
@@ -226,10 +226,132 @@ TEST_F(IftypeTest, AndGuard_PackageQualifiedSubtype)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERROR(src, "the subtype in an iftype condition must be a type parameter "
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
     "or a tuple of type parameters");
 }
 
+
+TEST_F(IftypeTest, Guard_ValueSubtype)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(x: U8): U8 => 0\n"
+    "  fun f(x: U8): U8 iftype x <: Stringable val => 1\n";
+
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+TEST_F(IftypeTest, Guard_TypeSubtype)
+{
+  // D is declared after the method, so it isn't in scope by name when the
+  // guard is scoped.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype D <: Stringable val => 1\n"
+
+    "primitive D\n";
+
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+TEST_F(IftypeTest, TupleGuard_BuiltinSubtype)
+{
+  // A builtin type isn't in scope by name when the guard is scoped.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype (A, U8) <: (Stringable val, U8) => 1\n";
+
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
+    "or a tuple of type parameters");
+}
+
+TEST_F(IftypeTest, BuiltinSubtype)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): U8 => iftype U8 <: Stringable #read then 1 else 0 end\n";
+
+  TEST_ERROR(src, "the subtype in an iftype condition must be a type "
+    "parameter or a tuple of type parameters");
+}
+
+TEST_F(IftypeTest, TupleSubjectRepeatsTypeParameter)
+{
+  const char* src =
+    "trait val Bar\n"
+
+    "class C[A: Any val]\n"
+    "  fun f(): U8 => iftype (A, A) <: (Bar, Bar) then 1 else 0 end\n";
+
+  TEST_ERROR(src, "the subtype in an iftype condition names the type "
+    "parameter 'A' more than once");
+}
+
+TEST_F(IftypeTest, TupleGuardRepeatsTypeParameter)
+{
+  const char* src =
+    "trait val Bar\n"
+
+    "class C[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype (A, A) <: (Bar, Bar) => 1\n";
+
+  TEST_ERROR(src, "the subtype in an iftype guard names the type parameter "
+    "'A' more than once");
+}
+
+TEST_F(IftypeTest, OrGuard_BuiltinSubtype)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype U8 <: Stringable val or U8 <: Any val => 1\n";
+
+  TEST_ERROR(src, "the subtype in each branch of an iftype 'or' guard must "
+    "be a single type parameter");
+}
+
+TEST_F(IftypeTest, OrGuard_ValueSubtype)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(x: U8): U8 => 0\n"
+    "  fun f(x: U8): U8 iftype x <: Stringable val or x <: Any val => 1\n";
+
+  TEST_ERROR(src, "the subtype in each branch of an iftype 'or' guard must "
+    "be a single type parameter");
+}
+
+TEST_F(IftypeTest, OrGuard_TupleSubtype)
+{
+  const char* src =
+    "trait val Bar\n"
+    "trait val Qux\n"
+
+    "class C[A: Any val, B: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype (A, B) <: (Bar, Bar) or (A, B) <: (Qux, Qux) => 1\n";
+
+  TEST_ERROR(src, "the subtype in each branch of an iftype 'or' guard must "
+    "be a single type parameter");
+}
+
+TEST_F(IftypeTest, OrGuard_LaterBranchBuiltinSubtype)
+{
+  const char* src =
+    "trait val Foo\n"
+
+    "class C[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Foo or U8 <: Foo => 1\n";
+
+  TEST_ERROR(src, "the subtype in each branch of an iftype 'or' guard must "
+    "be a single type parameter");
+}
 
 TEST_F(IftypeTest, TupleGuard_UndefinedSubtype)
 {
@@ -246,7 +368,8 @@ TEST_F(IftypeTest, TupleGuard_UndefinedSubtype)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERROR(src, "can't find definition of 'Q'");
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
+    "or a tuple of type parameters");
 }
 
 
@@ -264,8 +387,8 @@ TEST_F(IftypeTest, OrGuard_PackageQualifiedFirstBranch)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
-    "or a tuple of type parameters");
+  TEST_ERROR(src, "the subtype in each branch of an iftype 'or' guard must "
+    "be a single type parameter");
 }
 
 
@@ -283,8 +406,8 @@ TEST_F(IftypeTest, OrGuard_PackageQualifiedLaterBranch)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERROR(src, "the subtype in an iftype guard must be a type parameter "
-    "or a tuple of type parameters");
+  TEST_ERROR(src, "the subtype in each branch of an iftype 'or' guard must "
+    "be a single type parameter");
 }
 
 
@@ -3552,6 +3675,6 @@ TEST_F(IftypeTest, NestedTupleGuardSubjectIsAnError)
     "  new create(env: Env) =>\n"
     "    P.f[U8, U8](1, 2)\n";
 
-  TEST_ERROR(src, "the subtype in an iftype condition must be a type "
+  TEST_ERROR(src, "the subtype in an iftype guard must be a type "
     "parameter or a tuple of type parameters");
 }
