@@ -10,8 +10,6 @@ name: Verify nightly image freshness
 
 on:
   schedule:
-    # 06:00 UTC: ~6 hours after the Nightlies cron (00:00 UTC) and the
-    # downstream image build should both have completed.
     - cron: "0 6 * * *"
   workflow_dispatch:
 
