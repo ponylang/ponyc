@@ -84,7 +84,7 @@ static void visits_resize(gc_visitset_t* set, size_t capacity)
     ponyint_pool_free_size(old_capacity * sizeof(gc_visit_t), old);
 }
 
-// Records that this mark visited p as t. True on the first visit.
+// Records that this trace visited p as t. True on the first visit.
 static bool first_visit(pony_ctx_t* ctx, void* p, pony_type_t* t)
 {
   gc_visitset_t* set = &ctx->visits;
@@ -129,6 +129,14 @@ void ponyint_gc_end_visits(pony_ctx_t* ctx)
     memset(set->slots, 0, set->capacity * sizeof(gc_visit_t));
     set->count = 0;
   }
+}
+
+void ponyint_gc_end_message_visits(pony_ctx_t* ctx)
+{
+  // ponyint_gc_end_visits on an empty set would release storage larger than
+  // GC_VISITS_MIN that an earlier trace kept for the next one.
+  if(ctx->visits.count != 0)
+    ponyint_gc_end_visits(ctx);
 }
 
 // The amount added to this actor's heap use, to provoke a collection, for an
@@ -424,11 +432,10 @@ static PONY_FORCEINLINE void recv_local_object(pony_ctx_t* ctx, void* p,
     recurse(ctx, p, t->trace);
 }
 
-// A visit the allocation's mark and shallow mark can't record
-// (HEAP_MARK_SHARED_START or HEAP_MARK_INTERIOR). The visit is recorded by
-// address and type.
-static PONY_NOINLINE void mark_local_visit(pony_ctx_t* ctx, void* p,
-  pony_type_t* t)
+// Pushes t's trace function for p onto the trace stack on the first visit to p
+// as t in the current mark or message trace, for a visit that no heap mark bit
+// or object map entry records.
+static PONY_NOINLINE void visit_once(pony_ctx_t* ctx, void* p, pony_type_t* t)
 {
   if((t->trace != NULL) && first_visit(ctx, p, t))
     recurse(ctx, p, t->trace);
@@ -450,7 +457,7 @@ static void mark_local_object(pony_ctx_t* ctx, chunk_t* chunk, void* p,
         // A repeat visit inside an unmarked allocation, as through an object
         // embedded in it, is recorded so a cycle through embedded objects
         // ends.
-        mark_local_visit(ctx, p, t);
+        visit_once(ctx, p, t);
         return;
 
       case HEAP_MARK_MARKED:
@@ -517,7 +524,7 @@ static PONY_NOINLINE void mark_local_object_routed(pony_ctx_t* ctx,
       break;
   }
 
-  mark_local_visit(ctx, p, t);
+  visit_once(ctx, p, t);
 }
 
 static PONY_FORCEINLINE void send_remote_object(pony_ctx_t* ctx,
@@ -758,10 +765,11 @@ static pony_actor_t* embedded_field_owner(pony_ctx_t* ctx, void* p,
 }
 
 // The actor that owns an object with no heap chunk, or NULL for a raw trace
-// (pony_trace, with no type), a constant, or memory no actor owns. An unowned
-// object isn't collected, so a non-opaque visit to one traces what it
-// references here, unless it is in the constant section. pagemap_actor is the
-// actor the pagemap gave for p, if any.
+// (pony_trace, with no type), a constant, or memory no actor owns. No actor
+// collects unowned memory, so a non-opaque visit to it traces what it
+// references here, at most once for each address and type in a trace, so a
+// reference cycle through unowned memory ends.
+// pagemap_actor is the actor the pagemap gave for p, if any.
 static PONY_FORCEINLINE pony_actor_t* chunkless_owner_or_trace(pony_ctx_t* ctx,
   void* p, pony_type_t* t, int mutability, pony_actor_t* pagemap_actor)
 {
@@ -771,7 +779,7 @@ static PONY_FORCEINLINE pony_actor_t* chunkless_owner_or_trace(pony_ctx_t* ctx,
   pony_actor_t* actor = embedded_field_owner(ctx, p, t, pagemap_actor);
 
   if((actor == NULL) && (mutability != PONY_TRACE_OPAQUE))
-    recurse(ctx, p, t->trace);
+    visit_once(ctx, p, t);
 
   return actor;
 }

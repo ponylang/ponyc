@@ -34,9 +34,10 @@ typedef struct gc_visit_t
   pony_type_t* type;
 } gc_visit_t;
 
-// An open-addressing set of the (address, type) visits a mark recorded. It
-// stores flat pairs with no allocation per entry and is emptied at the end of
-// every mark, which the runtime's generic hashmap doesn't fit.
+// An open-addressing set of the (address, type) visits a trace recorded: a
+// mark, or the trace of one message sent or received. It stores the pairs
+// inline, so emptying it frees nothing per entry. The runtime's generic hashmap
+// holds a pointer to each entry instead.
 typedef struct gc_visitset_t
 {
   gc_visit_t* slots;
@@ -44,9 +45,13 @@ typedef struct gc_visitset_t
   size_t capacity;
 } gc_visitset_t;
 
-// Forgets the visits a mark recorded, and releases the storage when the mark
-// used little of it.
+// Empties the visit set at the end of a mark, or of a message trace that
+// recorded visits, and releases the storage when the trace used little of it.
 void ponyint_gc_end_visits(pony_ctx_t* ctx);
+
+// Empties the visit set at the end of the trace of one message. Keeps the
+// storage when the trace recorded no visits.
+void ponyint_gc_end_message_visits(pony_ctx_t* ctx);
 
 // Releases the storage for recorded visits.
 void ponyint_gc_free_visits(pony_ctx_t* ctx);

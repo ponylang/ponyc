@@ -13,6 +13,7 @@ PONY_API void pony_gc_send(pony_ctx_t* ctx, pony_actor_t* to)
 {
   pony_assert(ctx->current != NULL);
   pony_assert(ctx->stack == NULL);
+  pony_assert(ctx->visits.count == 0);
   ctx->trace_object = ponyint_gc_sendobject;
   ctx->trace_routed = ponyint_gc_sendrouted;
   ctx->trace_actor = ponyint_gc_sendactor;
@@ -31,6 +32,7 @@ PONY_API void pony_gc_recv(pony_ctx_t* ctx)
 {
   pony_assert(ctx->current != NULL);
   pony_assert(ctx->stack == NULL);
+  pony_assert(ctx->visits.count == 0);
   ctx->trace_object = ponyint_gc_recvobject;
   ctx->trace_routed = ponyint_gc_recvrouted;
   ctx->trace_actor = ponyint_gc_recvactor;
@@ -39,15 +41,24 @@ PONY_API void pony_gc_recv(pony_ctx_t* ctx)
 void ponyint_gc_mark(pony_ctx_t* ctx)
 {
   pony_assert(ctx->stack == NULL);
+  pony_assert(ctx->visits.count == 0);
   ctx->trace_object = ponyint_gc_markobject;
   ctx->trace_routed = ponyint_gc_markrouted;
   ctx->trace_actor = ponyint_gc_markactor;
 }
 
+// Ends the visits after the stack is drained, so the next trace starts with an
+// empty set.
+static void finish_message_trace(pony_ctx_t* ctx)
+{
+  ponyint_gc_handlestack(ctx);
+  ponyint_gc_end_message_visits(ctx);
+}
+
 PONY_API void pony_send_done(pony_ctx_t* ctx)
 {
   pony_assert(ctx->current != NULL);
-  ponyint_gc_handlestack(ctx);
+  finish_message_trace(ctx);
   ponyint_gc_sendacquire(ctx);
   ponyint_gc_done(ponyint_actor_gc(ctx->current));
 
@@ -62,7 +73,7 @@ PONY_API void pony_send_done(pony_ctx_t* ctx)
 PONY_API void pony_recv_done(pony_ctx_t* ctx)
 {
   pony_assert(ctx->current != NULL);
-  ponyint_gc_handlestack(ctx);
+  finish_message_trace(ctx);
   ponyint_gc_done(ponyint_actor_gc(ctx->current));
   ctx->trace_object = NULL;
   ctx->trace_routed = NULL;
@@ -92,13 +103,14 @@ void ponyint_mark_done(pony_ctx_t* ctx)
 PONY_API void pony_send_next(pony_ctx_t* ctx, pony_actor_t* to)
 {
   pony_assert(ctx->current != NULL);
-  // Finish tracing the previous message FIRST: handlestack drains that message's
-  // pushed references while msg_target still names its destination. Only then
+  // Finish tracing the previous message FIRST, while msg_target still names its
+  // destination. That also empties its visits, so this message traces unowned
+  // memory again. Only then
   // switch msg_target to this message's destination, so each message's objects
   // (top-level and recursively-reached) are classified against the right
   // destination even when the message-merge optimiser folds several sends into
   // one trace round.
-  ponyint_gc_handlestack(ctx);
+  finish_message_trace(ctx);
   ctx->msg_target = to;
   ponyint_gc_done(ponyint_actor_gc(ctx->current));
 }

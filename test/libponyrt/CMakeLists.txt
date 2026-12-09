@@ -11,6 +11,7 @@ add_executable(libponyrt.tests
     gc/embed.cc
     gc/gc.cc
     gc/marklocal.cc
+    gc/unowned.cc
     lang/process.cc
     lang/socket.cc
     mem/alloc.cc
