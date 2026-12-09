@@ -3835,6 +3835,14 @@ class \nodoc\ iso _TestNumberConversionSaturation is UnitTest
     h.assert_eq[U128](U128.max_value(), (F32(1) / 0).u128())
     h.assert_eq[U128](0, (F32(-1) / 0).u128())
 
+    // A NaN whose lowest payload bit is set, positive and negative.
+    let nan_pos = F64.from_bits(0x7FF8_0000_0000_0001)
+    let nan_neg = F64.from_bits(0xFFF8_0000_0000_0001)
+    h.assert_eq[I128](0, nan_pos.i128())
+    h.assert_eq[I128](0, nan_neg.i128())
+    h.assert_eq[U128](0, nan_pos.u128())
+    h.assert_eq[U128](0, nan_neg.u128())
+
     h.assert_eq[F32](F32(1) / 0, U128.max_value().f32())
 
     h.assert_eq[F32](F32(1) / 0, F64.max_value().f32())
@@ -3887,6 +3895,9 @@ class \nodoc\ iso _TestNumberConversionSaturation is UnitTest
     let inf = A.from[I8](1) / A.from[I8](0)
     h.assert_eq[B](B.max_value(), B.from[A](inf))
     h.assert_eq[B](B.min_value(), B.from[A](-inf))
+
+    let nan = A.from[I8](0) / A.from[I8](0)
+    h.assert_eq[B](B.from[I8](0), B.from[A](nan))
 
 struct _TestStruct
   var i: U32 = 0
