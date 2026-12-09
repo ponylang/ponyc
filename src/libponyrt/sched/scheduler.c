@@ -57,6 +57,11 @@ static PONY_ATOMIC(uint32_t) active_scheduler_gauge;
 static bool use_yield;
 static mpmcq_t inject;
 static scheduler_t* pinned_actor_scheduler;
+/// Whether the pinned actor thread holds any muted actors. Only then does an
+/// unmute need to wake it. The pinned thread writes it as its mutemap
+/// changes; senders read it. A sender that reads a stale false leaves the
+/// unmute for the thread's next visit, so the cost of a race is one tick.
+static PONY_ATOMIC(bool) pinned_holds_muted;
 static __pony_thread_local scheduler_t* this_scheduler;
 
 #ifdef USE_RUNTIMESTATS
@@ -270,8 +275,10 @@ static pony_actor_t* steal_from(scheduler_t* sched, scheduler_t* victim)
  * Whether a message sent to thread `to` wakes it. Only the messages that
  * need a prompt answer do: an activation request, a quiescence probe,
  * termination, scheduler 0 learning that ASIO is no longer noisy (it gates
- * the quiescence backstop), and an unmute for the pinned actor thread (an
- * unmute is a pinned actor's only way back onto that thread's queue). The
+ * the quiescence backstop), and an unmute for the pinned actor thread while
+ * it holds muted actors (an unmute is a pinned actor's only way back onto
+ * that thread's queue; unmutes go to every thread, so waking the pinned
+ * thread for each one would cost a mute-heavy program a wake per unmute). The
  * rest, such as unmutes broadcast to every scheduler, wait for the
  * target's next visit, so a mute-heavy program doesn't wake every parked
  * thread. Tracing messages, sent through send_msg_u64, never wake.
@@ -289,7 +296,8 @@ static bool sched_msg_wakes(uint32_t to, sched_msg_t msg)
       return to == 0;
 
     case SCHED_UNMUTE_ACTOR:
-      return to == (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX;
+      return (to == (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX) &&
+        atomic_load_explicit(&pinned_holds_muted, memory_order_seq_cst);
 
     default:
       return false;
@@ -1952,6 +1960,9 @@ void ponyint_sched_mute(pony_ctx_t* ctx, pony_actor_t* sender, pony_actor_t* rec
       ponyint_mutemap_alloc_size(&sched->mute_mapping);
 #endif
     ponyint_mutemap_putindex(&sched->mute_mapping, mref, index);
+
+    if(sched == pinned_actor_scheduler)
+      atomic_store_explicit(&pinned_holds_muted, true, memory_order_seq_cst);
 #ifdef USE_RUNTIMESTATS
     int64_t new_mmap_mem_size = ponyint_mutemap_mem_size(&sched->mute_mapping);
     int64_t new_mmap_alloc_size =
@@ -1994,7 +2005,7 @@ void ponyint_sched_start_global_unmute(uint32_t from, pony_actor_t* actor)
 {
   // Passive receivers hold no muted actors, so the message is a no-op
   // for them, read at their next visit. The pinned actor thread can hold
-  // muted pinned actors, so its copy wakes it.
+  // muted pinned actors, so its copy wakes it while it holds any.
   send_msg_all(from, SCHED_UNMUTE_ACTOR, (intptr_t)actor);
   send_msg_pinned_actor_thread(from, SCHED_UNMUTE_ACTOR, (intptr_t)actor);
 }
@@ -2139,6 +2150,10 @@ bool ponyint_sched_unmute_senders(pony_ctx_t* ctx, pony_actor_t* actor)
 
     ponyint_mutemap_removeindex(&sched->mute_mapping, index);
     ponyint_muteref_free(mref);
+
+    if((sched == pinned_actor_scheduler) &&
+      (ponyint_mutemap_size(&sched->mute_mapping) == 0))
+      atomic_store_explicit(&pinned_holds_muted, false, memory_order_seq_cst);
 
     // Reschedule the actors that are no longer muted. Under systematic testing
     // we sort them by stable creation-order id so the run-queue order (and thus

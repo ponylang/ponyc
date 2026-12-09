@@ -230,6 +230,11 @@ TEST(SchedWakeTest, OnlyPromptMessagesWake)
   const uint32_t pinned = (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX;
   const uint32_t targets[] = {0, 1, pinned};
 
+  // Outside a running runtime the pinned thread holds no muted actors, so
+  // an unmute doesn't wake it here; SendsWakeTheTargetOnlyForPromptMessages
+  // covers an unmute while it does.
+  const bool pinned_mutes = false;
+
   for(sched_msg_t msg : all)
   {
     for(uint32_t to : targets)
@@ -237,7 +242,7 @@ TEST(SchedWakeTest, OnlyPromptMessagesWake)
       bool expected = (msg == SCHED_ACTIVATE) || (msg == SCHED_CNF) ||
         (msg == SCHED_TERMINATE) ||
         ((msg == SCHED_UNNOISY_ASIO) && (to == 0)) ||
-        ((msg == SCHED_UNMUTE_ACTOR) && (to == pinned));
+        ((msg == SCHED_UNMUTE_ACTOR) && (to == pinned) && pinned_mutes);
 
       EXPECT_EQ(expected, ponyint_sched_msg_wakes_for_test(to, msg))
         << "message " << (int)msg << " to " << (int32_t)to;
@@ -304,7 +309,18 @@ TEST(SchedWakeTest, SendsWakeTheTargetOnlyForPromptMessages)
 
     before = word(p);
     ponyint_sched_send_msg_for_test(0, pinned, SCHED_UNMUTE_ACTOR);
-    require(word(p) != before, "an unmute didn't wake the pinned thread");
+    require(word(p) == before,
+      "an unmute woke a pinned thread that holds no muted actors");
+
+    // Mute an actor on the pinned thread (the test thread is the pinned
+    // thread after pony_init); now an unmute must wake it.
+    pony_actor_t* sender = make_actor(true);
+    pony_actor_t* receiver = make_actor(false);
+    ponyint_sched_mute(pony_ctx(), sender, receiver);
+    before = word(p);
+    ponyint_sched_send_msg_for_test(0, pinned, SCHED_UNMUTE_ACTOR);
+    require(word(p) != before,
+      "an unmute didn't wake a pinned thread that holds muted actors");
 
     before = word(p);
     ponyint_sched_send_msg_for_test(0, pinned, SCHED_ACK);
