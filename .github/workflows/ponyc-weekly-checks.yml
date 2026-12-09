@@ -427,12 +427,18 @@ jobs:
         runtime: [debug, release]
         suite: [core, thin-lto-programs, thin-lto-libs]
         # #7282 tracks adding ThreadSanitizer rows for the release runtime and
-        # the thin LTO suites.
+        # the thin LTO suites. ThreadSanitizer splits the core suite in two:
+        # as one job, its tests have taken up to five hours of the six-hour job
+        # limit.
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
             directives: thread_sanitizer,undefined_behavior_sanitizer
             runtime: debug
-            suite: core
+            suite: ci-core
+          - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+            directives: thread_sanitizer,undefined_behavior_sanitizer
+            runtime: debug
+            suite: weekly-stdlib
 
     name: with sanitizers ${{ matrix.directives }} (${{ matrix.runtime }} runtime, ${{ matrix.suite }})
     container:
@@ -463,13 +469,13 @@ jobs:
       # Each core test set is its own step, so a failure in one still runs the
       # others.
       - name: Test ci-core
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'core' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.suite == 'core' || matrix.suite == 'ci-core') }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-core -E "^stdlib$"
       - name: Test ci-weekly
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'core' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.suite == 'core' || matrix.suite == 'weekly-stdlib') }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-weekly
       - name: Test stdlib per package
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'core' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.suite == 'core' || matrix.suite == 'weekly-stdlib') }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^stdlib-per-package$"
       - name: Test programs with thin LTO
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto-programs' }}
