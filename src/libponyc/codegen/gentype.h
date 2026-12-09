@@ -10,7 +10,9 @@ typedef struct compile_type_t
 {
   compile_opaque_free_fn free_fn;
 
-  size_t abi_size;
+  // The size of an allocated object of the type, which is also its
+  // descriptor's size (see alloc_size_of in gentype.c).
+  size_t alloc_size;
   size_t module_index;
 
   LLVMTypeRef structure;
@@ -45,8 +47,8 @@ bool gentypes(compile_t* c);
 // for a tuple, index 0 gives the unboxed tuple.
 uint32_t gentype_field_index(reach_type_t* t, uint32_t index);
 
-// The address of an embedded field of t in object. A field with no size has
-// the address of the object that holds it.
+// The address of an embedded field of t in object: object's address plus the
+// field's offset, as in C.
 LLVMValueRef gentype_embed_ptr(compile_t* c, reach_type_t* t,
   LLVMValueRef object, uint32_t index);
 

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <utility>
 #include <platform.h>
 #include <codegen/gendesc.h>
 #include <codegen/gentype.h>
@@ -72,6 +73,22 @@ protected:
     }
 
     return ((compile_type_t*)t->c_type)->embed_flags;
+  }
+
+  // The size the compiler allocates for an object of the type, and the size
+  // of its LLVM structure.
+  std::pair<size_t, size_t> sizes_of(const char* type_name)
+  {
+    reach_type_t* t = reach_type_name(compile->reach, type_name, &opt);
+    if(t == NULL)
+    {
+      ADD_FAILURE() << "no reachable type " << type_name;
+      return {0, 0};
+    }
+
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
+    return {c_t->alloc_size,
+      (size_t)LLVMABISizeOfType(compile->target_data, c_t->structure)};
   }
 };
 
@@ -514,35 +531,228 @@ TEST_F(CodegenEmbedTest, KnownTraceOfAnEmbeddedTypeIsRouted)
   ASSERT_GT(calls_to("pony_traceknown_routed", "Keeper_"), 0u);
 }
 
-// A class that embeds a field with no size shares its address with that field,
-// so traces of the class are routed.
-TEST_F(CodegenEmbedTest, ClassEmbeddingAFieldWithNoSizeIsRouted)
+// A field with no size has its holder's address plus its offset, so it shares
+// its address with whatever starts at that offset. These types are routed: the
+// type with no size, a struct whose field with no size is at offset 0, and the
+// type of a field with a size that starts where a field with no size is,
+// directly or through the end of an embedded struct.
+TEST_F(CodegenEmbedTest, TypesSharingTheAddressOfAFieldWithNoSizeAreRouted)
 {
   const char* src =
     "struct Z\n"
     "  new create() => None\n"
 
+    "class E\n"
+    "  var x: U64 = 0\n"
+
+    "class F\n"
+    "  var x: U64 = 0\n"
+
+    "class G\n"
+    "  var x: U64 = 0\n"
+
     "class D\n"
     "  embed z: Z = Z\n"
     "  var x: U64 = 0\n"
 
-    "class P\n"
+    "class K\n"
     "  var x: U64 = 0\n"
+    "  embed z: Z = Z\n"
+    "  embed e: E = E\n"
+
+    "struct EndsInZ\n"
+    "  var y: U64 = 0\n"
+    "  embed z: Z = Z\n"
+    "  new create() => None\n"
+
+    "class N\n"
+    "  embed s: EndsInZ = EndsInZ\n"
+    "  embed f: F = F\n"
+    "  embed g: G = G\n"
+
+    "struct AtStart\n"
+    "  embed z: Z = Z\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+
+    "struct InMiddle\n"
+    "  var x: U64 = 0\n"
+    "  embed z: Z = Z\n"
+    "  var y: U64 = 0\n"
+    "  new create() => None\n"
 
     "actor Main\n"
     "  var _d: D = D\n"
-    "  var _p: P = P\n"
+    "  var _k: K = K\n"
+    "  var _n: N = N\n"
+    "  var _a: AtStart = AtStart\n"
+    "  var _m: InMiddle = InMiddle\n"
     "  new create(env: Env) => None";
 
   TEST_COMPILE(src);
 
-  ASSERT_NE(0, flags_of("D") & PONY_EMBED_ROUTED);
-  ASSERT_EQ(0, flags_of("P") & PONY_EMBED_ROUTED);
+  ASSERT_NE(0, flags_of("Z") & PONY_EMBED_ROUTED);
+
+  // An embedded class starts at the offset of the field with no size before
+  // it, and so does the class after a struct that ends in one.
+  ASSERT_NE(0, flags_of("E") & PONY_EMBED_ROUTED);
+  ASSERT_NE(0, flags_of("F") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("G") & PONY_EMBED_ROUTED);
+
+  // A struct shares its address with a field with no size at offset 0.
+  ASSERT_NE(0, flags_of("AtStart") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("InMiddle") & PONY_EMBED_ROUTED);
+
+  // A class starts with its descriptor, so no field of it is at its address.
+  ASSERT_EQ(0, flags_of("D") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("K") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("N") & PONY_EMBED_ROUTED);
+}
+
+// A field with no size inside an embedded struct shares its address with the
+// next field of that struct, so that field's type is routed. The same holds in
+// an actor.
+TEST_F(CodegenEmbedTest, TypeAfterAFieldWithNoSizeInsideAnEmbeddedStruct)
+{
+  const char* src =
+    "struct Z\n"
+    "  new create() => None\n"
+
+    "class H\n"
+    "  var x: U64 = 0\n"
+
+    "class J\n"
+    "  var x: U64 = 0\n"
+
+    "struct S2\n"
+    "  var x: U64 = 0\n"
+    "  embed z: Z = Z\n"
+    "  embed h: H = H\n"
+    "  embed j: J = J\n"
+    "  new create() => None\n"
+
+    "class Holder\n"
+    "  var y: U64 = 0\n"
+    "  embed s: S2 = S2\n"
+
+    "class K\n"
+    "  var x: U64 = 0\n"
+
+    "actor Act\n"
+    "  var x: U64 = 0\n"
+    "  embed z: Z = Z\n"
+    "  embed k: K = K\n"
+
+    "actor Main\n"
+    "  var _h: Holder = Holder\n"
+    "  new create(env: Env) =>\n"
+    "    Act";
+
+  TEST_COMPILE(src);
+
+  ASSERT_NE(0, flags_of("H") & PONY_EMBED_ROUTED);
+
+  // In an actor, the field after a field with no size is routed, and the
+  // actor never is.
+  ASSERT_NE(0, flags_of("K") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("Act") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("J") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("S2") & PONY_EMBED_ROUTED);
+  ASSERT_EQ(0, flags_of("Holder") & PONY_EMBED_ROUTED);
+}
+
+// A type gets one more byte of allocation when a field with no size is at its
+// end, directly or through an embedded field that ends where the type ends, so
+// the field's address is inside the allocation. A type with no size keeps size
+// 0. The LLVM structure, and so the layout seen from C, doesn't change.
+TEST_F(CodegenEmbedTest, AllocationSizeCoversAFieldWithNoSizeAtTheEnd)
+{
+  const char* src =
+    "struct Z\n"
+    "  new create() => None\n"
+
+    "struct B\n"
+    "  embed z: Z = Z\n"
+    "  new create() => None\n"
+
+    "struct EndsInZ\n"
+    "  var y: U64 = 0\n"
+    "  embed z: Z = Z\n"
+    "  new create() => None\n"
+
+    "class Direct\n"
+    "  var x: U64 = 0\n"
+    "  embed z: Z = Z\n"
+
+    "class NestedNoSize\n"
+    "  var x: U64 = 0\n"
+    "  embed b: B = B\n"
+
+    "class NestedSized\n"
+    "  var x: U64 = 0\n"
+    "  embed s: EndsInZ = EndsInZ\n"
+
+    "class EndsInDirect\n"
+    "  var x: U64 = 0\n"
+    "  embed d: Direct = Direct\n"
+
+    "class InMiddle\n"
+    "  var x: U64 = 0\n"
+    "  embed z: Z = Z\n"
+    "  var y: U64 = 0\n"
+
+    "class InTailPadding\n"
+    "  var x: U64 = 0\n"
+    "  var y: U8 = 0\n"
+    "  embed z: Z = Z\n"
+
+    "struct Outer\n"
+    "  embed s: EndsInZ = EndsInZ\n"
+    "  var w: U64 = 0\n"
+    "  new create() => None\n"
+
+    "actor A\n"
+    "  var x: U64 = 0\n"
+    "  embed z: Z = Z\n"
+
+    "actor Main\n"
+    "  var _d: Direct = Direct\n"
+    "  var _n: NestedNoSize = NestedNoSize\n"
+    "  var _s: NestedSized = NestedSized\n"
+    "  var _e: EndsInDirect = EndsInDirect\n"
+    "  var _m: InMiddle = InMiddle\n"
+    "  var _p: InTailPadding = InTailPadding\n"
+    "  var _o: Outer = Outer\n"
+    "  var _b: B = B\n"
+    "  new create(env: Env) =>\n"
+    "    A";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"Direct", "NestedNoSize", "NestedSized", "EndsInZ",
+    "EndsInDirect", "A"})
+  {
+    auto sizes = sizes_of(name);
+    ASSERT_EQ(sizes.second + 1, sizes.first) << name;
+  }
+
+  for(const char* name : {"InMiddle", "InTailPadding", "Outer", "B", "Z"})
+  {
+    auto sizes = sizes_of(name);
+    ASSERT_EQ(sizes.second, sizes.first) << name;
+  }
+
+  ASSERT_EQ(0u, sizes_of("B").first);
+
+  // EndsInZ is embedded at the start of Outer, and w starts where EndsInZ
+  // ends, so EndsInZ's structure has its C size.
+  ASSERT_EQ(8u, sizes_of("EndsInZ").second);
+  ASSERT_EQ(16u, sizes_of("Outer").second);
 }
 
 // A known trace of an embedded field with no size goes to
-// pony_traceknown_routed, which traces it as opaque: such a field has its
-// holder's address.
+// pony_traceknown_routed, which traces it as opaque: such a field can share
+// its address with whatever starts at its offset.
 TEST_F(CodegenEmbedTest, KnownTraceOfATypeWithNoSizeIsRouted)
 {
   const char* src =

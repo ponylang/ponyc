@@ -1,0 +1,2 @@
+--ponygcinitial=0
+--ponygcfactor=1

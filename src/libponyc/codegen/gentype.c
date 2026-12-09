@@ -429,8 +429,8 @@ static bool make_struct(compile_t* c, reach_type_t* t)
       // Machine words will have a primitive.
       if(c_t->primitive != NULL)
       {
-        // The ABI size for machine words and tuples is the boxed size.
-        c_t->abi_size = (size_t)LLVMABISizeOfType(c->target_data,
+        // For machine words, the allocated size is the boxed size.
+        c_t->alloc_size = (size_t)LLVMABISizeOfType(c->target_data,
           c_t->structure);
         return true;
       }
@@ -492,6 +492,56 @@ static bool embed_has_no_size(compile_t* c, reach_type_t* t, uint32_t i)
   return LLVMABISizeOfType(c->target_data, f_c_t->structure) == 0;
 }
 
+// Whether an embedded field with no size is at the end of t, either directly
+// or through an embedded field that ends where t ends.
+static bool ends_in_no_size(compile_t* c, reach_type_t* t)
+{
+  if((t->underlying != TK_STRUCT) && (t->underlying != TK_CLASS) &&
+    (t->underlying != TK_ACTOR))
+    return false;
+
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+  uint64_t size = LLVMABISizeOfType(c->target_data, c_t->structure);
+
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(!t->fields[i].embed)
+      continue;
+
+    uint64_t offset = LLVMOffsetOfElement(c->target_data, c_t->structure,
+      gentype_field_index(t, i));
+    compile_type_t* f_c_t = (compile_type_t*)t->fields[i].type->c_type;
+    uint64_t f_size = LLVMABISizeOfType(c->target_data, f_c_t->structure);
+
+    if(offset + f_size != size)
+      continue;
+
+    if((f_size == 0) || ends_in_no_size(c, t->fields[i].type))
+      return true;
+  }
+
+  return false;
+}
+
+// The size of an allocated object of t. A field with no size at the end of t
+// has the address one past the end of t's structure, and the GC finds the
+// object that holds an address by the heap slot or actor allocation the
+// address is in. One more byte puts that address inside the holder. A type
+// with no size keeps size 0, because the runtime traces a type whose
+// descriptor size is 0 as opaque; gencall_allocstruct still gives its objects
+// a byte. The LLVM structure doesn't change, so field offsets and the size of
+// t where it is embedded stay the same as in C.
+static size_t alloc_size_of(compile_t* c, reach_type_t* t)
+{
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+  size_t size = (size_t)LLVMABISizeOfType(c->target_data, c_t->structure);
+
+  if((size > 0) && ends_in_no_size(c, t))
+    size++;
+
+  return size;
+}
+
 static LLVMMetadataRef make_debug_field(compile_t* c, reach_type_t* t,
   uint32_t i)
 {
@@ -536,9 +586,6 @@ static LLVMMetadataRef make_debug_field(compile_t* c, reach_type_t* t,
 
   uint64_t size = LLVMABISizeOfType(c->target_data, type);
   uint64_t align = LLVMABIAlignmentOfType(c->target_data, type);
-
-  if(embed_has_no_size(c, t, i))
-    offset = 0;
 
   return LLVMDIBuilderCreateMemberType(c->di, c->di_unit, name, strlen(name),
     c_t->di_file, (unsigned)ast_line(ast), 8 * size, (uint32_t)(8 * align),
@@ -753,12 +800,6 @@ LLVMValueRef gentype_embed_ptr(compile_t* c, reach_type_t* t,
 {
   pony_assert(t->fields[index].embed);
 
-  // A field with no size stores nothing, and its position can be the end of
-  // the object, which is the address of whatever is allocated after it, so it
-  // takes the object's address.
-  if(embed_has_no_size(c, t, index))
-    return object;
-
   compile_type_t* c_t = (compile_type_t*)t->c_type;
   return LLVMBuildStructGEP2(c->builder, c_t->structure, object,
     gentype_field_index(t, index), "");
@@ -797,6 +838,60 @@ reach_type_t* gentype_first_embed(compile_t* c, reach_type_t* t)
   return NULL;
 }
 
+// Flags as routed the type of each field with a size embedded in t that
+// starts at offset in t. A field nested deeper that starts at the same offset
+// is the first field of a struct, which compute_embed_flags routes through
+// gentype_first_embed.
+static void route_at(compile_t* c, reach_type_t* t, uint64_t offset)
+{
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(!t->fields[i].embed || embed_has_no_size(c, t, i))
+      continue;
+
+    if(LLVMOffsetOfElement(c->target_data, c_t->structure,
+      gentype_field_index(t, i)) == offset)
+    {
+      compile_type_t* f_c_t = (compile_type_t*)t->fields[i].type->c_type;
+      f_c_t->embed_flags |= PONY_EMBED_ROUTED;
+    }
+  }
+}
+
+// Flags as routed each type with a size that shares its address with a field
+// with no size embedded in t, where t starts at base in root. A field with no
+// size has its C address, so it shares its address with whatever starts at
+// its offset: root when root is a struct and the offset is 0, or another
+// embedded field. A field at the end of a root that Pony allocates is inside
+// root's allocation (see alloc_size_of), so it shares no address outside
+// root.
+static void route_at_no_size(compile_t* c, reach_type_t* root,
+  reach_type_t* t, uint64_t base)
+{
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(!t->fields[i].embed)
+      continue;
+
+    uint64_t offset = base + LLVMOffsetOfElement(c->target_data,
+      c_t->structure, gentype_field_index(t, i));
+
+    if(embed_has_no_size(c, t, i))
+    {
+      if((offset == 0) && (root->underlying == TK_STRUCT))
+        ((compile_type_t*)root->c_type)->embed_flags |= PONY_EMBED_ROUTED;
+
+      route_at(c, root, offset);
+    } else {
+      route_at_no_size(c, root, t->fields[i].type, offset);
+    }
+  }
+}
+
 // Records the PONY_EMBED_* flags (gc/embedflags.h) of each type.
 static void compute_embed_flags(compile_t* c)
 {
@@ -818,15 +913,10 @@ static void compute_embed_flags(compile_t* c)
         c_t->embed_flags |= PONY_EMBED_ACTOR_LOOKUP;
 
       if(embed_has_no_size(c, t, f))
-      {
-        // A field with no size has the address of the object that holds it
-        // (see gentype_embed_ptr), so the two share an address.
         f_c_t->embed_flags |= PONY_EMBED_ROUTED;
-
-        if(t->underlying != TK_ACTOR)
-          c_t->embed_flags |= PONY_EMBED_ROUTED;
-      }
     }
+
+    route_at_no_size(c, t, t, 0);
 
     if(t->underlying == TK_ACTOR)
       flag_embedded(t, PONY_EMBED_IN_ACTOR);
@@ -928,9 +1018,9 @@ bool gentypes(compile_t* c)
     switch_to_type_module(c, t);
     compile_type_t* c_t = (compile_type_t*)t->c_type;
 
-    // The ABI size for machine words and tuples is the boxed size.
+    // For machine words and tuples, the allocated size is the boxed size.
     if(c_t->structure != NULL)
-      c_t->abi_size = (size_t)LLVMABISizeOfType(c->target_data, c_t->structure);
+      c_t->alloc_size = alloc_size_of(c, t);
 
     make_debug_final(c, t);
     make_intrinsic_methods(c, t);

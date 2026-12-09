@@ -313,13 +313,15 @@ PONY_API void pony_trace(pony_ctx_t* ctx, void* p);
  *
  * A routed type is one whose objects can share an address with an object of
  * another type: a type embedded at the start of a struct, a struct that starts
- * with an embedded field, a type with no size that is embedded somewhere (such
- * a field has its holder's address), or a class or struct that embeds a field
- * with no size. Whether a type is routed depends on the whole program it is
- * compiled into, so C code that traces a Pony object should call
- * pony_traceknown_routed, which takes any type. An actor's type is never
- * routed, so C code can trace an actor with this. Called with a routed type,
- * this can let the GC free a struct's fields while they are still reachable.
+ * with an embedded field, a type with no size that is embedded somewhere, or a
+ * type whose objects can start at the address of an embedded field with no
+ * size. Such a field has its holder's address plus its offset, so it can share
+ * its address with whatever starts at that offset. Whether a type is routed
+ * depends on the whole program it is compiled into, so C code that traces a
+ * Pony object should call pony_traceknown_routed, which takes any type. An
+ * actor's type is never routed, so C code can trace an actor with this.
+ * Called with a routed type, this can let the GC free a struct's fields while
+ * they are still reachable.
  *
  * @param ctx The current context.
  * @param p The pointer being traced.
@@ -332,9 +334,9 @@ PONY_API void pony_traceknown(pony_ctx_t* ctx, void* p, pony_type_t* t, int m);
  *
  * Use this in place of pony_traceknown when t is routed. It also takes any
  * other type, at the cost of reading t's embed_flags, so C code that can't know
- * whether t is routed calls this. An object of a routed type with no size has
- * the address of the object that holds it, and is traced as opaque whatever m
- * is.
+ * whether t is routed calls this. An object of a routed type with no size can
+ * share its address with whatever is at the same offset in the object that
+ * holds it, so it is traced as opaque whatever m is.
  *
  * @param ctx The current context.
  * @param p The pointer being traced.
