@@ -193,7 +193,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
 
         return result;
       }
-      // fallthrough for literal-owned earlier fields
+      // A literal-owned earlier field takes the general path below.
+      // fallthrough
 
     default:
     {
