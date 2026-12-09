@@ -136,7 +136,7 @@ static bool open_cloexec_pipe(int fds[2])
 // has written saved_action. Fork copies the dispositions and the memory at
 // different times, and a first subscribe or a last teardown on another thread
 // can land between the two copies. The child then finds `registered` at 0 or
-// -1 with the runtime's SIG_IGN in place and keeps the ignore.
+// -1 with the runtime's SIG_IGN in place and keeps the ignore. See #7464.
 void ponyint_asio_backend_child_reset_signals(asio_backend_t* b)
 {
   for(int sig = 1; sig < MAX_SIGNAL; sig++)

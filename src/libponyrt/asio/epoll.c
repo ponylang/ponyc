@@ -143,7 +143,8 @@ static void signal_handler(int sig)
 // finding it is enough and `registered` isn't read. Fork copies the
 // dispositions and the memory at different times, and a subscribe on another
 // thread can land between the two copies. The child can then find
-// signal_handler with a zeroed or stale saved_action and put that back.
+// signal_handler with a zeroed or stale saved_action and put that back. See
+// #7464.
 void ponyint_asio_backend_child_reset_signals(asio_backend_t* b)
 {
   for(int sig = 1; sig < MAX_SIGNAL; sig++)
