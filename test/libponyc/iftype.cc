@@ -2233,6 +2233,159 @@ TEST_F(IftypeTest, NarrowingInGuardedMethodParentIsGuardNarrowing)
   ASSERT_EQ(guard_narrowing, typeparam_parent(inner));
 }
 
+TEST_F(IftypeTest, NarrowingInGuardedMethodDefaultParentIsGuardNarrowing)
+{
+  // The guard holds wherever the guarded method's defaults are used, so an
+  // iftype in a default narrows the guard's narrowing, and the then branch can
+  // use A as a Bar.
+  std::string src = std::string(nested_narrowing_src) +
+    "class NeedBar[B: Bar val]\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "primitive P[A: Any val]\n"
+    "  fun f(y: U8 = 0): U8 => y\n"
+    "  fun f(y: U8 = iftype A <: Qux then NeedBar[A].v() else 0 end): U8\n"
+    "    iftype A <: Bar\n"
+    "  =>\n"
+    "    y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+
+  ast_t* entity = lookup_type("P");
+  ASSERT_ID(TK_PRIMITIVE, entity);
+
+  std::vector<ast_t*> guards;
+  collect_nodes(entity, TK_IFTYPEGUARD, guards);
+  ASSERT_EQ(1u, guards.size());
+  ast_t* guard_narrowing = ast_child(ast_childidx(guards[0], 2));
+  ASSERT_ID(TK_TYPEPARAM, guard_narrowing);
+
+  std::vector<ast_t*> iftypes;
+  collect_nodes(entity, TK_IFTYPE, iftypes);
+  ASSERT_EQ(1u, iftypes.size());
+  ASSERT_EQ(guard_narrowing, typeparam_parent(iftype_narrowing(iftypes[0])));
+}
+
+TEST_F(IftypeTest, GuardCapabilityConflictsWithIftypeInDefault)
+{
+  // Under the guard, A is a val, so the default's narrowing would need a ref
+  // and a val at once, as the same iftype in the body would.
+  const char* src =
+    "trait val Bar\n"
+    "trait Qux\n"
+
+    "class D[A: Any #read]\n"
+    "  fun g(y: U8 = iftype A <: Qux ref then 1 else 2 end): U8\n"
+    "    iftype A <: Bar val\n"
+    "  =>\n"
+    "    y\n"
+    "  fun g(y: U8 = 2): U8 => y\n";
+
+  TEST_ERROR(src, "type parameter constraint has no valid capability");
+}
+
+TEST_F(IftypeTest, GuardNarrowsLiteralsInDefaults)
+{
+  // An object literal or a lambda in a guarded method's default can use the
+  // guard's narrowing, as a plain default such as NeedBar[A].v() can.
+  const char* src =
+    "trait val Bar\n"
+
+    "interface val Sz\n"
+    "  fun apply(): U8\n"
+
+    "class NeedBar[B: Bar val]\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "class C[A: Any val]\n"
+    "  fun f(x: U8 = NeedBar[A].v(),\n"
+    "    y: Sz = object val is Sz fun apply(): U8 => NeedBar[A].v() end,\n"
+    "    z: {(): U8} val = {(): U8 => NeedBar[A].v()}): U8\n"
+    "    iftype A <: Bar\n"
+    "  =>\n"
+    "    x\n"
+    "  fun f(x: U8 = 0, y: Sz = object val is Sz fun apply(): U8 => 0 end,\n"
+    "    z: {(): U8} val = {(): U8 => 0}): U8\n"
+    "  =>\n"
+    "    x\n"
+
+    "actor Act[A: Any val]\n"
+    "  be b(x: {(): U8} val = {(): U8 => NeedBar[A].v()}) iftype A <: Bar =>\n"
+    "    None\n"
+    "  be b(x: {(): U8} val = {(): U8 => 0}) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, GuardNarrowsDefaultInLiteralText)
+{
+  // In the object literal's text, A in g's default names g's guard narrowing,
+  // not the enclosing iftype's narrowing, because the default is used only
+  // where g's guard holds. A in g's parameter type names the enclosing
+  // iftype's narrowing, as a specialization's parameter types must equal the
+  // unguarded method's. g can't be called yet (#6727), so this only checks
+  // that the literal compiles.
+  const char* src =
+    "trait val Bar\n"
+    "trait val Qux\n"
+
+    "class NeedBar[B: Bar val]\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "class C[A: Any val]\n"
+    "  fun f(): U8 =>\n"
+    "    iftype A <: Qux then\n"
+    "      let o = object\n"
+    "        fun g(z: A, x: U8 = NeedBar[A].v()): U8 iftype A <: Bar => x\n"
+    "        fun g(z: A, x: U8 = 0): U8 => 100\n"
+    "      end\n"
+    "      0\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, MethodTypeParameterGuardNarrowsIftypeInDefault)
+{
+  // A guard on a method type parameter narrows an iftype in a default too.
+  // The test only compiles the program: until #7209 is fixed, a call to f
+  // uses the unguarded method's defaults.
+  const char* src =
+    "trait val Bar\n"
+    "trait val Qux\n"
+
+    "class NeedBar[B: Bar val]\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "primitive P\n"
+    "  fun f[A: Any val](a: A,\n"
+    "    y: U8 = iftype A <: Qux then NeedBar[A].v() else 0 end): U8\n"
+    "    iftype A <: Bar\n"
+    "  =>\n"
+    "    y\n"
+    "  fun f[A: Any val](a: A, y: U8 = 0): U8 => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(IftypeTest, NarrowingInGuardedTraitDefaultCopyParentIsGuardNarrowing)
 {
   // The body's narrowing narrows the guard's, which is not an ancestor of the
@@ -2561,31 +2714,6 @@ TEST_F(IftypeTest, NarrowingUnderAndGuardParentIsTheLastClauseNarrowing)
 
   ASSERT_EQ(second, typeparam_parent(third));
   ASSERT_EQ(third, typeparam_parent(iftype_narrowing(iftypes[0])));
-}
-
-TEST_F(IftypeTest, NarrowingInGuardedMethodDefaultArgParentIsTheParam)
-{
-  // The scope pass makes a default argument's narrowings before the guard's.
-  std::string src = std::string(nested_narrowing_src) +
-    "primitive P[A: Any val]\n"
-    "  fun f(a: A, y: U8 = 0): U8 => y\n"
-    "  fun f(a: A, y: U8 = iftype A <: Qux then 1 else 2 end): U8\n"
-    "    iftype A <: Bar\n"
-    "  =>\n"
-    "    y\n"
-
-    "actor Main\n"
-    "  new create(env: Env) => None\n";
-
-  DO(test_compile(src.c_str(), "expr"));
-
-  ast_t* entity = lookup_type("P");
-  ast_t* param = ast_child(ast_childidx(entity, 1));
-  std::vector<ast_t*> iftypes;
-  collect_nodes(entity, TK_IFTYPE, iftypes);
-  ASSERT_EQ(1u, iftypes.size());
-
-  ASSERT_EQ(param, typeparam_parent(iftype_narrowing(iftypes[0])));
 }
 
 static const char* bar_baz_src =

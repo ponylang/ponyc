@@ -40,7 +40,8 @@ ast_t* typeparam_origin(ast_t* def);
 //   nearest earlier clause makes;
 // - otherwise the narrowing of the same type parameter that the nearest
 //   iftype makes whose then branch holds `def`'s iftype;
-// - otherwise, inside a guarded method's body, the guard's narrowing;
+// - otherwise, inside a guarded method's body or default arguments, the
+//   guard's narrowing;
 // - otherwise typeparam_root(def).
 // A narrowing result is in the same tree as `def`. When several narrowings of
 // the same root are in scope, as in a trait copy that passes one type for two

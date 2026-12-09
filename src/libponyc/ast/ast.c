@@ -1598,6 +1598,41 @@ bool ast_is_within(ast_t* ast, ast_t* outer)
   return false;
 }
 
+bool ast_under_method_guard(ast_t* method, ast_t* ast)
+{
+  if(method == NULL)
+    return false;
+
+  switch(ast_id(method))
+  {
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      break;
+
+    default:
+      return false;
+  }
+
+  if(ast_id(ast_childidx(method, 5)) == TK_NONE)
+    return false;
+
+  ast_t* child = ast;
+  bool in_default = false;
+
+  for(ast_t* p = ast_parent(ast); p != NULL; child = p, p = ast_parent(p))
+  {
+    if(p == method)
+      return (child == ast_childidx(method, 7)) ||
+        ((child == ast_childidx(method, 3)) && in_default);
+
+    if(ast_id(p) == TK_PARAM)
+      in_default = (child == ast_childidx(p, 2));
+  }
+
+  return false;
+}
+
 ast_t* ast_jump_next_cleanup(ast_t* jump, ast_t* from)
 {
   pony_assert((ast_id(jump) == TK_BREAK) || (ast_id(jump) == TK_CONTINUE) ||

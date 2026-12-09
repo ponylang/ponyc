@@ -146,7 +146,7 @@ bool frame_push(typecheck_t* t, ast_t* ast)
             pop = push_frame(t);
             t->frame->method_body = ast;
 
-            if(ast_id(guard) != TK_NONE)
+            if(ast_under_method_guard(parent, ast))
               t->frame->iftype_body = ast;
           }
           break;
@@ -178,6 +178,9 @@ bool frame_push(typecheck_t* t, ast_t* ast)
           } else if(def_arg == ast) {
             pop = push_frame(t);
             t->frame->def_arg = ast;
+
+            if(ast_under_method_guard(ast_parent(ast_parent(parent)), ast))
+              t->frame->iftype_body = ast;
           }
           break;
         }

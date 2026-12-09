@@ -34,6 +34,8 @@ typedef struct typecheck_frame_t
   ast_t* ifdef_cond;
   ast_t* ifdef_clause;
   ast_t* iftype_constraint;
+  // Code under a narrowing condition: an iftype's then branch, or a guarded
+  // method's body or default argument.
   ast_t* iftype_body;
 
   // The refer pass's records for the method being checked. The refer pass

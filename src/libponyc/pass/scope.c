@@ -1316,6 +1316,25 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
         ast_setdata(ast, ast);
       break;
 
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    {
+      // Scope a guard before the parameters, after the type parameters it can
+      // narrow, so an iftype in a default argument narrows the guard's
+      // narrowing. A guarded method's defaults are used only where its guard
+      // holds.
+      AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard);
+
+      if(has_guard(ast))
+      {
+        if(!ast_passes_subtree(&typeparams, options, PASS_SCOPE) ||
+          !ast_passes_subtree(&guard, options, PASS_SCOPE))
+          return AST_ERROR;
+      }
+      break;
+    }
+
     case TK_IFTYPE:
       return scope_iftype(options, ast);
 

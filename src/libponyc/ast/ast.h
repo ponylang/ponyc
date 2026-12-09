@@ -174,6 +174,14 @@ bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name);
 /** Whether `ast` is `outer` or a node below it. */
 bool ast_is_within(ast_t* ast, ast_t* outer);
 
+/** Whether `ast` is in a part of `method` that its iftype guard covers: the
+ * body or a default argument, which are used only where the guard holds. The
+ * method's own parameter types aren't counted: a specialization's parameter
+ * types must equal the unguarded method's. False when `method` is NULL, isn't
+ * a guarded method, or `ast` isn't below it.
+ */
+bool ast_under_method_guard(ast_t* method, ast_t* ast);
+
 /** The next `try` or `with` block, from `from` out, whose cleanup clause
  * `jump` runs: the `then` clause of a TK_TRY or TK_TRY_NO_CHECK, or the
  * dispose clause of a TK_DISPOSING_BLOCK. `jump` is a TK_BREAK, TK_CONTINUE
