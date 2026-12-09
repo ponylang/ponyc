@@ -61,8 +61,8 @@ LLVMValueRef gendesc_fieldload(compile_t* c, LLVMValueRef ptr,
 LLVMValueRef gendesc_fielddesc(compile_t* c, LLVMValueRef field_info);
 
 /**
- * Return the DESC_SIZE field from the descriptor (the ABI size of the boxed
- * object, as an i32).
+ * Return the DESC_SIZE field from the descriptor (the size of an allocated
+ * object of the type, as an i32; see alloc_size in gentype.h).
  */
 LLVMValueRef gendesc_size(compile_t* c, LLVMValueRef desc);
 

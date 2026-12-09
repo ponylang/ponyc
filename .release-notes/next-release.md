@@ -1056,11 +1056,13 @@ A class can hold a `Pointer` to the start of a struct and also hold the struct i
 
 Now the fields of the struct stay alive.
 
-## Fix the address of an embedded struct with no size
+## Fix garbage collection of an embedded struct with no size
 
-Before this fix, an embedded struct with no size got the address where it would sit in the object that holds it. For a field at the end of that object, this address is one past the end of the object. That address can be the address of a different object.
+Before this fix, the garbage collector could free memory that a program still used when an embedded struct with no size shared its address with another object. A field with no size at the end of the object that holds it had the address one past the end of that object, which can be the address of the next object on the heap. A field with no size at the same offset as another embedded object had that object's address. The garbage collector could then free the fields of the other object, or free the object that holds the field while the program still held the field.
 
-Now an embedded struct with no size has the address of the object that holds it, wherever the field is declared. Its address is always inside that object. As a result, `digestof` of the field gives the same value as `digestof` of the object that holds it. Two embedded structs with no size in the same object are also `is` each other.
+Now the garbage collector keeps the object that holds such a field alive while the program holds the field, and it keeps the fields of the other object alive. The field still has the address C gives it: the address of the object that holds it plus the field's offset. C code reads and writes a flexible array member or a zero-length array at that address, such as the `pos` member of alsa-lib's `snd_pcm_chmap_t`.
+
+A class, struct, or actor that ends in such a field, directly or as the last field of an embedded class or struct at its end, now takes one more byte of memory. That byte can move it to the next heap size class. The byte is not room for the field's data: C code must still allocate the room for the data after the struct. The layout of the fields doesn't change, and neither does the size where another type embeds it.
 
 ## Speed up GC for string and array literals
 

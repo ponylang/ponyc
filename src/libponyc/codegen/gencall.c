@@ -2358,7 +2358,7 @@ LLVMValueRef gencall_allocstruct(compile_t* c, reach_type_t* t)
   LLVMValueRef result;
   compile_type_t* c_t = (compile_type_t*)t->c_type;
 
-  size_t size = c_t->abi_size;
+  size_t size = c_t->alloc_size;
   if(size == 0)
     size = 1;
 

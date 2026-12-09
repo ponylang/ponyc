@@ -427,7 +427,7 @@ void gendesc_init(compile_t* c, reach_type_t* t)
 
   LLVMValueRef args[DESC_LENGTH];
   args[DESC_ID] = LLVMConstInt(c->i32, t->type_id, false);
-  args[DESC_SIZE] = LLVMConstInt(c->i32, c_t->abi_size, false);
+  args[DESC_SIZE] = LLVMConstInt(c->i32, c_t->alloc_size, false);
   args[DESC_FIELD_COUNT] = make_field_count(c, t);
   args[DESC_FIELD_OFFSET] = make_field_offset(c, t);
   if(t->underlying == TK_STRUCT)

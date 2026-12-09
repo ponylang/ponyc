@@ -86,7 +86,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix tracing that never finishes when a reference cycle runs through embedded objects ([PR #7085](https://github.com/ponylang/ponyc/pull/7085))
 - Fix an actor being collected while another actor holds its embedded field ([PR #7085](https://github.com/ponylang/ponyc/pull/7085))
 - Fix GC freeing a struct's fields when a Pointer points at its start ([PR #7085](https://github.com/ponylang/ponyc/pull/7085))
-- Fix the address of an embedded struct with no size ([PR #7085](https://github.com/ponylang/ponyc/pull/7085))
+- Fix garbage collection of an embedded struct with no size ([PR #7085](https://github.com/ponylang/ponyc/pull/7085))
 - Speed up GC for string and array literals ([PR #7085](https://github.com/ponylang/ponyc/pull/7085))
 - Preserve signaling NaNs in Pony float returns on 32-bit x86 ([PR #6701](https://github.com/ponylang/ponyc/pull/6701))
 - Fix narrow integer C FFI calls on RISC-V ([PR #6702](https://github.com/ponylang/ponyc/pull/6702))
