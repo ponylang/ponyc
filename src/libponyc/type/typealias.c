@@ -31,9 +31,16 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
       return;
 
     case TK_TUPLETYPE:
-      // A tuple written in the alias body keeps its elements' capabilities.
-      // A tuple type argument gets the capability on each element, when
-      // reification replays it on the type parameter.
+      // A capability leaves the elements of a tuple written in the alias body
+      // unchanged, and a ! or ^ applies to each element. A tuple type argument
+      // gets the capability on each element, when reification replays it on
+      // the type parameter.
+      if(teph != TK_NONE)
+      {
+        for(ast_t* child = ast_child(type); child != NULL;
+          child = ast_sibling(child))
+          apply_cap_to_type(child, TK_NONE, teph, pos);
+      }
       return;
 
     case TK_NOMINAL:
@@ -91,8 +98,7 @@ static ast_t* unfold_one(ast_t* typealiasref)
   // The capability applies to the alias body before reification. A type
   // parameter in the body records it as a change, and reification replays
   // the change on the type argument, applying it to each element when the
-  // type argument is a tuple, as it does for any other change. A tuple
-  // written in the body keeps its elements' capabilities.
+  // type argument is a tuple, as it does for any other change.
   ast_t* body = alias;
 
   if((tcap != TK_NONE) || (teph != TK_NONE))
