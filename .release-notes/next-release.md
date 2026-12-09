@@ -3669,3 +3669,9 @@ primitive P
 
 The compiler reported `right side must be a subtype of left side`. In those methods and constructors, the compiler now treats `this` in `this->` as only `val` or `box`, and the example compiles. The compiler also accepts an intersection such as `(this->String ref & String val)` as a parameter type. It used to report `illegal type for parameter`. A trait's default method is still checked in the trait, where `this` can be `ref`, even when only primitives provide the trait. When the compiler compares two method signatures, for example to check that a primitive provides an interface, it still treats `this` as possibly `ref`.
 
+## Fix a hang at exit when a pinned actor receives an I/O event during shutdown
+
+A program could hang at exit when an I/O event, such as a signal, reached one of its pinned actors as the program was exiting. One thread spun at full CPU and the process never ended. Programs built with a debug runtime failed an assertion instead.
+
+Such a program now exits. The pinned actor does not run the behaviour for an event that arrives as the program exits.
+
