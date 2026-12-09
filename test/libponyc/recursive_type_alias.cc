@@ -1627,3 +1627,74 @@ TEST_F(RecursiveTypeAliasTest, GrowthCheckOnALongGroupInBoundedTime)
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
   ASSERT_LT(seconds, 15) << "the recursion check took " << seconds << "s";
 }
+
+TEST_F(RecursiveTypeAliasTest, ChainThroughRepeatingUnionCompilesInBoundedTime)
+{
+  // G repeats X in a union, so each link reaches the next through more than
+  // one member of the union: 2^20 paths from T0 to T20.
+  std::string src = "type G[X] is (X | None | Array[X])\n";
+
+  for(int i = 0; i < 20; i++)
+  {
+    src += "type T" + std::to_string(i) + " is G[T" + std::to_string(i + 1)
+      + "]\n";
+  }
+
+  src += "type T20 is U8\n";
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: T0 = None";
+
+  auto start = std::chrono::steady_clock::now();
+  DO(test_compile(src.c_str(), "expr"));
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, 15) << "compiling took " << seconds << "s";
+}
+
+TEST_F(RecursiveTypeAliasTest, TwoChainsThroughOneUnionCompileInBoundedTime)
+{
+  // Each link's union holds the next link of both chains, so the two chains
+  // reach each other at every link: 2^12 paths from T0 to the end.
+  std::string src = "type G[X, Y] is (X | Y | None)\n";
+
+  for(int i = 0; i < 12; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    src += "type T" + n + " is G[T" + next + ", V" + next + "]\n";
+    src += "type V" + n + " is G[V" + next + ", T" + next + "]\n";
+  }
+
+  src += "type T12 is U8\ntype V12 is U16\n";
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: T0 = None";
+
+  auto start = std::chrono::steady_clock::now();
+  DO(test_compile(src.c_str(), "expr"));
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, 15) << "compiling took " << seconds << "s";
+}
+
+TEST_F(RecursiveTypeAliasTest, UnionMembersThroughOneAliasStayDistinct)
+{
+  // W[U8] and W[String], and W[U8] val and W[U8] ref, unfold to different
+  // types, so each union keeps both members. Two references written the same
+  // unfold to the same type, so (W[U8] | W[U8] | None) has one of them.
+  TEST_COMPILE(
+    "type W[X] is Array[X]\n"
+    "type G[X, Y] is (X | Y | None)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: G[W[U8], W[String]] = Array[String]\n"
+    "    let b: G[W[U8], W[String]] = Array[U8]\n"
+    "    let c: G[W[U8] val, W[U8] ref] = recover val Array[U8] end\n"
+    "    let d: G[W[U8] val, W[U8] ref] = Array[U8]\n"
+    "    let e: G[W[U8], W[U8]] = Array[U8]");
+}

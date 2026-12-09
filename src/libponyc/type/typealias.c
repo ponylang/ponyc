@@ -304,6 +304,71 @@ static void stamp_private_types(ast_t* type, ast_t* typealiasref)
   }
 }
 
+// A hash of the parts of a type that same_tree compares.
+static size_t tree_hash(ast_t* ast)
+{
+  size_t h = ponyint_hash_size((size_t)ast_id(ast));
+
+  switch(ast_id(ast))
+  {
+    case TK_ID:
+      h ^= ponyint_hash_ptr(ast_name(ast));
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      h ^= ponyint_hash_ptr(ast_data(ast));
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+    h = (h * 31) + tree_hash(c);
+
+  return h;
+}
+
+// The unfolds that the outermost unfold in progress on this thread has
+// produced, keyed by reference. An unfold's result depends only on the
+// reference: a reification inside it compares a union member whose unfold
+// is in progress as written, and that gives the same answer as comparing
+// its unfold (same_member in reify.c). So each distinct reference is
+// unfolded once per outermost unfold, however many unions compare it.
+typedef struct unfold_memo_entry_t
+{
+  ast_t* ref;
+  size_t hash;
+  ast_t* unfolded;
+} unfold_memo_entry_t;
+
+static size_t unfold_memo_hash(unfold_memo_entry_t* e)
+{
+  return e->hash;
+}
+
+static bool unfold_memo_cmp(unfold_memo_entry_t* a, unfold_memo_entry_t* b)
+{
+  return (a->hash == b->hash) && same_tree(a->ref, b->ref);
+}
+
+static void unfold_memo_free(unfold_memo_entry_t* e)
+{
+  ast_free(e->ref);
+
+  if(e->unfolded != NULL)
+    ast_free_unattached(e->unfolded);
+
+  POOL_FREE(unfold_memo_entry_t, e);
+}
+
+DECLARE_HASHMAP(unfold_memo_map, unfold_memo_map_t, unfold_memo_entry_t);
+DEFINE_HASHMAP(unfold_memo_map, unfold_memo_map_t, unfold_memo_entry_t,
+  unfold_memo_hash, unfold_memo_cmp, unfold_memo_free);
+
+static __pony_thread_local unfold_memo_map_t unfold_memo;
+
 ast_t* typealias_unfold(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
@@ -312,7 +377,33 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   // twice is a cycle. A nested use of the same alias, as in `Id[Id[A]]`,
   // reaches it with other type arguments.
   if(unfold_depth == 0)
+  {
     unfold_defs_init(&unfolding, 8);
+    unfold_memo_map_init(&unfold_memo, 8);
+  }
+
+  unfold_memo_entry_t key;
+  key.ref = typealiasref;
+  key.hash = tree_hash(typealiasref);
+  size_t memo_index = HASHMAP_UNKNOWN;
+  unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
+    &memo_index);
+
+  if(known != NULL)
+  {
+    ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
+
+    if(unfold_depth == 0)
+    {
+      unfold_defs_destroy(&unfolding);
+      unfold_memo_map_destroy(&unfold_memo);
+    }
+
+    if(r != NULL)
+      stamp_private_types(r, typealiasref);
+
+    return r;
+  }
 
   size_t chain = unfold_depth++;
 
@@ -381,8 +472,18 @@ ast_t* typealias_unfold(ast_t* typealiasref)
 
   ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
 
+  // Recorded before the position stamps, which belong to this reference.
+  unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
+  e->ref = ast_dup(typealiasref);
+  e->hash = key.hash;
+  e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
+  unfold_memo_map_put(&unfold_memo, e);
+
   if(--unfold_depth == 0)
+  {
     unfold_defs_destroy(&unfolding);
+    unfold_memo_map_destroy(&unfold_memo);
+  }
 
   if(r_alias != NULL)
     stamp_private_types(r_alias, typealiasref);
@@ -563,32 +664,6 @@ ast_t* typealias_unrename(ast_t* typealiasref)
   return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
 }
 
-// A hash of the parts of a type that same_tree compares.
-static size_t tree_hash(ast_t* ast)
-{
-  size_t h = ponyint_hash_size((size_t)ast_id(ast));
-
-  switch(ast_id(ast))
-  {
-    case TK_ID:
-      h ^= ponyint_hash_ptr(ast_name(ast));
-      break;
-
-    case TK_NOMINAL:
-    case TK_TYPEALIASREF:
-    case TK_TYPEPARAMREF:
-      h ^= ponyint_hash_ptr(ast_data(ast));
-      break;
-
-    default: {}
-  }
-
-  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-    h = (h * 31) + tree_hash(c);
-
-  return h;
-}
-
 typedef struct alias_memo_entry_t
 {
   ast_t* ref;
@@ -661,6 +736,7 @@ void alias_memo_free(alias_memo_t* memo)
   alias_memo_map_destroy(&memo->map);
   POOL_FREE(alias_memo_t, memo);
 }
+
 
 bool typealias_unfolding(ast_t* typealiasref)
 {
