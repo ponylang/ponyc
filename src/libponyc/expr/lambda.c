@@ -2193,6 +2193,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   if(kind != NULL)
     ast_add_internal_annotation(def, kind, opt->strtab);
 
+  ast_setflag(def, AST_FLAG_OBJECT_LITERAL);
+
   // We will have a create method in the type.
   BUILD(create, members,
     NODE(TK_NEW, AST_SCOPE

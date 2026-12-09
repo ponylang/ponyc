@@ -1904,6 +1904,17 @@ TEST_F(StableTypeTest, IncompatibleArrowArrowThisRefValRejected)
   DO(test_expected_errors(src, "verify", errs));
 }
 
+TEST_F(StableTypeTest, PrimitiveIncompatibleArrowThisRefValAccepted)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun box check_isect(x: (this->String ref & String val)): String val =>\n"
+    "    x";
+
+  // A primitive's `this` is never ref, so the intersection is never empty.
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignUnionInIsectIncompatibleBranchRejected)
 {
   const char* src =

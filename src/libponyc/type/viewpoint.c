@@ -630,13 +630,30 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
   return NULL;
 }
 
+bool viewpoint_this_can_be_ref(pass_opt_t* opt)
+{
+  if(opt->check.comparing_methods)
+    return true;
+
+  // A primitive is never ref, so in its box methods `this` is val or box. An
+  // object literal with no fields is also a primitive, but types it takes
+  // from the method it is written in, such as type parameter constraints and
+  // iftype narrowings, can hold that method's `this`, which can be ref.
+  ast_t* entity = opt->check.frame->type;
+  return (entity == NULL) || (ast_id(entity) != TK_PRIMITIVE) ||
+    ast_checkflag(entity, AST_FLAG_OBJECT_LITERAL);
+}
+
 static ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
 {
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
 
-  ast_t* this_ref = ast_from(type, TK_REF);
-  ast_append(tuple, viewpoint_replacethis(type, this_ref, true, opt));
-  ast_free_unattached(this_ref);
+  if(viewpoint_this_can_be_ref(opt))
+  {
+    ast_t* this_ref = ast_from(type, TK_REF);
+    ast_append(tuple, viewpoint_replacethis(type, this_ref, true, opt));
+    ast_free_unattached(this_ref);
+  }
 
   ast_t* this_val = ast_from(type, TK_VAL);
   ast_append(tuple, viewpoint_replacethis(type, this_val, true, opt));

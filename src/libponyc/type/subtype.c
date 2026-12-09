@@ -518,12 +518,50 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
     return false;
   }
 
+  // `this` in these signatures can belong to the compared types' methods, or
+  // to type arguments and type parameter constraints written in other types.
+  // It does not belong to the method being checked, so it can be ref.
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+
   ast_t* r_sub = reify_with_super_typeparams(sub, super, opt);
   bool ok = is_reified_fun_sub_fun(r_sub, super, errorf, opt);
+
+  opt->check.comparing_methods = saved_comparing;
 
   if(r_sub != sub)
     ast_free_unattached(r_sub);
 
+  return ok;
+}
+
+// Comparing members compares the signatures and specialization guards of
+// other types' methods. `this` in them can belong to the compared types, or to
+// type arguments and type parameter constraints written in other types, so it
+// can be ref even in a primitive.
+static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt);
+
+static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt);
+
+static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  bool saved = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  bool ok = is_isect_sub_interface_members(sub, super, check_cap, errorf, opt);
+  opt->check.comparing_methods = saved;
+  return ok;
+}
+
+static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  bool saved = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  bool ok = is_nominal_sub_structural_members(sub, super, errorf, opt);
+  opt->check.comparing_methods = saved;
   return ok;
 }
 
@@ -855,7 +893,7 @@ static bool is_isect_member_eligible(ast_t* member, bool super_bare,
   return is_bare(member, opt) == super_bare;
 }
 
-static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
+static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   if(isect_iface_depth >= ISECT_IFACE_DEPTH_LIMIT)
@@ -1603,7 +1641,7 @@ static void report_missing_specialization(ast_t* sub_raw, ast_t* super_spec,
   }
 }
 
-static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
+static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   // implements(N, I)
@@ -2906,11 +2944,14 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(my_depth == 0)
     subtype_cache_clear();
 
-  pony_assert((uint8_t)check_cap < 0x80);
-  // The cast on the whole expression keeps gcc 10's -Wconversion from
-  // reporting the int that | produces.
+  pony_assert((uint8_t)check_cap < 0x40);
+  // Where `this` can't be ref, a `this->` type has fewer cases, so a cached
+  // result depends on whether `this` can be ref. The cast on the whole
+  // expression keeps gcc 10's -Wconversion from reporting the int that |
+  // produces.
   uint8_t cache_mode =
-    (uint8_t)((uint8_t)check_cap | (dontcare_exact ? 0x80 : 0));
+    (uint8_t)((uint8_t)check_cap | (dontcare_exact ? 0x80 : 0) |
+      (viewpoint_this_can_be_ref(opt) ? 0x40 : 0));
 
   // Skip the cache when the caller is collecting diagnostics. Two
   // reasons gate this together:

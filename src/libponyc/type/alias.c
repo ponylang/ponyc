@@ -786,8 +786,10 @@ bool sendable(ast_t* type, pass_opt_t* opt)
       // is sendable, but ref->(T #any !) = T #alias which is not).
       //
       // Case-splitting enumerates the concrete capabilities the left side
-      // could be and checks sendability for each, matching the approach used
-      // by viewpoint_reifythis and viewpoint_reifytypeparam for subtyping.
+      // could be and checks sendability for each, as viewpoint_reifythis and
+      // viewpoint_reifytypeparam do for subtyping. Unlike viewpoint_reifythis,
+      // it keeps ref for `this` in a primitive, because the check of box->T
+      // for a generic T is not exact and the ref case covers it.
       token_id concrete_caps[6];
       int num_caps = 0;
 
