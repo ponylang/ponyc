@@ -6,20 +6,56 @@
 #include "../pkg/package.h"
 #include "ponyassert.h"
 
-static bool resolve_default_typeargs(pass_opt_t* opt, ast_t* typeparams)
+// A default that needs itself while it is being resolved, directly or through
+// another type's default, can never be completed. `use` is the reference that
+// needs the default, or NULL when the walk reaches the type parameter itself.
+// That walk resolves the default where it is written, in the walk's own frame,
+// so a name in the default resolves as it would anywhere else at that point.
+static bool resolve_default_typearg(pass_opt_t* opt, ast_t* typeparam,
+  ast_t* use)
 {
-  for(ast_t* tp = ast_child(typeparams);
-    tp != NULL;
+  ast_t* defarg = ast_childidx(typeparam, 2);
+
+  if(ast_id(defarg) == TK_NONE)
+    return true;
+
+  if(ast_checkflag(typeparam, AST_FLAG_RECURSE_1))
+  {
+    pony_assert(use != NULL);
+    ast_error(opt->check.errors, defarg,
+      "default type argument for '%s' depends on itself",
+      ast_name(ast_child(typeparam)));
+
+    // A use inside the default itself is already where the error points.
+    if(ast_nearest(use, TK_TYPEPARAM) != typeparam)
+      ast_error_continue(opt->check.errors, use,
+        "this use needs the default before the default is resolved");
+
+    return false;
+  }
+
+  ast_setflag(typeparam, AST_FLAG_RECURSE_1);
+  ast_result_t r = (use == NULL) ?
+    ast_visit(&defarg, pre_pass_names, pass_names, opt,
+      PASS_NAME_RESOLUTION) :
+    ast_visit_scope(&defarg, pre_pass_names, pass_names, opt,
+      PASS_NAME_RESOLUTION);
+  ast_clearflag(typeparam, AST_FLAG_RECURSE_1);
+  return r == AST_OK;
+}
+
+// Resolve the defaults that a use with these type arguments needs: those of
+// the type parameters it supplies no argument for, up to the first type
+// parameter without a default, where the use has too few type arguments.
+static bool resolve_default_typeargs(pass_opt_t* opt, ast_t* typeparams,
+  ast_t* typeargs, ast_t* use)
+{
+  for(ast_t* tp = ast_childidx(typeparams, ast_childcount(typeargs));
+    (tp != NULL) && (ast_id(ast_childidx(tp, 2)) != TK_NONE);
     tp = ast_sibling(tp))
   {
-    ast_t* defarg = ast_childidx(tp, 2);
-
-    if(ast_id(defarg) != TK_NONE)
-    {
-      if(ast_visit_scope(&defarg, NULL, pass_names, opt,
-        PASS_NAME_RESOLUTION) != AST_OK)
-        return false;
-    }
+    if(!resolve_default_typearg(opt, tp, use))
+      return false;
   }
 
   return true;
@@ -45,12 +81,11 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   ast_t* ast = *astp;
   AST_GET_CHILDREN(ast, pkg, id, typeargs, cap, eph);
 
-  // The alias body is name-resolved by the top-down names-pass walk;
-  // recursion through aliases is legal and checked later by
-  // PASS_TYPEALIAS_RECURSION.
+  // The alias body is name-resolved by the names-pass walk; recursion
+  // through aliases is legal and checked later by PASS_TYPEALIAS_RECURSION.
   AST_GET_CHILDREN(def, alias_id, typeparams, def_cap, provides);
 
-  if(!resolve_default_typeargs(opt, typeparams))
+  if(!resolve_default_typeargs(opt, typeparams, typeargs, ast))
     return false;
 
   if(!reify_defaults(typeparams, typeargs, true, opt))
@@ -133,7 +168,7 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def)
   // Store our definition for later use.
   ast_setdata(ast, def);
 
-  if(!resolve_default_typeargs(opt, typeparams))
+  if(!resolve_default_typeargs(opt, typeparams, typeargs, ast))
     return false;
 
   if(!reify_defaults(typeparams, typeargs, true, opt))
@@ -294,6 +329,20 @@ static bool names_typeparam_def(pass_opt_t* opt, ast_t* ast)
   }
 
   return true;
+}
+
+ast_result_t pre_pass_names(ast_t** astp, pass_opt_t* options)
+{
+  ast_t* ast = *astp;
+
+  // The walk resolves each node after its children. Resolve a type
+  // parameter's default before the walk enters it, so that a use inside the
+  // default that needs this same default sees the type parameter marked.
+  if((ast_id(ast) == TK_TYPEPARAM) && (typeparam_origin(ast) == NULL) &&
+    !resolve_default_typearg(options, ast, NULL))
+    return AST_FATAL;
+
+  return AST_OK;
 }
 
 ast_result_t pass_names(ast_t** astp, pass_opt_t* options)
