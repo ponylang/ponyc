@@ -2373,6 +2373,12 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_t* last_capture = NULL;
   ast_t* inits_root = (field_count > 0) ? replacement : call_args;
 
+  // On Windows this file compiles as C++, where a goto can't jump past a
+  // declaration that has an initializer.
+  token_id cap_id;
+  ast_t* result;
+  bool defer;
+
   if(!capture_from_type(opt, *astp, inits_root, &def, captures,
     &last_capture))
   {
@@ -2416,7 +2422,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   // Handle capability and whether the anonymous type is a class, primitive or
   // actor.
-  token_id cap_id = ast_id(cap);
+  cap_id = ast_id(cap);
 
   if(has_behaviours)
   {
@@ -2445,7 +2451,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   // Reset constructor to pick up the correct defaults.
   ast_setid(ast_child(create), cap_id);
-  ast_t* result = ast_childidx(create, 4);
+  result = ast_childidx(create, 4);
   ast_replace(&result,
     type_for_class(opt, def, result, cap_id, TK_EPHEMERAL, false));
 
@@ -2459,7 +2465,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   // A class made while a default argument is checked is checked when that
   // check has finished.
-  bool defer = program_any_default_check(ast);
+  defer = program_any_default_check(ast);
   if(defer)
     program_defer_class(def);
 
