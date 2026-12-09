@@ -7,6 +7,7 @@
 #include <sched/scheduler.h>
 
 #include <cerrno>
+#include <cstdlib>
 #include <functional>
 #include <gtest/gtest.h>
 
@@ -57,6 +58,31 @@ const _pony_type_t counted_routed_type =
 PONY_CONSTANT_SECTION const Node constant_node = {&counted_type, nullptr};
 Node writable_node = {&counted_type, nullptr};
 Node writable_routed_node = {&counted_routed_type, nullptr};
+
+// A struct in memory from calloc, as Pony code gets one over FFI. The trace
+// stops following next after a few calls, so a mark that never finished fails
+// the test instead of hanging it.
+struct CycleNode
+{
+  CycleNode* next;
+};
+
+const size_t max_cycle_traces = 8;
+size_t cycle_traces = 0;
+
+void trace_cycle_node(pony_ctx_t* ctx, void* p);
+
+_pony_type_t cycle_type =
+  test_type(sizeof(CycleNode), trace_cycle_node, nullptr, 0);
+
+void trace_cycle_node(pony_ctx_t* ctx, void* p)
+{
+  cycle_traces++;
+  CycleNode* node = static_cast<CycleNode*>(p);
+
+  if(cycle_traces < max_cycle_traces)
+    pony_traceknown(ctx, node->next, &cycle_type, PONY_TRACE_MUTABLE);
+}
 
 class LocalGc : public testing::Test
 {
@@ -484,6 +510,29 @@ TEST_F(LocalGc, RoutedObjectOutsideHeapsIsTraced)
     PONY_TRACE_MUTABLE);
   ASSERT_TRUE(ponyint_gc_finish(marking));
   EXPECT_EQ(1u, visit_count);
+}
+
+// A mark inside a behaviour traces each node of a cycle through memory no
+// actor owns once.
+TEST_F(LocalGc, UnownedCycleIsTracedOnce)
+{
+  CycleNode* first = static_cast<CycleNode*>(calloc(1, sizeof(CycleNode)));
+  CycleNode* second = static_cast<CycleNode*>(calloc(1, sizeof(CycleNode)));
+  first->next = second;
+  second->next = first;
+  cycle_traces = 0;
+
+  // A mark runs only when the actor's heap holds something.
+  node();
+  actor.heap.next_gc = 0;
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  ASSERT_NE(nullptr, marking);
+  pony_traceknown(marking, first, &cycle_type, PONY_TRACE_MUTABLE);
+  ASSERT_TRUE(ponyint_gc_finish(marking));
+  EXPECT_EQ(2u, cycle_traces);
+
+  free(first);
+  free(second);
 }
 
 TEST_F(LocalGc, ShallowAndReadableNeighboursHaveIndependentChildren)
