@@ -1403,18 +1403,93 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
 }
 
 
+// Record where a method copied into one of the type's groups came from.
+static void adopt_group_member(ast_t* entity, ast_t** method,
+  ast_t* trait_ref, pass_opt_t* opt)
+{
+  ast_t* m = *method;
+  ast_t* donor = (ast_t*)ast_data(m);
+  method_t* info = attach_method_t(m);
+  info->written_in = donor;
+  info->trait_ref = trait_ref;
+
+  if(ast_id(ast_childidx(m, 7)) != TK_NONE)
+    info->body_donor = donor;
+
+  ast_t* doc = ast_childidx(m, 8);
+  if(ast_id(doc) == TK_STRING)
+  {
+    ast_set_name(doc, "", opt->strtab);
+    ast_setid(doc, TK_NONE);
+    ast_settype(doc, NULL);
+  }
+
+  rescope_copied_method(method, entity, opt);
+}
+
+
+// A type that writes its default and its own specializations overrides
+// every inherited specialization.
+static bool group_overrides_inherited(ast_t* group)
+{
+  ast_t* default_method = ast_child(group);
+
+  if(!((method_t*)ast_data(default_method))->local_define)
+    return false;
+
+  for(ast_t* m = ast_sibling(default_method); m != NULL; m = ast_sibling(m))
+  {
+    if(((method_t*)ast_data(m))->local_define)
+      return true;
+  }
+
+  return false;
+}
+
+
+// An inherited specialization merges into the group's specialization with
+// the same guard, or joins the group after its other specializations.
+static bool add_specialization_to_group(ast_t* entity, ast_t* group,
+  ast_t* method, ast_t* trait_ref, pass_opt_t* opt)
+{
+  ast_t* default_method = ast_child(group);
+
+  if(group_overrides_inherited(group))
+    return merge_inherited_method(entity, default_method, method, trait_ref,
+      opt);
+
+  ast_t* guard = ast_childidx(method, 5);
+
+  for(ast_t* m = ast_sibling(default_method); m != NULL; m = ast_sibling(m))
+  {
+    if(compare_signature_nodes(ast_childidx(m, 5), guard, COMPARE_GUARDS))
+      return merge_inherited_method(entity, m, method, trait_ref, opt);
+  }
+
+  const char* name = ast_name(ast_childidx(method, 1));
+
+  if(!check_behaviour_allowed(entity, trait_ref, method, name, opt))
+    return false;
+
+  ast_t* member = ast_append(group, method);
+  adopt_group_member(entity, &member, trait_ref, opt);
+  return true;
+}
+
+
 static bool add_method_from_trait(ast_t* entity, ast_t* method,
   ast_t* trait_ref, pass_opt_t* opt)
 {
   const char* name = ast_name(ast_childidx(method, 1));
   ast_t* existing = find_method(entity, name);
 
-  // A specialization the type already has, written or inherited, joins a
-  // default it inherits from a trait: put the default in a group and add that
-  // group. The group takes the method itself.
+  // A specialization and a default meet, one of them already in the type,
+  // written or inherited, and the other from this trait: put the trait's
+  // method in a group and add that group. The group takes the type's method
+  // too, so a type's own default keeps a specialization it inherits.
   if((existing != NULL) && (ast_id(existing) != TK_METHODGROUP) &&
-    (ast_id(ast_childidx(existing, 5)) != TK_NONE) &&
-    (ast_id(ast_childidx(method, 5)) == TK_NONE))
+    ((ast_id(ast_childidx(existing, 5)) == TK_NONE) !=
+      (ast_id(ast_childidx(method, 5)) == TK_NONE)))
   {
     ast_t* group = ast_from(method, TK_METHODGROUP);
     ast_append(group, method);
@@ -1435,7 +1510,13 @@ static bool add_method_from_trait(ast_t* entity, ast_t* method,
   if(existing != NULL)
   {
     if(ast_id(existing) == TK_METHODGROUP)
+    {
+      if(ast_id(ast_childidx(method, 5)) != TK_NONE)
+        return add_specialization_to_group(entity, existing, method, trait_ref,
+          opt);
+
       existing = ast_child(existing);
+    }
 
     return merge_inherited_method(entity, existing, method, trait_ref, opt);
   }
@@ -1514,6 +1595,11 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
       ast_swap(match, existing);
       ast_free_unattached(match);
     }
+    else if(ast_id(guard) == TK_NONE)
+    {
+      // The type's default leads the group.
+      ast_add(group, existing);
+    }
     else
     {
       ast_add_sibling(default_method, existing);
@@ -1522,26 +1608,8 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
 
   for(ast_t* m = ast_child(group); m != NULL; m = ast_sibling(m))
   {
-    if(m == existing)
-      continue;
-
-    ast_t* donor = (ast_t*)ast_data(m);
-    method_t* info = attach_method_t(m);
-    info->written_in = donor;
-    info->trait_ref = trait_ref;
-
-    if(ast_id(ast_childidx(m, 7)) != TK_NONE)
-      info->body_donor = donor;
-
-    ast_t* doc = ast_childidx(m, 8);
-    if(ast_id(doc) == TK_STRING)
-    {
-      ast_set_name(doc, "", opt->strtab);
-      ast_setid(doc, TK_NONE);
-      ast_settype(doc, NULL);
-    }
-
-    rescope_copied_method(&m, entity, opt);
+    if(m != existing)
+      adopt_group_member(entity, &m, trait_ref, opt);
   }
 
   return true;

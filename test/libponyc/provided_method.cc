@@ -459,3 +459,24 @@ TEST_F(ProvidedMethodTest, InheritedLoneSpecializationNamesProvider)
   ASSERT_EQ(1U, notes.size());
   ASSERT_EQ("in method 'f' inherited by C from T", notes[0]);
 }
+
+TEST_F(ProvidedMethodTest, InheritedSpecializationsWithSameGuardClash)
+{
+  // Two traits give a class different bodies for the same specialization.
+  // The class keeps inherited specializations next to its own default, so it
+  // has to choose between them.
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+
+    "trait T2[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 2\n"
+
+    "class C[A: Any val] is (T1[A] & T2[A])\n"
+    "  fun f(): U8 => 0\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL};
+  DO(test_expected_errors(src, "traits", errs));
+}
