@@ -22,7 +22,32 @@ Pony supports three data models for platform-sized integers: `ilp32` (32-bit `US
 
 #### Using the FFI can violate Pony's safety guarantees
 
-A program that uses the FFI can violate any of Pony's safety guarantees. Make the FFI as safe to use as possible. Every use of the FFI in the standard library should be free of safety bugs. It should also behave as users expect Pony code to behave.
+A program that uses the FFI can violate any of Pony's safety guarantees. Make the FFI as safe to use as possible. Every use of the FFI in the standard library should be free of safety bugs. It should also behave as users expect Pony code to behave. Pony's garbage collector must terminate when it traces reference cycles through foreign-allocated `struct` memory.
+
+#### Bare functions, bare lambdas, and `addressof` follow C ABI and capability rules
+
+Bare functions (`fun @...`), bare lambdas (`@{...}`), and bare lambda types (`@{(...): R}`) use the C calling convention with no receiver (`this`). Because a bare lambda is a raw C function pointer with no wrapper, bare-lambda subtyping is exact: parameter counts and partiality (`?`) must match, and every parameter type and the return type must be statically equivalent, not covariant or contravariant (see [Statically equivalent types share one runtime type identity and memory representation](#statically-equivalent-types-share-one-runtime-type-identity-and-memory-representation) and [Bare lambdas combine as bare lambda types, not unions](#bare-lambdas-combine-as-bare-lambda-types-not-unions)). A bare type is also a subtype of `Pointer[None]` with any capability.
+
+`addressof` is valid only as a positional argument to an FFI call:
+
+- **Storage locations**: On a `var` local or `var` field of type `T`, `addressof` produces `Pointer[T]`. Pony rejects `addressof` on `let` locals, `let` or `embed` fields, parameters, tuple elements, and constructors.
+- **Bare functions**: On a bare function (`fun @...`), `addressof` produces its bare lambda type.
+- **Non-bare methods**: On a `fun` or `be` (`addressof r.m`), `addressof` produces a bare lambda type taking `r`'s type followed by `m`'s parameters and returning `m`'s return type (`None` for a `be`, keeping `?` if `m` is partial). Pony checks `r` under receiver capability and automatic receiver recovery rules (so Pony rejects non-`tag` methods on incomplete `this`), and checks `m`'s parameter types directly without an extra aliasing step.
+
+In the example below, `addressof c.set` compiles on `c: C trn` because callers of `@{(C trn, String trn): None}` supply a `String trn^` or `String iso^`:
+
+```pony
+use @register[None](cb: Pointer[None] tag)
+
+class C
+  var s: (String trn | None) = None
+  fun ref set(s': String trn) => s = consume s'
+
+actor Main
+  new create(env: Env) =>
+    let c: C trn = recover trn C end
+    @register(addressof c.set)
+```
 
 ### Compile-time errors
 
