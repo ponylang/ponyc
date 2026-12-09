@@ -1170,6 +1170,7 @@ When a method or constructor call omits its entire type argument list, Pony infe
 - During matching, Pony extracts type arguments through the type parameter itself, generic named type arguments, tuple elements, and nested type aliases (which Pony expands), never through a union, intersection, or viewpoint. Pony matches a call argument against a generic named type parameter when the argument's type (or an expanded type alias, intersection member, or type parameter constraint of its type) is that named type or explicitly provides that trait or interface. Structural interface conformance alone does not produce a match.
 - Pony defers untyped array literals (those without an explicit element type), lambdas with untyped parameters, and untyped numeric literals until after inference. Pony types object literals, typed array literals, and lambdas whose parameters all have types before inference, and matches them under the rules above.
 - When multiple direct parameter positions match the same type parameter, Pony uses the supertype when one matched type is a subtype of the other; when neither matched type is a subtype of the other, inference fails with a compile error (Pony does not synthesize a union or common supertype). For a nested position (inside a generic type argument or tuple), Pony requires an exact type that overrides direct matches. When multiple nested positions match the same type parameter, Pony requires those matched types to be statically equivalent.
+- When Pony infers a type parameter solely from direct parameter positions (not a nested position) and the inferred type's capability does not satisfy the type parameter's capability constraint, Pony widens the inferred capability to the unique most specific capability in the constraint that the inferred capability subtypes. If no unique most specific capability exists, inference fails with a compile error. Pony does not widen capabilities from nested positions.
 - Pony resolves omitted type arguments in declaration order and keeps a default type argument when every call argument satisfies it without conflicting matches.
 
 In the example below, Pony infers `A` as `Array[U8] ref` in `P.id(xs)` from the call argument `xs`:
@@ -2535,4 +2536,34 @@ actor Main
     let ok: Array[U8] box = h.get()
     // Compile error: `box->Array[U8] ref` is `Array[U8] box`, not `ref`:
     // let bad: Array[U8] ref = h.get()
+```
+
+### Type argument inference
+
+#### Call-site inference widens a direct argument's capability to match a concrete or set capability constraint when unique
+
+When a generic method or constructor call omits its type arguments and Pony infers a type parameter solely from direct parameter positions, Pony widens an inferred capability that does not satisfy the constraint to the unique most specific capability in the constraint that the inferred capability subtypes. For a concrete capability constraint such as `[A: String box]` (whose allowed capability set is `{box}`), Pony infers `A = String box` when the caller passes a `String ref` or `String iso^`. Passing a non-ephemeral `String iso` is a compile error because `iso` does not subtype `box`. For a capability-set constraint such as `[A: String #read]` (`{ref, val, box}`), Pony infers `A = String box` when the caller passes a `String trn`. Passing a `String iso^` is a compile error because `iso^` subtypes both `ref` and `val` with no unique most specific capability. When Pony infers `A` from a nested position (such as `Array[A]`), Pony does not widen the capability.
+
+This follows from [Call-site type arguments are inferred locally from call arguments](#call-site-type-arguments-are-inferred-locally-from-call-arguments), [Concrete capability constraints require an exact capability match](#concrete-capability-constraints-require-an-exact-capability-match), [Type arguments of nominal generic types are invariant](#type-arguments-of-nominal-generic-types-are-invariant), and type safety and memory safety in [Safety and diagnostics](ENGINEERING.md#safety-and-diagnostics). Because concrete capability constraints require an exact capability match, instantiating `A` as `String ref` for `[A: String box]` violates the constraint. Widening `A` to `String box` at a direct parameter position produces the same valid instantiation as writing `[String box]` explicitly. Leaving nested positions without widening preserves nominal generic invariance.
+
+In the example below, Pony infers `A = String box` in `P.take_box(r)` and `P.take_read(t)`. Both `P.take_arr(arr)` and `P.take_read(consume i)` are compile errors:
+
+```pony
+primitive P
+  fun take_box[A: String box](s: A): USize => s.size()
+  fun take_read[A: String #read](s: A): USize => s.size()
+  fun take_arr[A: String box](xs: Array[A]): USize => xs.size()
+
+actor Main
+  new create(env: Env) =>
+    let r: String ref = String
+    let t: String trn = recover trn String end
+    let i: String iso = recover iso String end
+    let arr: Array[String ref] = Array[String ref]
+    P.take_box(r)
+    P.take_read(t)
+    // Compile error: Pony does not widen capabilities from nested positions:
+    // P.take_arr(arr)
+    // Compile error: `iso^` subtypes both `ref` and `val` in `#read` (ambiguous):
+    // P.take_read(consume i)
 ```
