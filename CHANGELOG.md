@@ -219,6 +219,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix capturing a non-sendable variable from outside a `recover` block ([PR #7398](https://github.com/ponylang/ponyc/pull/7398))
 - Sanitizers now check the Pony runtime in compiled programs ([PR #7355](https://github.com/ponylang/ponyc/pull/7355))
 - Fix an `iftype` in an inherited default argument always taking its `then` branch ([PR #7420](https://github.com/ponylang/ponyc/pull/7420))
+- Fix `this->` types in a primitive's `box` method ([PR #7434](https://github.com/ponylang/ponyc/pull/7434))
 
 ### Added
 
