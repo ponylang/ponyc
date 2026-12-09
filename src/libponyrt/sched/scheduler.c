@@ -1343,7 +1343,9 @@ static void run_pinned_actors()
         print_scheduler_stats(sched);
 #endif
 
-      pony_assert(pop(sched) == NULL);
+      // This thread's queue can still hold a pinned actor. For example, after
+      // the last ACK the ASIO thread can wake one, and a scheduler thread can
+      // forward it here after TERMINATE was sent. That actor does not run.
 
       if(passive)
       {
