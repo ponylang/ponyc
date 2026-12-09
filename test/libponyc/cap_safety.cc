@@ -771,3 +771,118 @@ TEST_F(CapSafetyTest, TypeParamFieldReadThroughBoxInIftypeIsAnError)
   const char* errs[] = { "right side must be a subtype of left side", NULL };
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(CapSafetyTest, PrimitiveBoxMethodAliasesThisArrowTypeParam)
+{
+  // A primitive is never ref, so `this->A` here is val->A or box->A, and both
+  // keep their capability when aliased.
+  const char* src =
+    "primitive P\n"
+    "  fun box ret_ok[A: Any #any](x: this->A): this->A =>\n"
+    "    let y: this->A = x\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, ClassBoxMethodAliasingThisArrowTypeParamRejected)
+{
+  // A class's `this` can be ref, and ref->A can be iso, whose alias is not iso.
+  const char* src =
+    "class C\n"
+    "  fun box ret_ok[A: Any #any](x: this->A): this->A =>\n"
+    "    let y: this->A = x\n"
+    "    y";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest,
+  ObjectLiteralInPrimitiveBoxMethodAliasingThisArrowRejected)
+{
+  // The object literal's `this` can be ref, even inside a primitive's method.
+  const char* src =
+    "primitive P\n"
+    "  fun box f(): Any =>\n"
+    "    object ref\n"
+    "      fun box ret_ok[A: Any #any](x: this->A): this->A =>\n"
+    "        let y: this->A = x\n"
+    "        y\n"
+    "    end";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest,
+  TraitDefaultAliasingThisArrowRejectedWhenOnlyPrimitiveProvides)
+{
+  // A trait's default method is checked in the trait, where `this` can be ref.
+  const char* src =
+    "trait T\n"
+    "  fun box ret_ok[A: Any #any](x: this->A): this->A =>\n"
+    "    let y: this->A = x\n"
+    "    y\n"
+    "primitive P is T";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, FieldlessObjectLiteralKeepsRefForCapturedTypeParam)
+{
+  // An object literal with no fields is a primitive, and it takes the type
+  // parameters of the method it is written in. A's constraint holds C's
+  // `this`, which can be ref, so a.v can be Foo ref.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T]\n"
+    "  var v: T\n"
+    "  new create(v': T) => v = consume v'\n"
+    "interface val Conv[A]\n"
+    "  fun box conv(a: A): this->Foo trn\n"
+    "class C\n"
+    "  fun box m[A: Cell[this->Foo ref] ref](): Conv[A] =>\n"
+    "    object val is Conv[A]\n"
+    "      fun box conv(a: A): this->Foo trn => a.v\n"
+    "    end";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, CapturelessLambdaKeepsRefForCapturedTypeParam)
+{
+  const char* src =
+    "class Foo\n"
+    "class Cell[T]\n"
+    "  var v: T\n"
+    "  new create(v': T) => v = consume v'\n"
+    "class C\n"
+    "  fun box m[A: Cell[this->Foo ref] ref](): {box(A): this->Foo trn} val =>\n"
+    "    {box(a: A): this->Foo trn => a.v}";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, CapturelessLambdaKeepsRefForIftypeNarrowing)
+{
+  // The narrowing of A holds C's `this`, which can be ref, so a.get() can be
+  // Foo ref inside the lambda.
+  const char* src =
+    "class Foo\n"
+    "interface Getter[T]\n"
+    "  fun ref get(): T\n"
+    "interface val Conv[A]\n"
+    "  fun box apply(a: A): this->Foo trn\n"
+    "class C\n"
+    "  fun box m[A: Any ref](g: A) =>\n"
+    "    iftype A <: Getter[this->Foo ref] ref then\n"
+    "      let k: Conv[A] = {box(a) => a.get()}\n"
+    "    end";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}

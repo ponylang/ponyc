@@ -2733,3 +2733,192 @@ TEST_F(SubTypeTest, FunSubFunUnconsumableParam)
   ASSERT_FALSE(is_subtype(type_of("i_valid"), type_of("i_invalid"),
     NULL, &opt));
 }
+
+TEST_F(SubTypeTest, PrimitiveSubInterfaceWithThisArrowResultKeepsRef)
+{
+  // While subtyping compares two method signatures, `this` can be ref even
+  // inside a primitive.
+  const char* src =
+    "class X\n"
+    "interface I\n"
+    "  fun get(): this->X ref\n"
+    "primitive P\n"
+    "  fun get(): this->X box => X\n"
+    "primitive Q\n"
+    "  fun f(): I val => P";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(SubTypeTest, ClassNotSubInterfaceWithThisArrowResult)
+{
+  // A class's `this` can be ref, so C's this->X box result can't match I's
+  // this->X ref result, even when the check runs inside a primitive's method.
+  const char* src =
+    "class X\n"
+    "interface I\n"
+    "  fun box get(): this->X ref\n"
+    "class C\n"
+    "  let x: X val = X\n"
+    "  fun box get(): this->X box => x\n"
+    "primitive P\n"
+    "  fun apply(): I => C";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(SubTypeTest, ClassNotSubInterfaceWithThisArrowResultInSpecialization)
+{
+  const char* src =
+    "class X\n"
+    "interface I\n"
+    "  fun get[A: Any val](a: A): this->X ref\n"
+    "  fun get[A: Any val](a: A): this->X ref iftype A <: U32 val\n"
+    "class C\n"
+    "  var x: X ref = X\n"
+    "  let y: X val = X\n"
+    "  fun get[A: Any val](a: A): this->X ref => x\n"
+    "  fun get[A: Any val](a: A): this->X box iftype A <: U32 val => y\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i: I = C\n";
+
+  // The error frames come from comparing the specializations with C's `this`
+  // as the receiver, so they show the case where `this` is ref.
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    "method 'get' is missing a required specialization",
+    "this specialization has the required guard but an incompatible "
+      "signature",
+    "X box is not a subtype of X ref: box is not a subcap of ref",
+    "(X box, X val, X box) is not a pairwise subtype of (X ref, X val, X box)",
+    "method result this->X box is not a subtype of this->X ref",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(SubTypeTest, ClassIntersectionNotSubInterfaceWithThisArrowResult)
+{
+  const char* src =
+    "class X\n"
+    "interface I\n"
+    "  fun get(): this->X ref\n"
+    "interface J\n"
+    "  fun h(): U8\n"
+    "class C\n"
+    "  let x: X val = X\n"
+    "  fun get(): this->X box => x\n"
+    "  fun h(): U8 => 1\n"
+    "primitive P\n"
+    "  fun apply(c: (C ref & J ref)): I => c";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(SubTypeTest,
+  ClassIntersectionNotSubInterfaceWithThisArrowResultInSpecialization)
+{
+  const char* src =
+    "class X\n"
+    "interface I\n"
+    "  fun get[A: Any val](a: A): this->X ref\n"
+    "  fun get[A: Any val](a: A): this->X ref iftype A <: U32 val\n"
+    "interface J\n"
+    "  fun h(): U8\n"
+    "class C\n"
+    "  var x: X ref = X\n"
+    "  let y: X val = X\n"
+    "  fun get[A: Any val](a: A): this->X ref => x\n"
+    "  fun get[A: Any val](a: A): this->X box iftype A <: U32 val => y\n"
+    "  fun h(): U8 => 1\n"
+    "primitive P\n"
+    "  fun apply(c: (C ref & J ref)): I => c";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(SubTypeTest, CachedThisArrowResultInPrimitiveNotReusedForMethods)
+{
+  // The type arguments nest deep enough for the compiler to use cached subtype
+  // results, and the intersection with the empty interface Q keeps the check
+  // from collecting error frames, so the cache is used. The type arguments
+  // compare this->X box with this->X ref where `this` can't be ref, and then
+  // I1 ref with I2 ref compares the same types where `this` can be ref.
+  const char* src =
+    "class X\n"
+    "interface I1\n"
+    "  fun box get(): this->X box\n"
+    "interface I2\n"
+    "  fun box get(): this->X ref\n"
+    "class G0[T]\n"
+    "class G1[T]\n"
+    "class G2[T]\n"
+    "class G3[T]\n"
+    "class G4[T]\n"
+    "class G5[T]\n"
+    "class G6[T]\n"
+    "class G7[T]\n"
+    "class G8[T]\n"
+    "class G9[T]\n"
+    "interface Q\n"
+    "primitive P\n"
+    "  fun box f(\n"
+    "    v: (G9[G8[G7[G6[G5[G4[G3[G2[G1[G0[(this->X box, I1 ref)]]]]]]]]]] ref & Q ref))\n"
+    "    : G9[G8[G7[G6[G5[G4[G3[G2[G1[G0[(this->X ref, I2 ref)]]]]]]]]]] ref\n"
+    "  =>\n"
+    "    v";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(SubTypeTest, ClassResultAfterNestedPrimitiveComparisonStillChecked)
+{
+  // Comparing S.pair with I.pair first compares P with J val. After that
+  // nested comparison, `this` in S.pair can still be ref.
+  const char* src =
+    "class X\n"
+    "interface J\n"
+    "  fun box get(): this->X ref\n"
+    "primitive P\n"
+    "  fun box get(): this->X ref => X\n"
+    "interface I\n"
+    "  fun box pair(): (J val, this->X ref)\n"
+    "class S\n"
+    "  let x: X val = X\n"
+    "  fun box pair(): (P, this->X box) => (P, x)\n"
+    "primitive Q\n"
+    "  fun apply(): I => S";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRef)
+{
+  // The guards belong to C's and I's methods, where `this` can be ref, so
+  // Cell[this->Foo ref] and Cell[this->Foo box] are different guards, even
+  // when the check runs inside a primitive's method.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any box]\n"
+    "interface I[A: Any ref]\n"
+    "  fun box get(a: A): U8\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref\n"
+    "class C[A: Any ref]\n"
+    "  fun box get(a: A): U8 => 1\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo ref] ref => 2\n"
+    "primitive P\n"
+    "  fun apply(c: C[Cell[Foo box] ref] ref): I[Cell[Foo box] ref] ref =>\n"
+    "    c";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}

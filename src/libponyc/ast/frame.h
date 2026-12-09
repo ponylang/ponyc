@@ -58,6 +58,8 @@ typedef struct typecheck_t
   // nested check then turned that result into AST_ERROR or false. The expr
   // pass stops on every later node of the same program.
   bool expr_fatal;
+  // True while subtyping compares the members of two types.
+  bool comparing_methods;
 } typecheck_t;
 
 bool frame_push(typecheck_t* t, ast_t* ast);
