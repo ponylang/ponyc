@@ -273,13 +273,22 @@ class \nodoc\ iso _TestHandleableSignalRTBoundaries is UnitTest
 
 class \nodoc\ _TestSignalNotify is SignalNotify
   let _h: TestHelper
+  var _fired: Bool = false
 
   new iso create(h: TestHelper) =>
     _h = h
 
   fun ref apply(count: U32): Bool =>
-    _h.complete(true)
+    _fired = true
     false
+
+  fun ref registration_failed(reason: SignalRegistrationError) =>
+    _h.fail("could not subscribe to the signal")
+
+  fun ref disposed() =>
+    // Returning false from apply unregisters the handler; the test completes
+    // once that has finished.
+    _h.complete(_fired)
 
 class \nodoc\ iso _TestSignalINT is UnitTest
   var _signal: (SignalHandler | None) = None

@@ -1,3 +1,4 @@
+use "constrained_types"
 use "pony_test"
 use "backpressure"
 use "collections"
@@ -13,6 +14,7 @@ use @ponyint_o_creat[I32]() if windows
 use @ponyint_o_rdwr[I32]() if windows
 use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
   if windows
+use @signal[Pointer[None]](signum: I32, handler: Pointer[None])
 
 actor \nodoc\ Main is TestList
   new create(env: Env) => PonyTest(env, this)
@@ -42,6 +44,17 @@ actor \nodoc\ Main is TestList
     test(_TestChildHasOnlyStdDescriptors)
     test(_TestPipeEndsNotInherited)
     test(_TestWindowsFileRemovableWhileChildRuns)
+    // the child gets the signal dispositions from before the runtime changed
+    // them. Signal dispositions are process-global, so these share the
+    // signals package's exclusion group. Every signal these tests raise in
+    // the test process must be in the debugger pass-lists in
+    // .ci-scripts/test-debugger.sh, or the debugger stops on it and ends the
+    // CI run. POSIX only: Windows has no SIGUSR1, no SIGUSR2 and no fork.
+    ifdef posix then
+      test(_TestChildDiesFromSubscribedSignal)
+      test(_TestChildKeepsSignalIgnoredBeforeTheRuntime)
+      test(_TestChildKeepsUnsubscribedIgnoredSignal)
+    end
     // exit detected independent of the child's pipes
     test(_TestGrandchildDoesNotBlockExit)
     test(_TestWindowsGrandchildDoesNotBlockExit)
@@ -2316,3 +2329,246 @@ class \nodoc\ _FailAndExitClient is ProcessNotify
         child_exit_status.string())
       _h.complete(false)
     end
+
+class \nodoc\ iso _TestChildDiesFromSubscribedSignal is UnitTest
+  """
+  A child that `StartProcess` starts gets SIG_DFL for a signal the parent
+  subscribes to, when the parent had SIG_DFL before it subscribed. A SIGTERM
+  then stops the child.
+  """
+  var _probe: (_SignalChildProbe | None) = None
+
+  fun name(): String => "process/child-dies-from-subscribed-signal"
+  fun exclusion_group(): String => "signals"
+
+  fun ref apply(h: TestHelper) =>
+    match \exhaustive\ MakeHandleableSignal(Sig.term())
+    | let sig: HandleableSignal =>
+      _probe = _SignalChildProbe(h, sig, _SigDfl)
+      h.long_test(30_000_000_000)
+    | let _: ValidationFailure =>
+      h.fail("SIGTERM should be handleable")
+    end
+
+  fun timed_out(h: TestHelper) =>
+    match _probe
+    | let p: _SignalChildProbe => p.abandon()
+    end
+    h.fail("timeout")
+    h.complete(false)
+
+class \nodoc\ iso _TestChildKeepsSignalIgnoredBeforeTheRuntime is UnitTest
+  """
+  A signal ignored before the program subscribes to it stays ignored in a
+  child that `StartProcess` starts. The child gets the disposition from before
+  the runtime changed it, not SIG_DFL.
+  """
+  var _probe: (_SignalChildProbe | None) = None
+
+  fun name(): String => "process/child-keeps-signal-ignored-before-the-runtime"
+  fun exclusion_group(): String => "signals"
+
+  fun ref apply(h: TestHelper) =>
+    match \exhaustive\ MakeHandleableSignal(Sig.usr2())
+    | let sig: HandleableSignal =>
+      _probe = _SignalChildProbe(h, sig, _SigIgn)
+      h.long_test(30_000_000_000)
+    | let _: ValidationFailure =>
+      h.fail("SIGUSR2 should be handleable")
+    end
+
+  fun timed_out(h: TestHelper) =>
+    match _probe
+    | let p: _SignalChildProbe => p.abandon()
+    end
+    h.fail("timeout")
+    h.complete(false)
+
+class \nodoc\ iso _TestChildKeepsUnsubscribedIgnoredSignal is UnitTest
+  """
+  A signal the program ignores without subscribing to it stays ignored in a
+  child that `StartProcess` starts.
+  """
+  var _previous: Pointer[None] = Pointer[None]
+  var _monitor: (ProcessMonitor | None) = None
+
+  fun name(): String => "process/child-keeps-unsubscribed-ignored-signal"
+  fun exclusion_group(): String => "signals"
+
+  fun ref apply(h: TestHelper) =>
+    let signum = Sig.usr1().i32()
+    _previous = @signal(signum, _SigIgn())
+    let path = FilePath(FileAuth(h.env.root), "/bin/sh")
+    let args: Array[String] val =
+      ["sh"; "-c"; "kill -" + signum.string() + " $$; echo survived"]
+    let vars: Array[String] val = []
+    match \exhaustive\ StartProcess(
+      StartProcessAuth(h.env.root),
+      ApplyReleaseBackpressureAuth(h.env.root),
+      _IgnoredSignalChildNotify(h),
+      path,
+      args,
+      vars)
+    | let pm: ProcessMonitor =>
+      pm.done_writing()
+      _monitor = pm
+      h.long_test(30_000_000_000)
+    | let err: ProcessError =>
+      h.fail("StartProcess failed: " + err.string())
+    end
+
+  fun ref tear_down(h: TestHelper) =>
+    @signal(Sig.usr1().i32(), _previous)
+
+  fun timed_out(h: TestHelper) =>
+    match _monitor
+    | let pm: ProcessMonitor => pm.dispose()
+    end
+    h.fail("timeout")
+    h.complete(false)
+
+class \nodoc\ _IgnoredSignalChildNotify is ProcessNotify
+  let _h: TestHelper
+  var _output: String = ""
+
+  new iso create(h: TestHelper) =>
+    _h = h
+
+  fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+    _output = _output + String.from_array(consume data)
+
+  fun ref dispose(
+    process: ProcessMonitor ref,
+    child_exit_status: ProcessExitStatus)
+  =>
+    _h.assert_eq[ProcessExitStatus](Exited(0), child_exit_status)
+    _h.assert_true(_output.contains("survived"), "child output")
+    _h.complete(true)
+
+primitive \nodoc\ _SigDfl
+  fun apply(): USize => 0
+
+primitive \nodoc\ _SigIgn
+  fun apply(): USize => 1
+
+actor \nodoc\ _SignalChildProbe
+  """
+  Sets a signal's disposition, subscribes to the signal and raises it. The
+  handler's notification arrives only after the subscription is in place, so
+  the child the probe then starts runs while the subscription is active. The
+  probe puts the signal's earlier disposition back once the handler has
+  unregistered. A failed subscription reaches the probe only after the raise,
+  so with SIG_DFL in place that raise ends the test binary.
+  """
+  let _h: TestHelper
+  let _auth: SignalAuth
+  let _handler: SignalHandler
+  let _signum: I32
+  let _previous: Pointer[None]
+  let _expected: ProcessExitStatus
+  var _monitor: (ProcessMonitor | None) = None
+  var _started: Bool = false
+  var _abandoned: Bool = false
+  var _output: String = ""
+
+  new create(
+    h: TestHelper,
+    sig: HandleableSignal,
+    disposition: (_SigDfl | _SigIgn))
+  =>
+    _h = h
+    _auth = SignalAuth(h.env.root)
+    _signum = sig().i32()
+    _previous = @signal(_signum, disposition())
+    _expected =
+      match \exhaustive\ disposition
+      | _SigDfl => Signaled(sig())
+      | _SigIgn => Exited(0)
+      end
+    _handler = SignalHandler(_auth, _SignalChildNotify(this), sig)
+    _handler.raise(_auth)
+
+  be signalled() =>
+    if _started then return end
+    _started = true
+
+    let file_auth = FileAuth(_h.env.root)
+    let path = FilePath(file_auth, "/bin/sh")
+    let args: Array[String] val =
+      ["sh"; "-c"; "kill -" + _signum.string() + " $$; echo survived"]
+    let vars: Array[String] val = []
+    match \exhaustive\ StartProcess(
+      StartProcessAuth(_h.env.root),
+      ApplyReleaseBackpressureAuth(_h.env.root),
+      _SignalChildProcessNotify(this),
+      path,
+      args,
+      vars)
+    | let pm: ProcessMonitor =>
+      pm.done_writing()
+      _monitor = pm
+    | let err: ProcessError =>
+      _h.fail("StartProcess failed: " + err.string())
+      _handler.dispose(_auth)
+    end
+
+  be child_output(data: String) =>
+    _output = _output + data
+
+  be child_done(status: ProcessExitStatus) =>
+    _h.assert_eq[ProcessExitStatus](_expected, status)
+    let survived = _output.contains("survived")
+    let expect_survived =
+      match \exhaustive\ _expected
+      | let _: Exited => true
+      | let _: Signaled => false
+      end
+    _h.assert_eq[Bool](expect_survived, survived, "child output")
+    _handler.dispose(_auth)
+
+  be registration_failed(reason: SignalRegistrationError) =>
+    _h.fail("could not subscribe to the signal")
+
+  be handler_disposed() =>
+    @signal(_signum, _previous)
+    if not _abandoned then
+      _h.complete(_started)
+    end
+
+  be abandon() =>
+    _abandoned = true
+    match _monitor
+    | let pm: ProcessMonitor => pm.dispose()
+    end
+    _handler.dispose(_auth)
+
+class \nodoc\ _SignalChildNotify is SignalNotify
+  let _probe: _SignalChildProbe
+
+  new iso create(probe: _SignalChildProbe) =>
+    _probe = probe
+
+  fun ref apply(count: U32): Bool =>
+    _probe.signalled()
+    true
+
+  fun ref registration_failed(reason: SignalRegistrationError) =>
+    _probe.registration_failed(reason)
+
+  fun ref disposed() =>
+    _probe.handler_disposed()
+
+class \nodoc\ _SignalChildProcessNotify is ProcessNotify
+  let _probe: _SignalChildProbe
+
+  new iso create(probe: _SignalChildProbe) =>
+    _probe = probe
+
+  fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+    _probe.child_output(String.from_array(consume data))
+
+  fun ref dispose(
+    process: ProcessMonitor ref,
+    child_exit_status: ProcessExitStatus)
+  =>
+    _probe.child_done(child_exit_status)

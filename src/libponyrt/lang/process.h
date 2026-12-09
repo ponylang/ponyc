@@ -21,6 +21,7 @@ PONY_API int32_t ponyint_win_process_kill(size_t hProcess);
 #elif defined(PLATFORM_IS_POSIX_BASED)
 
 PONY_API int32_t ponyint_wnohang();
+PONY_API int32_t ponyint_child_fork();
 
 PONY_API int32_t ponyint_child_fd_limit();
 

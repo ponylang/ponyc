@@ -38,6 +38,13 @@ void ponyint_asio_backend_send_message(asio_backend_t* b, pony_msg_t* msg)
   ponyint_thread_messageq_push(&b->q, msg, msg);
 }
 
+// The Emscripten backend installs no signal dispositions, and Emscripten
+// can't fork.
+void ponyint_asio_backend_child_reset_signals(asio_backend_t* b)
+{
+  (void)b;
+}
+
 void ponyint_asio_backend_final(asio_backend_t* b)
 {
   atomic_store_explicit(&b->terminate, true, memory_order_relaxed);

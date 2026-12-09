@@ -15,7 +15,7 @@ use @ponyint_win_process_wait[I32](h_proc: USize, code: Pointer[I32])
 use @ponyint_win_process_kill[I32](h_proc: USize)
 use @execve[I32](path: Pointer[U8] tag, argp: Pointer[Pointer[U8] tag] tag,
   envp: Pointer[Pointer[U8] tag] tag)
-use @fork[I32]()
+use @ponyint_child_fork[I32]()
 use @chdir[I32](path: Pointer[U8] tag)
 use @write[ISize](fd: U32, buf: Pointer[U8] tag, size: USize)
 use @kill[I32](pid_t: I32, sig: U32)
@@ -72,7 +72,7 @@ primitive _ENOSYS
 primitive _EXOSERR
   fun apply(): I32 => 71
 
-// For handling errors between @fork and @execve
+// For handling errors between the fork and @execve
 primitive _StepChdir
   fun apply(): U8 => 1
 
@@ -203,22 +203,28 @@ class _ProcessPosix is _Process
     stdout_far_fd: U32,
     stderr_far_fd: U32) ?
   =>
-    // Prepare argp, envp and fd_limit ahead of fork(): after fork() the child
-    // may only make async-signal-safe calls, so it can't allocate or call
-    // getrlimit.
+    // Prepare the C strings, argp, envp and fd_limit ahead of fork(): after
+    // fork() the child may only make async-signal-safe calls, so it can't
+    // allocate or call getrlimit.
+    let path_c = path.cstring()
+    let wdir_c: Pointer[U8] tag =
+      match \exhaustive\ wdir
+      | let d: String => d.cstring()
+      | None => Pointer[U8]
+      end
     let argp = _make_argv(args)
     let envp = _make_argv(vars)
     let fd_limit = @ponyint_child_fd_limit()
     // Fork the child process, handling errors and the child fork case.
-    pid = @fork()
+    pid = @ponyint_child_fork()
     match pid
     | -1 => error
     | 0 =>
       _child_fork(
-        path,
+        path_c,
         argp,
         envp,
-        wdir,
+        wdir_c,
         err_far_fd,
         stdin_far_fd,
         stdout_far_fd,
@@ -261,10 +267,10 @@ class _ProcessPosix is _Process
     argv
 
   fun _child_fork(
-    path: String,
+    path: Pointer[U8] tag,
     argp: Array[Pointer[U8] tag],
     envp: Array[Pointer[U8] tag],
-    wdir: (String val | None),
+    wdir: Pointer[U8] tag,
     err_far_fd: U32,
     stdin_far_fd: U32,
     stdout_far_fd: U32,
@@ -294,19 +300,14 @@ class _ProcessPosix is _Process
 
     var step: U8 = _StepChdir()
 
-    match \exhaustive\ wdir
-    | let d: String =>
-      let dir: Pointer[U8] tag = d.cstring()
-      if 0 > @chdir(dir) then
-        @write(err_fd.u32(), addressof step, USize(1))
-        @_exit(_EXOSERR())
-      end
-    | None => None
+    if (not wdir.is_null()) and (0 > @chdir(wdir)) then
+      @write(err_fd.u32(), addressof step, USize(1))
+      @_exit(_EXOSERR())
     end
 
     step = _StepExecve()
     if 0 > @execve(
-      path.cstring(),
+      path,
       argp.cpointer(),
       envp.cpointer())
     then
