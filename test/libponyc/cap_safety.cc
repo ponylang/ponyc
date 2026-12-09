@@ -685,7 +685,7 @@ TEST_F(CapSafetyTest, ViewpointHintOnTypeParamFieldReadThroughBox)
   const char* errs[] = { "right side must be a subtype of left side", NULL };
   const char* frame0[] = {
     "viewpoint-adapts field and method types",
-    "Any box is not a subtype of T ref",
+    "T box is not a subtype of T ref",
     NULL
   };
   const char** frames[] = { frame0, NULL };
@@ -724,7 +724,7 @@ TEST_F(CapSafetyTest, ViewpointHintOnTypeParamFieldReadThroughVal)
   const char* errs[] = { "right side must be a subtype of left side", NULL };
   const char* frame0[] = {
     "viewpoint-adapts field and method types",
-    "is not a subtype of T ref",
+    "T val is not a subtype of T ref",
     NULL
   };
   const char** frames[] = { frame0, NULL };
@@ -885,4 +885,91 @@ TEST_F(CapSafetyTest, CapturelessLambdaKeepsRefForIftypeNarrowing)
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, ViewpointHintOnBoundTypeParamFieldReadThroughBox)
+{
+  // Y is bounded by X, so Y and X are compared directly, and the frame names
+  // them, not X's constraint.
+  const char* src =
+    "class C[X: Any ref, Y: X]\n"
+    "  var h: X\n"
+    "  var g: Y\n"
+    "  new create(h': X, g': Y) =>\n"
+    "    h = consume h'\n"
+    "    g = consume g'\n"
+    "  fun ref r(o: C[X, Y] box) =>\n"
+    "    h = o.g\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "viewpoint-adapts field and method types",
+    "Y box is not a subtype of X ref",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, TypeParamFieldReadThroughBoxAsResultNamesTypeParam)
+{
+  const char* src =
+    "class C[T: Any #read]\n"
+    "  var g: T\n"
+    "  new create(g': T) => g = g'\n"
+    "  fun q(o: C[T] box): T => o.g\n";
+
+  const char* errs[] = { "function body isn't the result type", NULL };
+  const char* frame0[] = {
+    "function return type: T #read",
+    "function body type: C[T #read] box->T #read",
+    "T box is not a subtype of T ref: when the type argument is ref, box is "
+      "not a subcap of ref",
+    "is not a pairwise subtype of (T ref, T val, T box)",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, UnrelatedTypeParamsWithConcreteConstraintsKeepReason)
+{
+  // A and U are different type parameters, but U's constraint is a concrete
+  // type, so A could still be a subtype of U. The capability is what fails.
+  const char* src =
+    "class C\n"
+    "  fun bad[A: String ref, U: String val](a: A): U => a\n";
+
+  const char* errs[] = { "function body isn't the result type", NULL };
+  const char* frame0[] = {
+    "function return type: U val",
+    "function body type: A ref",
+    "String ref^ is not a subtype of String val: ref^ is not a subcap of val",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, IsoTypeParamAssignmentSuggestsConsume)
+{
+  const char* src =
+    "class C[T: Any iso]\n"
+    "  var f: T\n"
+    "  new create(f': T) => f = consume f'\n"
+    "  fun ref q(x: T) =>\n"
+    "    f = x\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  const char* frame0[] = {
+    "T iso is not a subtype of T iso ^: iso is not a subcap of iso^",
+    "Perhaps you meant to consume this variable",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
