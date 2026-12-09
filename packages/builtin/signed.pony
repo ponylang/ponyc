@@ -448,7 +448,7 @@ primitive ILong is SignedInteger[ILong, ULong]
 
   fun ctz_unsafe(): ULong =>
     ifdef ilp32 or llp64 then
-      @"llvm.cttz.i32"(this.u32(), false).ulong()
+      @"llvm.cttz.i32"(this.u32(), true).ulong()
     else
       @"llvm.cttz.i64"(this.u64(), true).ulong()
     end

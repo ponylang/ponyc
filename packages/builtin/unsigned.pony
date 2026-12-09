@@ -405,7 +405,7 @@ primitive ULong is UnsignedInteger[ULong]
     If this is 0, the result is undefined.
     """
     ifdef ilp32 or llp64 then
-      @"llvm.cttz.i32"(this.u32(), false).ulong()
+      @"llvm.cttz.i32"(this.u32(), true).ulong()
     else
       @"llvm.cttz.i64"(this.u64(), true).ulong()
     end
