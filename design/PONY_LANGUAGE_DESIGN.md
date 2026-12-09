@@ -1793,11 +1793,11 @@ actor Main
 
 #### A value from an `iftype` branch keeps its narrowed type, the same as a `match` case
 
-Inside `iftype A <: B then ... end`, a value of type `A` is known to be both `A` and `B`. When a value, lambda, or object literal comes out of that branch, it carries that narrowed type, just as one coming out of a `match` case carries the matched type. Outside the `iftype`, `A` itself stays unnarrowed.
+Inside `iftype A <: B then ... end`, a value of type `A` satisfies both `A` and `B`. When a value of type `A` leaves that branch, Pony gives it the intersection type `(A & B)` whenever `(A & B)` is a valid intersection type outside the `iftype`. When `(A & B)` is not a valid intersection type outside the `iftype` (for example, when `A` and `B` can have incompatible capabilities outside the `iftype`, or when `A` or `B` cannot appear in an intersection), Pony gives the value `B` directly. When a lambda, object literal, or partial application leaves that branch, it carries its narrowed capture and signature types, just as one leaving a `match` case carries the matched type. Pony propagates expected types into `iftype` through enclosing control-flow branches (such as `if`). Inside lambdas and object literals in that branch, Pony expands transparent type aliases that refer to `A`. Pony also infers partial-application method type arguments from narrowed values. Outside the `iftype`, `A` itself stays unnarrowed. Therefore, Pony rejects forms inside a lambda or object literal that require `A` to satisfy `B` in a nominal generic type argument (such as `Array[A]` or a constrained generic type `Holder[A]`), in a `provides` list, or as a static receiver.
 
-This follows from [Pony does not have flow typing](#pony-does-not-have-flow-typing), [Substitution of a named equivalent](#substitution-of-a-named-equivalent), and [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method).
+This follows from [Pony does not have flow typing](#pony-does-not-have-flow-typing), [Substitution of a named equivalent](#substitution-of-a-named-equivalent), [A lambda is an object literal with an apply method](#a-lambda-is-an-object-literal-with-an-apply-method), [A partial application produces a lambda that wraps a target method and its bound arguments](#a-partial-application-produces-a-lambda-that-wraps-a-target-method-and-its-bound-arguments), [Contextual type inference is local and flows from expected types](#contextual-type-inference-is-local-and-flows-from-expected-types), [Call-site type arguments are inferred locally from call arguments](#call-site-type-arguments-are-inferred-locally-from-call-arguments), [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body), [Structs and bare types have no runtime type descriptor](#structs-and-bare-types-have-no-runtime-type-descriptor), [An intersection type cannot contain incompatible capabilities](#an-intersection-type-cannot-contain-incompatible-capabilities), and [Type arguments of nominal generic types are invariant](#type-arguments-of-nominal-generic-types-are-invariant). Giving a value leaving `then` the intersection type `(A & B)` preserves both `A`'s original constraint (and any enclosing `iftype` bounds) and `B`, while leaving `A` unnarrowed outside `then`. Keeping `A` unnarrowed outside `then` ensures that every lambda or object literal has an equivalent named type outside the `iftype` that type checks for every valid instantiation of `A`.
 
-In the example below, the first lambda captures `a` as a `Bar` (or `(A & Bar)` if `A` is also needed), not as the unnarrowed type parameter `A`. Its equivalent named class takes a `Bar`, so `g` has a valid type for every `A`, including types that are not `Bar`:
+In the example below, the first lambda captures `a` as `(A & Bar)`, not as the unnarrowed type parameter `A`. Its equivalent named type takes `(A & Bar)`, so `g` has a valid type for every `A`, including types that are not `Bar`:
 
 ```pony
 interface val Bar
@@ -1819,7 +1819,7 @@ When one branch of an `iftype` produces an untyped literal and another branch pr
 
 This follows from [Pony does not have flow typing](#pony-does-not-have-flow-typing) and [A value from an `iftype` branch keeps its narrowed type, the same as a `match` case](#a-value-from-an-iftype-branch-keeps-its-narrowed-type-the-same-as-a-match-case). For `iftype A <: B`, typing an `else` literal as `A` under the `then` branch's bound `A <: B` violates [Pony does not have flow typing](#pony-does-not-have-flow-typing) by applying `A <: B` outside `then`. Typing the literal as `A` under that bound is also unsound when a caller instantiates `A` with a type that fails `A <: B`. For example, checking `1.5` as `A` under `A <: F32` builds a float literal as a `U8` when a caller instantiates `A` as `U8`. Typing an `else` literal using the remaining members of `A`'s constraint also violates [Pony does not have flow typing](#pony-does-not-have-flow-typing), because Pony has no negative subtype constraints.
 
-In `P.f` below, `a` leaves the `then` branch with the narrowed type `U8`, so `250 + 10` in `else` unifies as `U8`. `P.f[U16](0)` takes the `else` branch and returns `"4"`:
+In `P.f` below, `a` leaves the `then` branch with the narrowed type `(A & U8)`, so `250 + 10` in `else` unifies as `U8`. `P.f[U16](0)` takes the `else` branch and returns `"4"`:
 
 ```pony
 primitive P
@@ -1827,7 +1827,7 @@ primitive P
     (iftype A <: U8 then a else 250 + 10 end).string()
 ```
 
-In `Q.f` below, `a` leaves the `then` branch with the narrowed type `F32`, so `1.5` unifies as `F32`. Because `F32` is not a subtype of `A`, Pony rejects `Q.f`:
+In `Q.f` below, `a` leaves the `then` branch with the narrowed type `(A & F32)`, so `1.5` unifies as `F32`. Because `F32` is not a subtype of `A`, Pony rejects `Q.f`:
 
 ```pony
 primitive Q
