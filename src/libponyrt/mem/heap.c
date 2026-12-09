@@ -1,3 +1,5 @@
+#define PONY_WANT_ATOMIC_DEFS
+
 #include "heap.h"
 #include "pagemap.h"
 #include "../ds/fun.h"
@@ -7,18 +9,28 @@
 #include <float.h>
 
 #include <platform.h>
+#include <pony/detail/atomics.h>
 
 #ifdef USE_ADDRESS_SANITIZER
 #include <sanitizer/asan_interface.h>
 #endif
 
+// One writer at a time: the owning actor, or the thread that finalises and
+// destroys the owner's heap after the owner can no longer run. Other actors
+// read the memory address, the type and size-class bits, and large.size of a
+// chunk that holds an object they reference. The owner sets these when it
+// takes a fresh or recycled chunk, before any object in it can be sent, and
+// they keep their values until the chunk is recycled. Sending an object orders
+// these writes before another actor reads them, so relaxed loads and stores of
+// the tag word through load_tagged and store_tagged are enough.
 typedef struct chunk_t
 {
-  // used for pointer tagging
+  // The address of the chunk's memory, with tag bits in its low bits. This is
+  // the chunk's tag word.
   // bit 0 (lowest bit) for keeping track of chunk type (1 = small; 0 = large)
   // bit 1 for keeping track of chunks to be cleared
-  // higher bits: see the SMALL_CHUNK_* and LARGE_CHUNK_* bitmasks below
-  char* m;
+  // bits 2 to 5: see the SMALL_CHUNK_* and LARGE_CHUNK_* bitmasks below
+  PONY_ATOMIC(uintptr_t) tagged;
   union
   {
     struct
@@ -58,7 +70,8 @@ typedef struct chunk_t
 #define LARGE_CHUNK_SHALLOW_BITMASK ((uintptr_t)0x1 << LARGE_CHUNK_SHALLOW_BITMASK_SHIFT_AMOUNT)
 #define LARGE_CHUNK_FINALISER_BITMASK_SHIFT_AMOUNT (uintptr_t)4
 #define LARGE_CHUNK_FINALISER_BITMASK ((uintptr_t)0x1 << LARGE_CHUNK_FINALISER_BITMASK_SHIFT_AMOUNT)
-// A bit of m rather than large.traceable, which sweep_large overwrites.
+// A bit of the tag word rather than large.traceable, which sweep_large
+// overwrites.
 #define LARGE_CHUNK_SHARED_START_BITMASK_SHIFT_AMOUNT (uintptr_t)5
 #define LARGE_CHUNK_SHARED_START_BITMASK ((uintptr_t)0x1 << LARGE_CHUNK_SHARED_START_BITMASK_SHIFT_AMOUNT)
 #define CHUNK_M_BITMASK ~(CHUNK_TYPE_BITMASK | CHUNK_NEEDS_TO_BE_CLEARED_BITMASK | SMALL_CHUNK_SIZECLASS_BITMASK | LARGE_CHUNK_SLOT_BITMASK | LARGE_CHUNK_SHALLOW_BITMASK | LARGE_CHUNK_FINALISER_BITMASK | LARGE_CHUNK_SHARED_START_BITMASK)
@@ -192,68 +205,63 @@ static uint32_t heap_recycle_index(size_t size)
   }
 }
 
+static uintptr_t load_tagged(chunk_t* chunk)
+{
+  return atomic_load_explicit(&chunk->tagged, memory_order_relaxed);
+}
+
+static void store_tagged(chunk_t* chunk, uintptr_t tagged)
+{
+  atomic_store_explicit(&chunk->tagged, tagged, memory_order_relaxed);
+}
+
+static bool tagged_is_small(uintptr_t tagged)
+{
+  return (tagged & CHUNK_TYPE_BITMASK) == CHUNK_TYPE_BITMASK;
+}
+
+static size_t tagged_sizeclass(uintptr_t tagged)
+{
+  pony_assert(tagged_is_small(tagged));
+  return (tagged & SMALL_CHUNK_SIZECLASS_BITMASK) >>
+    SMALL_CHUNK_SIZECLASS_SHIFT;
+}
+
+static char* tagged_m(uintptr_t tagged)
+{
+  return (char*)(tagged & CHUNK_M_BITMASK);
+}
+
+// Stores a new tag word, which must keep the address bits, the type bit and,
+// for a small chunk, the size-class bits, because other actors read them.
+// Debug builds assert this.
+static void update_tagged(chunk_t* chunk, uintptr_t tagged)
+{
+  uintptr_t kept = CHUNK_M_BITMASK | CHUNK_TYPE_BITMASK;
+
+  if(tagged_is_small(tagged))
+    kept |= SMALL_CHUNK_SIZECLASS_BITMASK;
+
+  pony_assert(((tagged ^ load_tagged(chunk)) & kept) == 0);
+  (void)kept;
+  store_tagged(chunk, tagged);
+}
+
 static bool get_chunk_is_small_chunk(chunk_t* chunk)
 {
-  return (((uintptr_t)chunk->m & CHUNK_TYPE_BITMASK) == CHUNK_TYPE_BITMASK);
+  return tagged_is_small(load_tagged(chunk));
 }
 
-static void set_chunk_is_small_chunk(chunk_t* chunk)
-{
-  chunk->m = (char*)((uintptr_t)chunk->m | CHUNK_TYPE_BITMASK);
-}
-
-static uint32_t get_large_chunk_slot(chunk_t* chunk)
+static bool get_large_chunk_finaliser(chunk_t* chunk)
 {
   pony_assert(!get_chunk_is_small_chunk(chunk));
-  // `!!` to normalize to 1 or 0
-  return !!(((uintptr_t)chunk->m & LARGE_CHUNK_SLOT_BITMASK) == LARGE_CHUNK_SLOT_BITMASK);
+  return (load_tagged(chunk) & LARGE_CHUNK_FINALISER_BITMASK) != 0;
 }
 
-static void set_large_chunk_slot(chunk_t* chunk, uint32_t slot)
+static void clear_large_chunk_finaliser(chunk_t* chunk)
 {
   pony_assert(!get_chunk_is_small_chunk(chunk));
-  // `!!` to normalize to 1 or 0
-  slot = !!slot;
-  // left shift size to get bits in the right spot for OR'ing into `chunk->m`
-  slot = slot << LARGE_CHUNK_SLOT_BITMASK_SHIFT_AMOUNT;
-  pony_assert(slot == LARGE_CHUNK_SLOT_BITMASK || slot == 0);
-  chunk->m = (char*)(((uintptr_t)chunk->m & ~LARGE_CHUNK_SLOT_BITMASK) | slot);
-}
-
-static uint32_t get_large_chunk_shallow(chunk_t* chunk)
-{
-  pony_assert(!get_chunk_is_small_chunk(chunk));
-  // `!!` to normalize to 1 or 0
-  return (((uintptr_t)chunk->m & LARGE_CHUNK_SHALLOW_BITMASK) == LARGE_CHUNK_SHALLOW_BITMASK);
-}
-
-static void set_large_chunk_shallow(chunk_t* chunk, uint32_t shallow)
-{
-  pony_assert(!get_chunk_is_small_chunk(chunk));
-  // `!!` to normalize to 1 or 0
-  shallow = !!shallow;
-  // left shift size to get bits in the right spot for OR'ing into `chunk->m`
-  shallow = shallow << LARGE_CHUNK_SHALLOW_BITMASK_SHIFT_AMOUNT;
-  pony_assert(shallow == LARGE_CHUNK_SHALLOW_BITMASK || shallow == 0);
-  chunk->m = (char*)(((uintptr_t)chunk->m & ~LARGE_CHUNK_SHALLOW_BITMASK) | shallow);
-}
-
-static uint32_t get_large_chunk_finaliser(chunk_t* chunk)
-{
-  pony_assert(!get_chunk_is_small_chunk(chunk));
-  // `!!` to normalize to 1 or 0
-  return !!(((uintptr_t)chunk->m & LARGE_CHUNK_FINALISER_BITMASK) == LARGE_CHUNK_FINALISER_BITMASK);
-}
-
-static void set_large_chunk_finaliser(chunk_t* chunk, uint32_t finaliser)
-{
-  pony_assert(!get_chunk_is_small_chunk(chunk));
-  // `!!` to normalize to 1 or 0
-  finaliser = !!finaliser;
-  // left shift size to get bits in the right spot for OR'ing into `chunk->m`
-  finaliser = finaliser << LARGE_CHUNK_FINALISER_BITMASK_SHIFT_AMOUNT;
-  pony_assert(finaliser == LARGE_CHUNK_FINALISER_BITMASK || finaliser == 0);
-  chunk->m = (char*)(((uintptr_t)chunk->m & ~LARGE_CHUNK_FINALISER_BITMASK) | finaliser);
+  update_tagged(chunk, load_tagged(chunk) & ~LARGE_CHUNK_FINALISER_BITMASK);
 }
 
 static bool get_small_slot_shared_start(chunk_t* chunk, uint32_t slot)
@@ -267,60 +275,35 @@ static void set_small_slot_shared_start(chunk_t* chunk, uint32_t slot)
   chunk->small.traceable |= slot;
 }
 
-static uint32_t get_large_chunk_shared_start(chunk_t* chunk)
-{
-  pony_assert(!get_chunk_is_small_chunk(chunk));
-  return ((uintptr_t)chunk->m & LARGE_CHUNK_SHARED_START_BITMASK) != 0;
-}
-
-static void set_large_chunk_shared_start(chunk_t* chunk, uint32_t shared)
-{
-  pony_assert(!get_chunk_is_small_chunk(chunk));
-  uintptr_t bit =
-    (uintptr_t)(!!shared) << LARGE_CHUNK_SHARED_START_BITMASK_SHIFT_AMOUNT;
-  chunk->m = (char*)
-    (((uintptr_t)chunk->m & ~LARGE_CHUNK_SHARED_START_BITMASK) | bit);
-}
-
-static size_t get_small_chunk_size(chunk_t* chunk)
-{
-  pony_assert(get_chunk_is_small_chunk(chunk));
-  return ((uintptr_t)chunk->m & SMALL_CHUNK_SIZECLASS_BITMASK) >> SMALL_CHUNK_SIZECLASS_SHIFT;
-}
-
-static void set_small_chunk_size(chunk_t* chunk, size_t size)
-{
-  pony_assert(get_chunk_is_small_chunk(chunk));
-  pony_assert(size < HEAP_SIZECLASSES);
-
-  // left shift size to get bits in the right spot for OR'ing into `chunk->m`
-  size = size << SMALL_CHUNK_SIZECLASS_SHIFT;
-  chunk->m = (char*)(((uintptr_t)chunk->m & ~SMALL_CHUNK_SIZECLASS_BITMASK) | (size & SMALL_CHUNK_SIZECLASS_BITMASK));
-}
-
-static bool get_chunk_needs_clearing(chunk_t* chunk)
-{
-  return (((uintptr_t)chunk->m & CHUNK_NEEDS_TO_BE_CLEARED_BITMASK) == CHUNK_NEEDS_TO_BE_CLEARED_BITMASK);
-}
-
-static void set_chunk_needs_clearing(chunk_t* chunk)
-{
-  chunk->m = (char*)((uintptr_t)chunk->m | CHUNK_NEEDS_TO_BE_CLEARED_BITMASK);
-}
-
-static void unset_chunk_needs_clearing(chunk_t* chunk)
-{
-  chunk->m = (char*)((uintptr_t)chunk->m & ~CHUNK_NEEDS_TO_BE_CLEARED_BITMASK);
-}
-
 static char* get_m(chunk_t* chunk)
 {
-  return (char*)((uintptr_t)chunk->m & CHUNK_M_BITMASK);
+  return tagged_m(load_tagged(chunk));
 }
 
-static void clear_chunk_flags(chunk_t* chunk)
+// Replaces the whole tag word, so no bit from the chunk's earlier use remains.
+// The chunk needs clearing: its marks aren't valid until a collection first
+// marks or sweeps it.
+static void init_small_tagged(chunk_t* chunk, char* m, uint32_t sizeclass)
 {
-  chunk->m = (char*)((uintptr_t)chunk->m & CHUNK_M_BITMASK);
+  pony_assert(((uintptr_t)m & ~CHUNK_M_BITMASK) == 0);
+  pony_assert(sizeclass < HEAP_SIZECLASSES);
+  store_tagged(chunk, (uintptr_t)m | CHUNK_TYPE_BITMASK |
+    (((uintptr_t)sizeclass << SMALL_CHUNK_SIZECLASS_SHIFT) &
+      SMALL_CHUNK_SIZECLASS_BITMASK) |
+    CHUNK_NEEDS_TO_BE_CLEARED_BITMASK);
+}
+
+// Replaces the whole tag word, so no bit from the chunk's earlier use remains.
+// The chunk needs clearing: its marks aren't valid until a collection first
+// marks or sweeps it.
+static void init_large_tagged(chunk_t* chunk, char* m, bool finaliser,
+  bool shared_start)
+{
+  pony_assert(((uintptr_t)m & ~CHUNK_M_BITMASK) == 0);
+  store_tagged(chunk, (uintptr_t)m |
+    (finaliser ? LARGE_CHUNK_FINALISER_BITMASK : 0) |
+    (shared_start ? LARGE_CHUNK_SHARED_START_BITMASK : 0) |
+    CHUNK_NEEDS_TO_BE_CLEARED_BITMASK);
 }
 
 static void large_pagemap(char* m, size_t size, chunk_t* chunk, pony_actor_t* actor)
@@ -328,24 +311,29 @@ static void large_pagemap(char* m, size_t size, chunk_t* chunk, pony_actor_t* ac
   ponyint_pagemap_set_bulk(m, chunk, actor, size);
 }
 
-static void maybe_clear_chunk(chunk_t* chunk)
+// Returns the tag word after any clearing.
+static uintptr_t maybe_clear_chunk(chunk_t* chunk)
 {
-  // handle delayed clearing of the chunk since we don't do it
-  // before starting GC anymore as an optimization
-  if(get_chunk_needs_clearing(chunk))
+  uintptr_t tagged = load_tagged(chunk);
+
+  // A collection clears a chunk when it first marks or sweeps the chunk, so
+  // starting a collection does not walk every chunk.
+  if((tagged & CHUNK_NEEDS_TO_BE_CLEARED_BITMASK) != 0)
   {
-    if(get_chunk_is_small_chunk(chunk))
+    if(tagged_is_small(tagged))
     {
-      chunk->small.slots = sizeclass_empty[get_small_chunk_size(chunk)];
-      chunk->small.shallow = sizeclass_empty[get_small_chunk_size(chunk)];
+      chunk->small.slots = sizeclass_empty[tagged_sizeclass(tagged)];
+      chunk->small.shallow = sizeclass_empty[tagged_sizeclass(tagged)];
+      tagged &= ~CHUNK_NEEDS_TO_BE_CLEARED_BITMASK;
+    } else {
+      tagged = (tagged & ~CHUNK_NEEDS_TO_BE_CLEARED_BITMASK) |
+        LARGE_CHUNK_SLOT_BITMASK | LARGE_CHUNK_SHALLOW_BITMASK;
     }
-    else
-    {
-      set_large_chunk_slot(chunk, 1);
-      set_large_chunk_shallow(chunk, 1);
-    }
-    unset_chunk_needs_clearing(chunk);
+
+    update_tagged(chunk, tagged);
   }
+
+  return tagged;
 }
 
 PONY_EXTERN_C_BEGIN
@@ -357,12 +345,15 @@ PONY_API void ponyint_gc_final_ready(pony_ctx_t* ctx, void* p)
   if(chunk == NULL || owner != ctx->current)
     return;
 
-  if(get_chunk_is_small_chunk(chunk))
+  uintptr_t tagged = load_tagged(chunk);
+
+  if(tagged_is_small(tagged))
   {
-    if(p == EXTERNAL_PTR(p, get_small_chunk_size(chunk)))
+    if(p == EXTERNAL_PTR(p, tagged_sizeclass(tagged)))
       chunk->small.traceable |= chunk->small.finalisers &
-        FIND_SLOT(p, get_m(chunk));
-  } else if(p == get_m(chunk) && get_large_chunk_finaliser(chunk)) {
+        FIND_SLOT(p, tagged_m(tagged));
+  } else if(p == tagged_m(tagged) &&
+    (tagged & LARGE_CHUNK_FINALISER_BITMASK) != 0) {
     chunk->large.traceable = true;
   }
 }
@@ -462,13 +453,13 @@ static void final_small(chunk_t* chunk, uint32_t force_finalisers_mask)
 static void final_large(chunk_t* chunk, uint32_t mark)
 {
   pony_assert(!get_chunk_is_small_chunk(chunk));
-  if(get_large_chunk_finaliser(chunk) == 1)
+  if(get_large_chunk_finaliser(chunk))
   {
     // run finaliser
     char* m = get_m(chunk);
     pony_assert((*(pony_type_t**)m)->final != NULL);
     (*(pony_type_t**)m)->final(m);
-    set_large_chunk_finaliser(chunk, 0);
+    clear_large_chunk_finaliser(chunk);
   }
   (void)mark;
 }
@@ -541,7 +532,7 @@ static size_t sweep_small(chunk_t* chunk, chunk_t** avail, chunk_t** full, chunk
     pony_assert(get_chunk_is_small_chunk(chunk));
     next = chunk->next;
 
-    maybe_clear_chunk(chunk);
+    uintptr_t tagged = maybe_clear_chunk(chunk);
 
     // A deep mark comes from a readable reference to the object itself,
     // which can't exist until every field is defined, or from keeping a
@@ -552,7 +543,7 @@ static size_t sweep_small(chunk_t* chunk, chunk_t** avail, chunk_t** full, chunk
     chunk->small.slots &= chunk->small.shallow;
     chunk->small.traceable = traceable | (shared & ~chunk->small.slots);
 
-    set_chunk_needs_clearing(chunk);
+    update_tagged(chunk, tagged | CHUNK_NEEDS_TO_BE_CLEARED_BITMASK);
 
     if(chunk->small.slots == 0)
     {
@@ -596,7 +587,7 @@ static size_t sweep_small(chunk_t* chunk, chunk_t** avail, chunk_t** full, chunk
       while(empty_slots != 0)
       {
         bit = __pony_ctz(empty_slots);
-        p = get_m(chunk) + (bit << HEAP_MINBITS);
+        p = tagged_m(tagged) + (bit << HEAP_MINBITS);
 
         ASAN_POISON_MEMORY_REGION(p, size);
 
@@ -638,15 +629,19 @@ static chunk_t* sweep_large(chunk_t* chunk, chunk_t* to_destroy_sized_array[], s
     pony_assert(!get_chunk_is_small_chunk(chunk));
     next = chunk->next;
 
-    maybe_clear_chunk(chunk);
+    uintptr_t tagged = maybe_clear_chunk(chunk);
+    bool deep = (tagged & LARGE_CHUNK_SLOT_BITMASK) == 0;
+    bool keep = deep || ((tagged & LARGE_CHUNK_SHALLOW_BITMASK) == 0);
 
-    chunk->large.traceable = get_large_chunk_finaliser(chunk) &&
-      !get_large_chunk_slot(chunk);
-    set_large_chunk_slot(chunk, get_large_chunk_slot(chunk) & get_large_chunk_shallow(chunk));
+    chunk->large.traceable =
+      ((tagged & LARGE_CHUNK_FINALISER_BITMASK) != 0) && deep;
 
-    set_chunk_needs_clearing(chunk);
+    if(keep)
+      tagged &= ~LARGE_CHUNK_SLOT_BITMASK;
 
-    if(get_large_chunk_slot(chunk) == 0)
+    update_tagged(chunk, tagged | CHUNK_NEEDS_TO_BE_CLEARED_BITMASK);
+
+    if(keep)
     {
       chunk->next = list;
       list = chunk;
@@ -802,6 +797,7 @@ static PONY_FORCEINLINE void* heap_alloc_small(pony_actor_t* actor,
     track_finalisers_mask == TRACK_ALL_FINALISERS);
 
   chunk_t* chunk = heap->small_free[sizeclass];
+  char* base;
   void* m;
 
   // If there are none in this size class, get a new one.
@@ -812,7 +808,8 @@ static PONY_FORCEINLINE void* heap_alloc_small(pony_actor_t* actor,
     uint32_t bit = __pony_ctz(slots);
     slots &= ~((uint32_t)1 << bit);
 
-    m = get_m(chunk) + (bit << HEAP_MINBITS);
+    base = get_m(chunk);
+    m = base + (bit << HEAP_MINBITS);
     chunk->small.slots = slots;
 
     // note if a finaliser needs to run or not
@@ -826,36 +823,32 @@ static PONY_FORCEINLINE void* heap_alloc_small(pony_actor_t* actor,
     }
   } else {
     chunk_t* n = NULL;
+    char* block = NULL;
 
     // recycle a mixed chunk if available because it avoids setting the pagemap
     if (NULL != heap->recyclable[HEAP_RECYCLE_MIXED])
     {
       n = heap->recyclable[HEAP_RECYCLE_MIXED];
       heap->recyclable[HEAP_RECYCLE_MIXED] = n->next;
-
-      // reset since it might have been a large chunk in a previous life
-      clear_chunk_flags(n);
+      block = get_m(n);
     }
 
     // If there are none in the recyclable list, get a new one.
     if (NULL == n)
     {
       n = (chunk_t*) POOL_ALLOC(chunk_t);
-      n->m = (char*) POOL_ALLOC(block_t);
-      ponyint_pagemap_set(get_m(n), n, actor);
+      block = (char*) POOL_ALLOC(block_t);
+      ponyint_pagemap_set(block, n, actor);
 
 #if defined(USE_ADDRESS_SANITIZER)
-      ASAN_POISON_MEMORY_REGION(get_m(n), sizeof(block_t));
+      ASAN_POISON_MEMORY_REGION(block, sizeof(block_t));
 #endif
     }
 
-    // we should always have a chunk and m at this point
     pony_assert(n != NULL);
-    pony_assert(n->m != NULL);
+    pony_assert(block != NULL);
 
-    set_chunk_is_small_chunk(n);
-
-    set_small_chunk_size(n, sizeclass);
+    init_small_tagged(n, block, sizeclass);
 
 #ifdef USE_RUNTIMESTATS
     actor->actorstats.heap_mem_used += sizeof(chunk_t);
@@ -872,15 +865,12 @@ static PONY_FORCEINLINE void* heap_alloc_small(pony_actor_t* actor,
     n->small.slots = sizeclass_init[sizeclass];
     n->next = NULL;
 
-    // this is required for the heap garbage collection as it needs to know that
-    // this chunk needs to be cleared
-    set_chunk_needs_clearing(n);
-
     heap->small_free[sizeclass] = n;
     chunk = n;
 
     // Use the first slot.
-    m = get_m(chunk);
+    base = block;
+    m = block;
   }
 
 #ifdef USE_RUNTIMESTATS
@@ -895,7 +885,7 @@ static PONY_FORCEINLINE void* heap_alloc_small(pony_actor_t* actor,
 
   // A struct has no finaliser, so the slot's traceable bit is free.
   if(shared_start)
-    set_small_slot_shared_start(chunk, FIND_SLOT(m, get_m(chunk)));
+    set_small_slot_shared_start(chunk, FIND_SLOT(m, base));
 
   heap->used += SIZECLASS_SIZE(sizeclass);
   return m;
@@ -966,29 +956,30 @@ static PONY_FORCEINLINE void* heap_alloc_large(pony_actor_t* actor,
       chunk = heap->recyclable[recycle_index];
       heap->recyclable[recycle_index] = chunk->next;
 
-      // reset since it might have been a small chunk in a previous life
-      clear_chunk_flags(chunk);
       chunk->large.size = size;
       chunk->next = NULL;
     }
   }
+
+  char* m;
 
   // If there is no suitable one in the recyclable list, get a new one.
   if (NULL == chunk)
   {
     chunk = (chunk_t*) POOL_ALLOC(chunk_t);
     chunk->large.size = size;
-    chunk->m = (char*) ponyint_pool_alloc_size(size);
-    large_pagemap(get_m(chunk), size, chunk, actor);
+    m = (char*) ponyint_pool_alloc_size(size);
+    large_pagemap(m, size, chunk, actor);
 
 #if defined(USE_ADDRESS_SANITIZER)
-    ASAN_POISON_MEMORY_REGION(get_m(chunk), size);
+    ASAN_POISON_MEMORY_REGION(m, size);
 #endif
+  } else {
+    m = get_m(chunk);
   }
 
-  // we should always have a chunk and m of the right size at this point
   pony_assert(chunk != NULL);
-  pony_assert(chunk->m != NULL);
+  pony_assert(m != NULL);
   pony_assert(chunk->large.size == size);
 
 #ifdef USE_RUNTIMESTATS
@@ -999,15 +990,7 @@ static PONY_FORCEINLINE void* heap_alloc_large(pony_actor_t* actor,
   actor->actorstats.heap_alloc_counter++;
   actor->actorstats.heap_num_allocated++;
 #endif
-  set_large_chunk_slot(chunk, 0);
-
-  // this is required for the heap garbage collection as it needs to know that
-  // this chunk needs to be cleared
-  set_chunk_needs_clearing(chunk);
-
-  // note if a finaliser needs to run or not
-  set_large_chunk_finaliser(chunk, (track_finalisers_mask & 1));
-  set_large_chunk_shared_start(chunk, shared_start ? 1 : 0);
+  init_large_tagged(chunk, m, (track_finalisers_mask & 1) != 0, shared_start);
   chunk->large.traceable = false;
   chunk->large.local_index = 0;
 
@@ -1016,10 +999,10 @@ static PONY_FORCEINLINE void* heap_alloc_large(pony_actor_t* actor,
   heap->used += chunk->large.size;
 
 #if defined(USE_ADDRESS_SANITIZER)
-  ASAN_UNPOISON_MEMORY_REGION(get_m(chunk), chunk->large.size);
+  ASAN_UNPOISON_MEMORY_REGION(m, chunk->large.size);
 #endif
 
-  return get_m(chunk);
+  return m;
 }
 
 void* ponyint_heap_alloc_large(pony_actor_t* actor, heap_t* heap, size_t size,
@@ -1050,11 +1033,14 @@ void* ponyint_heap_realloc(pony_actor_t* actor, heap_t* heap, void* p,
   // much to copy from the previous location.
   pony_assert(chunk != NULL);
 
+  // The chunk can belong to another actor, so read only what the comment on
+  // chunk_t lists for other actors.
+  uintptr_t tagged = load_tagged(chunk);
   size_t oldsize;
 
-  if(get_chunk_is_small_chunk(chunk))
+  if(tagged_is_small(tagged))
   {
-    size_t chunk_size = get_small_chunk_size(chunk);
+    size_t chunk_size = tagged_sizeclass(tagged);
     // Previous allocation was a ponyint_heap_alloc_small.
     void* ext = EXTERNAL_PTR(p, chunk_size);
 
@@ -1062,7 +1048,7 @@ void* ponyint_heap_realloc(pony_actor_t* actor, heap_t* heap, void* p,
   } else {
     // Previous allocation was a ponyint_heap_alloc_large.
 
-    oldsize = chunk->large.size - ((uintptr_t)p - (uintptr_t)get_m(chunk));
+    oldsize = chunk->large.size - ((uintptr_t)p - (uintptr_t)tagged_m(tagged));
   }
 
   pony_assert(copy <= size);
@@ -1100,34 +1086,39 @@ void ponyint_heap_startgc(heap_t* heap
 
 uint32_t ponyint_heap_base_slot(chunk_t* chunk, void* p)
 {
-  if(!get_chunk_is_small_chunk(chunk))
-    return p == get_m(chunk) ? 1 : 0;
-  if(p != EXTERNAL_PTR(p, get_small_chunk_size(chunk)))
+  uintptr_t tagged = load_tagged(chunk);
+
+  if(!tagged_is_small(tagged))
+    return p == tagged_m(tagged) ? 1 : 0;
+  if(p != EXTERNAL_PTR(p, tagged_sizeclass(tagged)))
     return 0;
-  return FIND_SLOT(p, get_m(chunk));
+  return FIND_SLOT(p, tagged_m(tagged));
 }
 
 uint32_t* ponyint_heap_local_index(chunk_t* chunk)
 {
-  if(!get_chunk_is_small_chunk(chunk))
+  uintptr_t tagged = load_tagged(chunk);
+
+  if(!tagged_is_small(tagged))
     return &chunk->large.local_index;
   // A pending clear discards the shallow marks, so this word can hold an index.
-  return get_chunk_needs_clearing(chunk) ? &chunk->small.shallow : NULL;
+  return (tagged & CHUNK_NEEDS_TO_BE_CLEARED_BITMASK) != 0 ?
+    &chunk->small.shallow : NULL;
 }
 
 void ponyint_heap_mark_slots(chunk_t* chunk, uint32_t slots, bool shallow)
 {
-  maybe_clear_chunk(chunk);
-  if(get_chunk_is_small_chunk(chunk))
+  uintptr_t tagged = maybe_clear_chunk(chunk);
+  if(tagged_is_small(tagged))
   {
     if(shallow)
       chunk->small.shallow &= ~slots;
     else
       chunk->small.slots &= ~slots;
   } else if(shallow) {
-    set_large_chunk_shallow(chunk, 0);
+    update_tagged(chunk, tagged & ~LARGE_CHUNK_SHALLOW_BITMASK);
   } else {
-    set_large_chunk_slot(chunk, 0);
+    update_tagged(chunk, tagged & ~LARGE_CHUNK_SLOT_BITMASK);
   }
 }
 
@@ -1138,12 +1129,12 @@ void ponyint_heap_mark_slots(chunk_t* chunk, uint32_t slots, bool shallow)
 static PONY_FORCEINLINE heap_mark_t heap_mark_visit(chunk_t* chunk, void* p,
   bool may_be_start_field)
 {
-  maybe_clear_chunk(chunk);
+  uintptr_t tagged = maybe_clear_chunk(chunk);
 
-  if(get_chunk_is_small_chunk(chunk))
+  if(tagged_is_small(tagged))
   {
-    void* ext = EXTERNAL_PTR(p, get_small_chunk_size(chunk));
-    uint32_t slot = FIND_SLOT(ext, get_m(chunk));
+    void* ext = EXTERNAL_PTR(p, tagged_sizeclass(tagged));
+    uint32_t slot = FIND_SLOT(ext, tagged_m(tagged));
 
     // A clear bit is in-use, a set bit is available.
     bool marked = (chunk->small.slots & slot) == 0;
@@ -1172,29 +1163,28 @@ static PONY_FORCEINLINE heap_mark_t heap_mark_visit(chunk_t* chunk, void* p,
     return HEAP_MARK_NEW;
   }
 
-  bool marked = get_large_chunk_slot(chunk) == 0;
+  bool marked = (tagged & LARGE_CHUNK_SLOT_BITMASK) == 0;
+  bool first = (tagged & LARGE_CHUNK_SHALLOW_BITMASK) != 0;
 
-  if(p != get_m(chunk))
+  if(p != tagged_m(tagged))
   {
     if(marked)
       return HEAP_MARK_COVERED;
 
-    bool first = get_large_chunk_shallow(chunk) != 0;
-    set_large_chunk_shallow(chunk, 0);
+    update_tagged(chunk, tagged & ~LARGE_CHUNK_SHALLOW_BITMASK);
     return first ? HEAP_MARK_INTERIOR_FIRST : HEAP_MARK_INTERIOR;
   }
 
   if(marked)
     return HEAP_MARK_MARKED;
 
-  if(may_be_start_field && get_large_chunk_shared_start(chunk))
+  if(may_be_start_field && (tagged & LARGE_CHUNK_SHARED_START_BITMASK) != 0)
   {
-    bool first = get_large_chunk_shallow(chunk) != 0;
-    set_large_chunk_shallow(chunk, 0);
+    update_tagged(chunk, tagged & ~LARGE_CHUNK_SHALLOW_BITMASK);
     return first ? HEAP_MARK_SHARED_START_FIRST : HEAP_MARK_SHARED_START;
   }
 
-  set_large_chunk_slot(chunk, 0);
+  update_tagged(chunk, tagged & ~LARGE_CHUNK_SLOT_BITMASK);
   return HEAP_MARK_NEW;
 }
 
@@ -1219,20 +1209,20 @@ heap_mark_t ponyint_heap_mark_plain(chunk_t* chunk, void* p)
 
 void ponyint_heap_mark_shallow(chunk_t* chunk, void* p)
 {
-  maybe_clear_chunk(chunk);
+  uintptr_t tagged = maybe_clear_chunk(chunk);
 
-  if(get_chunk_is_small_chunk(chunk))
+  if(tagged_is_small(tagged))
   {
     // Calculate the external pointer.
-    void* ext = EXTERNAL_PTR(p, get_small_chunk_size(chunk));
+    void* ext = EXTERNAL_PTR(p, tagged_sizeclass(tagged));
 
     // Shift to account for smallest allocation size.
-    uint32_t slot = FIND_SLOT(ext, get_m(chunk));
+    uint32_t slot = FIND_SLOT(ext, tagged_m(tagged));
 
     // A clear bit is in-use, a set bit is available.
     chunk->small.shallow &= ~slot;
   } else {
-    set_large_chunk_shallow(chunk, 0);
+    update_tagged(chunk, tagged & ~LARGE_CHUNK_SHALLOW_BITMASK);
   }
 }
 
@@ -1376,7 +1366,7 @@ bool ponyint_heap_endgc(heap_t* heap, uint64_t num_actor_references_deleted
   chunk_t** lc_temp = &heap->large;
   while (*lc_temp != NULL)
   {
-    if (get_large_chunk_finaliser(*lc_temp) == 0)
+    if (!get_large_chunk_finaliser(*lc_temp))
     {
       chunk_t* temp = *lc_temp;
       heap->used -= temp->large.size;
@@ -1412,7 +1402,6 @@ bool ponyint_heap_endgc(heap_t* heap, uint64_t num_actor_references_deleted
     else
       chunk_list(destroy_large, heap->recyclable[i], 0);
   }
-
 
   // save any chunks that can be recycled from this GC run
   // sort large chunks by the size of the chunks
@@ -1486,8 +1475,12 @@ bool ponyint_heap_endgc(heap_t* heap, uint64_t num_actor_references_deleted
 
 size_t ponyint_heap_size(chunk_t* chunk)
 {
-  if(get_chunk_is_small_chunk(chunk))
-    return SIZECLASS_SIZE(get_small_chunk_size(chunk));
+  // The chunk can belong to another actor, so read only what the comment on
+  // chunk_t lists for other actors.
+  uintptr_t tagged = load_tagged(chunk);
+
+  if(tagged_is_small(tagged))
+    return SIZECLASS_SIZE(tagged_sizeclass(tagged));
 
   return chunk->large.size;
 }

@@ -296,3 +296,125 @@ TEST(Heap, NextGcSaturatesAtExactlyTwoToThe64)
   ASSERT_EQ(SIZE_MAX, next_gc_after_collection(ldexp(1.0, 54), 1024));
 }
 #endif
+
+namespace
+{
+struct ReuseHeap
+{
+  pony_actor_t* actor;
+  heap_t heap;
+
+  ReuseHeap()
+  {
+#ifdef USE_RUNTIMESTATS
+    actor = (pony_actor_t*)ponyint_pool_alloc_size(1024);
+    memset(actor, 0, 1024);
+#else
+    actor = (pony_actor_t*)0xDEADBEEFDEADBEEF;
+#endif
+    ponyint_heap_init(&heap);
+  }
+
+  ~ReuseHeap()
+  {
+    ponyint_heap_destroy(&heap);
+#ifdef USE_RUNTIMESTATS
+    ponyint_pool_free_size(1024, actor);
+#endif
+  }
+
+  void* alloc(size_t size)
+  {
+    return ponyint_heap_alloc(actor, &heap, size, TRACK_NO_FINALISERS);
+  }
+
+  void start_gc()
+  {
+    ponyint_heap_startgc(&heap
+#ifdef USE_RUNTIMESTATS
+      , actor
+#endif
+      );
+  }
+
+  void end_gc()
+  {
+    ponyint_heap_endgc(&heap, 0
+#ifdef USE_RUNTIMESTATS
+      , actor
+#endif
+      );
+  }
+
+  // A collection that marks nothing, so every allocation is freed.
+  void collect()
+  {
+    start_gc();
+    end_gc();
+  }
+
+  size_t finalisers()
+  {
+    size_t count = 0;
+    ponyint_heap_visit_finalisers(&heap,
+      [](void* arg, void*, bool) { (*(size_t*)arg)++; return true; },
+      &count, NULL);
+    return count;
+  }
+};
+
+size_t sizeclass_size(size_t sizeclass)
+{
+  return (size_t)HEAP_MIN << sizeclass;
+}
+}
+
+// A chunk that held a large allocation and is reused for a small size class
+// reports that size class's size. Small allocation gives out the lowest free
+// slot, which it finds from the tag word's address, so the second slot
+// directly follows the first.
+TEST(Heap, LargeChunkReusedAsSmallHasTheSmallSizeAndAddress)
+{
+  for(size_t sc = 0; sc < HEAP_SIZECLASSES; sc++)
+  {
+    SCOPED_TRACE(sc);
+    ReuseHeap h;
+    void* p = h.alloc(HEAP_RECYCLE_MIXED_SIZE);
+    ASSERT_EQ((size_t)HEAP_RECYCLE_MIXED_SIZE,
+      ponyint_heap_size(ponyint_pagemap_get_chunk(p)));
+    h.collect();
+
+    void* q = h.alloc(sizeclass_size(sc));
+    ASSERT_EQ(p, q);
+    EXPECT_EQ(sizeclass_size(sc),
+      ponyint_heap_size(ponyint_pagemap_get_chunk(q)));
+    EXPECT_EQ(static_cast<void*>((char*)q + sizeclass_size(sc)),
+      h.alloc(sizeclass_size(sc)));
+  }
+}
+
+// A chunk that held a small allocation of any size class and is reused for a
+// large allocation is a fresh large chunk: it reports the large size, has no
+// finaliser, and its first mark is a new mark.
+TEST(Heap, SmallChunkReusedAsLargeIsAFreshLargeChunk)
+{
+  for(size_t sc = 0; sc < HEAP_SIZECLASSES; sc++)
+  {
+    SCOPED_TRACE(sc);
+    ReuseHeap h;
+    void* p = h.alloc(sizeclass_size(sc));
+    ASSERT_EQ(sizeclass_size(sc),
+      ponyint_heap_size(ponyint_pagemap_get_chunk(p)));
+    h.collect();
+
+    void* q = h.alloc(HEAP_RECYCLE_MIXED_SIZE);
+    ASSERT_EQ(p, q);
+    chunk_t* chunk = ponyint_pagemap_get_chunk(q);
+    EXPECT_EQ((size_t)HEAP_RECYCLE_MIXED_SIZE, ponyint_heap_size(chunk));
+    EXPECT_EQ((size_t)0, h.finalisers());
+
+    h.start_gc();
+    EXPECT_EQ(HEAP_MARK_NEW, ponyint_heap_mark_plain(chunk, q));
+    h.end_gc();
+  }
+}
