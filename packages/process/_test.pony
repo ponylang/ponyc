@@ -2465,7 +2465,7 @@ actor \nodoc\ _SignalChildProbe
   let _handler: SignalHandler
   let _signum: I32
   let _previous: Pointer[None]
-  let _expected: ProcessExitStatus
+  let _dies: Bool
   var _monitor: (ProcessMonitor | None) = None
   var _started: Bool = false
   var _abandoned: Bool = false
@@ -2480,10 +2480,10 @@ actor \nodoc\ _SignalChildProbe
     _auth = SignalAuth(h.env.root)
     _signum = sig().i32()
     _previous = @signal(_signum, disposition())
-    _expected =
+    _dies =
       match \exhaustive\ disposition
-      | _SigDfl => Signaled(sig())
-      | _SigIgn => Exited(0)
+      | _SigDfl => true
+      | _SigIgn => false
       end
     _handler = SignalHandler(_auth, _SignalChildNotify(this), sig)
     _handler.raise(_auth)
@@ -2516,14 +2516,20 @@ actor \nodoc\ _SignalChildProbe
     _output = _output + data
 
   be child_done(status: ProcessExitStatus) =>
-    _h.assert_eq[ProcessExitStatus](_expected, status)
-    let survived = _output.contains("survived")
-    let expect_survived =
-      match \exhaustive\ _expected
-      | let _: Exited => true
-      | let _: Signaled => false
-      end
-    _h.assert_eq[Bool](expect_survived, survived, "child output")
+    if _dies then
+      // Some shells, such as OpenBSD's ksh, catch the fatal signal and exit
+      // with 128 plus its number instead of dying from it.
+      let signum = _signum.u32()
+      let died =
+        match \exhaustive\ status
+        | let s: Signaled => s.signal() == signum
+        | let e: Exited => e.exit_code() == (128 + signum.i32())
+        end
+      _h.assert_true(died, "child ended with " + status.string())
+    else
+      _h.assert_eq[ProcessExitStatus](Exited(0), status)
+    end
+    _h.assert_eq[Bool](not _dies, _output.contains("survived"), "child output")
     _handler.dispose(_auth)
 
   be registration_failed(reason: SignalRegistrationError) =>
