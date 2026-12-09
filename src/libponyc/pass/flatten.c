@@ -13,7 +13,9 @@
 // position of `type` that gives a value's or a type argument's capability, or
 // NULL if there is none. Nested aliases are unfolded. A nominal type's type
 // arguments are types of their own, so they aren't searched.
-static const char* converted_typeparam_name(ast_t* type)
+//
+// The result for an alias reference depends only on the reference.
+static const char* converted_walk(ast_t* type, alias_memo_t* memo)
 {
   // PASS_TYPEALIAS_RECURSION rejects alias-only cycles, so this ends.
   switch(ast_id(type))
@@ -30,13 +32,19 @@ static const char* converted_typeparam_name(ast_t* type)
       if(!type_has_typeparamref(ast_childidx(type, 1)))
         return NULL;
 
+      const void* known;
+
+      if(alias_memo_get(memo, type, &known))
+        return (const char*)known;
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return NULL;
 
-      const char* name = converted_typeparam_name(unfolded);
+      const char* name = converted_walk(unfolded, memo);
       ast_free_unattached(unfolded);
+      alias_memo_put(memo, type, name);
       return name;
     }
 
@@ -46,13 +54,21 @@ static const char* converted_typeparam_name(ast_t* type)
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    const char* name = converted_typeparam_name(child);
+    const char* name = converted_walk(child, memo);
 
     if(name != NULL)
       return name;
   }
 
   return NULL;
+}
+
+static const char* converted_typeparam_name(ast_t* type)
+{
+  alias_memo_t* memo = alias_memo_create();
+  const char* name = converted_walk(type, memo);
+  alias_memo_free(memo);
+  return name;
 }
 
 static void flatten_typeexpr_element(ast_t* type, ast_t* elem, token_id id)
@@ -111,7 +127,7 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
 // the constraint, as a union or intersection member, or behind a type alias.
 // The syntax pass rejects one written in a constraint, but can't see one that
 // arrives through a type alias.
-static bool constraint_contains(ast_t* type, token_id id)
+static bool contains_walk(ast_t* type, token_id id, alias_memo_t* memo)
 {
   if(ast_id(type) == id)
     return true;
@@ -130,7 +146,7 @@ static bool constraint_contains(ast_t* type, token_id id)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(constraint_contains(child, id))
+        if(contains_walk(child, id, memo))
           return true;
       }
 
@@ -139,13 +155,20 @@ static bool constraint_contains(ast_t* type, token_id id)
 
     case TK_TYPEALIASREF:
     {
+      // The result for an alias reference depends only on the reference.
+      const void* known;
+
+      if(alias_memo_get(memo, type, &known))
+        return known != NULL;
+
       ast_t* unfolded = typealias_unfold(type);
+      bool r = (unfolded != NULL) && contains_walk(unfolded, id, memo);
 
-      if(unfolded == NULL)
-        return false;
+      if(unfolded != NULL)
+        ast_free_unattached(unfolded);
 
-      bool r = constraint_contains(unfolded, id);
-      ast_free_unattached(unfolded);
+      // Any non-NULL result means true.
+      alias_memo_put(memo, type, r ? type : NULL);
       return r;
     }
 
@@ -153,6 +176,14 @@ static bool constraint_contains(ast_t* type, token_id id)
   }
 
   return false;
+}
+
+static bool constraint_contains(ast_t* type, token_id id)
+{
+  alias_memo_t* memo = alias_memo_create();
+  bool r = contains_walk(type, id, memo);
+  alias_memo_free(memo);
+  return r;
 }
 
 // Resolve a type parameter to the constraint we should walk, collapsing bare
@@ -174,7 +205,8 @@ static ast_t* effective_constraint(ast_t* def)
 // Walk a type's structure looking for a reference back to 'root' — the type
 // parameter whose constraint we are validating. Descent passes through the
 // structural positions that the subtype checker inlines a constraint into
-// (union/intersection/tuple members, arrow RHS, alias unfolds) but STOPS at
+// (union/intersection/tuple members, arrow RHS, and the type arguments that
+// an alias uses in those positions) but STOPS at
 // TK_NOMINAL: a reference reached behind a constructor (F-bounded
 // polymorphism, e.g. `A: Comparable[A]`) is productive and terminates in the
 // subtype checker via its nominal cycle guard, so it stays legal.
@@ -242,20 +274,30 @@ static bool constraint_reaches_root(ast_t* root, ast_t* type,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      // An alias body names only the alias's own type parameters, so the
+      // expansion reaches root only through a type argument that the alias
+      // uses outside a nominal type's type arguments or the left side of an
+      // arrow: the positions this function stops at. Unfolding instead would
+      // reach each nested alias once for every path to it.
+      ast_t* def = (ast_t*)ast_data(type);
+      const int stops = ALIAS_PATH_NOMINAL | ALIAS_PATH_ARROW_LEFT;
+      size_t i = 0;
 
-      if(unfolded == NULL)
-        return false;
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if((alias_paths_without(typealias_param_paths(def, i), stops) != 0) &&
+          constraint_reaches_root(root, arg, visited))
+          return true;
+      }
 
-      bool r = constraint_reaches_root(root, unfolded, visited);
-      ast_free_unattached(unfolded);
-      return r;
+      return false;
     }
 
     case TK_ARROW:
-      // Arrows are rejected as constraints in the syntax pass, so a directly
-      // written arrow constraint never reaches here; this is only reachable
-      // when an alias unfolds to an arrow. Walk the RHS for completeness.
+      // The syntax pass rejects an arrow written as a constraint, so an arrow
+      // reaches here only inside a type alias's type argument. Walk the
+      // right side.
       return constraint_reaches_root(root, ast_childidx(type, 1), visited);
 
     default:

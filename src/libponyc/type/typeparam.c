@@ -33,8 +33,8 @@ static token_id cap_union_constraint(token_id a, token_id b)
   //   #alias = ref | val | box | tag     (a superset of #read and #share)
   //   #any   = everything
   // The result falls through to #any when no narrower set contains both. The
-  // function is called via a left-fold by cap_from_constraint, so the table
-  // must handle the result of a previous union as the `a` argument.
+  // function is applied as a left fold over a union's members, so the table
+  // must handle a previous union's result as `a`.
   switch(a)
   {
     case TK_ISO:
@@ -403,7 +403,7 @@ static token_id cap_isect_constraint(token_id a, token_id b)
   return TK_NONE;
 }
 
-static token_id cap_from_constraint(ast_t* type)
+static token_id cap_from_constraint_walk(ast_t* type, alias_memo_t* memo)
 {
   if(type == NULL)
     return TK_CAP_ANY;
@@ -413,12 +413,12 @@ static token_id cap_from_constraint(ast_t* type)
     case TK_UNIONTYPE:
     {
       ast_t* child = ast_child(type);
-      token_id cap = cap_from_constraint(child);
+      token_id cap = cap_from_constraint_walk(child, memo);
       child = ast_sibling(child);
 
       while(child != NULL)
       {
-        cap = cap_union_constraint(cap, cap_from_constraint(child));
+        cap = cap_union_constraint(cap, cap_from_constraint_walk(child, memo));
         child = ast_sibling(child);
       }
 
@@ -428,12 +428,12 @@ static token_id cap_from_constraint(ast_t* type)
     case TK_ISECTTYPE:
     {
       ast_t* child = ast_child(type);
-      token_id cap = cap_from_constraint(child);
+      token_id cap = cap_from_constraint_walk(child, memo);
       child = ast_sibling(child);
 
       while(child != NULL)
       {
-        cap = cap_isect_constraint(cap, cap_from_constraint(child));
+        cap = cap_isect_constraint(cap, cap_from_constraint_walk(child, memo));
         child = ast_sibling(child);
       }
 
@@ -446,13 +446,22 @@ static token_id cap_from_constraint(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
+      // The result for an alias reference depends only on the reference.
+      const void* known;
+
+      if(alias_memo_get(memo, type, &known))
+        return (token_id)(uintptr_t)known;
+
       ast_t* unfolded = typealias_unfold(type);
+      token_id result = TK_NONE;
 
-      if(unfolded == NULL)
-        return TK_NONE;
+      if(unfolded != NULL)
+      {
+        result = cap_from_constraint_walk(unfolded, memo);
+        ast_free_unattached(unfolded);
+      }
 
-      token_id result = cap_from_constraint(unfolded);
-      ast_free_unattached(unfolded);
+      alias_memo_put(memo, type, (const void*)(uintptr_t)result);
       return result;
     }
 
@@ -467,6 +476,14 @@ static token_id cap_from_constraint(ast_t* type)
   // Tuples and arrows can't be used as constraints.
   pony_assert(0);
   return TK_NONE;
+}
+
+static token_id cap_from_constraint(ast_t* type)
+{
+  alias_memo_t* memo = alias_memo_create();
+  token_id cap = cap_from_constraint_walk(type, memo);
+  alias_memo_free(memo);
+  return cap;
 }
 
 // Whether every capability `cap` can stand for is one `set` can stand for.

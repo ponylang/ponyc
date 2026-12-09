@@ -6,15 +6,18 @@
 #include "../ast/source.h"
 #include "../ast/token.h"
 #include "../pkg/program.h"
+#include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdio.h>
 #include <string.h>
 
-// typealias_cap_typeparam_name must visit every position this writes a
-// capability to. If it misses one, the flatten pass accepts a capability set
-// on an alias to a type parameter, which can't be recorded as a change.
+// typealias_cap_typeparam_name must reach every position this writes a
+// capability to, directly and through the `blocking` path kinds it reads for
+// nested alias references. If it misses one, the flatten pass accepts a
+// capability set on an alias to a type parameter, which can't be recorded as
+// a change.
 static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
   ast_t* pos)
 {
@@ -171,6 +174,12 @@ static bool same_tree(ast_t* a, ast_t* b)
     case TK_TYPEALIASREF:
     case TK_TYPEPARAMREF:
       if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    case TK_CAPENTRY:
+      // A recorded capability change keeps its value in the node itself.
+      if(!cap_entry_same(a, b))
         return false;
       break;
 
@@ -554,6 +563,105 @@ ast_t* typealias_unrename(ast_t* typealiasref)
   return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
 }
 
+// A hash of the parts of a type that same_tree compares.
+static size_t tree_hash(ast_t* ast)
+{
+  size_t h = ponyint_hash_size((size_t)ast_id(ast));
+
+  switch(ast_id(ast))
+  {
+    case TK_ID:
+      h ^= ponyint_hash_ptr(ast_name(ast));
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      h ^= ponyint_hash_ptr(ast_data(ast));
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+    h = (h * 31) + tree_hash(c);
+
+  return h;
+}
+
+typedef struct alias_memo_entry_t
+{
+  ast_t* ref;
+  size_t hash;
+  const void* result;
+} alias_memo_entry_t;
+
+static size_t memo_entry_hash(alias_memo_entry_t* e)
+{
+  return e->hash;
+}
+
+static bool memo_entry_cmp(alias_memo_entry_t* a, alias_memo_entry_t* b)
+{
+  return (a->hash == b->hash) && same_tree(a->ref, b->ref);
+}
+
+static void memo_entry_free(alias_memo_entry_t* e)
+{
+  ast_free(e->ref);
+  POOL_FREE(alias_memo_entry_t, e);
+}
+
+DECLARE_HASHMAP(alias_memo_map, alias_memo_map_t, alias_memo_entry_t);
+DEFINE_HASHMAP(alias_memo_map, alias_memo_map_t, alias_memo_entry_t,
+  memo_entry_hash, memo_entry_cmp, memo_entry_free);
+
+struct alias_memo_t
+{
+  alias_memo_map_t map;
+};
+
+alias_memo_t* alias_memo_create()
+{
+  alias_memo_t* memo = POOL_ALLOC(alias_memo_t);
+  alias_memo_map_init(&memo->map, 8);
+  return memo;
+}
+
+bool alias_memo_get(alias_memo_t* memo, ast_t* typealiasref,
+  const void** result)
+{
+  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  alias_memo_entry_t key;
+  key.ref = typealiasref;
+  key.hash = tree_hash(typealiasref);
+  size_t index = HASHMAP_UNKNOWN;
+  alias_memo_entry_t* e = alias_memo_map_get(&memo->map, &key, &index);
+
+  if(e == NULL)
+    return false;
+
+  *result = e->result;
+  return true;
+}
+
+void alias_memo_put(alias_memo_t* memo, ast_t* typealiasref,
+  const void* result)
+{
+  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  alias_memo_entry_t* e = POOL_ALLOC(alias_memo_entry_t);
+  e->ref = ast_dup(typealiasref);
+  e->hash = tree_hash(typealiasref);
+  e->result = result;
+  alias_memo_map_put(&memo->map, e);
+}
+
+void alias_memo_free(alias_memo_t* memo)
+{
+  alias_memo_map_destroy(&memo->map);
+  POOL_FREE(alias_memo_t, memo);
+}
+
 bool typealias_unfolding(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
@@ -589,19 +697,30 @@ const char* typealias_cap_typeparam_name(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      // An alias body names only the alias's own type parameters, so the
-      // unfolded type has a type parameter only if a type argument does.
-      if(!type_has_typeparamref(ast_childidx(type, 1)))
-        return NULL;
+      // An alias body names only the alias's own type parameters, so a
+      // capability reaches a type parameter only inside a type argument
+      // that the alias uses where the capability applies: not inside a
+      // nominal type's type arguments, a tuple, or the left side of an
+      // arrow, the positions apply_cap_to_type stops at. Unfolding instead
+      // would reach each nested alias once for every path to it.
+      ast_t* def = (ast_t*)ast_data(type);
+      const int blocking = ALIAS_PATH_NOMINAL | ALIAS_PATH_TUPLE |
+        ALIAS_PATH_ARROW_LEFT;
+      size_t i = 0;
 
-      ast_t* unfolded = typealias_unfold(type);
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if(alias_paths_without(typealias_param_paths(def, i), blocking) == 0)
+          continue;
 
-      if(unfolded == NULL)
-        return NULL;
+        const char* name = typealias_cap_typeparam_name(arg);
 
-      const char* name = typealias_cap_typeparam_name(unfolded);
-      ast_free_unattached(unfolded);
-      return name;
+        if(name != NULL)
+          return name;
+      }
+
+      return NULL;
     }
 
     default: {}
