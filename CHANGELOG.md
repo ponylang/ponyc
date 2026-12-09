@@ -230,6 +230,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix crashes on a type parameter default that names its own type ([PR #7444](https://github.com/ponylang/ponyc/pull/7444))
 - Fix the recursive type alias check ([PR #7451](https://github.com/ponylang/ponyc/pull/7451))
 - Fix exponential compile time for a type parameter constrained by a nested generic type alias ([PR #7458](https://github.com/ponylang/ponyc/pull/7458))
+- Fix a crash when a `try ... then` without `else` is used as a value ([PR #7461](https://github.com/ponylang/ponyc/pull/7461))
 
 ### Added
 
