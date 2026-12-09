@@ -1286,6 +1286,15 @@ Reading a field adapts the field's capability through the origin's capability an
 - **Whole-type operations**: Aliasing (`!`), consuming (`^`), recovering, chaining (`.>`), and sendability checks (see [A type is sendable when its capability prevents data races across actors](#a-type-is-sendable-when-its-capability-prevents-data-races-across-actors)) apply to the adapted capability `(L->R)` as a whole, never to `R` alone.
 - **Generic viewpoints**: Subtyping and sendability for a generic viewpoint (`this->` or a constrained type parameter) hold if and only if they hold for every concrete capability that viewpoint can take.
 - **Field writes**: Writing to a field requires an unaliased mutable origin (`iso`, `trn`, or `ref`). Pony checks the right-hand side against the field's unadapted type. Either the aliased right-hand side or the unadapted field type must be safe to write into the origin: sendable for `iso`, sendable or `trn` for `trn`, and any capability for `ref`.
+- **Destructive field reads**: A field assignment (`origin.f = rhs`) returns the field's previous value using extracting viewpoint adaptation, not by consuming the non-extracting read type. When `origin` is non-ephemeral `iso` or `trn`, other fields of `origin` can still alias the previous value of `origin.f`. For those origins, Pony adapts `iso` with `trn` to `val`, `iso` with `ref` to `tag`, `trn` with `trn` to `val`, and `trn` with `ref` to `box`. For concrete mutable origins and fields, destructive field reads map capabilities as follows:
+
+| Origin \ Field | `iso` | `trn` | `ref` | `val` | `box` | `tag` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `iso^` | `iso^` | `iso^` | `iso^` | `val` | `val` | `tag` |
+| `iso` | `iso^` | `val` | `tag` | `val` | `tag` | `tag` |
+| `trn^` | `iso^` | `trn^` | `trn^` | `val` | `val` | `tag` |
+| `trn` | `iso^` | `val` | `box` | `val` | `box` | `tag` |
+| `ref` | `iso^` | `trn^` | `ref` | `val` | `box` | `tag` |
 
 In the example below, `read_s()` adapts `String ref` to `String val` on `Boxed val`, and writing `recover iso String end` into `i.s` is safe for `iso`:
 
