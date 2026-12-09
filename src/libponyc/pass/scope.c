@@ -458,29 +458,61 @@ static bool names_package(ast_t* nominal)
   return ast_id(ast_child(nominal)) != TK_NONE;
 }
 
-static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
-  ast_t* supertype, ast_t* scope)
+// `what` is "condition" or "guard".
+static void not_a_typeparam(pass_opt_t* opt, ast_t* subtype, const char* what)
 {
-  if((ast_id(subtype) != TK_NOMINAL) || names_package(subtype))
+  ast_error(opt->check.errors, subtype, "the subtype in an iftype %s must be a "
+    "type parameter or a tuple of type parameters", what);
+}
+
+// Whether `sub`, a nominal subject, is an element of a tuple subject that
+// names the same type in an earlier element. The earlier elements are all type
+// parameters' names, as the tuple loops stop at the first element that isn't.
+static bool repeats_earlier_subject(ast_t* sub, const char* name)
+{
+  ast_t* tuple = ast_parent(sub);
+
+  if((tuple == NULL) || (ast_id(tuple) != TK_TUPLETYPE))
+    return false;
+
+  for(ast_t* prev = ast_child(tuple); prev != sub; prev = ast_sibling(prev))
   {
-    ast_error(opt->check.errors, subtype, "the subtype in an iftype condition "
-      "must be a type parameter or a tuple of type parameters");
+    if(ast_name(ast_childidx(prev, 1)) == name)
+      return true;
+  }
+
+  return false;
+}
+
+// The type parameter that `sub`, a subject in an iftype condition or guard
+// in `scope`, names, or NULL if it doesn't name one. Type parameters are
+// scoped before any condition or guard that names them, so a name that doesn't
+// resolve here, such as a builtin type, isn't a type parameter.
+static ast_t* subject_typeparam(ast_t* scope, ast_t* sub)
+{
+  if((ast_id(sub) != TK_NOMINAL) || names_package(sub))
+    return NULL;
+
+  ast_t* def = ast_get(scope, ast_name(ast_childidx(sub, 1)), NULL);
+  return ((def != NULL) && (ast_id(def) == TK_TYPEPARAM)) ? def : NULL;
+}
+
+static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
+  ast_t* supertype, ast_t* scope, const char* what)
+{
+  ast_t* def = subject_typeparam(scope, subtype);
+  if(def == NULL)
+  {
+    not_a_typeparam(opt, subtype, what);
     return NULL;
   }
 
   const char* name = ast_name(ast_childidx(subtype, 1));
-  ast_t* def = ast_get(scope, name, NULL);
-  if(def == NULL)
-  {
-    ast_error(opt->check.errors, ast_child(subtype),
-      "can't find definition of '%s'", name);
-    return NULL;
-  }
 
-  if(ast_id(def) != TK_TYPEPARAM)
+  if(repeats_earlier_subject(subtype, name))
   {
-    ast_error(opt->check.errors, subtype, "the subtype in an iftype condition "
-      "must be a type parameter or a tuple of type parameters");
+    ast_error(opt->check.errors, subtype, "the subtype in an iftype %s names "
+      "the type parameter '%s' more than once", what, name);
     return NULL;
   }
 
@@ -582,7 +614,8 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
   {
     case TK_NOMINAL:
     {
-      ast_t* typeparam = make_iftype_typeparam(opt, subtype, supertype, ast);
+      ast_t* typeparam = make_iftype_typeparam(opt, subtype, supertype, ast,
+        "condition");
       if(typeparam == NULL)
       {
         ast_free_unattached(typeparams);
@@ -625,7 +658,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
       while(sub_child != NULL)
       {
         ast_t* typeparam = make_iftype_typeparam(opt, sub_child, super_child,
-          ast);
+          ast, "condition");
         if(typeparam == NULL)
         {
           free_iftype_typeparams(ast, typeparams);
@@ -648,8 +681,7 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
     }
 
     default:
-      ast_error(opt->check.errors, subtype, "the subtype in an iftype "
-        "condition must be a type parameter or a tuple of type parameters");
+      not_a_typeparam(opt, subtype, "condition");
       ast_free_unattached(typeparams);
       return AST_ERROR;
   }
@@ -761,7 +793,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
     case TK_NOMINAL:
     {
       ast_t* typeparam = make_iftype_typeparam(opt, subtype, supertype,
-        method);
+        method, "guard");
       if(typeparam == NULL)
       {
         ast_free_unattached(typeparams);
@@ -802,7 +834,7 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
       while(sub_child != NULL)
       {
         ast_t* typeparam = make_iftype_typeparam(opt, sub_child, super_child,
-          method);
+          method, "guard");
         if(typeparam == NULL)
         {
           store_guard_typeparams(typeparam_store, typeparams);
@@ -825,14 +857,27 @@ static ast_result_t scope_iftype_guard(pass_opt_t* opt, ast_t* ast)
     }
 
     default:
-      ast_error(opt->check.errors, subtype, "the subtype in an iftype guard "
-        "must be a type parameter or a tuple of type parameters");
+      not_a_typeparam(opt, subtype, "guard");
       ast_free_unattached(typeparams);
       return AST_ERROR;
   }
 
   store_guard_typeparams(typeparam_store, typeparams);
   return AST_OK;
+}
+
+// Whether `sub`, the subject of a branch of an `or` guard on `method`, is a
+// single type parameter in scope, as every branch narrows the same one.
+// Reports an error if it isn't.
+static bool or_guard_subject_ok(pass_opt_t* opt, ast_t* method, ast_t* sub)
+{
+  if(subject_typeparam(method, sub) != NULL)
+    return true;
+
+  ast_error(opt->check.errors, sub,
+    "the subtype in each branch of an iftype 'or' guard must be a single "
+    "type parameter");
+  return false;
 }
 
 static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
@@ -863,30 +908,10 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
     return AST_OK;
   }
 
-  if((ast_id(first_sub) != TK_NOMINAL) || names_package(first_sub))
-  {
-    ast_error(opt->check.errors, first_sub,
-      "the subtype in an iftype guard must be a type parameter "
-      "or a tuple of type parameters");
+  if(!or_guard_subject_ok(opt, method, first_sub))
     return AST_ERROR;
-  }
 
   const char* name = ast_name(ast_childidx(first_sub, 1));
-  ast_t* def = ast_get(method, name, NULL);
-  if(def == NULL)
-  {
-    ast_error(opt->check.errors, first_sub,
-      "can't find definition of '%s'", name);
-    return AST_ERROR;
-  }
-
-  if(ast_id(def) != TK_TYPEPARAM)
-  {
-    ast_error(opt->check.errors, first_sub,
-      "the subtype in an iftype guard must be a type parameter "
-      "or a tuple of type parameters");
-    return AST_ERROR;
-  }
 
   // Build union of supertypes from all branches. All branches must constrain
   // the same type parameter.
@@ -899,11 +924,8 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
     ast_t* o_sub = ast_child(other);
     ast_t* o_super = ast_childidx(other, 1);
 
-    if((ast_id(o_sub) != TK_NOMINAL) || names_package(o_sub))
+    if(!or_guard_subject_ok(opt, method, o_sub))
     {
-      ast_error(opt->check.errors, o_sub,
-        "the subtype in an iftype guard must be a type parameter "
-        "or a tuple of type parameters");
       ast_free_unattached(union_super);
       return AST_ERROR;
     }
@@ -929,7 +951,8 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
     other = ast_sibling(other);
   }
 
-  ast_t* typeparam = make_iftype_typeparam(opt, first_sub, union_super, method);
+  ast_t* typeparam = make_iftype_typeparam(opt, first_sub, union_super, method,
+    "guard");
   ast_free_unattached(union_super);
 
   if(typeparam == NULL)

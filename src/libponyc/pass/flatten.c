@@ -637,6 +637,7 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
       // from it, so it is checked there.
       ast_t* constraint = options->check.frame->constraint;
       bool in_iftype = options->check.frame->iftype_constraint != NULL;
+      bool in_guard = false;
 
       if((constraint != NULL) && !in_iftype)
       {
@@ -646,7 +647,10 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
           break;
 
         if((owner != NULL) && (ast_id(owner) == TK_IFTYPEGUARD))
+        {
           in_iftype = true;
+          in_guard = true;
+        }
       }
 
       // An alias body names only the alias's own type parameters, so in a
@@ -697,7 +701,7 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
             if(in_iftype)
               ast_error(options->check.errors, at,
                 "can't specify a capability for an alias to a type parameter "
-                "in an iftype condition");
+                "in an iftype %s", in_guard ? "guard" : "condition");
             else
               ast_error(options->check.errors, at,
                 "can't specify a capability for an alias to a type parameter "
