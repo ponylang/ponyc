@@ -3,6 +3,7 @@
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
 #include "../pkg/package.h"
+#include "../type/typealias.h"
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
@@ -18,41 +19,25 @@ struct alias_node_t
 {
   ast_t* def;             // TK_TYPE definition
 
-  // Adjacency in the alias-reference graph: every alias referenced
-  // anywhere in 'def's body, excluding type-parameter constraints (D4)
-  // and TK_ARROW LHS positions (D5).
+  // Adjacency in the alias-reference graph: every alias that 'def's body
+  // refers to, with every alias in the body expanded (collect_edges). A
+  // reference in a type argument that the referenced alias doesn't use is
+  // not an edge.
   alias_node_t** all_edges;
   size_t all_edge_count;
   size_t all_edge_cap;
 
-  // Subset of all_edges where the reference is reached through a
-  // constructor (TK_NOMINAL typearg). Such edges are "productive" —
-  // values can be built at finite depth by building the constructor's
-  // other components first, with the recursive reference living
-  // behind the heap pointer. Edges through union/intersection
-  // members, top-level (the alias body itself), or tuple elements
-  // are non-constructive: those positions inline the recursive
-  // reference into the alias's own layout, so no finite layout
-  // exists.
-  //
-  // The two subsets are not mutually exclusive: a target can appear
-  // in both if the source body references it once at a non-
-  // constructive position and once inside a TK_NOMINAL typearg
-  // (e.g., `type X is (X | None | Array[X])` — bare X in union plus
-  // X inside Array). The base-case check in check_base_cases rejects
-  // any cycle whose edge appears in non_constructive_edges, even if
-  // the same edge is also in constructive_edges; the bare arm makes
-  // the cycle unsoundly recursive regardless of the productive arm.
+  // The edges with a path from the body to the reference that crosses a
+  // class's type argument: the referenced value lives behind a pointer, so
+  // recursion through this edge has a finite layout.
   alias_node_t** constructive_edges;
   size_t constructive_edge_count;
   size_t constructive_edge_cap;
 
-  // Subset of all_edges where the reference is reached through a
-  // non-constructive position (top-level, union/intersection/tuple
-  // member, or arrow RHS without a wrapping nominal). The presence
-  // of any intra-SCC entry here means the cycle is not productive,
-  // because the bare arm lets the recursion be taken without
-  // adding structure.
+  // The edges with a path that crosses no class's type argument (see
+  // collect_edges). An edge can be in both lists, as in
+  // `type X is (X | None | Array[X])`. check_groups rejects a cycle made only
+  // of edges from this list.
   alias_node_t** non_constructive_edges;
   size_t non_constructive_edge_count;
   size_t non_constructive_edge_cap;
@@ -64,10 +49,10 @@ struct alias_node_t
   ssize_t scc_id;
 
   // Position within the per-SCC member array (groups[scc_id] in
-  // check_base_cases). Populated in the grouping loop, used by the
-  // intra-SCC inner scans in check_base_cases and find_cycle_path
+  // check_groups). Populated in the grouping loop, used by the
+  // intra-SCC inner scans in check_groups and find_cycle_path
   // to look up a target's index without an O(scc_size) search per
-  // edge. Valid only after check_base_cases's grouping loop runs;
+  // edge. Valid only after check_groups's grouping loop runs;
   // initialized to SIZE_MAX so a pre-grouping read trips the
   // `target_idx < scc_size` assertion at every consumer (and in
   // release builds, indexes wildly out of bounds rather than
@@ -222,267 +207,115 @@ static void add_edge(alias_node_t*** edges, size_t* count, size_t* cap,
 }
 
 
-// Walk a type body collecting every TK_TYPEALIASREF reference and
-// classifying each by whether it's reached through a constructor that
-// breaks the recursion at a heap pointer. Such a constructor exists
-// only at TK_NOMINAL — class instances live behind a pointer, so
-// recursion through a class's typeargs has a finite layout regardless
-// of what's inside the typeargs.
-//
-// The 'constructive' flag is true once we're inside any TK_NOMINAL's
-// typeargs and stays true through any compound shape (TK_UNIONTYPE,
-// TK_ISECTTYPE, TK_TUPLETYPE, TK_ARROW) that wraps the reference.
-// That's correct under the layout argument: once a nominal has
-// introduced the heap break, additional inline-shaped wrapping
-// inside the typeargs doesn't reintroduce inline self-reference.
-//
-// Outside any nominal, the flag is false — the alias body itself
-// starts non-constructive, and compound shapes (union, intersection,
-// tuple, arrow) don't introduce a constructor.
-//
-// Tuples specifically are inline value types: a top-level tuple body
-// inlines its elements into the alias's own layout, so a tuple-
-// element reference to the containing alias would require the
-// alias's layout to inline itself transitively, which has no finite
-// size. That's why a tuple at the body root makes its children
-// non-constructive.
-//
-// Skipped entirely (D4, D5): type-parameter constraints and the LHS of
-// TK_ARROW. D5 is enforced inside this walker (the TK_ARROW case only
-// recurses into the RHS). D4 is enforced at the call site: collect_edges
-// must be invoked on alias_body(def), which strips the typeparams. If
-// you ever call this on a wider subtree of the def, D4 will silently
-// break.
-//
-// Both 'all_edges' and 'constructive_edges' get the reference; only
-// 'constructive_edges' depends on the position.
-//
-// Body lookup helper. Forward-declared; defined at the bottom of the
-// file with the other small accessors.
-static ast_t* alias_body(ast_t* def);
-
-// Visited-defs set for alias-body traversals (base-case scanning,
-// typeparam-use analysis). Bounds the walk: each alias is followed at
-// most once per top-level scan. Heap-backed via the pool allocator;
-// growth correctly updates the caller's view because the struct is
-// passed by pointer.
-typedef struct visited_defs_t
+// The paths a base case can be reached through. The left side of `->` only
+// contributes a capability, so a union there is never a base case.
+static alias_paths_t base_case_paths(alias_paths_t paths)
 {
-  ast_t** defs;
-  size_t count;
-  size_t cap;
-} visited_defs_t;
-
-static bool visited_contains(visited_defs_t* v, ast_t* def)
-{
-  for(size_t i = 0; i < v->count; i++)
-  {
-    if(v->defs[i] == def)
-      return true;
-  }
-  return false;
+  return alias_paths_without(paths, ALIAS_PATH_ARROW_LEFT);
 }
 
-static void visited_push(visited_defs_t* v, ast_t* def)
+// The paths on which a reference's type argument for `index` occurs once the
+// reference is expanded, reached through `at`. Empty when the referenced alias
+// doesn't use that type parameter, so the argument isn't in the expansion.
+static alias_paths_t arg_paths(ast_t* def, size_t index, alias_paths_t at)
 {
-  if(v->count == v->cap)
-  {
-    size_t old_size = v->cap * sizeof(ast_t*);
-    size_t new_cap = (v->cap == 0) ? 8 : v->cap * 2;
-    size_t new_size = new_cap * sizeof(ast_t*);
-    ast_t** new_defs = (ast_t**)ponyint_pool_alloc_size(new_size);
-    if(v->defs != NULL)
-    {
-      memcpy(new_defs, v->defs, v->count * sizeof(ast_t*));
-      ponyint_pool_free_size(old_size, v->defs);
-    }
-    v->defs = new_defs;
-    v->cap = new_cap;
-  }
-  v->defs[v->count++] = def;
+  if((def == NULL) || (ast_id(def) != TK_TYPE))
+    return 0;
+
+  return alias_paths_compose(at, typealias_param_paths(def, index));
 }
 
-static void visited_free(visited_defs_t* v)
-{
-  if(v->defs != NULL)
-    ponyint_pool_free_size(v->cap * sizeof(ast_t*), v->defs);
-  v->defs = NULL;
-  v->count = 0;
-  v->cap = 0;
-}
-
-// Tri-state classification of how a typeparam is used in an alias's
-// body. See typeparam_use_in_body's documentation for definitions.
-typedef enum
-{
-  TP_UNUSED = 0,
-  TP_USED_CONSTRUCTIVE_ONLY,
-  TP_USED_NON_CONSTRUCTIVE
-} typeparam_use_t;
-
-// Forward declaration; defined after subtree_has_base_case_union etc.
-static typeparam_use_t typeparam_use_in_body(ast_t* body, ast_t* tp_def,
-  visited_defs_t* visited, bool currently_constructive);
-
-static void collect_edges(alias_graph_t* g, ast_t* node, bool constructive,
+// Collect the edges from an alias's body to the aliases it refers to, as if
+// every alias in the body were expanded. `at` holds the paths from the body to
+// `node`. An edge is constructive when a path to the reference crosses a
+// class's type argument: the referenced value lives behind a pointer, so the
+// recursion has a finite layout. An edge is non-constructive when a path
+// crosses none: the reference sits in the alias's own layout, at the top, in
+// a union or intersection, in a tuple element, or in a viewpoint, on either
+// side of `->`. A reference can be both.
+//
+// A type argument of an alias reference is in the expansion wherever the
+// referenced alias uses the type parameter, so it is walked with those paths
+// composed onto `at`, and not at all when the type parameter is unused.
+//
+// `node` must lie within typealias_body(def): type parameter constraints and
+// defaults aren't part of the body.
+static void collect_edges(alias_graph_t* g, ast_t* node, alias_paths_t at,
   alias_node_t*** all_edges, size_t* all_count, size_t* all_cap,
   alias_node_t*** cons_edges, size_t* cons_count, size_t* cons_cap,
   alias_node_t*** ncons_edges, size_t* ncons_count, size_t* ncons_cap)
 {
-  if(node == NULL)
+  if((node == NULL) || (at == 0))
     return;
-
-  if(ast_id(node) == TK_TYPEALIASREF)
-  {
-    ast_t* def = (ast_t*)ast_data(node);
-    alias_node_t* target = node_for_def(g, def);
-    if(target != NULL)
-    {
-      add_edge(all_edges, all_count, all_cap, target,
-        &target->add_edge_gen_all, g->add_edge_gen);
-      if(constructive)
-        add_edge(cons_edges, cons_count, cons_cap, target,
-          &target->add_edge_gen_cons, g->add_edge_gen);
-      else
-        add_edge(ncons_edges, ncons_count, ncons_cap, target,
-          &target->add_edge_gen_ncons, g->add_edge_gen);
-    }
-
-    // For each typearg position, classify how the referenced alias
-    // uses the corresponding typeparam in its body:
-    //   TP_UNUSED            — alias discards the typearg; this slot
-    //                          contributes no edges.
-    //   TP_USED_CONSTRUCTIVE_ONLY — every appearance is inside a
-    //                          nominal class's typeargs, so passing X
-    //                          here puts X behind a heap pointer.
-    //   TP_USED_NON_CONSTRUCTIVE — at least one appearance is at a
-    //                          bare union/intersection/tuple/top
-    //                          position, so passing X here does NOT
-    //                          guarantee X is wrapped.
-    // The constructive flag for the typearg is the OR of the outer
-    // context with TP_USED_CONSTRUCTIVE_ONLY only — a wrap alias whose
-    // typeparam is used both ways (`Wrap[T] is (T | Array[T] | None)`)
-    // doesn't relabel X as constructive even though one of its uses
-    // wraps T in Array. Skipping TP_UNUSED entirely avoids spurious
-    // edges from phantom typeargs (`Wrap[T] is (None | Array[U64])`).
-    ast_t* typeargs = ast_childidx(node, 1);
-    if(def != NULL && ast_id(def) == TK_TYPE)
-    {
-      ast_t* def_body = alias_body(def);
-      ast_t* def_typeparams = ast_childidx(def, 1);
-      ast_t* def_tp = ast_child(def_typeparams);
-      ast_t* ta = ast_child(typeargs);
-
-      visited_defs_t visited = { NULL, 0, 0 };
-
-      while(ta != NULL)
-      {
-        typeparam_use_t use = TP_UNUSED;
-        if(def_body != NULL && def_tp != NULL)
-        {
-          visited.count = 0;
-          use = typeparam_use_in_body(def_body, def_tp, &visited, false);
-        }
-
-        if(use != TP_UNUSED)
-        {
-          bool ta_flag = constructive ||
-            (use == TP_USED_CONSTRUCTIVE_ONLY);
-          collect_edges(g, ta, ta_flag, all_edges, all_count, all_cap,
-            cons_edges, cons_count, cons_cap,
-            ncons_edges, ncons_count, ncons_cap);
-        }
-
-        ta = ast_sibling(ta);
-        if(def_tp != NULL) def_tp = ast_sibling(def_tp);
-      }
-
-      visited_free(&visited);
-    }
-    else
-    {
-      // Definition not resolved (defensive); fall back to the old
-      // permissive behavior so we don't lose edges.
-      collect_edges(g, typeargs, true, all_edges, all_count, all_cap,
-        cons_edges, cons_count, cons_cap,
-        ncons_edges, ncons_count, ncons_cap);
-    }
-    return;
-  }
 
   switch(ast_id(node))
   {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+      alias_node_t* target = node_for_def(g, def);
+
+      if(target != NULL)
+      {
+        add_edge(all_edges, all_count, all_cap, target,
+          &target->add_edge_gen_all, g->add_edge_gen);
+
+        if(alias_paths_with(at, ALIAS_PATH_NOMINAL) != 0)
+          add_edge(cons_edges, cons_count, cons_cap, target,
+            &target->add_edge_gen_cons, g->add_edge_gen);
+
+        if(alias_paths_without(at, ALIAS_PATH_NOMINAL) != 0)
+          add_edge(ncons_edges, ncons_count, ncons_cap, target,
+            &target->add_edge_gen_ncons, g->add_edge_gen);
+      }
+
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        collect_edges(g, arg, arg_paths(def, i, at),
+          all_edges, all_count, all_cap,
+          cons_edges, cons_count, cons_cap,
+          ncons_edges, ncons_count, ncons_cap);
+      }
+      return;
+    }
+
     case TK_NOMINAL:
-    {
-      // Children are pkg, id, typeargs, cap, eph. typeargs is index 2;
-      // recurse only into it, with constructive=true.
-      ast_t* typeargs = ast_childidx(node, 2);
-      collect_edges(g, typeargs, true, all_edges, all_count, all_cap,
-        cons_edges, cons_count, cons_cap,
-        ncons_edges, ncons_count, ncons_cap);
-      return;
-    }
-
-    case TK_TUPLETYPE:
-    {
-      // Tuples don't introduce a constructor — they inline their
-      // elements into the surrounding layout. Children inherit
-      // whatever constructive flag we had on entry: non-constructive
-      // at the alias body's top level (so a tuple at the body root
-      // makes its children non-constructive), constructive inside a
-      // nominal's typeargs (so Array[(A, None)] keeps A in a
-      // constructive position because Array breaks the recursion at
-      // the heap pointer regardless of the tuple wrapping).
-      for(ast_t* child = ast_child(node); child != NULL;
-        child = ast_sibling(child))
-      {
-        collect_edges(g, child, constructive, all_edges, all_count, all_cap,
-          cons_edges, cons_count, cons_cap,
-          ncons_edges, ncons_count, ncons_cap);
-      }
-      return;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      // Same shape as TK_TUPLETYPE: union/intersection nodes don't
-      // introduce a constructor, so children inherit the current
-      // flag. A reference under a top-level union is non-constructive
-      // (the alias body is non-constructive); a reference under a
-      // union inside a nominal's typeargs stays constructive.
-      for(ast_t* child = ast_child(node); child != NULL;
-        child = ast_sibling(child))
-      {
-        collect_edges(g, child, constructive, all_edges, all_count, all_cap,
-          cons_edges, cons_count, cons_cap,
-          ncons_edges, ncons_count, ncons_cap);
-      }
-      return;
-    }
-
-    case TK_ARROW:
-    {
-      // RHS only (D5). The arrow itself isn't a constructor.
-      collect_edges(g, ast_childidx(node, 1), constructive,
+      collect_edges(g, ast_childidx(node, 2),
+        alias_paths_cross(at, ALIAS_PATH_NOMINAL),
         all_edges, all_count, all_cap,
         cons_edges, cons_count, cons_cap,
         ncons_edges, ncons_count, ncons_cap);
       return;
-    }
 
-    default:
-    {
-      // Generic fallback: walk children with the same flag.
-      for(ast_t* child = ast_child(node); child != NULL;
-        child = ast_sibling(child))
-      {
-        collect_edges(g, child, constructive, all_edges, all_count, all_cap,
-          cons_edges, cons_count, cons_cap,
-          ncons_edges, ncons_count, ncons_cap);
-      }
+    case TK_TUPLETYPE:
+      at = alias_paths_cross(at, ALIAS_PATH_TUPLE);
+      break;
+
+    case TK_ARROW:
+      collect_edges(g, ast_child(node),
+        alias_paths_cross(at, ALIAS_PATH_ARROW_LEFT),
+        all_edges, all_count, all_cap,
+        cons_edges, cons_count, cons_cap,
+        ncons_edges, ncons_count, ncons_cap);
+      collect_edges(g, ast_childidx(node, 1), at,
+        all_edges, all_count, all_cap,
+        cons_edges, cons_count, cons_cap,
+        ncons_edges, ncons_count, ncons_cap);
       return;
-    }
+
+    default: {}
+  }
+
+  // Unions, intersections and tuples: each member is reached through `at`.
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    collect_edges(g, child, at, all_edges, all_count, all_cap,
+      cons_edges, cons_count, cons_cap,
+      ncons_edges, ncons_count, ncons_cap);
   }
 }
 
@@ -504,7 +337,7 @@ static void collect_edges(alias_graph_t* g, ast_t* node, bool constructive,
 // Caller contract: every member of scc_members has scc_pos == its
 // index in the array, and scc_members[0]->scc_id is the SCC id
 // shared by every member. This holds because find_cycle_path is
-// called only from check_base_cases via render_cycle_path, after
+// called only from check_groups via render_cycle_path, after
 // the per-SCC grouping loop populates scc_pos.
 static void find_cycle_path(alias_node_t** scc_members, size_t scc_size,
   size_t* path_out, size_t* path_len_out)
@@ -741,243 +574,669 @@ static void tarjan_strongconnect_iterative(alias_node_t* start,
 }
 
 
-// True if 'subtree' transitively references any alias in the SCC
-// identified by 'scc_id'. Used to decide whether a union member counts
-// as a base case.
-//
-// Walks the syntactic subtree only — does not cross into the bodies
-// of cross-SCC alias references (unlike subtree_has_base_case_union,
-// which does). This asymmetry is sound: if a non-SCC alias's body
-// contained any reference to an SCC member, that body would have
-// added an edge to the SCC at edge-collection time, which would
-// have pulled the alias into the SCC during Tarjan. So a
-// genuinely-non-SCC alias's body has no SCC references to find.
-// We catch SCC references that flow through a wrap alias's typeargs
-// (e.g., the 'X' in 'Wrap[X]') because they appear directly in the
-// syntactic subtree we already walk.
-static bool subtree_references_scc(alias_graph_t* g, ast_t* subtree,
-  ssize_t scc_id)
+// The type parameters in scope for a walk of a body: those of the alias whose
+// body it is, and which of them stand for an argument that depends on the
+// recursive group. A group member's own type parameters count as written
+// (none of them depend on the group). A helper alias outside the group is
+// expanded: its type parameter depends on the group when the argument passed
+// for it does.
+typedef struct base_ctx_t
 {
-  if(subtree == NULL)
+  ast_t* typeparams;
+  const bool* bound;
+} base_ctx_t;
+
+static bool ctx_bound(base_ctx_t* ctx, ast_t* typeparamref)
+{
+  if(ctx->bound == NULL)
     return false;
 
-  if(ast_id(subtree) == TK_TYPEALIASREF)
+  size_t i = typealias_typeparam_index(ctx->typeparams, typeparamref);
+  return (i != SIZE_MAX) && ctx->bound[i];
+}
+
+// Whether `node`, expanded, depends on the group `scc_id`. A type argument
+// counts wherever the referenced alias uses its type parameter, including on
+// the left side of `->`.
+static bool depends_on_group(alias_graph_t* g, ast_t* node, ssize_t scc_id,
+  base_ctx_t* ctx)
+{
+  switch(ast_id(node))
   {
-    ast_t* def = (ast_t*)ast_data(subtree);
-    alias_node_t* target = node_for_def(g, def);
-    if((target != NULL) && (target->scc_id == scc_id))
-      return true;
-    // Fall through to also check inside this ref's typeargs.
+    case TK_TYPEPARAMREF:
+      return ctx_bound(ctx, node);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+      alias_node_t* target = node_for_def(g, def);
+
+      if((target != NULL) && (target->scc_id == scc_id))
+        return true;
+
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if((arg_paths(def, i, 1) != 0) &&
+          depends_on_group(g, arg, scc_id, ctx))
+          return true;
+      }
+
+      return false;
+    }
+
+    default: {}
   }
 
-  for(ast_t* child = ast_child(subtree); child != NULL;
+  for(ast_t* child = ast_child(node); child != NULL;
     child = ast_sibling(child))
   {
-    if(subtree_references_scc(g, child, scc_id))
+    if(depends_on_group(g, child, scc_id, ctx))
       return true;
   }
+
   return false;
 }
 
-
-// Classify how 'tp_def' (a TK_TYPEPARAM) appears in 'body':
-//
-//   TP_UNUSED                — tp_def doesn't appear at all
-//   TP_USED_CONSTRUCTIVE_ONLY — every appearance is inside a nominal
-//                               class's typeargs (or transitively
-//                               reaches one through other aliases'
-//                               constructive-only typeparams)
-//   TP_USED_NON_CONSTRUCTIVE  — at least one appearance is at a bare
-//                               position (top-level, union/isect/
-//                               tuple member, or alias whose typeparam
-//                               is itself non-constructive)
-//
-// The walk crosses through other TK_TYPEALIASREF bodies, recursively
-// classifying their typeparam usage. The 'visited' set bounds the
-// recursion at the alias-graph level. Pure function of (body, tp_def);
-// the visited set is just for termination.
-//
-// Used by collect_edges to decide whether passing X as an alias's
-// typearg position should classify the X edge as constructive or not,
-// or skip it entirely (when the typeparam is unused).
-static typeparam_use_t typeparam_use_in_body(ast_t* body, ast_t* tp_def,
-  visited_defs_t* visited, bool currently_constructive)
+// A helper alias body to search for a base case: the alias outside the group
+// and which of its type parameters stand for an argument that depends on the
+// group.
+typedef struct base_state_t
 {
-  if(body == NULL)
-    return TP_UNUSED;
+  ast_t* def;
+  bool* bound;
+  size_t count;
+} base_state_t;
 
-  if(ast_id(body) == TK_TYPEPARAMREF)
+static size_t base_state_hash(base_state_t* s)
+{
+  size_t h = ponyint_hash_ptr(s->def);
+
+  for(size_t i = 0; i < s->count; i++)
+    h = (h * 31) + (s->bound[i] ? 1 : 0);
+
+  return h;
+}
+
+static bool base_state_cmp(base_state_t* a, base_state_t* b)
+{
+  return (a->def == b->def) &&
+    (memcmp(a->bound, b->bound, a->count * sizeof(bool)) == 0);
+}
+
+static void base_state_free(base_state_t* s)
+{
+  ponyint_pool_free_size(s->count * sizeof(bool), s->bound);
+  POOL_FREE(base_state_t, s);
+}
+
+DECLARE_HASHMAP(base_states, base_states_t, base_state_t);
+DEFINE_HASHMAP(base_states, base_states_t, base_state_t, base_state_hash,
+  base_state_cmp, base_state_free);
+
+// The helper bodies found so far in one group's search, and those not yet
+// scanned.
+typedef struct base_search_t
+{
+  alias_graph_t* g;
+  ssize_t scc_id;
+  base_states_t seen;
+  base_state_t** pending;
+  size_t pending_count;
+  size_t pending_cap;
+} base_search_t;
+
+static void search_add(base_search_t* s, ast_t* def, bool* bound,
+  size_t count)
+{
+  base_state_t key;
+  key.def = def;
+  key.bound = bound;
+  key.count = count;
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(base_states_get(&s->seen, &key, &index) != NULL)
   {
-    if(ast_data(body) != tp_def)
-      return TP_UNUSED;
-    return currently_constructive
-      ? TP_USED_CONSTRUCTIVE_ONLY : TP_USED_NON_CONSTRUCTIVE;
+    ponyint_pool_free_size(count * sizeof(bool), bound);
+    return;
   }
 
-  if(ast_id(body) == TK_NOMINAL)
+  base_state_t* state = POOL_ALLOC(base_state_t);
+  *state = key;
+  base_states_putindex(&s->seen, state, index);
+
+  if(s->pending_count == s->pending_cap)
   {
-    ast_t* typeargs = ast_childidx(body, 2);
-    return typeparam_use_in_body(typeargs, tp_def, visited, true);
-  }
+    size_t new_cap = (s->pending_cap == 0) ? 8 : (s->pending_cap * 2);
+    base_state_t** grown = (base_state_t**)ponyint_pool_alloc_size(
+      new_cap * sizeof(base_state_t*));
 
-  if(ast_id(body) == TK_TYPEALIASREF)
-  {
-    ast_t* def = (ast_t*)ast_data(body);
-    if(def == NULL || ast_id(def) != TK_TYPE)
-      return TP_UNUSED;
-    if(visited_contains(visited, def))
-      return TP_UNUSED;
-
-    // 'visited' is scratch within this branch only — it guards against
-    // re-entering 'def' (and any alias entered transitively) during the
-    // typeparam-use classification of 'def's own body and the typeargs
-    // we pass to it. Push 'def' before recursing and pop on every exit
-    // so caller siblings start each walk from the same baseline. Both
-    // inner calls save/restore the count for the same reason: the
-    // aliases either one transitively enters are part of the classifier's
-    // scratch, not a permanent fact other walks should inherit.
-    visited_push(visited, def);
-
-    ast_t* def_body = alias_body(def);
-    ast_t* def_typeparams = ast_childidx(def, 1);
-    ast_t* def_tp = ast_child(def_typeparams);
-    ast_t* ta = ast_child(ast_childidx(body, 1));
-
-    typeparam_use_t result = TP_UNUSED;
-
-    while(def_tp != NULL && ta != NULL)
+    if(s->pending_cap > 0)
     {
-      // How does the referenced alias use def_tp in its own body?
-      size_t saved = visited->count;
-      typeparam_use_t def_tp_use = (def_body != NULL)
-        ? typeparam_use_in_body(def_body, def_tp, visited, false)
-        : TP_UNUSED;
-      visited->count = saved;
+      memcpy(grown, s->pending, s->pending_count * sizeof(base_state_t*));
+      ponyint_pool_free_size(s->pending_cap * sizeof(base_state_t*),
+        s->pending);
+    }
 
-      // If the referenced alias discards this typeparam, the typearg
-      // doesn't propagate at all.
-      if(def_tp_use == TP_UNUSED)
+    s->pending = grown;
+    s->pending_cap = new_cap;
+  }
+
+  s->pending[s->pending_count++] = state;
+}
+
+// Whether `node`, as part of an expanded body of the group, is or contains a
+// base case: a union with a member that depends on the group and a member
+// that doesn't. A helper alias body that an argument depending on the group
+// passes through is added to the search instead of scanned here. A helper
+// reached with no such argument has no member that depends on the group, so
+// it can't hold a base case.
+static bool scan_base_case(base_search_t* s, ast_t* node, alias_paths_t at,
+  base_ctx_t* ctx)
+{
+  if((node == NULL) || (base_case_paths(at) == 0))
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_UNIONTYPE:
+    {
+      bool dependent = false;
+      bool independent = false;
+
+      for(ast_t* m = ast_child(node); m != NULL; m = ast_sibling(m))
       {
-        def_tp = ast_sibling(def_tp);
-        ta = ast_sibling(ta);
+        if(depends_on_group(s->g, m, s->scc_id, ctx))
+          dependent = true;
+        else
+          independent = true;
+      }
+
+      if(dependent && independent)
+        return true;
+
+      break;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+      alias_node_t* target = node_for_def(s->g, def);
+      ast_t* typeargs = ast_childidx(node, 1);
+
+      if((target != NULL) && (target->scc_id != s->scc_id) &&
+        (ast_id(typeargs) == TK_TYPEARGS))
+      {
+        size_t count = ast_childcount(typeargs);
+        bool* bound = (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+        bool any = false;
+        size_t i = 0;
+
+        for(ast_t* arg = ast_child(typeargs); arg != NULL;
+          arg = ast_sibling(arg), i++)
+        {
+          bound[i] = (arg_paths(def, i, 1) != 0) &&
+            depends_on_group(s->g, arg, s->scc_id, ctx);
+          any |= bound[i];
+        }
+
+        if(any)
+          search_add(s, def, bound, count);
+        else
+          ponyint_pool_free_size(count * sizeof(bool), bound);
+      }
+
+      // A union in a type argument is in the expansion wherever the alias
+      // uses the type parameter.
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if(scan_base_case(s, arg, arg_paths(def, i, at), ctx))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_NOMINAL:
+      return scan_base_case(s, ast_childidx(node, 2),
+        alias_paths_cross(at, ALIAS_PATH_NOMINAL), ctx);
+
+    case TK_ARROW:
+      return scan_base_case(s, ast_childidx(node, 1),
+        at, ctx);
+
+    case TK_TYPEPARAMREF:
+      // A union in the argument is scanned where the argument is written.
+      return false;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(scan_base_case(s, child, at, ctx))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the group's bodies, with every helper alias outside the group
+// expanded, hold a base case. Each distinct (helper, dependent type
+// parameters) pair is a helper body to scan.
+static bool group_has_base_case(alias_graph_t* g, alias_node_t** members,
+  size_t count, ssize_t scc_id)
+{
+  base_search_t s;
+  s.g = g;
+  s.scc_id = scc_id;
+  base_states_init(&s.seen, 8);
+  s.pending = NULL;
+  s.pending_count = 0;
+  s.pending_cap = 0;
+
+  bool found = false;
+
+  for(size_t i = 0; (i < count) && !found; i++)
+  {
+    base_ctx_t ctx = {ast_childidx(members[i]->def, 1), NULL};
+    found = scan_base_case(&s, typealias_body(members[i]->def), 1, &ctx);
+  }
+
+  while(!found && (s.pending_count > 0))
+  {
+    base_state_t* state = s.pending[--s.pending_count];
+    base_ctx_t ctx = {ast_childidx(state->def, 1), state->bound};
+    found = scan_base_case(&s, typealias_body(state->def), 1, &ctx);
+  }
+
+  if(s.pending_cap > 0)
+    ponyint_pool_free_size(s.pending_cap * sizeof(base_state_t*), s.pending);
+
+  base_states_destroy(&s.seen);
+  return found;
+}
+
+
+// The type arguments a recursive group passes to its own members form a graph
+// over the members' type parameters. An argument that is a type parameter P of
+// the referring alias, with or without a capability or `^`/`!`, passes P on:
+// a plain edge from P to the type parameter it fills. Capabilities and
+// modifiers can't grow a type without end. An unmodified reference to a
+// renaming alias of P, such as `Id[P]`, is a plain edge too: reification
+// replaces it by P (typealias_unrename). A larger argument that contains P
+// passes on more than P: an expansive edge. A cycle with an expansive edge
+// makes the arguments grow at each level of the recursion, so the alias stands
+// for infinitely many distinct types.
+typedef struct param_edge_t
+{
+  size_t from;
+  size_t to;
+  bool expansive;
+  ast_t* arg;
+  ast_t* ref;
+  bool from_default;
+} param_edge_t;
+
+typedef struct param_graph_t
+{
+  alias_graph_t* g;
+  ssize_t scc_id;
+  alias_node_t** members;
+  size_t* first_param;
+  param_edge_t* edges;
+  size_t edge_count;
+  size_t edge_cap;
+} param_graph_t;
+
+static void param_edge_add(param_graph_t* pg, size_t from, size_t to,
+  bool expansive, ast_t* arg, ast_t* ref, bool from_default)
+{
+  if(pg->edge_count == pg->edge_cap)
+  {
+    size_t new_cap = (pg->edge_cap == 0) ? 8 : (pg->edge_cap * 2);
+    param_edge_t* grown = (param_edge_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(param_edge_t));
+
+    if(pg->edge_cap > 0)
+    {
+      memcpy(grown, pg->edges, pg->edge_count * sizeof(param_edge_t));
+      ponyint_pool_free_size(pg->edge_cap * sizeof(param_edge_t), pg->edges);
+    }
+
+    pg->edges = grown;
+    pg->edge_cap = new_cap;
+  }
+
+  param_edge_t* e = &pg->edges[pg->edge_count++];
+  e->from = from;
+  e->to = to;
+  e->expansive = expansive;
+  e->arg = arg;
+  e->ref = ref;
+  e->from_default = from_default;
+}
+
+static bool is_member(param_graph_t* pg, ast_t* def)
+{
+  alias_node_t* target = node_for_def(pg->g, def);
+  return (target != NULL) && (target->scc_id == pg->scc_id);
+}
+
+// Whether `arg` passes on the type parameter at `index` of `typeparams`
+// unchanged, up to a capability or `^`/`!`: the type parameter itself, once
+// unmodified references to renaming aliases are replaced by the type argument
+// they rename, as reification replaces them (typealias_unrename). A group
+// member is never a renaming: its recursion would be a cycle of alias
+// references.
+static bool is_exactly_param(ast_t* arg, ast_t* typeparams, size_t index)
+{
+  arg = typealias_follow_renamings(arg);
+  return (ast_id(arg) == TK_TYPEPARAMREF) &&
+    (typealias_typeparam_index(typeparams, arg) == index);
+}
+
+// Add an edge, for the argument `arg` of the reference `ref`, for each type
+// parameter of the referring alias (the member at `from_pos`) that `node`,
+// expanded, contains.
+static void add_param_edges(param_graph_t* pg, ast_t* node, size_t from_pos,
+  size_t to, ast_t* arg, ast_t* ref, bool from_default)
+{
+  ast_t* typeparams = ast_childidx(pg->members[from_pos]->def, 1);
+
+  switch(ast_id(node))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      size_t i = typealias_typeparam_index(typeparams, node);
+
+      if(i != SIZE_MAX)
+        param_edge_add(pg, pg->first_param[from_pos] + i, to,
+          !is_exactly_param(arg, typeparams, i), arg, ref, from_default);
+
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+      bool member = is_member(pg, def);
+      size_t j = 0;
+
+      for(ast_t* a = ast_child(ast_childidx(node, 1)); a != NULL;
+        a = ast_sibling(a), j++)
+      {
+        if(member || (arg_paths(def, j, 1) != 0))
+          add_param_edges(pg, a, from_pos, to, arg, ref, from_default);
+      }
+
+      return;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+    add_param_edges(pg, child, from_pos, to, arg, ref, from_default);
+}
+
+// Collect the edges for each reference to a group member in the expanded body
+// of the member at `pos`.
+static void collect_param_edges(param_graph_t* pg, ast_t* node, size_t pos)
+{
+  if(ast_id(node) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    alias_node_t* target = node_for_def(pg->g, def);
+    bool member = is_member(pg, def);
+    size_t j = 0;
+
+    for(ast_t* arg = ast_child(ast_childidx(node, 1)); arg != NULL;
+      arg = ast_sibling(arg), j++)
+    {
+      // A helper's unused type argument isn't in the expansion. A group
+      // member isn't expanded, so each of its type arguments stays as
+      // written, used or not.
+      if(!member && (arg_paths(def, j, 1) == 0))
         continue;
-      }
 
-      bool ta_constructive = currently_constructive
-        || (def_tp_use == TP_USED_CONSTRUCTIVE_ONLY);
-      typeparam_use_t ta_use = typeparam_use_in_body(ta, tp_def,
-        visited, ta_constructive);
-      visited->count = saved;
-
-      // If the alias uses def_tp non-constructively somewhere AND
-      // tp_def appears in this typearg, the propagation through this
-      // slot is non-constructive even if some other use is
-      // constructive.
-      if(def_tp_use == TP_USED_NON_CONSTRUCTIVE && ta_use != TP_UNUSED)
-        ta_use = TP_USED_NON_CONSTRUCTIVE;
-
-      if(ta_use == TP_USED_NON_CONSTRUCTIVE)
+      if(member)
       {
-        result = TP_USED_NON_CONSTRUCTIVE;
-        break;
+        // Name resolution copies a default type argument into the
+        // reference, keeping the default's source position.
+        ast_t* defarg = ast_childidx(
+          ast_childidx(ast_childidx(def, 1), j), 2);
+        bool from_default = (ast_id(defarg) != TK_NONE) &&
+          (ast_source(defarg) == ast_source(arg)) &&
+          (ast_line(defarg) == ast_line(arg)) &&
+          (ast_pos(defarg) == ast_pos(arg));
+
+        add_param_edges(pg, arg, pos, pg->first_param[target->scc_pos] + j,
+          arg, node, from_default);
       }
-      if(ta_use == TP_USED_CONSTRUCTIVE_ONLY)
-        result = TP_USED_CONSTRUCTIVE_ONLY;
 
-      def_tp = ast_sibling(def_tp);
-      ta = ast_sibling(ta);
+      collect_param_edges(pg, arg, pos);
     }
 
-    // Pop 'def' so caller siblings don't inherit it.
-    visited->count--;
-    return result;
+    return;
   }
 
-  if(ast_id(body) == TK_ARROW)
-  {
-    return typeparam_use_in_body(ast_childidx(body, 1), tp_def, visited,
-      currently_constructive);
-  }
-
-  // TK_UNIONTYPE / TK_ISECTTYPE / TK_TUPLETYPE / generic walk:
-  // children inherit the current constructive flag.
-  typeparam_use_t result = TP_UNUSED;
-  for(ast_t* child = ast_child(body); child != NULL;
+  for(ast_t* child = ast_child(node); child != NULL;
     child = ast_sibling(child))
-  {
-    typeparam_use_t child_use = typeparam_use_in_body(child, tp_def,
-      visited, currently_constructive);
-    if(child_use == TP_USED_NON_CONSTRUCTIVE)
-      return TP_USED_NON_CONSTRUCTIVE;
-    if(child_use == TP_USED_CONSTRUCTIVE_ONLY)
-      result = TP_USED_CONSTRUCTIVE_ONLY;
-  }
-  return result;
+    collect_param_edges(pg, child, pos);
 }
 
-
-// True if 'subtree' contains a TK_UNIONTYPE (at any depth, including
-// inside the bodies of cross-SCC alias references) where at least one
-// member transitively references no alias in 'scc_id'. Such a union is
-// a base-case site for the SCC: the value can be constructed by
-// choosing the non-recursive branch.
-//
-// Cross-SCC alias references are followed into their bodies — the base
-// case for an alias may live inside a non-recursive wrapper alias that
-// the recursive alias references. In-SCC alias references are not
-// followed (they're part of the cycle we're trying to bottom out of).
-// The visited set guards against revisiting the same wrapper alias
-// twice during a single scan.
-static bool subtree_has_base_case_union(alias_graph_t* g, ast_t* subtree,
-  ssize_t scc_id, visited_defs_t* visited)
+// Number each type parameter by its strongly connected component in the
+// parameter graph, with Tarjan's algorithm on an explicit stack. An expansive
+// edge between two type parameters of one component is on a cycle.
+static void param_components(param_graph_t* pg, size_t param_count,
+  size_t* component)
 {
-  if(subtree == NULL)
-    return false;
+  // Edges grouped by their source: the edges from `p` are
+  // order[start[p]] .. order[start[p + 1] - 1].
+  size_t* start = (size_t*)ponyint_pool_alloc_size(
+    (param_count + 1) * sizeof(size_t));
+  memset(start, 0, (param_count + 1) * sizeof(size_t));
 
-  if(ast_id(subtree) == TK_UNIONTYPE)
+  for(size_t e = 0; e < pg->edge_count; e++)
+    start[pg->edges[e].from + 1]++;
+
+  for(size_t p = 0; p < param_count; p++)
+    start[p + 1] += start[p];
+
+  size_t edge_size = (pg->edge_count > 0) ? pg->edge_count : 1;
+  size_t* order = (size_t*)ponyint_pool_alloc_size(edge_size * sizeof(size_t));
+  size_t* fill = (size_t*)ponyint_pool_alloc_size(
+    param_count * sizeof(size_t));
+  memcpy(fill, start, param_count * sizeof(size_t));
+
+  for(size_t e = 0; e < pg->edge_count; e++)
+    order[fill[pg->edges[e].from]++] = pg->edges[e].to;
+
+  size_t* index = (size_t*)ponyint_pool_alloc_size(
+    param_count * sizeof(size_t));
+  size_t* low = (size_t*)ponyint_pool_alloc_size(param_count * sizeof(size_t));
+  bool* on_stack = (bool*)ponyint_pool_alloc_size(param_count * sizeof(bool));
+  size_t* stack = (size_t*)ponyint_pool_alloc_size(
+    param_count * sizeof(size_t));
+  size_t* work = (size_t*)ponyint_pool_alloc_size(
+    param_count * sizeof(size_t));
+  size_t* next_edge = (size_t*)ponyint_pool_alloc_size(
+    param_count * sizeof(size_t));
+
+  for(size_t p = 0; p < param_count; p++)
   {
-    for(ast_t* member = ast_child(subtree); member != NULL;
-      member = ast_sibling(member))
+    index[p] = SIZE_MAX;
+    on_stack[p] = false;
+  }
+
+  size_t counter = 0;
+  size_t components = 0;
+  size_t stack_top = 0;
+
+  for(size_t root = 0; root < param_count; root++)
+  {
+    if(index[root] != SIZE_MAX)
+      continue;
+
+    size_t work_top = 0;
+    index[root] = low[root] = counter++;
+    stack[stack_top++] = root;
+    on_stack[root] = true;
+    work[work_top] = root;
+    next_edge[work_top] = start[root];
+    work_top++;
+
+    while(work_top > 0)
     {
-      if(!subtree_references_scc(g, member, scc_id))
-        return true;
+      size_t v = work[work_top - 1];
+      bool descended = false;
+
+      while(next_edge[work_top - 1] < start[v + 1])
+      {
+        size_t w = order[next_edge[work_top - 1]++];
+
+        if(index[w] == SIZE_MAX)
+        {
+          index[w] = low[w] = counter++;
+          stack[stack_top++] = w;
+          on_stack[w] = true;
+          work[work_top] = w;
+          next_edge[work_top] = start[w];
+          work_top++;
+          descended = true;
+          break;
+        } else if(on_stack[w] && (index[w] < low[v])) {
+          low[v] = index[w];
+        }
+      }
+
+      if(descended)
+        continue;
+
+      if(low[v] == index[v])
+      {
+        size_t w;
+
+        do
+        {
+          w = stack[--stack_top];
+          on_stack[w] = false;
+          component[w] = components;
+        } while(w != v);
+
+        components++;
+      }
+
+      work_top--;
+
+      if((work_top > 0) && (low[v] < low[work[work_top - 1]]))
+        low[work[work_top - 1]] = low[v];
     }
   }
 
-  if(ast_id(subtree) == TK_TYPEALIASREF)
-  {
-    ast_t* def = (ast_t*)ast_data(subtree);
-    alias_node_t* target = node_for_def(g, def);
-    if((target != NULL) && (target->scc_id != scc_id) &&
-      !visited_contains(visited, def))
-    {
-      visited_push(visited, def);
-      ast_t* body = alias_body(def);
-      if((body != NULL) &&
-        subtree_has_base_case_union(g, body, scc_id, visited))
-        return true;
-    }
-    // Fall through to also walk this ref's typeargs.
-  }
-
-  for(ast_t* child = ast_child(subtree); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(subtree_has_base_case_union(g, child, scc_id, visited))
-      return true;
-  }
-  return false;
+  ponyint_pool_free_size((param_count + 1) * sizeof(size_t), start);
+  ponyint_pool_free_size(edge_size * sizeof(size_t), order);
+  ponyint_pool_free_size(param_count * sizeof(size_t), fill);
+  ponyint_pool_free_size(param_count * sizeof(size_t), index);
+  ponyint_pool_free_size(param_count * sizeof(size_t), low);
+  ponyint_pool_free_size(param_count * sizeof(bool), on_stack);
+  ponyint_pool_free_size(param_count * sizeof(size_t), stack);
+  ponyint_pool_free_size(param_count * sizeof(size_t), work);
+  ponyint_pool_free_size(param_count * sizeof(size_t), next_edge);
 }
 
-
-// Get the 'provides' body (the alias's RHS) from a TK_TYPE def.
-static ast_t* alias_body(ast_t* def)
+static const char* param_name(param_graph_t* pg, size_t count, size_t param)
 {
-  // TK_TYPE children: id, typeparams, cap, provides, members, at, doc
-  ast_t* provides = ast_childidx(def, 3);
-  if(ast_id(provides) != TK_PROVIDES)
-    return NULL;
-  return ast_child(provides);
+  size_t pos = 0;
+
+  while(((pos + 1) < count) && (pg->first_param[pos + 1] <= param))
+    pos++;
+
+  ast_t* tp = ast_childidx(ast_childidx(pg->members[pos]->def, 1),
+    param - pg->first_param[pos]);
+  return ast_name(ast_child(tp));
+}
+
+// Report a group whose recursion passes type arguments that grow without
+// end. Returns whether the group is free of such cycles.
+static bool check_regular_recursion(pass_opt_t* opt, alias_graph_t* g,
+  alias_node_t** members, size_t count, ssize_t scc_id)
+{
+  param_graph_t pg;
+  pg.g = g;
+  pg.scc_id = scc_id;
+  pg.members = members;
+  pg.edges = NULL;
+  pg.edge_count = 0;
+  pg.edge_cap = 0;
+  pg.first_param = (size_t*)ponyint_pool_alloc_size(
+    (count + 1) * sizeof(size_t));
+
+  size_t param_count = 0;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    pg.first_param[i] = param_count;
+    param_count += ast_childcount(ast_childidx(members[i]->def, 1));
+  }
+
+  pg.first_param[count] = param_count;
+  bool ok = true;
+
+  if(param_count > 0)
+  {
+    for(size_t i = 0; i < count; i++)
+      collect_param_edges(&pg, typealias_body(members[i]->def), i);
+
+    size_t* component = (size_t*)ponyint_pool_alloc_size(
+      param_count * sizeof(size_t));
+    param_components(&pg, param_count, component);
+
+    for(size_t e = 0; (e < pg.edge_count) && ok; e++)
+    {
+      param_edge_t* edge = &pg.edges[e];
+
+      if(!edge->expansive || (component[edge->from] != component[edge->to]))
+        continue;
+
+      ast_t* def = members[0]->def;
+      const char* name = param_name(&pg, count, edge->from);
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, def,
+        "type alias '%s' can't be infinitely recursive: its type arguments "
+        "grow at each level of the recursion",
+        ast_name(ast_child(def)));
+      ast_error_frame(&frame, edge->arg,
+        "this type argument contains '%s', and the recursion passes it back "
+        "as '%s'", name, name);
+
+      if(edge->from_default)
+        ast_error_frame(&frame, edge->ref,
+          "this reference uses that type argument as a default");
+
+      ast_error_frame(&frame, edge->arg,
+        "pass a type parameter unchanged, or a type that doesn't contain "
+        "one");
+      errorframe_report(&frame, opt->check.errors);
+      ok = false;
+    }
+
+    ponyint_pool_free_size(param_count * sizeof(size_t), component);
+  }
+
+  if(pg.edge_cap > 0)
+    ponyint_pool_free_size(pg.edge_cap * sizeof(param_edge_t), pg.edges);
+
+  ponyint_pool_free_size((count + 1) * sizeof(size_t), pg.first_param);
+  return ok;
 }
 
 
@@ -1084,8 +1343,8 @@ static void report_illegal_cycle(pass_opt_t* opt, alias_node_t** scc_members,
     else
       ast_error_frame(&frame, scc_members[0]->def,
         "the recursion must thread through a class's type argument "
-        "(e.g., 'Array[<typearg>]'); recursion through union members "
-        "or tuple elements has no finite layout");
+        "(e.g., 'Array[<typearg>]'); recursion that never passes through "
+        "one has no finite layout");
   }
   else
   {
@@ -1107,11 +1366,13 @@ static void report_illegal_cycle(pass_opt_t* opt, alias_node_t** scc_members,
 }
 
 
-static bool check_base_cases(pass_opt_t* opt, alias_graph_t* g)
+static bool check_groups(pass_opt_t* opt, alias_graph_t* g)
 {
-  // Group nodes by SCC. For each SCC of size >= 2, or a self-loop SCC
-  // (size 1 with a self-edge), check that some alias in the SCC has a
-  // TK_UNIONTYPE that provides a base case.
+  // Group nodes by SCC. Each SCC of size >= 2, or a self-loop SCC (size 1
+  // with a self-edge), is a recursive group. Check that every cycle passes
+  // through a class's type argument and that the group has a base case. Then,
+  // when every group passes those checks, that no group's type arguments
+  // grow.
   bool ok = true;
 
   // Find max scc_id to size the grouping arrays.
@@ -1152,6 +1413,9 @@ static bool check_base_cases(pass_opt_t* opt, alias_graph_t* g)
     groups[s][fill[s]++] = &g->nodes[i];
   }
 
+  bool* cyclic = (bool*)ponyint_pool_alloc_size(group_count * sizeof(bool));
+  memset(cyclic, 0, group_count * sizeof(bool));
+
   for(size_t s = 0; s < group_count; s++)
   {
     bool is_cycle_scc = (sizes[s] >= 2);
@@ -1171,6 +1435,8 @@ static bool check_base_cases(pass_opt_t* opt, alias_graph_t* g)
 
     if(!is_cycle_scc)
       continue;
+
+    cyclic[s] = true;
 
     // Productivity check: in the subgraph of intra-SCC edges
     // restricted to NON-CONSTRUCTIVE references, there must be no
@@ -1307,26 +1573,11 @@ static bool check_base_cases(pass_opt_t* opt, alias_graph_t* g)
 
     bool has_constructive_edge = !non_cons_cycle && has_intra_constructive;
 
-    // Base-case check: at least one alias in the SCC must have a
-    // TK_UNIONTYPE where some member transitively references no alias
-    // in the SCC. Cross-SCC alias references are followed into their
-    // bodies; visited bounds the walk and is shared across the SCC's
-    // members. Sharing is sound because base-case detection is a pure
-    // function of (body, scc_id) — visiting the same wrapper alias
-    // body via a different SCC member couldn't reveal a base case the
-    // first visit missed.
-    bool has_base_case = false;
-    visited_defs_t visited = { NULL, 0, 0 };
-    for(size_t i = 0; i < sizes[s]; i++)
-    {
-      ast_t* body = alias_body(groups[s][i]->def);
-      if(subtree_has_base_case_union(g, body, (ssize_t)s, &visited))
-      {
-        has_base_case = true;
-        break;
-      }
-    }
-    visited_free(&visited);
+    // Base-case check: some union in the group's bodies, with every helper
+    // alias outside the group expanded, must have a member that depends on
+    // the group and a member that doesn't.
+    bool has_base_case = has_constructive_edge &&
+      group_has_base_case(g, groups[s], sizes[s], (ssize_t)s);
 
     if(!has_constructive_edge)
     {
@@ -1341,6 +1592,18 @@ static bool check_base_cases(pass_opt_t* opt, alias_graph_t* g)
       ok = false;
     }
   }
+
+  // A group with a cycle that passes through no class's type argument, or
+  // without a base case, is already an error, and its type arguments needn't
+  // be reported as well.
+  for(size_t s = 0; ok && (s < group_count); s++)
+  {
+    if(cyclic[s] &&
+      !check_regular_recursion(opt, g, groups[s], sizes[s], (ssize_t)s))
+      ok = false;
+  }
+
+  ponyint_pool_free_size(group_count * sizeof(bool), cyclic);
 
   for(size_t i = 0; i < group_count; i++)
     ponyint_pool_free_size(sizes[i] * sizeof(alias_node_t*), groups[i]);
@@ -1460,7 +1723,7 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
   // it's reached through a constructor (productive recursion) or not.
   for(size_t i = 0; i < g.count; i++)
   {
-    ast_t* body = alias_body(g.nodes[i].def);
+    ast_t* body = typealias_body(g.nodes[i].def);
     if(body == NULL)
       continue;
 
@@ -1472,7 +1735,7 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
     // The body itself is the top of the alias's value structure;
     // anything reached without crossing into a nominal typearg is
     // non-constructive.
-    collect_edges(&g, body, false,
+    collect_edges(&g, body, 1,
       &g.nodes[i].all_edges, &g.nodes[i].all_edge_count,
       &g.nodes[i].all_edge_cap,
       &g.nodes[i].constructive_edges, &g.nodes[i].constructive_edge_count,
@@ -1507,10 +1770,15 @@ ast_result_t pass_typealias_recursion(ast_t** astp, pass_opt_t* opt)
   ponyint_pool_free_size(g.count * sizeof(alias_node_t*), work_node);
   ponyint_pool_free_size(g.count * sizeof(size_t), work_edge_idx);
 
-  // Step 4: per-SCC base-case check.
-  bool base_ok = check_base_cases(opt, &g);
+  // Step 4: per-group checks: a class's type argument on every cycle, a base
+  // case, and no growing type arguments. The last one needs to know which aliases
+  // are renamings.
+  for(size_t i = 0; i < g.count; i++)
+    typealias_record_renames(g.nodes[i].def);
+
+  bool groups_ok = check_groups(opt, &g);
 
   free_graph(&g);
 
-  return base_ok ? AST_OK : AST_FATAL;
+  return groups_ok ? AST_OK : AST_FATAL;
 }

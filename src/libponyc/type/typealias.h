@@ -7,6 +7,60 @@
 PONY_EXTERN_C_BEGIN
 
 /**
+ * Where a type parameter of a type alias occurs in the alias's body, with
+ * every alias in the body expanded. A path from the body to an occurrence
+ * crosses some set of these constructors. Unions, intersections and the right
+ * side of `->` cross none.
+ */
+enum
+{
+  // a type argument of a class, actor, primitive, struct, trait or interface
+  ALIAS_PATH_NOMINAL = 1 << 0,
+  // an element of a tuple
+  ALIAS_PATH_TUPLE = 1 << 1,
+  // the left side of `->`
+  ALIAS_PATH_ARROW_LEFT = 1 << 2
+};
+
+// The number of sets of those constructors.
+#define ALIAS_PATH_KINDS (1 << 3)
+
+/**
+ * The sets of constructors on the paths to a type parameter's occurrences:
+ * bit `1 << k` is set when some occurrence's path crosses exactly the
+ * constructors in `k`. 0 means the type parameter doesn't occur, so the
+ * expanded body doesn't contain its argument.
+ */
+typedef uint16_t alias_paths_t;
+
+/**
+ * The paths of `def`'s type parameter at `index`. `def` is a TK_TYPE. May only
+ * be called after name resolution.
+ */
+alias_paths_t typealias_param_paths(ast_t* def, size_t index);
+
+/**
+ * The paths through which an occurrence inside a type argument is reached:
+ * each path in `outer` followed by each path in `inner`.
+ */
+alias_paths_t alias_paths_compose(alias_paths_t outer, alias_paths_t inner);
+
+/**
+ * `paths` with `constructor` crossed after each of them.
+ */
+alias_paths_t alias_paths_cross(alias_paths_t paths, int constructor);
+
+/**
+ * The paths in `paths` that cross none of the constructors in `avoid`.
+ */
+alias_paths_t alias_paths_without(alias_paths_t paths, int avoid);
+
+/**
+ * The paths in `paths` that cross all of the constructors in `need`.
+ */
+alias_paths_t alias_paths_with(alias_paths_t paths, int need);
+
+/**
  * Unfold a TK_TYPEALIASREF until its head is no longer an alias.
  * Applies the cap and ephemeral modifiers to the alias definition, reifies
  * it with the stored type arguments, and follows chained aliases (e.g.,
@@ -28,6 +82,64 @@ PONY_EXTERN_C_BEGIN
  * Caller must free a non-NULL result with ast_free_unattached.
  */
 ast_t* typealias_unfold(ast_t* typealiasref);
+
+/**
+ * The body of a type alias definition: the type after `is`.
+ */
+ast_t* typealias_body(ast_t* def);
+
+/**
+ * The position of the type parameter a TK_TYPEPARAMREF refers to among
+ * `typeparams`, or SIZE_MAX if it refers to none of them.
+ */
+size_t typealias_typeparam_index(ast_t* typeparams, ast_t* typeparamref);
+
+/**
+ * Record whether a type alias definition is a renaming: an alias whose body,
+ * once each unmodified reference to a renaming alias in it is replaced by the
+ * type argument it renames, is one of its own type parameters written without
+ * a capability or `^`/`!`. `type Id[X] is X`, `type Id1[X] is Id[X]` and
+ * `type Id2[X] is Id[Id[X]]` are renamings; `type V[X] is X val` and
+ * `type W[X] is Id[X] val` are not. A reference is unmodified when it has no
+ * capability or `^`/`!`, which would apply to the alias body before the type
+ * arguments are substituted. A renaming adds nothing to the type it renames.
+ * May only be called after name resolution. PASS_TYPEALIAS_RECURSION records
+ * every alias.
+ */
+void typealias_record_renames(ast_t* def);
+
+/**
+ * The position of the type parameter a recorded renaming alias renames, or
+ * SIZE_MAX if `def` is not a renaming or isn't recorded.
+ */
+size_t typealias_renamed_param(ast_t* def);
+
+/**
+ * The position of the type argument an unmodified reference to a renaming
+ * alias stands for, or SIZE_MAX if the alias isn't a recorded renaming or the
+ * reference has a capability or `^`/`!`.
+ */
+size_t typealias_ref_renames(ast_t* typealiasref);
+
+/**
+ * `type` with each unmodified reference to a renaming alias at its head
+ * replaced by the type argument it renames, recording aliases as needed: the
+ * returned node is part of `type`. May only be called after name resolution.
+ */
+ast_t* typealias_follow_renamings(ast_t* type);
+
+/**
+ * A copy of the type argument an unmodified renaming reference stands for,
+ * which the caller frees, or NULL for any other reference.
+ */
+ast_t* typealias_unrename(ast_t* typealiasref);
+
+/**
+ * Whether an unfold on this thread is producing the unfold of this alias
+ * reference: the same definition with the same type arguments. Unfolding it
+ * again would need the result that is being computed.
+ */
+bool typealias_unfolding(ast_t* typealiasref);
 
 /**
  * The name of a type parameter that a capability on this type would apply to,

@@ -350,6 +350,20 @@ static bool same_type(ast_t* a, ast_t* b)
   return (ca == NULL) && (cb == NULL);
 }
 
+// A member's unfold, or NULL if the member is not an alias reference. A
+// reference whose unfold is being produced, as `T` is while `type T is G[T]`
+// unfolds through `G`'s body, is compared as written, the same way same_type
+// compares an alias reference nested inside a member. The answer is the same
+// as with the unfold: that unfold contains the union being built, so it can't
+// be the same type as one of the union's members.
+static ast_t* unfold_member(ast_t* member)
+{
+  if((ast_id(member) != TK_TYPEALIASREF) || typealias_unfolding(member))
+    return NULL;
+
+  return typealias_unfold(member);
+}
+
 // Whether two members of a union or intersection are the same type, looking
 // through an alias reference on either side. A type written with an alias
 // reaches reify either with the reference still in it or with it unfolded,
@@ -357,8 +371,8 @@ static bool same_type(ast_t* a, ast_t* b)
 // keep a member on one path and drop it on the other.
 static bool same_member(ast_t* a, ast_t* b)
 {
-  ast_t* ua = (ast_id(a) == TK_TYPEALIASREF) ? typealias_unfold(a) : NULL;
-  ast_t* ub = (ast_id(b) == TK_TYPEALIASREF) ? typealias_unfold(b) : NULL;
+  ast_t* ua = unfold_member(a);
+  ast_t* ub = unfold_member(b);
 
   bool same = same_type((ua != NULL) ? ua : a, (ub != NULL) ? ub : b);
 
@@ -504,6 +518,19 @@ static bool has_substituted_typeparam(ast_t* ast, ast_t* typeparams,
   return false;
 }
 
+// Whether this reification replaces `ast`, a reference to a renaming alias
+// such as `Id[X]` whose type arguments it substitutes, by the type argument
+// the reference renames. Repeated instantiations that put `Id[A]` in place of
+// `A` then reach the same type instead of growing, as `Id[Id[A]]` and
+// `Id[Id[Id[A]]]` would. A union or intersection member replaced this way is
+// flattened like a substituted type parameter.
+static bool renamed_by(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
+{
+  return (ast_id(ast) == TK_TYPEALIASREF) &&
+    (typealias_ref_renames(ast) != SIZE_MAX) &&
+    has_substituted_typeparam(ast_childidx(ast, 1), typeparams, typeargs);
+}
+
 static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
@@ -521,13 +548,16 @@ static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt
   {
     for(ast_t* m = child; m != NULL; m = ast_sibling(m))
     {
-      if((ast_id(m) == TK_TYPEPARAMREF) || (ast_id(m) == TK_ARROW))
+      if((ast_id(m) == TK_TYPEPARAMREF) || (ast_id(m) == TK_ARROW) ||
+        renamed_by(m, typeparams, typeargs))
       {
         count = ast_childcount(ast);
         break;
       }
     }
   }
+
+  bool rename = renamed_by(ast, typeparams, typeargs);
 
   if(count > 0)
   {
@@ -538,7 +568,8 @@ static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt
     {
       before[i] = ((ast_id(m) == TK_TYPEPARAMREF) ||
         ((ast_id(m) == TK_ARROW) &&
-          has_substituted_typeparam(m, typeparams, typeargs))) ? m : NULL;
+          has_substituted_typeparam(m, typeparams, typeargs)) ||
+        renamed_by(m, typeparams, typeargs)) ? m : NULL;
     }
   }
 
@@ -573,6 +604,15 @@ static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt
       if(before != NULL)
         flatten_substituted(astp, before, count);
       break;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* renamed = rename ? typealias_unrename(ast) : NULL;
+
+      if(renamed != NULL)
+        ast_replace(astp, renamed);
+      break;
+    }
 
     default: {}
   }

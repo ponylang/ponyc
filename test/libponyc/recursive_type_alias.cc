@@ -136,14 +136,8 @@ TEST_F(RecursiveTypeAliasTest, ChainedAliasToClassConstructorCall)
 
 TEST_F(RecursiveTypeAliasTest, AliasUsedAsTypeparamConstraintCompiles)
 {
-  // Smoke test for D4. The legality pass enforces D4 passively —
-  // alias_body() returns just the provides body (excluding the
-  // alias's own typeparams), so the graph walk never reaches a
-  // typeparam constraint position. Constructing a program where the
-  // exclusion is observable would require the walk to traverse
-  // typeparams, which it doesn't, so this test cannot meaningfully
-  // counterfactual D4. It does at least confirm that an alias used
-  // as a typeparam constraint compiles end-to-end.
+  // A type parameter constraint isn't part of an alias's body, so an alias
+  // used as one forms no cycle.
   const char* src =
     "type ConstraintHelper is (String | None)\n"
 
@@ -161,14 +155,7 @@ TEST_F(RecursiveTypeAliasTest, AliasUsedAsTypeparamConstraintCompiles)
 
 TEST_F(RecursiveTypeAliasTest, AliasReferencedFromArrowMethodReturnCompiles)
 {
-  // Smoke test adjacent to D5. Arrow LHS is restricted to caps,
-  // 'this', and typeparam refs by Pony's syntax — putting an alias
-  // there isn't expressible. So the LHS exclusion isn't directly
-  // testable. The arrow RHS classification (a non-constructive
-  // recursion position when the RHS is the recursive alias itself)
-  // is exercised by TypeAliasArrowRhsRecursion in badpony.cc. This
-  // is just a smoke test that aliases interact with arrow types in
-  // method signatures.
+  // An alias on the right side of a viewpoint in a method signature.
   const char* src =
     "type ArrowAlias is (None | String)\n"
 
@@ -268,19 +255,13 @@ TEST_F(RecursiveTypeAliasTest, FixForRecursionWithoutBaseCase)
   TEST_COMPILE(src);
 }
 
-// The next three tests cover programs where the recursive alias has
-// a base case that lives across an alias-reference boundary (in the
-// body of a non-recursive wrap alias rather than in a union node
-// directly inside the recursive alias's body).
-// subtree_has_base_case_union in pass/typealias_recursion.c follows
-// cross-SCC alias references with a visited set so these compile.
+// In the next tests, the recursive alias's base case is in the body of a
+// helper alias outside the group. The checks apply to the body with that
+// helper expanded.
 
 TEST_F(RecursiveTypeAliasTest, BaseCaseAcrossWrapAlias)
 {
-  // Wrap[T] = (None | Array[T]); X = Wrap[X]. X morally unfolds to
-  // (None | Array[X]) — has None as a base case. The recursive
-  // alias's body is a typealiasref, not a union node, so the walker
-  // has to follow Wrap to find the union.
+  // X expands to (None | Array[X]): None is a base case.
   const char* src =
     "type Wrap[T] is (None | Array[T])\n"
     "type X is Wrap[X]\n"
@@ -294,10 +275,8 @@ TEST_F(RecursiveTypeAliasTest, BaseCaseAcrossWrapAlias)
 
 TEST_F(RecursiveTypeAliasTest, BaseCaseInUnionMembersThroughWrap)
 {
-  // X = (WrapA[X] | WrapB[X]). Top-level union exists in X's body,
-  // but its members are typealiasrefs whose alternative arms provide
-  // the actual base cases. The walker has to follow WrapA and WrapB
-  // to recognize that each contributes a non-recursive arm.
+  // X expands to ((None | Array[X]) | (String | Array[X])): None and String
+  // are base cases.
   const char* src =
     "type WrapA[T] is (None | Array[T])\n"
     "type WrapB[T] is (String | Array[T])\n"
@@ -312,12 +291,8 @@ TEST_F(RecursiveTypeAliasTest, BaseCaseInUnionMembersThroughWrap)
 
 TEST_F(RecursiveTypeAliasTest, MutualSccThroughWrapWithBaseCase)
 {
-  // type Wrap[T] is (None | Array[T]); type A is Wrap[B]; type B is
-  // Wrap[A]. SCC = {A, B}, with both edges going through Wrap's
-  // typearg position. Wrap's body has None as a base case. The
-  // base-case walker has to follow Wrap (cross-SCC) from EITHER A
-  // or B and find the same union. Tests the visited set's handling
-  // when the same wrap alias is reached from multiple SCC members.
+  // A expands to (None | Array[B]) and B to (None | Array[A]): the group
+  // {A, B} has None as a base case in either body.
   const char* src =
     "type Wrap[T] is (None | Array[T])\n"
     "type A is Wrap[B]\n"
@@ -333,11 +308,8 @@ TEST_F(RecursiveTypeAliasTest, MutualSccThroughWrapWithBaseCase)
 
 TEST_F(RecursiveTypeAliasTest, PhantomTypeargInWrapAlias)
 {
-  // type Wrap[T] is (None | Array[U64]); type X is Wrap[X].
-  // Wrap discards its typeparam — T is never mentioned in the body.
-  // The unfolded form is (None | Array[U64]), no recursion. The
-  // legality pass should not classify X as recursive at all because
-  // the typearg slot doesn't propagate X.
+  // Wrap doesn't use T, so X expands to (None | Array[U64]): no
+  // recursion.
   const char* src =
     "type Wrap[T] is (None | Array[U64])\n"
     "type X is Wrap[X]\n"
@@ -352,9 +324,7 @@ TEST_F(RecursiveTypeAliasTest, PhantomTypeargInWrapAlias)
 
 TEST_F(RecursiveTypeAliasTest, NestedWrapAliasesProvideBaseCase)
 {
-  // Two alias-ref hops to the base case. X = Outer[X] = Inner[X] =
-  // (None | Array[X]). Tests that the walker can chain through
-  // multiple non-recursive alias bodies.
+  // X expands through two helpers to (None | Array[X]).
   const char* src =
     "type Inner[T] is (None | Array[T])\n"
     "type Outer[T] is Inner[T]\n"
@@ -647,8 +617,9 @@ TEST_F(RecursiveTypeAliasTest, LongNonRecursiveAliasChainCompiles)
   //     past the 1024 threshold and far enough into the recursive
   //     form's danger zone that a regression there would either crash
   //     here or come close enough that a modest bump would catch it.
-  //     The test takes a handful of seconds in release builds (~10s
-  //     observed; varies with the test machine).
+  // (3) An unfold that compares each link of its chain with every
+  //     earlier link takes minutes on this chain in a debug build. The
+  //     time limit catches that.
   const size_t chain_len = 50000;
 
   std::string src;
@@ -671,14 +642,19 @@ TEST_F(RecursiveTypeAliasTest, LongNonRecursiveAliasChainCompiles)
     "    let x: A0 = 5\n"
     "    None";
 
+  auto start = std::chrono::steady_clock::now();
   TEST_COMPILE(src.c_str());
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, 120) << "compiling took " << seconds << "s";
 }
 
 
 TEST_F(RecursiveTypeAliasTest, DenseForwardDagInSccCompilesInBoundedTime)
 {
   // Regression test for exponential-time DFS in the legality pass'
-  // non-constructive cycle check (check_base_cases). Without 3-color
+  // non-constructive cycle check (check_groups). Without 3-color
   // marking — a `done` set marked on pop, so already-explored subtrees
   // are skipped — the gray-only DFS re-explores every path from every
   // start, giving 2^V time on forward DAGs.
@@ -721,7 +697,7 @@ TEST_F(RecursiveTypeAliasTest, DenseForwardDagInSccCompilesInBoundedTime)
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
   ASSERT_LT(seconds, 15)
     << "N=" << scc_size << " dense-forward-DAG SCC legality pass took "
-    << seconds << "s; expected <15s. Suggests check_base_cases' non-cons "
+    << seconds << "s; expected <15s. Suggests check_groups' non-cons "
        "cycle DFS regressed to gray-only (no `done` set), re-exploring "
        "every path from every start in exponential time on forward DAGs.";
 }
@@ -998,4 +974,656 @@ TEST_F(RecursiveTypeAliasTest, GenericAliasWithNumberLiteralCompiles)
     SCOPED_TRACE(src);
     TEST_COMPILE(src);
   }
+}
+
+
+// The recursion rules apply to an alias's body as if every alias outside
+// the recursive group were expanded. A helper alias's type parameter is
+// replaced by its argument before the checks apply.
+
+#define TEST_NO_TYPEARG_ERROR(src) \
+  { const char* errs[] = {"can't be infinitely recursive", NULL}; \
+    const char* frame_strs[] = {"must thread through a class's type argument", \
+      NULL}; \
+    const char** frames[] = {frame_strs, NULL}; \
+    DO(test_expected_error_frames(src, "expr", errs, frames)); }
+
+#define TEST_NO_BASE_CASE_ERROR(src) \
+  { const char* errs[] = {"can't be infinitely recursive", NULL}; \
+    const char* frame_strs[] = {"add a non-recursive alternative", NULL}; \
+    const char** frames[] = {frame_strs, NULL}; \
+    DO(test_expected_error_frames(src, "expr", errs, frames)); }
+
+#define TEST_GROWING_ERROR(src, alias) \
+  { const char* errs[] = {"type alias '" alias "' can't be infinitely " \
+      "recursive: its type arguments grow at each level of the recursion", \
+      NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
+#define MAIN_SRC \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    None"
+
+TEST_F(RecursiveTypeAliasTest, HelperWithBareUseInsideClassTypeArgument)
+{
+  // T expands to (None | Array[(T | U32)]). W uses X bare, but G passes X
+  // inside Array's type argument, so the recursion is behind a pointer.
+  TEST_COMPILE(
+    "type W[X] is (X | U32)\n"
+    "type G[X] is Array[W[X]]\n"
+    "type T is (None | G[T])\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, ClassTypeArgumentPassedToHelperWithBareUse)
+{
+  // T expands to (None | (Array[T] | U32)).
+  TEST_COMPILE(
+    "type W[X] is (X | U32)\n"
+    "type F[X] is W[Array[X]]\n"
+    "type T is (None | F[T])\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, NestedApplicationsOfOneHelper)
+{
+  // T expands to (None | Array[((T | U32) | U32)]) and Node to
+  // (Array[(Node | None)] | None). Both have a base case on the cycle.
+  TEST_COMPILE(
+    "type W[X] is (X | U32)\n"
+    "type G[X] is Array[W[W[X]]]\n"
+    "type T is (None | G[T])\n"
+    "type Opt[X] is (X | None)\n"
+    "type Tree[X] is Opt[Array[Opt[X]]]\n"
+    "type Node is Tree[Node]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, RecursiveHelperThatSwapsItsTypeArguments)
+{
+  // R passes its type arguments in swapped order. T expands to
+  // (None | U32 | Array[R[T, U32]]), and R[T, U32] to
+  // (None | T | Array[R[U32, T]]).
+  TEST_COMPILE(
+    "type R[X, Y] is (None | X | Array[R[Y, X]])\n"
+    "type T is R[U32, T]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, HelperUsedTwiceWithDifferentArguments)
+{
+  // Choose[T, U32] expands to (T | U32), which is a base case on the cycle.
+  TEST_COMPILE(
+    "type Choose[A, B] is (A | B)\n"
+    "type T is Array[(Choose[T, T] | Choose[T, U32])]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, ArgumentForUnusedTypeParameterIsNotRecursion)
+{
+  // Phantom[T] expands to U32, so it is the base case of T.
+  TEST_COMPILE(
+    "type Phantom[X] is U32\n"
+    "type T is (Phantom[T] | Array[T])\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, RecursiveAliasWithUnionInClassTypeArgument)
+{
+  // T expands to Array[(None | T | Array[T])].
+  TEST_COMPILE(
+    "type G[X] is Array[(None | X | Array[X])]\n"
+    "type T is G[T]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = Array[(None | T | Array[T])]\n"
+    "    t.push(None)");
+}
+
+TEST_F(RecursiveTypeAliasTest, HelperTypeParameterIsNotABaseCase)
+{
+  // T expands to Array[(T | Array[T])]. W's X is replaced by T, so the
+  // union in W has no member that doesn't refer to T.
+  TEST_NO_BASE_CASE_ERROR(
+    "type W[X] is (X | Array[X])\n"
+    "type T is Array[W[T]]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, HelperTypeParameterIsNotABaseCaseAfterTwoHops)
+{
+  // T expands to Array[(T | Array[T])].
+  TEST_NO_BASE_CASE_ERROR(
+    "type W[X] is (X | Array[X])\n"
+    "type G[X] is Array[W[X]]\n"
+    "type T is G[T]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, NoBaseCaseInsideHelperClassTypeArgument)
+{
+  // T expands to Array[(T | Array[T])].
+  TEST_NO_BASE_CASE_ERROR(
+    "type G[X] is Array[(X | Array[X])]\n"
+    "type T is G[T]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, UnionInArgumentForUnusedTypeParameter)
+{
+  // T expands to Array[T]. The union is an argument that Drop discards.
+  TEST_NO_BASE_CASE_ERROR(
+    "type Drop[X, Y] is Array[X]\n"
+    "type T is Drop[T, (None | U32)]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, UnionBesideTheCycleIsNotABaseCase)
+{
+  // (U8 | None) is not on the cycle through Array[Bad].
+  TEST_NO_BASE_CASE_ERROR(
+    "type Bad is (Array[Bad], (U8 | None))\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, BaseCaseOnAnyCycleOfTheAlias)
+{
+  // The union (None | T) is on a cycle of T, so T has a base case even
+  // though the first tuple element is a cycle without one.
+  TEST_COMPILE(
+    "type T is (Array[T], Array[(None | T)])\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, GroupMemberTypeParameterCountsAsWritten)
+{
+  // A is in the group, so the check reads its type parameter X as written,
+  // and (X | B) is a base case, even though B's argument for X is B. The
+  // recursion passes through Array's type argument.
+  TEST_COMPILE(
+    "type A[X] is Array[(X | B)]\n"
+    "type B is A[B]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, GroupBoundTypeParameterBesideABaseCase)
+{
+  TEST_COMPILE(
+    "type A[X] is Array[(X | None | B)]\n"
+    "type B is A[B]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, CycleThroughViewpointLeftSide)
+{
+  // V[T] expands to T->U32. A cycle through a viewpoint never passes
+  // through a class's type argument.
+  TEST_NO_TYPEARG_ERROR(
+    "type V[X] is X->U32\n"
+    "type T is (V[T] | Array[T])\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, CycleThroughViewpointLeftSideBesideABaseCase)
+{
+  TEST_NO_TYPEARG_ERROR(
+    "type V[X] is X->Array[U8] ref\n"
+    "type L is (None | Array[U8] | V[L])\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, GrowingCycleThroughViewpointLeftSide)
+{
+  // L[U8] contains L[Array[U8]]->U32, which contains L[Array[Array[U8]]],
+  // and so on. The cycle through the viewpoint is reported, and the check
+  // doesn't unfold L to find it.
+  TEST_NO_TYPEARG_ERROR(
+    "type L[X] is (None | X | Array[L[X]] | L[Array[X]]->U32)\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointLeftSideHelperIsNotUnfoldedEarly)
+{
+  // U isn't a type parameter, so V's body U->X is not a valid viewpoint. The
+  // flatten pass reports that after the recursion check, and the recursion
+  // check must not unfold V first.
+  const char* errs[] = {"only 'this', refcaps, and type parameters can be "
+    "viewpoints", NULL};
+  DO(test_expected_errors(
+    "type U is (String ref | None)\n"
+    "type V[X] is U->X\n"
+    MAIN_SRC, "expr", errs));
+}
+
+TEST_F(RecursiveTypeAliasTest, RenamingHelperInsideGroupMemberTypeArgument)
+{
+  // Id[X] is X, so L[Id[X]] is L[X]: the type argument doesn't grow.
+  // Reification replaces Id[...] by the type it renames, so instantiating L
+  // reaches L[U8] again instead of L[Id[U8]], L[Id[Id[U8]]], and so on.
+  const char* srcs[] = {
+    "type Id[X] is X\n"
+    "type L[X] is (None | X | Array[L[Id[X]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    match l\n"
+    "    | let a: Array[L[U8]] => a.push(U8(1))\n"
+    "    end",
+
+    "type Id[X] is X\n"
+    "type L[X] is (None | Array[Id[L[Id[X]]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    match l\n"
+    "    | let a: Array[L[U8]] => a.push(None)\n"
+    "    end",
+
+    "type Id1[X] is Id2[X]\n"
+    "type Id2[X] is X\n"
+    "type L[X] is (None | X | Array[L[Id1[X]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    match l\n"
+    "    | let a: Array[L[U8]] => a.push(U8(1))\n"
+    "    end",
+
+    "type Id[X] is X\n"
+    "type Id1[X] is Id[Id[X]]\n"
+    "type L[X] is (None | X | Array[L[Id1[X]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    match l\n"
+    "    | let a: Array[L[U8]] => a.push(U8(1))\n"
+    "    end",
+
+    "type Id[X] is X\n"
+    "type L[X] is (None | X | Array[L[Id[Id[X]]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    match l\n"
+    "    | let a: Array[L[U8]] => a.push(U8(1))\n"
+    "    end",
+
+    "type Snd[A, B] is B\n"
+    "type L[X] is (None | X | Array[L[Snd[U8, X]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[String] = None\n"
+    "    match l\n"
+    "    | let a: Array[L[String]] => a.push(\"x\")\n"
+    "    end"
+  };
+
+  for(auto src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src);
+  }
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeArgumentsThatCirculateUnchanged)
+{
+  // Permutations, concrete types, and a larger type that never feeds back
+  // into the type parameter it came from give finitely many types.
+  TEST_COMPILE(
+    "type R[X, Y] is (None | X | Y | Array[R[Y, X]])\n"
+    "type C[X] is (None | X | Array[C[U8]])\n"
+    "type P[X, Y] is (None | X | Y | Array[P[X, Array[X]]])\n"
+    "type A[X] is (None | X | Array[B[Array[X]]])\n"
+    "type B[Y] is (None | Y | Array[A[U8]])\n"
+    "type N[X] is (X | Array[N[N[None]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: R[U8, String] = None\n"
+    "    let c: C[String] = None\n"
+    "    let p: P[U8, String] = None\n"
+    "    let a: A[U8] = None\n"
+    "    let n: N[U8] = U8(1)");
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeArgumentGrowsInAClass)
+{
+  // L[U8] contains L[Array[U8]], which contains L[Array[Array[U8]]], ...
+  TEST_GROWING_ERROR(
+    "type L[X] is (None | X | Array[L[Array[X]]])\n"
+    MAIN_SRC, "L");
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeArgumentGrowsInAUnion)
+{
+  TEST_GROWING_ERROR(
+    "type L[X] is (None | X | Array[L[(X | U8)]])\n"
+    MAIN_SRC, "L");
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeArgumentGrowsInsideAGroupMember)
+{
+  // M isn't expanded, so its type arguments count as written: M[U8] contains
+  // M[M[U8]], which contains M[M[M[U8]]], ...
+  TEST_GROWING_ERROR(
+    "type M[X] is (None | Array[M[M[X]]])\n"
+    MAIN_SRC, "M");
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeArgumentGrowsAcrossTheGroup)
+{
+  // A[U8] contains B[Array[U8]], which contains A[Array[U8]], ...
+  TEST_GROWING_ERROR(
+    "type A[X] is (None | X | Array[B[Array[X]]])\n"
+    "type B[Y] is (None | Y | Array[A[Y]])\n"
+    MAIN_SRC, "A");
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeArgumentGrowsThroughAHelper)
+{
+  // W[X] expands to Array[X], so L[W[X]] is L[Array[X]].
+  TEST_GROWING_ERROR(
+    "type W[X] is Array[X]\n"
+    "type L[X] is (None | X | Array[L[W[X]]])\n"
+    MAIN_SRC, "L");
+}
+
+TEST_F(RecursiveTypeAliasTest, ManyHelperLevelsCheckInBoundedTime)
+{
+  // Each level refers to the level below twice: 2^30 paths from the top
+  // alias to the bottom one.
+  std::string src = "type V0[X] is (None | Array[X])\n";
+  for(int i = 1; i <= 30; i++)
+  {
+    src += "type V" + std::to_string(i) + "[X] is (V" + std::to_string(i - 1)
+      + "[X] | V" + std::to_string(i - 1) + "[X])\n";
+  }
+  src += "type T is V30[T]\n";
+  src += MAIN_SRC;
+
+  auto start = std::chrono::steady_clock::now();
+  DO(test_compile(src.c_str(), "typealias_recursion"));
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, 15) << "the recursion check took " << seconds << "s";
+}
+
+TEST_F(RecursiveTypeAliasTest, SelfReferenceInsideConstructiveWrapArgCompiles)
+{
+  // L refers to itself only inside Array, so it is legal.
+  const char* src =
+    "type H[Y] is (None | Array[Y])\n"
+    "type L[X] is H[L[X]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = None\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(RecursiveTypeAliasTest, NestedSameAliasInUnusedSlotCompiles)
+{
+  // Sel ignores its second type parameter, so Ok does not refer to
+  // itself.
+  const char* src =
+    "type Sel[X, Y] is (X | U32)\n"
+    "type F[X] is Sel[U8, Sel[X, U8]]\n"
+    "type Ok is F[Ok]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o: Ok = U8(1)\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(RecursiveTypeAliasTest, NestedSameAliasInsideClassTypeargCompiles)
+{
+  const char* src =
+    "type W[X] is (X | U32)\n"
+    "type F[X] is W[W[X]]\n"
+    "type T is (None | Array[F[T]])\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = None\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecursiveTypeAliasTest, TypeParameterWithCapabilityCirculatesUnchanged)
+{
+  // A capability or ^/! on the type parameter doesn't grow the type.
+  TEST_COMPILE(
+    "type L1[X: Any val] is (None | X | Array[L1[X val]])\n"
+    "type L2[X] is (None | X | Array[L2[X^]])\n"
+    "type L3[X] is (None | X | Array[L3[X!]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: L1[String] = None\n"
+    "    let b: L2[String ref] = None\n"
+    "    let c: L3[String ref] = None\n"
+    "    match a\n"
+    "    | let x: Array[L1[String val]] => x.push(None)\n"
+    "    end");
+}
+
+TEST_F(RecursiveTypeAliasTest, UnusedHelperArgumentDoesNotGrow)
+{
+  // Drop[U8, Array[X]] is U8, so L's type argument doesn't contain X.
+  TEST_COMPILE(
+    "type Drop[A, B] is A\n"
+    "type L[X] is (None | X | Array[L[Drop[U8, Array[X]]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[String] = None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ModifiedRenamingReferenceGrows)
+{
+  // Id[X] val isn't replaced by X val as the group is instantiated: a
+  // capability on an alias reference applies to the body before the type
+  // arguments are substituted. So L's type argument grows as written:
+  // L[Id[Id[U8] val] val], and so on.
+  TEST_GROWING_ERROR(
+    "type Id[X] is X\n"
+    "type L[X: Any val] is (None | X | Array[L[Id[X] val]])\n"
+    MAIN_SRC, "L");
+}
+
+TEST_F(RecursiveTypeAliasTest, RenamingChainWithCapabilityIsNotARenaming)
+{
+  // Id2[X] is Id[X] val, which has a capability, so Id2 isn't a renaming
+  // and L's type argument grows: L[Id2[Id2[U8]]], and so on.
+  TEST_GROWING_ERROR(
+    "type Id[X] is X\n"
+    "type Id2[X] is Id[X] val\n"
+    "type L[X] is (None | X | Array[L[Id2[X]]])\n"
+    MAIN_SRC, "L");
+}
+
+TEST_F(RecursiveTypeAliasTest, CollapsingHelperIsNotARenaming)
+{
+  // F[X, X] expands to (X | X), a union, not X on its own.
+  TEST_GROWING_ERROR(
+    "type F[A, B] is (A | B)\n"
+    "type L[X] is (None | X | Array[L[F[X, X]]])\n"
+    MAIN_SRC, "L");
+}
+
+TEST_F(RecursiveTypeAliasTest, GrowthErrorNamesTheTypeParameter)
+{
+  // B passes Array[Y] to A, which passes it back to B as Y.
+  const char* errs[] = {"type alias 'A' can't be infinitely recursive: its "
+    "type arguments grow at each level of the recursion", NULL};
+  const char* frame_strs[] = {
+    "this type argument contains 'Y', and the recursion passes it back as "
+    "'Y'",
+    "pass a type parameter unchanged, or a type that doesn't contain one",
+    NULL};
+  const char** frames[] = {frame_strs, NULL};
+  DO(test_expected_error_frames(
+    "type A[X] is (None | X | Array[B[X]])\n"
+    "type B[Y] is (None | Y | Array[A[Array[Y]]])\n"
+    MAIN_SRC, "expr", errs, frames));
+}
+
+TEST_F(RecursiveTypeAliasTest, GrowthThroughADefaultTypeArgument)
+{
+  // L[Y] is L[Y, Array[Y]]: the default grows the second type argument.
+  const char* errs[] = {"type alias 'L' can't be infinitely recursive: its "
+    "type arguments grow at each level of the recursion", NULL};
+  const char* frame_strs[] = {
+    "this type argument contains 'Y', and the recursion passes it back as "
+    "'Y'",
+    "this reference uses that type argument as a default",
+    "pass a type parameter unchanged, or a type that doesn't contain one",
+    NULL};
+  const char** frames[] = {frame_strs, NULL};
+  DO(test_expected_error_frames(
+    "type L[X, Y = Array[X]] is (None | X | Array[L[Y]])\n"
+    MAIN_SRC, "expr", errs, frames));
+}
+
+TEST_F(RecursiveTypeAliasTest, HelperPathsFoundAfterTheHelperIsWalked)
+{
+  // T is D[T], which expands to Array[(T | Array[D[T]])]: no base case. D's
+  // use of Y is known only once E's body is walked.
+  TEST_NO_BASE_CASE_ERROR(
+    "type D[Y] is Array[E[Y]]\n"
+    "type E[Z] is (Z | Array[D[Z]])\n"
+    "type T is D[T]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, UnionBesideTheCycleInAHelper)
+{
+  // T expands to (Array[T], (U8 | None)), and (U8 | None) is not a union
+  // with a member that depends on T.
+  TEST_NO_BASE_CASE_ERROR(
+    "type H[X] is (Array[X], (U8 | None))\n"
+    "type T is H[T]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, UnfoldInsideAnUnfoldOfTheSameReferences)
+{
+  // Unfolding T reaches G[T]. Reifying G's body compares V[T] with None,
+  // which unfolds V[T] to T!, then G[T] again, inside the first unfold. Each
+  // unfold looks for a cycle in its own chain only.
+  TEST_COMPILE(
+    "type V[X] is X!\n"
+    "type G[X] is Array[(None | V[X] | X)]\n"
+    "type T is G[T]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = Array[(None | V[T] | T)]\n"
+    "    t.push(None)");
+}
+
+TEST_F(RecursiveTypeAliasTest, ViewpointLeftSideDependsOnTheGroup)
+{
+  // V[T] is T->U32, which depends on T, so (T | V[T]) has no member that
+  // doesn't depend on T.
+  TEST_NO_BASE_CASE_ERROR(
+    "type V[X] is X->U32\n"
+    "type T is Array[(T | V[T])]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, UnionOnViewpointLeftSideIsNotABaseCase)
+{
+  // V[(None | T)] is (None | T)->U32. A union on the left side of a
+  // viewpoint only contributes a capability.
+  TEST_NO_BASE_CASE_ERROR(
+    "type V[X] is X->U32\n"
+    "type T is Array[V[(None | T)]]\n"
+    MAIN_SRC);
+}
+
+TEST_F(RecursiveTypeAliasTest, GrowingArgumentOffTheCycleBesideACycle)
+{
+  // Y has a cycle of its own through P[X, Y], but the larger argument
+  // Array[X] for Y never comes back to X.
+  TEST_COMPILE(
+    "type P[X, Y] is (None | X | Y | Array[P[X, Y]] | Array[P[X, Array[X]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: P[U8, String] = None");
+}
+
+TEST_F(RecursiveTypeAliasTest, RenamingInsideAUnionDoesNotGrow)
+{
+  // Each level instantiates C with (None | Id[A]), which is (None | A), so
+  // the union reaches the same type instead of nesting deeper.
+  TEST_COMPILE(
+    "type Id[X] is X\n"
+    "class C[A]\n"
+    "  new create() => None\n"
+    "  fun f(again: Bool) =>\n"
+    "    if again then C[(None | Id[A])].f(false) end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[U8].f(true)");
+}
+
+TEST_F(RecursiveTypeAliasTest, LongRenamingChainCompiles)
+{
+  // A0[X] renames X through 20,000 aliases. Replacing a renaming reference
+  // takes the renamed type argument directly, without unfolding the chain.
+  const size_t chain_len = 20000;
+  std::string src;
+
+  for(size_t i = 0; i < chain_len - 1; i++)
+  {
+    src += "type A" + std::to_string(i) + "[X] is A" + std::to_string(i + 1)
+      + "[X]\n";
+  }
+
+  src += "type A" + std::to_string(chain_len - 1) + "[X] is X\n";
+  src +=
+    "class C[T]\n"
+    "  fun f(x: A0[T]): T => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: A0[U64] = C[U64].f(5)";
+
+  auto start = std::chrono::steady_clock::now();
+  TEST_COMPILE(src.c_str());
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, 120) << "compiling took " << seconds << "s";
+}
+
+TEST_F(RecursiveTypeAliasTest, GrowthCheckOnALongGroupInBoundedTime)
+{
+  // A ring of 2,000 aliases whose larger type arguments never come back to
+  // the type parameter they came from. Finding which arguments are on a
+  // cycle takes one pass over the ring.
+  const int n = 2000;
+  std::string src;
+
+  for(int i = 0; i < n; i++)
+  {
+    std::string next = std::to_string((i + 1) % n);
+    src += "type A" + std::to_string(i) + "[X, Y] is (None | X | Y | Array[A"
+      + next + "[X, Y]] | Array[A" + next + "[U8, Array[X]]])\n";
+  }
+
+  src += MAIN_SRC;
+
+  auto start = std::chrono::steady_clock::now();
+  DO(test_compile(src.c_str(), "typealias_recursion"));
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, 15) << "the recursion check took " << seconds << "s";
 }

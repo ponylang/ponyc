@@ -5,6 +5,8 @@
 #include "../ast/id.h"
 #include "../ast/source.h"
 #include "../ast/token.h"
+#include "../pkg/program.h"
+#include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdio.h>
@@ -104,52 +106,56 @@ static ast_t* unfold_one(ast_t* typealiasref)
   return r_alias;
 }
 
-// Defensive cycle detection for chained-alias unfold. Termination is
-// guaranteed by PASS_TYPEALIAS_RECURSION (which rejects bare alias-only
-// cycles), but if the legality pass has a bug that lets such a cycle
-// through, the unfold loop would spin forever. The visited set tracks
-// the alias defs already encountered on this unfold; revisiting a def
-// means we'd loop, so we abort with the offending source position.
-//
-// Bounded by chain depth, not capped at any constant: a 100,000-link
-// non-recursive chain unfolds without issue, only true cycles trip
-// the check. Realistic chains are 1-3 hops deep, so the initial
-// buffer is small and grows on demand.
-#define VISITED_INITIAL_CAP 8
-
-// Mark each private type an alias unfolds to with the position of the alias
-// reference: the text that named it, through the alias. The mark is the
-// nominal's optional seventh child, kept from an earlier mark if there is one.
-static void stamp_private_types(ast_t* type, ast_t* typealiasref)
+// The alias references (links) that the unfolds in progress on this thread
+// have reached, grouped by definition, each with the chain that reached it.
+// typealias_unfold uses them to find a cycle in its own chain, and
+// typealias_unfolding to find a reference whose unfold is in progress.
+// Grouping by definition keeps both lookups proportional to the links that
+// share a definition, so a long chain of distinct aliases unfolds in linear
+// time.
+typedef struct unfold_def_t
 {
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    {
-      if(!is_name_private(ast_name(ast_childidx(type, 1))) ||
-        (ast_childcount(type) >= 7))
-        return;
+  ast_t* def;
+  // Copies, because typealias_unfold frees each reference in its chain when
+  // it moves to the next one.
+  ast_t** links;
+  size_t* chains;
+  size_t count;
+  size_t cap;
+} unfold_def_t;
 
-      if(ast_childcount(type) == 5)
-        ast_append(type, ast_from(typealiasref, TK_NONE));
-
-      ast_append(type, ast_from(typealiasref, TK_NONE));
-      return;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-        stamp_private_types(c, typealiasref);
-      return;
-
-    default: {}
-  }
+static size_t unfold_def_hash(unfold_def_t* u)
+{
+  return ponyint_hash_ptr(u->def);
 }
 
-// Whether two types are written the same: the same tokens, names,
-// definitions and children.
+static bool unfold_def_cmp(unfold_def_t* a, unfold_def_t* b)
+{
+  return a->def == b->def;
+}
+
+static void unfold_def_free(unfold_def_t* u)
+{
+  pony_assert(u->count == 0);
+
+  if(u->cap > 0)
+  {
+    ponyint_pool_free_size(u->cap * sizeof(ast_t*), u->links);
+    ponyint_pool_free_size(u->cap * sizeof(size_t), u->chains);
+  }
+
+  POOL_FREE(unfold_def_t, u);
+}
+
+DECLARE_HASHMAP(unfold_defs, unfold_defs_t, unfold_def_t);
+DEFINE_HASHMAP(unfold_defs, unfold_defs_t, unfold_def_t, unfold_def_hash,
+  unfold_def_cmp, unfold_def_free);
+
+static __pony_thread_local unfold_defs_t unfolding;
+static __pony_thread_local size_t unfold_depth;
+
+// Whether two types are written the same: the same tokens, names, definitions
+// and children.
 static bool same_tree(ast_t* a, ast_t* b)
 {
   if(ast_id(a) != ast_id(b))
@@ -186,20 +192,128 @@ static bool same_tree(ast_t* a, ast_t* b)
   return (ca == NULL) && (cb == NULL);
 }
 
+static unfold_def_t* unfolding_get(ast_t* def)
+{
+  if(unfold_depth == 0)
+    return NULL;
+
+  unfold_def_t key;
+  key.def = def;
+  size_t index = HASHMAP_UNKNOWN;
+  return unfold_defs_get(&unfolding, &key, &index);
+}
+
+// Whether a link reached by the unfold `chain` (or by any unfold, for
+// SIZE_MAX) names the same definition with the same type arguments as
+// `typealiasref`.
+static bool unfolding_contains(ast_t* typealiasref, size_t chain)
+{
+  unfold_def_t* u = unfolding_get((ast_t*)ast_data(typealiasref));
+
+  if(u == NULL)
+    return false;
+
+  ast_t* typeargs = ast_childidx(typealiasref, 1);
+
+  for(size_t i = 0; i < u->count; i++)
+  {
+    if(((chain == SIZE_MAX) || (u->chains[i] == chain)) &&
+      same_tree(ast_childidx(u->links[i], 1), typeargs))
+      return true;
+  }
+
+  return false;
+}
+
+static unfold_def_t* unfolding_push(ast_t* typealiasref, size_t chain)
+{
+  ast_t* def = (ast_t*)ast_data(typealiasref);
+  unfold_def_t* u = unfolding_get(def);
+
+  if(u == NULL)
+  {
+    u = POOL_ALLOC(unfold_def_t);
+    memset(u, 0, sizeof(unfold_def_t));
+    u->def = def;
+    unfold_defs_put(&unfolding, u);
+  }
+
+  if(u->count == u->cap)
+  {
+    size_t new_cap = (u->cap == 0) ? 4 : (u->cap * 2);
+    ast_t** links = (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*));
+    size_t* chains = (size_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(size_t));
+
+    if(u->cap > 0)
+    {
+      memcpy(links, u->links, u->count * sizeof(ast_t*));
+      memcpy(chains, u->chains, u->count * sizeof(size_t));
+      ponyint_pool_free_size(u->cap * sizeof(ast_t*), u->links);
+      ponyint_pool_free_size(u->cap * sizeof(size_t), u->chains);
+    }
+
+    u->links = links;
+    u->chains = chains;
+    u->cap = new_cap;
+  }
+
+  u->links[u->count] = ast_dup(typealiasref);
+  u->chains[u->count] = chain;
+  u->count++;
+  return u;
+}
+
+// Mark each private type an alias unfolds to with the position of the alias
+// reference: the text that named it, through the alias. The mark is the
+// nominal's optional seventh child, kept from an earlier mark if there is one.
+static void stamp_private_types(ast_t* type, ast_t* typealiasref)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      if(!is_name_private(ast_name(ast_childidx(type, 1))) ||
+        (ast_childcount(type) >= 7))
+        return;
+
+      if(ast_childcount(type) == 5)
+        ast_append(type, ast_from(typealiasref, TK_NONE));
+
+      ast_append(type, ast_from(typealiasref, TK_NONE));
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        stamp_private_types(c, typealiasref);
+      return;
+
+    default: {}
+  }
+}
+
 ast_t* typealias_unfold(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
 
-  // Each alias reference this unfold has reached. A cycle reaches the same
-  // definition with the same type arguments. A nested use of the same alias,
-  // as in `Id[Id[A]]`, reaches it with other type arguments.
-  size_t v_cap = VISITED_INITIAL_CAP;
-  size_t v_count = 0;
-  ast_t** visited = (ast_t**)ponyint_pool_alloc_size(v_cap * sizeof(ast_t*));
+  // A chain that reaches the same definition with the same type arguments
+  // twice is a cycle. A nested use of the same alias, as in `Id[Id[A]]`,
+  // reaches it with other type arguments.
+  if(unfold_depth == 0)
+    unfold_defs_init(&unfolding, 8);
 
-  // Seed the visited set with the input so a self-cycle is caught on the
-  // first re-encounter.
-  visited[v_count++] = ast_dup(typealiasref);
+  size_t chain = unfold_depth++;
+
+  // The definitions whose links this chain pushed, in order, so that the
+  // links can be popped when the chain ends. Bounded by chain length.
+  size_t cap = 8;
+  size_t count = 0;
+  unfold_def_t** pushed = (unfold_def_t**)ponyint_pool_alloc_size(
+    cap * sizeof(unfold_def_t*));
+  pushed[count++] = unfolding_push(typealiasref, chain);
 
   ast_t* r_alias = unfold_one(typealiasref);
 
@@ -212,22 +326,9 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   // finitely many steps for any input that passed legality.
   while(r_alias != NULL && ast_id(r_alias) == TK_TYPEALIASREF)
   {
-    ast_t* def = (ast_t*)ast_data(r_alias);
-
-    // Have we seen this reference before on this unfold? If so, an alias-
+    // Have we seen this reference before on this chain? If so, an alias-
     // only cycle escaped PASS_TYPEALIAS_RECURSION — a compiler bug.
-    bool cycle = false;
-    for(size_t i = 0; i < v_count; i++)
-    {
-      if((ast_data(visited[i]) == def) &&
-        same_tree(ast_childidx(visited[i], 1), ast_childidx(r_alias, 1)))
-      {
-        cycle = true;
-        break;
-      }
-    }
-
-    if(cycle)
+    if(unfolding_contains(r_alias, chain))
     {
       // Report the offending source position before aborting so the
       // diagnostic isn't routed through LLVM's signal handler with
@@ -244,32 +345,219 @@ ast_t* typealias_unfold(ast_t* typealiasref)
       // pony_assert(false) always aborts.
     }
 
-    if(v_count >= v_cap)
+    if(count == cap)
     {
-      size_t new_cap = v_cap * 2;
-      ast_t** new_visited = (ast_t**)ponyint_pool_alloc_size(
-        new_cap * sizeof(ast_t*));
-      memcpy(new_visited, visited, v_count * sizeof(ast_t*));
-      ponyint_pool_free_size(v_cap * sizeof(ast_t*), visited);
-      visited = new_visited;
-      v_cap = new_cap;
+      unfold_def_t** grown = (unfold_def_t**)ponyint_pool_alloc_size(
+        cap * 2 * sizeof(unfold_def_t*));
+      memcpy(grown, pushed, count * sizeof(unfold_def_t*));
+      ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
+      pushed = grown;
+      cap *= 2;
     }
-    visited[v_count++] = ast_dup(r_alias);
+
+    pushed[count++] = unfolding_push(r_alias, chain);
 
     ast_t* next = unfold_one(r_alias);
     ast_free_unattached(r_alias);
     r_alias = next;
   }
 
-  for(size_t i = 0; i < v_count; i++)
-    ast_free(visited[i]);
+  // Each definition's links are a stack: a nested unfold pops its own links
+  // before this one does.
+  while(count > 0)
+  {
+    unfold_def_t* u = pushed[--count];
+    ast_free(u->links[--u->count]);
+  }
 
-  ponyint_pool_free_size(v_cap * sizeof(ast_t*), visited);
+  ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
+
+  if(--unfold_depth == 0)
+    unfold_defs_destroy(&unfolding);
 
   if(r_alias != NULL)
     stamp_private_types(r_alias, typealiasref);
 
   return r_alias;
+}
+
+// Whether `type` is written with no capability and no `^`/`!`.
+static bool unmodified(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return (ast_id(ast_childidx(type, 1)) == TK_NONE) &&
+        (ast_id(ast_childidx(type, 2)) == TK_NONE);
+
+    case TK_TYPEALIASREF:
+      return (ast_id(ast_childidx(type, 2)) == TK_NONE) &&
+        (ast_id(ast_childidx(type, 3)) == TK_NONE);
+
+    default: {}
+  }
+
+  return false;
+}
+
+size_t typealias_typeparam_index(ast_t* typeparams, ast_t* typeparamref)
+{
+  ast_t* tp_def = (ast_t*)ast_data(typeparamref);
+  size_t i = 0;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL;
+    tp = ast_sibling(tp), i++)
+  {
+    if(tp == tp_def)
+      return i;
+  }
+
+  return SIZE_MAX;
+}
+
+ast_t* typealias_body(ast_t* def)
+{
+  pony_assert(ast_id(def) == TK_TYPE);
+  ast_t* provides = ast_childidx(def, 3);
+  return (ast_id(provides) == TK_PROVIDES) ? ast_child(provides) : NULL;
+}
+
+// The definition `def`'s body refers to when the body is an unmodified alias
+// reference, or NULL.
+static ast_t* renaming_next(ast_t* def)
+{
+  ast_t* body = typealias_body(def);
+
+  if((body == NULL) || (ast_id(body) != TK_TYPEALIASREF) || !unmodified(body))
+    return NULL;
+
+  ast_t* next = (ast_t*)ast_data(body);
+  return ((next != NULL) && (ast_id(next) == TK_TYPE)) ? next : NULL;
+}
+
+// The type parameter `def` renames, or SIZE_MAX: its body, once the
+// unmodified references to renaming aliases in it are replaced by the type
+// they rename, must be one of its type parameters, written without a
+// capability or `^`/`!`. The alias the body refers to must already be
+// recorded.
+static size_t renames_from_body(ast_t* def)
+{
+  ast_t* body = typealias_body(def);
+
+  if(body == NULL)
+    return SIZE_MAX;
+
+  body = typealias_follow_renamings(body);
+
+  if((ast_id(body) != TK_TYPEPARAMREF) || !unmodified(body))
+    return SIZE_MAX;
+
+  return typealias_typeparam_index(ast_childidx(def, 1), body);
+}
+
+void typealias_record_renames(ast_t* def)
+{
+  pony_assert(ast_id(def) == TK_TYPE);
+  size_t index;
+
+  if(program_alias_renames(def, &index))
+    return;
+
+  // Record the chain of bodies that are unmodified references to other
+  // aliases from its end back. Each alias on the chain is recorded as not a
+  // renaming until the chain resolves, so a chain that comes back to itself
+  // ends. The recursion pass records renamings before it rejects such a
+  // chain.
+  size_t cap = 8;
+  size_t count = 0;
+  ast_t** chain = (ast_t**)ponyint_pool_alloc_size(cap * sizeof(ast_t*));
+
+  for(ast_t* d = def; (d != NULL) && !program_alias_renames(d, &index);
+    d = renaming_next(d))
+  {
+    if(count == cap)
+    {
+      ast_t** grown = (ast_t**)ponyint_pool_alloc_size(
+        cap * 2 * sizeof(ast_t*));
+      memcpy(grown, chain, count * sizeof(ast_t*));
+      ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
+      chain = grown;
+      cap *= 2;
+    }
+
+    chain[count++] = d;
+    program_set_alias_renames(d, SIZE_MAX);
+  }
+
+  while(count > 0)
+  {
+    ast_t* d = chain[--count];
+    program_set_alias_renames(d, renames_from_body(d));
+  }
+
+  ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
+}
+
+size_t typealias_renamed_param(ast_t* def)
+{
+  size_t index;
+
+  if((def == NULL) || (ast_id(def) != TK_TYPE) ||
+    !program_alias_renames(def, &index))
+    return SIZE_MAX;
+
+  return index;
+}
+
+size_t typealias_ref_renames(ast_t* typealiasref)
+{
+  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+
+  // A capability or `^`/`!` on the reference applies to the alias body before
+  // the type arguments are substituted, so a viewpoint around the reference
+  // can give a different result. Only an unmodified reference renames.
+  if(!unmodified(typealiasref))
+    return SIZE_MAX;
+
+  return typealias_renamed_param((ast_t*)ast_data(typealiasref));
+}
+
+ast_t* typealias_follow_renamings(ast_t* type)
+{
+  while(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if((def == NULL) || (ast_id(def) != TK_TYPE))
+      break;
+
+    typealias_record_renames(def);
+    size_t k = typealias_ref_renames(type);
+
+    if(k == SIZE_MAX)
+      break;
+
+    type = ast_childidx(ast_childidx(type, 1), k);
+  }
+
+  return type;
+}
+
+ast_t* typealias_unrename(ast_t* typealiasref)
+{
+  size_t k = typealias_ref_renames(typealiasref);
+
+  if(k == SIZE_MAX)
+    return NULL;
+
+  // An unmodified renaming reference stands for its type argument, as is.
+  return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
+}
+
+bool typealias_unfolding(ast_t* typealiasref)
+{
+  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  return unfolding_contains(typealiasref, SIZE_MAX);
 }
 
 // Visits the positions apply_cap_to_type writes a capability to.
@@ -320,4 +608,365 @@ const char* typealias_cap_typeparam_name(ast_t* type)
   }
 
   return NULL;
+}
+
+pony_static_assert(sizeof(alias_paths_t) == sizeof(uint16_t),
+  "program.h stores alias_paths_t as uint16_t");
+
+alias_paths_t alias_paths_compose(alias_paths_t outer, alias_paths_t inner)
+{
+  alias_paths_t r = 0;
+
+  for(int o = 0; o < ALIAS_PATH_KINDS; o++)
+  {
+    if((outer & (1 << o)) == 0)
+      continue;
+
+    for(int i = 0; i < ALIAS_PATH_KINDS; i++)
+    {
+      if((inner & (1 << i)) != 0)
+        r |= (alias_paths_t)(1 << (o | i));
+    }
+  }
+
+  return r;
+}
+
+alias_paths_t alias_paths_cross(alias_paths_t paths, int constructor)
+{
+  return alias_paths_compose(paths, (alias_paths_t)(1 << constructor));
+}
+
+alias_paths_t alias_paths_without(alias_paths_t paths, int avoid)
+{
+  alias_paths_t r = 0;
+
+  for(int k = 0; k < ALIAS_PATH_KINDS; k++)
+  {
+    if((k & avoid) == 0)
+      r |= (alias_paths_t)(paths & (1 << k));
+  }
+
+  return r;
+}
+
+alias_paths_t alias_paths_with(alias_paths_t paths, int need)
+{
+  alias_paths_t r = 0;
+
+  for(int k = 0; k < ALIAS_PATH_KINDS; k++)
+  {
+    if((k & need) == need)
+      r |= (alias_paths_t)(paths & (1 << k));
+  }
+
+  return r;
+}
+
+// An alias definition whose paths are being computed, with the paths found so
+// far for its type parameters and the definitions whose bodies refer to it.
+typedef struct paths_node_t
+{
+  ast_t* def;
+  alias_paths_t* paths;
+  size_t count;
+  struct paths_node_t** users;
+  size_t user_count;
+  size_t user_cap;
+  bool queued;
+} paths_node_t;
+
+static size_t paths_node_hash(paths_node_t* n)
+{
+  return ponyint_hash_ptr(n->def);
+}
+
+static bool paths_node_cmp(paths_node_t* a, paths_node_t* b)
+{
+  return a->def == b->def;
+}
+
+static void paths_node_free(paths_node_t* n)
+{
+  if(n->user_cap > 0)
+    ponyint_pool_free_size(n->user_cap * sizeof(paths_node_t*), n->users);
+
+  POOL_FREE(paths_node_t, n);
+}
+
+DECLARE_HASHMAP(paths_nodes, paths_nodes_t, paths_node_t);
+DEFINE_HASHMAP(paths_nodes, paths_nodes_t, paths_node_t, paths_node_hash,
+  paths_node_cmp, paths_node_free);
+
+// A stack of nodes, for the collection walk and for the nodes left to walk.
+typedef struct paths_stack_t
+{
+  paths_node_t** nodes;
+  size_t count;
+  size_t cap;
+} paths_stack_t;
+
+static void stack_push(paths_stack_t* s, paths_node_t* n)
+{
+  if(s->count == s->cap)
+  {
+    size_t new_cap = (s->cap == 0) ? 16 : (s->cap * 2);
+    paths_node_t** grown = (paths_node_t**)ponyint_pool_alloc_size(
+      new_cap * sizeof(paths_node_t*));
+
+    if(s->cap > 0)
+    {
+      memcpy(grown, s->nodes, s->count * sizeof(paths_node_t*));
+      ponyint_pool_free_size(s->cap * sizeof(paths_node_t*), s->nodes);
+    }
+
+    s->nodes = grown;
+    s->cap = new_cap;
+  }
+
+  s->nodes[s->count++] = n;
+}
+
+static void stack_free(paths_stack_t* s)
+{
+  if(s->cap > 0)
+    ponyint_pool_free_size(s->cap * sizeof(paths_node_t*), s->nodes);
+}
+
+static void add_user(paths_node_t* n, paths_node_t* user)
+{
+  if(n->user_count == n->user_cap)
+  {
+    size_t new_cap = (n->user_cap == 0) ? 4 : (n->user_cap * 2);
+    paths_node_t** grown = (paths_node_t**)ponyint_pool_alloc_size(
+      new_cap * sizeof(paths_node_t*));
+
+    if(n->user_cap > 0)
+    {
+      memcpy(grown, n->users, n->user_count * sizeof(paths_node_t*));
+      ponyint_pool_free_size(n->user_cap * sizeof(paths_node_t*), n->users);
+    }
+
+    n->users = grown;
+    n->user_cap = new_cap;
+  }
+
+  n->users[n->user_count++] = user;
+}
+
+static paths_node_t* node_get(paths_nodes_t* nodes, ast_t* def)
+{
+  paths_node_t key;
+  key.def = def;
+  size_t index = HASHMAP_UNKNOWN;
+  return paths_nodes_get(nodes, &key, &index);
+}
+
+// The definition of an alias reference whose paths the program doesn't
+// record yet, or NULL. An alias without type parameters has no paths.
+static ast_t* unrecorded_def(ast_t* type)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if((def == NULL) || (ast_id(def) != TK_TYPE) ||
+    (ast_id(ast_childidx(def, 1)) != TK_TYPEPARAMS) ||
+    (program_alias_param_paths(def) != NULL))
+    return NULL;
+
+  return def;
+}
+
+static paths_node_t* node_add(paths_nodes_t* nodes, paths_stack_t* pending,
+  ast_t* def)
+{
+  paths_node_t* n = POOL_ALLOC(paths_node_t);
+  memset(n, 0, sizeof(paths_node_t));
+  n->def = def;
+  n->count = ast_childcount(ast_childidx(def, 1));
+  n->paths = (alias_paths_t*)ponyint_pool_alloc_size(
+    n->count * sizeof(alias_paths_t));
+  memset(n->paths, 0, n->count * sizeof(alias_paths_t));
+  paths_nodes_put(nodes, n);
+  stack_push(pending, n);
+  return n;
+}
+
+// Record `user` as a user of every unrecorded alias that `type` refers to,
+// adding a node for each new one to `pending`.
+static void collect_refs(paths_nodes_t* nodes, paths_stack_t* pending,
+  paths_node_t* user, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* def = unrecorded_def(type);
+
+    if(def != NULL)
+    {
+      paths_node_t* n = node_get(nodes, def);
+
+      if(n == NULL)
+        n = node_add(nodes, pending, def);
+
+      add_user(n, user);
+    }
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    collect_refs(nodes, pending, user, c);
+}
+
+static alias_paths_t paths_of(paths_nodes_t* nodes, ast_t* def, size_t index)
+{
+  paths_node_t* n = node_get(nodes, def);
+
+  if(n != NULL)
+    return n->paths[index];
+
+  const uint16_t* known = program_alias_param_paths(def);
+
+  if(known != NULL)
+    return known[index];
+
+  // An alias without type parameters, or a reference that name resolution
+  // didn't bind to an alias.
+  return 0;
+}
+
+// Add to `paths`, for each of `typeparams`, the paths in `at` on which it
+// occurs in `type`. Returns whether `paths` changed.
+static bool walk_paths(paths_nodes_t* nodes, ast_t* type, alias_paths_t at,
+  ast_t* typeparams, alias_paths_t* paths)
+{
+  if((type == NULL) || (at == 0))
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      size_t i = typealias_typeparam_index(typeparams, type);
+
+      if(i == SIZE_MAX)
+        return false;
+
+      alias_paths_t before = paths[i];
+      paths[i] |= at;
+      return paths[i] != before;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      bool changed = false;
+      size_t j = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), j++)
+      {
+        alias_paths_t through = alias_paths_compose(at,
+          paths_of(nodes, def, j));
+        changed |= walk_paths(nodes, arg, through, typeparams, paths);
+      }
+
+      return changed;
+    }
+
+    case TK_NOMINAL:
+      return walk_paths(nodes, ast_childidx(type, 2),
+        alias_paths_cross(at, ALIAS_PATH_NOMINAL), typeparams, paths);
+
+    case TK_TUPLETYPE:
+      at = alias_paths_cross(at, ALIAS_PATH_TUPLE);
+      break;
+
+    case TK_ARROW:
+    {
+      bool l = walk_paths(nodes, ast_child(type),
+        alias_paths_cross(at, ALIAS_PATH_ARROW_LEFT), typeparams, paths);
+      bool r = walk_paths(nodes, ast_childidx(type, 1), at, typeparams,
+        paths);
+      return l || r;
+    }
+
+    default: {}
+  }
+
+  bool changed = false;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    changed |= walk_paths(nodes, c, at, typeparams, paths);
+
+  return changed;
+}
+
+alias_paths_t typealias_param_paths(ast_t* def, size_t index)
+{
+  pony_assert(ast_id(def) == TK_TYPE);
+  const uint16_t* known = program_alias_param_paths(def);
+
+  if(known != NULL)
+    return known[index];
+
+  // The aliases with type parameters that this one reaches and whose paths
+  // the program doesn't record yet. A recorded alias reaches only recorded
+  // aliases, so its paths are final. The walks below only add paths, and
+  // there are finitely many, so walking each body again whenever the paths
+  // of an alias it refers to change ends with the least paths that every
+  // body supports.
+  paths_nodes_t nodes;
+  paths_nodes_init(&nodes, 8);
+  paths_stack_t pending = {NULL, 0, 0};
+  paths_stack_t all = {NULL, 0, 0};
+  node_add(&nodes, &pending, def);
+
+  while(pending.count > 0)
+  {
+    paths_node_t* n = pending.nodes[--pending.count];
+    stack_push(&all, n);
+    ast_t* body = typealias_body(n->def);
+
+    if(body != NULL)
+      collect_refs(&nodes, &pending, n, body);
+  }
+
+  // Walk each body once, the aliases found last first, so that most paths
+  // are known when a body is walked. Then walk again the users of each alias
+  // whose paths change.
+  for(size_t i = 0; i < all.count; i++)
+  {
+    all.nodes[i]->queued = true;
+    stack_push(&pending, all.nodes[i]);
+  }
+
+  while(pending.count > 0)
+  {
+    paths_node_t* n = pending.nodes[--pending.count];
+    n->queued = false;
+
+    if(walk_paths(&nodes, typealias_body(n->def), 1, ast_childidx(n->def, 1),
+      n->paths))
+    {
+      for(size_t i = 0; i < n->user_count; i++)
+      {
+        paths_node_t* user = n->users[i];
+
+        if(!user->queued)
+        {
+          user->queued = true;
+          stack_push(&pending, user);
+        }
+      }
+    }
+  }
+
+  alias_paths_t r = node_get(&nodes, def)->paths[index];
+
+  for(size_t i = 0; i < all.count; i++)
+    program_set_alias_param_paths(all.nodes[i]->def, all.nodes[i]->paths,
+      all.nodes[i]->count);
+
+  stack_free(&pending);
+  stack_free(&all);
+  paths_nodes_destroy(&nodes);
+  return r;
 }
