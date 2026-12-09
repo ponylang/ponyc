@@ -228,6 +228,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `F64.i128()` and `F64.u128()` for NaN on 32-bit and Windows targets ([PR #7450](https://github.com/ponylang/ponyc/pull/7450))
 - Fix a guard's narrowing not reaching an `iftype`, object literal, or lambda in a default argument ([PR #7459](https://github.com/ponylang/ponyc/pull/7459))
 - Fix crashes on a type parameter default that names its own type ([PR #7444](https://github.com/ponylang/ponyc/pull/7444))
+- Fix the recursive type alias check ([PR #7451](https://github.com/ponylang/ponyc/pull/7451))
 
 ### Added
 
@@ -281,6 +282,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject type parameters that shadow visible types by case or when unused ([PR #7290](https://github.com/ponylang/ponyc/pull/7290))
 - Reject primitives that clash with synthesized eq or ne ([PR #7293](https://github.com/ponylang/ponyc/pull/7293))
 - Align object literal field initialiser and lambda capture scoping with classes ([PR #7373](https://github.com/ponylang/ponyc/pull/7373))
+- Fix the recursive type alias check ([PR #7451](https://github.com/ponylang/ponyc/pull/7451))
 
 ## [0.78.2] - 2026-11-12
 
