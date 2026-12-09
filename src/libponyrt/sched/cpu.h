@@ -2,6 +2,7 @@
 #define sched_cpu_h
 
 #include "scheduler.h"
+#include "wake.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <platform.h>
@@ -37,6 +38,33 @@ uint64_t ponyint_cpu_tick_diff(uint64_t supposedly_earlier,
 // ponyint_cpu_tick_diff() is the platform-width wrapper around it.
 uint64_t ponyint_cpu_tick_diff_bits(uint64_t supposedly_earlier,
   uint64_t supposedly_later, uint32_t bits);
+
+void ponyint_cpu_affinity_save();
+
+void ponyint_cpu_affinity_restore();
+
+/// Whether this platform's wait on a word is in use. False where waits are
+/// timed sleeps: Emscripten, macOS before 14.4, or after a platform wait
+/// failed.
+bool ponyint_wake_supported();
+
+/// Read the wake word. Call this before reading every condition the wait
+/// guards, then pass the result to ponyint_wake_wait. A wake that lands after
+/// this call ends the wait at once.
+uint32_t ponyint_wake_prepare(ponyint_wake_t* w);
+
+/// Sleep for up to ns, or until ponyint_wake changes the word away from
+/// `seen`. Only the thread that owns `w` may call it.
+void ponyint_wake_wait(ponyint_wake_t* w, uint32_t seen, uint64_t ns);
+
+/// Wake the thread that owns `w`, or make its next wait return at once.
+void ponyint_wake(ponyint_wake_t* w);
+
+void ponyint_wake_force_wait_error_for_test(bool force);
+
+void ponyint_wake_force_unsupported_for_test(bool force);
+
+bool ponyint_wake_broken_for_test();
 
 PONY_EXTERN_C_END
 

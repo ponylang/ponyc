@@ -725,6 +725,11 @@ static FILE *log_file;
 #define LOG_FILE_OPEN    2
 static PONY_ATOMIC(int) log_file_state;
 static bool tracing_thread_started;
+// Set once ponyint_tracing_start has run, so the tracing thread is only ever
+// started lazily by a runtime that has started tracing.
+static bool tracing_runtime_started;
+static PONY_ATOMIC(bool) force_thread_create_failure_for_test;
+static PONY_ATOMIC(bool) affinity_applied_for_test;
 static scheduler_t tracing_thread;
 static PONY_ATOMIC(bool) stop_tracing_thread;
 static int pid;
@@ -1148,15 +1153,15 @@ static const char* windows_format_frame(HANDLE process, void* addr, char* out,
 #endif // PLATFORM_IS_WINDOWS
 
 /// How long the tracing thread pauses between queue services when
-/// idle: starts fast, doubles per empty pass toward the cap. The
-/// pause is the only wait there is — nothing wakes this thread; mail
-/// is read at the next service.
+/// idle: starts fast, doubles per empty pass while below the cap, so the
+/// longest pause is 640 ms. Only the stop wakes this thread; mail is read
+/// at the next service.
 #define TRACING_TICK_MIN_NS UINT64_C(10000000)
 #define TRACING_TICK_MAX_NS UINT64_C(500000000)
 
 static uint64_t tracing_tick_ns = TRACING_TICK_MIN_NS;
 
-static void tracing_thread_pause()
+static void tracing_thread_pause(uint32_t seen)
 {
   // This thread frees other threads' trace messages continuously;
   // deliver the pending chains before pausing so their owners can
@@ -1172,7 +1177,7 @@ static void tracing_thread_pause()
   if(tracing_tick_ns >= TRACING_TICK_MAX_NS)
     ponyint_pool_return_idle();
 
-  ponyint_cpu_sleep_ns(tracing_tick_ns);
+  ponyint_wake_wait(&tracing_thread.wake, seen, tracing_tick_ns);
 
   if(tracing_tick_ns < TRACING_TICK_MAX_NS)
     tracing_tick_ns *= 2;
@@ -3315,17 +3320,34 @@ static void handle_queue()
 static DECLARE_THREAD_FN(run_thread)
 {
   (void)arg;
-  ponyint_cpu_affinity(tracing_thread.cpu);
 
-  while(!atomic_load_explicit(&stop_tracing_thread, memory_order_relaxed))
+  // Scheduler 0 can start this thread, and a new thread copies its
+  // creator's affinity, which --ponypin narrows to one CPU. Without its own
+  // pin, this thread takes the main thread's affinity, as it did when the
+  // main thread always started it.
+  if(tracing_thread.cpu == (uint32_t)-1)
+    ponyint_cpu_affinity_restore();
+  else
+    ponyint_cpu_affinity(tracing_thread.cpu);
+
+  atomic_store_explicit(&affinity_applied_for_test, true,
+    memory_order_release);
+
+  while(true)
   {
+    // Read before the stop flag, so a stop that lands after this check
+    // ends the pause at once.
+    uint32_t seen = ponyint_wake_prepare(&tracing_thread.wake);
+
+    if(atomic_load_explicit(&stop_tracing_thread, memory_order_relaxed))
+      break;
+
     handle_queue();
     if(ponyint_messageq_markempty(&tracing_thread.mq))
     {
-      // Queue is empty: pause for a tick. Everything that used to wake
-      // this thread now just lands in the queue and is read here, at
-      // most one tick later.
-      tracing_thread_pause();
+      // Queue is empty: pause for a tick. Trace messages don't wake this
+      // thread; they're read here, at most one tick later.
+      tracing_thread_pause(seen);
     }
     else
     {
@@ -3423,6 +3445,8 @@ static uint64_t ponyint_tracing_parse_category_pattern(const char* token)
   return bits;
 }
 
+static bool start_tracing_thread();
+
 static void apply_bitmask(uint64_t bitmask)
 {
   this_tracing_scheduler->categories_bitmask = bitmask;
@@ -3437,23 +3461,30 @@ void ponyint_tracing_master_apply(sched_msg_t op, uint64_t categories)
   pony_assert(pony_scheduler_index() == 0);
 
   uint64_t old_bitmask = this_tracing_scheduler->categories_bitmask;
+  uint64_t new_bitmask;
 
   switch(op)
   {
     case SCHED_TRACING_ENABLE:
-      apply_bitmask(old_bitmask | categories);
+      new_bitmask = old_bitmask | categories;
       break;
     case SCHED_TRACING_DISABLE:
-      apply_bitmask(old_bitmask & ~categories);
+      new_bitmask = old_bitmask & ~categories;
       break;
     case SCHED_TRACING_SET:
-      apply_bitmask(categories);
+      new_bitmask = categories;
       break;
     default:
       return;
   }
 
-  uint64_t new_bitmask = this_tracing_scheduler->categories_bitmask;
+  // Start the tracing thread before any category turns on, so no event is
+  // queued without a reader. If it can't start, tracing stays as it was.
+  if((new_bitmask != 0) && tracing_runtime_started &&
+    !tracing_thread_started && !start_tracing_thread())
+    return;
+
+  apply_bitmask(new_bitmask);
   SET_TRACING_ENABLED((new_bitmask != 0) || flight_recorder_enabled);
 
   if(tracing_thread_started && (old_bitmask != new_bitmask))
@@ -3616,19 +3647,12 @@ static bool ponyint_tracing_open_log_file()
   return true;
 }
 
-bool ponyint_tracing_start()
+static bool start_tracing_thread()
 {
-  atomic_store_explicit(&log_file_state, LOG_FILE_CLOSED, memory_order_relaxed);
-  tracing_thread_started = false;
-
-  if(init_categories_bitmask != 0 || flight_recorder_enabled)
-  {
-    if(!ponyint_tracing_open_log_file())
-      return false;
-  }
-
-  if(!ponyint_thread_create(&tracing_thread.tid, run_thread, tracing_thread.cpu,
-    NULL))
+  if(atomic_load_explicit(&force_thread_create_failure_for_test,
+    memory_order_relaxed) ||
+    !ponyint_thread_create(&tracing_thread.tid, run_thread, tracing_thread.cpu,
+      NULL))
   {
     printf("ERROR: Unable to create tracing thread\n");
     return false;
@@ -3636,6 +3660,27 @@ bool ponyint_tracing_start()
 
   tracing_thread_started = true;
   return true;
+}
+
+bool ponyint_tracing_start()
+{
+  atomic_store_explicit(&log_file_state, LOG_FILE_CLOSED, memory_order_relaxed);
+  tracing_thread_started = false;
+
+  // The main thread's affinity, for a tracing thread scheduler 0 starts
+  // later (see run_thread).
+  ponyint_cpu_affinity_save();
+  tracing_runtime_started = true;
+
+  // With tracing off, the thread starts the first time the tracing API
+  // turns a category on (ponyint_tracing_master_apply).
+  if(init_categories_bitmask == 0 && !flight_recorder_enabled)
+    return true;
+
+  if(!ponyint_tracing_open_log_file())
+    return false;
+
+  return start_tracing_thread();
 }
 
 void ponyint_tracing_stop()
@@ -3663,17 +3708,17 @@ void ponyint_tracing_stop()
   }
 #endif
 
-  if(!tracing_thread_started)
-  {
-    SET_TRACING_ENABLED(false);
-    this_tracing_scheduler = NULL;
-    return;
-  }
+  tracing_runtime_started = false;
 
-  // The stop flag is read at the next tick; the join waits at most
-  // one backoff-capped pause longer than it used to.
-  while(!ponyint_thread_join(tracing_thread.tid))
-  { }
+  if(tracing_thread_started)
+  {
+    // The thread reads the stop flag before every pause, and the wake ends
+    // a pause in progress.
+    ponyint_wake(&tracing_thread.wake);
+
+    while(!ponyint_thread_join(tracing_thread.tid))
+    { }
+  }
 
   // Gate off all tracing macros before tearing down the state they access.
   // The inner functions dereference this_tracing_scheduler, which points
@@ -3682,11 +3727,6 @@ void ponyint_tracing_stop()
   SET_TRACING_ENABLED(false);
 
   ponyint_messageq_destroy(&tracing_thread.mq, false);
-
-#if defined(PLATFORM_IS_WINDOWS)
-  // the tracing thread's wake event was created in `ponyint_tracing_init` for
-  // both modes
-#endif
 
   // need to free all the flight recorder events for all schedulers
   if(flight_recorder_enabled)
@@ -3803,3 +3843,30 @@ PONY_API int32_t pony_tracing_set_categories(uint64_t categories)
 }
 
 PONY_EXTERN_C_END
+
+bool ponyint_tracing_thread_started_for_test()
+{
+  return tracing_thread_started;
+}
+
+ponyint_wake_t* ponyint_tracing_wake_for_test()
+{
+  return &tracing_thread.wake;
+}
+
+pony_thread_id_t ponyint_tracing_thread_id_for_test()
+{
+  return tracing_thread.tid;
+}
+
+bool ponyint_tracing_affinity_applied_for_test()
+{
+  return atomic_load_explicit(&affinity_applied_for_test,
+    memory_order_acquire);
+}
+
+void ponyint_tracing_force_thread_create_failure_for_test(bool force)
+{
+  atomic_store_explicit(&force_thread_create_failure_for_test, force,
+    memory_order_relaxed);
+}
