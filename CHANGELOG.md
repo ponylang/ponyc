@@ -222,6 +222,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `this->` types in a primitive's `box` method ([PR #7434](https://github.com/ponylang/ponyc/pull/7434))
 - Fix a hang at exit when a pinned actor receives an I/O event during shutdown ([PR #7435](https://github.com/ponylang/ponyc/pull/7435))
 - Fix macOS programs killed when they start a process while they make their first request for random bytes ([PR #7443](https://github.com/ponylang/ponyc/pull/7443))
+- Name the type parameter in a capability error ([PR #7446](https://github.com/ponylang/ponyc/pull/7446))
 
 ### Added
 
