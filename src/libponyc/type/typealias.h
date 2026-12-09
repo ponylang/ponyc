@@ -135,6 +135,33 @@ ast_t* typealias_follow_renamings(ast_t* type);
 ast_t* typealias_unrename(ast_t* typealiasref);
 
 /**
+ * Results of a search through alias references, one for each distinct
+ * reference. Two references are the same when they have the same definition,
+ * type arguments, capability and `^`/`!`, so they unfold to the same type. A
+ * search whose result for a reference depends only on the reference can
+ * record it here and unfold each distinct reference once.
+ */
+typedef struct alias_memo_t alias_memo_t;
+
+alias_memo_t* alias_memo_create();
+
+/**
+ * If `memo` holds a result for a reference written the same as
+ * `typealiasref`, write it to `*result` and return true. Otherwise return
+ * false.
+ */
+bool alias_memo_get(alias_memo_t* memo, ast_t* typealiasref,
+  const void** result);
+
+/**
+ * Record `result` for `typealiasref`. The memo keeps a copy of the reference.
+ */
+void alias_memo_put(alias_memo_t* memo, ast_t* typealiasref,
+  const void* result);
+
+void alias_memo_free(alias_memo_t* memo);
+
+/**
  * Whether an unfold on this thread is producing the unfold of this alias
  * reference: the same definition with the same type arguments. Unfolding it
  * again would need the result that is being computed.

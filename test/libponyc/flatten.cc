@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <chrono>
+#include <string>
+
 #include <ast/ast.h>
 #include <ast/error.h>
 #include <pass/names.h>
@@ -541,6 +544,118 @@ TEST_F(FlattenTest, AliasCapOnTupleInUnionIsAllowed)
 
     "class C[A]\n"
     "  fun f(x: U[A] val) => None";
+
+  TEST_COMPILE(src);
+}
+
+// Aliases where each one refers to two aliases of the level below, with
+// `bottom` as the body of the two lowest ones: 2^depth paths from the top
+// alias to the bottom ones, through 2 * (depth + 1) distinct references.
+static std::string alias_fan_out(int depth, const char* bottom,
+  const char* use)
+{
+  std::string src = std::string("type A0[X] is ") + bottom + "\n" +
+    "type B0[X] is " + bottom + "\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "type A" + n + "[X] is (A" + p + "[X] | B" + p + "[X])\n";
+    src += "type B" + n + "[X] is (B" + p + "[X] | A" + p + "[X])\n";
+  }
+
+  src += use;
+  return src;
+}
+
+#define ASSERT_FLATTEN_IN_BOUNDED_TIME(stmt) \
+  { auto start = std::chrono::steady_clock::now(); \
+    stmt; \
+    auto elapsed = std::chrono::steady_clock::now() - start; \
+    auto seconds = \
+      std::chrono::duration_cast<std::chrono::seconds>(elapsed).count(); \
+    ASSERT_LT(seconds, 15) << "the flatten pass took " << seconds << "s"; }
+
+TEST_F(FlattenTest, CapabilityOnFanOutAliasChecksInBoundedTime)
+{
+  // The capability applies to Array, so the program is valid.
+  std::string src = alias_fan_out(24, "(Array[X] | None)",
+    "class C[T]\n"
+    "  fun f(x: A24[T] val) => None\n");
+
+  ASSERT_FLATTEN_IN_BOUNDED_TIME(
+    DO(test_compile(src.c_str(), "flatten")));
+}
+
+TEST_F(FlattenTest, FanOutAliasConstraintChecksInBoundedTime)
+{
+  // U's constraint is checked for a tuple, an arrow, a type parameter with a
+  // changed capability, a reference back to U, and the capability it gives
+  // U. None of them is found, so each check covers the whole alias tree.
+  std::string src = alias_fan_out(24, "(Array[X] | None)",
+    "class C[T, U: A24[T]]\n"
+    "  fun f(u: U): U => u\n");
+
+  ASSERT_FLATTEN_IN_BOUNDED_TIME(
+    DO(test_compile(src.c_str(), "flatten")));
+}
+
+TEST_F(FlattenTest, CapabilityOnFanOutAliasInConstraintIsError)
+{
+  // The bottom aliases put X where the capability applies, so the
+  // capability on the top alias, in a constraint, would change T's.
+  std::string src = alias_fan_out(24, "(X | None)",
+    "class C[T, U: A24[T] val]\n");
+
+  const char* errs[] = {"can't specify a capability for an alias to a type "
+    "parameter in a constraint", NULL};
+  ASSERT_FLATTEN_IN_BOUNDED_TIME(
+    DO(test_expected_errors(src.c_str(), "flatten", errs)));
+}
+
+TEST_F(FlattenTest, CapabilitySetThroughNestedAliasToTypeParameter)
+{
+  // Q[T] #read applies #read to W[T], which applies it to T.
+  const char* src =
+    "type W[X] is (X | U8)\n"
+    "type Q[X] is (W[X] | None)\n"
+    "class C[T, V: Q[T] #read]";
+
+  TEST_ERRORS_1(src,
+    "can't specify a capability for an alias to a type parameter");
+}
+
+TEST_F(FlattenTest, CapabilitySetThroughNestedAliasToClass)
+{
+  // Q[T] #read applies #read to Array[T], not to T.
+  const char* src =
+    "type W[X] is Array[X]\n"
+    "type Q[X] is (W[X] | None)\n"
+    "class C[T, V: Q[T] #read]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ConstraintReachesItsTypeParameterThroughNestedAliases)
+{
+  // B: V[B] is B: ((B | None) | U8).
+  const char* src =
+    "type MyU[X] is (X | None)\n"
+    "type V[X] is (MyU[X] | U8)\n"
+    "class A[B: V[B]]";
+
+  TEST_ERRORS_1(src, "type parameter 'B' can't appear directly in its own "
+    "constraint");
+}
+
+TEST_F(FlattenTest, ConstraintNamesItsTypeParameterInsideAClass)
+{
+  // B: V[B] is B: ((Array[B] | None) | U8), an F-bounded constraint.
+  const char* src =
+    "type W[X] is (Array[X] | None)\n"
+    "type V[X] is (W[X] | U8)\n"
+    "class A[B: V[B]]";
 
   TEST_COMPILE(src);
 }
