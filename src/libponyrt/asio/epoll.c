@@ -277,7 +277,7 @@ asio_backend_t* ponyint_asio_backend_init()
       memory_order_relaxed);
 
   b->epfd = epoll_create1(EPOLL_CLOEXEC);
-  b->wakeup = eventfd(0, EFD_NONBLOCK);
+  b->wakeup = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 
   if(b->epfd == -1 || b->wakeup == -1)
   {
@@ -627,7 +627,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
           // epoll (checked — a failure is reported instead of leaving a dead
           // registration), install sigaction, then publish. The publish comes
           // last so "subscribe returned" implies the handler is installed.
-          int fd = eventfd(0, EFD_NONBLOCK);
+          int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 
           struct epoll_event sep;
           sep.data.ptr = subs;
@@ -733,7 +733,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
 
   if(ev->flags & ASIO_TIMER)
   {
-    ev->fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    ev->fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if(ev->fd == -1)
     {
       pony_asio_event_send(ev, ASIO_ERROR, 0);

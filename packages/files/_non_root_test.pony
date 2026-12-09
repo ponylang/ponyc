@@ -6,6 +6,9 @@ use "random"
 use "time"
 
 use @getuid[U32]() if not windows
+use @fcntl[I32](fd: U32, cmd: I32, ...) if posix
+use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
+  if windows
 
 actor \nodoc\ Main is TestList
   new create(env: Env) => PonyTest(env, this)
@@ -28,6 +31,7 @@ actor \nodoc\ Main is TestList
     test(_TestFileLinesSingleLine)
     test(_TestFileLongLine)
     test(_TestFileMixedWriteQueue)
+    test(_TestFileNotInherited)
     test(_TestFileReadStringSmall)
     test(_TestFileOpen)
     test(_TestFileOpenError)
@@ -1164,6 +1168,64 @@ class \nodoc\ iso _TestFileOpen is UnitTest
     else
       h.fail("Unhandled error!")
     end
+
+class \nodoc\ iso _TestFileNotInherited is UnitTest
+  """
+  A file from `File.create` or `File.open` is close-on-exec (POSIX) or not
+  inheritable (Windows), so a child process started outside `StartProcess`
+  doesn't get it.
+  """
+  fun name(): String => "files/File.not-inherited"
+
+  fun apply(h: TestHelper) =>
+    let filepath = FilePath(FileAuth(h.env.root), "tmp.not-inherited")
+    let created = File.create(filepath)
+    _check(h, created, "File.create")
+    created.dispose()
+    let opened = File.open(filepath)
+    _check(h, opened, "File.open")
+    opened.dispose()
+    filepath.remove()
+
+  fun _check(h: TestHelper, file: File, how: String) =>
+    let fd = file._os_descriptor()
+    if not h.assert_true(fd >= 0, how + " didn't open the file") then
+      return
+    end
+
+    ifdef posix then
+      let flags = @fcntl(fd.u32(), _FGETFD())
+      if h.assert_true(flags >= 0, how + ": fcntl(F_GETFD) failed") then
+        h.assert_true(
+          (flags and _FDCLOEXEC()) != 0,
+          how + " isn't close-on-exec")
+      end
+    elseif windows then
+      let handle = @_get_osfhandle(fd).usize()
+      if h.assert_true(
+        handle != USize.max_value(),
+        how + ": _get_osfhandle failed")
+      then
+        var flags: U32 = 0
+        if h.assert_true(
+          @GetHandleInformation(handle, addressof flags),
+          how + ": GetHandleInformation failed")
+        then
+          h.assert_true(
+            (flags and _HANDLEFLAGINHERIT()) == 0,
+            how + " is inheritable")
+        end
+      end
+    end
+
+primitive \nodoc\ _FGETFD
+  fun apply(): I32 => 1
+
+primitive \nodoc\ _FDCLOEXEC
+  fun apply(): I32 => 1
+
+primitive \nodoc\ _HANDLEFLAGINHERIT
+  fun apply(): U32 => 1
 
 class \nodoc\ iso _TestFileOpenError is UnitTest
   fun name(): String => "files/File.open-error"

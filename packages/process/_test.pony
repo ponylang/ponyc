@@ -7,6 +7,13 @@ use "promises"
 use "signals"
 use "time"
 
+use @_open[I32](path: Pointer[U8] tag, flags: I32, ...) if windows
+use @_close[I32](fd: I32) if windows
+use @ponyint_o_creat[I32]() if windows
+use @ponyint_o_rdwr[I32]() if windows
+use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
+  if windows
+
 actor \nodoc\ Main is TestList
   new create(env: Env) => PonyTest(env, this)
   new make() => None
@@ -33,6 +40,7 @@ actor \nodoc\ Main is TestList
     // the child inherits only its std handles
     test(_TestChildDoesNotInheritOpenDescriptor)
     test(_TestChildHasOnlyStdDescriptors)
+    test(_TestPipeEndsNotInherited)
     test(_TestWindowsFileRemovableWhileChildRuns)
     // exit detected independent of the child's pipes
     test(_TestGrandchildDoesNotBlockExit)
@@ -430,9 +438,10 @@ class \nodoc\ iso _TestChildHasOnlyStdDescriptors is UnitTest
 
 class \nodoc\ iso _TestWindowsFileRemovableWhileChildRuns is UnitTest
   """
-  #6760 on Windows. The test starts a child while it has a file open, then
-  closes the file and removes its directory while the child still runs. The
-  removal must succeed: the child doesn't hold a copy of the file's handle.
+  #6760 on Windows. The test starts a child while it holds an inheritable
+  handle to a file, then closes the handle and removes its directory while the
+  child still runs. The removal must succeed: `StartProcess`'s handle list
+  keeps the child from getting a copy of the file's handle.
   """
   var _tmp: (FilePath | None) = None
 
@@ -471,28 +480,42 @@ class \nodoc\ iso _TestWindowsFileRemovableWhileChildRuns is UnitTest
       let vars: Array[String] val =
         ["SystemRoot=C:\\Windows"; "PATH=C:\\Windows\\System32"]
 
-      with file = File(tmp.join("open-during-start")?) do
-        if not h.assert_is[FileErrNo](FileOK, file.errno(), "file opened") then
-          h.complete(false)
-          return
-        end
-        file.print("x")
-        match \exhaustive\ StartProcess(
-          process_auth,
-          backpressure_auth,
-          consume notifier,
-          path,
-          args,
-          vars)
-        | let pm: ProcessMonitor =>
-          pm.done_writing()
-          h.dispose_when_done(pm)
-        | let err: ProcessError =>
-          h.fail("StartProcess failed: " + err.string())
-          h.complete(false)
-          return
-        end
+      // `File` handles aren't inheritable, so open the file with `_open` to
+      // give the child something to inherit.
+      let file_path = tmp.join("open-during-start")?
+      let fd =
+        @_open(
+          file_path.path.cstring(),
+          @ponyint_o_creat() or @ponyint_o_rdwr(),
+          _WindowsReadWriteMode())
+      if not h.assert_true(fd != -1, "file opened") then
+        h.complete(false)
+        return
       end
+
+      if not _inheritable(h, fd) then
+        @_close(fd)
+        h.complete(false)
+        return
+      end
+
+      match \exhaustive\ StartProcess(
+        process_auth,
+        backpressure_auth,
+        consume notifier,
+        path,
+        args,
+        vars)
+      | let pm: ProcessMonitor =>
+        pm.done_writing()
+        h.dispose_when_done(pm)
+      | let err: ProcessError =>
+        @_close(fd)
+        h.fail("StartProcess failed: " + err.string())
+        h.complete(false)
+        return
+      end
+      @_close(fd)
 
       h.assert_true(tmp.remove(), "remove while the child runs")
       h.long_test(30_000_000_000)
@@ -501,9 +524,91 @@ class \nodoc\ iso _TestWindowsFileRemovableWhileChildRuns is UnitTest
       h.complete(true)
     end
 
+  fun _inheritable(h: TestHelper, fd: I32): Bool =>
+    """
+    Fails the test and returns false unless `fd`'s handle is inheritable.
+    With a non-inheritable handle, the test passes whether or not the handle
+    list works.
+    """
+    ifdef windows then
+      var flags: U32 = 0
+      let handle = @_get_osfhandle(fd.u32()).usize()
+      if h.assert_true(
+        @GetHandleInformation(handle, addressof flags),
+        "GetHandleInformation failed")
+      then
+        h.assert_true(
+          (flags and _HANDLEFLAGINHERIT()) != 0,
+          "the test's handle isn't inheritable")
+      else
+        false
+      end
+    else
+      false
+    end
+
   fun ref tear_down(h: TestHelper) =>
     match _tmp
     | let tmp: FilePath => tmp.remove()
+    end
+
+primitive \nodoc\ _HANDLEFLAGINHERIT
+  fun apply(): U32 => 1
+
+primitive \nodoc\ _WindowsReadWriteMode
+  """
+  `_S_IREAD | _S_IWRITE`, the permission argument to `_open` when it creates
+  a file.
+  """
+  fun apply(): I32 => 0x180
+
+class \nodoc\ iso _TestPipeEndsNotInherited is UnitTest
+  """
+  Neither end of a pipe can be inherited (close-on-exec on POSIX), so a child
+  started outside `StartProcess` gets neither.
+  """
+  fun name(): String => "process/pipe-ends-not-inherited"
+
+  fun apply(h: TestHelper) ? =>
+    _check(h, _Pipe.outgoing()?, "outgoing")
+    _check(h, _Pipe.incoming()?, "incoming")
+
+  fun _check(h: TestHelper, pipe: _Pipe, which: String) =>
+    ifdef posix then
+      _check_cloexec(h, pipe.near_fd, which + " near end")
+      _check_cloexec(h, pipe.far_fd, which + " far end")
+    elseif windows then
+      _check_not_inheritable(h, pipe.near_fd, which + " near end")
+      _check_not_inheritable(h, pipe.far_fd, which + " far end")
+    end
+    pipe.close()
+
+  fun _check_cloexec(h: TestHelper, fd: U32, what: String) =>
+    let flags = @fcntl(fd, _FGETFD())
+    if h.assert_true(flags >= 0, what + ": fcntl(F_GETFD) failed") then
+      h.assert_true(
+        (flags and _FDCLOEXEC()) != 0,
+        what + " isn't close-on-exec")
+    end
+
+  fun _check_not_inheritable(h: TestHelper, fd: U32, what: String) =>
+    ifdef windows then
+      let handle = @_get_osfhandle(fd).usize()
+      if not h.assert_true(
+        handle != USize.max_value(),
+        what + ": _get_osfhandle failed")
+      then
+        return
+      end
+      var flags: U32 = 0
+      if h.assert_true(
+        @GetHandleInformation(handle, addressof flags),
+        what + ": GetHandleInformation failed")
+      then
+        h.assert_true(
+          (flags and _HANDLEFLAGINHERIT()) == 0,
+          what + " is inheritable")
+      end
     end
 
 class \nodoc\ iso _TestLongRunningChild is UnitTest

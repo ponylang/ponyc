@@ -16,6 +16,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <errno.h>
 
@@ -105,22 +106,48 @@ static bool kevent_receipt_has_error(struct kevent* results, int count)
   return false;
 }
 
+static bool open_cloexec_pipe(int fds[2])
+{
+#if defined(PLATFORM_IS_MACOSX)
+  // macOS has no pipe2.
+  if(pipe(fds) == -1)
+    return false;
+
+  if((fcntl(fds[0], F_SETFD, FD_CLOEXEC) == -1) ||
+    (fcntl(fds[1], F_SETFD, FD_CLOEXEC) == -1))
+  {
+    close(fds[0]);
+    close(fds[1]);
+    return false;
+  }
+
+  return true;
+#else
+  return pipe2(fds, O_CLOEXEC) == 0;
+#endif
+}
+
 asio_backend_t* ponyint_asio_backend_init()
 {
   asio_backend_t* b = POOL_ALLOC(asio_backend_t);
   memset(b, 0, sizeof(asio_backend_t));
   ponyint_messageq_init(&b->q);
 
+  // Some platforms create a kqueue without close-on-exec. This runs during
+  // runtime start-up, before any Pony code.
   b->kq = kqueue();
 
-  if(b->kq == -1)
+  if((b->kq == -1) || (fcntl(b->kq, F_SETFD, FD_CLOEXEC) == -1))
   {
+    if(b->kq != -1)
+      close(b->kq);
+
     ponyint_messageq_destroy(&b->q, true);
     POOL_FREE(asio_backend_t, b);
     return NULL;
   }
 
-  if(pipe(b->wakeup) == -1)
+  if(!open_cloexec_pipe(b->wakeup))
   {
     close(b->kq);
     ponyint_messageq_destroy(&b->q, true);

@@ -348,6 +348,8 @@ PONY_API int32_t ponyint_pidfd_open(int32_t pid) {
 
 #ifdef PLATFORM_IS_WINDOWS
 
+#include <fcntl.h>
+
 #include "../mem/pool.h"
 #include <pony.h>
 #include <string.h>
@@ -370,11 +372,6 @@ PONY_API int32_t ponyint_pidfd_open(int32_t pid) {
  *   https://msdn.microsoft.com/en-us/library/windows/desktop/aa365787(v=vs.85).aspx
  */
 PONY_API uint32_t ponyint_win_pipe_create(uint32_t* near_fd, uint32_t* far_fd, bool outgoing) {
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.lpSecurityDescriptor = NULL;
-    sa.bInheritHandle = TRUE;  // default to inherit, clear the flag on the near hnd later
-
     HANDLE read_hnd;
     HANDLE write_hnd;
     // A stated buffer size. A write to a PIPE_NOWAIT pipe writes all of the
@@ -383,23 +380,48 @@ PONY_API uint32_t ponyint_win_pipe_create(uint32_t* near_fd, uint32_t* far_fd, b
     // reader is not). _Pipe.write caps each write to this size, so a write that
     // would not fit becomes writes that do. The 65536 there and here must
     // match.
-    if (!CreatePipe(&read_hnd, &write_hnd, &sa, 65536)) {
+    //
+    // With no security attributes, neither end is inheritable.
+    if (!CreatePipe(&read_hnd, &write_hnd, NULL, 65536)) {
         return false;
     }
 
     DWORD mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
     if (outgoing) {
-        SetHandleInformation(write_hnd, HANDLE_FLAG_INHERIT, 0);
         SetNamedPipeHandleState(write_hnd, &mode, NULL, NULL);
-        *near_fd = _open_osfhandle((intptr_t)write_hnd, 0);
-        *far_fd = _open_osfhandle((intptr_t)read_hnd, 0);
+        *near_fd = _open_osfhandle((intptr_t)write_hnd, _O_NOINHERIT);
+        *far_fd = _open_osfhandle((intptr_t)read_hnd, _O_NOINHERIT);
     } else {
-        SetHandleInformation(read_hnd, HANDLE_FLAG_INHERIT, 0);
         SetNamedPipeHandleState(read_hnd, &mode, NULL, NULL);
-        *near_fd = _open_osfhandle((intptr_t)read_hnd, 0);
-        *far_fd = _open_osfhandle((intptr_t)write_hnd, 0);
+        *near_fd = _open_osfhandle((intptr_t)read_hnd, _O_NOINHERIT);
+        *far_fd = _open_osfhandle((intptr_t)write_hnd, _O_NOINHERIT);
     }
     return true;
+}
+
+// Makes each handle inheritable and saves its earlier flags in `saved`.
+// Returns false if any of them can't be made inheritable.
+static bool make_inheritable(HANDLE handles[3], DWORD saved[3])
+{
+    bool all = true;
+
+    for (int i = 0; i < 3; i++) {
+        saved[i] = 0;
+
+        if (!GetHandleInformation(handles[i], &saved[i]) ||
+            !SetHandleInformation(handles[i], HANDLE_FLAG_INHERIT,
+              HANDLE_FLAG_INHERIT))
+            all = false;
+    }
+
+    return all;
+}
+
+static void restore_inheritance(HANDLE handles[3], DWORD saved[3])
+{
+    for (int i = 0; i < 3; i++)
+        SetHandleInformation(handles[i], HANDLE_FLAG_INHERIT,
+          saved[i] & HANDLE_FLAG_INHERIT);
 }
 
 /**
@@ -431,7 +453,8 @@ PONY_API size_t ponyint_win_process_create(
 
     // The child inherits only these three handles. Without
     // PROC_THREAD_ATTRIBUTE_HANDLE_LIST, it inherits every inheritable handle
-    // the program has open.
+    // the program has open. The list takes only inheritable handles, so the
+    // three are inheritable only around CreateProcessA.
     HANDLE inherit[3] = {
         si.StartupInfo.hStdInput,
         si.StartupInfo.hStdOutput,
@@ -447,6 +470,14 @@ PONY_API size_t ponyint_win_process_create(
     BOOL success =
         InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size);
     bool initialized = success;
+
+    DWORD saved[3];
+    bool made_inheritable = false;
+
+    if (success) {
+        success = make_inheritable(inherit, saved);
+        made_inheritable = true;
+    }
 
     if (success) {
         success = UpdateProcThreadAttribute(si.lpAttributeList, 0,
@@ -472,6 +503,9 @@ PONY_API size_t ponyint_win_process_create(
     }
 
     DWORD last_error = success ? 0 : GetLastError();
+
+    if (made_inheritable)
+        restore_inheritance(inherit, saved);
 
     if (initialized)
         DeleteProcThreadAttributeList(si.lpAttributeList);

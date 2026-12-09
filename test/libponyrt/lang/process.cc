@@ -644,3 +644,100 @@ TEST(ProcessChildDupStdFds, FailsWhenAFarEndOnItsOwnNumberIsntOpen)
 }
 
 #endif
+
+#ifdef PLATFORM_IS_WINDOWS
+
+#include <lang/process.h>
+
+#include <io.h>
+
+namespace
+{
+  bool inheritable(uint32_t fd)
+  {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    EXPECT_NE(INVALID_HANDLE_VALUE, handle);
+    DWORD flags = 0;
+    EXPECT_TRUE(GetHandleInformation(handle, &flags));
+    return (flags & HANDLE_FLAG_INHERIT) != 0;
+  }
+
+  // The pipes StartProcess makes for a child's stdin, stdout and stderr.
+  struct ChildPipes
+  {
+    uint32_t near_fd[3];
+    uint32_t far_fd[3];
+
+    ChildPipes()
+    {
+      EXPECT_TRUE(ponyint_win_pipe_create(&near_fd[0], &far_fd[0], true));
+      EXPECT_TRUE(ponyint_win_pipe_create(&near_fd[1], &far_fd[1], false));
+      EXPECT_TRUE(ponyint_win_pipe_create(&near_fd[2], &far_fd[2], false));
+    }
+
+    ~ChildPipes()
+    {
+      for(int i = 0; i < 3; i++)
+      {
+        _close(near_fd[i]);
+        _close(far_fd[i]);
+      }
+    }
+
+    // Starts `cmd.exe /c exit 0` on the far ends and returns whether it
+    // started.
+    bool start_child()
+    {
+      char app[] = "C:\\Windows\\System32\\cmd.exe";
+      char cmdline[] = "cmd.exe /c exit 0";
+      uint32_t error_code = 0;
+      char* error_message = nullptr;
+      size_t process = ponyint_win_process_create(app, cmdline, nullptr,
+        nullptr, far_fd[0], far_fd[1], far_fd[2], &error_code,
+        &error_message);
+
+      if(process == 0)
+        return false;
+
+      WaitForSingleObject((HANDLE)process, INFINITE);
+      CloseHandle((HANDLE)process);
+      return true;
+    }
+  };
+}
+
+TEST(ProcessWindowsCreate, PipeEndsStartNotInheritable)
+{
+  ChildPipes pipes;
+
+  for(int i = 0; i < 3; i++)
+  {
+    EXPECT_FALSE(inheritable(pipes.near_fd[i])) << i;
+    EXPECT_FALSE(inheritable(pipes.far_fd[i])) << i;
+  }
+}
+
+// The child gets the far ends through its handle list, which takes only
+// inheritable handles. Afterwards no other child can get them.
+TEST(ProcessWindowsCreate, LeavesTheChildsHandlesNotInheritable)
+{
+  ChildPipes pipes;
+  ASSERT_TRUE(pipes.start_child());
+
+  for(int i = 0; i < 3; i++)
+    EXPECT_FALSE(inheritable(pipes.far_fd[i])) << i;
+}
+
+TEST(ProcessWindowsCreate, KeepsAnInheritableHandleInheritable)
+{
+  ChildPipes pipes;
+  ASSERT_TRUE(SetHandleInformation((HANDLE)_get_osfhandle(pipes.far_fd[1]),
+    HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
+  ASSERT_TRUE(pipes.start_child());
+
+  EXPECT_FALSE(inheritable(pipes.far_fd[0]));
+  EXPECT_TRUE(inheritable(pipes.far_fd[1]));
+  EXPECT_FALSE(inheritable(pipes.far_fd[2]));
+}
+
+#endif

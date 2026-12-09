@@ -4,6 +4,8 @@ use @pony_asio_event_unsubscribe[None](event: AsioEventID)
 use @pony_asio_event_destroy[None](event: AsioEventID)
 use @fcntl[I32](fd: U32, cmd: I32, ...)
 use @pipe[I32](fds: Pointer[(U32, U32)]) if posix
+use @pipe2[I32](fds: Pointer[(U32, U32)], flags: I32) if linux or bsd
+use @ponyint_o_cloexec[I32]() if linux or bsd
 use @ponyint_win_pipe_create[U32](near_fd: Pointer[U32] tag,
   far_fd: Pointer[U32] tag, outgoing: Bool) if windows
 use @close[I32](fd: U32)
@@ -91,7 +93,13 @@ class _Pipe
     """
     ifdef posix then
       var fds = (U32(0), U32(0))
-      if @pipe(addressof fds) < 0 then
+      let created =
+        ifdef linux or bsd then
+          @pipe2(addressof fds, @ponyint_o_cloexec())
+        else
+          @pipe(addressof fds)
+        end
+      if created < 0 then
         error
       end
       if _outgoing then
@@ -101,17 +109,16 @@ class _Pipe
         near_fd = fds._1
         far_fd = fds._2
       end
-      // We need to set the flag on the two file descriptors here to prevent
-      // capturing by another thread.
-      _set_fd(near_fd, _FDCLOEXEC())?
-      _set_fd(far_fd, _FDCLOEXEC())?
-      _set_fl(near_fd, _ONONBLOCK())? // and non-blocking on parent side of pipe
+      ifdef not (linux or bsd) then
+        // macOS has no pipe2.
+        _set_fd(near_fd, _FDCLOEXEC())?
+        _set_fd(far_fd, _FDCLOEXEC())?
+      end
+      _set_fl(near_fd, _ONONBLOCK())?
 
     elseif windows then
       near_fd = 0
       far_fd = 0
-      // create the pipe and set one handle to not inherit. That needs
-      // to be done with the knowledge of which way this pipe goes.
       if @ponyint_win_pipe_create(
         addressof near_fd,
         addressof far_fd,

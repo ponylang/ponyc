@@ -278,11 +278,25 @@ static struct addrinfo* os_addrinfo_intern(int family, int socktype,
   return result;
 }
 
-#if defined(PLATFORM_IS_MACOSX) || defined(PLATFORM_IS_BSD)
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_BSD)
+#  define NEW_SOCKET_FLAGS (SOCK_NONBLOCK | SOCK_CLOEXEC)
+#elif defined(PLATFORM_IS_EMSCRIPTEN)
+// Emscripten can't start a child, so it doesn't need close-on-exec.
+#  define NEW_SOCKET_FLAGS SOCK_NONBLOCK
+#endif
+
+#if defined(PLATFORM_IS_MACOSX)
+// macOS has neither SOCK_NONBLOCK nor SOCK_CLOEXEC, so a socket gets both
+// after it is made.
 static int set_nonblocking(int s)
 {
   int flags = fcntl(s, F_GETFL, 0);
   return fcntl(s, F_SETFL, flags | O_NONBLOCK);
+}
+
+static int set_cloexec(int s)
+{
+  return fcntl(s, F_SETFD, FD_CLOEXEC);
 }
 #endif
 
@@ -303,18 +317,20 @@ static int set_nonblocking(SOCKET s)
 
 static int socket_from_addrinfo(struct addrinfo* p, bool reuse)
 {
-#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_EMSCRIPTEN)
-  int fd = socket(p->ai_family, p->ai_socktype | SOCK_NONBLOCK,
+#if defined(NEW_SOCKET_FLAGS)
+  int fd = socket(p->ai_family, p->ai_socktype | NEW_SOCKET_FLAGS,
     p->ai_protocol);
 #elif defined(PLATFORM_IS_WINDOWS)
   // Non-overlapped socket: under readiness, I/O is synchronous non-blocking,
   // so we don't want WSA_FLAG_OVERLAPPED. Non-blocking mode is set below.
   UINT_PTR skt = WSASocket(p->ai_family, p->ai_socktype, p->ai_protocol, NULL,
-    0, 0);
+    0, WSA_FLAG_NO_HANDLE_INHERIT);
   pony_assert((skt == INVALID_SOCKET) || ((skt >> 31) == 0));
   int fd = (int)skt;
-#else
+#elif defined(PLATFORM_IS_MACOSX)
   int fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+#else
+#  error "socket_from_addrinfo: unsupported platform"
 #endif
 
   if(fd < 0)
@@ -329,8 +345,9 @@ static int socket_from_addrinfo(struct addrinfo* p, bool reuse)
       (const char*)&reuseaddr, sizeof(int));
   }
 
-#if defined(PLATFORM_IS_MACOSX) || defined(PLATFORM_IS_BSD)
+#if defined(PLATFORM_IS_MACOSX)
   r |= set_nonblocking(fd);
+  r |= set_cloexec(fd);
 #endif
 
 #ifdef PLATFORM_IS_WINDOWS
@@ -662,24 +679,33 @@ PONY_API int pony_os_accept(asio_event_t* ev)
   {
     pony_assert((skt >> 31) == 0);
     set_nonblocking(skt);
+    // On current Windows an accepted socket comes back non-inheritable because
+    // the listening socket was created with WSA_FLAG_NO_HANDLE_INHERIT; this
+    // doesn't rely on that.
+    SetHandleInformation((HANDLE)skt, HANDLE_FLAG_INHERIT, 0);
     ns = (int)skt;
   } else if(WSAGetLastError() == WSAEWOULDBLOCK) {
     ns = 0;
   } else {
     ns = -1;
   }
-#elif defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_EMSCRIPTEN)
-  int ns = accept4(ev->fd, NULL, NULL, SOCK_NONBLOCK);
+#elif defined(NEW_SOCKET_FLAGS)
+  int ns = accept4(ev->fd, NULL, NULL, NEW_SOCKET_FLAGS);
 
   if(ns == -1 && (errno == EWOULDBLOCK || errno == EAGAIN))
     ns = 0;
-#else
+#elif defined(PLATFORM_IS_MACOSX)
   int ns = accept(ev->fd, NULL, NULL);
 
   if(ns != -1)
+  {
     set_nonblocking(ns);
-  else if(errno == EWOULDBLOCK || errno == EAGAIN)
+    set_cloexec(ns);
+  } else if(errno == EWOULDBLOCK || errno == EAGAIN) {
     ns = 0;
+  }
+#else
+#  error "pony_os_accept: unsupported platform"
 #endif
 
   return (int)ns;

@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(PLATFORM_IS_MACOSX)
+#  include <fcntl.h>
+#endif
 #include "ponyassert.h"
 #include "../asio/asio.h"
 #include "../sched/cpu.h"
@@ -3142,7 +3145,7 @@ static void handle_message(pony_msg_t* msg)
       else if(strcmp(output_file, "~") == 0)
         log_file = stderr;
       else
-        log_file = fopen(output_file, "w");
+        log_file = ponyint_tracing_open_output_file(output_file);
 
       // if we have trouble opening the file, default to stderr
       if(log_file == NULL)
@@ -3598,7 +3601,7 @@ static bool ponyint_tracing_open_log_file()
     else if(strcmp(output_file, "~") == 0)
       log_file = stderr;
     else
-      log_file = fopen(output_file, "w");
+      log_file = ponyint_tracing_open_output_file(output_file);
 
     if(log_file == NULL)
     {
@@ -3614,6 +3617,26 @@ static bool ponyint_tracing_open_log_file()
 
   atomic_store_explicit(&log_file_state, LOG_FILE_OPEN, memory_order_release);
   return true;
+}
+
+FILE* ponyint_tracing_open_output_file(const char* path)
+{
+#if defined(PLATFORM_IS_WINDOWS)
+  return fopen(path, "wN");
+#elif defined(PLATFORM_IS_MACOSX)
+  // macOS's fopen has no close-on-exec mode letter.
+  FILE* f = fopen(path, "w");
+
+  if((f != NULL) && (fcntl(fileno(f), F_SETFD, FD_CLOEXEC) == -1))
+  {
+    fclose(f);
+    return NULL;
+  }
+
+  return f;
+#else
+  return fopen(path, "we");
+#endif
 }
 
 bool ponyint_tracing_start()
