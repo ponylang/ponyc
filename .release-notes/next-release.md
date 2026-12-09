@@ -3679,3 +3679,18 @@ Such a program now exits. The pinned actor does not run the behaviour for an eve
 
 On macOS, the kernel could kill a Pony program with SIGKILL when one actor started a process with `StartProcess` at the same moment another actor made the program's first request for random bytes, for example through `RandBytes` or TLS. The runtime now sets up the system's random number generator when the program starts, before it starts any thread, so starting a process can no longer race with that first request.
 
+## Name the type parameter in a capability error
+
+When a value of a type parameter's type had the wrong capability, the compiler's explanation named the type parameter's constraint instead of the type parameter. For example:
+
+```pony
+class C[T: Any #read]
+  var g: T
+  new create(g': T) => g = g'
+  fun q(o: C[T] box): T => o.g
+```
+
+The explanation said `Any box is not a subtype of T ref: the type parameter has no lower bounds` and pointed at the constraint. It now says `T box is not a subtype of T ref: when the type argument is ref, box is not a subcap of ref`.
+
+When a type parameter value is assigned where an ephemeral one is needed, such as an `iso` field, the explanation now also suggests consuming the variable, as it already did for other types.
+
