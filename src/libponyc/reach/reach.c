@@ -2116,6 +2116,7 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
       case TK_WHILE:
       case TK_REPEAT:
       case TK_TRY:
+      case TK_TRY_NO_CHECK:
       case TK_DISPOSING_BLOCK:
       case TK_RECOVER:
       {
