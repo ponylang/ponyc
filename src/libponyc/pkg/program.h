@@ -133,6 +133,23 @@ void program_set_attach_state(ast_t* ast, attach_state_t state);
 void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy);
 ast_t* program_template(ast_t* anchor, ast_t* method);
 
+/** For each type parameter of a type alias definition that has type
+ * parameters, the paths on which it occurs in the alias's body with every
+ * alias in the body expanded, as typealias.c records them (alias_paths_t).
+ * NULL until they are recorded. The program takes ownership of the array,
+ * which has one entry for each type parameter.
+ */
+void program_set_alias_param_paths(ast_t* def, uint16_t* paths, size_t count);
+const uint16_t* program_alias_param_paths(ast_t* def);
+
+/** Whether a type alias definition is a renaming, as typealias_record_renames
+ * defines it, and which type parameter it renames: `index` is that type
+ * parameter's position, or SIZE_MAX when the alias is not a renaming. Returns
+ * false until typealias.c records it.
+ */
+void program_set_alias_renames(ast_t* def, size_t index);
+bool program_alias_renames(ast_t* def, size_t* index);
+
 /** The one renamed copy of a method's type parameter: a type parameter of its
  * own, not in any tree, that the program owns. Made the first time it is
  * asked for.

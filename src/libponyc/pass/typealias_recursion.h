@@ -11,20 +11,30 @@ PONY_EXTERN_C_BEGIN
  * Whole-program legality check for recursive type aliases.
  *
  * Walks the alias-reference graph across all modules, computes its
- * strongly-connected components, and rejects every cycle that doesn't
- * meet two productivity conditions:
+ * strongly-connected components, and rejects every recursive group
+ * that doesn't meet three conditions. Each condition applies to the
+ * group's bodies as if every alias outside the group were expanded, so
+ * factoring part of an alias through a helper alias doesn't change
+ * whether it is valid. A helper's type argument is in the expansion
+ * only where the helper uses that type parameter (typealias_param_paths).
  *
- * 1. At least one edge in the SCC must be constructive — reaching
- *    another alias in the SCC through a TK_NOMINAL's typeargs. The
- *    nominal is the constructor; the typearg lives inside an instance
- *    of it. Without a constructive edge, every recursive reference is
- *    bare self-reference and choosing the recursive branch never adds
- *    structure.
+ * 1. Every cycle must pass through a type argument of a class, actor,
+ *    primitive, struct, trait or interface (a constructive edge). A
+ *    cycle made only of references at the top of a body, in unions,
+ *    intersections or tuple elements has no finite layout, and one
+ *    through a viewpoint never reaches a finite type either.
  *
- * 2. At least one alias in the SCC must have a TK_UNIONTYPE (at any
- *    depth in its body) where some member transitively references no
- *    alias in the SCC. That non-recursive union member is the base
- *    case that lets a value be constructed at finite depth.
+ * 2. Some union must have a member that depends on the group and a
+ *    member that doesn't: the base case. A group member's own type
+ *    parameters count as written. A helper's type parameter depends on
+ *    the group when the argument passed for it does.
+ *
+ * 3. The type arguments that the group passes to its own members must
+ *    not grow around a cycle: every argument that feeds back into the
+ *    type parameter it came from is that type parameter, possibly with
+ *    a capability or `^`/`!`, or an unmodified reference to a renaming
+ *    alias of it, such as `Id[X]`. Otherwise the alias stands for
+ *    infinitely many types.
  *
  * Tuple elements do not count as constructive even though a tuple is
  * a value constructor. Pony tuples are inline value types: a tuple's
@@ -36,9 +46,9 @@ PONY_EXTERN_C_BEGIN
  * recursion through a class's typearg is sound and recursion through
  * a tuple element is not.
  *
- * Type-parameter constraints (D4) and the LHS of TK_ARROW (D5) are
- * excluded from the reference graph because they aren't part of an
- * alias's value structure.
+ * Type parameter constraints and defaults aren't part of an alias's
+ * body. The left side of `->` only contributes a capability, so a union
+ * there is never a base case.
  *
  * Examples:
  *
@@ -64,6 +74,9 @@ PONY_EXTERN_C_BEGIN
  *   ILLEGAL — constructive edge but no base case:
  *     type A is Array[A]
  *
+ *   ILLEGAL — the type argument grows at each level:
+ *     type L[X] is (None | X | Array[L[Array[X]]])
+ *
  * Errors are reported via ast_error / ast_error_frame. Returns AST_OK
  * if legal, AST_FATAL otherwise — no later pass can run safely on an
  * AST containing an illegal recursive alias.
@@ -74,12 +87,11 @@ PONY_EXTERN_C_BEGIN
  *
  * Multi-module programs are handled implicitly: collect_aliases
  * walks every file in every module, and node_for_def keys by the
- * TK_TYPE def pointer (which is unique per definition regardless of
- * module). An SCC with members in different modules would still be
- * detected, but Pony's module system forbids circular imports — two
- * modules can't both 'use' each other — so such an SCC isn't
- * expressible. A single module containing a multi-alias SCC, or a
- * recursive alias in one module consumed from another, both work.
+ * TK_TYPE def pointer, which is unique per definition regardless of
+ * module, so a group can span modules.
+ *
+ * The pass also records which aliases are renamings
+ * (typealias_record_renames).
  *
  * For sub-AST catch-up calls where '*astp' is not TK_PROGRAM, returns
  * AST_OK without analysis: aliases live at the module level and are

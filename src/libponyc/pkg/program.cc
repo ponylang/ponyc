@@ -34,6 +34,65 @@ DECLARE_HASHMAP(template_map, template_map_t, template_t);
 DEFINE_HASHMAP(template_map, template_map_t, template_t, template_hash,
   template_cmp, template_free);
 
+// The paths of each type parameter of a type alias definition, as
+// typealias.c records them.
+typedef struct alias_paths_entry_t
+{
+  ast_t* def;
+  uint16_t* paths;
+  size_t count;
+} alias_paths_entry_t;
+
+static size_t alias_paths_hash(alias_paths_entry_t* e)
+{
+  return ponyint_hash_ptr(e->def);
+}
+
+static bool alias_paths_cmp(alias_paths_entry_t* a, alias_paths_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void alias_paths_free(alias_paths_entry_t* e)
+{
+  if(e->count > 0)
+    ponyint_pool_free_size(e->count * sizeof(uint16_t), e->paths);
+
+  POOL_FREE(alias_paths_entry_t, e);
+}
+
+DECLARE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t);
+DEFINE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t,
+  alias_paths_hash, alias_paths_cmp, alias_paths_free);
+
+// Whether a type alias definition renames one of its type parameters, as
+// typealias.c records it.
+typedef struct alias_renames_entry_t
+{
+  ast_t* def;
+  size_t index;
+} alias_renames_entry_t;
+
+static size_t alias_renames_hash(alias_renames_entry_t* e)
+{
+  return ponyint_hash_ptr(e->def);
+}
+
+static bool alias_renames_cmp(alias_renames_entry_t* a,
+  alias_renames_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void alias_renames_free(alias_renames_entry_t* e)
+{
+  POOL_FREE(alias_renames_entry_t, e);
+}
+
+DECLARE_HASHMAP(alias_renames_map, alias_renames_map_t, alias_renames_entry_t);
+DEFINE_HASHMAP(alias_renames_map, alias_renames_map_t, alias_renames_entry_t,
+  alias_renames_hash, alias_renames_cmp, alias_renames_free);
+
 // A method type parameter and its one renamed copy.
 typedef struct alpha_typeparam_t
 {
@@ -80,6 +139,8 @@ typedef struct program_t
   astlist_t* default_checks;
 
   template_map_t templates;
+  alias_paths_map_t alias_paths;
+  alias_renames_map_t alias_renames;
 
   // One renamed copy of each method type parameter (reify.c).
   alpha_typeparam_t* alpha_typeparams;
@@ -133,6 +194,8 @@ program_t* program_create()
   p->attach_state = ATTACH_NOT_RUN;
   p->default_checks = NULL;
   template_map_init(&p->templates, 64);
+  alias_paths_map_init(&p->alias_paths, 16);
+  alias_renames_map_init(&p->alias_renames, 16);
   p->alpha_typeparams = NULL;
 
   return p;
@@ -148,6 +211,8 @@ void program_free(program_t* program)
   astlist_free(program->deferred);
   astlist_free(program->default_checks);
   template_map_destroy(&program->templates);
+  alias_paths_map_destroy(&program->alias_paths);
+  alias_renames_map_destroy(&program->alias_renames);
 
   while(program->alpha_typeparams != NULL)
   {
@@ -739,6 +804,68 @@ ast_t* program_template(ast_t* anchor, ast_t* method)
   size_t index = HASHMAP_UNKNOWN;
   template_t* t = template_map_get(&p->templates, &key, &index);
   return (t == NULL) ? NULL : t->copy;
+}
+
+
+void program_set_alias_param_paths(ast_t* def, uint16_t* paths, size_t count)
+{
+  program_t* p = program_of(def);
+  alias_paths_entry_t* e = POOL_ALLOC(alias_paths_entry_t);
+  e->def = def;
+  e->paths = paths;
+  e->count = count;
+  alias_paths_map_put(&p->alias_paths, e);
+}
+
+
+const uint16_t* program_alias_param_paths(ast_t* def)
+{
+  program_t* p = program_of(def);
+  alias_paths_entry_t key;
+  key.def = def;
+  size_t index = HASHMAP_UNKNOWN;
+  alias_paths_entry_t* e = alias_paths_map_get(&p->alias_paths, &key, &index);
+
+  return (e == NULL) ? NULL : e->paths;
+}
+
+
+void program_set_alias_renames(ast_t* def, size_t index)
+{
+  program_t* p = program_of(def);
+  alias_renames_entry_t key;
+  key.def = def;
+  size_t i = HASHMAP_UNKNOWN;
+  alias_renames_entry_t* e = alias_renames_map_get(&p->alias_renames, &key,
+    &i);
+
+  if(e != NULL)
+  {
+    e->index = index;
+    return;
+  }
+
+  e = POOL_ALLOC(alias_renames_entry_t);
+  e->def = def;
+  e->index = index;
+  alias_renames_map_putindex(&p->alias_renames, e, i);
+}
+
+
+bool program_alias_renames(ast_t* def, size_t* index)
+{
+  program_t* p = program_of(def);
+  alias_renames_entry_t key;
+  key.def = def;
+  size_t i = HASHMAP_UNKNOWN;
+  alias_renames_entry_t* e = alias_renames_map_get(&p->alias_renames, &key,
+    &i);
+
+  if(e == NULL)
+    return false;
+
+  *index = e->index;
+  return true;
 }
 
 

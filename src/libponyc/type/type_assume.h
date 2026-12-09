@@ -100,6 +100,19 @@ typedef enum
  */
 
 /**
+ * Note on type/typealias.c
+ *
+ * typealias_unfold keeps its own thread-local index of the alias
+ * references that unfolds in progress have reached, keyed by alias
+ * definition. It finds a cycle in one unfold's chain, and it tells
+ * same_member (reify.c) that a union member's unfold is in progress, so
+ * the member is compared as written. An alias chain can have tens of
+ * thousands of links, and this API scans the whole stack on each entry,
+ * which made unfolding such a chain quadratic. Keying by definition makes
+ * each lookup proportional to the links that share a definition.
+ */
+
+/**
  * Cycle-protection entry for a recursive type-structural operation.
  *
  * Use at every recursive entry point of the operation:

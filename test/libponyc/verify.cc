@@ -7517,10 +7517,10 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectDriftingGenericAliasTerminates)
+TEST_F(VerifyTest, MethodGroupGuardSubjectGrowingGenericAliasRejected)
 {
-  // Exercises guard_shadows termination on inherited pairs while
-  // verify_methodgroup evaluates guard_shadows before method_written_in_trait.
+  // Grow passes a larger type argument to itself at each level, so the
+  // compiler rejects its declaration.
   const char* src =
     "interface I[V: Any #any]\n"
     "type Grow[T: Any #any] is (T | I[Grow[I[T]]])\n"
@@ -7532,7 +7532,9 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectDriftingGenericAliasTerminates)
 
     "trait T2[A: Any #any, B: Any #any] is T1[Grow[A], Grow[B]]\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "type alias 'Grow' can't be infinitely recursive: its type arguments "
+    "grow at each level of the recursion");
 }
 
 TEST_F(VerifyTest,

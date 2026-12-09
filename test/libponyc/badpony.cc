@@ -215,8 +215,8 @@ TEST_F(BadPonyTest, TypeAliasMutualThroughUnionMembers)
   const char* frame_strs[] = {
     "alias 'Y' is part of the same cycle",
     "the recursion must thread through a class's type argument "
-    "(e.g., 'Array[<typearg>]'); recursion through union members or tuple "
-    "elements has no finite layout",
+    "(e.g., 'Array[<typearg>]'); recursion that never passes through one "
+    "has no finite layout",
     NULL};
   const char** frames[] = {frame_strs, NULL};
   test_expected_error_frames(src, "ir", errs, frames);
@@ -246,8 +246,8 @@ TEST_F(BadPonyTest, TypeAliasLargeCycleTruncatesPerAliasFramesSingular)
     "alias 'A4' is part of the same cycle",
     "(and 1 more alias is part of this cycle)",
     "the recursion must thread through a class's type argument "
-    "(e.g., 'Array[<typearg>]'); recursion through union members or tuple "
-    "elements has no finite layout",
+    "(e.g., 'Array[<typearg>]'); recursion that never passes through one "
+    "has no finite layout",
     NULL};
   const char** frames[] = {frame_strs, NULL};
   test_expected_error_frames(src, "ir", errs, frames);
@@ -293,8 +293,8 @@ TEST_F(BadPonyTest, TypeAliasLargeCycleTruncatesPerAliasFrames)
     "alias 'A4' is part of the same cycle",
     "(and 6 more aliases are part of this cycle)",
     "the recursion must thread through a class's type argument "
-    "(e.g., 'Array[<typearg>]'); recursion through union members or tuple "
-    "elements has no finite layout",
+    "(e.g., 'Array[<typearg>]'); recursion that never passes through one "
+    "has no finite layout",
     NULL};
   const char** frames[] = {frame_strs, NULL};
   test_expected_error_frames(src, "ir", errs, frames);
@@ -349,10 +349,7 @@ TEST_F(BadPonyTest, TypeAliasRecursionWithoutBaseCase)
 
 TEST_F(BadPonyTest, TypeAliasWrapWithoutBaseCase)
 {
-  // Wrap[T] = Array[T] is non-recursive but has no union anywhere in
-  // its body. X = Wrap[X] is rejected because the base-case walker
-  // (which does follow cross-SCC alias references) finds no union
-  // reachable from X's body, so there's no base case.
+  // X expands to Array[X], which has no union, so no base case.
   const char* src =
     "type Wrap[T] is Array[T]\n"
     "type X is Wrap[X]\n"
@@ -449,13 +446,9 @@ TEST_F(BadPonyTest, TypeAliasTupleInsideTypeargWithoutUnion)
 TEST_F(BadPonyTest, TypeAliasConservativeRuleChangingTypeargs)
 {
   // type A[T] is (T | B[T]); type B[T] is A[Array[T]].
-  // A's body has a union with T as a member, B's body wraps T inside
-  // Array. A future "let's analyze post-substitution" change might
-  // try to reason about how T flows through and conclude the cycle
-  // is fine, but the conservative rule (D3) treats the SCC's edges
-  // as static: A -> B and B -> A both non-constructive (the
-  // typealiasref appears at top-level positions, not inside a
-  // nominal). No constructive edges in cycle, rejected.
+  // A refers to B as a union member and B refers to A at the top of its
+  // body. Array wraps only T, not a reference to A or B, so the cycle
+  // A -> B -> A never passes through a class's type argument.
   const char* src =
     "type A[T] is (T | B[T])\n"
     "type B[T] is A[Array[T]]\n"
@@ -475,13 +468,9 @@ TEST_F(BadPonyTest, TypeAliasConservativeRuleChangingTypeargs)
 TEST_F(BadPonyTest, TypeAliasWrapLaundersMixedTypeparamUse)
 {
   // type Wrap[T] is (T | Array[T] | None); type X is Wrap[X].
-  // Wrap uses T both constructively (Array[T]) and non-constructively
-  // (bare in union). The unfolded form is (X | Array[X] | None) which
-  // accepts on its own, but laundering the same shape through Wrap
-  // used to crash downstream codegen. The legality classification has
-  // to take the worst case: a typeparam used non-constructively
-  // anywhere in the wrap's body propagates non-constructively, even
-  // if some other use is constructive.
+  // X expands to (X | Array[X] | None). X is a union member of its own
+  // expansion, so one cycle never passes through a class's type
+  // argument, even though another goes through Array.
   const char* src =
     "type Wrap[T] is (T | Array[T] | None)\n"
     "type X is Wrap[X]\n"
@@ -520,9 +509,8 @@ TEST_F(BadPonyTest, TypeAliasWrapLaundersBareTypeparamRecursion)
 TEST_F(BadPonyTest, TypeAliasWrapLaundersBareTypeparamUnderArrow)
 {
   // type Wrap[T] is (None | (box->T)); type X is Wrap[X].
-  // Wrap puts T at the RHS of an arrow viewpoint — that's a structural
-  // occurrence (D5: only the LHS of an arrow is a viewpoint slot). Bare
-  // typeparam at a non-constructive position; legality must reject.
+  // X expands to (None | box->X): the cycle stays in a viewpoint, so it
+  // never passes through a class's type argument.
   const char* src =
     "type Wrap[T] is (None | (box->T))\n"
     "type X is Wrap[X]\n"
@@ -538,9 +526,8 @@ TEST_F(BadPonyTest, TypeAliasWrapLaundersBareTypeparamUnderArrow)
 TEST_F(BadPonyTest, TypeAliasWrapLaundersBareTypeparamInIntersection)
 {
   // type Wrap[T] is (None | (T & Any tag)); type X is Wrap[X].
-  // T appears as a member of an intersection — same shape as a union
-  // member from a constructiveness standpoint. No constructor wraps
-  // it, so the typeparam-use classifier must mark X non-constructive.
+  // X expands to (None | (X & Any tag)): the cycle stays in an
+  // intersection, so it never passes through a class's type argument.
   const char* src =
     "type Wrap[T] is (None | (T & Any tag))\n"
     "type X is Wrap[X]\n"
@@ -575,15 +562,8 @@ TEST_F(BadPonyTest, TypeAliasWrapMultipleTypeparamsBareSlot)
 TEST_F(BadPonyTest, TypeAliasWrapBaseCaseFalsePositiveTypeparamUnion)
 {
   // type Wrap[T] is (T | T); type X is (Array[X] | Wrap[X]).
-  // Without the inside-wrap-body flag in subtree_references_scc, the
-  // legality walker would visit Wrap[X]'s body, see (T | T), classify
-  // each member as a TK_TYPEPARAMREF (not in the SCC), and conclude
-  // that Wrap supplies a base case. After substitution T = X, both
-  // members ARE the SCC member, so there's no real base case and
-  // codegen later crashes. The fix: when walking inside a non-SCC
-  // alias's body, treat any TK_TYPEPARAMREF as referencing the SCC
-  // because at the call site it could have been substituted with an
-  // SCC member.
+  // X expands to (Array[X] | (X | X)). Both members of Wrap's union are
+  // X, so that union isn't a base case.
   const char* src =
     "type Wrap[T] is (T | T)\n"
     "type X is (Array[X] | Wrap[X])\n"
@@ -623,11 +603,8 @@ TEST_F(BadPonyTest, TypeAliasMixedConstructiveAndBareSelfReference)
 
 TEST_F(BadPonyTest, TypeAliasArrowRhsRecursion)
 {
-  // type A is (box->A) — A appears as the RHS of a TK_ARROW. Per D5
-  // arrow's LHS is a viewpoint (cap or typeparam), not a structural
-  // occurrence; the RHS IS a structural occurrence. The legality
-  // pass walks into the arrow's RHS only, finds A, records a
-  // non-constructive edge. No constructive edge, rejected.
+  // type A is (box->A): the cycle stays in a viewpoint, so it never
+  // passes through a class's type argument.
   const char* src =
     "type A is (box->A)\n"
     "actor Main\n"
@@ -641,21 +618,10 @@ TEST_F(BadPonyTest, TypeAliasArrowRhsRecursion)
 
 TEST_F(BadPonyTest, TypeAliasUnrelatedSiblingMasksNonConstructive)
 {
-  // Regression test for the visited-set leak in typeparam_use_in_body
-  // (pass/typealias_recursion.c). The wrap-alias classifier walks a
-  // union body looking for how each sibling propagates the outer
-  // typeparam. An earlier implementation pushed each visited
-  // TK_TYPEALIASREF def onto a scratch set and never popped, and its
-  // typearg recursion also left aliases on visited across siblings.
-  // The combined effect: a first sibling whose typearg doesn't mention
-  // the outer typeparam (Foo[I32]) still pushed Foo onto visited; a
-  // later sibling whose typearg referenced Foo (Bar[Foo[T]]) then hit
-  // the leaked Foo and classified the typearg as TP_UNUSED rather
-  // than TP_USED_NON_CONSTRUCTIVE. collect_edges skipped the slot,
-  // the alias graph missed the A -> A non-constructive edge, and
-  // 'type A is Outer[A]' compiled past the legality pass — its
-  // expansion '(None2 | I32 | A)' is a bare self-referential union
-  // with no finite layout, which then crashed the expr pass.
+  // A expands to ((I32 | None2) | ((A | None2) | None2)): A is a union
+  // member of its own expansion, so the cycle never passes through a
+  // class's type argument. Foo is used twice, once without A, and the
+  // check must still see the use with A.
   const char* src =
     "primitive None2\n"
     "type Foo[X] is (X | None2)\n"
@@ -725,6 +691,183 @@ TEST_F(BadPonyTest, TypeAliasIllegalCycleParametricNoBaseCase)
     "can't be infinitely recursive (cycle: Wrap[T] -> Wrap[T])",
     "add a non-recursive alternative in a union, e.g., "
     "'type Wrap[T] is (None | <body>)'");
+}
+
+// The TypeAliasNestedSame* tests nest an application of an alias inside a
+// type argument of the same alias. Nesting must not change the result:
+// each error is the one the same program gets when the two applications
+// are of differently named but identical aliases.
+
+TEST_F(BadPonyTest, TypeAliasNestedSameWrap)
+{
+  const char* src =
+    "type Wrap[X] is (X | U32)\n"
+    "type F[X] is Wrap[Wrap[X]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameBareAlias)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type F[X] is Id[Id[X]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameBareAliasThreeDeep)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type F[X] is Id[Id[Id[X]]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameWrapThreeDeep)
+{
+  const char* src =
+    "type Wrap[X] is (X | U32)\n"
+    "type F[X] is Wrap[Wrap[Wrap[X]]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameAliasInLaterTypearg)
+{
+  const char* src =
+    "type P[X, Y] is (X | Y)\n"
+    "type F[X] is P[U8, P[X, U16]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameAliasThroughAnotherAlias)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type Wrap[X] is (X | U32)\n"
+    "type F[X] is Wrap[Id[Wrap[X]]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameBareAliasInUnion)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "type G[X] is (None | Id[Id[X]])\n"
+    "type Bad is G[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameWrapInUnion)
+{
+  const char* src =
+    "type Wrap[X] is (X | U32)\n"
+    "type G[X] is (None | Wrap[Wrap[X]])\n"
+    "type Bad is G[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameConstructiveWrapWithoutBaseCase)
+{
+  // A recursive alias needs a union alternative that does not recurse.
+  // This one has none, the same as 'type Bad is Array[Array[Bad]]'.
+  const char* src =
+    "type Box[X] is Array[X]\n"
+    "type F[X] is Box[Box[X]]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "add a non-recursive alternative");
+}
+
+TEST_F(BadPonyTest, TypeAliasNestedSameAliasInUsedSlot)
+{
+  // Sel ignores its second type parameter. Bad expands to
+  // ((Bad | U32) | U32): the cycle never passes through a class's type
+  // argument.
+  const char* src =
+    "type Sel[X, Y] is (X | U32)\n"
+    "type F[X] is Sel[Sel[X, U8], U8]\n"
+    "type Bad is F[Bad]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: Bad -> Bad)",
+    "recursion must thread through");
+}
+
+TEST_F(BadPonyTest, TypeAliasSelfReferenceInsideWrapArg)
+{
+  // L expands to (L[X] | U32): the cycle never passes through a class's
+  // type argument.
+  const char* src =
+    "type W[Y] is (Y | U32)\n"
+    "type L[X] is W[L[X]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't be infinitely recursive (cycle: L[X] -> L[X])",
+    "recursion must thread through");
 }
 
 TEST_F(BadPonyTest, ParenthesisedReturn)
