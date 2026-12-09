@@ -771,22 +771,24 @@ A `type` declaration defines a transparent name for its body (the type after `is
   - **Enclosing type parameters**: After substituting the alias's type arguments, Pony rejects a capability set when that capability set applies to an enclosing type parameter remaining at the use site (for example, `Id[T] #read`, while `Id[String] #read` is valid). In a type parameter constraint or an `iftype` condition (including an `iftype` method specialization guard), outside nominal type arguments (such as `Array[Id[T] val]`), Pony rejects any capability from the alias reference or from a nested alias body when that capability applies to an enclosing type parameter remaining after expansion.
 - **Privacy**: Any private type of a package that a public type alias of that package names (as its body, as a union, intersection, or tuple member, on the right-hand side of `->`, or through another type alias, not merely as a type argument) is accessible outside that package (see [Private types are published through public types](#private-types-are-published-through-public-types)).
 
-#### A recursive type alias must pass through a type argument and have a base case
+#### A recursive type alias must pass through a type argument, have a base case, and have no expansive type-argument cycle
 
-When a type alias's body (after expanding non-recursive aliases) refers to the alias, directly or through other recursive type aliases, two conditions must hold:
+When a type alias's body (after expanding non-recursive aliases) refers to the alias, directly or through other recursive type aliases, that alias and any aliases mutually recursive with it form a recursive group. Three conditions must hold for each group:
 
 - **Passing through a type argument**: Every recursive cycle through type aliases must pass through a type argument of a `class`, `actor`, `primitive`, `struct`, `trait`, or `interface` (such as `Array[Tree]`). A cycle that stays only in alias references (including type arguments of type aliases), unions, intersections, tuples, or viewpoint-adapted types (such as `box->T`) is a compile error. Expanding that cycle never reaches a finite type structure. A recursive cycle through a tuple also has no finite layout.
-- **Base case**: In a recursive type alias or a mutually recursive group of type aliases, at least one union on a recursive cycle of that alias or group must include a member that does not depend on that alias or group. That union can appear at the top level of the alias body or inside a type argument (such as `(None | Array[Tree])` or `Array[(None | Tree)]`). Pony checks recursive type aliases from the alias declarations alone. Pony does not check whether a generic type such as `Array` can be empty.
+- **Base case**: At least one union in the expanded bodies of the group must include both a member that depends on the group and a member that does not. That union can appear at the top level of an alias body or inside a type argument (such as `(None | Array[Tree])` or `Array[(None | Tree)]`). A type parameter of an alias in the group counts as not depending on the group. Pony checks recursive type aliases from the alias declarations alone. Pony does not check whether a generic type such as `Array` can be empty.
+- **No expansive type-argument cycle**: Pony rejects any recursive cycle in the group whose type arguments grow without bound. Pony builds a type-parameter dependency graph whose nodes are the type parameters of the aliases in the group. When an expanded body of an alias in the group refers to an alias in the group, Pony checks the type argument for each type parameter `Q` of the referenced alias. If that type argument is a type parameter `P` of the referring alias on its own (with or without a capability or modifier), Pony adds a plain edge from `P` to `Q`. Otherwise, for each type parameter `P` of the referring alias that appears in that type argument (such as in `Array[P]` or `(P | U8)`), Pony adds an expansive edge from `P` to `Q`. Any cycle in this graph that contains an expansive edge is a compile error. Permutations (such as `R[Y, X]` in `R[X, Y]`), type arguments with no type parameters (such as `L[U8]` in `L[X]`), and non-cyclic growth (such as `M[X, Array[X]]` in `M[X, Y]`) are valid.
 
-`Tree` below is valid because its cycle passes through `Array`'s type argument and `None` is a base case. `Bare`, `PairList`, and `Infinite` are compile errors:
+`Tree` below is valid because its cycle passes through `Array`'s type argument, `None` is a base case, and `Tree` has no expansive type-argument cycle. `Bare`, `PairList`, `Infinite`, and `Grow` are compile errors:
 
 ```pony
 type Tree is (None | Array[Tree])
 
 // Compile errors:
-// type Bare is (None | Bare)                 // no type argument
-// type PairList is (None | (U32, PairList))  // cycle stays in a tuple
-// type Infinite is Array[Infinite]           // no union base case
+// type Bare is (None | Bare)                           // no type argument
+// type PairList is (None | (U32, PairList))            // cycle stays in a tuple
+// type Infinite is Array[Infinite]                     // no union base case
+// type Grow[X] is (None | Array[Grow[Array[X]]])       // expansive type-argument cycle
 ```
 
 ### Packages
@@ -1132,7 +1134,7 @@ Pony type checks a generic type or method body once at its definition against it
 
 #### Default type arguments resolve left to right
 
-Pony resolves default type arguments left to right. A default type argument may refer to earlier type parameters in the same list. Pony substitutes already-resolved type arguments before checking the default against its constraint.
+Pony resolves default type arguments left to right. A default type argument may refer to earlier type parameters in the same list. Pony substitutes already-resolved type arguments before checking the default against its constraint. Pony applies default type arguments at references that omit type arguments. When checking recursive type aliases (see [A recursive type alias must pass through a type argument, have a base case, and have no expansive type-argument cycle](#a-recursive-type-alias-must-pass-through-a-type-argument-have-a-base-case-and-have-no-expansive-type-argument-cycle)), Pony does not treat a type alias's own default type arguments as part of its body. Pony also does not substitute those defaults for the alias's own type parameters. A default type argument that depends on itself to resolve (such as `type G[X = G] is X` or `class C[X = C]`) is a compile error.
 
 In the example below, Pony resolves `S` in `Boxed[U8]` to `Array[U8]`:
 
@@ -2167,9 +2169,9 @@ actor Main
 
 #### Factoring a recursive type alias through a helper alias does not change whether the recursive alias is valid
 
-Factoring part of a valid recursive type alias through one or more non-recursive generic helper aliases keeps the recursive alias valid. Factoring part of an invalid recursive type alias through helper aliases keeps the recursive alias invalid. Whether the recursive alias satisfies both conditions (passing through a type argument and having a base case) depends only on its expanded body, not on how many helper aliases appear in the declaration.
+Factoring part of a valid recursive type alias through one or more non-recursive generic helper aliases keeps the recursive alias valid. Factoring part of an invalid recursive type alias through helper aliases keeps the recursive alias invalid. Whether the recursive alias satisfies every condition (passing through a type argument, having a base case, and having no expansive type-argument cycle) depends only on its expanded body, not on how many helper aliases appear in the declaration.
 
-This follows from [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) and [A recursive type alias must pass through a type argument and have a base case](#a-recursive-type-alias-must-pass-through-a-type-argument-and-have-a-base-case). Rejecting a recursive type alias when a type argument appears inside a helper alias's body would violate [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body), because expanding the helper alias would change whether the program compiles. Treating a helper alias's type parameter as a base case before substituting the type argument for that parameter would violate both [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) and [A recursive type alias must pass through a type argument and have a base case](#a-recursive-type-alias-must-pass-through-a-type-argument-and-have-a-base-case).
+This follows from [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) and [A recursive type alias must pass through a type argument, have a base case, and have no expansive type-argument cycle](#a-recursive-type-alias-must-pass-through-a-type-argument-have-a-base-case-and-have-no-expansive-type-argument-cycle). Rejecting a recursive type alias when a type argument appears inside a helper alias's body would violate [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body), because expanding the helper alias would change whether the program compiles. Treating a helper alias's type parameter as a base case before substituting the type argument for that parameter would violate both [A type alias is a transparent name for its body](#a-type-alias-is-a-transparent-name-for-its-body) and [A recursive type alias must pass through a type argument, have a base case, and have no expansive type-argument cycle](#a-recursive-type-alias-must-pass-through-a-type-argument-have-a-base-case-and-have-no-expansive-type-argument-cycle). Treating an unexpanded helper alias (such as `type Id[X] is X`) as expansive, or treating an unexpanded helper alias whose body wraps a type parameter in a larger type as non-expansive, would also violate both principles.
 
 In the example below, `T` expands through two chained helper aliases (`G` and `W`) to `(None | Array[(T | U32)])`. `T`'s recursive cycle passes through `Array`'s type argument and includes base cases (`None` at the top level and `U32` inside `Array`'s type argument), so `T` is valid. `Loop` is a valid non-recursive helper alias. `Bad` expands to `Array[(Bad | Array[Bad])]`. `Bad`'s recursive cycle has no base case, so `Bad` is a compile error:
 
