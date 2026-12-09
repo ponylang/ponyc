@@ -215,16 +215,16 @@ Pony has no infix binary operator precedence. Pony requires parentheses to mix d
 - **Sequences, tuples, array literals, literal captures, and FFI calls**: Pony evaluates sub-expressions and FFI arguments (`@f(a, b)`) left to right. In a non-actor object literal, Pony evaluates declared field initializers in declaration order before implicit captures. In an actor object literal, Pony evaluates implicit captures at the literal site before enqueuing `create`, and runs declared field initializers asynchronously in declaration order inside `create`. In a lambda, Pony evaluates explicit captures (including `_` capture values) in written order before implicit captures.
 - **Infix binary operators (`a + b`, `a == b`, `a and b`, `a or b`, `a is b`, and similar)**: Pony evaluates the left operand first, including any field lookup when an operator name resolves to a field (such as `b.add` in `b + c`) and any chained field lookups from implicit `.apply` calls. That resulting value is the resolved receiver. Pony then evaluates the right operand (except when static `Bool` `and` or `or` short-circuits), followed by any omitted default arguments in parameter order. For a tuple right operand such as `a + (b, c)`, Pony evaluates the elements left to right before any omitted default arguments. This order applies to every infix binary operator — builtin, user-defined, partial, unsafe, `is`, `isnt`, generic, or trait-dispatched — regardless of platform or inlining.
 - **Short-circuiting `Bool` `and` and `or`**: Infix `and` and `or` short-circuit when two conditions hold on the unreified static types: the left operand's type is a subtype of `Bool` ignoring capability, and `Bool.op_and` (or `Bool.op_or`) is a subtype of the resolved method. Short-circuiting depends only on the unreified static types, not on generic specialization. Pony evaluates the left operand first, and evaluates the right operand only when the left operand is `true` for `and` or `false` for `or`, merging variable state from the skipped and evaluated paths. Explicit calls `a.op_and(b)` and `a.op_or(b)` do not short-circuit and follow the method-call rule below.
-- **Method calls and related call forms**: Pony evaluates positional arguments left to right, then `where` named arguments in written order, then any omitted default arguments in parameter order, and finally the receiver. This order applies to method calls (including explicit operator calls such as `a.add(b)`), chains (`.>`), unary operators (`-a`, `-~a`, `not a`), constructors, index reads (`a(i)`), index updates (`a(i) = v`), and partial applications (`r~f(a)`).
-  - **Constructors**: Pony evaluates receiver-expression side effects after arguments, then runs declared field initializers in declaration order followed by the constructor body. For an actor, both the declared field initializers and the constructor body run asynchronously in the actor's creation message.
-  - **Index updates**: `a(i) = v` desugars to `a.update(i where value = v)`. Pony evaluates `v` after positional and explicit `where` arguments, and before omitted default arguments and `a`.
-  - **Partial applications**: Pony leaves default arguments for omitted parameters on the generated lambda, and evaluates each default only when a call to that lambda omits that parameter.
+- **Method calls and related call forms**: Pony evaluates positional arguments left to right, then `where` named arguments in written order, then the receiver, and finally any omitted callee defaults in parameter order (see [Default arguments are type-level method overloads](#default-arguments-are-type-level-method-overloads)). This order applies to method calls (including explicit operator calls such as `a.add(b)`), chains (`.>`), unary operators (`-a`, `-~a`, `not a`), constructors, index reads (`a(i)`), index updates (`a(i) = v`), and partial applications (`r~f(a)`).
+  - **Constructors**: Pony evaluates receiver-expression side effects after provided arguments, then any omitted callee defaults in parameter order, and then runs declared field initializers in declaration order followed by the constructor body. For an actor, both the declared field initializers and the constructor body run asynchronously in the actor's creation message.
+  - **Index updates**: `a(i) = v` desugars to `a.update(i where value = v)`. Pony evaluates `v` after positional and explicit `where` arguments, and before `a` and any omitted callee defaults.
+  - **Partial applications**: Omitting callee-defaulted parameters on the generated lambda dispatches to the captured receiver's own callee defaults, evaluating each default only when a call to that lambda omits that parameter.
 - **Assignment and tuple assignment**: Pony evaluates the right-hand side before the left-hand side. Chained assignments (`a = b = c`) associate right to left. In a tuple assignment `(t1.x, t2.x) = expr`, Pony evaluates the right-hand side first (left to right for a tuple literal), then evaluates and assigns each target left to right.
 - **Conditionals and loops**: Pony evaluates `if` and `elseif` conditions top to bottom until one is `true` (or runs `else`). For `ifdef` and `iftype`, Pony selects the first matching branch top to bottom (or `else`) at compile time. In a `while` loop, Pony evaluates the condition before the body. In a `repeat` loop, Pony runs the body before the condition. In a `for` loop, Pony evaluates the iterator once (left to right for tuple iterators), and on each iteration calls `has_next()` (short-circuiting left to right) and `next()` (left to right) before running the body.
 - **`match`**: Pony evaluates the operand first and tests cases top to bottom. For a tuple pattern, Pony checks tuple type and arity first and then matches elements left to right until the first mismatch. For a value pattern, Pony checks that the matched value has the runtime type required by the pattern's `eq()` parameter before evaluating the pattern expression and calling `eq()`. Pony evaluates a guard only if its pattern matches, and runs the body of the first matching case (or `else`).
 - **`with` and exit clauses**: In a `with` block, Pony evaluates initializers left to right, binds the variables once all initializers complete, runs the body, and calls `dispose()` on each binding in reverse written order (including across tuple bindings) on exit. If a `with` initializer jumps or raises an error, Pony exits without running the body or calling `dispose()` on earlier bindings. Pony evaluates a block's normal result, `return` value, or `break` value before running the `try ... then` and `with` `dispose()` clauses crossed on exit, from innermost to outermost (see [Variable state in a `try` comes from the paths that reach each clause](#variable-state-in-a-try-comes-from-the-paths-that-reach-each-clause)).
 
-In the example below, Pony evaluates infix `+` left to right, and evaluates arguments before the receiver for explicit `.add` and `.f` calls:
+In the example below, Pony evaluates infix `+` left to right, and evaluates provided arguments before the receiver (and omitted callee defaults after the receiver) for explicit `.add` and `.f` calls:
 
 ```pony
 primitive P
@@ -243,8 +243,8 @@ primitive P
     // Explicit `.add`: `expr_d()`, then `expr_a()`:
     let sum2 = expr_a().add(expr_d())
 
-    // Method call: `expr_a()`, `expr_d()`, `P.def_b()`, `P.def_c()`,
-    // then `make_p()`:
+    // Method call: `expr_a()`, `expr_d()`, `make_p()`, then `P.def_b()`
+    // and `P.def_c()`:
     make_p().f(expr_a() where d = expr_d())
 ```
 
@@ -486,8 +486,9 @@ A method that implements a trait's method may return a narrower type than the tr
 
 In addition to the return-type rule above, for all method kinds (`new`, `fun`, and `be`), a subtype method must:
 
-- Match the supertype method's parameter count and method type-parameter count.
+- Match the supertype's method type-parameter count. Match the supertype's parameter count, or — for non-bare methods — accept additional trailing parameters that each have a callee default (never `= __loc`) (see [Default arguments are type-level method overloads](#default-arguments-are-type-level-method-overloads)).
 - Match or widen each parameter type (compared as ephemeral `^`).
+- Match the supertype's default-argument contract: declare a callee default wherever the supertype declares a callee default, and declare `= __loc` wherever the supertype declares `= __loc`.
 - Match or widen each method type-parameter constraint under constraint inclusion (non-ephemeral; for example, `val` widens to `#read` or `#share`, not `box`).
 - Keep or omit (never add) `?`.
 - Preserve `\noalloc\` (see [`\noalloc\`](#noalloc)).
@@ -632,7 +633,7 @@ This rule applies to intersection types. It does not apply to `&` in provides li
 
 #### Pony synthesizes an order-independent signature for method calls on unions and intersections
 
-Neither unions nor intersections have fields or constructors. For a method call on a union or intersection, Pony synthesizes an order-independent signature (see [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning)). All methods that contribute to the call must have compatible parameter counts and method type-parameter counts. Pony rejects the call if any synthesized union or intersection type in the signature is invalid (such as incompatible capabilities in an intersection, or a `struct` or bare type in a union or intersection):
+Neither unions nor intersections have fields or constructors. For a method call on a union or intersection, Pony synthesizes an order-independent signature (see [Order of type declarations, methods, intersections, and unions doesn't change meaning](#order-of-type-declarations-methods-intersections-and-unions-doesnt-change-meaning)). All methods that contribute to the call must have compatible parameter counts and method type-parameter counts (see [Default arguments are type-level method overloads](#default-arguments-are-type-level-method-overloads)). Pony rejects the call if any synthesized union or intersection type for a provided parameter, an unbound partial-application parameter, or the return type is invalid (such as incompatible capabilities in an intersection, or a `struct` or bare type in a union or intersection):
 
 - **Unions `(A | B)`**: Every member must declare or inherit the method. Pony checks each member's receiver capability (and automatic receiver recovery) against that member's method individually. Each call argument must satisfy every member's parameter type. The call's return type is the union of the members' return types. The call is partial (`?`) if any member's method is partial.
 - **Intersections `(A & B)`**: At least one member must declare or inherit the method and satisfy the method's receiver capability (including through automatic receiver recovery); those members are the contributing members. When multiple members contribute, each parameter accepts the union of their parameter types. The return type is the intersection of their return types. The call is non-partial if any contributing member's method is non-partial.
@@ -690,6 +691,47 @@ Before full instantiation, when a guard still contains open type parameters or a
 - **`false`**: Pony skips that specialization.
 - **`true`**: Pony selects that specialization and skips all later specializations and the default method.
 - **`undecided`**: Pony treats that specialization as reachable and continues checking later guards (and the default method if no guard evaluates to `true`).
+
+### Default arguments
+
+#### Default arguments are type-level method overloads
+
+Pony has two kinds of default argument: a *callee default* (any default expression other than `= __loc`) and the call-site implicit argument `= __loc` (`loc: SourceLoc = __loc`). A method with callee defaults acts as a family of type-level overloads on its declaring type, not as call-site syntactic sugar copied from the static receiver type:
+
+- **Dynamic dispatch and evaluation**: When a call omits one or more parameters with callee defaults (whether trailing or through `where` named arguments), Pony dispatches to the runtime receiver's own callee defaults — and, for `iftype` method specializations, to the selected specialization's own callee defaults. Pony evaluates omitted callee defaults in parameter order after the receiver (see [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order)). Partial applications (`r~f(...)`) preserve this dynamic dispatch when a caller omits parameters with callee defaults on the generated lambda.
+- **Closed and non-partial**: Callee defaults are closed (they cannot reference `this`, fields, parameters, or outer locals) and cannot contain unhandled error points (`?`). Because callee defaults are closed, omitting a parameter with a callee default passes no caller aliases across an `iso`, `trn`, or `recover` boundary.
+- **`= __loc` is a call-site implicit argument**: Pony expands a `= __loc` default (`loc: SourceLoc = __loc`) at the call site rather than inside the callee.
+- **Subtyping and arity subtyping**:
+  - If a supertype method declares a callee default at parameter position `i`, a subtype method must declare a callee default at position `i` (not `= __loc`).
+  - If a supertype method declares `= __loc` at parameter position `i`, a subtype method must declare `= __loc` at position `i`.
+  - For non-bare methods, a subtype method with `N > M` parameters satisfies a supertype method with `M` parameters when every extra trailing parameter `M..N-1` has a callee default (never `= __loc`). Bare methods (`fun @...` and `@{(...): R}`) require `N == M`.
+  - Every `iftype` specialization in a method group must declare a callee default wherever the unguarded method declares one, and `= __loc` wherever the unguarded method declares `= __loc`. A specialization's callee defaults have that specialization's guard narrowings in scope.
+- **Unions and intersections**:
+  - On a union `(A | B)`, a call with omitted arguments is valid when every member accepts the provided arguments, has the same method type-parameter count, and resolves each named argument to the same parameter index. For each omitted position, either all members must declare `= __loc`, or every member must declare a callee default (or have fewer parameters). Under these rules, omitted parameters may differ in type or arity across union members.
+  - Pony rejects a partial application (`u~f()`) on a union when unbound parameters differ in arity or have incompatible intersections.
+  - On an intersection `(A & B)`, at least one contributing member must declare a callee default (or have fewer parameters) for each omitted position, or declare `= __loc` when `= __loc` applies.
+
+In the example below, `u.f()` dispatches dynamically to `"bob"` on `A`, `"fred"` on `B`, and `"zero"` on `C` (via arity subtyping):
+
+```pony
+class A
+  fun f(x: String = "bob"): String => x
+
+class B
+  fun f(x: String = "fred"): String => x
+
+class C
+  fun f(): String => "zero"
+
+interface HasZeroArgF
+  fun f(): String
+
+actor Main
+  new create(env: Env) =>
+    let u: (A | B | C) = B
+    let i: HasZeroArgF = u
+    env.out.print(u.f() + " " + i.f())
+```
 
 ### Type aliases
 
@@ -2003,9 +2045,9 @@ class Holder
 
 In chained calls such as `r.>f(a).>g(b)` or `r.f(a).g(b)`, Pony evaluates outer arguments before inner calls. For `r.>f(a).>g(b)`, Pony evaluates `b`, then `a`, then `r`, then calls `f`, and then calls `g`.
 
-This follows from [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order). Because `.` and `.>` associate left to right, the receiver of `g(b)` is the inner call `r.>f(a)`. Evaluating `r.>f(a)` before `b` would violate [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order), because Pony evaluates a method call's arguments before its receiver.
+This follows from [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order). Because `.` and `.>` associate left to right, the receiver of `g(b)` is the inner call `r.>f(a)`. Evaluating `r.>f(a)` before `b` would violate [Every expression has one defined evaluation order](#every-expression-has-one-defined-evaluation-order), because Pony evaluates a method call's provided arguments before its receiver (and omitted callee defaults after the receiver).
 
-In the example below, Pony evaluates `expr_c()` and the outer default before the inner `f` call:
+In the example below, Pony evaluates `expr_c()` before the inner `f` call, and evaluates each omitted callee default after its call's receiver:
 
 ```pony
 primitive P
@@ -2017,9 +2059,9 @@ primitive P
   fun f(a: U64, b: U64 = P.def_b()) => None
 
   fun run() =>
-    // `expr_c()`, then `P.def_b()` for the outer `f`, then `expr_a()`,
-    // then `P.def_b()` for the inner `f`, then `make_p()`,
-    // then inner `f`, then outer `f`:
+    // `expr_c()`, then `expr_a()`, then `make_p()`,
+    // then `P.def_b()` for the inner `f`, then inner `f`,
+    // then `P.def_b()` for the outer `f`, then outer `f`:
     make_p().>f(expr_a()).>f(expr_c())
 ```
 
@@ -2137,7 +2179,7 @@ primitive P
 
 #### A `be` and a compatible `fun` can satisfy each other with runtime dispatch
 
-Every `be` has receiver capability `tag`, returns `None`, is non-partial, and is non-bare. When two methods satisfy Pony's other override rules (parameter and type-parameter counts, parameter types, type-parameter constraints, `\noalloc\`, and `iftype` specializations):
+Every `be` has receiver capability `tag`, returns `None`, is non-partial, and is non-bare. When two methods satisfy Pony's other override rules (parameter and type-parameter counts, parameter types, default arguments, type-parameter constraints, `\noalloc\`, and `iftype` specializations):
 
 - A `be` subtypes any non-bare `fun` whose return type is `None` (or a supertype of `None`), whether partial or non-partial.
 - A non-partial, non-bare `fun tag` returning `None` (or a subtype of `None`) subtypes a `be`.
