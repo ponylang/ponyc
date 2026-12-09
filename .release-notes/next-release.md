@@ -3732,3 +3732,7 @@ class D[T: Any val] is Doer[T, T]
 
 When a reference cycle ran through memory that Pony didn't allocate, garbage collection never finished and the program hung. For example, a `struct` whose memory came from C over FFI, with a field that pointed back at the same struct, made the next garbage collection of an actor that held it hang. Sending such a struct in a message hung in the same way. Both now finish.
 
+## Fix `F64.i128()` and `F64.u128()` for NaN on 32-bit and Windows targets
+
+On 32-bit targets and on Windows, converting a NaN to `I128` or `U128` with `F64.i128()` or `F64.u128()` could return a non-zero value, such as `I128.min_value()`, depending on the NaN's bits. These conversions now return 0 for every NaN, as they already did on other targets.
+
