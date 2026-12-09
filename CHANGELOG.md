@@ -220,6 +220,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Sanitizers now check the Pony runtime in compiled programs ([PR #7355](https://github.com/ponylang/ponyc/pull/7355))
 - Fix an `iftype` in an inherited default argument always taking its `then` branch ([PR #7420](https://github.com/ponylang/ponyc/pull/7420))
 - Fix `this->` types in a primitive's `box` method ([PR #7434](https://github.com/ponylang/ponyc/pull/7434))
+- Fix a hang at exit when a pinned actor receives an I/O event during shutdown ([PR #7435](https://github.com/ponylang/ponyc/pull/7435))
 
 ### Added
 
