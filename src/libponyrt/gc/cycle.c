@@ -1328,6 +1328,16 @@ static void final(pony_ctx_t* ctx, pony_actor_t* self)
   while(stack != NULL)
   {
     stack = ponyint_pendingdestroystack_pop(stack, &actor);
+
+    // No thread will run this actor again or send to it. Its queue can still
+    // hold messages, or be left unmarked by a fast reap whose BLOCK the
+    // detector had not processed. ponyint_actor_destroy spins until the queue
+    // is marked empty, so discard the messages and mark it here.
+    while(ponyint_actor_messageq_pop(&actor->q) != NULL) {}
+    bool marked = ponyint_messageq_markempty(&actor->q);
+    pony_assert(marked);
+    (void)marked;
+
     ponyint_actor_destroy(actor, ACTOR_DESTROYED_CD_SHUTDOWN);
   }
 
