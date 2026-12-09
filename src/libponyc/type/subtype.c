@@ -131,10 +131,15 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
       if(errorf != NULL)
       {
         ast_error_frame(errorf, sub,
-          "%s is not a bound subtype of %s: %s%s is not a bound subcap of %s%s",
+          "%s is not a subtype of %s: %s%s is not a subcap of %s%s",
           ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
           cap_print(sub_cap), cap_print(sub_eph),
           cap_print(super_cap), cap_print(super_eph));
+
+        if(is_cap_sub_cap_bound(sub_cap, TK_EPHEMERAL, super_cap, super_eph))
+          ast_error_frame(errorf, type_cap_pos(sub),
+            "this would be possible if the subcap were more ephemeral. "
+            "Perhaps you meant to consume this variable");
       }
 
       return false;
@@ -2277,28 +2282,17 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   return false;
 }
 
-static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
-  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+// Whether sub's type parameter is super's, or is bounded by it through a chain
+// of constraints.
+static bool typeparam_bounded_by(ast_t* sub, ast_t* super)
 {
-  // k <: k'
-  // ---
-  // A k <: A k'
-  (void)opt;
-  ast_t* sub_def = (ast_t*)ast_data(sub);
-  ast_t* super_def = (ast_t*)ast_data(super);
-
-  // We know the bounds on the rcap is the same, so we have different
-  // subtyping rules here.
-  if(check_cap == CHECK_CAP_SUB)
-    check_cap = CHECK_CAP_BOUND;
-
   // Dig through defs if there are multiple layers of directly-bound
   // type params (created through the collect_type_params function).
-  sub_def = typeparam_root(sub_def);
-  super_def = typeparam_root(super_def);
+  ast_t* sub_def = typeparam_root((ast_t*)ast_data(sub));
+  ast_t* super_def = typeparam_root((ast_t*)ast_data(super));
 
   if(sub_def == super_def)
-    return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);
+    return true;
 
   // Walk sub's constraint chain to see if super appears in it. When a type
   // parameter Y is constrained by another type parameter X (class A[X, Y: X]),
@@ -2307,6 +2301,7 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   // on a cycle without false positives.
   ast_t* walk = sub_def;
   astlist_t* visited = astlist_push(NULL, walk);
+  bool found = false;
 
   while(true)
   {
@@ -2319,8 +2314,8 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
 
     if(constraint_def == super_def)
     {
-      astlist_free(visited);
-      return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);
+      found = true;
+      break;
     }
 
     if(astlist_find(visited, constraint_def))
@@ -2331,6 +2326,23 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   }
 
   astlist_free(visited);
+  return found;
+}
+
+static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  // k <: k'
+  // ---
+  // A k <: A k'
+
+  // We know the bounds on the rcap is the same, so we have different
+  // subtyping rules here.
+  if(check_cap == CHECK_CAP_SUB)
+    check_cap = CHECK_CAP_BOUND;
+
+  if(typeparam_bounded_by(sub, super))
+    return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);
 
   if(errorf != NULL)
   {
@@ -2484,8 +2496,19 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     return false;
   }
 
-  bool ok = is_x_sub_x(sub_upper, super, check_cap, errorf, opt);
+  // When super is sub's type parameter or bounds it, the direct comparison
+  // holds the rule that failed, so report it. The upper bound's error names
+  // the constraint, not the type parameter the code uses.
+  bool direct = (ast_id(super) == TK_TYPEPARAMREF) &&
+    typeparam_bounded_by(sub, super);
+
+  bool ok = is_x_sub_x(sub_upper, super, check_cap, direct ? NULL : errorf,
+    opt);
   ast_free_unattached(sub_upper);
+
+  if(!ok && direct && (errorf != NULL))
+    is_typeparam_sub_typeparam(sub, super, check_cap, errorf, opt);
+
   return ok;
 }
 
