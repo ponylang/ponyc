@@ -3728,3 +3728,7 @@ class D[T: Any val] is Doer[T, T]
 
 `D[Baz](Baz).go()` now compiles and returns `"1"`. A `match` capture of the narrowed type parameter there, such as `| let q: B =>`, crashed ponyc the same way. A `match` there on a parameter of type `B` could also compile to a program that crashed, for example with a `U8` argument and a `(U8 | Named)` type argument, where `Named` is a class. Both now compile and match correctly.
 
+## Fix garbage collection that never finished on a reference cycle through memory Pony didn't allocate
+
+When a reference cycle ran through memory that Pony didn't allocate, garbage collection never finished and the program hung. For example, a `struct` whose memory came from C over FFI, with a field that pointed back at the same struct, made the next garbage collection of an actor that held it hang. Sending such a struct in a message hung in the same way. Both now finish.
+
