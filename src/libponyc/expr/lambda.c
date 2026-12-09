@@ -1723,9 +1723,7 @@ static bool narrowed_in_text(ast_t* at, ast_t* literal, const char* name)
       case TK_FUN:
       case TK_BE:
       case TK_NEW:
-        // Only the body: a specialization's parameter types must equal the
-        // unguarded method's, which are written with the outer narrowing.
-        if((child == ast_childidx(p, 7)) &&
+        if(ast_under_method_guard(p, at) &&
           cond_narrows(ast_childidx(p, 5), name))
           return true;
         break;
