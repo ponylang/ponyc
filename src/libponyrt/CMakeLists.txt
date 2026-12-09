@@ -171,7 +171,7 @@ if(PONY_RUNTIME_BITCODE)
         #message("${libponyrt_SOURCE_DIR}/${_src_file} -> ${libponyrt_BINARY_DIR}/${_src_file}.bc")
         get_filename_component(_src_dir ${_src_file} DIRECTORY)
         add_custom_command(
-            COMMAND mkdir -p "${libponyrt_BINARY_DIR}/${_src_dir}" && ${CMAKE_C_COMPILER} --target=${_ll_target} "-D$<JOIN:$<TARGET_PROPERTY:libponyrt,COMPILE_DEFINITIONS>,;-D>" ${PONY_RUNTIME_DEFINES} -pthread -fexceptions -Werror -Wconversion -Wno-sign-conversion -Wno-atomic-alignment -Wextra -Wall ${_c_flags} -I${libponyrt_SOURCE_DIR} -I${libponyrt_SOURCE_DIR}/../common -I${CMAKE_BINARY_DIR}/pony_generated -I/usr/local/include -O2 -emit-llvm -MD -MF "${libponyrt_BINARY_DIR}/${_src_file}.bc.d" -o "${libponyrt_BINARY_DIR}/${_src_file}.bc" -c "${libponyrt_SOURCE_DIR}/${_src_file}"
+            COMMAND mkdir -p "${libponyrt_BINARY_DIR}/${_src_dir}" && ${CMAKE_C_COMPILER} --target=${_ll_target} "-D$<JOIN:$<TARGET_PROPERTY:libponyrt,COMPILE_DEFINITIONS>,;-D>" ${PONY_RUNTIME_DEFINES} -pthread -fexceptions -Werror -Wconversion -Wno-sign-conversion -Wextra -Wall ${_c_flags} -I${libponyrt_SOURCE_DIR} -I${libponyrt_SOURCE_DIR}/../common -I${CMAKE_BINARY_DIR}/pony_generated -I/usr/local/include -O2 -emit-llvm -MD -MF "${libponyrt_BINARY_DIR}/${_src_file}.bc.d" -o "${libponyrt_BINARY_DIR}/${_src_file}.bc" -c "${libponyrt_SOURCE_DIR}/${_src_file}"
             DEPENDS "${libponyrt_SOURCE_DIR}/${_src_file}" "${CMAKE_CURRENT_LIST_FILE}" "${_ll_stamp}"
             DEPFILE "${libponyrt_BINARY_DIR}/${_src_file}.bc.d"
             OUTPUT "${libponyrt_BINARY_DIR}/${_src_file}.bc"
