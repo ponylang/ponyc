@@ -227,6 +227,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix garbage collection that never finished on a reference cycle through memory Pony didn't allocate ([PR #7448](https://github.com/ponylang/ponyc/pull/7448))
 - Fix `F64.i128()` and `F64.u128()` for NaN on 32-bit and Windows targets ([PR #7450](https://github.com/ponylang/ponyc/pull/7450))
 - Fix a guard's narrowing not reaching an `iftype`, object literal, or lambda in a default argument ([PR #7459](https://github.com/ponylang/ponyc/pull/7459))
+- Fix crashes on a type parameter default that names its own type ([PR #7444](https://github.com/ponylang/ponyc/pull/7444))
 
 ### Added
 
