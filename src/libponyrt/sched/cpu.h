@@ -66,6 +66,8 @@ void ponyint_wake_force_unsupported_for_test(bool force);
 
 bool ponyint_wake_broken_for_test();
 
+bool ponyint_wake_sleeping_for_test(ponyint_wake_t* w);
+
 PONY_EXTERN_C_END
 
 #endif

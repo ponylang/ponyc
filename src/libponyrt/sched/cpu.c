@@ -869,6 +869,11 @@ void ponyint_wake_force_unsupported_for_test(bool force)
     memory_order_relaxed);
 }
 
+bool ponyint_wake_sleeping_for_test(ponyint_wake_t* w)
+{
+  return atomic_load_explicit(&w->sleeping, memory_order_seq_cst);
+}
+
 bool ponyint_wake_broken_for_test()
 {
   return atomic_load_explicit(&wait_broken, memory_order_relaxed);

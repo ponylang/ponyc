@@ -1,4 +1,3 @@
-#define PONY_WANT_ATOMIC_DEFS
 #include <platform.h>
 #include <gtest/gtest.h>
 
@@ -92,7 +91,7 @@ namespace
 
   uint32_t word(ponyint_wake_t* w)
   {
-    return atomic_load_explicit(&w->word, memory_order_seq_cst);
+    return ponyint_wake_prepare(w);
   }
 
   char* no_behavior_name(uint32_t id)
@@ -166,7 +165,7 @@ TEST(WakeTest, WakeEndsAWait)
 
   // Wake only once the waiter is inside the platform wait, so the wait
   // ends because of the wake call and not because the word changed first.
-  while(!atomic_load_explicit(&w.sleeping, memory_order_seq_cst))
+  while(!ponyint_wake_sleeping_for_test(&w))
     std::this_thread::yield();
 
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -269,14 +268,13 @@ TEST(SchedWakeTest, WaitTickShortensOnlyForAPushInProgress)
 
   // A push that has swapped the head but not yet linked its node.
   pony_msg_t half{};
-  pony_msg_t* prev = atomic_exchange_explicit(&q.head, &half,
-    memory_order_acq_rel);
+  pony_msg_t* prev = ponyint_messageq_start_push_for_test(&q, &half);
   ASSERT_EQ(m, prev);
   ASSERT_EQ(shortest, ponyint_sched_wait_tick_for_test(&q, backed_off));
 
   // Finish the push and take it, which frees `m`. The queue is left with the
   // stack node as its stub and isn't torn down.
-  atomic_store_explicit(&prev->next, &half, memory_order_release);
+  ponyint_messageq_finish_push_for_test(prev, &half);
   ASSERT_EQ(&half, ponyint_thread_messageq_pop(&q));
 }
 

@@ -197,3 +197,16 @@ bool ponyint_messageq_isempty(messageq_t* q)
 
   return head == tail;
 }
+
+pony_msg_t* ponyint_messageq_start_push_for_test(messageq_t* q, pony_msg_t* m)
+{
+  atomic_store_explicit(&m->next, NULL, memory_order_relaxed);
+  pony_msg_t* prev = atomic_exchange_explicit(&q->head, m,
+    memory_order_acq_rel);
+  return (pony_msg_t*)((uintptr_t)prev & ~(uintptr_t)1);
+}
+
+void ponyint_messageq_finish_push_for_test(pony_msg_t* prev, pony_msg_t* m)
+{
+  atomic_store_explicit(&prev->next, m, memory_order_release);
+}

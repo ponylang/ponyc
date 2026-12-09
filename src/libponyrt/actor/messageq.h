@@ -38,6 +38,13 @@ bool ponyint_messageq_markempty(messageq_t* q);
 
 bool ponyint_messageq_isempty(messageq_t* q);
 
+/// The first half of a push: swaps the head without linking the previous
+/// node, as a producer does just before it stalls. Returns the previous node.
+pony_msg_t* ponyint_messageq_start_push_for_test(messageq_t* q, pony_msg_t* m);
+
+/// The second half: links the previous node to `m`.
+void ponyint_messageq_finish_push_for_test(pony_msg_t* prev, pony_msg_t* m);
+
 PONY_EXTERN_C_END
 
 #endif
