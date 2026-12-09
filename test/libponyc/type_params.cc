@@ -1367,3 +1367,172 @@ TEST_F(TypeParamsTest, IftypeNarrowingsStillCompile)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(TypeParamsTest, AliasDefaultNamesItsOwnAliasWithArgument)
+{
+  // G is G[G[U8]], which is U8.
+  const char* src =
+    "type G[X = G[U8]] is X\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: G = 42\n"
+    "    let y: U8 = x";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, AliasDefaultNamesItsOwnAliasWithLaterDefault)
+{
+  // G[U8] is G[U8, G[Array[U8], U8]], which is G[Array[U8], U8], which is U8.
+  const char* src =
+    "type G[X, Y = G[Array[X], U8]] is Y\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: G[U8] = 42\n"
+    "    let y: U8 = x";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, ClassDefaultNamesItsOwnClassWithArgument)
+{
+  const char* src =
+    "class C[X = C[U8]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C = C";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultNeedsAnotherDefaultOfItsOwnType)
+{
+  // X's default needs Y's default, not its own: C is C[C[U8, U8], U8], and
+  // G is G[G[U8, U8], U8], which is (U8 | U8 | U8).
+  const char* src =
+    "class C[X = C[U8], Y = U8]\n"
+    "type G[X = G[U8], Y = U8] is (X | Y)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C = C\n"
+    "    let g: G = U8(1)\n"
+    "    let y: U8 = g";
+
+  TEST_COMPILE_IR(src);
+}
+
+TEST_F(TypeParamsTest, DefaultsThatNameEachOtherWithArguments)
+{
+  // A is A[B[U8]] and B is B[A[B[U8]]], in either order of definition.
+  const char* srcs[] = {
+    "class A[X = B[U8]]\n"
+    "class B[Y = A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A = A\n"
+    "    let b: B = B",
+
+    "class B[Y = A]\n"
+    "class A[X = B[U8]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A = A\n"
+    "    let b: B = B"
+  };
+
+  for(auto src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TEST_COMPILE_IR(src);
+  }
+}
+
+TEST_F(TypeParamsTest, AliasDefaultThatNeedsItself)
+{
+  // G is G[G], which is G[G[G]], without end. The definition is an error
+  // even when nothing uses it.
+  const char* src =
+    "type G[X = G] is X\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "default type argument for 'X' depends on itself");
+}
+
+TEST_F(TypeParamsTest, ClassDefaultThatNeedsItself)
+{
+  const char* src =
+    "class C[X = C]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "default type argument for 'X' depends on itself");
+}
+
+TEST_F(TypeParamsTest, ClassDefaultThatNeedsItselfWhenUsed)
+{
+  const char* src =
+    "class C[X = C]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: (C | None) = None";
+
+  TEST_ERRORS_1(src, "default type argument for 'X' depends on itself");
+}
+
+TEST_F(TypeParamsTest, ClassDefaultsThatNeedEachOther)
+{
+  const char* src =
+    "class A[X = B]\n"
+    "class B[Y = A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "default type argument for 'X' depends on itself",
+    "this use needs the default before the default is resolved");
+}
+
+TEST_F(TypeParamsTest, AliasDefaultsThatNeedEachOther)
+{
+  const char* src =
+    "type A[X = B] is X\n"
+    "type B[Y = A] is Y\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "default type argument for 'X' depends on itself",
+    "this use needs the default before the default is resolved");
+}
+
+TEST_F(TypeParamsTest, AliasAndClassDefaultsThatNeedEachOther)
+{
+  const char* src =
+    "type A[X = B] is X\n"
+    "class B[Y = A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "default type argument for 'X' depends on itself",
+    "this use needs the default before the default is resolved");
+}
+
+TEST_F(TypeParamsTest, DefaultUseWithTooFewTypeArguments)
+{
+  // The C in Y's default has no argument for X, which has no default. It
+  // never needs Y's default.
+  const char* src =
+    "class C[X, Y = C]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "not enough type arguments");
+}
