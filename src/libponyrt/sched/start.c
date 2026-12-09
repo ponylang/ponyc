@@ -442,6 +442,20 @@ static int parse_opts(int argc, char** argv, options_t* opt)
   return argc;
 }
 
+#if defined(PLATFORM_IS_MACOSX)
+// The system's fork handlers lock the process's random number generator before
+// a fork and unlock it after, but the first request for random bytes resets
+// that lock. If one thread forks while another makes the process's first
+// request for random bytes, the parent's handler unlocks a lock it doesn't hold
+// and the system aborts the process. A request here, before the runtime starts
+// any thread, sets the generator up before any runtime thread can fork.
+static void init_random_generator()
+{
+  uint8_t bytes[1];
+  arc4random_buf(bytes, sizeof(bytes));
+}
+#endif
+
 PONY_API int pony_init(int argc, char** argv)
 {
   bool prev_init = atomic_exchange_explicit(&initialised, true,
@@ -450,6 +464,10 @@ PONY_API int pony_init(int argc, char** argv)
   pony_assert(!prev_init);
   pony_assert(
     atomic_load_explicit(&running, memory_order_relaxed) == NOT_RUNNING);
+
+#if defined(PLATFORM_IS_MACOSX)
+  init_random_generator();
+#endif
 
   options_t opt;
   memset(&opt, 0, sizeof(options_t));
