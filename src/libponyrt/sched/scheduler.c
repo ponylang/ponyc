@@ -813,9 +813,9 @@ static pony_actor_t* passive_wait(scheduler_t* sched)
     ponyint_pool_suspend_flush();
 
     // Each time this thread has paused SCHED_TICK_MAX_NS in total since it
-    // last started looking for work, give up its freed memory: cached blocks flushed,
-    // foreign ones sent home, own dirty pages decommitted, the oversized
-    // stash unmapped. Gate on paused time, not on tick_ns: the tick restarts
+    // last started looking for work, give up its freed memory: cached
+    // blocks flushed, foreign ones sent home, own dirty pages decommitted,
+    // the oversized stash unmapped. Gate on paused time, not on tick_ns: the tick restarts
     // at its minimum on each entry to passive, so a thread woken often would
     // never reach the cap.
     if((sched->idle_ns - sched->idle_returned_ns) >= SCHED_TICK_MAX_NS)
@@ -1100,12 +1100,20 @@ static uint64_t candidate_bits(size_t w, uint32_t self, uint32_t min_index)
   return bits;
 }
 
+// Word `w` of the blocked map, with scheduler 0 added when `zero` is set.
+static uint64_t blocked_word(const uint64_t* blocked, size_t w, uint64_t zero)
+{
+  return (w == 0) ? (blocked[0] | zero) : blocked[w];
+}
+
 static int32_t pick_unmarked(const uint64_t* blocked,
-  const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index)
+  const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
+  uint64_t zero)
 {
   for(size_t w = 0; w < words; w++)
   {
-    uint64_t c = blocked[w] & ~poked[w] & candidate_bits(w, self, min_index);
+    uint64_t c = blocked_word(blocked, w, zero) & ~poked[w] &
+      candidate_bits(w, self, min_index);
 
     if(c != 0)
       return (int32_t)((w * 64) + (size_t)(__pony_ffsll(c) - 1));
@@ -1116,7 +1124,7 @@ static int32_t pick_unmarked(const uint64_t* blocked,
 
 static int32_t pick_reask(const uint64_t* blocked,
   const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
-  uint32_t cursor)
+  uint64_t zero, uint32_t cursor)
 {
   size_t start = cursor / 64;
 
@@ -1127,7 +1135,8 @@ static int32_t pick_reask(const uint64_t* blocked,
 
     for(size_t w = from; (w < to) && (w < words); w++)
     {
-      uint64_t c = blocked[w] & poked[w] & candidate_bits(w, self, min_index);
+      uint64_t c = blocked_word(blocked, w, zero) & poked[w] &
+        candidate_bits(w, self, min_index);
 
       if((pass == 0) && (w == start) && ((cursor % 64) != 0))
         c &= ~((UINT64_C(1) << (cursor % 64)) - 1);
@@ -1142,10 +1151,25 @@ static int32_t pick_reask(const uint64_t* blocked,
 
 int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
   const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
-  bool allow_reask, sched_reask_t* reask, uint64_t interval,
+  bool asio_noisy, bool allow_reask, sched_reask_t* reask, uint64_t interval,
   uint64_t (*clock)(void))
 {
-  int32_t target = pick_unmarked(blocked, poked, words, self, min_index);
+  // Scheduler 0 goes passive only while ASIO is noisy, and then without a
+  // SCHED_BLOCK, so it never shows in the blocked map while it can be
+  // passive. While this thread sees ASIO noisy, treat it as blocked; while
+  // ASIO is quiet, it keeps stealing, so leave it out.
+  uint64_t zero = 0;
+
+  if(min_index == 0)
+  {
+    if(asio_noisy)
+      zero = 1;
+    else
+      min_index = 1;
+  }
+
+  int32_t target = pick_unmarked(blocked, poked, words, self, min_index,
+    zero);
 
   if(target >= 0)
   {
@@ -1157,7 +1181,8 @@ int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
   if(!allow_reask)
     return -1;
 
-  target = pick_reask(blocked, poked, words, self, min_index, reask->cursor);
+  target = pick_reask(blocked, poked, words, self, min_index, zero,
+    reask->cursor);
 
   if(target < 0)
     return -1;
@@ -1173,17 +1198,6 @@ int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
   reask->last_target = target;
   reask->skip_interval = false;
   return target;
-}
-
-uint32_t ponyint_sched_ask_min_index(uint32_t first_passive_index,
-  bool asio_noisy)
-{
-  // Scheduler 0 goes passive only while ASIO is noisy. While ASIO is quiet,
-  // it keeps stealing, so an ask to it would be cleared without effect.
-  if((first_passive_index == 0) && !asio_noisy)
-    return 1;
-
-  return first_passive_index;
 }
 
 void ponyint_sched_note_unblock(uint64_t* blocked, uint64_t* poked,
@@ -1229,12 +1243,10 @@ pony_static_assert(
  */
 static void sched_maybe_activate(scheduler_t* sched, bool allow_reask)
 {
-  uint32_t min_index = ponyint_sched_ask_min_index(
-    sched_first_passive_index(), sched->asio_noisy != 0);
-
   int32_t target = ponyint_sched_pick_activation(sched->blocked_map,
     sched->poked_map, blocked_map_words(), (uint32_t)sched->index,
-    min_index, allow_reask, &sched->reask, reask_interval, sched_clock);
+    sched_first_passive_index(), sched->asio_noisy != 0, allow_reask,
+    &sched->reask, reask_interval, sched_clock);
 
   if(target < 0)
     return;

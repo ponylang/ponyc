@@ -204,7 +204,9 @@ uint64_t ponyint_sched_reask_interval(uint64_t suspend_threshold);
 
 // Picks the scheduler to send SCHED_ACTIVATE, or returns -1. Each map is
 // `words` 64-bit words, one bit per scheduler; only schedulers at or above
-// `min_index`, other than `self`, are candidates. A blocked scheduler not
+// `min_index`, other than `self`, are candidates. When `min_index` is 0,
+// scheduler 0 counts as blocked while `asio_noisy` is set and is left out
+// while it is clear. A blocked scheduler not
 // marked in `poked` comes first, lowest index first. Otherwise, if
 // `allow_reask` is set, a blocked, marked scheduler is picked again, the
 // first at or after `reask->cursor` and wrapping, when
@@ -214,14 +216,8 @@ uint64_t ponyint_sched_reask_interval(uint64_t suspend_threshold);
 // re-ask changes `reask->tsc` and `reask->cursor`.
 int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
   const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
-  bool allow_reask, sched_reask_t* reask, uint64_t interval,
+  bool asio_noisy, bool allow_reask, sched_reask_t* reask, uint64_t interval,
   uint64_t (*clock)(void));
-
-// The lowest index a scheduler may ask to go active: the lowest index that
-// can go passive, or 1 when that is 0 and ASIO is quiet as this scheduler
-// sees it.
-uint32_t ponyint_sched_ask_min_index(uint32_t first_passive_index,
-  bool asio_noisy);
 
 // Records a SCHED_UNBLOCK from scheduler `from` in this scheduler's maps:
 // `from` is no longer blocked or marked. If `from` was marked and is the

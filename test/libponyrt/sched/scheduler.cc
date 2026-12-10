@@ -63,6 +63,7 @@ namespace
     size_t words = 2;
     uint32_t self = 0;
     uint32_t min_index = 0;
+    bool asio_noisy = false;
     bool allow_reask = true;
 
     void block(uint32_t i) { blocked[i / 64] |= (UINT64_C(1) << (i % 64)); }
@@ -80,7 +81,7 @@ namespace
     int32_t pick()
     {
       return ponyint_sched_pick_activation(blocked, poked, words, self,
-        min_index, allow_reask, &reask, interval, fake_clock);
+        min_index, asio_noisy, allow_reask, &reask, interval, fake_clock);
     }
   };
 
@@ -302,10 +303,21 @@ TEST_F(SchedPickActivationTest, MatchesAPerIndexOracle)
     fake_now = (due && !a.reask.skip_interval) ? interval : interval - 1;
 
     a.allow_reask = (rng() % 4) != 0;
+    a.asio_noisy = (rng() % 2) == 0;
+
+    // With no minimum, scheduler 0 counts as blocked while ASIO is noisy
+    // and is left out while it is quiet.
+    auto blocked = [&](uint32_t i)
+    {
+      if((i == 0) && (a.min_index == 0))
+        return a.asio_noisy;
+
+      return has(a.blocked, i);
+    };
 
     auto candidate = [&](uint32_t i)
     {
-      return (i != a.self) && (i >= a.min_index) && has(a.blocked, i);
+      return (i != a.self) && (i >= a.min_index) && blocked(i);
     };
 
     int32_t expected = -1;
@@ -389,13 +401,44 @@ TEST(SchedNoteUnblockTest, UnmarkedSchedulerKeepsTheInterval)
   ASSERT_FALSE(reask.skip_interval);
 }
 
-/** Scheduler 0 is asked only while ASIO is noisy, the only time it can go
- * passive; a minimum thread count above 0 already leaves it out.
+/** While ASIO is noisy, scheduler 0 can be passive without ever sending
+ * SCHED_BLOCK, so it is a candidate whether or not its blocked bit is set:
+ * first as unmarked, then, once marked, for a re-ask.
  */
-TEST(SchedAskMinIndexTest, SchedulerZeroOnlyWhileAsioIsNoisy)
+TEST_F(SchedPickActivationTest, ZeroIsACandidateWhileAsioIsNoisy)
 {
-  ASSERT_EQ(0u, ponyint_sched_ask_min_index(0, true));
-  ASSERT_EQ(1u, ponyint_sched_ask_min_index(0, false));
-  ASSERT_EQ(3u, ponyint_sched_ask_min_index(3, false));
-  ASSERT_EQ(3u, ponyint_sched_ask_min_index(3, true));
+  Asker a;
+  a.self = 3;
+  a.asio_noisy = true;
+  ASSERT_EQ(0, a.pick());
+
+  a.mark(0);
+  fake_now = interval;
+  ASSERT_EQ(0, a.pick());
+}
+
+/** While ASIO is quiet, scheduler 0 keeps stealing and is never asked, even
+ * with its blocked bit set.
+ */
+TEST_F(SchedPickActivationTest, ZeroIsLeftOutWhileAsioIsQuiet)
+{
+  Asker a;
+  a.self = 3;
+  a.block(0);
+  ASSERT_EQ(-1, a.pick());
+  a.block(5);
+  ASSERT_EQ(5, a.pick());
+}
+
+/** A minimum thread count above 0 leaves scheduler 0 out whatever ASIO
+ * does.
+ */
+TEST_F(SchedPickActivationTest, MinimumAboveZeroIgnoresAsio)
+{
+  Asker a;
+  a.self = 3;
+  a.min_index = 2;
+  a.asio_noisy = true;
+  a.block(0);
+  ASSERT_EQ(-1, a.pick());
 }
