@@ -238,6 +238,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `embed` fields whose type is a type alias ([PR #7482](https://github.com/ponylang/ponyc/pull/7482))
 - Fix a crash when an earlier `iftype` specialization in a subtype runs in place of the supertype's specialization ([PR #7491](https://github.com/ponylang/ponyc/pull/7491))
 - Fix a crash when a call is typed from an `iftype` specialization that doesn't run ([PR #7503](https://github.com/ponylang/ponyc/pull/7503))
+- Stop child processes from inheriting descriptors Pony opens ([PR #7462](https://github.com/ponylang/ponyc/pull/7462))
 
 ### Added
 
