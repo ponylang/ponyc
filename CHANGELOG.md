@@ -291,6 +291,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject primitives that clash with synthesized eq or ne ([PR #7293](https://github.com/ponylang/ponyc/pull/7293))
 - Align object literal field initialiser and lambda capture scoping with classes ([PR #7373](https://github.com/ponylang/ponyc/pull/7373))
 - Fix the recursive type alias check ([PR #7451](https://github.com/ponylang/ponyc/pull/7451))
+- Combine a bare `!` or `^` on a type alias with the modifier in its body ([PR #7498](https://github.com/ponylang/ponyc/pull/7498))
 
 ## [0.78.2] - 2026-11-12
 
