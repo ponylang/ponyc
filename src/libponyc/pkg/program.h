@@ -149,6 +149,8 @@ const uint16_t* program_alias_param_paths(ast_t* def);
 void program_set_alias_renames(ast_t* def, size_t index);
 bool program_alias_renames(ast_t* def, size_t* index);
 
+struct alias_memo_t;
+
 /** The program's memo of typealias_unrename results, and the node that owns
  * the remembered types, for the program that `def` belongs to.
  */
