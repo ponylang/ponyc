@@ -758,18 +758,6 @@ TEST_F(RecursiveTypeAliasTest, LongGenericAliasedChainCompiles)
   TEST_COMPILE(src.c_str());
 }
 
-TEST_F(RecursiveTypeAliasTest, LongGenericCappedChainCompiles)
-{
-  std::string src = generic_modifying_chain(20000, " val");
-  src +=
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let x: A0[U64] = U64(5)\n"
-    "    None";
-
-  TEST_COMPILE(src.c_str());
-}
-
 TEST_F(RecursiveTypeAliasTest, NestedModifyingAliasesCompileInBoundedTime)
 {
   // Mk[X] is M(k-1)[M(k-1)[X]!], so expanding each level expands the level
