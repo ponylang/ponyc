@@ -8024,6 +8024,25 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectOpenAliasCapOverrideVsWrittenCapNotShadowed)
+{
+  // Id[A] val and A val record the capability differently, so the comparison
+  // doesn't treat the guards as the same. That is conservative: it accepts a
+  // specialization that a complete comparison would find unreachable.
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val\n"
+
+    "trait T2[A: Any val] is T1[Id[A] val]\n"
+    "  fun foo(): U32 iftype A val <: U32 val\n";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasNestedIdShadowed)
 {
   const char* src =
