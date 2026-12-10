@@ -25,7 +25,10 @@ static size_t messageq_size_debug(messageq_t* q)
 
 #endif
 
-static bool messageq_push(messageq_t* q, pony_msg_t* first, pony_msg_t* last)
+// The first half of a push: makes `last` the head. Returns the old head with
+// its empty bit; until messageq_push_link runs, a consumer sees the queue end
+// at the old head.
+static inline pony_msg_t* messageq_push_swap(messageq_t* q, pony_msg_t* last)
 {
   atomic_store_explicit(&last->next, NULL, memory_order_relaxed);
 
@@ -37,42 +40,39 @@ static bool messageq_push(messageq_t* q, pony_msg_t* first, pony_msg_t* last)
   //    push's release on q->head), so any later consumer of this actor sees
   //    the previous owner's writes to q->tail without relying on C11 release-
   //    sequence extension through read-modify-writes.
-  pony_msg_t* prev = atomic_exchange_explicit(&q->head, last,
-    memory_order_acq_rel);
+  return atomic_exchange_explicit(&q->head, last, memory_order_acq_rel);
+}
 
-  bool was_empty = ((uintptr_t)prev & 1) != 0;
-  prev = (pony_msg_t*)((uintptr_t)prev & ~(uintptr_t)1);
-
+// The second half of a push: links the old head to `first`, which makes the
+// pushed messages reachable from the tail.
+static inline void messageq_push_link(pony_msg_t* prev, pony_msg_t* first)
+{
   PONY_HAPPENS_BEFORE(&prev->next);
   // Release so ponyint_actor_messageq_pop's acquire load of tail->next
   // synchronises with the stores above.
   atomic_store_explicit(&prev->next, first, memory_order_release);
+}
 
-  return was_empty;
+static inline pony_msg_t* untagged(pony_msg_t* head)
+{
+  return (pony_msg_t*)((uintptr_t)head & ~(uintptr_t)1);
+}
+
+static bool messageq_push(messageq_t* q, pony_msg_t* first, pony_msg_t* last)
+{
+  pony_msg_t* prev = messageq_push_swap(q, last);
+  messageq_push_link(untagged(prev), first);
+  return ((uintptr_t)prev & 1) != 0;
 }
 
 static bool messageq_push_single(messageq_t* q,
   pony_msg_t* first, pony_msg_t* last)
 {
-  atomic_store_explicit(&last->next, NULL, memory_order_relaxed);
-
-  // Use an acq_rel exchange rather than a relaxed load + relaxed store even
-  // though the caller promises single-producer. A non-RMW store on q->head
-  // would not extend a prior release sequence on q->head, which would break
-  // the happens-before chain from the previous owner's markempty to the next
-  // consumer. Today this function is only called for TK_NEW sends where the
-  // receiver is freshly constructed and no prior release exists, but we don't
-  // want correctness to depend on that invariant.
-  pony_msg_t* prev = atomic_exchange_explicit(&q->head, last,
-    memory_order_acq_rel);
-
-  bool was_empty = ((uintptr_t)prev & 1) != 0;
-  prev = (pony_msg_t*)((uintptr_t)prev & ~(uintptr_t)1);
-
-  PONY_HAPPENS_BEFORE(&prev->next);
-  atomic_store_explicit(&prev->next, first, memory_order_release);
-
-  return was_empty;
+  // The caller promises a single producer, but a plain store on q->head would
+  // not extend a prior release sequence on it, which would break the
+  // happens-before chain from the previous owner's markempty to the next
+  // consumer. So this takes the same acq_rel exchange as any push.
+  return messageq_push(q, first, last);
 }
 
 void ponyint_messageq_init(messageq_t* q)
@@ -196,4 +196,14 @@ bool ponyint_messageq_isempty(messageq_t* q)
     return true;
 
   return head == tail;
+}
+
+pony_msg_t* ponyint_messageq_start_push_for_test(messageq_t* q, pony_msg_t* m)
+{
+  return untagged(messageq_push_swap(q, m));
+}
+
+void ponyint_messageq_finish_push_for_test(pony_msg_t* prev, pony_msg_t* m)
+{
+  messageq_push_link(prev, m);
 }

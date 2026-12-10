@@ -26,11 +26,9 @@
 
 #define PONY_SCHED_BLOCK_THRESHOLD 2000000
 
-/// How long a passive thread pauses between visits: starts fast on each
+/// The longest a passive thread pauses between visits: starts fast on each
 /// entry to passive, doubles per quiet visit toward the cap, and snaps
-/// back to the floor when a visit consumes a message. The pause is the
-/// only wait there is — nothing wakes a passive thread; mail is read at
-/// its next visit.
+/// back to the floor when a visit consumes a message.
 #define SCHED_TICK_MIN_NS UINT64_C(10000000)
 #define SCHED_TICK_MAX_NS UINT64_C(500000000)
 
@@ -50,14 +48,17 @@ static scheduler_t* scheduler;
 // not inside the scheduler_t passed as arg.
 static pony_thread_id_t* scheduler_tids;
 /// How many schedulers are active, as a gauge: each thread adjusts it
-/// by one at its own transitions. Advisory — nothing correctness-
-/// critical reads it: pony_active_schedulers reports it, the ASIO
-/// thread's all-passive check reads it, and the steal loop paces its
-/// block decision with it.
+/// by one at its own transitions. Advisory — nothing correctness-critical
+/// reads it.
 static PONY_ATOMIC(uint32_t) active_scheduler_gauge;
 static bool use_yield;
 static mpmcq_t inject;
 static scheduler_t* pinned_actor_scheduler;
+/// Whether the pinned actor thread holds any muted actors. Only then does an
+/// unmute need to wake it. Only the pinned actor thread writes it. A sender
+/// that reads a stale false leaves the unmute for the thread's next visit, so
+/// the cost of a race is one tick.
+static PONY_ATOMIC(bool) pinned_holds_muted;
 static __pony_thread_local scheduler_t* this_scheduler;
 
 #ifdef USE_RUNTIMESTATS
@@ -200,15 +201,21 @@ static pony_actor_t* pop_global(scheduler_t* sched)
  * actor thread's queue, popping from the inject queue and then this thread's
  * own queue. Returns the first actor that is not pinned, or NULL when the
  * queues run out. Returns `actor` unchanged when it is NULL or not pinned.
- * The pinned thread's next visit finds a forwarded actor within a tick.
+ * Wakes the pinned actor thread once if it forwarded anything.
  */
 static pony_actor_t* forward_pinned(scheduler_t* sched, pony_actor_t* actor)
 {
+  bool forwarded = false;
+
   while((actor != NULL) && ponyint_actor_is_pinned(actor))
   {
     ponyint_mpmcq_push(&pinned_actor_scheduler->q, &actor->sched_link);
+    forwarded = true;
     actor = pop_global(sched);
   }
+
+  if(forwarded)
+    ponyint_wake(&pinned_actor_scheduler->wake);
 
   return actor;
 }
@@ -262,6 +269,84 @@ static pony_actor_t* steal_from(scheduler_t* sched, scheduler_t* victim)
 }
 
 /**
+ * Whether a message sent to thread `to` wakes it. A message wakes its target
+ * only when the target must act on it before its next visit. UNNOISY_ASIO
+ * wakes scheduler 0 because it turns the quiescence backstop back on. An
+ * unmute wakes only the pinned actor thread, and only while it holds muted
+ * actors: a passive scheduler thread's mutemap is empty, so an unmute gives it
+ * nothing to do, but the pinned actor thread can sleep while it holds muted
+ * actors, and the unmute is what puts them back on its queue.
+ */
+static bool sched_msg_wakes(uint32_t to, sched_msg_t msg)
+{
+  switch(msg)
+  {
+    case SCHED_CNF:
+    case SCHED_TERMINATE:
+      return true;
+
+    // While some scheduler thread is active, it runs the work and the thread
+    // sent ACTIVATE joins at its next visit: a helper woken at once finds
+    // little to steal and suspends again, over and over. While no scheduler
+    // thread is active, nobody runs the work until the target wakes.
+    case SCHED_ACTIVATE:
+      return get_active_scheduler_count() == 0;
+
+    case SCHED_UNNOISY_ASIO:
+      return to == 0;
+
+    case SCHED_UNMUTE_ACTOR:
+      return (to == (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX) &&
+        atomic_load_explicit(&pinned_holds_muted, memory_order_seq_cst);
+
+    // Listed, with no default, so a new message has to be decided here.
+    case SCHED_BLOCK:
+    case SCHED_UNBLOCK:
+    case SCHED_ACK:
+    case SCHED_NOISY_ASIO:
+    case SCHED_TRACING_ENABLE:
+    case SCHED_TRACING_DISABLE:
+    case SCHED_TRACING_SET:
+    case SCHED_TRACING_UPDATE:
+      return false;
+  }
+
+  return false;
+}
+
+/**
+ * Updates pinned_holds_muted after the mutemap of sched changes. Only the
+ * pinned actor thread writes the flag, so a load and a store suffice. It
+ * stores only when the value changes, so a mute or unmute that leaves the
+ * value as it was doesn't invalidate the cache line senders read.
+ */
+static void pinned_note_muted(scheduler_t* sched)
+{
+  if(sched != pinned_actor_scheduler)
+    return;
+
+  bool holds = ponyint_mutemap_size(&sched->mute_mapping) != 0;
+
+  if(atomic_load_explicit(&pinned_holds_muted, memory_order_relaxed) != holds)
+    atomic_store_explicit(&pinned_holds_muted, holds, memory_order_seq_cst);
+}
+
+/**
+ * Wakes thread `to` after a message was pushed onto its queue, if
+ * sched_msg_wakes says the message needs it. A thread never wakes itself.
+ */
+static void wake_after_send(uint32_t from, uint32_t to, sched_msg_t msg)
+{
+  if((from == to) || !sched_msg_wakes(to, msg))
+    return;
+
+  if(to == (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX)
+    ponyint_wake(&pinned_actor_scheduler->wake);
+  else
+    ponyint_wake(&scheduler[to].wake);
+}
+
+/**
  * Sends a message to the pinned actor thread.
  */
 
@@ -281,7 +366,8 @@ static void send_msg_pinned_actor_thread(uint32_t from, sched_msg_t msg, intptr_
   m->i = arg;
 
   ponyint_thread_messageq_push(&pinned_actor_scheduler->mq, &m->msg, &m->msg);
-  (void)from;
+
+  wake_after_send(from, (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX, msg);
 }
 
 /**
@@ -303,7 +389,8 @@ static void send_msg(uint32_t from, uint32_t to, sched_msg_t msg, intptr_t arg)
 
   m->i = arg;
   ponyint_thread_messageq_push(&scheduler[to].mq, &m->msg, &m->msg);
-  (void)from;
+
+  wake_after_send(from, to, msg);
 }
 
 static void send_msg_all(uint32_t from, sched_msg_t msg, intptr_t arg)
@@ -336,6 +423,31 @@ static uint32_t blocked_map_count(scheduler_t* sched)
 }
 #endif
 
+/**
+ * Starts a quiescence round with the current token. Every scheduler thread has
+ * sent BLOCK, so the pinned actor thread is the only participant that may
+ * still have work, and CNF to the scheduler threads wakes the suspended ones.
+ * So CNF goes to the pinned actor thread first, and when scheduler 0 reads
+ * its ACK, it sends CNF to the scheduler threads. While the pinned actor
+ * thread runs an actor it sends no ACK, and no scheduler thread is woken.
+ */
+static void start_cnf_round(scheduler_t* sched)
+{
+  sched->ack_count = scheduler_count + 1;
+
+  // Where a wait can't be ended early, CNF wakes nobody, and sending CNF to
+  // the pinned actor thread first would add its tick to the round.
+  if(!ponyint_wake_supported())
+  {
+    send_msg_all(sched->index, SCHED_CNF, sched->ack_token);
+    send_msg_pinned_actor_thread(sched->index, SCHED_CNF, sched->ack_token);
+    return;
+  }
+
+  sched->cnf_waits_for_pinned = true;
+  send_msg_pinned_actor_thread(sched->index, SCHED_CNF, sched->ack_token);
+}
+
 // handle SCHED_BLOCK message
 static void handle_sched_block(scheduler_t* sched)
 {
@@ -344,6 +456,7 @@ static void handle_sched_block(scheduler_t* sched)
 
   // reset ack token and count because block count changed
   sched->ack_token++;
+  sched->cnf_waits_for_pinned = false;
   sched->asio_stoppable = false;
   sched->ack_count = scheduler_count;
   pony_assert(sched->ack_count > 0);
@@ -355,11 +468,7 @@ static void handle_sched_block(scheduler_t* sched)
     ponyint_mutemap_size(&sched->mute_mapping) == 0 &&
     sched->block_count == scheduler_count)
   {
-      // If we think all threads are blocked, send CNF(token) to everyone.
-      // and to the pinned actor thread
-      sched->ack_count = scheduler_count + 1;
-      send_msg_all(sched->index, SCHED_CNF, sched->ack_token);
-      send_msg_pinned_actor_thread(sched->index, SCHED_CNF, sched->ack_token);
+    start_cnf_round(sched);
   }
 }
 
@@ -370,6 +479,7 @@ static void handle_sched_unblock(scheduler_t* sched)
   // acks in the queue will be dropped when they are received.
   sched->block_count--;
   sched->ack_token++;
+  sched->cnf_waits_for_pinned = false;
   sched->asio_stoppable = false;
   sched->ack_count = scheduler_count;
   pony_assert(sched->ack_count > 0);
@@ -480,7 +590,17 @@ static bool read_msg(scheduler_t* sched, pony_actor_t* actor,
         // If it's the current token, decrement the ack count for # of schedulers
         // to expect an ACK from.
         if(m->i == sched->ack_token)
+        {
           sched->ack_count--;
+
+          // Until the pinned actor thread replies, only it has this round's
+          // CNF, so the first ACK with the current token is its reply.
+          if(sched->cnf_waits_for_pinned)
+          {
+            sched->cnf_waits_for_pinned = false;
+            send_msg_all(sched->index, SCHED_CNF, sched->ack_token);
+          }
+        }
         break;
       }
 
@@ -609,6 +729,7 @@ static bool quiescent(scheduler_t* sched, uint64_t tsc, uint64_t tsc2)
         send_msg_pinned_actor_thread(sched->index, SCHED_TERMINATE, 0);
 
         sched->ack_token++;
+        sched->cnf_waits_for_pinned = false;
         sched->ack_count = scheduler_count;
         pony_assert(sched->ack_count > 0);
 
@@ -622,16 +743,18 @@ static bool quiescent(scheduler_t* sched, uint64_t tsc, uint64_t tsc2)
       } else if(ponyint_asio_stoppable()) {
         sched->asio_stoppable = true;
         sched->ack_token++;
+        sched->cnf_waits_for_pinned = false;
 
-        // Run another CNF/ACK cycle.
-        // send CNF(token) to everyone.
-        // and to the pinned actor thread
+        // Run another CNF/ACK cycle. The pinned actor thread has just
+        // replied to the first round with no actor in hand, so CNF goes to
+        // every thread at once.
         sched->ack_count = scheduler_count + 1;
         send_msg_all(sched->index, SCHED_CNF, sched->ack_token);
         send_msg_pinned_actor_thread(sched->index, SCHED_CNF, sched->ack_token);
       } else {
         // reset ack_token/count for shutdown coordination
         sched->ack_token++;
+        sched->cnf_waits_for_pinned = false;
         sched->asio_stoppable = false;
         sched->ack_count = scheduler_count;
         pony_assert(sched->ack_count > 0);
@@ -699,19 +822,39 @@ static scheduler_t* choose_victim(scheduler_t* sched)
 }
 
 /**
- * Pause a passive thread for one tick. Under systematic testing the
- * pause is a bare scheduling point: execution is serialized to one
- * thread at a time, so there is no real time to wait out, and a
- * passive thread must stay selectable for the seeded interleaving to
- * reach its visits.
+ * The pause to use after a visit that drained `mq`. A push swaps the queue's
+ * head and then links the previous node. A pop between those steps finds the
+ * queue empty, and a message pushed behind the unlinked node may have changed
+ * the wake word before this visit read it. A queue that isn't empty right
+ * after the drain has a push in progress or a message that arrived after the
+ * drain (scheduler 0's own ACK, for example), so the thread uses the shortest
+ * tick instead of the backed-off one.
  */
-static void sched_tick_pause(uint64_t ns)
+static uint64_t sched_wait_tick(messageq_t* mq, uint64_t ns)
+{
+  if(!ponyint_messageq_isempty(mq))
+    return SCHED_TICK_MIN_NS;
+
+  return ns;
+}
+
+/**
+ * Pause a passive thread for one tick, or until another thread wakes it.
+ * `seen` is the thread's wake word, read before the visit that drained its
+ * queues. Under systematic testing the pause is a bare scheduling point:
+ * execution is serialized to one thread at a time, so there is no real
+ * time to wait out, and a passive thread must stay selectable for the
+ * seeded interleaving to reach its visits.
+ */
+static uint64_t sched_tick_pause(scheduler_t* sched, uint32_t seen, uint64_t ns)
 {
 #if defined(USE_SYSTEMATIC_TESTING)
-  (void)ns;
+  (void)sched;
+  (void)seen;
   SYSTEMATIC_TESTING_YIELD();
+  return ns;
 #else
-  ponyint_cpu_sleep_ns(ns);
+  return ponyint_wake_wait(&sched->wake, seen, sched_wait_tick(&sched->mq, ns));
 #endif
 }
 
@@ -721,8 +864,8 @@ static void sched_tick_pause(uint64_t ns)
  * every visit it reads its message queue to completion, reclaims
  * foreign frees delivered to its allocator inbox, and pops the global
  * inject queue once. Between visits it pauses for a tick, backing off
- * while nothing happens. Nothing wakes a passive thread; everything
- * sent to one is found within a tick.
+ * while nothing happens. The messages listed in sched_msg_wakes wake it;
+ * everything else sent to it is found within a tick.
  *
  * The inject pop is the backstop that keeps every race on advisory
  * state (the blocked maps, the gauge) harmless: work stranded in
@@ -750,6 +893,10 @@ static pony_actor_t* passive_wait(scheduler_t* sched)
   {
     recorded_cnf_t cnf = {false, 0};
     bool consumed = false;
+
+    // Read before anything this visit checks, so a wake that lands after
+    // the checks ends the pause at once.
+    uint32_t seen = ponyint_wake_prepare(&sched->wake);
 
     // A passive thread's mutemap is empty — emptiness gated the
     // transition, and only running actors can grow it — so no unmute
@@ -827,8 +974,7 @@ static pony_actor_t* passive_wait(scheduler_t* sched)
     if(consumed)
       tick_ns = SCHED_TICK_MIN_NS;
 
-    sched_tick_pause(tick_ns);
-    sched->idle_ns += tick_ns;
+    sched->idle_ns += sched_tick_pause(sched, seen, tick_ns);
 
     tick_ns *= 2;
     if(tick_ns > SCHED_TICK_MAX_NS)
@@ -1443,17 +1589,41 @@ static DECLARE_THREAD_FN(run_thread)
 
 
 /**
+ * Moves actors onto the inject queue for the scheduler threads, starting with
+ * `actor` and popping more from this thread's queue, until it pops a pinned
+ * actor or the queue runs out. Returns that pinned actor, or NULL. If it
+ * handed anything off while every scheduler is passive, it sends ACTIVATE to
+ * scheduler 0, so the work doesn't wait for a passive thread's next visit.
+ */
+static pony_actor_t* pinned_hand_off(scheduler_t* sched, pony_actor_t* actor)
+{
+  bool handed_off = false;
+
+  while(NULL != actor && !ponyint_actor_is_pinned(actor))
+  {
+    ponyint_mpmcq_push(&inject, &actor->sched_link);
+    handed_off = true;
+    actor = pop(sched);
+  }
+
+  if(handed_off)
+    ponyint_sched_activate_if_all_passive(PONY_PINNED_ACTOR_THREAD_INDEX);
+
+  return actor;
+}
+
+/**
  * Run a custom scheduler thread for pinned actors until termination.
- * This thread does not partiticpate in most normal scheduler messaging
- * like CNF/ACK/block/unblock/noisy/unnoisy. it does participate in
- * muting messages and termination messages.
+ * This thread sends no block or unblock messages and is never counted as
+ * blocked. It replies to quiescence probes (CNF with ACK) and takes muting
+ * and termination messages. The messages listed in sched_msg_wakes wake it.
  *
  * It fits the passive model with one twist: it is the only thread
  * whose run queue other threads write — schedulers hand pinned actors
  * over by pushing onto it — so its own run queue is its activation
- * signal, and no ACTIVATE message is involved. It broadcasts nothing,
- * keeps no blocked map, and adjusts no gauge: nobody steals from it
- * and nobody activates it.
+ * signal, and no ACTIVATE message is involved: a scheduler that forwards
+ * a pinned actor wakes it. It keeps no blocked map and adjusts no gauge:
+ * nobody steals from it and nobody sends it ACTIVATE.
  */
 static void run_pinned_actors()
 {
@@ -1505,6 +1675,10 @@ static void run_pinned_actors()
 
     bool consumed = false;
 
+    // Read before anything this pass checks, so a wake that lands after the
+    // checks ends the pause at once.
+    uint32_t seen = ponyint_wake_prepare(&sched->wake);
+
     // process pending messages; this might add an actor to the inject queue
     // due to an unmuted actor but that is for other scheduler threads to deal with
     // technically, this is inefficient since any actor unmuted by the pinned actor
@@ -1544,22 +1718,12 @@ static void run_pinned_actors()
     if(actor == NULL)
       actor = pop(sched);
 
-    // if it's a not pinned actor, send it to a normal scheduler and get
-    // another pinned actor to process; these are likely the result of pinned
-    // actors sending messages to non-pinned actors. If every scheduler
-    // is passive, their visits' inject pops find it within a tick.
-    while(NULL != actor && !ponyint_actor_is_pinned(actor))
-    {
-      // Put on the shared mpmcq.
-      ponyint_mpmcq_push(&inject, &actor->sched_link);
-      actor = pop(sched);
-    }
+    actor = pinned_hand_off(sched, actor);
 
     if(actor == NULL)
     {
       // Empty-handed visit: answer a recorded quiescence probe, then
-      // pause for a tick. Nothing wakes this thread; a pinned actor
-      // made runnable while it pauses waits for the next visit.
+      // pause for a tick.
       if(!passive)
       {
         passive = true;
@@ -1589,7 +1753,7 @@ static void run_pinned_actors()
       if(consumed)
         tick_ns = SCHED_TICK_MIN_NS;
 
-      sched_tick_pause(tick_ns);
+      sched_tick_pause(sched, seen, tick_ns);
 
       tick_ns *= 2;
       if(tick_ns > SCHED_TICK_MAX_NS)
@@ -1643,8 +1807,8 @@ static void ponyint_sched_shutdown()
 {
   uint32_t start = 0;
 
-  // Every scheduler thread exits on its own within a tick of the
-  // termination decision; nothing needs waking.
+  // Every scheduler thread exits on its own once it reads the termination
+  // decision; TERMINATE wakes a passive one.
   while(start < scheduler_count)
   {
     if (ponyint_thread_join(scheduler_tids[start]))
@@ -1780,6 +1944,7 @@ pony_ctx_t* ponyint_sched_init(uint32_t threads, bool noyield, bool pin,
 
   atomic_store_explicit(&active_scheduler_gauge, scheduler_count,
     memory_order_relaxed);
+  atomic_store_explicit(&pinned_holds_muted, false, memory_order_relaxed);
 
   size_t blocked_map_size = blocked_map_words() * sizeof(uint64_t);
 
@@ -2002,8 +2167,8 @@ void ponyint_sched_unnoisy_asio(int32_t from)
 
 void ponyint_sched_activate_if_all_passive(int32_t from)
 {
-  // Scheduler 0 is the natural target: it is only ever passive while
-  // ASIO has noisy events, which is exactly when this is called.
+  // Scheduler 0 is the target: it is only ever passive while ASIO has noisy
+  // events.
   if(get_active_scheduler_count() == 0)
     send_msg((uint32_t)from, 0, SCHED_ACTIVATE, 0);
 }
@@ -2046,6 +2211,8 @@ void ponyint_sched_mute(pony_ctx_t* ctx, pony_actor_t* sender, pony_actor_t* rec
       ponyint_mutemap_alloc_size(&sched->mute_mapping);
 #endif
     ponyint_mutemap_putindex(&sched->mute_mapping, mref, index);
+
+    pinned_note_muted(sched);
 #ifdef USE_RUNTIMESTATS
     int64_t new_mmap_mem_size = ponyint_mutemap_mem_size(&sched->mute_mapping);
     int64_t new_mmap_alloc_size =
@@ -2086,8 +2253,8 @@ void ponyint_sched_mute(pony_ctx_t* ctx, pony_actor_t* sender, pony_actor_t* rec
 
 void ponyint_sched_start_global_unmute(uint32_t from, pony_actor_t* actor)
 {
-  // Passive receivers hold no muted actors, so the message is a no-op
-  // for them, read at their next visit.
+  // Passive scheduler threads hold no muted actors, so the message is a
+  // no-op for them, read at their next visit.
   send_msg_all(from, SCHED_UNMUTE_ACTOR, (intptr_t)actor);
   send_msg_pinned_actor_thread(from, SCHED_UNMUTE_ACTOR, (intptr_t)actor);
 }
@@ -2108,7 +2275,8 @@ static void send_msg_u64(uint32_t from, uint32_t to, sched_msg_t msg,
 
   m->value = value;
   ponyint_thread_messageq_push(&scheduler[to].mq, &m->msg, &m->msg);
-  (void)from;
+
+  wake_after_send(from, to, msg);
 }
 
 static void send_msg_u64_all(uint32_t from, sched_msg_t msg, uint64_t value)
@@ -2135,7 +2303,8 @@ static void send_msg_u64_pinned_actor_thread(uint32_t from, sched_msg_t msg,
   m->value = value;
   ponyint_thread_messageq_push(
     &pinned_actor_scheduler->mq, &m->msg, &m->msg);
-  (void)from;
+
+  wake_after_send(from, (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX, msg);
 }
 
 __attribute__((cold))
@@ -2233,6 +2402,8 @@ bool ponyint_sched_unmute_senders(pony_ctx_t* ctx, pony_actor_t* actor)
     ponyint_mutemap_removeindex(&sched->mute_mapping, index);
     ponyint_muteref_free(mref);
 
+    pinned_note_muted(sched);
+
     // Reschedule the actors that are no longer muted. Under systematic testing
     // we sort them by stable creation-order id so the run-queue order (and thus
     // the replayed interleaving) does not depend on the muteset's pointer-hash
@@ -2286,6 +2457,91 @@ bool ponyint_sched_unmute_senders(pony_ctx_t* ctx, pony_actor_t* actor)
 PONY_API int32_t pony_sched_index(pony_ctx_t* ctx)
 {
   return ctx->scheduler->index;
+}
+
+/// Test seam: sched_msg_wakes.
+bool ponyint_sched_msg_wakes_for_test(uint32_t to, sched_msg_t msg)
+{
+  return sched_msg_wakes(to, msg);
+}
+
+/// Test seam: sched_wait_tick.
+uint64_t ponyint_sched_wait_tick_for_test(messageq_t* mq, uint64_t ns)
+{
+  return sched_wait_tick(mq, ns);
+}
+
+/// Test seam: the wake word of scheduler `index` or the pinned actor thread.
+ponyint_wake_t* ponyint_sched_wake_for_test(int32_t index)
+{
+  if(index == PONY_PINNED_ACTOR_THREAD_INDEX)
+    return &pinned_actor_scheduler->wake;
+
+  return &scheduler[index].wake;
+}
+
+/// Test seam: sends `msg` as the scheduler code does, waking `to` when
+/// sched_msg_wakes says to.
+void ponyint_sched_send_msg_for_test(uint32_t from, uint32_t to,
+  sched_msg_t msg)
+{
+  ponyint_sched_send_msg_arg_for_test(from, to, msg, 0);
+}
+
+/// Test seam: ponyint_sched_send_msg_for_test with an argument.
+void ponyint_sched_send_msg_arg_for_test(uint32_t from, uint32_t to,
+  sched_msg_t msg, uint64_t arg)
+{
+  if(to == (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX)
+    send_msg_pinned_actor_thread(from, msg, (intptr_t)arg);
+  else
+    send_msg(from, to, msg, (intptr_t)arg);
+}
+
+/// Test seam: forward_pinned on scheduler 0.
+pony_actor_t* ponyint_sched_forward_pinned_for_test(pony_actor_t* actor)
+{
+  return forward_pinned(&scheduler[0], actor);
+}
+
+/// Test seam: pinned_hand_off on the pinned actor thread.
+pony_actor_t* ponyint_sched_pinned_hand_off_for_test(pony_actor_t* actor)
+{
+  return pinned_hand_off(pinned_actor_scheduler, actor);
+}
+
+/// Test seam: sets the active scheduler gauge.
+void ponyint_sched_set_active_count_for_test(uint32_t count)
+{
+  atomic_store_explicit(&active_scheduler_gauge, count, memory_order_relaxed);
+}
+
+/// Test seam: scheduler `index` reads its messages, as on a visit with no
+/// actor in hand.
+void ponyint_sched_read_msgs_for_test(int32_t index)
+{
+  read_msg(&scheduler[index], NULL, NULL, NULL);
+}
+
+/// Test seam: scheduler 0's current quiescence token.
+int32_t ponyint_sched_ack_token_for_test()
+{
+  return scheduler[0].ack_token;
+}
+
+/// Test seam: how many ACKs scheduler 0 still expects for the current round.
+uint32_t ponyint_sched_ack_count_for_test()
+{
+  return scheduler[0].ack_count;
+}
+
+/// Test seam: one idle pause of scheduler `index` or the pinned actor thread.
+void ponyint_sched_tick_pause_for_test(int32_t index, uint32_t seen,
+  uint64_t ns)
+{
+  scheduler_t* sched = (index == PONY_PINNED_ACTOR_THREAD_INDEX) ?
+    pinned_actor_scheduler : &scheduler[index];
+  sched_tick_pause(sched, seen, ns);
 }
 
 PONY_EXTERN_C_END
