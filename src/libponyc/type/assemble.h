@@ -66,6 +66,22 @@ ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 
 /**
+ * Whether a tuple pattern with `arity` elements can destructure `type` in an
+ * assignment: once type aliases are expanded and nested unions flattened,
+ * `type` is a tuple with that many elements, or a union of such tuples.
+ * Returns TK_TUPLETYPE if it can. Otherwise returns the kind of type that
+ * can't be destructured, such as TK_UNIONTYPE or TK_ISECTTYPE, or TK_NONE for
+ * a tuple with another number of elements.
+ */
+token_id type_destructure_check(ast_t* type, size_t arity);
+
+/**
+ * The type of element `index` of a type that type_destructure_check accepts:
+ * the union of that element across the tuples. The caller frees it.
+ */
+ast_t* type_destructure_elem(pass_opt_t* opt, ast_t* type, size_t index);
+
+/**
  * Build a type to describe a class/actor.
  */
 ast_t* type_for_class(pass_opt_t* opt, ast_t* def, ast_t* ast,

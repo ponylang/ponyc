@@ -158,106 +158,20 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
 
     case TK_TUPLE:
     {
-      // Unfold type aliases to get the underlying tuple type.
-      ast_t* tuple_type = type;
-      ast_t* unfolded = NULL;
+      size_t arity = ast_childcount(ast);
+      pony_assert(type_destructure_check(type, arity) == TK_TUPLETYPE);
+      size_t i = 0;
 
-      if(ast_id(tuple_type) == TK_TYPEALIASREF)
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child), i++)
       {
-        unfolded = typealias_unfold(tuple_type);
+        ast_t* elem_type = type_destructure_elem(opt, type, i);
+        bool ok = safe_to_move(child, elem_type, direction, opt);
+        ast_free_unattached(elem_type);
 
-        if(unfolded != NULL)
-          tuple_type = unfolded;
-      }
-
-      if(ast_id(tuple_type) == TK_UNIONTYPE)
-      {
-        size_t arity = ast_childcount(ast);
-        bool ok = true;
-
-        for(size_t i = 0; i < arity; i++)
-        {
-          ast_t* elem_type = NULL;
-
-          for(ast_t* member = ast_child(tuple_type);
-            member != NULL;
-            member = ast_sibling(member))
-          {
-            ast_t* check_member = member;
-            ast_t* member_unfolded = NULL;
-
-            if(ast_id(check_member) == TK_TYPEALIASREF)
-            {
-              member_unfolded = typealias_unfold(check_member);
-
-              if(member_unfolded != NULL)
-                check_member = member_unfolded;
-            }
-
-            pony_assert(ast_id(check_member) == TK_TUPLETYPE);
-            ast_t* member_elem = ast_childidx(check_member, i);
-
-            // When the member was unfolded from a type alias, member_elem is
-            // a child of member_unfolded. Dup it so that freeing the unfolded
-            // tree doesn't leave elem_type dangling.
-            if(member_unfolded != NULL)
-              member_elem = ast_dup(member_elem);
-
-            ast_t* prev_elem = elem_type;
-            elem_type = type_union(opt, prev_elem, member_elem);
-
-            if(elem_type != prev_elem)
-              ast_free_unattached(prev_elem);
-
-            if(member_unfolded != NULL)
-            {
-              if(elem_type != member_elem)
-                ast_free_unattached(member_elem);
-
-              ast_free_unattached(member_unfolded);
-            }
-          }
-
-          ast_t* child_i = ast_childidx(ast, i);
-
-          if(!safe_to_move(child_i, elem_type, direction, opt))
-            ok = false;
-
-          ast_free_unattached(elem_type);
-
-          if(!ok)
-            break;
-        }
-
-        if(unfolded != NULL)
-          ast_free_unattached(unfolded);
-
-        return ok;
-      }
-
-      // At this point, we know these will be the same length.
-      pony_assert(ast_id(tuple_type) == TK_TUPLETYPE);
-      ast_t* child = ast_child(ast);
-      ast_t* type_child = ast_child(tuple_type);
-
-      while(child != NULL)
-      {
-        if(!safe_to_move(child, type_child, direction, opt))
-        {
-          if(unfolded != NULL)
-            ast_free_unattached(unfolded);
-
+        if(!ok)
           return false;
-        }
-
-        child = ast_sibling(child);
-        type_child = ast_sibling(type_child);
       }
-
-      pony_assert(type_child == NULL);
-
-      if(unfolded != NULL)
-        ast_free_unattached(unfolded);
 
       return true;
     }

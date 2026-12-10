@@ -6238,3 +6238,127 @@ TEST_F(BadPonyTest, EmbedFieldThroughAliasChecksAliasConstraints)
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
+
+TEST_F(BadPonyTest, DestructureUnionOfTuplesThroughAlias)
+{
+  const char* src =
+    "type Inner is ((U8, U8) | (U16, U16))\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (Inner | (I32, I32)) = (U8(1), U8(2))\n"
+    "    (let a, let b) = x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, DestructureNestedUnionOfTuplesThroughAlias)
+{
+  const char* src =
+    "type Inner is ((U8, U8) | (U16, U16))\n"
+    "type Mid is (Inner | (I32, I32))\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: ((U32, Inner) | (I32, (I32, I32))) = (U32(1), (U8(2), U8(3)))\n"
+    "    (let c, (let d, let e)) = y\n"
+    "    let z: (U32, Mid) = (U32(1), (U8(2), U8(3)))\n"
+    "    ((let f, ((let g, let h)))) = z";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, DestructureNestedUnionOfTuplesThroughViewpoint)
+{
+  // Reading the field in a box method gives a union with a nested union.
+  const char* src =
+    "type Inner is ((U8, U8) | (U16, U16))\n"
+
+    "class C\n"
+    "  var _x: (U32, (Inner | (I32, I32))) = (U32(1), (U8(2), U8(3)))\n"
+    "  fun get(): U32 =>\n"
+    "    (let a, (let b, let c)) = _x\n"
+    "    a\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.get()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuples)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun foo(x: (U32, ((U8, U8) & (U8, U8)))) =>\n"
+    "    (let a, (let b, let c)) = x\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src,
+    "can't destructure an intersection using assignment, use pattern matching "
+    "instead");
+}
+
+TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesInParentheses)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun foo(x: (U32, ((U8, U8) & (U8, U8)))) =>\n"
+    "    (let a, ((let b, let c))) = x\n"
+    "  fun bar(x: (U32, ((U8, U8) & (U8, U8)))) =>\n"
+    "    ((let a, (let b, let c))) = x\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_2(src,
+    "can't destructure an intersection using assignment, use pattern matching "
+    "instead",
+    "can't destructure an intersection using assignment, use pattern matching "
+    "instead");
+}
+
+TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesThroughAlias)
+{
+  const char* src =
+    "type Inner is ((U8, U8) & (U8, U8))\n"
+
+    "actor Main\n"
+    "  fun foo(x: (U32, Inner)) =>\n"
+    "    (let a, (let b, let c)) = x\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src,
+    "can't destructure an intersection using assignment, use pattern matching "
+    "instead");
+}
+
+TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesInUnion)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun foo(x: ((U32, ((U8, U8) & (U8, U8))) | (I32, (I32, I32)))) =>\n"
+    "    (let a, (let b, let c)) = x\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src,
+    "can't destructure an intersection using assignment, use pattern matching "
+    "instead");
+}
+
+TEST_F(BadPonyTest, DestructureUnionWithIntersectionMember)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun foo(x: (((U8, U8) & (U8, U8)) | (I32, I32))) =>\n"
+    "    (let a, let b) = x\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src,
+    "can't destructure an intersection using assignment, use pattern matching "
+    "instead");
+}
