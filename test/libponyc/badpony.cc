@@ -2932,7 +2932,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
 
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 15)
+  ASSERT_LT(seconds, compile_duration_limit(15))
     << "Recursive generic interface compile took " << seconds
     << "s; expected <15s. Suggests the divergence guard in "
        "is_x_sub_x (src/libponyc/type/subtype.c) regressed. (Post-fix "
@@ -3015,7 +3015,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceNestedWrappingDoesNotHang)
 
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 15)
+  ASSERT_LT(seconds, compile_duration_limit(15))
     << "Nested-wrapping recursive generic interface compile took "
     << seconds << "s; expected <15s. Suggests the divergence guard in "
        "is_x_sub_x (src/libponyc/type/subtype.c) regressed. (Post-fix "

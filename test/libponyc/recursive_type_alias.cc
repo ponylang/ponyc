@@ -643,7 +643,8 @@ TEST_F(RecursiveTypeAliasTest, LongNonRecursiveAliasChainCompiles)
   auto elapsed = std::chrono::steady_clock::now() - start;
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 120) << "compiling took " << seconds << "s";
+  ASSERT_LT(seconds, compile_duration_limit(120))
+    << "compiling took " << seconds << "s";
 }
 
 
@@ -768,7 +769,7 @@ TEST_F(RecursiveTypeAliasTest, DenseForwardDagInSccCompilesInBoundedTime)
 
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 15)
+  ASSERT_LT(seconds, compile_duration_limit(15))
     << "N=" << scc_size << " dense-forward-DAG SCC legality pass took "
     << seconds << "s; expected <15s. Suggests check_groups' non-cons "
        "cycle DFS regressed to gray-only (no `done` set), re-exploring "
@@ -831,7 +832,7 @@ TEST_F(RecursiveTypeAliasTest, MutualSccCompilesInBoundedTime)
 
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 30)
+  ASSERT_LT(seconds, compile_duration_limit(30))
     << "SCC-" << scc_size << " compile took " << seconds
     << "s; expected <30s. Suggests is_assumption_match regressed to "
        "calling is_eqtype on typeargs (see type_assume.c).";
@@ -1419,7 +1420,8 @@ TEST_F(RecursiveTypeAliasTest, ManyHelperLevelsCheckInBoundedTime)
   auto elapsed = std::chrono::steady_clock::now() - start;
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 15) << "the recursion check took " << seconds << "s";
+  ASSERT_LT(seconds, compile_duration_limit(15))
+    << "the recursion check took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, SelfReferenceInsideConstructiveWrapArgCompiles)
@@ -1673,7 +1675,8 @@ TEST_F(RecursiveTypeAliasTest, LongRenamingChainCompiles)
   auto elapsed = std::chrono::steady_clock::now() - start;
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 120) << "compiling took " << seconds << "s";
+  ASSERT_LT(seconds, compile_duration_limit(120))
+    << "compiling took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, GrowthCheckOnALongGroupInBoundedTime)
@@ -1698,7 +1701,8 @@ TEST_F(RecursiveTypeAliasTest, GrowthCheckOnALongGroupInBoundedTime)
   auto elapsed = std::chrono::steady_clock::now() - start;
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 15) << "the recursion check took " << seconds << "s";
+  ASSERT_LT(seconds, compile_duration_limit(15))
+    << "the recursion check took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, ChainThroughRepeatingUnionCompilesInBoundedTime)
@@ -1724,7 +1728,8 @@ TEST_F(RecursiveTypeAliasTest, ChainThroughRepeatingUnionCompilesInBoundedTime)
   auto elapsed = std::chrono::steady_clock::now() - start;
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 15) << "compiling took " << seconds << "s";
+  ASSERT_LT(seconds, compile_duration_limit(15))
+    << "compiling took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, TwoChainsThroughOneUnionCompileInBoundedTime)
@@ -1752,7 +1757,8 @@ TEST_F(RecursiveTypeAliasTest, TwoChainsThroughOneUnionCompileInBoundedTime)
   auto elapsed = std::chrono::steady_clock::now() - start;
   auto seconds =
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, 15) << "compiling took " << seconds << "s";
+  ASSERT_LT(seconds, compile_duration_limit(15))
+    << "compiling took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, UnionMembersThroughOneAliasStayDistinct)
