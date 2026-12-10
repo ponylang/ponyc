@@ -11,13 +11,14 @@ it reads the PR's changed paths on stdin (one per line) and writes
 The rules are the suites' original `paths:` blocks, transcribed as plain
 prefix/suffix/exact tests -- no glob engine -- plus two deliberate departures
 from those blocks. First, `test/rt-stress/` and `test/rt-systematic/` are
-excluded from every suite -- with one exception: the stress workloads' `.pony`
-source (`test/rt-stress/{generative,tcp-swarm,udp-swarm}/**/*.pony`) triggers
-the `ponyc` suite so a compile check catches syntax errors, type errors, and
-stdlib API drift at PR time. The remaining test workloads' Pony is compiled and
-run only by scheduled workflows (`stress-test-*` and
-`ponyc-weekly-checks.yml`). The stress harness's Python orchestration is linted
-by `lint-python.yml` and tested by `test-rt-stress.yml` when it changes;
+excluded from every suite -- with one exception: the `.pony` source of the
+generative, tcp-swarm, udp-swarm and reask-activation workloads
+(`test/rt-stress/<workload>/**/*.pony`) triggers the `ponyc` suite so a compile
+check catches syntax errors, type errors, and stdlib API drift at PR time. The
+`ponyc` suite also runs the short reask-activation check. Other test workloads
+run in scheduled workflows (`stress-test-*` and `ponyc-weekly-checks.yml`) or
+by hand (suspend-drain). The stress harness's Python orchestration is linted by
+`lint-python.yml` and tested by `test-rt-stress.yml` when it changes;
 `test/rt-systematic/` carries no Python (its orchestrator lives under
 `.ci-scripts/`). So a PR touching only the excluded subset needs none of these
 suites.
@@ -58,7 +59,8 @@ def excluded(path):
     if path.endswith('.pony') and (
             path.startswith('test/rt-stress/generative/')
             or path.startswith('test/rt-stress/tcp-swarm/')
-            or path.startswith('test/rt-stress/udp-swarm/')):
+            or path.startswith('test/rt-stress/udp-swarm/')
+            or path.startswith('test/rt-stress/reask-activation/')):
         return False
     return (path.endswith('.md') or path.endswith('.yml')
             or path.startswith('.dockerfiles/')

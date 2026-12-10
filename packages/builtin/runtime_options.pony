@@ -61,7 +61,10 @@ struct RuntimeOptions
     """
     Amount of idle time before a scheduler thread suspends itself to minimize
     resource consumption, from 1 to 1000 ms. Defaults to 1 ms; 0, the unset
-    value, also means 1 ms. A value above 1000 is rejected at startup.
+    value, also means 1 ms. A value above 1000 is rejected at startup. A busy
+    scheduler thread whose wake requests found no work wakes a suspended
+    thread again at most once per 64 times this value, or sooner after the
+    thread it woke last finds work.
     """
 
   var ponycdinterval: U32 = 100

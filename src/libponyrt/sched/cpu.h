@@ -28,6 +28,12 @@ void ponyint_cpu_sleep_ns(uint64_t ns);
 
 uint64_t ponyint_cpu_tick();
 
+// A lower bound on the width, in bits, of ponyint_cpu_tick() values on every
+// platform. A threshold compared against a ponyint_cpu_tick_diff result must
+// stay below 2^PONY_CPU_TICK_BITS_MIN, or the masked difference can never
+// reach it.
+#define PONY_CPU_TICK_BITS_MIN 38
+
 uint64_t ponyint_cpu_tick_diff(uint64_t supposedly_earlier,
   uint64_t supposedly_later);
 

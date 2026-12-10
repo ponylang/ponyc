@@ -9,6 +9,8 @@ use @memset[Pointer[None]](p: Pointer[U8] tag, c: I32, n: USize)
 use @fopen[Pointer[None]](path: Pointer[U8] tag, mode: Pointer[U8] tag)
 use @fgets[Pointer[U8]](buf: Pointer[U8] tag, n: I32, f: Pointer[None])
 use @fclose[I32](f: Pointer[None])
+use @fprintf[I32](stream: Pointer[U8] tag, fmt: Pointer[U8] tag, ...)
+use @pony_os_stderr[Pointer[U8]]()
 
 actor Allocator
   """
@@ -191,14 +193,14 @@ actor Collector
 
     // The frees went to suspended owners; their tick-drains bring the
     // resident memory back. The runtime still has legitimate reasons
-    // to activate a scheduler briefly even here — the cycle detector's
-    // periodic prod makes an actor runnable — so a single raised
-    // sample proves nothing. Persistence does: a scheduler activated by
-    // real work re-suspends once the work is gone, so a count that stays
-    // raised means something activated a thread and nothing brings it
-    // back down. The assertion is the settled state: the payload
-    // reclaimed and the count holding at the floor for a full second of
-    // polls.
+    // to activate a scheduler briefly even here — a passive thread can
+    // pop the cycle detector's periodic prod off the inject queue and run
+    // it — so a single raised sample proves nothing. Persistence does: a
+    // scheduler activated by real work re-suspends once the work is gone,
+    // so a count that stays raised means something activated a thread
+    // and nothing brings it back down. The assertion is the settled
+    // state: the payload reclaimed and the count holding at the floor for
+    // a full second of polls.
     let now = Time.millis()
     let active = @pony_active_schedulers()
 
@@ -239,10 +241,14 @@ actor Collector
 
     _polls = _polls + 1
 
+    // Printing through env.out makes the stdout actor runnable next to this
+    // one, so the scheduler asks a passive thread for help and the active
+    // count rises.
     if (_polls % 2_000) == 0 then
-      _env.out.print("phase 3 poll " + _polls.string() + ": rss " +
+      let line: String = "phase 3 poll " + _polls.string() + ": rss " +
         rss_now.string() + " KiB (baseline " +
-        _rss_before_kb.string() + "), active " + active.string())
+        _rss_before_kb.string() + "), active " + active.string() + "\n"
+      @fprintf(@pony_os_stderr(), "%s".cstring(), line.cstring())
     end
 
     if _polls > 20_000 then

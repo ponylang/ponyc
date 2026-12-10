@@ -34,10 +34,13 @@ those tick-drains without any of them coming active for work.
    memory regardless of owner until an idle moment, the busy poll loop
    never has one on its own, and a held foreign block keeps its owner's
    slab — and the last of the payload's pages — resident. Brief count
-   rises are tolerated (the cycle detector's periodic prod makes an actor
-   runnable, and a scheduler activated by real work re-suspends once
-   the work is gone); a rise that persists for two seconds fails the
-   phase: draining must never raise the count.
+   rises are tolerated (a passive thread goes active when it pops the
+   cycle detector's periodic prod off the inject queue, and a scheduler
+   activated by real work re-suspends once the work is gone); a rise that
+   persists for two seconds fails the phase: draining must never raise
+   the count.
+   Phase 3 writes its progress lines to stderr directly, so printing them
+   adds no runnable actor during the drain.
 4. **Scale up** — fresh parallel work is spawned; the count must rise,
    proving suspended threads still activate after drain episodes. The
    exact interleaving — a scale-up landing while a drain is in flight —

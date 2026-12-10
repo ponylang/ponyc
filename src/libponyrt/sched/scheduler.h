@@ -107,6 +107,25 @@ typedef struct pony_ctx_t
   gc_visitset_t visits;
 } pony_ctx_t;
 
+/// A scheduler's state for asking marked schedulers again (see poked_map).
+typedef struct sched_reask_t
+{
+  /// The sched_clock value at the last re-ask.
+  uint64_t tsc;
+
+  /// The index after the last scheduler asked again, so successive re-asks
+  /// go round the marked schedulers in turn.
+  uint32_t cursor;
+
+  /// The scheduler this thread asked last, or -1.
+  int32_t last_target;
+
+  /// Set when the scheduler this thread asked last sends an unblock
+  /// broadcast while marked; the next re-ask then skips the interval. Any
+  /// pick clears it.
+  bool skip_interval;
+} sched_reask_t;
+
 struct scheduler_t
 {
   // These are rarely changed.
@@ -135,11 +154,19 @@ struct scheduler_t
   /// by this thread alone from the block/unblock broadcasts it reads.
   uint64_t* blocked_map;
 
-  /// Which blocked schedulers this thread has already sent
-  /// SCHED_ACTIVATE, one bit per scheduler. Debounces repeat requests:
-  /// a bit set here blocks another send until that scheduler's next
-  /// unblock broadcast clears it.
+  /// Which schedulers this thread has sent SCHED_ACTIVATE to and has not
+  /// seen an unblock broadcast from since, one bit per scheduler. A
+  /// scheduler with its bit set is marked.
   uint64_t* poked_map;
+
+  /// This thread's state for asking marked schedulers again.
+  sched_reask_t reask;
+
+  /// Nanoseconds this thread has paused between passive visits since it
+  /// last started looking for work (called steal), and that count when it
+  /// last returned idle memory.
+  uint64_t idle_ns;
+  uint64_t idle_returned_ns;
 
   pony_ctx_t ctx;
   uint32_t block_count;
@@ -170,6 +197,37 @@ pony_ctx_t* ponyint_sched_init(uint32_t threads, bool noyield, bool nopin,
 // cycles. Exposed (rather than inlined into ponyint_sched_init) so the
 // width-sensitive conversion can be unit-tested.
 uint64_t ponyint_sched_stats_interval_cycles(uint32_t interval_seconds);
+
+// How long a scheduler waits between two re-asks unless skip_interval is
+// set, for a suspend threshold in sched_clock units.
+uint64_t ponyint_sched_reask_interval(uint64_t suspend_threshold);
+
+// Picks the scheduler to send SCHED_ACTIVATE, or returns -1. Each map is
+// `words` 64-bit words, one bit per scheduler; only schedulers at or above
+// `min_index`, other than `self`, are candidates. A blocked scheduler not
+// marked in `poked` comes first, lowest index first. Otherwise, if
+// `allow_reask` is set, a blocked, marked scheduler is picked again, the
+// first at or after `reask->cursor` and wrapping, when
+// `reask->skip_interval` is set or at least `interval` has passed since
+// `reask->tsc`. `clock` is read only when such a scheduler exists. Every
+// pick sets `reask->last_target` and clears `reask->skip_interval`; only a
+// re-ask changes `reask->tsc` and `reask->cursor`.
+int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
+  const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
+  bool allow_reask, sched_reask_t* reask, uint64_t interval,
+  uint64_t (*clock)(void));
+
+// The lowest index a scheduler may ask to go active: the lowest index that
+// can go passive, or 1 when that is 0 and ASIO is quiet as this scheduler
+// sees it.
+uint32_t ponyint_sched_ask_min_index(uint32_t first_passive_index,
+  bool asio_noisy);
+
+// Records a SCHED_UNBLOCK from scheduler `from` in this scheduler's maps:
+// `from` is no longer blocked or marked. If `from` was marked and is the
+// scheduler this one asked last, the next re-ask skips the interval.
+void ponyint_sched_note_unblock(uint64_t* blocked, uint64_t* poked,
+  sched_reask_t* reask, uint32_t from);
 
 bool ponyint_sched_start();
 
