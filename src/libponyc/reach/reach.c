@@ -872,7 +872,14 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       m->typeargs = fun->method_typeargs;
     }
 
-    ast_t* spec = select_specialization(fun, opt);
+    // A union keeps the method signature lookup gave it. Each member's reach
+    // method selects its own specialization, whose signature satisfies that
+    // one, and a call through the union forwards to it.
+    ast_t* spec = NULL;
+
+    if(t->underlying != TK_UNIONTYPE)
+      spec = select_specialization(fun, opt);
+
     if(spec != NULL)
     {
       fun->ast = spec;

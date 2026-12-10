@@ -20,6 +20,13 @@
 #include "ponyassert.h"
 #include <string.h>
 
+// Set while looking up a union's members with their default methods.
+static __pony_thread_local bool lookup_member_defaults = false;
+
+// Set when a lookup meets an undecided guard, so a union knows that a member
+// took its default method only because its guard wasn't decided yet.
+static __pony_thread_local bool lookup_saw_undecided_guard = false;
+
 static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private);
 
@@ -271,7 +278,10 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
     guard_result_t r = lookup_evaluate_guard(temp, guard, opt);
 
     if(r == GUARD_UNDECIDED)
+    {
+      lookup_saw_undecided_guard = true;
       break;
+    }
 
     if(r == GUARD_TRUE)
     {
@@ -517,7 +527,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
       case TK_BE:
       case TK_FUN:
       {
-        if(opt != NULL)
+        if((opt != NULL) && !lookup_member_defaults)
         {
           ast_t* typeargs = ast_childidx(type, 2);
           ast_t* spec = lookup_select_specialization(find,
@@ -560,7 +570,16 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
                 if(ast_id(child) == TK_CALL)
                   ast_settype(child, ast_from(child, TK_INFERTYPE));
 
-                if(!check_default_param(opt, from, checked_in, checked))
+                // A default argument is its own expression: the union
+                // lookup flags don't apply to the calls in it.
+                bool outer_defaults = lookup_member_defaults;
+                bool outer_undecided = lookup_saw_undecided_guard;
+                lookup_member_defaults = false;
+                bool ok = check_default_param(opt, from, checked_in, checked);
+                lookup_member_defaults = outer_defaults;
+                lookup_saw_undecided_guard = outer_undecided;
+
+                if(!ok)
                   return NULL;
               }
 
@@ -803,8 +822,9 @@ static bool param_names_match(ast_t* from, ast_t* prev_fun, ast_t* cur_fun,
   return true;
 }
 
-static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
-  ast_t* type, const char* name, bool errors, bool allow_private)
+static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
+  ast_t* from, ast_t* type, const char* name, bool errors,
+  bool allow_private)
 {
   ast_t* child = ast_child(type);
   deferred_reification_t* result = NULL;
@@ -923,6 +943,38 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
   }
 
   return result;
+}
+
+// A call on a union takes the members' selected specializations when one
+// signature satisfies them all and every member's guard was decided.
+// Otherwise it takes the members' default methods. Each member's
+// specializations satisfy its own default, so whichever one a member selects
+// at full instantiation can run behind the default's signature.
+static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, bool errors, bool allow_private)
+{
+  if(!lookup_member_defaults)
+  {
+    bool outer_undecided = lookup_saw_undecided_guard;
+    lookup_saw_undecided_guard = false;
+    deferred_reification_t* r = lookup_union_members(opt, from, type, name,
+      false, allow_private);
+    bool undecided = lookup_saw_undecided_guard;
+    lookup_saw_undecided_guard = outer_undecided || undecided;
+
+    if((r != NULL) && !undecided)
+      return r;
+
+    if(r != NULL)
+      deferred_reify_free(r);
+  }
+
+  bool outer = lookup_member_defaults;
+  lookup_member_defaults = true;
+  deferred_reification_t* r = lookup_union_members(opt, from, type, name,
+    errors, allow_private);
+  lookup_member_defaults = outer;
+  return r;
 }
 
 static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,

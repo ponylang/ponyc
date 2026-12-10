@@ -3646,6 +3646,172 @@ TEST_F(IftypeTest, LiteralOutsideTheBranchBoundAsAnAIsRejected)
   TEST_ERROR(src, "right side must be a subtype of left side");
 }
 
+// A call on a union takes the members' selected specializations when they
+// share a signature, and their default methods' otherwise. See
+// ponylang/ponyc#7494.
+
+TEST_F(IftypeTest, UnionWithDisagreeingSpecializationsTypesCallAsDefault)
+{
+  // Q1[U8] selects a U8 specialization and Q2[U8] a String one, so the call
+  // takes the defaults' (U8 | String).
+  const char* src =
+    "class Q1[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U8 iftype X <: U8 => 1\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "class Q2[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): String iftype X <: U8 => \"two\"\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let q: (Q1[U8] | Q2[U8]) = Q2[U8]\n"
+    "    let r: (U8 | String) = q.g()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, UnionWithAgreeingSpecializationsKeepsTheirType)
+{
+  const char* src =
+    "class C1[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U8 iftype X <: U8 => 1\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "class C2[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U8 iftype X <: U8 => 2\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: (C1[U8] | C2[U8]) = C2[U8]\n"
+    "    let r: U8 = c.g()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, UnionWithDisagreeingSpecializationsIsNotNarrowed)
+{
+  const char* src =
+    "class Q1[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U8 iftype X <: U8 => 1\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "class Q2[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): String iftype X <: U8 => \"two\"\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let q: (Q1[U8] | Q2[U8]) = Q2[U8]\n"
+    "    let r: U8 = q.g()\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, UnionWithMembersReorderedIsNotNarrowed)
+{
+  const char* src =
+    "class Q1[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U8 iftype X <: U8 => 1\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "class Q2[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): String iftype X <: U8 => \"two\"\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let q: (Q2[U8] | Q1[U8]) = Q2[U8]\n"
+    "    let r: U8 = q.g()\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, CallAfterDisagreeingUnionKeepsItsSpecialization)
+{
+  // The union call takes the defaults; the call on Q1[U8] after it still
+  // takes Q1's U8 specialization.
+  const char* src =
+    "class Q1[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U8 iftype X <: U8 => 1\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "class Q2[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): String iftype X <: U8 => \"two\"\n"
+    "  fun g(): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let q: (Q1[U8] | Q2[U8]) = Q2[U8]\n"
+    "    let r: (U8 | String) = q.g()\n"
+    "    let n: U8 = Q1[U8].g()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, UnionWithUndecidedMemberTypesCallFromDefaults)
+{
+  // A[X]'s guard is undecided in Call, so the union takes every member's
+  // default, and those don't share a signature. Taking B[U8]'s U16
+  // specialization instead would let Call[U8] run A's U8 specialization and
+  // B's U16 one behind a signature neither shares.
+  const char* src =
+    "class A[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U8 iftype X <: U8 => 1\n"
+    "  fun g(): (U8 | U16) => U8(0)\n"
+
+    "class B[Y: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(): U16 iftype Y <: U8 => 2\n"
+    "  fun g(): (U16 | String) => \"b\"\n"
+
+    "primitive Call[X: Any val]\n"
+    "  fun apply(u: (A[X] | B[U8])): (U8 | U16) => u.g()\n";
+
+  TEST_ERROR(src, "a member of the union type has an incompatible method "
+    "signature");
+}
+
+TEST_F(IftypeTest, DefaultArgumentInUnionMemberKeepsItsSpecialization)
+{
+  // Checking Q1's default argument during the union lookup must not take the
+  // default method for the call in it, whatever order the types come in.
+  const char* src =
+    "class Box[T: Any val]\n"
+    "  new create() => None\n"
+    "  fun h(): U8 iftype T <: U8 => 1\n"
+    "  fun h(): (U8 | String) => \"s\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let q: (Q1[U8] | Q2[U8]) = Q2[U8]\n"
+    "    let r: (U8 | String) = q.g()\n"
+
+    "class Q1[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(y: U8 = 5): U8 iftype X <: U8 => y\n"
+    "  fun g(y: U8 = Box[U8].h()): (U8 | String) => y\n"
+
+    "class Q2[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun g(y: U8 = 6): String iftype X <: U8 => \"two\"\n"
+    "  fun g(y: U8 = 7): (U8 | String) => y\n";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(IftypeTest, NestedTupleSubjectIsAnError)
 {
   const char* src =
