@@ -363,7 +363,8 @@ ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)
   // A recursive alias then isn't unfolded inside its own unfold. `!` after
   // `^` has no single modifier, so that case unfolds.
   bool param = (ast_id(type) == TK_TYPEPARAMREF) &&
-    ((type_cap(type) == TK_BOX) || (type_cap(type) == TK_TAG));
+    ((type_cap(type) == TK_BOX) || (type_cap(type) == TK_TAG) ||
+      typealias_keeps_written_modifiers());
   bool bare_ref = (ast_id(type) == TK_TYPEALIASREF) &&
     (ast_id(ast_childidx(type, 2)) == TK_NONE);
 
