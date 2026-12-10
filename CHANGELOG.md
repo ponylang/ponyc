@@ -234,6 +234,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix misleading errors for an `iftype` subject that isn't a type parameter ([PR #7469](https://github.com/ponylang/ponyc/pull/7469))
 - Fix runtime functions not inlining into Pony programs on OpenBSD ([PR #7478](https://github.com/ponylang/ponyc/pull/7478))
 - Apply `!` and `^` on a tuple type alias to each element ([PR #7472](https://github.com/ponylang/ponyc/pull/7472))
+- Fix type aliases on either side of a viewpoint arrow ([PR #7483](https://github.com/ponylang/ponyc/pull/7483))
 
 ### Added
 
