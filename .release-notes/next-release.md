@@ -3892,3 +3892,7 @@ The subject of an `iftype` condition or method guard must be a type parameter or
 
 Now ponyc reports each of these at the subject: "the subtype in an iftype condition must be a type parameter or a tuple of type parameters", or the same with "guard" for a method guard. A repeated type parameter gets "the subtype in an iftype condition names the type parameter 'A' more than once", or the same with "guard" for a method guard. Any subject in an `or` guard that isn't a single type parameter gets "the subtype in each branch of an iftype 'or' guard must be a single type parameter".
 
+## Fix runtime functions not inlining into Pony programs on OpenBSD
+
+ponyc merges the runtime into each program so that it can inline runtime functions, such as object allocation and the garbage collector's poll, into your code. On OpenBSD, runtime functions were not inlined into your code, so programs made a function call each time they allocated an object or polled the garbage collector. Runtime functions now inline into Pony code on OpenBSD as they do on other platforms.
+
