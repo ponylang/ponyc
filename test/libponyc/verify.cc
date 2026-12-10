@@ -8041,10 +8041,11 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideValNotShadowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideVsWrittenCap)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideVsWrittenCapNotShadowed)
 {
-  // Id[A] val and A val record the capability differently, so the
-  // comparison doesn't treat the guards as the same.
+  // Id[A] val and A val record the capability differently, so the comparison
+  // doesn't treat the guards as the same. That is conservative: it accepts a
+  // specialization that a complete comparison would find unreachable.
   const char* src =
     "type Id[X] is X\n"
 

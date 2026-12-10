@@ -724,6 +724,81 @@ TEST_F(RecursiveTypeAliasTest, LongEphemeralAliasChainWithCapabilityCompiles)
 }
 
 
+static std::string generic_modifying_chain(size_t chain_len, const char* mod)
+{
+  std::string src;
+  src.reserve(chain_len * 32);
+  for(size_t i = 0; i < chain_len - 1; i++)
+  {
+    src += "type A";
+    src += std::to_string(i);
+    src += "[X] is A";
+    src += std::to_string(i + 1);
+    src += "[X]";
+    src += mod;
+    src += "\n";
+  }
+  src += "type A";
+  src += std::to_string(chain_len - 1);
+  src += "[X] is X\n";
+  return src;
+}
+
+TEST_F(RecursiveTypeAliasTest, LongGenericAliasedChainCompiles)
+{
+  // Each link is a modifying alias. Reification follows the chain to its
+  // type argument without recursing once per link.
+  std::string src = generic_modifying_chain(20000, "!");
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: A0[U64] = U64(5)\n"
+    "    None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecursiveTypeAliasTest, LongGenericCappedChainCompiles)
+{
+  std::string src = generic_modifying_chain(20000, " val");
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: A0[U64] = U64(5)\n"
+    "    None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecursiveTypeAliasTest, NestedModifyingAliasesCompileInBoundedTime)
+{
+  // Mk[X] is M(k-1)[M(k-1)[X]!], so expanding each level expands the level
+  // below twice. Each distinct reference is expanded once.
+  const size_t depth = 20;
+  std::string src = "type M0[X] is X!\n";
+  for(size_t k = 1; k <= depth; k++)
+  {
+    std::string prev = "M" + std::to_string(k - 1);
+    src += "type M" + std::to_string(k) + "[X] is " + prev + "[" + prev +
+      "[X]!]\n";
+  }
+  src +=
+    "type L[X] is (None | X | Array[L[M" + std::to_string(depth) +
+    "[X]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = U8(1)\n"
+    "    None";
+
+  auto start = std::chrono::steady_clock::now();
+  TEST_COMPILE(src.c_str());
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, 60) << "compiling took " << seconds << "s";
+}
+
+
 TEST_F(RecursiveTypeAliasTest, DenseForwardDagInSccCompilesInBoundedTime)
 {
   // Regression test for exponential-time DFS in the legality pass'
@@ -1523,6 +1598,35 @@ TEST_F(RecursiveTypeAliasTest, AliasedRenamingReferenceIsAPlainEdge)
     "    None";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(RecursiveTypeAliasTest, ModifyingAliasArgumentReachesTheSameType)
+{
+  // L[ValOf[U8]] is L[U8 val], which is L[U8]: the recursion reaches the type
+  // it started from.
+  TEST_COMPILE(
+    "type ValOf[X: Any val] is X val\n"
+    "type B[X] is ValOf[X]!\n"
+    "type L[X: Any val] is (None | X | Array[L[ValOf[X]]])\n"
+    "type M[X: Any val] is (None | X | Array[M[B[X]^]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    match l\n"
+    "    | let a: Array[L[U8]] => a.push(U8(1))\n"
+    "    end\n"
+    "    let m: M[U8] = Array[M[U8]]\n"
+    "    None");
+}
+
+TEST_F(RecursiveTypeAliasTest, ModifyingAliasCycleIsAnError)
+{
+  // A and B stand for each other through capabilities and modifiers: an
+  // alias-only cycle.
+  TEST_ERROR(
+    "type A[X] is B[X] val\n"
+    "type B[X] is A[X]!\n"
+    MAIN_SRC);
 }
 
 TEST_F(RecursiveTypeAliasTest, ModifyingAliasIsAPlainEdge)
