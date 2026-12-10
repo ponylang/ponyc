@@ -81,132 +81,177 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
   }
 }
 
-static bool is_method_typeparam(const char* name, ast_t* method_typeparams)
+typedef enum
 {
-  ast_t* tp = ast_child(method_typeparams);
+  GUARD_FALSE,
+  GUARD_TRUE,
+  GUARD_UNDECIDED
+} guard_result_t;
 
-  while(tp != NULL)
+// Whether a reified guard type has a part that is known only at full
+// instantiation: a type parameter, including one of the method's own or one
+// in a type alias's type arguments, or `this` from a type argument.
+static bool guard_type_open(ast_t* type)
+{
+  switch(ast_id(type))
   {
-    if(ast_name(ast_child(tp)) == name)
+    case TK_TYPEPARAMREF:
+    case TK_THISTYPE:
       return true;
-    tp = ast_sibling(tp);
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(guard_type_open(child))
+      return true;
   }
 
   return false;
 }
 
-static bool guard_references_method_typeparams(ast_t* guard,
-  ast_t* method_typeparams)
+// Whether a test against a type with no members, such as `Any val`, is
+// decided by the subject's own capability alone. That capability is fixed
+// when the subject is a nominal type with a single capability, whatever type
+// parameters its type arguments name.
+static bool cap_decides_guard(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
-  switch(ast_id(guard))
+  if(ast_id(sub) == TK_TYPEALIASREF)
   {
-    case TK_IFTYPEGUARD:
-    {
-      ast_t* subtype = ast_child(guard);
+    ast_t* unfolded = typealias_unfold(sub);
 
-      if(ast_id(subtype) == TK_TYPEPARAMREF)
-      {
-        ast_t* def = (ast_t*)ast_data(subtype);
-        const char* name = ast_name(ast_child(def));
-        return is_method_typeparam(name, method_typeparams);
-      }
-
-      if(ast_id(subtype) == TK_NOMINAL)
-      {
-        const char* name = ast_name(ast_childidx(subtype, 1));
-        return is_method_typeparam(name, method_typeparams);
-      }
-
-      if(ast_id(subtype) == TK_TUPLETYPE)
-      {
-        ast_t* elem = ast_child(subtype);
-        while(elem != NULL)
-        {
-          if(ast_id(elem) == TK_TYPEPARAMREF)
-          {
-            ast_t* def = (ast_t*)ast_data(elem);
-            const char* name = ast_name(ast_child(def));
-            if(is_method_typeparam(name, method_typeparams))
-              return true;
-          }
-          else if(ast_id(elem) == TK_NOMINAL)
-          {
-            const char* name = ast_name(ast_childidx(elem, 1));
-            if(is_method_typeparam(name, method_typeparams))
-              return true;
-          }
-          elem = ast_sibling(elem);
-        }
-      }
-
+    if(unfolded == NULL)
       return false;
-    }
 
-    case TK_IFTYPEGUARD_AND:
-    case TK_IFTYPEGUARD_OR:
-    {
-      ast_t* child = ast_child(guard);
-      while(child != NULL)
-      {
-        if(guard_references_method_typeparams(child, method_typeparams))
-          return true;
-        child = ast_sibling(child);
-      }
-      return false;
-    }
+    bool decides = cap_decides_guard(unfolded, super, opt);
+
+    if(unfolded != sub)
+      ast_free_unattached(unfolded);
+
+    return decides;
+  }
+
+  if(ast_id(sub) != TK_NOMINAL)
+    return false;
+
+  switch(ast_id(ast_childidx(sub, 3)))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      break;
 
     default:
-      pony_assert(0);
       return false;
   }
+
+  return is_top_type(super, true, opt);
 }
 
-static bool lookup_evaluate_guard(deferred_reification_t* fun, ast_t* guard,
-  pass_opt_t* opt)
+// Whether a guard type as written mentions `this`.
+static bool guard_type_open_this(ast_t* type)
+{
+  if(ast_id(type) == TK_THISTYPE)
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(guard_type_open_this(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Evaluate a guard before full instantiation: a test whose types are still
+// open is undecided, and `and` and `or` combine results with three-valued
+// logic.
+static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
+  ast_t* guard, pass_opt_t* opt)
 {
   switch(ast_id(guard))
   {
     case TK_IFTYPEGUARD:
     {
       AST_GET_CHILDREN(guard, subtype, supertype);
+
+      // Reification replaces `this` with the receiver's static type, so look
+      // for it before. A guard's subject can't mention `this`.
+      if(guard_type_open_this(supertype))
+        return GUARD_UNDECIDED;
+
       ast_t* r_sub = deferred_reify(fun, subtype, opt);
       ast_t* r_super = deferred_reify(fun, supertype, opt);
-      bool matches = is_subtype_constraint(r_sub, r_super, NULL, opt);
+      guard_result_t result;
+
+      if(guard_type_open(r_super) ||
+        (guard_type_open(r_sub) && !cap_decides_guard(r_sub, r_super, opt)))
+        result = GUARD_UNDECIDED;
+      else if(is_subtype_constraint(r_sub, r_super, NULL, opt))
+        result = GUARD_TRUE;
+      else
+        result = GUARD_FALSE;
+
       ast_free_unattached(r_sub);
       ast_free_unattached(r_super);
-      return matches;
+      return result;
     }
 
     case TK_IFTYPEGUARD_AND:
     {
-      ast_t* child = ast_child(guard);
-      while(child != NULL)
+      guard_result_t result = GUARD_TRUE;
+
+      for(ast_t* child = ast_child(guard); child != NULL;
+        child = ast_sibling(child))
       {
-        if(!lookup_evaluate_guard(fun, child, opt))
-          return false;
-        child = ast_sibling(child);
+        guard_result_t r = lookup_evaluate_guard(fun, child, opt);
+
+        if(r == GUARD_FALSE)
+          return GUARD_FALSE;
+
+        if(r == GUARD_UNDECIDED)
+          result = GUARD_UNDECIDED;
       }
-      return true;
+
+      return result;
     }
 
     case TK_IFTYPEGUARD_OR:
     {
-      ast_t* child = ast_child(guard);
-      while(child != NULL)
+      guard_result_t result = GUARD_FALSE;
+
+      for(ast_t* child = ast_child(guard); child != NULL;
+        child = ast_sibling(child))
       {
-        if(lookup_evaluate_guard(fun, child, opt))
-          return true;
-        child = ast_sibling(child);
+        guard_result_t r = lookup_evaluate_guard(fun, child, opt);
+
+        if(r == GUARD_TRUE)
+          return GUARD_TRUE;
+
+        if(r == GUARD_UNDECIDED)
+          result = GUARD_UNDECIDED;
       }
-      return false;
+
+      return result;
     }
 
     default:
       pony_assert(0);
-      return false;
+      return GUARD_FALSE;
   }
 }
 
+// The specialization a call selects, if every guard before it is false and
+// its own guard is true before full instantiation. NULL when the default
+// method is selected or a guard is undecided: an undecided specialization can
+// run, so the call takes the default method's signature, which every
+// specialization's signature satisfies.
 static ast_t* lookup_select_specialization(ast_t* default_method,
   ast_t* typeparams, ast_t* typeargs, ast_t* thistype, pass_opt_t* opt)
 {
@@ -215,47 +260,24 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
   if((parent == NULL) || (ast_id(parent) != TK_METHODGROUP))
     return NULL;
 
-  // Only evaluate guards when all type arguments are concrete.
-  // When any type argument is still a type parameter reference, the guard
-  // cannot be resolved — defer to codegen (reach.c) where concrete types
-  // are known.
-  ast_t* targ = ast_child(typeargs);
-  while(targ != NULL)
-  {
-    if(ast_id(targ) == TK_TYPEPARAMREF)
-      return NULL;
-    targ = ast_sibling(targ);
-  }
-
   deferred_reification_t* temp = deferred_reify_new(default_method,
     typeparams, typeargs, thistype);
-  ast_t* spec = ast_sibling(default_method);
   ast_t* result = NULL;
 
-  while(spec != NULL)
+  for(ast_t* spec = ast_sibling(default_method); spec != NULL;
+    spec = ast_sibling(spec))
   {
     ast_t* guard = ast_childidx(spec, 5);
-    ast_t* spec_typeparams = ast_childidx(spec, 2);
+    guard_result_t r = lookup_evaluate_guard(temp, guard, opt);
 
-    // When the guard references a method-level type parameter, it cannot
-    // be evaluated here — the concrete method type arguments are only known
-    // at the call site (reachability pass). Skip this specialization and
-    // let reach.c handle it. Check the specialization's own type parameters,
-    // not the default's, because they may use different names.
-    if((ast_id(spec_typeparams) != TK_NONE) &&
-      guard_references_method_typeparams(guard, spec_typeparams))
-    {
-      spec = ast_sibling(spec);
-      continue;
-    }
+    if(r == GUARD_UNDECIDED)
+      break;
 
-    if(lookup_evaluate_guard(temp, guard, opt))
+    if(r == GUARD_TRUE)
     {
       result = spec;
       break;
     }
-
-    spec = ast_sibling(spec);
   }
 
   deferred_reify_free(temp);

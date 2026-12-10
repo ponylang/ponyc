@@ -3678,3 +3678,306 @@ TEST_F(IftypeTest, NestedTupleGuardSubjectIsAnError)
   TEST_ERROR(src, "the subtype in an iftype guard must be a type "
     "parameter or a tuple of type parameters");
 }
+
+// A call is typed by the specialization lookup selects before full
+// instantiation. A guard that still names a type parameter, or that mentions
+// `this`, is undecided, and the call then takes the default method's
+// signature. See ponylang/ponyc#7495.
+
+TEST_F(IftypeTest, GuardOnMethodTypeParameterTypesCallAsDefault)
+{
+  // For C[U8].f[U8](), the `M <: U8` specialization runs, so the call can
+  // return a String even though C[U8] passes the later `A <: U8` guard.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): String iftype M <: U8 => \"first\"\n"
+    "  fun f[M: Any val](): U8 iftype A <: U8 => 2\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[U8].f[U8]()\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, GuardOnTypeArgumentNamingTypeParameterTypesCallAsDefault)
+{
+  // For T = U8, C[Array[T] val]'s first guard holds, so the call can return
+  // a String.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): String iftype A <: Array[U8] val => \"first\"\n"
+    "  fun f(): U8 iftype A <: Any val => 2\n"
+    "  fun f(): (U8 | String) => 0\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[Array[T] val]): U8 =>\n"
+    "    c.f()\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, GuardOnAliasNamingTypeParameterTypesCallAsDefault)
+{
+  const char* src =
+    "type Boxed[X] is Array[X] val\n"
+
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): String iftype A <: Array[U8] val => \"first\"\n"
+    "  fun f(): U8 iftype A <: Any val => 2\n"
+    "  fun f(): (U8 | String) => 0\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[Boxed[T]]): U8 =>\n"
+    "    c.f()\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, ClosedGuardBeforeUndecidedGuardTypesCall)
+{
+  // C[U8]'s first guard holds, so the later guard on M doesn't matter.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): U8 iftype A <: U8 => 1\n"
+    "  fun f[M: Any val](): String iftype M <: U8 => \"m\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[U8].f[U16]()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, FalseClosedGuardBeforeUndecidedGuardTypesCallAsDefault)
+{
+  // C[U16]'s first guard is false, and the next one is undecided.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): U8 iftype A <: U8 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 2\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[U16].f[U8]()\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, UndecidedAndClauseMakesGuardUndecided)
+{
+  // `A <: U8` holds for C[U8], but the `M <: U8` clause is undecided.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): U8 iftype A <: U8 and M <: U8 => 1\n"
+    "  fun f[M: Any val](): (U8 | String) => \"d\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[U8].f[U16]()\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, OrGuardOnClosedTypeArgumentTypesCall)
+{
+  // Both branches of the `or` test A, which C[U16] closes, and one holds.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype A <: U8 or A <: U16 => 1\n"
+    "  fun f(): (U8 | String) => \"d\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[U16].f()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, AndGuardWithFalseClosedClauseIsFalse)
+{
+  // `A <: U16` is false for C[U8], so the `and` is false whatever M is, and
+  // the next specialization is selected.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[M: Any val](): String iftype A <: U16 and M <: U8 => \"s\"\n"
+    "  fun f[M: Any val](): U8 iftype A <: U8 => 1\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = C[U8].f[U8]()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, OrGuardWithTrueClosedBranchIsTrue)
+{
+  // For C[U8, T], `A <: U8` holds whatever T is, so the `or` holds.
+  const char* src =
+    "class C[A: Any val, B: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype A <: Array[B] val or A <: U8 => 1\n"
+    "  fun f(): (U8 | String) => \"d\"\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[U8, T]): U8 =>\n"
+    "    c.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U16](C[U8, U16])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, ClosedGuardDecidesWithOtherTypeArgumentOpen)
+{
+  // C's guard tests only A, which C[U8, T] closes.
+  const char* src =
+    "class C[A: Any val, B: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "  fun f(): (U8 | String) => \"d\"\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[U8, T]): U8 =>\n"
+    "    c.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U16](C[U8, U16])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, GuardOnThisTypesCallAsDefault)
+{
+  // For an iso receiver, `this->Foo ref` is Foo iso when the call is typed,
+  // but a `fun box` call dispatches as ref, where the first guard holds.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any box]\n"
+    "class C[A: Any ref]\n"
+    "  new iso create() => None\n"
+    "  fun box get(): String iftype A <: Cell[this->Foo ref] ref => \"s\"\n"
+    "  fun box get(): U8 iftype A <: Any ref => 2\n"
+    "  fun box get(): (U8 | String) => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[Cell[Foo ref] ref] iso = C[Cell[Foo ref] ref]\n"
+    "    let x: U8 = c.get()\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, CapabilityOnlyGuardDecidesWithOpenTypeArgument)
+{
+  // `A <: Any val` tests only A's capability, and C[Array[T] val] fixes it
+  // as val whatever T is.
+  const char* src =
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype A <: Any val => 1\n"
+    "  fun f(): (U8 | String) => \"d\"\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[Array[T] val]): U8 =>\n"
+    "    c.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U16](C[Array[U16] val])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, OrGuardWithFalseAndUndecidedBranchesIsUndecided)
+{
+  // For C[U8, T], `A <: U16` is false but `A <: Array[B] val` is undecided,
+  // so the `or` is undecided.
+  const char* src =
+    "class C[A: Any val, B: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): String iftype A <: Array[B] val or A <: U16 => \"s\"\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "  fun f(): (U8 | String) => 0\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[U8, T]): U8 =>\n"
+    "    c.f()\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, GuardWithOpenSupertypeTypesCallAsDefault)
+{
+  // For C[Array[U8] val, T], `A <: Array[B] val` holds when T is U8.
+  const char* src =
+    "class C[A: Any val, B: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): String iftype A <: Array[B] val => \"first\"\n"
+    "  fun f(): U8 iftype A <: Any val => 2\n"
+    "  fun f(): (U8 | String) => 0\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[Array[U8] val, T]): U8 =>\n"
+    "    c.f()\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, CapabilityOnlyGuardDecidesFalseWithOpenTypeArgument)
+{
+  // Array[T] val is never ref, so the first guard is false and the second
+  // holds whatever T is.
+  const char* src =
+    "class C[A: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f(): String iftype A <: Any ref => \"ref\"\n"
+    "  fun f(): U8 iftype A <: Any val => 1\n"
+    "  fun f(): (U8 | String) => 0\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[Array[T] val]): U8 =>\n"
+    "    c.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U16](C[Array[U16] val])\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, CapabilityOnlyGuardDecidesThroughAlias)
+{
+  const char* src =
+    "type Boxed[X] is Array[X] val\n"
+
+    "class C[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 iftype A <: Any val => 1\n"
+    "  fun f(): (U8 | String) => \"d\"\n"
+
+    "primitive G[T: Any val]\n"
+    "  fun apply(c: C[Boxed[T]]): U8 =>\n"
+    "    c.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U16](C[Boxed[U16]])\n";
+
+  TEST_COMPILE(src);
+}
