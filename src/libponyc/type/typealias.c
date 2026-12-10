@@ -863,12 +863,28 @@ ast_t* typealias_unrename(ast_t* typealiasref)
 
   // An unmodified reference to a renaming stands for its type argument, as
   // is. Any other stands for its expansion: the type argument with the
-  // capability or `^`/`!` applied.
+  // capability or `^`/`!` applied. One step of the unfold gives it, and a
+  // type argument that is an alias reference stays one.
   if(unmodified(typealiasref) &&
     (typealias_renamed_param((ast_t*)ast_data(typealiasref)) != SIZE_MAX))
     return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
 
-  return typealias_unfold(typealiasref);
+  token_id kept;
+  ast_t* r_type = unfold_one(typealiasref, &kept);
+  token_id mods[2] = {kept, bare_modifier(typealiasref)};
+
+  for(size_t i = 0; (i < 2) && (r_type != NULL); i++)
+  {
+    ast_t* modified = apply_modifier(r_type, mods[i], NULL);
+
+    if(modified != r_type)
+    {
+      ast_free_unattached(r_type);
+      r_type = modified;
+    }
+  }
+
+  return r_type;
 }
 
 typedef struct alias_memo_entry_t
