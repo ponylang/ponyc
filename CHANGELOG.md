@@ -232,6 +232,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix exponential compile time for a type parameter constrained by a nested generic type alias ([PR #7458](https://github.com/ponylang/ponyc/pull/7458))
 - Fix a crash when a `try ... then` without `else` is used as a value ([PR #7461](https://github.com/ponylang/ponyc/pull/7461))
 - Fix misleading errors for an `iftype` subject that isn't a type parameter ([PR #7469](https://github.com/ponylang/ponyc/pull/7469))
+- Fix runtime functions not inlining into Pony programs on OpenBSD ([PR #7478](https://github.com/ponylang/ponyc/pull/7478))
 
 ### Added
 
