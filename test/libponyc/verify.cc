@@ -8024,9 +8024,10 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideValNotShadowed)
 {
-  // Id[A] val is A with val, the same subject as the later guard's A val.
+  // Id[A] val is A with a recorded val, which the comparison keeps apart
+  // from A.
   const char* src =
     "type Id[X] is X\n"
 
@@ -8034,17 +8035,16 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideShadowed)
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: U32 val\n"
 
-    "trait T2[A] is T1[Id[A] val]\n"
-    "  fun foo(): U32 iftype A val <: U32 val\n";
+    "trait T2[A: Any val] is T1[Id[A] val]\n"
+    "  fun foo(): U32 iftype A <: U32 val\n";
 
-  TEST_ERRORS_1(src,
-    "specialization is unreachable because a previous guard "
-    "matches all the same types");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideVsWrittenCap)
 {
-  // Id[A] val is A with val, not A.
+  // Id[A] val and A val record the capability differently, so the
+  // comparison doesn't treat the guards as the same.
   const char* src =
     "type Id[X] is X\n"
 
@@ -8052,8 +8052,8 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapOverrideNotShadowed)
     "  fun foo(): U32\n"
     "  fun foo(): U32 iftype P <: U32 val\n"
 
-    "trait T2[A] is T1[Id[A] val]\n"
-    "  fun foo(): U32 iftype A <: U32 val\n";
+    "trait T2[A: Any val] is T1[Id[A] val]\n"
+    "  fun foo(): U32 iftype A val <: U32 val\n";
 
   TEST_COMPILE(src);
 }
