@@ -1890,18 +1890,21 @@ TEST_F(RecursiveTypeAliasTest, UnionMembersThroughOneAliasStayDistinct)
 TEST_F(RecursiveTypeAliasTest, CapabilityOnModifyingAliasKeepsItsAliasing)
 {
   // RA[A] iso is Id[A] iso!: the iso replaces ref, and the ! stays. With
-  // A = String val, get() returns a String iso!, which can't be appended to.
+  // A = Foo val, get() returns a Foo iso!, which can't call a ref method.
   const char* src =
     "type Id[X] is X\n"
     "type RA[X] is Id[X] ref!\n"
-    "class K[A: String #any]\n"
+    "class Foo\n"
+    "  var x: U8 = 0\n"
+    "  fun ref set() => x = 1\n"
+    "class K[A: Foo #any]\n"
     "  var _a: A\n"
     "  new create(a: A) => _a = consume a\n"
     "  fun ref get(): RA[A] iso => _a\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let s: String val = \"hello\"\n"
-    "    K[String val](s).get().append(\" world\")";
+    "    let f: Foo val = Foo\n"
+    "    K[Foo val](f).get().set()";
 
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
 }
