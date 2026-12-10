@@ -205,9 +205,11 @@ uint64_t ponyint_sched_reask_interval(uint64_t suspend_threshold);
 // Picks the scheduler to send SCHED_ACTIVATE, or returns -1. Each map is
 // `words` 64-bit words, one bit per scheduler; only schedulers at or above
 // `min_index`, other than `self`, are candidates. When `min_index` is 0,
-// scheduler 0 counts as blocked while `asio_noisy` is set and is left out
-// while it is clear. A blocked scheduler not
-// marked in `poked` comes first, lowest index first. Otherwise, if
+// scheduler 0 is left out while `asio_noisy` is clear, and while it is set
+// counts as blocked at each step below, but only when no other scheduler
+// is a candidate at that step; once asked it stays marked until it
+// unblocks. A blocked scheduler not marked in `poked` comes first, lowest
+// index first. Otherwise, if
 // `allow_reask` is set, a blocked, marked scheduler is picked again, the
 // first at or after `reask->cursor` and wrapping, when
 // `reask->skip_interval` is set or at least `interval` has passed since

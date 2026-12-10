@@ -812,12 +812,12 @@ static pony_actor_t* passive_wait(scheduler_t* sched)
     // this thread pauses.
     ponyint_pool_suspend_flush();
 
-    // Each time this thread has paused SCHED_TICK_MAX_NS in total since it
-    // last started looking for work, give up its freed memory: cached
-    // blocks flushed, foreign ones sent home, own dirty pages decommitted,
-    // the oversized stash unmapped. Gate on paused time, not on tick_ns: the tick restarts
-    // at its minimum on each entry to passive, so a thread woken often would
-    // never reach the cap.
+    // Each time this thread has paused SCHED_TICK_MAX_NS in total since it last
+    // started looking for work, give up its freed memory: cached blocks
+    // flushed, foreign ones sent home, own dirty pages decommitted, the
+    // oversized stash unmapped. Gate on paused time, not on tick_ns: the tick
+    // restarts at its minimum on each entry to passive, so a thread woken often
+    // would never reach the cap.
     if((sched->idle_ns - sched->idle_returned_ns) >= SCHED_TICK_MAX_NS)
     {
       ponyint_pool_return_idle();
@@ -1156,7 +1156,10 @@ int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
 {
   // Scheduler 0 goes passive only while ASIO is noisy, and then without a
   // SCHED_BLOCK, so it never shows in the blocked map while it can be
-  // passive. While this thread sees ASIO noisy, treat it as blocked; while
+  // passive. While this thread sees ASIO noisy, it is a fallback, asked
+  // only when no blocked thread is a candidate: it never unblocks while
+  // ASIO is noisy, so once asked it stays marked, and as a regular
+  // candidate it would take re-ask turns even while it is active. While
   // ASIO is quiet, it keeps stealing, so leave it out.
   uint64_t zero = 0;
 
@@ -1168,8 +1171,10 @@ int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
       min_index = 1;
   }
 
-  int32_t target = pick_unmarked(blocked, poked, words, self, min_index,
-    zero);
+  int32_t target = pick_unmarked(blocked, poked, words, self, min_index, 0);
+
+  if((target < 0) && (zero != 0))
+    target = pick_unmarked(blocked, poked, words, self, min_index, zero);
 
   if(target >= 0)
   {
@@ -1181,8 +1186,12 @@ int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
   if(!allow_reask)
     return -1;
 
-  target = pick_reask(blocked, poked, words, self, min_index, zero,
+  target = pick_reask(blocked, poked, words, self, min_index, 0,
     reask->cursor);
+
+  if((target < 0) && (zero != 0))
+    target = pick_reask(blocked, poked, words, self, min_index, zero,
+      reask->cursor);
 
   if(target < 0)
     return -1;

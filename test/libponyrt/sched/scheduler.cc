@@ -284,7 +284,9 @@ TEST_F(SchedPickActivationTest, MatchesAPerIndexOracle)
     a.words = 1 + (rng() % 3);
     uint32_t count = (uint32_t)(a.words * 64);
     a.self = (uint32_t)(rng() % count);
-    a.min_index = (uint32_t)(rng() % (count + 1));
+    // A quarter of the rounds have no minimum, so the scheduler 0 rules come
+    // up often.
+    a.min_index = ((rng() % 4) == 0) ? 0 : (uint32_t)(rng() % (count + 1));
     a.reask.cursor = (uint32_t)(rng() % (count + 1));
 
     // Half the rounds mark every blocked scheduler, so the re-ask path and
@@ -305,38 +307,57 @@ TEST_F(SchedPickActivationTest, MatchesAPerIndexOracle)
     a.allow_reask = (rng() % 4) != 0;
     a.asio_noisy = (rng() % 2) == 0;
 
-    // With no minimum, scheduler 0 counts as blocked while ASIO is noisy
-    // and is left out while it is quiet.
-    auto blocked = [&](uint32_t i)
-    {
-      if((i == 0) && (a.min_index == 0))
-        return a.asio_noisy;
+    // With no minimum, scheduler 0 is left out while ASIO is quiet. While
+    // ASIO is noisy it is a candidate like any other when its blocked bit
+    // is set, and otherwise a fallback when no other scheduler is a
+    // candidate at that step.
+    bool zero_rule = a.min_index == 0;
 
-      return has(a.blocked, i);
-    };
-
-    auto candidate = [&](uint32_t i)
+    auto candidate = [&](uint32_t i, bool fallback)
     {
-      return (i != a.self) && (i >= a.min_index) && blocked(i);
+      if((i == a.self) || (i < a.min_index))
+        return false;
+
+      if((i == 0) && zero_rule)
+      {
+        if(!a.asio_noisy)
+          return false;
+
+        return fallback || has(a.blocked, 0);
+      }
+
+      return !fallback && has(a.blocked, i);
     };
 
     int32_t expected = -1;
+    bool reask_due = due && a.allow_reask;
 
-    for(uint32_t i = 0; (i < count) && (expected < 0); i++)
+    for(int fallback = 0; (fallback < 2) && (expected < 0); fallback++)
     {
-      if(candidate(i) && !has(a.poked, i))
-        expected = (int32_t)i;
-    }
-
-    if((expected < 0) && due && a.allow_reask)
-    {
-      for(uint32_t k = 0; (k < count) && (expected < 0); k++)
+      for(uint32_t i = 0; (i < count) && (expected < 0); i++)
       {
-        uint32_t i = (a.reask.cursor + k) % count;
-
-        if(candidate(i) && has(a.poked, i))
+        if(candidate(i, fallback != 0) && !has(a.poked, i))
           expected = (int32_t)i;
       }
+    }
+
+    if((expected < 0) && a.allow_reask)
+    {
+      int32_t reask_pick = -1;
+
+      for(int fallback = 0; (fallback < 2) && (reask_pick < 0); fallback++)
+      {
+        for(uint32_t k = 0; (k < count) && (reask_pick < 0); k++)
+        {
+          uint32_t i = (a.reask.cursor + k) % count;
+
+          if(candidate(i, fallback != 0) && has(a.poked, i))
+            reask_pick = (int32_t)i;
+        }
+      }
+
+      if(reask_due)
+        expected = reask_pick;
     }
 
     ASSERT_EQ(expected, a.pick()) << "round " << round;
@@ -415,6 +436,23 @@ TEST_F(SchedPickActivationTest, ZeroIsACandidateWhileAsioIsNoisy)
   a.mark(0);
   fake_now = interval;
   ASSERT_EQ(0, a.pick());
+}
+
+/** While ASIO is noisy, scheduler 0 is only a fallback: a blocked
+ * scheduler, unmarked or due for a re-ask, comes first.
+ */
+TEST_F(SchedPickActivationTest, BlockedSchedulerComesBeforeZero)
+{
+  Asker a;
+  a.self = 3;
+  a.asio_noisy = true;
+  a.block(5);
+  ASSERT_EQ(5, a.pick());
+
+  a.mark(5);
+  a.mark(0);
+  fake_now = interval;
+  ASSERT_EQ(5, a.pick());
 }
 
 /** While ASIO is quiet, scheduler 0 keeps stealing and is never asked, even
