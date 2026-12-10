@@ -854,6 +854,109 @@ ast_t* typealias_follow_renamings(ast_t* type, bool through_modified)
   return type;
 }
 
+// While an unrename takes a step of an alias's expansion, reification
+// doesn't replace the alias references it reaches: the unrename follows them
+// itself, without recursion. The results within the outermost unrename are
+// remembered, so a nested reference is expanded once.
+static __pony_thread_local size_t unrename_suppress;
+static __pony_thread_local size_t unrename_depth;
+static __pony_thread_local alias_memo_t* unrename_memo;
+static __pony_thread_local ast_t* unrename_results;
+
+bool typealias_renaming_suppressed(void)
+{
+  return unrename_suppress > 0;
+}
+
+static bool is_param_alias_ref(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEALIASREF) &&
+    (recorded_param_alias((ast_t*)ast_data(type)) != SIZE_MAX);
+}
+
+// Replace each reference to an alias that stands for one of its type
+// parameters in `*astp`, innermost first.
+static void unrename_within(ast_t** astp)
+{
+  ast_t* child = ast_child(*astp);
+
+  while(child != NULL)
+  {
+    ast_t* next = ast_sibling(child);
+    unrename_within(&child);
+    child = next;
+  }
+
+  if(is_param_alias_ref(*astp))
+  {
+    ast_t* r_type = typealias_unrename(*astp);
+
+    if(r_type != NULL)
+      ast_replace(astp, r_type);
+  }
+}
+
+static ast_t* unrename_expand(ast_t* typealiasref)
+{
+  // The expansion's head follows a chain of such references, one step at a
+  // time. The `^` and `!` of each step apply once the head is no longer one,
+  // innermost first, as typealias_unfold applies them.
+  size_t mod_cap = 8;
+  size_t mod_count = 0;
+  token_id* mods = (token_id*)ponyint_pool_alloc_size(
+    mod_cap * sizeof(token_id));
+
+  ast_t* r_type = NULL;
+  ast_t* cur = typealiasref;
+  unrename_suppress++;
+
+  while(true)
+  {
+    if(mod_count + 2 > mod_cap)
+    {
+      token_id* grown = (token_id*)ponyint_pool_alloc_size(
+        mod_cap * 2 * sizeof(token_id));
+      memcpy(grown, mods, mod_count * sizeof(token_id));
+      ponyint_pool_free_size(mod_cap * sizeof(token_id), mods);
+      mods = grown;
+      mod_cap *= 2;
+    }
+
+    token_id kept;
+    mods[mod_count++] = bare_modifier(cur);
+    ast_t* next = unfold_one(cur, &kept);
+    mods[mod_count++] = kept;
+
+    if(cur != typealiasref)
+      ast_free_unattached(cur);
+
+    cur = next;
+
+    if((cur == NULL) || !is_param_alias_ref(cur))
+      break;
+  }
+
+  unrename_suppress--;
+  r_type = cur;
+
+  if(r_type != NULL)
+    unrename_within(&r_type);
+
+  while((mod_count > 0) && (r_type != NULL))
+  {
+    ast_t* modified = apply_modifier(r_type, mods[--mod_count], NULL);
+
+    if(modified != r_type)
+    {
+      ast_free_unattached(r_type);
+      r_type = modified;
+    }
+  }
+
+  ponyint_pool_free_size(mod_cap * sizeof(token_id), mods);
+  return r_type;
+}
+
 ast_t* typealias_unrename(ast_t* typealiasref)
 {
   size_t k = typealias_ref_renames(typealiasref);
@@ -863,25 +966,43 @@ ast_t* typealias_unrename(ast_t* typealiasref)
 
   // An unmodified reference to a renaming stands for its type argument, as
   // is. Any other stands for its expansion: the type argument with the
-  // capability or `^`/`!` applied. One step of the unfold gives it, and a
-  // type argument that is an alias reference stays one.
+  // capability or `^`/`!` applied.
   if(unmodified(typealiasref) &&
     (typealias_renamed_param((ast_t*)ast_data(typealiasref)) != SIZE_MAX))
     return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
 
-  token_id kept;
-  ast_t* r_type = unfold_one(typealiasref, &kept);
-  token_id mods[2] = {kept, bare_modifier(typealiasref)};
-
-  for(size_t i = 0; (i < 2) && (r_type != NULL); i++)
+  if(unrename_depth == 0)
   {
-    ast_t* modified = apply_modifier(r_type, mods[i], NULL);
+    unrename_memo = alias_memo_create();
+    unrename_results = ast_blank(TK_NONE);
+  }
 
-    if(modified != r_type)
+  unrename_depth++;
+  const void* known;
+  ast_t* r_type;
+
+  if(alias_memo_get(unrename_memo, typealiasref, &known))
+  {
+    r_type = (known != NULL) ? ast_dup((ast_t*)known) : NULL;
+  } else {
+    r_type = unrename_expand(typealiasref);
+    ast_t* kept_copy = NULL;
+
+    if(r_type != NULL)
     {
-      ast_free_unattached(r_type);
-      r_type = modified;
+      kept_copy = ast_dup(r_type);
+      ast_append(unrename_results, kept_copy);
     }
+
+    alias_memo_put(unrename_memo, typealiasref, kept_copy);
+  }
+
+  if(--unrename_depth == 0)
+  {
+    alias_memo_free(unrename_memo);
+    ast_free(unrename_results);
+    unrename_memo = NULL;
+    unrename_results = NULL;
   }
 
   return r_type;

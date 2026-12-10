@@ -353,14 +353,17 @@ static bool isect_compatible(ast_t* isect, bool allow_ephemeral,
 
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)
 {
-  // On a type parameter, the result is what writing the modifier on it gives,
-  // whatever its constraint: a type argument for a constraint such as
-  // `Any box` can still be aliased to another capability. On an alias
-  // reference without a capability, a `^` or `!` applies to its expansion,
-  // as this does, so the result stays a reference, and a recursive alias
-  // isn't unfolded inside its own unfold. `!` after `^` is a reference only
-  // after the unfold.
-  bool param = ast_id(type) == TK_TYPEPARAMREF;
+  // A type parameter constrained by `box` or `tag` keeps the modifier as
+  // written. The compiler accepts a `trn` type argument for such a
+  // constraint (ponylang/ponyc#7421), which aliasing changes, so `!` can't
+  // be dropped there.
+  //
+  // An alias reference without a capability keeps the modifier too: a bare
+  // `^` or `!` on it applies to its expansion, which is what this computes.
+  // A recursive alias then isn't unfolded inside its own unfold. `!` after
+  // `^` has no single modifier, so that case unfolds.
+  bool param = (ast_id(type) == TK_TYPEPARAMREF) &&
+    ((type_cap(type) == TK_BOX) || (type_cap(type) == TK_TAG));
   bool bare_ref = (ast_id(type) == TK_TYPEALIASREF) &&
     (ast_id(ast_childidx(type, 2)) == TK_NONE);
 
