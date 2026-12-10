@@ -240,6 +240,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when a call is typed from an `iftype` specialization that doesn't run ([PR #7503](https://github.com/ponylang/ponyc/pull/7503))
 - Stop child processes from inheriting descriptors Pony opens ([PR #7462](https://github.com/ponylang/ponyc/pull/7462))
 - Fix a crash when a union receiver's members select different `iftype` specializations ([PR #7510](https://github.com/ponylang/ponyc/pull/7510))
+- Fix destructuring a union of tuples that goes through a type alias ([PR #7509](https://github.com/ponylang/ponyc/pull/7509))
 
 ### Added
 
