@@ -99,11 +99,20 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       // reference. As on a type parameter, the capability applies first, and
       // the kept modifier then applies to the result (apply_modifier). This
       // needs the type arguments in place, as a type argument would be.
-      ast_t* r_ref = reify(type, typeparams, typeargs, NULL, true);
-      type_set_start_cap(r_ref, tcap);
-      type_set_eph(r_ref, TK_NONE);
-      ast_t* unfolded = typealias_unfold(r_ref);
-      ast_free_unattached(r_ref);
+      ast_t* c_ref = ast_dup(type);
+      type_set_start_cap(c_ref, tcap);
+      type_set_eph(c_ref, TK_NONE);
+      ast_t* r_ref = reify(c_ref, typeparams, typeargs, NULL, true);
+      ast_free_unattached(c_ref);
+      ast_t* unfolded = r_ref;
+
+      // Reification expands a reference to an alias that stands for its type
+      // parameter.
+      if(ast_id(r_ref) == TK_TYPEALIASREF)
+      {
+        unfolded = typealias_unfold(r_ref);
+        ast_free_unattached(r_ref);
+      }
 
       if(unfolded == NULL)
       {
@@ -169,10 +178,12 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept)
 
     if((ast_id(body_cap) == TK_NONE) && (ast_id(body_eph) != TK_NONE))
     {
-      ast_t* r_ref = reify(alias_body, typeparams, typeargs, NULL, true);
+      ast_t* c_ref = ast_dup(alias_body);
       *kept = ast_id(body_eph);
-      type_set_start_cap(r_ref, ast_id(cap));
-      type_set_eph(r_ref, TK_NONE);
+      type_set_start_cap(c_ref, ast_id(cap));
+      type_set_eph(c_ref, TK_NONE);
+      ast_t* r_ref = reify(c_ref, typeparams, typeargs, NULL, true);
+      ast_free_unattached(c_ref);
       return r_ref;
     }
   }
