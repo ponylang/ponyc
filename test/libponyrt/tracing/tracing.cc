@@ -12,6 +12,7 @@
 
 #if defined(PLATFORM_IS_WINDOWS)
 #  include <io.h>
+#  include <process.h>
 #else
 #  include <fcntl.h>
 #  include <sys/stat.h>
@@ -72,7 +73,7 @@ namespace
     if(!condition)
     {
       std::fprintf(stderr, "%s\n", message);
-      std::_Exit(1);
+      _exit(1);
     }
   }
 
@@ -126,7 +127,7 @@ TEST_P(TracingInitTest, SetsGlobalGateBeforeThreadStartup)
   ASSERT_EXIT({
     set_gate(!expected);
     TracingConfig config(has_categories, flight_recorder);
-    std::_Exit(PONYINT_TRACING_ENABLED == expected ? 0 : 1);
+    _exit(PONYINT_TRACING_ENABLED == expected ? 0 : 1);
   }, testing::ExitedWithCode(0), "");
 }
 
@@ -144,7 +145,7 @@ TEST_P(TracingThreadStartTest, PreservesGlobalGate)
     scheduler_t asio{};
     asio.index = PONY_ASIO_SCHEDULER_INDEX;
     ponyint_tracing_thread_start(&asio);
-    std::_Exit(PONYINT_TRACING_ENABLED == enabled ? 0 : 1);
+    _exit(PONYINT_TRACING_ENABLED == enabled ? 0 : 1);
   }, testing::ExitedWithCode(0), "");
 }
 
@@ -163,7 +164,7 @@ TEST_P(TracingUpdateTest, PreservesGlobalGate)
     ponyint_tracing_thread_start(&scheduler);
     set_gate(enabled);
     ponyint_tracing_apply_update(nonempty_update ? UINT64_MAX : 0);
-    std::_Exit(PONYINT_TRACING_ENABLED == enabled ? 0 : 1);
+    _exit(PONYINT_TRACING_ENABLED == enabled ? 0 : 1);
   }, testing::ExitedWithCode(0), "");
 }
 
@@ -188,7 +189,7 @@ TEST_P(TracingMasterTest, PublishesGlobalGate)
 
     auto check_gate = [](bool expected, int failure) {
       if(PONYINT_TRACING_ENABLED != expected)
-        std::_Exit(failure);
+        _exit(failure);
     };
 
     ponyint_tracing_master_apply(SCHED_TRACING_ENABLE, UINT64_MAX);
@@ -199,7 +200,7 @@ TEST_P(TracingMasterTest, PublishesGlobalGate)
     check_gate(true, 3);
     ponyint_tracing_master_apply(SCHED_TRACING_SET, 0);
     check_gate(flight_recorder, 4);
-    std::_Exit(0);
+    _exit(0);
   }()), testing::ExitedWithCode(0), "");
 }
 
@@ -317,13 +318,13 @@ TEST_P(TracingAsioTest, AppliesRuntimeCategoryChangesThroughQueue)
       {
         std::fprintf(stderr, "ASIO phase %u: expected %u events, found %u\n",
           phase, expected[phase], counts[phase]);
-        std::_Exit(1);
+        _exit(1);
       }
       if(expected[phase] != 0)
         require_asio(event_tids[phase] == asio_tid,
           "probe trace came from a thread other than ASIO");
     }
-    std::_Exit(0);
+    _exit(0);
   }()), testing::ExitedWithCode(0), "");
 #endif
 }
@@ -382,7 +383,7 @@ TEST(TracingAsioFinaliseTest, DrainsControlMessagesWhileGlobalGateIsOff)
     require_asio(content.find("\"name\":\"thread_stop\"") !=
       std::string::npos,
       "finalise did not apply the queued scheduler category");
-    std::_Exit(0);
+    _exit(0);
   }()), testing::ExitedWithCode(0), "");
 }
 
@@ -438,7 +439,7 @@ TEST(TracingOutputFileTest, OpensFilesThatChildrenDontInherit)
     fclose(file);
     std::remove(output.c_str());
     require_asio(!result, "the output file is inherited");
-    std::_Exit(0);
+    _exit(0);
   }()), testing::ExitedWithCode(0), "");
 }
 
@@ -467,7 +468,7 @@ TEST(TracingOutputFileTest, TraceFileIsCloseOnExec)
     require_asio(found != -1, "no descriptor refers to the trace file");
     require_asio(!inherited(found), "the trace file isn't close-on-exec");
     std::remove(output.c_str());
-    std::_Exit(0);
+    _exit(0);
   }()), testing::ExitedWithCode(0), "");
 }
 #endif
@@ -507,7 +508,7 @@ TEST(TracingOutputFileTest, LeavesStdoutInheritable)
     require_asio(contents.find("start_trace") != std::string::npos,
       "tracing didn't write to stdout");
 #endif
-    std::_Exit(0);
+    _exit(0);
   }()), testing::ExitedWithCode(0), "");
 }
 
@@ -528,7 +529,7 @@ TEST(TracingOutputFileTest, LeavesStderrInheritable)
     char option[] = "--ponytracingoutput=~";
     start_tracing(option);
     require_asio(inherited(2), "tracing to stderr changed its flags");
-    std::_Exit(0);
+    _exit(0);
   }()), testing::ExitedWithCode(0), "start_trace");
 }
 
