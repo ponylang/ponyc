@@ -36,7 +36,7 @@ bool gengc_noncapturing_ffi(compile_t* c, const char* name)
     "pony_os_stat",
     "pony_os_stdin_setup", "pony_os_stdout_setup", "pony_triggergc",
     "ponyint_cpu_tick", "ponyint_hash_block",
-    "ponyint_hash_block64", "ponyint_o_rdonly"
+    "ponyint_hash_block64", "ponyint_o_cloexec", "ponyint_o_rdonly"
   };
   if(strcmp(name, "open") == 0 || strcmp(name, "read") == 0 ||
     strcmp(name, "close") == 0 || strcmp(name, "ponyint_clock_gettime") == 0)

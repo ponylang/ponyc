@@ -10,6 +10,14 @@
 #include <string>
 #include <tuple>
 
+#if defined(PLATFORM_IS_WINDOWS)
+#  include <io.h>
+#else
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
+
 #include <asio/asio.h>
 #include <asio/event.h>
 #include <tracing/tracing.h>
@@ -376,6 +384,152 @@ TEST(TracingAsioFinaliseTest, DrainsControlMessagesWhileGlobalGateIsOff)
       "finalise did not apply the queued scheduler category");
     std::_Exit(0);
   }()), testing::ExitedWithCode(0), "");
+}
+
+namespace
+{
+  // Whether a child process started outside StartProcess would get the
+  // descriptor. Exits the death-test child when the query itself fails.
+  bool inherited(int fd)
+  {
+#if defined(PLATFORM_IS_WINDOWS)
+    intptr_t handle = _get_osfhandle(fd);
+    require_asio(handle != -1, "_get_osfhandle failed");
+    DWORD flags = 0;
+    require_asio(GetHandleInformation((HANDLE)handle, &flags),
+      "GetHandleInformation failed");
+    return (flags & HANDLE_FLAG_INHERIT) != 0;
+#else
+    int flags = fcntl(fd, F_GETFD);
+    require_asio(flags != -1, "fcntl(F_GETFD) failed");
+    return (flags & FD_CLOEXEC) == 0;
+#endif
+  }
+
+  // `option` is `--ponytracingoutput=<where>`. As one argument it can name
+  // `-`, which the parser would read as an option if it came separately.
+  void start_tracing(char* option)
+  {
+    char program[] = "tracing-output-test";
+    char maxthreads[] = "--ponymaxthreads";
+    char one[] = "1";
+    char categories_option[] = "--ponytracingcategories";
+    char categories[] = "actor";
+    char* argv[] = {program, maxthreads, one, option, categories_option,
+      categories, nullptr};
+    pony_init(6, argv);
+    pony_ctx()->scheduler->index = 0;
+    require_asio(ponyint_tracing_start(), "could not start tracing");
+  }
+}
+
+TEST(TracingOutputFileTest, OpensFilesThatChildrenDontInherit)
+{
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  ASSERT_EXIT(([] {
+    std::string output = asio_trace_path("ponyc-tracing-output-file-");
+    FILE* file = ponyint_tracing_open_output_file(output.c_str());
+    require_asio(file != nullptr, "could not open the output file");
+#if defined(PLATFORM_IS_WINDOWS)
+    bool result = inherited(_fileno(file));
+#else
+    bool result = inherited(fileno(file));
+#endif
+    fclose(file);
+    std::remove(output.c_str());
+    require_asio(!result, "the output file is inherited");
+    std::_Exit(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+
+#if !defined(PLATFORM_IS_WINDOWS)
+TEST(TracingOutputFileTest, TraceFileIsCloseOnExec)
+{
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  ASSERT_EXIT(([] {
+    std::string output = asio_trace_path("ponyc-tracing-output-cloexec-");
+    std::string option = "--ponytracingoutput=" + output;
+    start_tracing(&option[0]);
+
+    struct stat expected;
+    require_asio(stat(output.c_str(), &expected) == 0,
+      "the trace file wasn't created");
+
+    int found = -1;
+    for(int fd = 0; fd < 1024; fd++)
+    {
+      struct stat actual;
+      if((fstat(fd, &actual) == 0) && (actual.st_dev == expected.st_dev) &&
+        (actual.st_ino == expected.st_ino))
+        found = fd;
+    }
+
+    require_asio(found != -1, "no descriptor refers to the trace file");
+    require_asio(!inherited(found), "the trace file isn't close-on-exec");
+    std::remove(output.c_str());
+    std::_Exit(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+#endif
+
+// `-` sends trace output to stdout.
+TEST(TracingOutputFileTest, LeavesStdoutInheritable)
+{
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  ASSERT_EXIT(([] {
+#if defined(PLATFORM_IS_WINDOWS)
+    require_asio(SetHandleInformation(GetStdHandle(STD_OUTPUT_HANDLE),
+      HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT), "could not set up stdout");
+#else
+    // Stdout goes to a file so the test can see the trace reach it. dup2
+    // leaves fd 1 without close-on-exec.
+    std::string capture = asio_trace_path("ponyc-tracing-stdout-");
+    int fd = open(capture.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    require_asio((fd != -1) && (dup2(fd, STDOUT_FILENO) != -1),
+      "could not set up stdout");
+    close(fd);
+#endif
+    require_asio(inherited(1), "stdout didn't start inheritable");
+
+    char option[] = "--ponytracingoutput=-";
+    start_tracing(option);
+    require_asio(inherited(1), "tracing to stdout changed its flags");
+
+#if defined(PLATFORM_IS_WINDOWS)
+    require_asio(GetFileAttributesA("-") == INVALID_FILE_ATTRIBUTES,
+      "tracing wrote to a file named -");
+#else
+    fflush(stdout);
+    std::ifstream written(capture);
+    std::string contents((std::istreambuf_iterator<char>(written)),
+      std::istreambuf_iterator<char>());
+    std::remove(capture.c_str());
+    require_asio(contents.find("start_trace") != std::string::npos,
+      "tracing didn't write to stdout");
+#endif
+    std::_Exit(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+
+// `~` sends trace output to stderr.
+TEST(TracingOutputFileTest, LeavesStderrInheritable)
+{
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  ASSERT_EXIT(([] {
+#if defined(PLATFORM_IS_WINDOWS)
+    require_asio(SetHandleInformation(GetStdHandle(STD_ERROR_HANDLE),
+      HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT), "could not set up stderr");
+#else
+    require_asio(fcntl(STDERR_FILENO, F_SETFD, 0) == 0,
+      "could not set up stderr");
+#endif
+    require_asio(inherited(2), "stderr didn't start inheritable");
+
+    char option[] = "--ponytracingoutput=~";
+    start_tracing(option);
+    require_asio(inherited(2), "tracing to stderr changed its flags");
+    std::_Exit(0);
+  }()), testing::ExitedWithCode(0), "start_trace");
 }
 
 #endif

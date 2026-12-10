@@ -11,6 +11,7 @@ actor \nodoc\ Main is TestList
   fun tag tests(test: PonyTest) =>
     notifier.Main.make().tests(test)
     test(_TestCanListen)
+    test(_TestSocketsNotInherited)
     test(_TestListenerLocalAddress)
     test(_TestMute)
     test(_TestOutgoingFails)

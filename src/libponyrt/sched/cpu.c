@@ -65,7 +65,7 @@ static bool cpu_physical(uint32_t cpu)
   snprintf(file, FILENAME_MAX,
     "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
 
-  FILE* fp = fopen(file, "r");
+  FILE* fp = fopen(file, "re");
 
   if(fp != NULL)
   {

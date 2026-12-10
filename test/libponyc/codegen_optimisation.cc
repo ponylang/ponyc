@@ -1799,6 +1799,52 @@ TEST_F(CodegenOptimisationTest, BorrowedScalarStackAddress)
   EXPECT_GT(escapes[0], 0u);
 }
 
+// ponyint_o_cloexec takes no arguments, so it can't keep a pointer. A
+// native-alias guard before the call would turn off collection in the middle
+// of behaviors for the calling actor for the rest of the actor's life.
+TEST_F(CodegenOptimisationTest, CloexecFlagCallHasNoNativeAliasGuard)
+{
+  const char* src =
+    "use @ponyint_o_cloexec[I32]()\n"
+    "use @escape[None](a: Pointer[U32])\n"
+    "actor Main\n"
+    "  var field: I32 = 0\n"
+    "  new create(env: Env) => run()\n"
+    "  be run() =>\n"
+    "    var local: U32 = 0\n"
+    "    field = @ponyint_o_cloexec()\n"
+    "    @escape(addressof local)\n";
+  TEST_COMPILE(src);
+  unsigned guards = 0;
+  std::vector<unsigned> cloexecs;
+  std::vector<unsigned> escapes;
+  for(auto& fn : *llvm::unwrap(compile->module))
+  {
+    if(!fn.getName().contains("Main_tag_run"))
+      continue;
+    for(auto& block : fn)
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr)
+          continue;
+        auto name = call->getCalledFunction()->getName();
+        if(name == "ponyint_gc_native_alias")
+          guards++;
+        if(name == "ponyint_o_cloexec")
+        {
+          cloexecs.push_back(guards);
+          guards = 0;
+        }
+        if(name == "escape")
+          escapes.push_back(guards);
+      }
+  }
+  EXPECT_EQ((std::vector<unsigned>{0}), cloexecs);
+  ASSERT_EQ(1u, escapes.size());
+  EXPECT_GT(escapes[0], 0u);
+}
+
 TEST_F(CodegenOptimisationTest, LocalCollectionReadsAndWritesBeyondItsArguments)
 {
   TEST_COMPILE("actor Main\n  new create(env: Env) => None");

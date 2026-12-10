@@ -144,16 +144,20 @@ PONY_API int ponyint_o_trunc()
 #endif
 }
 
+PONY_API int ponyint_o_cloexec()
+{
+#if defined(PLATFORM_IS_WINDOWS)
+  return _O_NOINHERIT;
+#else
+  return O_CLOEXEC;
+#endif
+}
+
 #if defined(PLATFORM_IS_POSIX_BASED)
 
 PONY_API int ponyint_o_directory()
 {
   return O_DIRECTORY;
-}
-
-PONY_API int ponyint_o_cloexec()
-{
-  return O_CLOEXEC;
 }
 
 PONY_API int ponyint_o_nofollow()

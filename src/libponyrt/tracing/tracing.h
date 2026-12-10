@@ -2,6 +2,7 @@
 #define tracing_tracing_h
 
 #include <platform.h>
+#include <stdio.h>
 #include "../actor/actor.h"
 #include "../sched/scheduler.h"
 
@@ -14,6 +15,10 @@ void ponyint_tracing_init(char* format, char* output, char* enabled_categories_p
 // The largest flight recorder event count whose buffer size in bytes, after
 // rounding the count up to a power of two, fits in a size_t.
 size_t ponyint_tracing_max_flight_recorder_events(void);
+
+// Opens a trace output file for writing, not inherited by child processes.
+FILE* ponyint_tracing_open_output_file(const char* path);
+
 void ponyint_tracing_schedulers_init(uint32_t sched_count, uint32_t tracing_cpu);
 bool ponyint_tracing_start();
 void ponyint_tracing_stop();

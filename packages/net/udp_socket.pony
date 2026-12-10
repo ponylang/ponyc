@@ -93,6 +93,12 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
     """
     _state.read_again(this)
 
+  fun _os_descriptor(): U32 =>
+    """
+    The socket's OS descriptor.
+    """
+    _fd
+
   fun is_open(): Bool =>
     """
     True when the socket is bound and has not been closed.

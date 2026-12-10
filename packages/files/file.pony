@@ -131,7 +131,7 @@ class File
     if not from.caps(FileRead) or not from.caps(FileWrite) then
       _errno = FileError
     else
-      var flags: I32 = @ponyint_o_rdwr()
+      var flags: I32 = @ponyint_o_rdwr() or @ponyint_o_cloexec()
       let mode = FileMode.u32() // default file permissions
       if not path.exists() then
         if not path.caps(FileCreate) then
@@ -181,9 +181,13 @@ class File
     else
       _fd =
         ifdef windows then
-          @_open(path.path.cstring(), @ponyint_o_rdonly())
+          @_open(
+            path.path.cstring(),
+            @ponyint_o_rdonly() or @ponyint_o_cloexec())
         else
-          @open(path.path.cstring(), @ponyint_o_rdonly())
+          @open(
+            path.path.cstring(),
+            @ponyint_o_rdonly() or @ponyint_o_cloexec())
         end
 
       if _fd == -1 then
@@ -210,6 +214,12 @@ class File
     _fd = fd
 
     _FileDes.set_rights(_fd, path, writeable)?
+
+  fun _os_descriptor(): I32 =>
+    """
+    The file's descriptor. On Windows, a C runtime descriptor.
+    """
+    _fd
 
   fun errno(): FileErrNo =>
     """

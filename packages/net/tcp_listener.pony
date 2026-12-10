@@ -81,6 +81,12 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     _tcp.sockname(_fd, ip)
     ip
 
+  fun _os_descriptor(): U32 =>
+    """
+    The socket's OS descriptor.
+    """
+    _fd
+
   fun ref _event_notify(event: AsioEventID, flags: U32) =>
     if event isnt _event then
       return
