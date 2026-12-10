@@ -941,21 +941,22 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
         }
       }
 
-      ast_free_unattached(unfolded);
-
       if(!ok)
       {
+        ast_free_unattached(unfolded);
         ast_error(options->check.errors, type,
           "embedded fields must be classes or structs");
         return AST_ERROR;
       }
 
-      if(cap_single(type) == TK_TAG)
+      if(cap_single(check_type) == TK_TAG)
       {
+        ast_free_unattached(unfolded);
         ast_error(options->check.errors, type, "embedded fields cannot be tag");
         return AST_ERROR;
       }
 
+      ast_free_unattached(unfolded);
       return AST_OK;
     }
 

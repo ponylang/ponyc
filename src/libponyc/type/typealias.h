@@ -84,6 +84,14 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 ast_t* typealias_unfold(ast_t* typealiasref);
 
 /**
+ * The definition of the class, struct or other nominal type that a type
+ * stands for, after expanding type aliases. Returns NULL if the type, once
+ * expanded, isn't a nominal type. May only be called after
+ * PASS_TYPEALIAS_RECURSION has run.
+ */
+ast_t* typealias_nominal_def(ast_t* type);
+
+/**
  * The body of a type alias definition: the type after `is`.
  */
 ast_t* typealias_body(ast_t* def);

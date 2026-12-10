@@ -3299,7 +3299,7 @@ static bool embed_fields(ast_t* entity, pass_opt_t* opt)
     if(ast_id(member) == TK_EMBED)
     {
       AST_GET_CHILDREN(member, f_id, f_type);
-      ast_t* def = (ast_t*)ast_data(f_type);
+      ast_t* def = typealias_nominal_def(f_type);
       pony_assert(def != NULL);
 
       if(!embed_fields(def, opt))

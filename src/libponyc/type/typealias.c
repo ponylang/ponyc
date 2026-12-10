@@ -497,6 +497,29 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   return r_alias;
 }
 
+ast_t* typealias_nominal_def(ast_t* type)
+{
+  ast_t* unfolded = NULL;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    type = unfolded;
+  }
+
+  ast_t* def = NULL;
+
+  if(ast_id(type) == TK_NOMINAL)
+    def = (ast_t*)ast_data(type);
+
+  ast_free_unattached(unfolded);
+  return def;
+}
+
 // Whether `type` is written with no capability and no `^`/`!`.
 static bool unmodified(ast_t* type)
 {

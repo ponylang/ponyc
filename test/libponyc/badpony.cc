@@ -6135,3 +6135,106 @@ TEST_F(BadPonyTest, UntypedLambdaPassedToUnconstrainedTypeParam)
   TEST_ERRORS_1(src,
     "a lambda parameter must specify a type or be inferable from context");
 }
+
+TEST_F(BadPonyTest, EmbedFieldThroughAliasCannotBeRecursive)
+{
+  const char* src =
+    "type SelfAlias is Node\n"
+
+    "class Node\n"
+    "  embed next: SelfAlias = Node\n"
+    "  new create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Node";
+
+  TEST_ERRORS_1(src, "embedded fields can't be recursive");
+}
+
+TEST_F(BadPonyTest, EmbedFieldThroughAliasCannotBeTag)
+{
+  const char* src =
+    "class C\n"
+    "  new tag create() => None\n"
+
+    "type TagC is C tag\n"
+
+    "class Holder\n"
+    "  embed c: TagC = C\n"
+    "  new create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder";
+
+  TEST_ERRORS_1(src, "embedded fields cannot be tag");
+}
+
+TEST_F(BadPonyTest, EmbedFieldThroughAliasChainCannotBeTag)
+{
+  const char* src =
+    "class C\n"
+    "  new tag create() => None\n"
+
+    "type TagC is C tag\n"
+    "type TagC2 is TagC\n"
+
+    "class Holder\n"
+    "  embed c: TagC2 = C\n"
+    "  new create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder";
+
+  TEST_ERRORS_1(src, "embedded fields cannot be tag");
+}
+
+TEST_F(BadPonyTest, EmbedFieldThroughAliasCannotBeIndirectlyRecursive)
+{
+  // The alias is declared after the classes that use it.
+  const char* src =
+    "class A\n"
+    "  embed b: BAlias[U8] = B[U8]\n"
+    "  new create() => None\n"
+
+    "class B[T]\n"
+    "  embed a: A = A\n"
+    "  new create() => None\n"
+
+    "type BAlias[T] is B[T]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    A";
+
+  TEST_ERRORS_2(src,
+    "embedded fields can't be recursive",
+    "embedded fields can't be recursive");
+}
+
+TEST_F(BadPonyTest, EmbedFieldThroughAliasChecksAliasConstraints)
+{
+  // Box accepts any type argument, but the alias only accepts a Named.
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+
+    "class Box[A]\n"
+    "  new create() => None\n"
+
+    "type StrBox[A: Named] is Box[A]\n"
+
+    "class Foo\n"
+
+    "class Holder\n"
+    "  embed b: StrBox[Foo] = Box[Foo]\n"
+    "  new create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
