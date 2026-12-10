@@ -454,12 +454,8 @@ TEST_F(RecursiveTypeAliasTest, FieldAssignmentOnAliasTypedReceiver)
 
 TEST_F(RecursiveTypeAliasTest, EmbedFieldWithChainedAliasType)
 {
-  // verify/type.c::embed_struct_field_has_finaliser asserts the
-  // field type is TK_NOMINAL, but for an alias-typed embed field the
-  // ast_type carries the TK_TYPEALIASREF through to the verify pass.
-  // Two-link chain (AliasA -> AliasB -> InnerStruct) so the unfold
-  // path must follow more than one hop, exercising both the verify
-  // assertion fix and the transitive typealias_unfold contract.
+  // The struct check in verify follows a two-link alias chain
+  // (AliasA -> AliasB -> InnerStruct) to reach the embedded struct.
   const char* src =
     "struct InnerStruct\n"
     "  var x: U32 = 0\n"

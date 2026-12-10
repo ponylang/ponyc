@@ -1240,16 +1240,9 @@ static void add_special(reach_t* r, reach_type_t* t, ast_t* type,
 
 static bool embed_has_finaliser(ast_t* ast, const char* str_final)
 {
-  switch(ast_id(ast))
-  {
-    case TK_NOMINAL:
-      break;
+  ast_t* def = typealias_nominal_def(ast);
+  pony_assert(def != NULL);
 
-    default:
-      return false;
-  }
-
-  ast_t* def = (ast_t*)ast_data(ast);
   if(ast_get(def, str_final, NULL) != NULL)
     return true;
 

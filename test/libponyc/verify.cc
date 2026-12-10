@@ -181,6 +181,27 @@ TEST_F(VerifyTest, StructEmbedFieldFinal)
   TEST_ERRORS_1(src, "a struct cannot have a field with a _final method");
 }
 
+TEST_F(VerifyTest, StructEmbedFieldFinalThroughAlias)
+{
+  // Mid has no _final, but it embeds Foo, which has one.
+  const char* src =
+    "class Foo\n"
+    "  fun _final() =>\n"
+    "    None\n"
+
+    "type FooAlias is Foo\n"
+
+    "class Mid\n"
+    "  embed f: FooAlias = Foo\n"
+
+    "type MidAlias is Mid\n"
+
+    "struct Bar\n"
+    "  embed m: MidAlias = Mid";
+
+  TEST_ERRORS_1(src, "a struct cannot have a field with a _final method");
+}
+
 TEST_F(VerifyTest, PrimitiveWithTypeParamsFinal)
 {
   const char* src =
