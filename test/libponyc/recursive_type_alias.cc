@@ -1896,7 +1896,7 @@ TEST_F(RecursiveTypeAliasTest, CapabilityOnModifyingAliasKeepsItsAliasing)
     "type RA[X] is Id[X] ref!\n"
     "class Foo\n"
     "  var x: U8 = 0\n"
-    "  fun ref set() => x = 1\n"
+    "  fun ref set(): Foo ref => x = 1; this\n"
     "class K[A: Foo #any]\n"
     "  var _a: A\n"
     "  new create(a: A) => _a = consume a\n"
