@@ -12,6 +12,14 @@ PONY_EXTERN_C_BEGIN
 ast_t* alias(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Apply a `^` (TK_EPHEMERAL) or `!` (TK_ALIASED) written without a capability
+ * to a whole type, as consume_type with no capability or alias does. May
+ * return `type` itself, as it does when the modifier can't apply; the caller
+ * owns any other result.
+ */
+ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
+
+/**
  * Consume a type, optionally changing its capability to cap.
  *
  * Returns NULL if an intersection has incompatible members or if a capability

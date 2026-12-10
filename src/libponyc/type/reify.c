@@ -85,29 +85,7 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   }
 
   // Keep ephemerality.
-  switch(type_eph(ast))
-  {
-    case TK_EPHEMERAL:
-    {
-      ast_t* new_typearg = consume_type(typearg, TK_NONE, true, NULL, opt);
-      // NULL only for incompatible intersections or invalid type aliases.
-      if (new_typearg != NULL)
-      {
-        typearg = new_typearg;
-      }
-      break;
-    }
-
-    case TK_NONE:
-      break;
-
-    case TK_ALIASED:
-      typearg = alias(typearg, opt);
-      break;
-
-    default:
-      pony_assert(0);
-  }
+  typearg = apply_modifier(typearg, type_eph(ast), opt);
 
   ast_replace(astp, typearg);
 

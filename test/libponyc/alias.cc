@@ -642,7 +642,7 @@ TEST_F(AliasTest, ConsumeAliasedCompoundTypesValidConversions)
 
 TEST_F(AliasTest, AliasedTupleTypeAliasAliasesEachElement)
 {
-  // IsoPair! is (String iso!, U8 val!), so an IsoPair can be aliased as one.
+  // IsoPair! is (String iso!, U8 val), so an IsoPair can be aliased as one.
   const char* src =
     "type IsoPair is (String iso, U8)\n"
     "primitive P\n"
@@ -668,7 +668,7 @@ TEST_F(AliasTest, EphemeralTupleTypeAliasMakesEachElementEphemeral)
 
 TEST_F(AliasTest, AliasedTupleInsideAliasUnionAliasesEachElement)
 {
-  // M! is ((String iso!, U8 val!) | None val!).
+  // M! is ((String iso!, U8 val) | None val).
   const char* src =
     "type M is ((String iso, U8) | None)\n"
     "primitive P\n"
@@ -691,7 +691,7 @@ TEST_F(AliasTest, AliasedNestedTupleAliasesEachElement)
 
 TEST_F(AliasTest, AliasedTupleOnViewpointRightAliasesEachElement)
 {
-  // V is (String iso, U8 val), and V! is (String iso!, U8 val!).
+  // V is (String iso, U8 val), and V! is (String iso!, U8 val).
   const char* src =
     "type V is ref->(String iso, U8)\n"
     "primitive P\n"
@@ -714,7 +714,7 @@ TEST_F(AliasTest, AliasedTupleWithTypeParameterElementAliasesEachElement)
 
 TEST_F(AliasTest, CapAndModifierOnUnionLeaveTupleElementCaps)
 {
-  // M ref! is ((String iso!, U8 val!) | Foo ref!): the capability doesn't
+  // M ref! is ((String iso!, U8 val) | Foo ref!): the capability doesn't
   // reach the tuple's elements, but the ! does.
   const char* src =
     "class Foo\n"
@@ -728,7 +728,7 @@ TEST_F(AliasTest, CapAndModifierOnUnionLeaveTupleElementCaps)
 
 TEST_F(AliasTest, AliasedTupleTypeAliasIsNotItsUnaliasedType)
 {
-  // IsoPair! is (String iso!, U8 val!), which isn't an IsoPair^.
+  // IsoPair! is (String iso!, U8 val), which isn't an IsoPair^.
   const char* src =
     "type IsoPair is (String iso, U8)\n"
     "primitive P\n"
@@ -736,4 +736,301 @@ TEST_F(AliasTest, AliasedTupleTypeAliasIsNotItsUnaliasedType)
     "    consume x";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(AliasTest, BareAliasedOnEphemeralAliasCombines)
+{
+  // S! is String iso, as P[S]! is.
+  const char* src =
+    "type S is String iso^\n"
+    "type P[T] is T\n"
+    "primitive Q\n"
+    "  fun f(x: S!): String iso^ => consume x\n"
+    "  fun g(x: S!): P[S]! => consume x\n"
+    "  fun h(x: P[S]!): S! => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareEphemeralOnAliasedAliasCombines)
+{
+  // A^ is String iso!, as P[A]^ is.
+  const char* src =
+    "type A is String iso!\n"
+    "type P[T] is T\n"
+    "primitive Q\n"
+    "  fun f(x: A^): P[A]^ => consume x\n"
+    "  fun g(x: P[A]^): A^ => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareEphemeralThroughAliasChainCombines)
+{
+  const char* src =
+    "type A is String iso!\n"
+    "type A2 is A\n"
+    "type P[T] is T\n"
+    "primitive Q\n"
+    "  fun f(x: A2^): P[A]^ => consume x\n"
+    "  fun g(x: P[A]^): A2^ => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareAliasedOnTupleAliasCombinesEachElement)
+{
+  // E! is (String iso, U8 val), as Q[String iso^]! is.
+  const char* src =
+    "type E is (String iso^, U8)\n"
+    "type Q[T] is (T, U8)\n"
+    "primitive P\n"
+    "  fun f(x: E!): Q[String iso^]! => consume x\n"
+    "  fun g(x: Q[String iso^]!): E! => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareAliasedOnUnionAliasCombinesEachMember)
+{
+  const char* src =
+    "type U is (String iso^ | Array[U8] iso)\n"
+    "primitive P\n"
+    "  fun f(x: U!): (String iso | Array[U8] iso!) => consume x\n"
+    "  fun g(x: (String iso | Array[U8] iso!)): U! => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareAliasedOnValViewpointAliasIsWholeType)
+{
+  // R[String iso] is String val, and aliasing it leaves it a String val.
+  const char* src =
+    "type R[X] is val->X\n"
+    "primitive P\n"
+    "  fun f(x: R[String iso]!): String val => x\n"
+    "  fun g(x: String val): R[String iso]! => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapAndModifierCombineOnNestedTupleElements)
+{
+  // The capability doesn't reach the tuple, so the ! applies to each element
+  // as alias() does, whether the element is written directly, through an
+  // alias or through a type parameter.
+  const char* src =
+    "type Inner is String iso^\n"
+    "type Direct is ((String iso^, U8) | String ref)\n"
+    "type Indirect is ((Inner, U8) | String ref)\n"
+    "type Param[X] is ((X, U8) | String ref)\n"
+    "primitive P\n"
+    "  fun f(x: Direct val!): ((String iso, U8) | String val) => consume x\n"
+    "  fun g(x: Indirect val!): ((String iso, U8) | String val) =>\n"
+    "    consume x\n"
+    "  fun h(x: Param[String iso^] val!): ((String iso, U8) | String val) =>\n"
+    "    consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareModifierOnRecursiveAlias)
+{
+  const char* src =
+    "type L is (None | Array[L])\n"
+    "primitive P\n"
+    "  fun f(x: L!): L! => x\n"
+    "  fun g(x: L): L^ => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareEphemeralOnIntersectionWithThisViewpoint)
+{
+  // W[this->Foo ref]^ consumes an intersection with a `this->` member while
+  // the alias unfolds, outside any method's typechecker frame.
+  const char* src =
+    "trait Bar\n"
+    "class Foo is Bar\n"
+    "type W[X] is (X & Bar ref)\n"
+    "class C\n"
+    "  fun h(): (W[this->Foo ref]^ | None) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareEphemeralOnTupleAliasCombinesEachElement)
+{
+  // E2^ is (String iso!, U8 val^), as Q[String iso!]^ is.
+  const char* src =
+    "type E2 is (String iso!, U8)\n"
+    "type Q[T] is (T, U8)\n"
+    "primitive P\n"
+    "  fun f(x: E2): Q[String iso!]^ => consume x\n"
+    "  fun g(x: Q[String iso!]): E2^ => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapAndModifierCombineAfterSubstitutingTupleElements)
+{
+  // The ! applies to each tuple element with the type argument in place:
+  // (String iso^)^ is String iso^, and aliasing that gives String iso.
+  const char* src =
+    "type P2[X] is ((X^, U8) | String ref)\n"
+    "primitive P\n"
+    "  fun f(x: P2[String iso^] val!): ((String iso, U8) | String val) =>\n"
+    "    consume x\n"
+    "  fun g(x: ((String iso, U8) | String val)): P2[String iso^] val! =>\n"
+    "    consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapAndEphemeralCombineOnNestedTupleElements)
+{
+  const char* src =
+    "type D is ((String iso!, U8) | String ref)\n"
+    "primitive P\n"
+    "  fun f(): D val^ => (recover String end, 1)\n"
+    "  fun g(): ((String iso!, U8 val^) | String val^) => f()\n"
+    "  fun h(x: ((String iso!, U8) | String val)): D val^ => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapAndModifierReplaceWrittenModifier)
+{
+  // With a capability, the modifier replaces the one written in the body.
+  const char* src =
+    "type S is String iso^\n"
+    "type A is String iso!\n"
+    "primitive P\n"
+    "  fun f(x: String tag): S iso! => x\n"
+    "  fun g(): A iso^ => recover String end\n"
+    "  fun h(): String iso^ => g()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareAliasedTwiceIsAliased)
+{
+  // T! is (S!)!: String iso^ aliased is String iso, and aliased again is
+  // String iso!.
+  const char* src =
+    "type S is String iso^\n"
+    "type T is S!\n"
+    "primitive P\n"
+    "  fun f(x: T!): String iso => consume x";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(AliasTest, CapOnNestedBareModifiedAliasThenCombines)
+{
+  // The iso applies to S first, and S's kept ! then aliases the result, as
+  // it does for the type parameter in P[S]!.
+  const char* src =
+    "type S is String iso^\n"
+    "type P[T] is T\n"
+    "type W is (S! | Array[U8] iso)\n"
+    "type W2 is (P[S]! | Array[U8] iso)\n"
+    "type F is S!\n"
+    "type G is F^\n"
+    "primitive Q\n"
+    "  fun a(x: W iso): W2 iso => consume x\n"
+    "  fun b(x: W2 iso): W iso => consume x\n"
+    "  fun c(x: W iso): (String iso^ | Array[U8] iso^) => consume x\n"
+    "  fun d(): G iso => recover String end\n"
+    "  fun e(): String iso^ => d()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnNestedBareModifiedAliasSubstitutesFirst)
+{
+  // X is substituted before S[X] expands: S[String iso^] iso is String iso,
+  // and the kept ^ gives String iso^. V[String val] iso is
+  // (String val | Array[U8] iso), not String iso! viewed through X.
+  const char* src =
+    "type S[Y] is Y!\n"
+    "type W[X] is (S[X]^ | Array[U8] iso)\n"
+    "type T[Y] is Y->String iso\n"
+    "type V[X] is (T[X]! | Array[U8] iso)\n"
+    "primitive Q\n"
+    "  fun a(): W[String iso^] iso => recover String end\n"
+    "  fun a2(): (String iso^ | Array[U8] iso) => a()\n"
+    "  fun b(x: V[String val] iso): (String val | Array[U8] iso!) => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnNestedBareModifiedTupleAlias)
+{
+  // The val doesn't reach R's tuple elements, and R's kept ! aliases each.
+  const char* src =
+    "type R is (String iso^, U8)\n"
+    "type W is (R! | Array[U8] iso)\n"
+    "primitive Q\n"
+    "  fun a(x: W val): ((String iso, U8) | Array[U8] val) => consume x\n"
+    "  fun b(x: ((String iso, U8) | Array[U8] val)): W val => consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, BareModifiersApplyInnermostFirst)
+{
+  // F^ is (S!)^: String iso^ aliased is String iso, which consumed is
+  // String iso^. Applied outermost first, it would be String iso.
+  const char* src =
+    "type S is String iso^\n"
+    "type F is S!\n"
+    "primitive Q\n"
+    "  fun a(): F^ => recover String end\n"
+    "  fun b(): String iso^ => a()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapAndModifierReplaceOnNestedBareModifiedAlias)
+{
+  // W iso^ writes ^ with the capability, so it replaces S!'s kept !.
+  const char* src =
+    "type S is String iso^\n"
+    "type W is (S! | Array[U8] iso)\n"
+    "primitive Q\n"
+    "  fun a(): W iso^ => recover String end\n"
+    "  fun b(): (String iso^ | Array[U8] iso^) => a()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnNestedAliasWithItsOwnCapReplaces)
+{
+  // S val! writes ! with a capability, so the outer iso replaces val and
+  // the ! stays: String iso!.
+  const char* src =
+    "type S is String iso^\n"
+    "type W is (S val! | Array[U8] iso)\n"
+    "primitive Q\n"
+    "  fun a(x: String tag): W iso => x";
+
+  TEST_COMPILE(src);
+}
+
+// Known to fail: the flatten pass reduces box->S! when W is declared, so the
+// iso replaces the reduced String tag's capability (ponylang/ponyc#7497).
+TEST_F(AliasTest, DISABLED_CapOnNestedBareModifiedAliasOnViewpointRight)
+{
+  // The capability applies under box->, to S, and S's kept ! then aliases
+  // the result: box->String iso is String tag.
+  const char* src =
+    "type S is String iso^\n"
+    "type W is (box->S! | Array[U8] iso)\n"
+    "type W2[T] is (box->T! | Array[U8] iso)\n"
+    "primitive Q\n"
+    "  fun a(x: W iso): W2[S] iso => x\n"
+    "  fun b(x: W2[S] iso): W iso => x";
+
+  TEST_COMPILE(src);
 }

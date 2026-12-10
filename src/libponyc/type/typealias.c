@@ -1,4 +1,5 @@
 #include "typealias.h"
+#include "alias.h"
 #include "cap.h"
 #include "reify.h"
 #include "typeparam.h"
@@ -18,37 +19,58 @@
 // nested alias references. If it misses one, the flatten pass accepts a
 // capability set on an alias to a type parameter, which can't be recorded as
 // a change.
-static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
-  ast_t* pos)
+static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
+  ast_t* pos, ast_t* typeparams, ast_t* typeargs)
 {
+  pony_assert(tcap != TK_NONE);
+  ast_t* type = *astp;
+
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        apply_cap_to_type(child, tcap, teph, pos);
+    {
+      ast_t* child = ast_child(type);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+        apply_cap_to_type(&child, tcap, teph, pos, typeparams, typeargs);
+        child = next;
+      }
       return;
+    }
 
     case TK_TUPLETYPE:
-      // A capability leaves the elements of a tuple written in the alias body
-      // unchanged, and a ! or ^ applies to each element. A tuple type argument
-      // gets the capability on each element, when reification replays it on
-      // the type parameter.
+      // A capability doesn't reach the elements of a tuple written in the
+      // alias body, so a ! or ^ applies to each element as it does without a
+      // capability: to the element with the type arguments in place. A tuple
+      // type argument gets the capability on each element, when reification
+      // replays it on the type parameter.
       if(teph != TK_NONE)
       {
-        for(ast_t* child = ast_child(type); child != NULL;
-          child = ast_sibling(child))
-          apply_cap_to_type(child, TK_NONE, teph, pos);
+        ast_t* child = ast_child(type);
+
+        while(child != NULL)
+        {
+          ast_t* next = ast_sibling(child);
+          ast_t* r_child = reify(child, typeparams, typeargs, NULL, true);
+          ast_t* m_child = apply_modifier(r_child, teph, NULL);
+
+          if(m_child != r_child)
+            ast_free_unattached(r_child);
+
+          ast_replace(&child, m_child);
+          child = next;
+        }
       }
       return;
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
       // The alias's capability is a change to the type it names.
-      if(tcap != TK_NONE)
-        type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE,
-          type_eph(type), pos);
+      type_convert(type, CAPENTRY_ALIAS, tcap, tcap, TK_NONE, type_eph(type),
+        pos);
 
       if(teph != TK_NONE)
         type_set_eph(type, teph);
@@ -56,15 +78,47 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
       return;
 
     case TK_TYPEALIASREF:
+    {
       // An alias reference never holds recorded changes: it is unfolded
       // before any change is made to it. Its capability is where it starts.
-      if(tcap != TK_NONE)
+      AST_GET_CHILDREN(type, ref_id, ref_typeargs, ref_cap, ref_eph);
+      token_id kept = ast_id(ref_eph);
+
+      if((teph != TK_NONE) || (ast_id(ref_cap) != TK_NONE) ||
+        (kept == TK_NONE))
+      {
         type_set_start_cap(type, tcap);
 
-      if(teph != TK_NONE)
-        type_set_eph(type, teph);
+        if(teph != TK_NONE)
+          type_set_eph(type, teph);
 
+        return;
+      }
+
+      // The body keeps a `^` or `!` written without a capability on this
+      // reference. As on a type parameter, the capability applies first, and
+      // the kept modifier then applies to the result (apply_modifier). This
+      // needs the type arguments in place, as a type argument would be.
+      ast_t* r_ref = reify(type, typeparams, typeargs, NULL, true);
+      type_set_start_cap(r_ref, tcap);
+      type_set_eph(r_ref, TK_NONE);
+      ast_t* unfolded = typealias_unfold(r_ref);
+      ast_free_unattached(r_ref);
+
+      if(unfolded == NULL)
+      {
+        type_set_start_cap(type, tcap);
+        return;
+      }
+
+      ast_t* modified = apply_modifier(unfolded, kept, NULL);
+
+      if(modified != unfolded)
+        ast_free_unattached(unfolded);
+
+      ast_replace(astp, modified);
       return;
+    }
 
     case TK_ARROW:
       // A viewpoint written in the alias body applies on top of the
@@ -73,14 +127,27 @@ static void apply_cap_to_type(ast_t* type, token_id tcap, token_id teph,
       // makes the viewpoint's left side. A viewpoint in a type argument is
       // reduced first, and the capability replaces what it gives
       // (typeparam_apply_series).
-      apply_cap_to_type(ast_childidx(type, 1), tcap, teph, pos);
+    {
+      ast_t* right = ast_childidx(type, 1);
+      apply_cap_to_type(&right, tcap, teph, pos, typeparams, typeargs);
       return;
+    }
 
     default: {}
   }
 }
 
-static ast_t* unfold_one(ast_t* typealiasref)
+// One step of an unfold. A capability, and a `^` or `!` written with it,
+// apply to the alias body before reification. A type parameter in the body
+// records the capability as a change, and reification replays the change on
+// the type argument, applying it to each element when the type argument is a
+// tuple, as it does for any other change. A `^` or `!` written without a
+// capability applies to the whole expansion (apply_modifier), so this leaves
+// it for typealias_unfold, which applies it once the chain reaches a type
+// that isn't an alias. When the body is itself a reference that keeps such a
+// modifier, the capability goes on that reference and its modifier is
+// returned in `kept`, for typealias_unfold to apply in the same way.
+static ast_t* unfold_one(ast_t* typealiasref, token_id* kept)
 {
   ast_t* def = (ast_t*)ast_data(typealiasref);
   pony_assert(def != NULL);
@@ -89,30 +156,44 @@ static ast_t* unfold_one(ast_t* typealiasref)
   AST_GET_CHILDREN(typealiasref, id, typeargs, cap, eph);
   AST_GET_CHILDREN(def, alias_id, typeparams, def_cap, provides);
 
-  ast_t* alias = ast_child(provides);
-  pony_assert(alias != NULL);
+  ast_t* alias_body = ast_child(provides);
+  pony_assert(alias_body != NULL);
+  *kept = TK_NONE;
 
-  token_id tcap = ast_id(cap);
-  token_id teph = ast_id(eph);
+  if(ast_id(cap) == TK_NONE)
+    return reify(alias_body, typeparams, typeargs, NULL, true);
 
-  // The capability applies to the alias body before reification. A type
-  // parameter in the body records it as a change, and reification replays
-  // the change on the type argument, applying it to each element when the
-  // type argument is a tuple, as it does for any other change.
-  ast_t* body = alias;
-
-  if((tcap != TK_NONE) || (teph != TK_NONE))
+  if((ast_id(eph) == TK_NONE) && (ast_id(alias_body) == TK_TYPEALIASREF))
   {
-    body = ast_dup(alias);
-    apply_cap_to_type(body, tcap, teph, cap);
+    AST_GET_CHILDREN(alias_body, body_id, body_typeargs, body_cap, body_eph);
+
+    if((ast_id(body_cap) == TK_NONE) && (ast_id(body_eph) != TK_NONE))
+    {
+      ast_t* r_ref = reify(alias_body, typeparams, typeargs, NULL, true);
+      *kept = ast_id(body_eph);
+      type_set_start_cap(r_ref, ast_id(cap));
+      type_set_eph(r_ref, TK_NONE);
+      return r_ref;
+    }
   }
 
+  ast_t* body = ast_dup(alias_body);
+  apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap, typeparams,
+    typeargs);
   ast_t* r_alias = reify(body, typeparams, typeargs, NULL, true);
-
-  if(body != alias)
-    ast_free_unattached(body);
-
+  ast_free_unattached(body);
   return r_alias;
+}
+
+// The `^` or `!` that typealias_unfold applies to a reference's expansion.
+static token_id bare_modifier(ast_t* typealiasref)
+{
+  AST_GET_CHILDREN(typealiasref, id, typeargs, cap, eph);
+
+  if(ast_id(cap) != TK_NONE)
+    return TK_NONE;
+
+  return ast_id(eph);
 }
 
 // The alias references (links) that the unfolds in progress on this thread
@@ -421,7 +502,17 @@ ast_t* typealias_unfold(ast_t* typealiasref)
     cap * sizeof(unfold_def_t*));
   pushed[count++] = unfolding_push(typealiasref, chain);
 
-  ast_t* r_alias = unfold_one(typealiasref);
+  // The bare `^` and `!` of the chain's references, outermost first. They
+  // apply to the expansion once the chain reaches a type that isn't an
+  // alias, innermost first.
+  size_t mod_cap = 8;
+  size_t mod_count = 0;
+  token_id* mods = (token_id*)ponyint_pool_alloc_size(
+    mod_cap * sizeof(token_id));
+  mods[mod_count++] = bare_modifier(typealiasref);
+
+  token_id kept;
+  ast_t* r_alias = unfold_one(typealiasref, &kept);
 
   // If the head is itself a TK_TYPEALIASREF (chained alias like
   // `type A is B; type B is (U64, U64)`), unfold transitively until
@@ -463,10 +554,38 @@ ast_t* typealias_unfold(ast_t* typealiasref)
 
     pushed[count++] = unfolding_push(r_alias, chain);
 
-    ast_t* next = unfold_one(r_alias);
+    if(mod_count + 2 > mod_cap)
+    {
+      token_id* grown = (token_id*)ponyint_pool_alloc_size(
+        mod_cap * 2 * sizeof(token_id));
+      memcpy(grown, mods, mod_count * sizeof(token_id));
+      ponyint_pool_free_size(mod_cap * sizeof(token_id), mods);
+      mods = grown;
+      mod_cap *= 2;
+    }
+
+    mods[mod_count++] = kept;
+    mods[mod_count++] = bare_modifier(r_alias);
+
+    ast_t* next = unfold_one(r_alias, &kept);
     ast_free_unattached(r_alias);
     r_alias = next;
   }
+
+  mods[mod_count++] = kept;
+
+  while((mod_count > 0) && (r_alias != NULL))
+  {
+    ast_t* modified = apply_modifier(r_alias, mods[--mod_count], NULL);
+
+    if(modified != r_alias)
+    {
+      ast_free_unattached(r_alias);
+      r_alias = modified;
+    }
+  }
+
+  ponyint_pool_free_size(mod_cap * sizeof(token_id), mods);
 
   // Each definition's links are a stack: a nested unfold pops its own links
   // before this one does.
@@ -652,9 +771,8 @@ size_t typealias_ref_renames(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
 
-  // A capability or `^`/`!` on the reference applies to the alias body before
-  // the type arguments are substituted, so a viewpoint around the reference
-  // can give a different result. Only an unmodified reference renames.
+  // A capability or `^`/`!` on the reference changes the type it stands for,
+  // so only an unmodified reference renames.
   if(!unmodified(typealiasref))
     return SIZE_MAX;
 
@@ -667,7 +785,9 @@ ast_t* typealias_follow_renamings(ast_t* type)
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    if((def == NULL) || (ast_id(def) != TK_TYPE))
+    // A modified reference never renames. Checking first keeps a chain of
+    // modified references from recording each alias on it in turn.
+    if((def == NULL) || (ast_id(def) != TK_TYPE) || !unmodified(type))
       break;
 
     typealias_record_renames(def);
