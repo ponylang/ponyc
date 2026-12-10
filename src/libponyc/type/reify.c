@@ -506,7 +506,6 @@ static bool has_substituted_typeparam(ast_t* ast, ast_t* typeparams,
 static bool renamed_by(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
 {
   return (ast_id(ast) == TK_TYPEALIASREF) &&
-    !typealias_renaming_suppressed() &&
     (typealias_ref_renames(ast) != SIZE_MAX) &&
     has_substituted_typeparam(ast_childidx(ast, 1), typeparams, typeargs);
 }

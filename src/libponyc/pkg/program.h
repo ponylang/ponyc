@@ -149,13 +149,12 @@ const uint16_t* program_alias_param_paths(ast_t* def);
 void program_set_alias_renames(ast_t* def, size_t index);
 bool program_alias_renames(ast_t* def, size_t* index);
 
-struct alias_memo_t;
-
-/** The program's memo of typealias_unrename results, and the node that owns
- * the remembered types, for the program that `def` belongs to.
+/** What a type alias that stands for one of its type parameters expands to,
+ * written in terms of its own type parameters, as typealias.c records it:
+ * NULL until recorded. The program owns the recorded expansion.
  */
-void program_unrename_memo(ast_t* def, struct alias_memo_t** memo,
-  ast_t** results);
+void program_set_alias_expansion(ast_t* def, ast_t* expansion);
+ast_t* program_alias_expansion(ast_t* def);
 
 /** The one renamed copy of a method's type parameter: a type parameter of its
  * own, not in any tree, that the program owns. Made the first time it is

@@ -141,12 +141,6 @@ ast_t* typealias_follow_renamings(ast_t* type);
 ast_t* typealias_unrename(ast_t* typealiasref);
 
 /**
- * Whether reification is to leave alias references as they are, because an
- * unrename is following them itself.
- */
-bool typealias_renaming_suppressed(void);
-
-/**
  * Results of a search through alias references, one for each distinct
  * reference. Two references are the same when they have the same definition,
  * type arguments, capability and `^`/`!`, so they unfold to the same type. A

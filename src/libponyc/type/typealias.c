@@ -855,94 +855,77 @@ ast_t* typealias_follow_renamings(ast_t* type)
   return type;
 }
 
-// While an unrename takes a step of an alias's expansion, reification
-// doesn't replace the alias references it reaches: the unrename follows them
-// itself, without recursion. The program remembers each result, so a
-// reference is expanded once.
-static __pony_thread_local size_t unrename_suppress;
-
-bool typealias_renaming_suppressed(void)
+// Combine a `^` or `!` with the one written on a type parameter reference, as
+// writing both would.
+static void combine_written_eph(ast_t* typeparamref, token_id eph)
 {
-  return unrename_suppress > 0;
+  token_id written = type_eph(typeparamref);
+  token_id combined;
+
+  if((eph == TK_NONE) || (written == eph))
+    return;
+
+  if(written == TK_NONE)
+    combined = eph;
+  else if(written == TK_ALIASED)
+    combined = TK_ALIASED;
+  else
+    combined = TK_NONE;
+
+  type_set_eph(typeparamref, combined);
 }
 
-static bool is_param_alias_ref(ast_t* type)
+static ast_t* param_alias_expansion(ast_t* def);
+
+// What `ref`, a reference to an alias that stands for one of its type
+// parameters, stands for: the alias's expansion with the reference's
+// capability applied, and its type arguments in place. A `^` or `!` written
+// without a capability is left to the caller.
+static ast_t* expand_param_alias_ref(ast_t* ref)
 {
-  return (ast_id(type) == TK_TYPEALIASREF) &&
-    (recorded_param_alias((ast_t*)ast_data(type)) != SIZE_MAX);
+  ast_t* def = (ast_t*)ast_data(ref);
+  AST_GET_CHILDREN(ref, id, typeargs, cap, eph);
+  ast_t* typeparams = ast_childidx(def, 1);
+  ast_t* body = ast_dup(param_alias_expansion(def));
+
+  if(ast_id(cap) != TK_NONE)
+    apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap, typeparams,
+      typeargs);
+
+  ast_t* r_type = reify(body, typeparams, typeargs, NULL, true);
+  ast_free_unattached(body);
+  return r_type;
 }
 
 // Replace each reference to an alias that stands for one of its type
-// parameters in `*astp`, innermost first.
-static void unrename_within(ast_t** astp)
+// parameters in `*astp` by its expansion, innermost first, keeping a `^` or
+// `!` as written.
+static void expand_param_alias_refs(ast_t** astp)
 {
   ast_t* child = ast_child(*astp);
 
   while(child != NULL)
   {
     ast_t* next = ast_sibling(child);
-    unrename_within(&child);
+    expand_param_alias_refs(&child);
     child = next;
   }
 
-  if(is_param_alias_ref(*astp))
+  ast_t* ref = *astp;
+
+  if((ast_id(ref) != TK_TYPEALIASREF) ||
+    (recorded_param_alias((ast_t*)ast_data(ref)) == SIZE_MAX))
+    return;
+
+  ast_t* r_type = expand_param_alias_ref(ref);
+  token_id bare = (ast_id(ast_childidx(ref, 2)) == TK_NONE) ?
+    type_eph(ref) : TK_NONE;
+
+  if(ast_id(r_type) == TK_TYPEPARAMREF)
   {
-    ast_t* r_type = typealias_unrename(*astp);
-
-    if(r_type != NULL)
-      ast_replace(astp, r_type);
-  }
-}
-
-static ast_t* unrename_expand(ast_t* typealiasref)
-{
-  // The expansion's head follows a chain of such references, one step at a
-  // time. The `^` and `!` of each step apply once the head is no longer one,
-  // innermost first, as typealias_unfold applies them.
-  size_t mod_cap = 8;
-  size_t mod_count = 0;
-  token_id* mods = (token_id*)ponyint_pool_alloc_size(
-    mod_cap * sizeof(token_id));
-
-  ast_t* r_type = NULL;
-  ast_t* cur = typealiasref;
-  unrename_suppress++;
-
-  while(true)
-  {
-    if(mod_count + 2 > mod_cap)
-    {
-      token_id* grown = (token_id*)ponyint_pool_alloc_size(
-        mod_cap * 2 * sizeof(token_id));
-      memcpy(grown, mods, mod_count * sizeof(token_id));
-      ponyint_pool_free_size(mod_cap * sizeof(token_id), mods);
-      mods = grown;
-      mod_cap *= 2;
-    }
-
-    token_id kept;
-    mods[mod_count++] = bare_modifier(cur);
-    ast_t* next = unfold_one(cur, &kept);
-    mods[mod_count++] = kept;
-
-    if(cur != typealiasref)
-      ast_free_unattached(cur);
-
-    cur = next;
-
-    if((cur == NULL) || !is_param_alias_ref(cur))
-      break;
-  }
-
-  unrename_suppress--;
-  r_type = cur;
-
-  if(r_type != NULL)
-    unrename_within(&r_type);
-
-  while((mod_count > 0) && (r_type != NULL))
-  {
-    ast_t* modified = apply_modifier(r_type, mods[--mod_count], NULL);
+    combine_written_eph(r_type, bare);
+  } else {
+    ast_t* modified = apply_modifier(r_type, bare, NULL);
 
     if(modified != r_type)
     {
@@ -951,8 +934,53 @@ static ast_t* unrename_expand(ast_t* typealiasref)
     }
   }
 
-  ponyint_pool_free_size(mod_cap * sizeof(token_id), mods);
-  return r_type;
+  ast_replace(astp, r_type);
+}
+
+// The type parameter reference, with any capability changes and `^` or `!`,
+// that `def`, an alias that stands for one of its type parameters, expands
+// to. Recorded for the program, so each alias's expansion is worked out once,
+// from the expansion of the alias its body refers to. A chain of such aliases
+// is worked out from its end without recursion.
+static ast_t* param_alias_expansion(ast_t* def)
+{
+  ast_t* known = program_alias_expansion(def);
+
+  if(known != NULL)
+    return known;
+
+  size_t cap = 8;
+  size_t count = 0;
+  ast_t** chain = (ast_t**)ponyint_pool_alloc_size(cap * sizeof(ast_t*));
+
+  for(ast_t* d = def; (d != NULL) && (program_alias_expansion(d) == NULL);
+    d = param_alias_next(d))
+  {
+    if(count == cap)
+    {
+      ast_t** grown = (ast_t**)ponyint_pool_alloc_size(
+        cap * 2 * sizeof(ast_t*));
+      memcpy(grown, chain, count * sizeof(ast_t*));
+      ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
+      chain = grown;
+      cap *= 2;
+    }
+
+    chain[count++] = d;
+  }
+
+  while(count > 0)
+  {
+    ast_t* d = chain[--count];
+    pony_assert(recorded_param_alias(d) != SIZE_MAX);
+    ast_t* body = ast_dup(typealias_body(d));
+    expand_param_alias_refs(&body);
+    pony_assert(ast_id(body) == TK_TYPEPARAMREF);
+    program_set_alias_expansion(d, body);
+  }
+
+  ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
+  return program_alias_expansion(def);
 }
 
 ast_t* typealias_unrename(ast_t* typealiasref)
@@ -969,25 +997,19 @@ ast_t* typealias_unrename(ast_t* typealiasref)
     (renamed_param((ast_t*)ast_data(typealiasref)) != SIZE_MAX))
     return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
 
-  alias_memo_t* memo;
-  ast_t* results;
-  program_unrename_memo((ast_t*)ast_data(typealiasref), &memo, &results);
+  ast_t* r_type = expand_param_alias_ref(typealiasref);
 
-  const void* known;
-
-  if(alias_memo_get(memo, typealiasref, &known))
-    return (known != NULL) ? ast_dup((ast_t*)known) : NULL;
-
-  ast_t* r_type = unrename_expand(typealiasref);
-  ast_t* kept_copy = NULL;
-
-  if(r_type != NULL)
+  if(ast_id(ast_childidx(typealiasref, 2)) == TK_NONE)
   {
-    kept_copy = ast_dup(r_type);
-    ast_append(results, kept_copy);
+    ast_t* modified = apply_modifier(r_type, type_eph(typealiasref), NULL);
+
+    if(modified != r_type)
+    {
+      ast_free_unattached(r_type);
+      r_type = modified;
+    }
   }
 
-  alias_memo_put(memo, typealiasref, kept_copy);
   return r_type;
 }
 

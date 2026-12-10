@@ -1,7 +1,6 @@
 #include "program.h"
 #include "package.h"
 #include "../ast/stringtab.h"
-#include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -66,12 +65,13 @@ DECLARE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t);
 DEFINE_HASHMAP(alias_paths_map, alias_paths_map_t, alias_paths_entry_t,
   alias_paths_hash, alias_paths_cmp, alias_paths_free);
 
-// Whether a type alias definition renames one of its type parameters, as
-// typealias.c records it.
+// Whether a type alias definition stands for one of its type parameters, and
+// what it expands to, as typealias.c records them.
 typedef struct alias_renames_entry_t
 {
   ast_t* def;
   size_t index;
+  ast_t* expansion;
 } alias_renames_entry_t;
 
 static size_t alias_renames_hash(alias_renames_entry_t* e)
@@ -87,6 +87,7 @@ static bool alias_renames_cmp(alias_renames_entry_t* a,
 
 static void alias_renames_free(alias_renames_entry_t* e)
 {
+  ast_free(e->expansion);
   POOL_FREE(alias_renames_entry_t, e);
 }
 
@@ -142,8 +143,6 @@ typedef struct program_t
   template_map_t templates;
   alias_paths_map_t alias_paths;
   alias_renames_map_t alias_renames;
-  alias_memo_t* unrename_memo;
-  ast_t* unrename_results;
 
   // One renamed copy of each method type parameter (reify.c).
   alpha_typeparam_t* alpha_typeparams;
@@ -199,8 +198,6 @@ program_t* program_create()
   template_map_init(&p->templates, 64);
   alias_paths_map_init(&p->alias_paths, 16);
   alias_renames_map_init(&p->alias_renames, 16);
-  p->unrename_memo = NULL;
-  p->unrename_results = NULL;
   p->alpha_typeparams = NULL;
 
   return p;
@@ -218,12 +215,6 @@ void program_free(program_t* program)
   template_map_destroy(&program->templates);
   alias_paths_map_destroy(&program->alias_paths);
   alias_renames_map_destroy(&program->alias_renames);
-
-  if(program->unrename_memo != NULL)
-  {
-    alias_memo_free(program->unrename_memo);
-    ast_free(program->unrename_results);
-  }
 
   while(program->alpha_typeparams != NULL)
   {
@@ -859,6 +850,7 @@ void program_set_alias_renames(ast_t* def, size_t index)
   e = POOL_ALLOC(alias_renames_entry_t);
   e->def = def;
   e->index = index;
+  e->expansion = NULL;
   alias_renames_map_putindex(&p->alias_renames, e, i);
 }
 
@@ -880,19 +872,29 @@ bool program_alias_renames(ast_t* def, size_t* index)
 }
 
 
-void program_unrename_memo(ast_t* def, alias_memo_t** memo,
-  ast_t** results)
+void program_set_alias_expansion(ast_t* def, ast_t* expansion)
 {
   program_t* p = program_of(def);
+  alias_renames_entry_t key;
+  key.def = def;
+  size_t i = HASHMAP_UNKNOWN;
+  alias_renames_entry_t* e = alias_renames_map_get(&p->alias_renames, &key,
+    &i);
+  pony_assert(e != NULL);
+  ast_free(e->expansion);
+  e->expansion = expansion;
+}
 
-  if(p->unrename_memo == NULL)
-  {
-    p->unrename_memo = alias_memo_create();
-    p->unrename_results = ast_blank(TK_NONE);
-  }
 
-  *memo = p->unrename_memo;
-  *results = p->unrename_results;
+ast_t* program_alias_expansion(ast_t* def)
+{
+  program_t* p = program_of(def);
+  alias_renames_entry_t key;
+  key.def = def;
+  size_t i = HASHMAP_UNKNOWN;
+  alias_renames_entry_t* e = alias_renames_map_get(&p->alias_renames, &key,
+    &i);
+  return (e != NULL) ? e->expansion : NULL;
 }
 
 
