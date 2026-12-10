@@ -4,12 +4,41 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <chrono>
+
 #include <ast/ast.h>
 #include <pass/pass.h>
 #include <codegen/codegen.h>
 
 // Provide a short alias for ASSERT_NO_FATAL_FAILURE
 #define DO(...) ASSERT_NO_FATAL_FAILURE(__VA_ARGS__)
+
+// Whether AddressSanitizer or ThreadSanitizer instruments this build. GCC and
+// newer clang define the __SANITIZE_* macros; older clang reports only
+// through __has_feature.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define PONY_TEST_SANITIZED
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define PONY_TEST_SANITIZED
+#  endif
+#endif
+
+// The limit, in seconds, for a test that bounds how long a compile takes.
+// Such a test fails when a compiler pass's running time grows too fast, and
+// its limit is set for an uninstrumented compiler. AddressSanitizer and
+// ThreadSanitizer make the compiler several times slower, so a build with
+// either has no limit.
+inline std::chrono::seconds::rep compile_duration_limit(
+  std::chrono::seconds::rep seconds)
+{
+#ifdef PONY_TEST_SANITIZED
+  (void)seconds;
+  return std::chrono::seconds::max().count();
+#else
+  return seconds;
+#endif
+}
 
 // Assert that the given node exists and is the specified id
 #define ASSERT_ID(expected, ast) \

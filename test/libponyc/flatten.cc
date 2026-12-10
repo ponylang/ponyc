@@ -579,7 +579,8 @@ static std::string alias_fan_out(int depth, const char* bottom,
     auto elapsed = std::chrono::steady_clock::now() - start; \
     auto seconds = \
       std::chrono::duration_cast<std::chrono::seconds>(elapsed).count(); \
-    ASSERT_LT(seconds, 15) << "the flatten pass took " << seconds << "s"; }
+    ASSERT_LT(seconds, compile_duration_limit(15)) \
+      << "the flatten pass took " << seconds << "s"; }
 
 TEST_F(FlattenTest, CapabilityOnFanOutAliasChecksInBoundedTime)
 {
