@@ -694,32 +694,6 @@ static bool is_arrow_left_token(token_id id)
   }
 }
 
-// Reset TK_IFTYPEGUARD narrowings to root type parameters before comparison so
-// guard-local capabilities do not make identical subjects unequal, including
-// type parameters nested inside un-unfolded aliases.
-static void strip_guard_narrowings(ast_t* ast)
-{
-  if(ast_id(ast) == TK_TYPEPARAMREF)
-  {
-    ast_t* def = (ast_t*)ast_data(ast);
-    ast_t* owner = typeparam_origin(def);
-
-    if((owner != NULL) && (ast_id(owner) == TK_IFTYPEGUARD))
-    {
-      ast_t* root = typeparam_root(def);
-      if(root != NULL)
-      {
-        ast_setdata(ast, root);
-        typeparam_set_cap(ast);
-      }
-    }
-    return;
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    strip_guard_narrowings(child);
-}
-
 static bool guards_same_typeparamref(ast_t* a, ast_t* b)
 {
   switch(typeparam_method_refs_compare(a, b))
@@ -1317,8 +1291,8 @@ static bool guards_same_subtype(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   ast_t* a_copy = ast_dup(a);
   ast_t* b_copy = ast_dup(b);
-  strip_guard_narrowings(a_copy);
-  strip_guard_narrowings(b_copy);
+  typeparam_strip_guard_narrowings(a_copy);
+  typeparam_strip_guard_narrowings(b_copy);
 
   bool same = guards_same_subtype_stripped(a_copy, b_copy, opt, NULL);
 

@@ -146,6 +146,13 @@ ast_t* typeparam_lower(ast_t* typeparamref);
 void typeparam_set_cap(ast_t* typeparamref);
 
 /**
+ * Point every reference to a type parameter narrowed by an iftype guard back at
+ * the root type parameter, so a comparison doesn't depend on a guard's
+ * narrowing. Modifies `ast` in place.
+ */
+void typeparam_strip_guard_narrowings(ast_t* ast);
+
+/**
  * Substitute TK_TYPEPARAMREF nodes in a type AST with references to narrowed
  * type parameters from an iftype's typeparam_store. Modifies `type` in place.
  * Returns true when at least one substitution was made.

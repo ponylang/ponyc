@@ -1989,3 +1989,26 @@ void typeparam_check_narrowings_in_scope(ast_t* ast, pass_opt_t* opt)
     check_narrowings_in_scope(type, ast, opt);
 }
 #endif
+
+void typeparam_strip_guard_narrowings(ast_t* ast)
+{
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+    ast_t* owner = typeparam_origin(def);
+
+    if((owner != NULL) && (ast_id(owner) == TK_IFTYPEGUARD))
+    {
+      ast_t* root = typeparam_root(def);
+      if(root != NULL)
+      {
+        ast_setdata(ast, root);
+        typeparam_set_cap(ast);
+      }
+    }
+    return;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    typeparam_strip_guard_narrowings(child);
+}

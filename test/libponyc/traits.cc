@@ -2773,3 +2773,1119 @@ TEST_F(TraitsTest, PrimitiveWithExplicitEqNeAndClassWithCaseDifferingEqCompile)
 
   TEST_COMPILE(src);
 }
+
+// Error frames for ponylang/ponyc#7389.
+#define EARLIER_SPEC_FRAME(super) \
+  "an earlier specialization of 'f' has an incompatible signature and might " \
+  "run in place of the specialization that " super " selects"
+#define EARLIER_SPEC_DETAIL(super) \
+  "this specialization comes before the one that matches the specialization " \
+  "below, and ponyc can't show that " super " selects one of its own " \
+  "earlier specializations wherever this specialization's guard holds"
+
+TEST_F(TraitsTest, EarlierSpecializationWithWiderResultRejected)
+{
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): (U8 | String)\n"
+    "    iftype N <: U16 => \"oops\"\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierPartialSpecializationRejected)
+{
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): U8 ?\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): U8 iftype N <: U16 ? =>\n"
+    "    error\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val, N: Any val](m: M, n: N): U8 ? => error\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "a partial function is not a subtype of a total function",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationWithoutNoallocRejected)
+{
+  const char* src =
+    "trait val T\n"
+    "  fun \\noalloc\\ f[M: Any val](m: M): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](m: M): U8\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val](m: M): U8 iftype M <: U16 => 1\n"
+    "  fun \\noalloc\\ f[M: Any val](m: M): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](m: M): U8 => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "a method that implements a 'noalloc' method must also be 'noalloc'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationOnOtherConcreteTypeRejected)
+{
+  // U8 and U16 are different primitives, but `(U8 & U16)` passes both guards,
+  // so C's first specialization runs where T selects its `M <: U8` one.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: U16 => \"oops\"\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationOnTypeParameterRejected)
+{
+  const char* src =
+    "trait val T[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8\n"
+    "  fun f(): (U8 | String)\n"
+
+    "primitive C[A: Any val] is T[A]\n"
+    "  fun f(): (U8 | String) iftype A <: U16 => \"oops\"\n"
+    "  fun f(): U8 iftype A <: U8 => 42\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T[A val] val"),
+    EARLIER_SPEC_DETAIL("T[A val] val"),
+    "T[A val] val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierTupleGuardSpecializationRejected)
+{
+  // No element test of C's tuple guard implies T's `M <: U8` guard, so for
+  // [U16, U16] C runs that specialization where T selects its `N <: U16` one.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8\n"
+    "    iftype (M, N) <: (U16, U16) => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationMatchingLaterGuardRejected)
+{
+  // C swaps T's two guarded specializations. C's `N <: U16` one comes before
+  // its `M <: U8` one and runs for [U8, U16], where T selects `M <: U8`.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "method result String val is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationWithSameGuardRejected)
+{
+  // C's first specialization has T's guard but not T's signature; the one
+  // after it matches T, but never runs.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: U8 => \"oops\"\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationThroughInterfaceRejected)
+{
+  const char* src =
+    "interface val I\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+
+    "primitive C\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: U16 => \"oops\"\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i: I = C\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("I val^"),
+    EARLIER_SPEC_DETAIL("I val^"),
+    "I val^ selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationThroughIntersectionRejected)
+{
+  // Neither G nor H alone has all of I's methods, so only the intersection
+  // can be a subtype of I. This test differs from
+  // EarlierCompatibleSpecializationThroughIntersectionAccepted only in the
+  // result of H's first specialization.
+  const char* src =
+    "interface val I\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "  fun g(): U8\n"
+
+    "trait val G\n"
+    "  fun g(): U8\n"
+
+    "trait val H\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: U16 => \"oops\"\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+
+    "primitive P\n"
+    "  fun apply(x: (G & H)): I =>\n"
+    "    x\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* frame0[] = {
+    "function return type: I val",
+    "function body type: (G val^ & H val^)",
+    "no element of (G val^ & H val^) is a subtype of I val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedGroupWithEarlierSpecializationAccepted)
+{
+  // C inherits T's group and D copies it. In both, the `N <: U16`
+  // specialization comes first, as in T, so wherever it runs, T selects its own
+  // `N <: U16` specialization.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype N <: U16 =>\n"
+    "    \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n"
+
+    "primitive C is T\n"
+
+    "primitive D is T\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype N <: U16 =>\n"
+    "    \"d\"\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 7\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 1\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierAndGuardImplyingEarlierGuardAccepted)
+{
+  // Wherever C's first guard holds, T's `M <: U8` guard holds too, so T selects
+  // its first specialization, which C's first one satisfies.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 and N <: U16 => 7\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierTupleGuardImplyingEarlierGuardAccepted)
+{
+  // The first element test of C's tuple guard implies T's `M <: U8` guard.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U8, U16) => 7\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierCompatibleSpecializationAccepted)
+{
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U16 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierRefGuardBeforeBoxGuardRejected)
+{
+  // A `Foo ref` type argument fails a `Foo box` guard, so `A <: Foo ref`
+  // doesn't imply `A <: Foo box`. For T[Foo ref, U8], T selects its `B <: U8`
+  // specialization, but C runs its first one.
+  const char* src =
+    "class Foo\n"
+    "trait val T[A: Any #read, B: Any val]\n"
+    "  fun f(): (U8 | String) iftype A <: Foo box\n"
+    "  fun f(): U8 iftype B <: U8\n"
+    "  fun f(): (U8 | String)\n"
+
+    "primitive C[A: Any #read, B: Any val] is T[A, B]\n"
+    "  fun f(): (U8 | String) iftype A <: Foo ref => \"oops\"\n"
+    "  fun f(): (U8 | String) iftype A <: Foo box => 1\n"
+    "  fun f(): U8 iftype B <: U8 => 2\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T[A #read, B val] val"),
+    EARLIER_SPEC_DETAIL("T[A #read, B val] val"),
+    "T[A #read, B val] val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationWithMoreTypeParametersRejected)
+{
+  // C's second specialization has an extra type parameter, so its signature
+  // doesn't satisfy T's and its guard isn't compared with T's guards.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): String iftype M <: U16\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val, Z: Any val = None](): (U8 | String)\n"
+    "    iftype M <: U32 => \"z\"\n"
+    "  fun f[M: Any val](): String iftype M <: U16 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "methods have a different number of type parameters",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationImplyingAndGuardAccepted)
+{
+  // C's first guard has every clause of T's first guard.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val, P: Any val](): U8\n"
+    "    iftype M <: U8 and N <: U8\n"
+    "  fun f[M: Any val, N: Any val, P: Any val](): String iftype P <: U32\n"
+    "  fun f[M: Any val, N: Any val, P: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val, P: Any val](): U8\n"
+    "    iftype N <: U8 and M <: U8 and P <: U8 => 1\n"
+    "  fun f[M: Any val, N: Any val, P: Any val](): U8\n"
+    "    iftype M <: U8 and N <: U8 => 2\n"
+    "  fun f[M: Any val, N: Any val, P: Any val](): String\n"
+    "    iftype P <: U32 => \"s\"\n"
+    "  fun f[M: Any val, N: Any val, P: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationImplyingOrGuardAccepted)
+{
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 or M <: U16\n"
+    "  fun f[M: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 or M <: U16 => 2\n"
+    "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierOrGuardCoveredByTwoEarlierGuardsAccepted)
+{
+  // Each branch of C's `or` guard implies a different one of T's first two
+  // guards, so wherever it holds T selects one of those.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): U8 iftype M <: U16\n"
+    "  fun f[M: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 2\n"
+    "  fun f[M: Any val](): U8 iftype M <: U16 => 3\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 or M <: U16 => 1\n"
+    "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierSpecializationOnTypeParametersAccepted)
+{
+  // The guards test T's own type parameters. C's first guard implies T's
+  // `B <: U16` guard, and D inherits T's group in T's order.
+  const char* src =
+    "trait val T[A: Any val, B: Any val]\n"
+    "  fun f(): (U8 | String) iftype B <: U16 => \"b\"\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "  fun f(): (U8 | String) => 0\n"
+    "primitive C[A: Any val, B: Any val] is T[A, B]\n"
+    "  fun f(): (U8 | String) iftype B <: U16 and A <: U8 => \"c\"\n"
+    "  fun f(): (U8 | String) iftype B <: U16 => \"d\"\n"
+    "  fun f(): U8 iftype A <: U8 => 2\n"
+    "  fun f(): (U8 | String) => 3\n"
+    "primitive D[A: Any val, B: Any val] is T[A, B]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnOtherSubjectRejected)
+{
+  // C's `N <: U8` guard doesn't imply T's `M <: U8` guard, though both test
+  // against U8. T's second guard tests (U8 | U16) so that C's `N <: U8`
+  // specialization isn't the one that matches T's second.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: (U8 | U16)\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: U8 => 2\n"
+    "  fun f[M: Any val, N: Any val](): String\n"
+    "    iftype N <: (U8 | U16) => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardImplyingPartOfAndGuardRejected)
+{
+  // C's `M <: U8` guard implies only one clause of T's first guard.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 and N <: U8\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 and N <: U8 => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierOrGuardPartlyCoveredRejected)
+{
+  // The `M <: U16` branch of C's `or` guard implies none of T's earlier guards,
+  // so for `(U16 & U32)` C runs that specialization where T selects its
+  // `M <: U32` one.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 or M <: U16 => 2\n"
+    "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierAndGuardImplyingNoEarlierGuardRejected)
+{
+  // No clause of C's `and` guard implies T's `M <: U8` guard.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: U16 and N <: U16 => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierCompatibleSpecializationThroughIntersectionAccepted)
+{
+  // Only the intersection has all of I's methods. H's first specialization
+  // comes before the one that matches I's, but returns what I's returns.
+  const char* src =
+    "interface val I\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "  fun g(): U8\n"
+    "trait val G\n"
+    "  fun g(): U8\n"
+    "trait val H\n"
+    "  fun f[M: Any val](): U8 iftype M <: U16 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+    "primitive P\n"
+    "  fun apply(x: (G & H)): I =>\n"
+    "    x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierInterfaceGuardBeforeOtherInterfaceGuardRejected)
+{
+  // X is an I1 and I1 is an I2, but X isn't an I2: its tuple specialization
+  // can't satisfy I2's. So for f[X, U16], T selects its `N <: U16`
+  // specialization and C runs its first one. A test against I1 doesn't imply a
+  // test against I2.
+  const char* src =
+    "interface val I2\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+
+    "interface val I1\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+
+    "primitive X\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16 => 1\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "    iftype (M, N) <: (U8, U16) => \"x\"\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8 => 2\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String) => 3\n"
+
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype M <: I2\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype M <: I1 =>\n"
+    "    \"oops\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype M <: I2 => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: U16 => 42\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnGenericTypeAccepted)
+{
+  // T's first guard tests against a type that names N. C's first guard has
+  // the same test as one of its clauses.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Array[N] val\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8\n"
+    "    iftype M <: Array[N] val and N <: U8 => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Array[N] val => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierGuardWithReorderedUnionAccepted)
+{
+  // C's first guard tests against T's union with its members in another
+  // order, which is the same type. The `M <: Any val` clause keeps C's first
+  // guard from matching T's first, so C's second specialization is the match.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (U8 | U16)\n"
+    "  fun f[M: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8\n"
+    "    iftype M <: (U16 | U8) and M <: Any val => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: (U8 | U16) => 2\n"
+    "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierAliasGuardAccepted)
+{
+  // Signed and Unsigned are type aliases. C inherits T's group and D copies
+  // it, so the `A <: Signed` specialization comes first in both, as in T.
+  const char* src =
+    "trait val T\n"
+    "  fun f[A: Any val](): I64 iftype A <: Signed => -1\n"
+    "  fun f[A: Any val](): U64 iftype A <: Unsigned => 1\n"
+    "  fun f[A: Any val](): (I64 | U64) => I64(0)\n"
+
+    "primitive C is T\n"
+
+    "primitive D is T\n"
+    "  fun f[A: Any val](): I64 iftype A <: Signed => -2\n"
+    "  fun f[A: Any val](): U64 iftype A <: Unsigned => 2\n"
+    "  fun f[A: Any val](): (I64 | U64) => I64(3)\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnTypeArgumentWrittenDifferentlyRejected)
+{
+  // For I[(Foo val | Foo box), U8], C's first guard has the subject Foo box and
+  // I's has (Foo val | Foo box). The two are equal types, but only Foo box
+  // passes a Foo box guard, so C runs its first specialization where I
+  // selects its `B <: U8` one.
+  const char* src =
+    "class Foo\n"
+    "interface val I[A: Any #read, B: Any val]\n"
+    "  fun f(): (U8 | String) iftype A <: Foo box\n"
+    "  fun f(): U8 iftype B <: U8\n"
+    "  fun f(): (U8 | String)\n"
+
+    "primitive C[A: Any #read, B: Any val]\n"
+    "  fun f(): (U8 | String) iftype A <: Foo box => \"oops\"\n"
+    "  fun f(): U8 iftype B <: U8 => 2\n"
+    "  fun f(): (U8 | String) => 0\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i: I[(Foo val | Foo box), U8] = C[Foo box, U8]\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("I[(Foo val | Foo box), U8 val] val^"),
+    EARLIER_SPEC_DETAIL("I[(Foo val | Foo box), U8 val] val^"),
+    "I[(Foo val | Foo box), U8 val] val^ selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnOtherTypeArgumentRejected)
+{
+  // `Array[U16] val` and `Array[U8] val` are different types.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Array[U8] val\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Array[U8] val => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Array[U16] val => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnOtherAliasRejected)
+{
+  // Signed and Unsigned are different type aliases.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Signed\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Signed => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Unsigned => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierAliasGuardMatchingExpansionAccepted)
+{
+  // C's own specialization tests against an alias for U8, so it takes the
+  // place of T's `M <: U8` one, and its guard implies T's.
+  const char* src =
+    "type Byte is U8\n"
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 2\n"
+    "  fun f[M: Any val](): String iftype M <: U16 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: Byte => 1\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierTupleGuardContainingWholeTupleGuardAccepted)
+{
+  // C's first guard has T's whole tuple test as one of its clauses.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U8, U16)\n"
+    "  fun f[M: Any val, N: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8\n"
+    "    iftype (M, N) <: (U8, U16) and M <: Any val => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U8, U16) => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierWholeTupleGuardOnOtherTypesRejected)
+{
+  // `(U16, U16)` and `(U8, U16)` are different types.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U8, U16)\n"
+    "  fun f[M: Any val, N: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U8, U16) => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U16, U16) => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierTupleGuardImplyingThroughSecondElementAccepted)
+{
+  // The second element test of C's tuple guard, `N <: U16`, is T's first guard.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U32, U16) => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: U16 => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierGuardWithReorderedIntersectionAccepted)
+{
+  // C's first guard tests against T's intersection with its members in another
+  // order.
+  const char* src =
+    "interface val I1\n"
+    "  fun i1(): U8\n"
+    "interface val I2\n"
+    "  fun i2(): U8\n"
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2)\n"
+    "  fun f[M: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8\n"
+    "    iftype M <: (I2 & I1) and M <: Any val => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2) => 2\n"
+    "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierGuardWithSmallerIntersectionRejected)
+{
+  // `M <: (I1 & I2)` doesn't imply `M <: (I1 & I2 & I3)`.
+  const char* src =
+    "interface val I1\n"
+    "  fun i1(): U8\n"
+    "interface val I2\n"
+    "  fun i2(): U8\n"
+    "interface val I3\n"
+    "  fun i3(): U8\n"
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2 & I3)\n"
+    "  fun f[M: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2 & I3) => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2) => 2\n"
+    "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnNestedAliasesRejected)
+{
+  // Q[Q[U16]] is (U16 | None) and P[P[U8]] is (U8 | None), so for f[U16] C runs
+  // its first specialization where T selects its `M <: (U16 | U32)` one.
+  const char* src =
+    "type P[X] is (X | None)\n"
+    "type Q[X] is (X | None)\n"
+    "trait val T\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: P[P[U8]]\n"
+    "  fun f[M: Any val](): U8 iftype M <: (U16 | U32)\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: Q[Q[U16]] => \"oops\"\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: P[P[U8]] => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: (U16 | U32) => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardWithRepeatedIntersectionMemberRejected)
+{
+  // `M <: (I1 & I1 & I2)` has as many members as `M <: (I1 & I2 & I3)` but
+  // doesn't imply it.
+  const char* src =
+    "interface val I1\n"
+    "  fun i1(): U8\n"
+    "interface val I2\n"
+    "  fun i2(): U8\n"
+    "interface val I3\n"
+    "  fun i3(): U8\n"
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2 & I3)\n"
+    "  fun f[M: Any val](): String iftype M <: U32\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2 & I3) => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I1 & I2) => 2\n"
+    "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardImplyingNoBranchOfOrGuardRejected)
+{
+  // C's `M <: U32` guard implies neither branch of T's first guard.
+  const char* src =
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 or M <: U16\n"
+    "  fun f[M: Any val](): String iftype M <: (U32 | U64)\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 or M <: U16 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U32 => 2\n"
+    "  fun f[M: Any val](): String iftype M <: (U32 | U64) => \"s\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnOtherAliasArgumentRejected)
+{
+  // Arr[U16] and Arr[U8] name different types.
+  const char* src =
+    "type Arr[X] is Array[X] val\n"
+    "trait val T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Arr[U8]\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Arr[U8] => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype M <: Arr[U16] => 2\n"
+    "  fun f[M: Any val, N: Any val](): String iftype N <: U16 => \"n\"\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    EARLIER_SPEC_FRAME("T val"),
+    EARLIER_SPEC_DETAIL("T val"),
+    "T val selects this specialization",
+    "U8 val is not a subtype of String val",
+    "method result U8 val is not a subtype of String val",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}

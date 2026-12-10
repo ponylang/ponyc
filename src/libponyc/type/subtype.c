@@ -41,6 +41,15 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt);
 static bool guards_equivalent(ast_t* a, ast_t* b, ast_t* spec, pass_opt_t* opt);
+static bool guard_implies(ast_t* a, ast_t* b);
+static ast_t* earlier_incompatible_spec(ast_t* sub_raw, ast_t* match,
+  ast_t* sub_typeparams, ast_t* sub_typeargs, ast_t* super_spec,
+  ast_t* r_super_spec, ast_t* super_typeparams, ast_t* super_typeargs,
+  pass_opt_t* opt);
+static void report_earlier_spec(errorframe_t* errorf, ast_t* sub,
+  ast_t* super, ast_t* method_id, ast_t* earlier, ast_t* sub_typeparams,
+  ast_t* sub_typeargs, ast_t* super_spec, ast_t* r_super_spec,
+  pass_opt_t* opt);
 
 static void struct_cant_be_x(ast_t* sub, ast_t* super, errorframe_t* errorf,
   const char* entity, pass_opt_t* opt)
@@ -425,6 +434,32 @@ static bool spec_guards_equivalent(ast_t* sub_spec, ast_t* super_spec,
   ast_t* r_sub = reify_with_super_typeparams(sub_spec, super_spec, opt);
   bool ok = guards_equivalent(ast_childidx(r_sub, 5),
     ast_childidx(super_spec, 5), super_spec, opt);
+
+  if(r_sub != sub_spec)
+    ast_free_unattached(r_sub);
+
+  return ok;
+}
+
+// Whether the guards' structure shows that the super specialization's guard
+// holds wherever the sub specialization's guard holds, with the two methods'
+// type parameters matched by position. False when they have different numbers
+// of type parameters. When `branch` is 0 or more, only that branch of the sub
+// specialization's `or` guard is used.
+static bool spec_guard_implies(ast_t* sub_spec, ast_t* super_spec,
+  int branch, pass_opt_t* opt)
+{
+  if(ast_childcount(ast_childidx(sub_spec, 2)) !=
+    ast_childcount(ast_childidx(super_spec, 2)))
+    return false;
+
+  ast_t* r_sub = reify_with_super_typeparams(sub_spec, super_spec, opt);
+  ast_t* guard = ast_childidx(r_sub, 5);
+
+  if(branch >= 0)
+    guard = ast_childidx(guard, (size_t)branch);
+
+  bool ok = guard_implies(guard, ast_childidx(super_spec, 5));
 
   if(r_sub != sub_spec)
     ast_free_unattached(r_sub);
@@ -1059,6 +1094,17 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
             sub_spec = ast_sibling(sub_spec);
           }
 
+          ast_t* earlier = spec_found ? earlier_incompatible_spec(sub_raw,
+            sub_spec, sub_typeparams, sub_typeargs, super_spec, r_super_spec,
+            super_typeparams, super_typeargs, opt) : NULL;
+
+          if(earlier != NULL)
+          {
+            report_earlier_spec(errorf, sub, super, super_member_id, earlier,
+              sub_typeparams, sub_typeargs, super_spec, r_super_spec, opt);
+            ret = false;
+          }
+
           if(!spec_found)
           {
             if(errorf != NULL)
@@ -1599,6 +1645,364 @@ static bool guards_equivalent(ast_t* a, ast_t* b, ast_t* spec, pass_opt_t* opt)
   }
 }
 
+// A pair of types being compared through a type alias, so a recursive alias
+// doesn't unfold forever.
+typedef struct guard_alias_pair_t
+{
+  ast_t* a;
+  ast_t* b;
+  struct guard_alias_pair_t* outer;
+} guard_alias_pair_t;
+
+static bool same_guard_type_in(guard_alias_pair_t* pairs, ast_t* a, ast_t* b);
+
+// Whether `a` and `b` have the same number of members and each member of `a` is
+// the same type as a different member of `b`.
+static bool same_guard_members(guard_alias_pair_t* pairs, ast_t* a, ast_t* b)
+{
+  size_t count = ast_childcount(a);
+  if(count != ast_childcount(b))
+    return false;
+
+  bool* used = (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
+  memset(used, 0, count * sizeof(bool));
+  bool ok = true;
+
+  for(ast_t* a_child = ast_child(a); ok && (a_child != NULL);
+    a_child = ast_sibling(a_child))
+  {
+    ok = false;
+    size_t i = 0;
+
+    for(ast_t* b_child = ast_child(b); b_child != NULL;
+      b_child = ast_sibling(b_child), i++)
+    {
+      if(!used[i] && same_guard_type_in(pairs, a_child, b_child))
+      {
+        used[i] = true;
+        ok = true;
+        break;
+      }
+    }
+  }
+
+  ponyint_pool_free_size(count * sizeof(bool), used);
+  return ok;
+}
+
+// Compare two types, at least one of them a type alias, by what each alias
+// names. Unfolding an alias whose type arguments name a type parameter can
+// lose the type parameter's capability, and the same pair of definitions met
+// again can carry different type arguments, so both count as different.
+static bool same_guard_alias(guard_alias_pair_t* pairs, ast_t* a, ast_t* b)
+{
+  bool a_alias = ast_id(a) == TK_TYPEALIASREF;
+  bool b_alias = ast_id(b) == TK_TYPEALIASREF;
+
+  if((a_alias && type_mentions_typeparam(a)) ||
+    (b_alias && type_mentions_typeparam(b)))
+    return false;
+
+  ast_t* def_a = a_alias ? (ast_t*)ast_data(a) : a;
+  ast_t* def_b = b_alias ? (ast_t*)ast_data(b) : b;
+
+  for(guard_alias_pair_t* p = pairs; p != NULL; p = p->outer)
+  {
+    if((p->a == def_a) && (p->b == def_b))
+      return false;
+  }
+
+  guard_alias_pair_t pair = {def_a, def_b, pairs};
+  ast_t* a_type = a_alias ? typealias_unfold(a) : a;
+  ast_t* b_type = b_alias ? typealias_unfold(b) : b;
+  bool same = (a_type != NULL) && (b_type != NULL) &&
+    same_guard_type_in(&pair, a_type, b_type);
+
+  if((a_type != a) && (a_type != NULL))
+    ast_free_unattached(a_type);
+
+  if((b_type != b) && (b_type != NULL))
+    ast_free_unattached(b_type);
+
+  return same;
+}
+
+// Whether two guard types are written as the same type. A type alias whose
+// type arguments name no type parameter matches what it names, each type
+// parameter matches only itself, and union and intersection members can be in
+// any order.
+static bool same_guard_type_in(guard_alias_pair_t* pairs, ast_t* a, ast_t* b)
+{
+  bool a_alias = ast_id(a) == TK_TYPEALIASREF;
+  bool b_alias = ast_id(b) == TK_TYPEALIASREF;
+
+  if((a_alias || b_alias) &&
+    !(a_alias && b_alias && (ast_data(a) == ast_data(b))))
+    return same_guard_alias(pairs, a, b);
+
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_TYPEPARAMREF:
+      return (typeparam_root((ast_t*)ast_data(a)) ==
+          typeparam_root((ast_t*)ast_data(b))) &&
+        (ast_id(ast_childidx(a, 1)) == ast_id(ast_childidx(b, 1))) &&
+        (ast_id(ast_childidx(a, 2)) == ast_id(ast_childidx(b, 2))) &&
+        cap_series_equal(a, b);
+
+    case TK_NOMINAL:
+      if((ast_data(a) != ast_data(b)) ||
+        (ast_id(ast_childidx(a, 3)) != ast_id(ast_childidx(b, 3))) ||
+        (ast_id(ast_childidx(a, 4)) != ast_id(ast_childidx(b, 4))) ||
+        !cap_series_equal(a, b))
+        return false;
+
+      return same_guard_type_in(pairs, ast_childidx(a, 2),
+        ast_childidx(b, 2));
+
+    case TK_TYPEALIASREF:
+      if((ast_id(ast_childidx(a, 2)) != ast_id(ast_childidx(b, 2))) ||
+        (ast_id(ast_childidx(a, 3)) != ast_id(ast_childidx(b, 3))) ||
+        !cap_series_equal(a, b))
+        return false;
+
+      return same_guard_type_in(pairs, ast_childidx(a, 1),
+        ast_childidx(b, 1));
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      return same_guard_members(pairs, a, b);
+
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+    case TK_TYPEARGS:
+    {
+      ast_t* a_child = ast_child(a);
+      ast_t* b_child = ast_child(b);
+
+      while((a_child != NULL) && (b_child != NULL))
+      {
+        if(!same_guard_type_in(pairs, a_child, b_child))
+          return false;
+
+        a_child = ast_sibling(a_child);
+        b_child = ast_sibling(b_child);
+      }
+
+      return (a_child == NULL) && (b_child == NULL);
+    }
+
+    // Absent type arguments, `this`, and capabilities, such as the left side of
+    // an arrow.
+    case TK_NONE:
+    case TK_THISTYPE:
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_CAP_READ:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static bool same_guard_type(ast_t* a, ast_t* b)
+{
+  return same_guard_type_in(NULL, a, b);
+}
+
+// Whether a single guard's test of `sub` against `super` implies the single
+// test `b`. A tuple test is a test of each element, so it implies `b` when one
+// element's test does.
+static bool test_implies(ast_t* sub, ast_t* super, ast_t* b)
+{
+  if((ast_id(sub) == TK_TUPLETYPE) && (ast_id(super) == TK_TUPLETYPE) &&
+    (ast_childcount(sub) == ast_childcount(super)))
+  {
+    ast_t* super_child = ast_child(super);
+    for(ast_t* sub_child = ast_child(sub); sub_child != NULL;
+      sub_child = ast_sibling(sub_child))
+    {
+      if(test_implies(sub_child, super_child, b))
+        return true;
+
+      super_child = ast_sibling(super_child);
+    }
+  }
+
+  // Only identical tests count. A subtype or equality check between guard
+  // types can give a different result from the guard test at dispatch:
+  // through capabilities, a type parameter's bounds, an interface's own
+  // specializations, or an assumption that an enclosing subtype check makes.
+  AST_GET_CHILDREN(b, b_sub, b_super);
+  return same_guard_type(sub, b_sub) && same_guard_type(super, b_super);
+}
+
+// Whether guard `a` holds only where guard `b` holds. Both are written in terms
+// of the same type parameters. A guard is one test, or an `and` or an `or` of
+// single tests; the caller splits an `or` in `a`. False when it can't be shown
+// from the guards' structure.
+static bool guard_implies(ast_t* a, ast_t* b)
+{
+  pony_assert(ast_id(a) != TK_IFTYPEGUARD_OR);
+
+  switch(ast_id(b))
+  {
+    case TK_IFTYPEGUARD_AND:
+      for(ast_t* child = ast_child(b); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!guard_implies(a, child))
+          return false;
+      }
+      return true;
+
+    case TK_IFTYPEGUARD_OR:
+      for(ast_t* child = ast_child(b); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(guard_implies(a, child))
+          return true;
+      }
+      return false;
+
+    default: {}
+  }
+
+  if(ast_id(a) == TK_IFTYPEGUARD_AND)
+  {
+    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
+    {
+      if(guard_implies(child, b))
+        return true;
+    }
+
+    return false;
+  }
+
+  // A type parameter in either guard can refer to a copy that a super
+  // specialization's guard narrowed. Comparing through that copy would assume
+  // that guard holds, which is what this function must show.
+  ast_t* a_copy = ast_dup(a);
+  ast_t* b_copy = ast_dup(b);
+  typeparam_strip_guard_narrowings(a_copy);
+  typeparam_strip_guard_narrowings(b_copy);
+
+  AST_GET_CHILDREN(a_copy, a_sub, a_super);
+  bool ok = test_implies(a_sub, a_super, b_copy);
+
+  ast_free_unattached(a_copy);
+  ast_free_unattached(b_copy);
+  return ok;
+}
+
+// Whether the guards' structure shows that, wherever `r_earlier`'s guard
+// holds, the guard of some super specialization before `super_spec` holds
+// too. Each branch of an `or` guard can imply the guard of a different super
+// specialization.
+static bool covered_by_earlier_super(ast_t* r_earlier, ast_t* super_spec,
+  ast_t* super_typeparams, ast_t* super_typeargs, pass_opt_t* opt)
+{
+  ast_t* guard = ast_childidx(r_earlier, 5);
+  bool is_or = ast_id(guard) == TK_IFTYPEGUARD_OR;
+  int branches = is_or ? (int)ast_childcount(guard) : 1;
+
+  for(int branch = 0; branch < branches; branch++)
+  {
+    bool covered = false;
+
+    for(ast_t* super_earlier = ast_sibling(ast_child(ast_parent(super_spec)));
+      !covered && (super_earlier != super_spec);
+      super_earlier = ast_sibling(super_earlier))
+    {
+      ast_t* r_super_earlier = reify_method_def(super_earlier,
+        super_typeparams, super_typeargs, opt);
+      pony_assert(r_super_earlier != NULL);
+      covered = spec_guard_implies(r_earlier, r_super_earlier,
+        is_or ? branch : -1, opt);
+      ast_free_unattached(r_super_earlier);
+    }
+
+    if(!covered)
+      return false;
+  }
+
+  return true;
+}
+
+// A call runs the first specialization whose guard holds. So a sub
+// specialization before `match` can run where the super selects `super_spec`,
+// unless the super selects one of its own earlier specializations wherever the
+// sub specialization's guard holds. Returns the first sub specialization that
+// isn't shown to be covered and whose signature doesn't satisfy
+// `r_super_spec`'s, or NULL.
+static ast_t* earlier_incompatible_spec(ast_t* sub_raw, ast_t* match,
+  ast_t* sub_typeparams, ast_t* sub_typeargs, ast_t* super_spec,
+  ast_t* r_super_spec, ast_t* super_typeparams, ast_t* super_typeargs,
+  pass_opt_t* opt)
+{
+  for(ast_t* earlier = ast_sibling(ast_child(sub_raw)); earlier != match;
+    earlier = ast_sibling(earlier))
+  {
+    ast_t* r_earlier = reify_method_def(earlier, sub_typeparams, sub_typeargs,
+      opt);
+    pony_assert(r_earlier != NULL);
+
+    bool safe = is_fun_sub_fun(r_earlier, r_super_spec, NULL, opt) ||
+      covered_by_earlier_super(r_earlier, super_spec, super_typeparams,
+        super_typeargs, opt);
+
+    ast_free_unattached(r_earlier);
+
+    if(!safe)
+      return earlier;
+  }
+
+  return NULL;
+}
+
+static void report_earlier_spec(errorframe_t* errorf, ast_t* sub,
+  ast_t* super, ast_t* method_id, ast_t* earlier, ast_t* sub_typeparams,
+  ast_t* sub_typeargs, ast_t* super_spec, ast_t* r_super_spec,
+  pass_opt_t* opt)
+{
+  if(errorf == NULL)
+    return;
+
+  ast_error_frame(errorf, sub,
+    "%s is not a subtype of %s: an earlier specialization of '%s' has an "
+    "incompatible signature and might run in place of the specialization "
+    "that %s selects",
+    ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+    ast_name(method_id), ast_print_type(super, opt->strtab));
+
+  ast_error_frame(errorf, ast_childidx(earlier, 5),
+    "this specialization comes before the one that matches the specialization "
+    "below, and ponyc can't show that %s selects one of its own earlier "
+    "specializations wherever this specialization's guard holds",
+    ast_print_type(super, opt->strtab));
+  ast_error_frame(errorf, super_spec, "%s selects this specialization",
+    ast_print_type(super, opt->strtab));
+
+  ast_t* r_earlier = reify_method_def(earlier, sub_typeparams, sub_typeargs,
+    opt);
+  pony_assert(r_earlier != NULL);
+  errorframe_t frame = NULL;
+  is_fun_sub_fun(r_earlier, r_super_spec, &frame, opt);
+  errorframe_append(errorf, &frame);
+  ast_free_unattached(r_earlier);
+}
+
 // Explain why none of the sub method's specializations matches `super_spec`.
 // Reports a specialization with an equivalent guard but an incompatible
 // signature, followed by why the signatures differ. Otherwise reports that no
@@ -1801,6 +2205,17 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
             if(found)
               break;
             sub_spec = ast_sibling(sub_spec);
+          }
+
+          ast_t* earlier = found ? earlier_incompatible_spec(sub_raw,
+            sub_spec, sub_typeparams, sub_typeargs, super_spec, r_super_spec,
+            super_typeparams, super_typeargs, opt) : NULL;
+
+          if(earlier != NULL)
+          {
+            report_earlier_spec(errorf, sub, super, super_member_id, earlier,
+              sub_typeparams, sub_typeargs, super_spec, r_super_spec, opt);
+            ret = false;
           }
 
           if(!found)
