@@ -4042,3 +4042,11 @@ match C[U16].f[U16]()
 end
 ```
 
+## Stop child processes from inheriting descriptors Pony opens
+
+A child process that a Pony program started some way other than `StartProcess` used to inherit every `File` the program had open, every TCP socket (listening, accepted, or connected) and every UDP socket, the runtime's own descriptors, and the trace log file when `--ponytracingoutput` named one. That covers a child started through FFI with `system`, `popen`, `posix_spawn`, `fork` and `exec`, or `CreateProcess`, and a child started by a C library the program links. An inherited listening socket keeps its port bound until the child exits, and on Windows an inherited file handle stops the program from removing the file while the child runs.
+
+Pony now opens all of these close-on-exec (POSIX) or non-inheritable (Windows). On macOS, Pony sets the flag right after it creates a socket, a `StartProcess` pipe, or the trace log file, so a child that another thread starts in that moment can still get it. On Windows, the pipes `StartProcess` makes for a child used to be inheritable until the child's `ProcessMonitor` closed its ends of them; now they are inheritable only while `StartProcess` creates the child. `StartProcess` already gave its child only stdin, stdout, and stderr, so programs that only use `StartProcess` see no change.
+
+To hand a descriptor to a child on purpose, open it yourself through FFI without the close-on-exec or no-inherit flag. For a socket you get as the `fd` argument of `_on_accept`, you can clear the flag through FFI before you start the child: `fcntl(fd, F_SETFD, 0)` on POSIX, or `SetHandleInformation(fd, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)` on Windows, where the socket descriptor is the handle.
+
