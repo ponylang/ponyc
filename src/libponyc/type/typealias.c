@@ -857,12 +857,9 @@ ast_t* typealias_follow_renamings(ast_t* type)
 
 // While an unrename takes a step of an alias's expansion, reification
 // doesn't replace the alias references it reaches: the unrename follows them
-// itself, without recursion. The results within the outermost unrename are
-// remembered, so a nested reference is expanded once.
+// itself, without recursion. The program remembers each result, so a
+// reference is expanded once.
 static __pony_thread_local size_t unrename_suppress;
-static __pony_thread_local size_t unrename_depth;
-static __pony_thread_local alias_memo_t* unrename_memo;
-static __pony_thread_local ast_t* unrename_results;
 
 bool typealias_renaming_suppressed(void)
 {
@@ -972,40 +969,25 @@ ast_t* typealias_unrename(ast_t* typealiasref)
     (renamed_param((ast_t*)ast_data(typealiasref)) != SIZE_MAX))
     return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
 
-  if(unrename_depth == 0)
-  {
-    unrename_memo = alias_memo_create();
-    unrename_results = ast_blank(TK_NONE);
-  }
+  alias_memo_t* memo;
+  ast_t* results;
+  program_unrename_memo((ast_t*)ast_data(typealiasref), &memo, &results);
 
-  unrename_depth++;
   const void* known;
-  ast_t* r_type;
 
-  if(alias_memo_get(unrename_memo, typealiasref, &known))
+  if(alias_memo_get(memo, typealiasref, &known))
+    return (known != NULL) ? ast_dup((ast_t*)known) : NULL;
+
+  ast_t* r_type = unrename_expand(typealiasref);
+  ast_t* kept_copy = NULL;
+
+  if(r_type != NULL)
   {
-    r_type = (known != NULL) ? ast_dup((ast_t*)known) : NULL;
-  } else {
-    r_type = unrename_expand(typealiasref);
-    ast_t* kept_copy = NULL;
-
-    if(r_type != NULL)
-    {
-      kept_copy = ast_dup(r_type);
-      ast_append(unrename_results, kept_copy);
-    }
-
-    alias_memo_put(unrename_memo, typealiasref, kept_copy);
+    kept_copy = ast_dup(r_type);
+    ast_append(results, kept_copy);
   }
 
-  if(--unrename_depth == 0)
-  {
-    alias_memo_free(unrename_memo);
-    ast_free(unrename_results);
-    unrename_memo = NULL;
-    unrename_results = NULL;
-  }
-
+  alias_memo_put(memo, typealiasref, kept_copy);
   return r_type;
 }
 

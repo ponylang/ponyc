@@ -1,6 +1,7 @@
 #include "program.h"
 #include "package.h"
 #include "../ast/stringtab.h"
+#include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -141,6 +142,8 @@ typedef struct program_t
   template_map_t templates;
   alias_paths_map_t alias_paths;
   alias_renames_map_t alias_renames;
+  alias_memo_t* unrename_memo;
+  ast_t* unrename_results;
 
   // One renamed copy of each method type parameter (reify.c).
   alpha_typeparam_t* alpha_typeparams;
@@ -196,6 +199,8 @@ program_t* program_create()
   template_map_init(&p->templates, 64);
   alias_paths_map_init(&p->alias_paths, 16);
   alias_renames_map_init(&p->alias_renames, 16);
+  p->unrename_memo = NULL;
+  p->unrename_results = NULL;
   p->alpha_typeparams = NULL;
 
   return p;
@@ -213,6 +218,12 @@ void program_free(program_t* program)
   template_map_destroy(&program->templates);
   alias_paths_map_destroy(&program->alias_paths);
   alias_renames_map_destroy(&program->alias_renames);
+
+  if(program->unrename_memo != NULL)
+  {
+    alias_memo_free(program->unrename_memo);
+    ast_free(program->unrename_results);
+  }
 
   while(program->alpha_typeparams != NULL)
   {
@@ -866,6 +877,22 @@ bool program_alias_renames(ast_t* def, size_t* index)
 
   *index = e->index;
   return true;
+}
+
+
+void program_unrename_memo(ast_t* def, alias_memo_t** memo,
+  ast_t** results)
+{
+  program_t* p = program_of(def);
+
+  if(p->unrename_memo == NULL)
+  {
+    p->unrename_memo = alias_memo_create();
+    p->unrename_results = ast_blank(TK_NONE);
+  }
+
+  *memo = p->unrename_memo;
+  *results = p->unrename_results;
 }
 
 

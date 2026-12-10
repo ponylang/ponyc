@@ -149,6 +149,12 @@ const uint16_t* program_alias_param_paths(ast_t* def);
 void program_set_alias_renames(ast_t* def, size_t index);
 bool program_alias_renames(ast_t* def, size_t* index);
 
+/** The program's memo of typealias_unrename results, and the node that owns
+ * the remembered types, for the program that `def` belongs to.
+ */
+void program_unrename_memo(ast_t* def, struct alias_memo_t** memo,
+  ast_t** results);
+
 /** The one renamed copy of a method's type parameter: a type parameter of its
  * own, not in any tree, that the program owns. Made the first time it is
  * asked for.
