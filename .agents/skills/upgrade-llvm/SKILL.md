@@ -105,8 +105,8 @@ gh workflow run ponyc-tier3.yml -R ponylang/ponyc --ref <branch> -f ref=<branch>
 gh workflow run ponyc-release-mode-checks.yml -R ponylang/ponyc --ref <branch> -f ref=<branch>
 ```
 
-For what Tier 2 covers and who can start these workflows, see
-[Run CI manually on a branch](../../../CONTRIBUTING.md#run-ci-manually-on-a-branch).
+For what Tier 2 covers, see
+[ponyc CI Tiers](https://www.ponylang.io/contribute/ci/ponyc-ci-tiers/).
 
 The Nix package has a separate [build and installed-tool check](../../../BUILD.md#nix-and-nixos).
 To run it on the upgrade branch in CI, dispatch the `Nix package` workflow with
