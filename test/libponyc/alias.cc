@@ -11,6 +11,10 @@
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_VERIFY(src) DO(test_compile(src, "verify"))
 
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
 
 class AliasTest : public PassTest
 {
@@ -634,4 +638,102 @@ TEST_F(AliasTest, ConsumeAliasedCompoundTypesValidConversions)
     "    let y: A box = consume box x\n";
 
   TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, AliasedTupleTypeAliasAliasesEachElement)
+{
+  // IsoPair! is (String iso!, U8 val!), so an IsoPair can be aliased as one.
+  const char* src =
+    "type IsoPair is (String iso, U8)\n"
+    "primitive P\n"
+    "  fun f(x: IsoPair) =>\n"
+    "    let a: IsoPair! = x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, EphemeralTupleTypeAliasMakesEachElementEphemeral)
+{
+  // IsoPair^ is (String iso^, U8 val^), so its String can become a val.
+  const char* src =
+    "type IsoPair is (String iso, U8)\n"
+    "primitive P\n"
+    "  fun f(x: IsoPair): IsoPair^ =>\n"
+    "    consume x\n"
+    "  fun g(x: IsoPair) =>\n"
+    "    let v: (String val, U8) = f(consume x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, AliasedTupleInsideAliasUnionAliasesEachElement)
+{
+  // M! is ((String iso!, U8 val!) | None val!).
+  const char* src =
+    "type M is ((String iso, U8) | None)\n"
+    "primitive P\n"
+    "  fun f(x: M) =>\n"
+    "    let a: M! = x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, AliasedNestedTupleAliasesEachElement)
+{
+  const char* src =
+    "type N is ((String iso, U8), U8)\n"
+    "primitive P\n"
+    "  fun f(x: N) =>\n"
+    "    let a: N! = x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, AliasedTupleOnViewpointRightAliasesEachElement)
+{
+  // V is (String iso, U8 val), and V! is (String iso!, U8 val!).
+  const char* src =
+    "type V is ref->(String iso, U8)\n"
+    "primitive P\n"
+    "  fun f(x: V) =>\n"
+    "    let a: V! = x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, AliasedTupleWithTypeParameterElementAliasesEachElement)
+{
+  const char* src =
+    "type Q[A] is (A, U8)\n"
+    "primitive P\n"
+    "  fun f[A: String iso](x: Q[A]) =>\n"
+    "    let a: Q[A]! = x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapAndModifierOnUnionLeaveTupleElementCaps)
+{
+  // M ref! is ((String iso!, U8 val!) | Foo ref!): the capability doesn't
+  // reach the tuple's elements, but the ! does.
+  const char* src =
+    "class Foo\n"
+    "type M is ((String iso, U8) | Foo)\n"
+    "primitive P\n"
+    "  fun f(x: ((String iso, U8) | Foo ref)) =>\n"
+    "    let a: M ref! = x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, AliasedTupleTypeAliasIsNotItsUnaliasedType)
+{
+  // IsoPair! is (String iso!, U8 val!), which isn't an IsoPair^.
+  const char* src =
+    "type IsoPair is (String iso, U8)\n"
+    "primitive P\n"
+    "  fun f(x: IsoPair!): IsoPair^ =>\n"
+    "    consume x";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
