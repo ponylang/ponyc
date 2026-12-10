@@ -825,6 +825,80 @@ static void viewpoint_adaptation_info(errorframe_t* frame, ast_t* expr,
     ast_print_type_no_cap(receiver_type, opt->strtab));
 }
 
+// A tuple pattern, or an element of one, can be wrapped in sequences, one for
+// each pair of parentheses.
+static ast_t* unwrap_pattern(ast_t* pattern)
+{
+  while((ast_id(pattern) == TK_SEQ) && (ast_childcount(pattern) == 1))
+    pattern = ast_child(pattern);
+
+  return pattern;
+}
+
+// Check every tuple pattern in `left`, at any depth, with
+// type_destructure_check.
+static bool check_destructure(pass_opt_t* opt, ast_t* ast, ast_t* left,
+  ast_t* type)
+{
+  left = unwrap_pattern(left);
+
+  if(ast_id(left) != TK_TUPLE)
+    return true;
+
+  size_t arity = ast_childcount(left);
+  const char* what;
+
+  switch(type_destructure_check(type, arity))
+  {
+    case TK_TUPLETYPE:
+      what = NULL;
+      break;
+
+    case TK_ISECTTYPE:
+      what = "an intersection";
+      break;
+
+    case TK_UNIONTYPE:
+      what = "a union";
+      break;
+
+    default:
+      what = "this type";
+      break;
+  }
+
+  if(what != NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "can't destructure %s using assignment, use pattern matching instead",
+      what);
+    ast_error_continue(opt->check.errors, left,
+      "type destructured by this pattern: %s",
+      ast_print_type(type, opt->strtab));
+    return false;
+  }
+
+  size_t i = 0;
+
+  for(ast_t* child = ast_child(left); child != NULL;
+    child = ast_sibling(child), i++)
+  {
+    ast_t* target = unwrap_pattern(child);
+
+    if(ast_id(target) != TK_TUPLE)
+      continue;
+
+    ast_t* elem_type = type_destructure_elem(opt, type, i);
+    bool ok = check_destructure(opt, ast, target, elem_type);
+    ast_free_unattached(elem_type);
+
+    if(!ok)
+      return false;
+  }
+
+  return true;
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
   // Left and right are swapped in the AST to make sure we type check the
@@ -942,98 +1016,12 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   if(retyped)
     r_type = ast_type(right);
 
-  // Unfold type aliases to check the underlying type for tuple destructuring.
-  ast_t* check_r_type = r_type;
-  ast_t* r_type_unfolded = NULL;
-
-  if(ast_id(check_r_type) == TK_TYPEALIASREF)
+  if(!check_destructure(opt, ast, left, r_type))
   {
-    r_type_unfolded = typealias_unfold(check_r_type);
-
-    if(r_type_unfolded != NULL)
-      check_r_type = r_type_unfolded;
+    ast_free_unattached(wl_type);
+    ast_free_unattached(recovered_left_type);
+    return false;
   }
-
-  if((ast_id(left) == TK_TUPLE) && (ast_id(check_r_type) != TK_TUPLETYPE))
-  {
-    bool is_union_of_tuples = false;
-
-    if(ast_id(check_r_type) == TK_UNIONTYPE)
-    {
-      // Check whether every member of the union is a tuple with the same
-      // arity as the destructuring target.
-      size_t target_arity = ast_childcount(left);
-      is_union_of_tuples = true;
-
-      for(ast_t* member = ast_child(check_r_type);
-        member != NULL;
-        member = ast_sibling(member))
-      {
-        ast_t* check_member = member;
-        ast_t* member_unfolded = NULL;
-
-        if(ast_id(check_member) == TK_TYPEALIASREF)
-        {
-          member_unfolded = typealias_unfold(check_member);
-
-          if(member_unfolded != NULL)
-            check_member = member_unfolded;
-        }
-
-        if((ast_id(check_member) != TK_TUPLETYPE) ||
-          (ast_childcount(check_member) != target_arity))
-        {
-          is_union_of_tuples = false;
-
-          if(member_unfolded != NULL)
-            ast_free_unattached(member_unfolded);
-
-          break;
-        }
-
-        if(member_unfolded != NULL)
-          ast_free_unattached(member_unfolded);
-      }
-    }
-
-    if(!is_union_of_tuples)
-    {
-      switch(ast_id(check_r_type))
-      {
-        case TK_UNIONTYPE:
-          ast_error(opt->check.errors, ast,
-            "can't destructure a union using assignment, use pattern matching "
-            "instead");
-          ast_error_continue(opt->check.errors, right,
-            "inferred type of expression: %s",
-            ast_print_type(r_type, opt->strtab));
-          break;
-
-        case TK_ISECTTYPE:
-          ast_error(opt->check.errors, ast,
-            "can't destructure an intersection using assignment, use pattern "
-            "matching instead");
-          ast_error_continue(opt->check.errors, right,
-            "inferred type of expression: %s",
-            ast_print_type(r_type, opt->strtab));
-          break;
-
-        default:
-          pony_assert(0);
-          break;
-      }
-
-      if(r_type_unfolded != NULL)
-        ast_free_unattached(r_type_unfolded);
-
-      ast_free_unattached(wl_type);
-      ast_free_unattached(recovered_left_type);
-      return false;
-    }
-  }
-
-  if(r_type_unfolded != NULL)
-    ast_free_unattached(r_type_unfolded);
 
   bool ok_mutable = safe_to_mutate(left);
   if(!ok_mutable)

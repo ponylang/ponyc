@@ -300,6 +300,105 @@ ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
   return type_typeexpr(opt, TK_ISECTTYPE, l_type, r_type);
 }
 
+// Append the members of `type` to `members`, as a destructuring assignment
+// sees them: type aliases expanded and nested unions flattened.
+static void destructure_members(ast_t* type, ast_t* members)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded != NULL)
+      {
+        destructure_members(unfolded, members);
+        ast_free_unattached(unfolded);
+      } else {
+        ast_append(members, ast_dup(type));
+      }
+      return;
+    }
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        destructure_members(child, members);
+      return;
+
+    default:
+      // A copy: `type` can be a type with no parent, such as an expression's
+      // type, which appending would take over.
+      ast_append(members, ast_dup(type));
+      return;
+  }
+}
+
+static ast_t* destructure_member_list(ast_t* type)
+{
+  ast_t* members = ast_blank(TK_NONE);
+  destructure_members(type, members);
+  return members;
+}
+
+token_id type_destructure_check(ast_t* type, size_t arity)
+{
+  ast_t* members = destructure_member_list(type);
+  token_id result = TK_TUPLETYPE;
+
+  if(ast_childcount(members) == 1)
+  {
+    ast_t* only = ast_child(members);
+
+    if(ast_id(only) != TK_TUPLETYPE)
+      result = ast_id(only);
+    else if(ast_childcount(only) != arity)
+      result = TK_NONE;
+  } else {
+    for(ast_t* member = ast_child(members); member != NULL;
+      member = ast_sibling(member))
+    {
+      if((ast_id(member) != TK_TUPLETYPE) ||
+        (ast_childcount(member) != arity))
+      {
+        // An intersection member gives TK_ISECTTYPE, the same result as an
+        // intersection on its own.
+        result = (ast_id(member) == TK_ISECTTYPE) ? TK_ISECTTYPE :
+          TK_UNIONTYPE;
+        break;
+      }
+    }
+  }
+
+  ast_free(members);
+  return result;
+}
+
+ast_t* type_destructure_elem(pass_opt_t* opt, ast_t* type, size_t index)
+{
+  ast_t* members = destructure_member_list(type);
+  ast_t* elem_type = NULL;
+
+  for(ast_t* member = ast_child(members); member != NULL;
+    member = ast_sibling(member))
+  {
+    pony_assert(ast_id(member) == TK_TUPLETYPE);
+    ast_t* member_elem = ast_childidx(member, index);
+    ast_t* prev = elem_type;
+    elem_type = type_union(opt, prev, member_elem);
+
+    if(elem_type != prev)
+      ast_free_unattached(prev);
+  }
+
+  // The element can be a node of `members`, which is freed here.
+  if((elem_type != NULL) && (ast_parent(elem_type) != NULL))
+    elem_type = ast_dup(elem_type);
+
+  ast_free(members);
+  return elem_type;
+}
+
 ast_t* type_for_class(pass_opt_t* opt, ast_t* def, ast_t* ast,
   token_id cap, token_id ephemeral, bool expr)
 {
@@ -485,11 +584,12 @@ static ast_t* write_cap_and_ephemeral(ast_t* type, token_id cap,
 
     case TK_TYPEALIASREF:
     {
-      // An alias reference holds no recorded changes. A change to a value of
-      // its type, or a type built for a check (CAPENTRY_NEED), is written on
-      // the types it unfolds to, so a viewpoint in the alias body is handled
-      // as it is without the alias.
-      if((write == CAP_WRITE_CONVERT) && (cap != TK_NONE))
+      // An alias reference holds no recorded changes. A converted or replaced
+      // capability is written on the types it unfolds to, so it reaches a
+      // viewpoint or a tuple element in the alias body as it would without
+      // the alias.
+      if(((write == CAP_WRITE_CONVERT) || (write == CAP_WRITE_REPLACE)) &&
+        (cap != TK_NONE))
       {
         ast_t* unfolded = typealias_unfold(type);
 
