@@ -353,24 +353,33 @@ static bool isect_compatible(ast_t* isect, bool allow_ephemeral,
 
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)
 {
-  // A `^` or `!` written without a capability on an alias reference applies
-  // to its expansion, as this does, so the result can stay a reference when
-  // the two modifiers combine into one: `!` after `!`, `^` after `^`, and `^`
-  // after `!`, which stays `!`. Unfolding the reference here could start a
-  // recursive alias's unfold inside its own.
-  if((ast_id(type) == TK_TYPEALIASREF) &&
-    (ast_id(ast_childidx(type, 2)) == TK_NONE) &&
-    ((eph == TK_EPHEMERAL) || (eph == TK_ALIASED)))
+  // On a type parameter, the result is what writing the modifier on it gives,
+  // whatever its constraint: a type argument for a constraint such as
+  // `Any box` can still be aliased to another capability. On an alias
+  // reference without a capability, a `^` or `!` applies to its expansion,
+  // as this does, so the result stays a reference, and a recursive alias
+  // isn't unfolded inside its own unfold. `!` after `^` is a reference only
+  // after the unfold.
+  bool param = ast_id(type) == TK_TYPEPARAMREF;
+  bool bare_ref = (ast_id(type) == TK_TYPEALIASREF) &&
+    (ast_id(ast_childidx(type, 2)) == TK_NONE);
+
+  if((param || bare_ref) && ((eph == TK_EPHEMERAL) || (eph == TK_ALIASED)))
   {
-    token_id written = ast_id(ast_childidx(type, 3));
-    token_id combined = TK_NONE;
+    token_id written = type_eph(type);
+    token_id combined;
+    bool known = true;
 
     if((written == TK_NONE) || (written == eph))
       combined = eph;
-    else if((written == TK_ALIASED) && (eph == TK_EPHEMERAL))
+    else if(written == TK_ALIASED)
       combined = TK_ALIASED;
+    else if(param)
+      combined = TK_NONE;
+    else
+      known = false;
 
-    if(combined != TK_NONE)
+    if(known)
     {
       if(combined == written)
         return type;
