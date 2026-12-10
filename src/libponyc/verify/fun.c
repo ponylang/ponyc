@@ -898,8 +898,7 @@ static bool open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
     if(open_alias_mentions_open_param(ast_childidx(node, 1), typeparams,
       typeargs))
     {
-      if((ast_id(ast_childidx(node, 2)) != TK_NONE) ||
-        (ast_id(ast_childidx(node, 3)) != TK_NONE))
+      if(ast_id(ast_childidx(node, 3)) != TK_NONE)
         return true;
 
       if(in_eager_reify)
@@ -941,19 +940,19 @@ static bool open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
   return false;
 }
 
-// Refuse to unfold an open TK_TYPEALIASREF when it carries a capability or
-// ephemerality override or its body applies !, ^, a viewpoint LHS, or an eager
-// reify unfold of a blocked alias to an open type parameter: typealias_unfold
-// overwrites TK_TYPEPARAMREF's cap/eph slots, alias_single can elide !, and
-// viewpoint_type compacts or strips open arrow LHS viewpoints.
+// Refuse to unfold an open TK_TYPEALIASREF when it carries an ephemerality
+// override or its body applies !, ^, a viewpoint LHS, or an eager reify
+// unfold of a blocked alias to an open type parameter: alias_single can elide
+// !, and viewpoint_type compacts or strips open arrow LHS viewpoints. A
+// capability override is recorded as a change on the type parameter, which
+// guards_same_typeparamref compares.
 static bool open_alias_can_unfold_visited(ast_t* alias, bool in_eager_reify,
   const alias_visit_t* visited)
 {
   if(!type_mentions_typeparam(alias))
     return true;
 
-  if((ast_id(ast_childidx(alias, 2)) != TK_NONE) ||
-    (ast_id(ast_childidx(alias, 3)) != TK_NONE))
+  if(ast_id(ast_childidx(alias, 3)) != TK_NONE)
     return false;
 
   ast_t* def = (ast_t*)ast_data(alias);
@@ -975,8 +974,7 @@ static bool open_alias_can_unfold_visited(ast_t* alias, bool in_eager_reify,
     ast_t* body_args = ast_childidx(body, 1);
 
     if(open_alias_mentions_open_param(body_args, typeparams, typeargs) &&
-      ((ast_id(ast_childidx(body, 2)) != TK_NONE) ||
-       (ast_id(ast_childidx(body, 3)) != TK_NONE)))
+      (ast_id(ast_childidx(body, 3)) != TK_NONE))
       return false;
 
     if(open_alias_has_param_modifier(body_args, typeparams, typeargs,
