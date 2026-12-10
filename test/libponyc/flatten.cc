@@ -17,6 +17,10 @@
   { const char* errs[] = {err1, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
+#define TEST_ERRORS_2(src, err1, err2) \
+  { const char* errs[] = {err1, err2, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
 
 class FlattenTest: public PassTest
 {};
@@ -658,4 +662,177 @@ TEST_F(FlattenTest, ConstraintNamesItsTypeParameterInsideAClass)
     "class A[B: V[B]]";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ViewpointThroughAliasToTypeParameter)
+{
+  // Id[A]->Foo ref is A->Foo ref, in both directions.
+  const char* src =
+    "type Id[T] is T\n"
+    "class Foo\n"
+    "  fun f[A: Foo #read](x: Id[A]->Foo ref): A->Foo ref => x\n"
+    "  fun g[A: Foo #read](x: A->Foo ref): Id[A]->Foo ref => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ViewpointThroughAliasToTypeParameterKeepsViewpoint)
+{
+  // Id[A]->Foo ref is A->Foo ref, which isn't a Foo ref.
+  const char* src =
+    "type Id[T] is T\n"
+    "class Foo\n"
+    "  fun f[A: Foo #read](x: Id[A]->Foo ref): Foo ref => x";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(FlattenTest, ViewpointThroughAliasWithCapability)
+{
+  // Id[A] val->Foo ref is val->Foo ref, which is Foo val.
+  const char* src =
+    "type Id[T] is T\n"
+    "class Foo\n"
+    "  fun f[A: Foo #read](x: Id[A] val->Foo ref): Foo val => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ViewpointLeftAliasChecksConstraints)
+{
+  const char* src =
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f[A: Foo #read](x: C[A]->Foo ref) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointRightAliasChecksConstraints)
+{
+  const char* src =
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f(x: box->C[Foo ref]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointRightAliasInUnionChecksConstraints)
+{
+  const char* src =
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f[A: Foo #read](x: A->(C[Foo ref] | None)) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointThroughAliasToUnion)
+{
+  // U stands for a union, which can't be a viewpoint.
+  const char* src =
+    "type U is (String ref | None)\n"
+    "class Foo\n"
+    "  fun f(x: U->Foo) => None";
+
+  TEST_ERRORS_1(src, "only 'this', refcaps, and type parameters can be "
+    "viewpoints");
+}
+
+TEST_F(FlattenTest, ViewpointLeftAliasChecksNestedConstraints)
+{
+  // Fst[A, ...] is A, so its second type argument leaves the tree.
+  const char* src =
+    "type Fst[T, U] is T\n"
+    "class Bx[T: Foo val]\n"
+    "class Foo\n"
+    "  fun f[A: Foo #read](x: Fst[A, Bx[Foo ref]]->Foo ref) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointRightAliasChecksUnusedTypeArgument)
+{
+  const char* src =
+    "type Fst[T, U] is T\n"
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f(x: box->Fst[Foo ref, C[Foo ref]]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointRightAliasChecksTypeArgumentAtTop)
+{
+  // U[C[Foo ref]] is (C[Foo ref] | None), so C[Foo ref] is adapted too.
+  const char* src =
+    "type U[T] is (T | None)\n"
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f(x: box->U[C[Foo ref]]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointRightAliasTypeArgumentInNominalCheckedOnce)
+{
+  // W[C[Foo ref]] is Array[C[Foo ref]], which stays in the tree.
+  const char* src =
+    "type W[T] is Array[T]\n"
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f(x: box->W[C[Foo ref]]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointAliasWithinConstraintsCompiles)
+{
+  const char* src =
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f(x: box->C[Foo val]) => None\n"
+    "  fun g[A: Foo val](x: C[A]->Foo ref) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ViewpointAliasConstraintErrorKeepsLaterErrors)
+{
+  const char* src =
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f(x: box->C[Foo ref]) => None\n"
+    "  fun g(): U8 => \"x\"";
+
+  TEST_ERRORS_2(src,
+    "type argument is outside its constraint",
+    "function body isn't the result type");
+}
+
+TEST_F(FlattenTest, ViewpointRightAliasTypeArgumentAtTopAndInNominal)
+{
+  // M[C[Foo ref]] is (C[Foo ref] | Array[C[Foo ref]]). The second C[Foo ref]
+  // stays in the tree, so the error is reported there and not for the first.
+  const char* src =
+    "type M[T] is (T | Array[T])\n"
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f(x: box->M[C[Foo ref]]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(FlattenTest, ViewpointAliasInObjectLiteralChecksConstraints)
+{
+  const char* src =
+    "type C[T: Foo val] is T\n"
+    "class Foo\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(x: box->C[Foo ref]) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
 }

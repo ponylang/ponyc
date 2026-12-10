@@ -15,6 +15,10 @@ enum
   VIEW_UPPER_FORCE
 };
 
+// flatten.c's defer_adapted records the types this removes from a reduced
+// arrow: it follows how this unfolds alias references, adapts each member of
+// a union, intersection or tuple, and keeps nominal types whole. A change to
+// any of those needs the same change there.
 static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
   pass_opt_t* opt)
 {

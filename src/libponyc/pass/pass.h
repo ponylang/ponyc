@@ -342,6 +342,13 @@ typedef struct pass_opt_t
 
   typecheck_t check;
 
+  // Types whose constraints wait for the expr pass. Only the flatten.h
+  // functions use this.
+  ast_t* deferred_viewpoint_types;
+
+  // The number of pass runs in progress.
+  size_t pass_run_depth;
+
   plugins_t* plugins;
 
   // user flags added via command line -D

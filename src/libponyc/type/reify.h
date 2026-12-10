@@ -64,6 +64,20 @@ void deferred_reify_free(deferred_reification_t* deferred);
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);
 
+/**
+ * Check a nominal type's type arguments against its definition's
+ * constraints, after filling in default type arguments. Reports errors.
+ * Pointer and Array accept any type argument, and NullablePointer's type
+ * argument must be a struct.
+ */
+bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast);
+
+/**
+ * Check a type alias reference's type arguments against the alias's
+ * constraints, after filling in default type arguments. Reports errors.
+ */
+bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast);
+
 PONY_EXTERN_C_END
 
 #endif
