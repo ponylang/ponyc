@@ -353,6 +353,34 @@ static bool isect_compatible(ast_t* isect, bool allow_ephemeral,
 
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)
 {
+  // A `^` or `!` written without a capability on an alias reference applies
+  // to its expansion, as this does, so the result can stay a reference when
+  // the two modifiers combine into one: `!` after `!`, `^` after `^`, and `^`
+  // after `!`, which stays `!`. Unfolding the reference here could start a
+  // recursive alias's unfold inside its own.
+  if((ast_id(type) == TK_TYPEALIASREF) &&
+    (ast_id(ast_childidx(type, 2)) == TK_NONE) &&
+    ((eph == TK_EPHEMERAL) || (eph == TK_ALIASED)))
+  {
+    token_id written = ast_id(ast_childidx(type, 3));
+    token_id combined = TK_NONE;
+
+    if((written == TK_NONE) || (written == eph))
+      combined = eph;
+    else if((written == TK_ALIASED) && (eph == TK_EPHEMERAL))
+      combined = TK_ALIASED;
+
+    if(combined != TK_NONE)
+    {
+      if(combined == written)
+        return type;
+
+      ast_t* r_type = ast_dup(type);
+      type_set_eph(r_type, combined);
+      return r_type;
+    }
+  }
+
   ast_t* r_type;
 
   switch(eph)

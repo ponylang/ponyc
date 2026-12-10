@@ -1499,27 +1499,46 @@ TEST_F(RecursiveTypeAliasTest, UnusedHelperArgumentDoesNotGrow)
     "    let l: L[String] = None");
 }
 
-TEST_F(RecursiveTypeAliasTest, ModifiedRenamingReferenceGrows)
+TEST_F(RecursiveTypeAliasTest, ModifiedRenamingReferenceIsAPlainEdge)
 {
-  // Id[X] val isn't replaced by X val as the group is instantiated: a
-  // capability on an alias reference applies to the body before the type
-  // arguments are substituted. So L's type argument grows as written:
-  // L[Id[Id[U8] val] val], and so on.
-  TEST_GROWING_ERROR(
+  // Id[X] val expands to X val, X's type parameter with a capability, so L's
+  // type argument doesn't grow. Reification replaces Id[U8] val by U8 val.
+  TEST_COMPILE(
     "type Id[X] is X\n"
     "type L[X: Any val] is (None | X | Array[L[Id[X] val]])\n"
-    MAIN_SRC, "L");
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    None");
 }
 
-TEST_F(RecursiveTypeAliasTest, RenamingChainWithCapabilityIsNotARenaming)
+TEST_F(RecursiveTypeAliasTest, AliasedRenamingReferenceIsAPlainEdge)
 {
-  // Id2[X] is Id[X] val, which has a capability, so Id2 isn't a renaming
-  // and L's type argument grows: L[Id2[Id2[U8]]], and so on.
-  TEST_GROWING_ERROR(
+  const char* src =
     "type Id[X] is X\n"
-    "type Id2[X] is Id[X] val\n"
-    "type L[X] is (None | X | Array[L[Id2[X]]])\n"
-    MAIN_SRC, "L");
+    "type L[X] is (None | X | Array[L[Id[X]!]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecursiveTypeAliasTest, ModifyingAliasIsAPlainEdge)
+{
+  // ValOf[X] expands to X val, and Id2[X] to X val through Id.
+  TEST_COMPILE(
+    "type Id[X] is X\n"
+    "type ValOf[X: Any val] is X val\n"
+    "type Id2[X: Any val] is Id[X] val\n"
+    "type L[X: Any val] is (None | X | Array[L[ValOf[X]]])\n"
+    "type M[X: Any val] is (None | X | Array[M[Id2[X]]])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l: L[U8] = Array[L[U8]]\n"
+    "    let m: M[U8] = Array[M[U8]]\n"
+    "    None");
 }
 
 TEST_F(RecursiveTypeAliasTest, CollapsingHelperIsNotARenaming)
