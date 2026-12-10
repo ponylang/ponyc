@@ -1594,7 +1594,7 @@ TEST_F(RecursiveTypeAliasTest, ModifyingAliasArgumentReachesTheSameType)
   // it started from.
   TEST_COMPILE(
     "type ValOf[X: Any val] is X val\n"
-    "type B[X] is ValOf[X]!\n"
+    "type B[X: Any val] is ValOf[X]!\n"
     "type L[X: Any val] is (None | X | Array[L[ValOf[X]]])\n"
     "type M[X: Any val] is (None | X | Array[M[B[X]^]])\n"
     "actor Main\n"
