@@ -1252,6 +1252,12 @@ pony_static_assert(
  */
 static void sched_maybe_activate(scheduler_t* sched, bool allow_reask)
 {
+  // While no scheduler thread is passive, an ask can't help: an active thread
+  // drops an ACTIVATE unread. Checking the gauge first keeps a pop to one
+  // load while every thread is busy.
+  if(get_active_scheduler_count() >= scheduler_count)
+    return;
+
   int32_t target = ponyint_sched_pick_activation(sched->blocked_map,
     sched->poked_map, blocked_map_words(), (uint32_t)sched->index,
     sched_first_passive_index(), sched->asio_noisy != 0, allow_reask,
