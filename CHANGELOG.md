@@ -236,6 +236,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Apply `!` and `^` on a tuple type alias to each element ([PR #7472](https://github.com/ponylang/ponyc/pull/7472))
 - Fix type aliases on either side of a viewpoint arrow ([PR #7483](https://github.com/ponylang/ponyc/pull/7483))
 - Fix `embed` fields whose type is a type alias ([PR #7482](https://github.com/ponylang/ponyc/pull/7482))
+- Fix a crash when an earlier `iftype` specialization in a subtype runs in place of the supertype's specialization ([PR #7491](https://github.com/ponylang/ponyc/pull/7491))
 
 ### Added
 
