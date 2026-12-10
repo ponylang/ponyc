@@ -1882,3 +1882,39 @@ TEST_F(RecursiveTypeAliasTest, UnionMembersThroughOneAliasStayDistinct)
     "    let d: G[W[U8] val, W[U8] ref] = Array[U8]\n"
     "    let e: G[W[U8], W[U8]] = Array[U8]");
 }
+
+TEST_F(RecursiveTypeAliasTest, CapabilityOnModifyingAliasKeepsItsAliasing)
+{
+  // RA[A] iso is Id[A] iso!: the iso replaces ref, and the ! stays. With
+  // A = String val, get() returns a String iso!, which can't be appended to.
+  const char* src =
+    "type Id[X] is X\n"
+    "type RA[X] is Id[X] ref!\n"
+    "class K[A: String #any]\n"
+    "  var _a: A\n"
+    "  new create(a: A) => _a = consume a\n"
+    "  fun ref get(): RA[A] iso => _a\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String val = \"hello\"\n"
+    "    K[String val](s).get().append(\" world\")";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecursiveTypeAliasTest, CapabilityOnModifyingAliasMatchesConcreteType)
+{
+  // RA[String ref] iso written directly and RA[A] iso with A = String ref are
+  // both String iso!, so K[String ref] provides I.
+  TEST_COMPILE(
+    "type Id[X] is X\n"
+    "type RA[X] is Id[X] ref!\n"
+    "interface I\n"
+    "  fun put(x: RA[String ref] iso)\n"
+    "class K[A: String #any]\n"
+    "  fun put(x: RA[A] iso) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I = K[String ref]\n"
+    "    None");
+}
