@@ -351,6 +351,32 @@ static bool isect_compatible(ast_t* isect, bool allow_ephemeral,
   return true;
 }
 
+ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)
+{
+  ast_t* r_type;
+
+  switch(eph)
+  {
+    case TK_EPHEMERAL:
+      r_type = consume_type(type, TK_NONE, true, NULL, opt);
+      break;
+
+    case TK_ALIASED:
+      r_type = alias(type, opt);
+      break;
+
+    default:
+      return type;
+  }
+
+  // NULL when the modifier can't apply, such as `^` on an incompatible
+  // intersection. The type is then used without it.
+  if(r_type == NULL)
+    return type;
+
+  return r_type;
+}
+
 ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt)
 {

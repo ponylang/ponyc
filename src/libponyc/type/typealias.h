@@ -62,9 +62,11 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 
 /**
  * Unfold a TK_TYPEALIASREF until its head is no longer an alias.
- * Applies the cap and ephemeral modifiers to the alias definition, reifies
- * it with the stored type arguments, and follows chained aliases (e.g.,
- * `type A is B; type B is (U64, U64)`) so the returned head is always
+ * Applies a capability, and a `^` or `!` written with it, to the alias
+ * definition, reifies it with the stored type arguments, applies a `^` or `!`
+ * written without a capability to the result as alias() or consume_type() does,
+ * and follows chained aliases (e.g., `type A is B; type B is (U64, U64)`) so
+ * the returned head is always
  * a concrete type node (TK_NOMINAL, TK_UNIONTYPE, TK_TUPLETYPE, etc.)
  * — never another TK_TYPEALIASREF.
  *
@@ -109,8 +111,8 @@ size_t typealias_typeparam_index(ast_t* typeparams, ast_t* typeparamref);
  * a capability or `^`/`!`. `type Id[X] is X`, `type Id1[X] is Id[X]` and
  * `type Id2[X] is Id[Id[X]]` are renamings; `type V[X] is X val` and
  * `type W[X] is Id[X] val` are not. A reference is unmodified when it has no
- * capability or `^`/`!`, which would apply to the alias body before the type
- * arguments are substituted. A renaming adds nothing to the type it renames.
+ * capability or `^`/`!`, which would change the type it stands for. A
+ * renaming adds nothing to the type it renames.
  * May only be called after name resolution. PASS_TYPEALIAS_RECURSION records
  * every alias.
  */

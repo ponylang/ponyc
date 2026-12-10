@@ -647,6 +647,83 @@ TEST_F(RecursiveTypeAliasTest, LongNonRecursiveAliasChainCompiles)
 }
 
 
+static std::string modified_alias_chain(size_t chain_len, const char* mod,
+  const char* tail)
+{
+  std::string src;
+  src.reserve(chain_len * 24);
+  for(size_t i = 0; i < chain_len - 1; i++)
+  {
+    src += "type A";
+    src += std::to_string(i);
+    src += " is A";
+    src += std::to_string(i + 1);
+    src += mod;
+    src += "\n";
+  }
+  src += "type A";
+  src += std::to_string(chain_len - 1);
+  src += " is ";
+  src += tail;
+  src += "\n";
+  return src;
+}
+
+TEST_F(RecursiveTypeAliasTest, LongAliasedAliasChainCompiles)
+{
+  // Each link applies `!` to the next one's expansion: the innermost gives
+  // String iso and the rest String iso!. The unfold follows the chain without
+  // recursing once per link, so the C stack doesn't grow with the chain.
+  std::string src = modified_alias_chain(50000, "!", "String iso^");
+  src +=
+    "primitive P\n"
+    "  fun f(x: A0): String tag => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecursiveTypeAliasTest, LongEphemeralAliasChainCompiles)
+{
+  std::string src = modified_alias_chain(50000, "^", "String iso!");
+  src +=
+    "primitive P\n"
+    "  fun f(x: A0): String tag => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(RecursiveTypeAliasTest, LongAliasedAliasChainWithCapabilityCompiles)
+{
+  // A capability on the chain's head goes on each link in turn, and each
+  // link's kept ! then applies, without recursing once per link.
+  std::string src = modified_alias_chain(50000, "!", "String iso^");
+  src +=
+    "primitive P\n"
+    "  fun f(x: A0 iso): String tag => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecursiveTypeAliasTest, LongEphemeralAliasChainWithCapabilityCompiles)
+{
+  std::string src = modified_alias_chain(50000, "^", "String iso!");
+  src +=
+    "primitive P\n"
+    "  fun f(x: A0 iso): String tag => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+
 TEST_F(RecursiveTypeAliasTest, DenseForwardDagInSccCompilesInBoundedTime)
 {
   // Regression test for exponential-time DFS in the legality pass'

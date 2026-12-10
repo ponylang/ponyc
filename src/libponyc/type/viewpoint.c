@@ -636,7 +636,8 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
 
 bool viewpoint_this_can_be_ref(pass_opt_t* opt)
 {
-  if(opt->check.comparing_methods)
+  // Without a typechecker frame, `this` might be ref.
+  if((opt == NULL) || opt->check.comparing_methods)
     return true;
 
   // A primitive is never ref, so in its box methods `this` is val or box. An
