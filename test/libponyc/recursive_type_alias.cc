@@ -10,6 +10,10 @@
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
 
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
 
 class RecursiveTypeAliasTest : public PassTest
 {};
