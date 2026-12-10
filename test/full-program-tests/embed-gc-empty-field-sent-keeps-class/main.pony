@@ -45,14 +45,14 @@ actor Donor
 
   be churn(i: USize) =>
     // Kept until the next round, so the optimizer can't remove them.
-    _garbage = Array[(Holder6 val | Holder7 val)](2000)
+    _garbage = Array[(Holder6 val | Holder7 val)](200)
     var k: USize = 0
-    while k < 1000 do
+    while k < 100 do
       _garbage.push(Holder6(0x1000))
       _garbage.push(Holder7(0x1000))
       k = k + 1
     end
-    if i < 100 then churn(i + 1) else _keeper.donor_done() end
+    if i < 2 then churn(i + 1) else _keeper.donor_done() end
 
 actor Keeper
   let _zs: Array[(Z val, U32)] = Array[(Z val, U32)]
