@@ -136,7 +136,7 @@ size_t typealias_ref_renames(ast_t* typealiasref);
  * replaced by the type argument it renames, recording aliases as needed: the
  * returned node is part of `type`. May only be called after name resolution.
  */
-ast_t* typealias_follow_renamings(ast_t* type);
+ast_t* typealias_follow_renamings(ast_t* type, bool through_modified);
 
 /**
  * A copy of the type argument an unmodified renaming reference stands for,

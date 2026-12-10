@@ -937,7 +937,7 @@ static bool is_member(param_graph_t* pg, ast_t* def)
 // references.
 static bool is_exactly_param(ast_t* arg, ast_t* typeparams, size_t index)
 {
-  arg = typealias_follow_renamings(arg);
+  arg = typealias_follow_renamings(arg, true);
   return (ast_id(arg) == TK_TYPEPARAMREF) &&
     (typealias_typeparam_index(typeparams, arg) == index);
 }

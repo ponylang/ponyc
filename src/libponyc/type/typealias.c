@@ -680,58 +680,102 @@ ast_t* typealias_body(ast_t* def)
   return (ast_id(provides) == TK_PROVIDES) ? ast_child(provides) : NULL;
 }
 
-// The definition `def`'s body refers to when the body is an unmodified alias
-// reference, or NULL.
-static ast_t* renaming_next(ast_t* def)
+// The definition `def`'s body refers to when the body is an alias reference,
+// or NULL.
+static ast_t* param_alias_next(ast_t* def)
 {
   ast_t* body = typealias_body(def);
 
-  if((body == NULL) || (ast_id(body) != TK_TYPEALIASREF) || !unmodified(body))
+  if((body == NULL) || (ast_id(body) != TK_TYPEALIASREF))
     return NULL;
 
   ast_t* next = (ast_t*)ast_data(body);
   return ((next != NULL) && (ast_id(next) == TK_TYPE)) ? next : NULL;
 }
 
-// The type parameter `def` renames, or SIZE_MAX: its body, once the
-// unmodified references to renaming aliases in it are replaced by the type
-// they rename, must be one of its type parameters, written without a
-// capability or `^`/`!`. The alias the body refers to must already be
-// recorded.
-static size_t renames_from_body(ast_t* def)
+// A recorded alias that stands for one of its type parameters is recorded as
+// (position << 1) | modified, where `modified` is set when the alias adds a
+// capability or `^`/`!` to it. Any other alias is recorded as SIZE_MAX.
+#define PARAM_ALIAS_INDEX(v) ((v) >> 1)
+#define PARAM_ALIAS_MODIFIED(v) (((v) & 1) != 0)
+
+static size_t recorded_param_alias(ast_t* def)
+{
+  size_t v;
+
+  if((def == NULL) || (ast_id(def) != TK_TYPE) ||
+    !program_alias_renames(def, &v))
+    return SIZE_MAX;
+
+  return v;
+}
+
+// How `def` stands for one of its type parameters, encoded as above: its
+// body, once each reference to an alias that stands for one of its type
+// parameters is replaced by that type argument, is one of `def`'s type
+// parameters. A capability or `^`/`!` anywhere on the way makes the alias
+// modifying. The aliases the body refers to are recorded first.
+static size_t param_alias_from_body(ast_t* def)
 {
   ast_t* body = typealias_body(def);
 
   if(body == NULL)
     return SIZE_MAX;
 
-  body = typealias_follow_renamings(body);
+  bool modified = false;
 
-  if((ast_id(body) != TK_TYPEPARAMREF) || !unmodified(body))
+  while(ast_id(body) == TK_TYPEALIASREF)
+  {
+    ast_t* next = (ast_t*)ast_data(body);
+
+    if((next == NULL) || (ast_id(next) != TK_TYPE))
+      return SIZE_MAX;
+
+    typealias_record_renames(next);
+    size_t v = recorded_param_alias(next);
+
+    if(v == SIZE_MAX)
+      return SIZE_MAX;
+
+    if(!unmodified(body) || PARAM_ALIAS_MODIFIED(v))
+      modified = true;
+
+    body = ast_childidx(ast_childidx(body, 1), PARAM_ALIAS_INDEX(v));
+  }
+
+  if(ast_id(body) != TK_TYPEPARAMREF)
     return SIZE_MAX;
 
-  return typealias_typeparam_index(ast_childidx(def, 1), body);
+  if(!unmodified(body))
+    modified = true;
+
+  size_t index = typealias_typeparam_index(ast_childidx(def, 1), body);
+
+  if(index == SIZE_MAX)
+    return SIZE_MAX;
+
+  return (index << 1) | (modified ? 1 : 0);
 }
 
 void typealias_record_renames(ast_t* def)
 {
   pony_assert(ast_id(def) == TK_TYPE);
-  size_t index;
+  size_t v;
 
-  if(program_alias_renames(def, &index))
+  if(program_alias_renames(def, &v))
     return;
 
-  // Record the chain of bodies that are unmodified references to other
-  // aliases from its end back. Each alias on the chain is recorded as not a
-  // renaming until the chain resolves, so a chain that comes back to itself
-  // ends. The recursion pass records renamings before it rejects such a
-  // chain.
+  // Record the chain of bodies that are references to other aliases from its
+  // end back, so a long chain is recorded without recursion. Each alias on
+  // the chain is recorded as standing for none of its type parameters until
+  // the chain resolves, so a chain that comes back to itself ends. The
+  // recursion pass records aliases before it rejects such a chain.
   size_t cap = 8;
   size_t count = 0;
   ast_t** chain = (ast_t**)ponyint_pool_alloc_size(cap * sizeof(ast_t*));
 
-  for(ast_t* d = def; (d != NULL) && !program_alias_renames(d, &index);
-    d = renaming_next(d))
+  for(ast_t* d = def; (d != NULL) && !program_alias_renames(d, &v);
+    d = param_alias_next(d))
   {
     if(count == cap)
     {
@@ -750,7 +794,7 @@ void typealias_record_renames(ast_t* def)
   while(count > 0)
   {
     ast_t* d = chain[--count];
-    program_set_alias_renames(d, renames_from_body(d));
+    program_set_alias_renames(d, param_alias_from_body(d));
   }
 
   ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
@@ -758,45 +802,42 @@ void typealias_record_renames(ast_t* def)
 
 size_t typealias_renamed_param(ast_t* def)
 {
-  size_t index;
+  size_t v = recorded_param_alias(def);
 
-  if((def == NULL) || (ast_id(def) != TK_TYPE) ||
-    !program_alias_renames(def, &index))
+  if((v == SIZE_MAX) || PARAM_ALIAS_MODIFIED(v))
     return SIZE_MAX;
 
-  return index;
+  return PARAM_ALIAS_INDEX(v);
 }
 
 size_t typealias_ref_renames(ast_t* typealiasref)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  size_t v = recorded_param_alias((ast_t*)ast_data(typealiasref));
 
-  // A capability or `^`/`!` on the reference changes the type it stands for,
-  // so only an unmodified reference renames.
-  if(!unmodified(typealiasref))
+  if(v == SIZE_MAX)
     return SIZE_MAX;
 
-  return typealias_renamed_param((ast_t*)ast_data(typealiasref));
+  return PARAM_ALIAS_INDEX(v);
 }
 
-ast_t* typealias_follow_renamings(ast_t* type)
+ast_t* typealias_follow_renamings(ast_t* type, bool through_modified)
 {
   while(ast_id(type) == TK_TYPEALIASREF)
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    // A modified reference never renames. Checking first keeps a chain of
-    // modified references from recording each alias on it in turn.
-    if((def == NULL) || (ast_id(def) != TK_TYPE) || !unmodified(type))
+    if((def == NULL) || (ast_id(def) != TK_TYPE))
       break;
 
     typealias_record_renames(def);
-    size_t k = typealias_ref_renames(type);
+    size_t v = recorded_param_alias(def);
 
-    if(k == SIZE_MAX)
+    if((v == SIZE_MAX) || (!through_modified &&
+      (!unmodified(type) || PARAM_ALIAS_MODIFIED(v))))
       break;
 
-    type = ast_childidx(ast_childidx(type, 1), k);
+    type = ast_childidx(ast_childidx(type, 1), PARAM_ALIAS_INDEX(v));
   }
 
   return type;
@@ -809,8 +850,14 @@ ast_t* typealias_unrename(ast_t* typealiasref)
   if(k == SIZE_MAX)
     return NULL;
 
-  // An unmodified renaming reference stands for its type argument, as is.
-  return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
+  // An unmodified reference to a renaming stands for its type argument, as
+  // is. Any other stands for its expansion: the type argument with the
+  // capability or `^`/`!` applied.
+  if(unmodified(typealiasref) &&
+    (typealias_renamed_param((ast_t*)ast_data(typealiasref)) != SIZE_MAX))
+    return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
+
+  return typealias_unfold(typealiasref);
 }
 
 typedef struct alias_memo_entry_t
