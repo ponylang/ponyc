@@ -106,8 +106,8 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       ast_free_unattached(c_ref);
       ast_t* unfolded = r_ref;
 
-      // Reification expands a reference to an alias that stands for its type
-      // parameter.
+      // Reification can replace a reference to an alias that stands for one
+      // of its type parameters, so r_ref may not be an alias reference.
       if(ast_id(r_ref) == TK_TYPEALIASREF)
       {
         unfolded = typealias_unfold(r_ref);
@@ -811,7 +811,9 @@ void typealias_record_renames(ast_t* def)
   ponyint_pool_free_size(cap * sizeof(ast_t*), chain);
 }
 
-size_t typealias_renamed_param(ast_t* def)
+// The position of the type parameter a recorded renaming renames, or
+// SIZE_MAX if `def` is not a renaming.
+static size_t renamed_param(ast_t* def)
 {
   size_t v = recorded_param_alias(def);
 
@@ -832,7 +834,7 @@ size_t typealias_ref_renames(ast_t* typealiasref)
   return PARAM_ALIAS_INDEX(v);
 }
 
-ast_t* typealias_follow_renamings(ast_t* type, bool through_modified)
+ast_t* typealias_follow_renamings(ast_t* type)
 {
   while(ast_id(type) == TK_TYPEALIASREF)
   {
@@ -844,8 +846,7 @@ ast_t* typealias_follow_renamings(ast_t* type, bool through_modified)
     typealias_record_renames(def);
     size_t v = recorded_param_alias(def);
 
-    if((v == SIZE_MAX) || (!through_modified &&
-      (!unmodified(type) || PARAM_ALIAS_MODIFIED(v))))
+    if(v == SIZE_MAX)
       break;
 
     type = ast_childidx(ast_childidx(type, 1), PARAM_ALIAS_INDEX(v));
@@ -968,7 +969,7 @@ ast_t* typealias_unrename(ast_t* typealiasref)
   // is. Any other stands for its expansion: the type argument with the
   // capability or `^`/`!` applied.
   if(unmodified(typealiasref) &&
-    (typealias_renamed_param((ast_t*)ast_data(typealiasref)) != SIZE_MAX))
+    (renamed_param((ast_t*)ast_data(typealiasref)) != SIZE_MAX))
     return ast_dup(ast_childidx(ast_childidx(typealiasref, 1), k));
 
   if(unrename_depth == 0)

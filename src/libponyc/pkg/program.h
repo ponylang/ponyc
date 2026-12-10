@@ -142,10 +142,9 @@ ast_t* program_template(ast_t* anchor, ast_t* method);
 void program_set_alias_param_paths(ast_t* def, uint16_t* paths, size_t count);
 const uint16_t* program_alias_param_paths(ast_t* def);
 
-/** Whether a type alias definition is a renaming, as typealias_record_renames
- * defines it, and which type parameter it renames: `index` is that type
- * parameter's position, or SIZE_MAX when the alias is not a renaming. Returns
- * false until typealias.c records it.
+/** Whether a type alias definition stands for one of its type parameters, as
+ * typealias_record_renames defines it, encoded by typealias.c: `index` is
+ * SIZE_MAX when it doesn't. Returns false until typealias.c records it.
  */
 void program_set_alias_renames(ast_t* def, size_t index);
 bool program_alias_renames(ast_t* def, size_t* index);

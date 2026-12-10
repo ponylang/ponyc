@@ -496,12 +496,13 @@ static bool has_substituted_typeparam(ast_t* ast, ast_t* typeparams,
   return false;
 }
 
-// Whether this reification replaces `ast`, a reference to a renaming alias
-// such as `Id[X]` whose type arguments it substitutes, by the type argument
-// the reference renames. Repeated instantiations that put `Id[A]` in place of
-// `A` then reach the same type instead of growing, as `Id[Id[A]]` and
-// `Id[Id[Id[A]]]` would. A union or intersection member replaced this way is
-// flattened like a substituted type parameter.
+// Whether this reification replaces `ast`, a reference to an alias that
+// stands for one of its type parameters, such as `Id[X]` or `Id[X] val`, whose
+// type arguments it substitutes, by the type it stands for. Repeated
+// instantiations that put `Id[A]` in place of `A` then reach the same type
+// instead of growing, as `Id[Id[A]]` and `Id[Id[Id[A]]]` would. A union or
+// intersection member replaced this way is flattened like a substituted type
+// parameter.
 static bool renamed_by(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
 {
   return (ast_id(ast) == TK_TYPEALIASREF) &&

@@ -105,42 +105,38 @@ ast_t* typealias_body(ast_t* def);
 size_t typealias_typeparam_index(ast_t* typeparams, ast_t* typeparamref);
 
 /**
- * Record whether a type alias definition is a renaming: an alias whose body,
- * once each unmodified reference to a renaming alias in it is replaced by the
- * type argument it renames, is one of its own type parameters written without
- * a capability or `^`/`!`. `type Id[X] is X`, `type Id1[X] is Id[X]` and
- * `type Id2[X] is Id[Id[X]]` are renamings; `type V[X] is X val` and
- * `type W[X] is Id[X] val` are not. A reference is unmodified when it has no
- * capability or `^`/`!`, which would change the type it stands for. A
- * renaming adds nothing to the type it renames.
- * May only be called after name resolution. PASS_TYPEALIAS_RECURSION records
- * every alias.
+ * Record whether a type alias definition stands for one of its type
+ * parameters: its body, once each reference to such an alias in it is
+ * replaced by the type argument it stands for, is one of its own type
+ * parameters, with or without a capability or `^`/`!`. A renaming adds
+ * nothing: `type Id[X] is X`, `type Id1[X] is Id[X]` and
+ * `type Id2[X] is Id[Id[X]]`. A modifying alias adds a capability or
+ * modifier: `type V[X] is X val`, `type W[X] is Id[X] val` and
+ * `type B[X] is Id[X]!`. May only be called after name resolution.
+ * PASS_TYPEALIAS_RECURSION records every alias.
  */
 void typealias_record_renames(ast_t* def);
 
 /**
- * The position of the type parameter a recorded renaming alias renames, or
- * SIZE_MAX if `def` is not a renaming or isn't recorded.
- */
-size_t typealias_renamed_param(ast_t* def);
-
-/**
- * The position of the type argument an unmodified reference to a renaming
- * alias stands for, or SIZE_MAX if the alias isn't a recorded renaming or the
- * reference has a capability or `^`/`!`.
+ * The position of the type argument a reference to an alias that stands for
+ * one of its type parameters stands for, up to a capability or `^`/`!`, or
+ * SIZE_MAX for any other reference.
  */
 size_t typealias_ref_renames(ast_t* typealiasref);
 
 /**
- * `type` with each unmodified reference to a renaming alias at its head
- * replaced by the type argument it renames, recording aliases as needed: the
- * returned node is part of `type`. May only be called after name resolution.
+ * `type` with each reference to an alias that stands for one of its type
+ * parameters at its head replaced by that type argument, recording aliases as
+ * needed, and without the capabilities or `^`/`!` on the way: the returned
+ * node is part of `type`. May only be called after name resolution.
  */
-ast_t* typealias_follow_renamings(ast_t* type, bool through_modified);
+ast_t* typealias_follow_renamings(ast_t* type);
 
 /**
- * A copy of the type argument an unmodified renaming reference stands for,
- * which the caller frees, or NULL for any other reference.
+ * The type a reference to an alias that stands for one of its type parameters
+ * stands for: the type argument, with the capabilities and `^`/`!` of the
+ * reference and the alias applied. The caller frees it. NULL for any other
+ * reference.
  */
 ast_t* typealias_unrename(ast_t* typealiasref);
 

@@ -868,9 +868,10 @@ static bool group_has_base_case(alias_graph_t* g, alias_node_t** members,
 // over the members' type parameters. An argument that is a type parameter P of
 // the referring alias, with or without a capability or `^`/`!`, passes P on:
 // a plain edge from P to the type parameter it fills. Capabilities and
-// modifiers can't grow a type without end. An unmodified reference to a
-// renaming alias of P, such as `Id[P]`, is a plain edge too: reification
-// replaces it by P (typealias_unrename). A larger argument that contains P
+// modifiers can't grow a type without end. A reference to an alias that
+// stands for P, such as `Id[P]`, `Id[P] val` or `ValOf[P]`, is a plain edge
+// too: reification replaces it by P, with the same capability or modifier
+// (typealias_unrename). A larger argument that contains P
 // passes on more than P: an expansive edge. A cycle with an expansive edge
 // makes the arguments grow at each level of the recursion, so the alias stands
 // for infinitely many distinct types.
@@ -931,13 +932,13 @@ static bool is_member(param_graph_t* pg, ast_t* def)
 
 // Whether `arg` passes on the type parameter at `index` of `typeparams`
 // unchanged, up to a capability or `^`/`!`: the type parameter itself, once
-// unmodified references to renaming aliases are replaced by the type argument
-// they rename, as reification replaces them (typealias_unrename). A group
-// member is never a renaming: its recursion would be a cycle of alias
-// references.
+// references to aliases that stand for one of their type parameters are
+// replaced by that type argument, as reification replaces them
+// (typealias_unrename). A group member never stands for a type parameter:
+// its recursion would be a cycle of alias references.
 static bool is_exactly_param(ast_t* arg, ast_t* typeparams, size_t index)
 {
-  arg = typealias_follow_renamings(arg, true);
+  arg = typealias_follow_renamings(arg);
   return (ast_id(arg) == TK_TYPEPARAMREF) &&
     (typealias_typeparam_index(typeparams, arg) == index);
 }
