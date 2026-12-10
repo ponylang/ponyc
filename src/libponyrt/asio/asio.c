@@ -152,20 +152,20 @@ bool ponyint_asio_stop()
     // the asio API afterwards — a signal handler firing, or an actor a late
     // signal woke after quiescence — sees NULL from
     // ponyint_asio_get_backend() and drops its work, instead of
-    // dereferencing the backend after the asio thread frees it (#5564).
-    // Before freeing, the backends also put back each still-registered
-    // signal's disposition from before the runtime subscribed. One sliver
-    // remains: a reader — signal handler or actor-side entrant — that loaded
-    // the pointer just before this store can still touch the backend when
-    // the free lands. That race predates this guard and cannot be closed from
-    // here.
+    // dereferencing the backend after it is freed below (#5564).
+    // Before their thread exits, the backends also put back each
+    // still-registered signal's disposition from before the runtime
+    // subscribed. One race remains: a reader — signal handler or actor-side
+    // entrant — that loaded the pointer just before this store can still
+    // touch the backend when the free below lands. That race predates this
+    // guard and cannot be closed from here.
     atomic_store_explicit(&running_base.backend, NULL, memory_order_relaxed);
 
     ponyint_asio_backend_final(backend);
 
-    // If we weren't able to wait on the asio
-    // thread until termination, restore the backend pointer and return
-    // false so a later ponyint_asio_stop() retry still finds it.
+    // If the join fails, restore the backend pointer and return false so a
+    // later ponyint_asio_stop() call still finds it. The backend's memory,
+    // message queue and wake descriptor stay valid until a join succeeds.
     if(!ponyint_thread_join(running_base.tid))
     {
       atomic_store_explicit(&running_base.backend, backend,
@@ -173,7 +173,11 @@ bool ponyint_asio_stop()
       return false;
     }
 
+    // A successful join means the asio thread has exited. On Windows this
+    // holds because ponyint_thread_join waits on a valid thread handle with
+    // no timeout.
     running_base.tid = 0;
+    ponyint_asio_backend_destroy(backend);
   }
 
   return true;
