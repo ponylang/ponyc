@@ -114,6 +114,9 @@ if(PONY_RUNTIME_BITCODE)
     # widest feature set for the CPU family so that those decisions — vector
     # widths, instruction selection during IR transforms — are as good as
     # possible regardless of what the end user targets.
+    # codegen_stamp_target_attrs also removes function-level no-builtins and
+    # no-builtin-<name> attributes, so flags such as -fno-builtin have no
+    # effect on the merged runtime.
     if(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86-64"
         OR ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86_64"
         OR ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "amd64"

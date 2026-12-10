@@ -1616,6 +1616,47 @@ LLVMValueRef codegen_resolve_global(compile_t* c, LLVMValueRef global)
   return resolved;
 }
 
+// Whether `key` is "no-builtins" or "no-builtin-<name>".
+static bool is_no_builtin_attr(const char* key, unsigned length)
+{
+  static const char all[] = "no-builtins";
+  static const char one[] = "no-builtin-";
+
+  if((length == sizeof(all) - 1) && (memcmp(key, all, length) == 0))
+    return true;
+
+  return (length > sizeof(one) - 1) &&
+    (memcmp(key, one, sizeof(one) - 1) == 0);
+}
+
+static void remove_no_builtin_attrs(LLVMValueRef fn)
+{
+  unsigned count = LLVMGetAttributeCountAtIndex(fn,
+    LLVMAttributeFunctionIndex);
+
+  if(count == 0)
+    return;
+
+  size_t size = count * sizeof(LLVMAttributeRef);
+  LLVMAttributeRef* attrs = (LLVMAttributeRef*)ponyint_pool_alloc_size(size);
+  LLVMGetAttributesAtIndex(fn, LLVMAttributeFunctionIndex, attrs);
+
+  for(unsigned i = 0; i < count; i++)
+  {
+    if(!LLVMIsStringAttribute(attrs[i]))
+      continue;
+
+    unsigned length;
+    const char* key = LLVMGetStringAttributeKind(attrs[i], &length);
+
+    if(is_no_builtin_attr(key, length))
+      LLVMRemoveStringAttributeAtIndex(fn, LLVMAttributeFunctionIndex, key,
+        length);
+  }
+
+  ponyint_pool_free_size(size, attrs);
+}
+
 static void stamp_module_target_attrs(compile_t* c, LLVMModuleRef module)
 {
   const char* cpu = c->opt->cpu;
@@ -1634,6 +1675,7 @@ static void stamp_module_target_attrs(compile_t* c, LLVMModuleRef module)
     {
       LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, cpu_attr);
       LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, feat_attr);
+      remove_no_builtin_attrs(fn);
     }
 
     fn = LLVMGetNextFunction(fn);
@@ -1735,6 +1777,17 @@ static void stamp_module_sanitize_attrs(compile_t* c, LLVMModuleRef module,
   }
 }
 
+// LLVM doesn't inline a function into a caller that lacks some of its
+// target-features or sanitizer attributes or, unless the function is
+// always_inline, some of its "no-builtins" or "no-builtin-<name>" attributes.
+// So every defined function, the merged runtime's included, gets the
+// program's target-cpu and target-features and the runtime's sanitizer
+// attributes, and loses those no-builtin attributes. OpenBSD's clang adds
+// no-builtin-malloc, no-builtin-free and the like to every function it
+// compiles. Calls keep their call-site nobuiltin attribute, which stops most
+// library-call rewrites but not dead store elimination's fold of a malloc and
+// a zeroing memset into calloc. Runtime code must not rely on no-builtin
+// attributes.
 void codegen_stamp_target_attrs(compile_t* c)
 {
   bool found[SANITIZE_ATTR_COUNT] = {false};
