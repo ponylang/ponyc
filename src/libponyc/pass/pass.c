@@ -126,6 +126,8 @@ void pass_opt_done(pass_opt_t* options)
   userflags_free(options->user_flags);
   options->user_flags = NULL;
 
+  flatten_discard_deferred_types(options);
+
   // Free the error collection.
   errors_free(options->check.errors);
   options->check.errors = NULL;
@@ -317,7 +319,7 @@ bool file_passes(ast_t* module, pass_opt_t* options, source_t* source)
 
 
 // Peform the AST passes on the given AST up to the specified last pass
-static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
+static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
 {
   pony_assert(astp != NULL);
   bool r;
@@ -382,8 +384,14 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_REFER);
 
+  bool deferred_ok = (last < PASS_EXPR) || (options->limit < PASS_EXPR) ||
+    flatten_check_deferred_types(options);
+
   if(!visit_pass(astp, options, last, &r, PASS_EXPR, pass_pre_expr, pass_expr))
-    return r;
+    return r && deferred_ok;
+
+  if(!deferred_ok)
+    return false;
 
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_EXPR);
@@ -452,6 +460,38 @@ static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
   }
 
   return true;
+}
+
+static bool ast_passes(ast_t** astp, pass_opt_t* options, pass_id last)
+{
+  // A run can start inside another run's passes, while the outer run's
+  // flattened types aren't ready to check. Such a run checks only the types
+  // it flattens, and hands back any it didn't check. A top-level run checks
+  // what an earlier top-level run of the same program left, and drops what a
+  // run of another program left.
+  bool nested = options->pass_run_depth > 0;
+  ast_t* outer = NULL;
+
+  if(nested)
+    outer = flatten_take_deferred_types(options);
+  else if((pass_id)ast_checkflag(*astp, AST_FLAG_PASS_MASK) < PASS_FLATTEN)
+    flatten_discard_deferred_types(options);
+
+  options->pass_run_depth++;
+  bool r = ast_passes_run(astp, options, last);
+  options->pass_run_depth--;
+
+  if(nested)
+  {
+    flatten_restore_deferred_types(options, outer);
+  } else if(r && (last >= PASS_EXPR) && (options->limit >= PASS_EXPR)) {
+    // A nested run that stopped early can hand back types after this run's
+    // check.
+    if(!flatten_check_deferred_types(options))
+      r = false;
+  }
+
+  return r;
 }
 
 

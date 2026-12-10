@@ -3,6 +3,7 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/compattype.h"
+#include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
@@ -467,6 +468,157 @@ static ast_result_t flatten_async(pass_opt_t* opt, ast_t* ast)
   return flatten_sendable_params(opt, params);
 }
 
+// Each entry in the deferred list is either a type removed with everything in
+// it, or a TK_NONE holding an alias reference removed without its type
+// arguments. Entries are in the order flatten removed them.
+static void defer_entry(pass_opt_t* opt, ast_t* entry)
+{
+  if(opt->deferred_viewpoint_types == NULL)
+    opt->deferred_viewpoint_types = ast_blank(TK_NONE);
+
+  ast_append(opt->deferred_viewpoint_types, entry);
+}
+
+static void defer_whole(pass_opt_t* opt, ast_t* type)
+{
+  defer_entry(opt, ast_dup(type));
+}
+
+static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
+{
+  ast_t* entry = ast_blank(TK_NONE);
+  ast_add(entry, ast_dup(ref));
+  defer_entry(opt, entry);
+}
+
+// Record what viewpoint_type removes from the tree when it adapts `type`.
+// This follows viewpoint_type_impl (type/viewpoint.c): it unfolds an alias
+// reference that isn't inside a nominal type, adapts each member of a union,
+// intersection or tuple, and keeps a nominal type whole. A type argument of
+// an unfolded alias stays in the result where the alias body puts it in a
+// nominal type and not on the left side of `->`.
+static void defer_adapted(pass_opt_t* opt, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        defer_adapted(opt, child);
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      defer_ref_only(opt, type);
+      ast_t* def = (ast_t*)ast_data(type);
+      size_t index = 0;
+
+      for(ast_t* arg = ast_child(ast_childidx(type, 1)); arg != NULL;
+        arg = ast_sibling(arg), index++)
+      {
+        alias_paths_t paths = alias_paths_without(
+          typealias_param_paths(def, index), ALIAS_PATH_ARROW_LEFT);
+
+        if(alias_paths_with(paths, ALIAS_PATH_NOMINAL) != 0)
+          continue;
+
+        if(paths != 0)
+          defer_adapted(opt, arg);
+        else
+          defer_whole(opt, arg);
+      }
+      return;
+    }
+
+    default: {}
+  }
+}
+
+static bool check_whole(pass_opt_t* opt, ast_t* type)
+{
+  bool ok = true;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+      ok = check_alias_ref_constraints(opt, type);
+      break;
+
+    case TK_NOMINAL:
+      ok = check_nominal_constraints(opt, type);
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(!check_whole(opt, child))
+      ok = false;
+  }
+
+  return ok;
+}
+
+bool flatten_check_deferred_types(pass_opt_t* opt)
+{
+  ast_t* deferred = opt->deferred_viewpoint_types;
+
+  if(deferred == NULL)
+    return true;
+
+  opt->deferred_viewpoint_types = NULL;
+  bool ok = true;
+
+  for(ast_t* entry = ast_child(deferred); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    bool entry_ok;
+
+    if(ast_id(entry) == TK_NONE)
+      entry_ok = check_alias_ref_constraints(opt, ast_child(entry));
+    else
+      entry_ok = check_whole(opt, entry);
+
+    if(!entry_ok)
+      ok = false;
+  }
+
+  ast_free(deferred);
+  return ok;
+}
+
+ast_t* flatten_take_deferred_types(pass_opt_t* opt)
+{
+  ast_t* deferred = opt->deferred_viewpoint_types;
+  opt->deferred_viewpoint_types = NULL;
+  return deferred;
+}
+
+void flatten_restore_deferred_types(pass_opt_t* opt, ast_t* outer)
+{
+  ast_t* inner = opt->deferred_viewpoint_types;
+  opt->deferred_viewpoint_types = outer;
+
+  if(inner == NULL)
+    return;
+
+  for(ast_t* entry = ast_child(inner); entry != NULL;
+    entry = ast_sibling(entry))
+    defer_entry(opt, entry);
+
+  ast_free(inner);
+}
+
+void flatten_discard_deferred_types(pass_opt_t* opt)
+{
+  ast_free(opt->deferred_viewpoint_types);
+  opt->deferred_viewpoint_types = NULL;
+}
+
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
   AST_GET_CHILDREN(*astp, left, right);
@@ -483,8 +635,29 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
     case TK_TYPEPARAMREF:
     {
       ast_t* r_ast = viewpoint_type(left, right, opt);
+      defer_adapted(opt, right);
       ast_replace(astp, r_ast);
       return AST_OK;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      // An alias whose body is a type parameter is a viewpoint. Any other
+      // body gets the error that writing the body would get.
+      ast_t* unfolded = typealias_unfold(left);
+
+      if((unfolded != NULL) && (ast_id(unfolded) == TK_TYPEPARAMREF))
+      {
+        ast_t* r_ast = viewpoint_type(unfolded, right, opt);
+        ast_free_unattached(unfolded);
+        defer_whole(opt, left);
+        defer_adapted(opt, right);
+        ast_replace(astp, r_ast);
+        return AST_OK;
+      }
+
+      ast_free_unattached(unfolded);
+      break;
     }
 
     default: {}
