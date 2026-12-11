@@ -958,7 +958,8 @@ else()
 
     # ctest registration. Every test binary builds under ALL, so ctest only runs
     # them. Labels group the suites: `ci-core` is the core CI suite (the old
-    # test-ci-core), `tools` the tool test suites. Run e.g.
+    # test-ci-core), `tools` the tool test suites, `frontend` the full programs
+    # whose results don't change with the target. Run e.g.
     # `ctest --test-dir <builddir> -L ci-core`.
     enable_testing()
 
@@ -1089,6 +1090,20 @@ else()
             -DWORKDIR=${PONY_OUTPUT_DIR}
             -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
             -DDB_NAME=full-programs
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunFullPrograms.cmake)
+
+    # Full programs whose results don't change with the target (see
+    # test/frontend-programs/README.md).
+    add_test(NAME frontend-programs
+        COMMAND ${CMAKE_COMMAND}
+            -DRUNNER=${_full_program_runner}
+            -DCOMPILER=$<TARGET_FILE:ponyc>
+            -DOUTPUT=${PONY_OUTPUT_DIR}/frontend-programs
+            -DTEST_LIB=${PONY_OUTPUT_DIR}/test_lib
+            -DTESTS=${CMAKE_SOURCE_DIR}/test/frontend-programs
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -DDB_NAME=frontend-programs
             -P ${CMAKE_SOURCE_DIR}/cmake/RunFullPrograms.cmake)
 
     # Programs about inherited default methods; each checks its output or its
@@ -1354,6 +1369,8 @@ else()
         mutation-runner mutation-baseline-fail mutation-reports mutation-string
         mutation-scope-check mutation-spawn-error
         PROPERTIES LABELS ci-weekly)
+    set_tests_properties(frontend-programs
+        PROPERTIES LABELS "ci-core;frontend")
     set_tests_properties(tracing-tests
         PROPERTIES LABELS "ci-core;tracing")
     set_tests_properties(stdlib

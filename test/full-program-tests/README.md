@@ -10,6 +10,9 @@ The runner finds tests by scanning this directory, so a new test needs no
 registration. It runs each program with that program's own directory as the
 working directory.
 
+A program whose result only the compiler front end decides goes in
+`test/frontend-programs` instead. Its README says which programs those are.
+
 ## What a test directory can hold
 
 Besides the Pony source, a test directory can hold any of these files. All of

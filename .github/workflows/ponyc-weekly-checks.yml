@@ -102,7 +102,7 @@ jobs:
           export PONY_FULL_PROGRAM_TIMEOUT=120
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
-          ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-debug -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       - name: Build Release Runtime
         run: |
           cmake --preset x86-64-release -DPONY_USES=${{ matrix.directives }}
@@ -113,7 +113,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -344,7 +344,7 @@ jobs:
           export PONY_FULL_PROGRAM_TIMEOUT=120
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -479,7 +479,7 @@ jobs:
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^stdlib-per-package$"
       - name: Test programs with thin LTO
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto-programs' }}
-        run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(full-programs|midbehavior-gc)$"
+        run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(full-programs|frontend-programs|midbehavior-gc)$"
       - name: Test inherit-programs and stdlib with thin LTO
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto-libs' }}
         run: PONY_THIN_LTO=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^(stdlib-per-package|inherit-programs)$"

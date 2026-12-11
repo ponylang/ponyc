@@ -67,7 +67,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset debug -L ci-core
           PONY_DEBUG=1 ctest --preset debug -L ci-weekly
-          ctest --preset debug -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset debug -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       - name: Build Release Runtime
         run: |
           cmake --preset release
@@ -78,7 +78,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset release -L ci-core
           PONY_DEBUG=1 ctest --preset release -L ci-weekly
-          ctest --preset release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not failed.
       - name: Send alert on failure or cancellation
         if: ${{ failure() || cancelled() }}
@@ -148,7 +148,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset debug -L ci-core
           PONY_DEBUG=1 ctest --preset debug -L ci-weekly
-          ctest --preset debug -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset debug -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       - name: Build Release Runtime
         run: |
           cmake --preset release
@@ -159,7 +159,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset release -L ci-core
           PONY_DEBUG=1 ctest --preset release -L ci-weekly
-          ctest --preset release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not failed.
       - name: Send alert on failure or cancellation
         if: ${{ failure() || cancelled() }}

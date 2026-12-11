@@ -364,9 +364,9 @@ unsupported-build-rejection smoke that runs **before** the libs build (it needs 
 each rejected with "not supported on OpenBSD"); then debug configure/build; a `--static`
 embedded-LLD link smoke (OpenBSD static is static-PIE, so the binary's `file` output reads
 "shared object" — the smoke instead asserts `readelf -d` shows **no** `(NEEDED)` entries);
-the debug `ci-core` suite; the self-hosted tool tests (`pony-doc-tests`/`pony-lint-tests`/
-`pony-lsp-tests`); and a release build + the `ci-core` suite. Consult that job when validating a
-CI-matching issue.
+the debug `ci-core` suite without the `frontend` label; the self-hosted tool tests
+(`pony-doc-tests`/`pony-lint-tests`/`pony-lsp-tests`); and a release build + the same
+suite. Consult that job when validating a CI-matching issue.
 
 ## Lifecycle
 

@@ -308,9 +308,9 @@ changed files are sent), then re-run the build block above (long rebuilds should
 detached + polled). For exact CI parity, the tier-3 `freebsd` job
 (`.github/workflows/ponyc-tier3.yml`) runs more than this — a `--static` embedded-LLD link
 smoke, the self-hosted tool tests (`pony-doc-tests`/`pony-lint-tests`/`pony-lsp-tests`), a
-release build + the `ci-core` suite, and two extra smokes:
-`.ci-scripts/freebsd-sanitizer-smoke.sh`. Consult that job when validating a
-CI-matching issue.
+release build + the `ci-core` suite (both `ci-core` runs leave out the `frontend` label),
+and two extra smokes: `.ci-scripts/freebsd-sanitizer-smoke.sh`. Consult that job when
+validating a CI-matching issue.
 
 ## Lifecycle
 

@@ -376,7 +376,8 @@ changed files are sent), then re-run the build block above (long rebuilds should
 detached + polled). For exact CI parity, the tier-3 `dragonflybsd` job
 (`.github/workflows/ponyc-tier3.yml`) runs more than this — the reject-unsupported-builds
 check, a `--static` link smoke, and the coverage smoke — so consult it when validating a
-CI-matching issue.
+CI-matching issue. Its `ci-core` runs leave out the `frontend` label, which the block above
+keeps.
 
 ## Lifecycle
 

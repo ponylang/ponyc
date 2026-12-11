@@ -79,7 +79,7 @@ jobs:
         run: |
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -122,7 +122,7 @@ jobs:
         run: |
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -163,7 +163,7 @@ jobs:
         run: |
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -232,7 +232,7 @@ jobs:
             -v ${{ github.workspace }}:/home/pony/project \
             -w /home/pony/project \
             ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016 \
-            bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|inherit-programs)$'"
+            bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|frontend-programs|inherit-programs)$'"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -299,7 +299,7 @@ jobs:
             -v ${{ github.workspace }}:/home/pony/project \
             -w /home/pony/project \
             ghcr.io/ponylang/ponyc-ci-alpine3.23-builder:20261016 \
-            bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|inherit-programs)$'"
+            bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|frontend-programs|inherit-programs)$'"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -366,7 +366,7 @@ jobs:
             -v ${{ github.workspace }}:/home/pony/project \
             -w /home/pony/project \
             ghcr.io/ponylang/ponyc-ci-alpine3.24-builder:20261016 \
-            bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|inherit-programs)$'"
+            bash -c "PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-core && PONY_DEBUG=1 ctest --preset armv8-a-release -L ci-weekly && ctest --preset armv8-a-release -R '^(stdlib|full-programs|frontend-programs|inherit-programs)$'"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -415,7 +415,7 @@ jobs:
           export PONY_TEST_DEBUGGER
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
-          ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -456,7 +456,7 @@ jobs:
         run: |
           PONY_DEBUG=1 ctest --preset armv8-release -L ci-core
           PONY_DEBUG=1 ctest --preset armv8-release -L ci-weekly
-          ctest --preset armv8-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset armv8-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -512,7 +512,7 @@ jobs:
           ctest --preset windows-x86-64-release -L ci-core
           ctest --preset windows-x86-64-release -L ci-weekly
           Remove-Item Env:PONY_DEBUG
-          ctest --preset windows-x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset windows-x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
@@ -565,7 +565,7 @@ jobs:
           ctest --preset windows-arm64-release -L ci-core
           ctest --preset windows-arm64-release -L ci-weekly
           Remove-Item Env:PONY_DEBUG
-          ctest --preset windows-arm64-release -R "^(stdlib|full-programs|inherit-programs)$"
+          ctest --preset windows-arm64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not
       # failed. Only a scheduled run alerts on a cancel, because whoever
       # dispatched a run may have cancelled it on purpose.
