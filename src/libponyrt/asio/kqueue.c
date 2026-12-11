@@ -109,25 +109,31 @@ static bool kevent_receipt_has_error(struct kevent* results, int count)
   return false;
 }
 
+// Stores the pipe's descriptors in fds only on success.
 static bool open_cloexec_pipe(int fds[2])
 {
+  int opened[2];
+
 #if defined(PLATFORM_IS_MACOSX)
   // macOS has no pipe2.
-  if(pipe(fds) == -1)
+  if(pipe(opened) == -1)
     return false;
 
-  if((fcntl(fds[0], F_SETFD, FD_CLOEXEC) == -1) ||
-    (fcntl(fds[1], F_SETFD, FD_CLOEXEC) == -1))
+  if((fcntl(opened[0], F_SETFD, FD_CLOEXEC) == -1) ||
+    (fcntl(opened[1], F_SETFD, FD_CLOEXEC) == -1))
   {
-    close(fds[0]);
-    close(fds[1]);
+    close(opened[0]);
+    close(opened[1]);
     return false;
   }
-
-  return true;
 #else
-  return pipe2(fds, O_CLOEXEC) == 0;
+  if(pipe2(opened, O_CLOEXEC) != 0)
+    return false;
 #endif
+
+  fds[0] = opened[0];
+  fds[1] = opened[1];
+  return true;
 }
 
 // The runtime's own disposition is SIG_IGN, and SIG_IGN alone doesn't show
@@ -162,26 +168,17 @@ asio_backend_t* ponyint_asio_backend_init()
   asio_backend_t* b = POOL_ALLOC(asio_backend_t);
   memset(b, 0, sizeof(asio_backend_t));
   ponyint_messageq_init(&b->q);
+  b->wakeup[0] = -1;
+  b->wakeup[1] = -1;
 
   // Some platforms create a kqueue without close-on-exec. This runs during
   // runtime start-up, before any Pony code.
   b->kq = kqueue();
 
-  if((b->kq == -1) || (fcntl(b->kq, F_SETFD, FD_CLOEXEC) == -1))
+  if((b->kq == -1) || (fcntl(b->kq, F_SETFD, FD_CLOEXEC) == -1) ||
+    !open_cloexec_pipe(b->wakeup))
   {
-    if(b->kq != -1)
-      close(b->kq);
-
-    ponyint_messageq_destroy(&b->q, true);
-    POOL_FREE(asio_backend_t, b);
-    return NULL;
-  }
-
-  if(!open_cloexec_pipe(b->wakeup))
-  {
-    close(b->kq);
-    ponyint_messageq_destroy(&b->q, true);
-    POOL_FREE(asio_backend_t, b);
+    ponyint_asio_backend_destroy(b);
     return NULL;
   }
 
@@ -192,15 +189,31 @@ asio_backend_t* ponyint_asio_backend_init()
 
   if(kevent(b->kq, &new_event, 1, NULL, 0, &t) == -1)
   {
-    close(b->kq);
-    close(b->wakeup[0]);
-    close(b->wakeup[1]);
-    ponyint_messageq_destroy(&b->q, true);
-    POOL_FREE(asio_backend_t, b);
+    ponyint_asio_backend_destroy(b);
     return NULL;
   }
 
   return b;
+}
+
+void ponyint_asio_backend_destroy(asio_backend_t* b)
+{
+  if(b->kq != -1)
+    close(b->kq);
+
+  if(b->wakeup[0] != -1)
+    close(b->wakeup[0]);
+
+  if(b->wakeup[1] != -1)
+    close(b->wakeup[1]);
+
+  ponyint_messageq_destroy(&b->q, true);
+  POOL_FREE(asio_backend_t, b);
+}
+
+intptr_t ponyint_asio_backend_wake_fd_for_test(asio_backend_t* b)
+{
+  return b->wakeup[1];
 }
 
 void ponyint_asio_backend_final(asio_backend_t* b)
@@ -482,7 +495,9 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
   // ASIO_RETURN_IDLE_WAIT_MS.
   bool returned_idle = false;
 
-  while(b->kq != -1)
+  bool stopping = false;
+
+  while(!stopping)
   {
     struct timespec bounded_wait =
       {0, ASIO_RETURN_IDLE_WAIT_MS * 1000000L};
@@ -561,12 +576,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
 #endif
 
         if(do_terminate)
-        {
-          close(b->kq);
-          close(b->wakeup[0]);
-          close(b->wakeup[1]);
-          b->kq = -1;
-        }
+          stopping = true;
       } else {
         // Handle signal events before casting udata to asio_event_t*,
         // because for signals udata points to a signal_subscribers_t*.
@@ -651,9 +661,9 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
     }
   }
 
+  // Leave the backend, its descriptors, and its queue to ponyint_asio_stop,
+  // which releases them after the join.
   ponyint_asio_finalise_tracing(&b->q);
-  ponyint_messageq_destroy(&b->q, true);
-  POOL_FREE(asio_backend_t, b);
 
   TRACING_THREAD_STOP();
   ponyint_unregister_thread();

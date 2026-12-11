@@ -51,6 +51,18 @@ void ponyint_asio_backend_final(asio_backend_t* b)
   // TODO: Implement a real ASIO backend for Emscripten. This is just a stub.
 }
 
+void ponyint_asio_backend_destroy(asio_backend_t* b)
+{
+  ponyint_messageq_destroy(&b->q, true);
+  POOL_FREE(asio_backend_t, b);
+}
+
+intptr_t ponyint_asio_backend_wake_fd_for_test(asio_backend_t* b)
+{
+  (void)b;
+  return -1;
+}
+
 // Single function for resubscribing to both reads and writes for an event
 PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
 {
@@ -113,9 +125,8 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
     handle_queue(b);
   }
 
+  // Leave the backend to ponyint_asio_stop, which frees it after the join.
   ponyint_asio_finalise_tracing(&b->q);
-  ponyint_messageq_destroy(&b->q, true);
-  POOL_FREE(asio_backend_t, b);
 
   TRACING_THREAD_STOP();
   ponyint_unregister_thread();

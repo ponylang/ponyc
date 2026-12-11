@@ -139,22 +139,35 @@ uint64_t ponyint_asio_noisy_add();
  */
 uint64_t ponyint_asio_noisy_remove();
 
-/** Destroys an ASIO backend.
+/** Tells the ASIO thread to leave its dispatch loop and exit.
  *
- * I/O resource descriptors are not closed upon destruction of a backend.
- *
- * Destroying a backend causes the dispatch loop to be exited, such that the
- * ASIO thread can terminate.
+ * The backend stays valid after this returns. The caller must join the ASIO
+ * thread and then call ponyint_asio_backend_destroy.
  */
 void ponyint_asio_backend_final(asio_backend_t* backend);
+
+/** Closes the backend's polling and wake descriptors, destroys its message
+ * queue, and frees the backend.
+ *
+ * Call it only after the ASIO thread running the backend has exited, or for a
+ * backend whose thread never started. Descriptors registered for I/O events
+ * are not closed.
+ */
+void ponyint_asio_backend_destroy(asio_backend_t* backend);
+
+/** Returns the descriptor that ponyint_asio_backend_final writes to in order
+ * to wake the ASIO thread (on Windows, the completion port handle), or -1 if
+ * the backend has none. For tests only.
+ */
+intptr_t ponyint_asio_backend_wake_fd_for_test(asio_backend_t* backend);
 
 /** Entry point for the ASIO thread.
  *
  * Errors are not handled within this function but are delegated to the actor
  * that has subscribed for an event.
  *
- * The return code of the ASIO thread is not of interest. Therefore, the ASIO
- * thread is detached an does not need to be joined.
+ * The thread that stops the ASIO thread joins it; see
+ * ponyint_asio_backend_final.
  */
 DECLARE_THREAD_FN(ponyint_asio_backend_dispatch);
 

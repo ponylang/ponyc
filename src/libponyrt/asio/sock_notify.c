@@ -370,12 +370,25 @@ asio_backend_t* ponyint_asio_backend_init()
 
   if(b->port == NULL)
   {
-    ponyint_messageq_destroy(&b->q, true);
-    POOL_FREE(asio_backend_t, b);
+    ponyint_asio_backend_destroy(b);
     return NULL;
   }
 
   return b;
+}
+
+void ponyint_asio_backend_destroy(asio_backend_t* b)
+{
+  if(b->port != NULL)
+    CloseHandle(b->port);
+
+  ponyint_messageq_destroy(&b->q, true);
+  POOL_FREE(asio_backend_t, b);
+}
+
+intptr_t ponyint_asio_backend_wake_fd_for_test(asio_backend_t* b)
+{
+  return (intptr_t)b->port;
 }
 
 
@@ -1016,8 +1029,8 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
 
   // Put back the saved disposition for any signal still registered (an
   // undisposed wait=false handler doesn't block quiescence), so a raise
-  // after this thread frees the backend can't run signal_handler against
-  // a freed backend (#5564).
+  // after the backend is freed can't run signal_handler against a freed
+  // backend (#5564).
   for(int i = 0; i < MAX_SIGNAL; i++)
   {
     if(atomic_load_explicit(&b->sighandlers[i].registered,
@@ -1029,10 +1042,11 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
   // (process-exit and pipe) is noisy, and the runtime does not stop the asio
   // backend while any noisy event is subscribed, so the list is already empty.
 
-  CloseHandle(b->port);
+  // Leave the backend, its completion port, and its queue to
+  // ponyint_asio_stop, which releases them after the join:
+  // ponyint_asio_backend_final can still use the port after this thread
+  // leaves its loop.
   ponyint_asio_finalise_tracing(&b->q);
-  ponyint_messageq_destroy(&b->q, true);
-  POOL_FREE(asio_backend_t, b);
 
   TRACING_THREAD_STOP();
   ponyint_unregister_thread();
