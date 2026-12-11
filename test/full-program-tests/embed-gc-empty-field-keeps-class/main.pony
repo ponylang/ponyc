@@ -1,12 +1,12 @@
 // Each holder here ends in an embedded struct with no size: directly, as the
 // field of an embedded struct with no size, or as the last field of an
-// embedded struct with a size. A class's descriptor and six U32 fields fill a
-// 32-byte heap slot on a 64-bit target, and a descriptor and seven do on a
-// 32-bit target, so each holder class comes in both sizes. A struct has no
-// descriptor, so eight U32 fields fill a slot on both. The program keeps only
-// those fields, never the holders. The GC must keep each holder alive through
-// its field: C code reads the holder's last three U32 fields back through the
-// field's address after many allocations of the same sizes.
+// embedded struct with a size. A class's object header and six U32 fields fill
+// a 32-byte heap slot on a 64-bit target, and an object header and seven do on
+// a 32-bit target, so each holder class comes in both sizes. A struct has no
+// object header, so eight U32 fields fill a slot on both targets. The program
+// keeps only those fields, never the holders. The GC must keep each holder
+// alive through its field: C code reads the holder's last three U32 fields
+// back through the field's address after many allocations of the same sizes.
 use @peek_u32_before_z[U32](p: Z tag, back: USize)
 use @peek_u32_before_b[U32](p: B tag, back: USize)
 

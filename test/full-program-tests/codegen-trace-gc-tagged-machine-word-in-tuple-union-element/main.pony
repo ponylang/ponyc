@@ -3,8 +3,8 @@ use @pony_exitcode[None](code: I32)
 // The tuple's first element is a union of a tuple and U32, and here it holds a
 // U32, which is stored as a tagged pointer rather than as a boxed object on
 // platforms that tag it. The Main actor's GC traces the element as a possible
-// boxed tuple, so it has to recognise the tagged pointer before it reads a
-// descriptor through it. If it doesn't, the program crashes.
+// boxed tuple, so the GC must check for a tagged pointer before reading a
+// descriptor pointer through that pointer. Otherwise, the program crashes.
 
 actor Main
   var _held: ((((String val, USize) | U32), U8) | None) = None

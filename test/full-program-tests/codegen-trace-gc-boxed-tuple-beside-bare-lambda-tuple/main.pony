@@ -2,11 +2,11 @@ use @pony_exitcode[None](code: I32)
 
 // _held's first element holds a pointer to a boxed (String val, USize). _bare
 // holds a (@{(): None}, U32), whose first element is a bare lambda's function
-// pointer, which has no descriptor, so the GC must skip that element. _held's
-// type names Pointer[None], which a bare lambda is a subtype of, but _held
-// holds no bare lambda, so the GC must still trace the String in _held. If it
-// doesn't, the GC frees the String while the Main actor still holds it, and
-// the Strings that churn allocates reuse its memory.
+// pointer, which has no object header, so the GC must skip that element.
+// _held's type names Pointer[None], which a bare lambda is a subtype of, but
+// _held holds no bare lambda, so the GC must still trace the String in _held.
+// If the GC doesn't, the GC frees the String while the Main actor still holds
+// it, and the Strings that churn allocates reuse its memory.
 
 primitive Churn
   fun apply() =>

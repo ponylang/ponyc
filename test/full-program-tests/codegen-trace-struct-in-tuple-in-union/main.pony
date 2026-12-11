@@ -1,10 +1,11 @@
 use @pony_exitcode[None](code: I32)
 
 // _held holds a (S ref, U32), so the first element is a struct, which has no
-// type descriptor. Main's GC traces _held as each tuple member of the union,
+// object header. Main's GC traces _held as each tuple member of the union,
 // including ((String val, USize), U32), whose first element can be a boxed
-// tuple. It must not read the struct as if it were one. If it does, it loads a
-// descriptor from the struct's first field, and the program crashes.
+// tuple. The GC must not read the struct as if it were a boxed tuple. If the
+// GC does, it loads a descriptor pointer from the struct's first field, and
+// the program crashes.
 
 struct S
   var a: USize = 0x41414141
