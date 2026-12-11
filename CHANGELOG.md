@@ -242,6 +242,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when a union receiver's members select different `iftype` specializations ([PR #7510](https://github.com/ponylang/ponyc/pull/7510))
 - Fix destructuring a union of tuples that goes through a type alias ([PR #7509](https://github.com/ponylang/ponyc/pull/7509))
 - Fix viewpoints such as `box->A` letting a `val` or `iso` hold mutable data ([PR #7514](https://github.com/ponylang/ponyc/pull/7514))
+- Fix checking an intersection against an interface ([PR #7517](https://github.com/ponylang/ponyc/pull/7517))
 
 ### Added
 
