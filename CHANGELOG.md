@@ -244,6 +244,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix viewpoints such as `box->A` letting a `val` or `iso` hold mutable data ([PR #7514](https://github.com/ponylang/ponyc/pull/7514))
 - Fix checking an intersection against an interface ([PR #7517](https://github.com/ponylang/ponyc/pull/7517))
 - Fix parallel work staying on one scheduler thread ([PR #7485](https://github.com/ponylang/ponyc/pull/7485))
+- Stop StartProcess children from inheriting the runtime's signal handling ([PR #7463](https://github.com/ponylang/ponyc/pull/7463))
 
 ### Added
 
@@ -299,6 +300,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Align object literal field initialiser and lambda capture scoping with classes ([PR #7373](https://github.com/ponylang/ponyc/pull/7373))
 - Fix the recursive type alias check ([PR #7451](https://github.com/ponylang/ponyc/pull/7451))
 - Combine a bare `!` or `^` on a type alias with the modifier in its body ([PR #7498](https://github.com/ponylang/ponyc/pull/7498))
+- Stop StartProcess children from inheriting the runtime's signal handling ([PR #7463](https://github.com/ponylang/ponyc/pull/7463))
 
 ## [0.78.2] - 2026-11-12
 
