@@ -868,10 +868,16 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
 
   ponyint_messageq_destroy(&actor->q, false);
   ponyint_gc_destroy(&actor->gc);
+
+  // Any finaliser still pending runs as this actor, whatever the caller made
+  // current, so its allocations go to this actor's heap.
+  pony_ctx_t* ctx = pony_ctx();
+  pony_actor_t* prev = ctx->current;
+  ctx->current = actor;
   ponyint_heap_destroy(&actor->heap);
+  ctx->current = prev;
 
 #ifdef USE_RUNTIMESTATS
-  pony_ctx_t* ctx = pony_ctx();
   ctx->schedulerstats.mem_used_actors -= actor->type->size;
   ctx->schedulerstats.mem_allocated_actors -= ponyint_actor_alloc_size(actor);
   ctx->schedulerstats.destroyed_actors_counter++;

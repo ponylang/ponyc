@@ -409,23 +409,20 @@ bool ponyint_heap_visit_finalisers(heap_t* heap, heap_final_visit_fn visit,
   return true;
 }
 
-static void final_small(chunk_t* chunk, uint32_t force_finalisers_mask)
+// Returns whether it ran a finaliser.
+static bool final_small(chunk_t* chunk, uint32_t force_finalisers_mask)
 {
   pony_assert(get_chunk_is_small_chunk(chunk));
-  // this function is only called in one of two scenarios.
-  // 1. when the full chunk is being freed or destroyed. In this case
-  //    `force_finalisers_mask` should always be `FORCE_ALL_FINALISERS` to make
-  //    all finalisers get run no matter what.
-  // 2. when part of the chunk is being freed. In this case
-  //    `force_finalisers_mask` should always be `0` to make sure that
-  //    only those finalisers get run as per the free `chunk->small.slots`
+  // `force_finalisers_mask` is FORCE_ALL_FINALISERS to run every pending
+  // finaliser in the chunk, or FORCE_NO_FINALISERS to run only those in free
+  // slots.
   pony_assert(force_finalisers_mask == FORCE_NO_FINALISERS ||
     force_finalisers_mask == FORCE_ALL_FINALISERS);
   uint32_t finalisers = chunk->small.finalisers & (chunk->small.slots | force_finalisers_mask);
 
   // exit early before any memory writes if no finalisers to run
   if(finalisers == 0)
-    return;
+    return false;
 
   // unset all finalisers bits since we're going to run them all now
   chunk->small.finalisers = chunk->small.finalisers & ~(chunk->small.slots | force_finalisers_mask);
@@ -448,29 +445,33 @@ static void final_small(chunk_t* chunk, uint32_t force_finalisers_mask)
     // clear bit just found in our local finaliser map
     finalisers &= (finalisers - 1);
   }
+
+  return true;
 }
 
-static void final_large(chunk_t* chunk, uint32_t mark)
+// Returns whether it ran a finaliser.
+static bool final_large(chunk_t* chunk)
 {
   pony_assert(!get_chunk_is_small_chunk(chunk));
-  if(get_large_chunk_finaliser(chunk))
-  {
-    // run finaliser
-    char* m = get_m(chunk);
-    pony_assert((*(pony_type_t**)m)->final != NULL);
-    (*(pony_type_t**)m)->final(m);
-    clear_large_chunk_finaliser(chunk);
-  }
-  (void)mark;
+
+  if(!get_large_chunk_finaliser(chunk))
+    return false;
+
+  clear_large_chunk_finaliser(chunk);
+  char* m = get_m(chunk);
+  pony_assert((*(pony_type_t**)m)->final != NULL);
+  (*(pony_type_t**)m)->final(m);
+  return true;
 }
 
+// destroy_small, destroy_large and destroy_mixed free a chunk without running
+// its finalisers. Callers run every finaliser first: one that ran while the
+// heap is being freed could allocate into a chunk the heap has already freed.
 static void destroy_small(chunk_t* chunk, uint32_t mark)
 {
   pony_assert(get_chunk_is_small_chunk(chunk));
+  pony_assert(chunk->small.finalisers == 0);
   (void)mark;
-
-  // run any finalisers that need running
-  final_small(chunk, FORCE_ALL_FINALISERS);
 
   char* m = get_m(chunk);
   ponyint_pagemap_set(m, NULL, NULL);
@@ -484,11 +485,9 @@ static void destroy_small(chunk_t* chunk, uint32_t mark)
 static void destroy_large(chunk_t* chunk, uint32_t mark)
 {
   pony_assert(!get_chunk_is_small_chunk(chunk));
+  pony_assert(!get_large_chunk_finaliser(chunk));
 
   (void)mark;
-
-  // run any finalisers that need running
-  final_large(chunk, mark);
 
   char* m = get_m(chunk);
   large_pagemap(m, chunk->large.size, NULL, NULL);
@@ -655,7 +654,7 @@ static chunk_t* sweep_large(chunk_t* chunk, chunk_t* to_destroy_sized_array[], s
       *used += chunk->large.size;
     } else {
       // run finaliser
-      final_large(chunk, 0);
+      final_large(chunk);
 
       // cannot destroy chunk yet since the heap has not been fully swept yet
       // and another object may still reference this chunk and access it in a finaliser
@@ -731,6 +730,8 @@ void ponyint_heap_init(heap_t* heap)
 
 void ponyint_heap_destroy(heap_t* heap)
 {
+  ponyint_heap_final(heap);
+
   chunk_list(destroy_large, heap->large, 0);
 
   for(int i = 0; i < HEAP_RECYCLE_SIZECLASSES; i++)
@@ -748,15 +749,50 @@ void ponyint_heap_destroy(heap_t* heap)
   }
 }
 
-void ponyint_heap_final(heap_t* heap)
+// Returns whether it ran any finaliser.
+static bool final_small_list(chunk_t* c)
 {
-  chunk_list(final_large, heap->large, 0);
+  bool ran = false;
+
+  while(c != NULL)
+  {
+    chunk_t* next = c->next;
+    ran |= final_small(c, FORCE_ALL_FINALISERS);
+    c = next;
+  }
+
+  return ran;
+}
+
+// Walks the heap's large and small chunk lists once and runs each chunk's
+// pending finalisers. Returns whether it ran any.
+static bool final_pass(heap_t* heap)
+{
+  bool ran = false;
+
+  for(chunk_t* c = heap->large; c != NULL;)
+  {
+    chunk_t* next = c->next;
+    ran |= final_large(c);
+    c = next;
+  }
 
   for(int i = 0; i < HEAP_SIZECLASSES; i++)
   {
-    chunk_list(final_small, heap->small_free[i], FORCE_ALL_FINALISERS);
-    chunk_list(final_small, heap->small_full[i], FORCE_ALL_FINALISERS);
+    ran |= final_small_list(heap->small_free[i]);
+    ran |= final_small_list(heap->small_full[i]);
   }
+
+  return ran;
+}
+
+void ponyint_heap_final(heap_t* heap)
+{
+  // A finaliser can allocate into a list final_pass has already visited, or
+  // move a chunk so final_pass skips it. A pass that runs no finaliser changes
+  // no list. Running a finaliser clears its bit first, so no pass runs it
+  // again.
+  while(final_pass(heap)) {}
 }
 
 void* ponyint_heap_alloc(pony_actor_t* actor, heap_t* heap, size_t size,

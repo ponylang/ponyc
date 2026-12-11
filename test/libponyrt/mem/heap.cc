@@ -4,6 +4,9 @@
 #include <mem/pool.h>
 #include <mem/pagemap.h>
 #include <actor/actor.h>
+#include <sched/scheduler.h>
+
+#include "../gc/test_type.h"
 
 #include <gtest/gtest.h>
 
@@ -417,4 +420,361 @@ TEST(Heap, SmallChunkReusedAsLargeIsAFreshLargeChunk)
     EXPECT_EQ(HEAP_MARK_NEW, ponyint_heap_mark_plain(chunk, q));
     h.end_gc();
   }
+}
+
+namespace
+{
+// Objects whose finalisers allocate more objects with finalisers, in a size
+// class (or in the large list) that a finalisation pass has already visited.
+pony_actor_t* chain_actor;
+heap_t* chain_heap;
+size_t chain_runs[4];
+
+// ponyint_heap_alloc is declared as an allocator, so the compiler assumes no
+// other pointer reaches the memory it returns. Unless the pointer escapes, an
+// optimised build drops the store of the type pointer, and final_pass then
+// reads whatever the slot held.
+void* volatile chain_last;
+
+void chain_alloc(pony_type_t* type, size_t size)
+{
+  void* p = ponyint_heap_alloc(chain_actor, chain_heap, size,
+    TRACK_ALL_FINALISERS);
+  *(pony_type_t**)p = type;
+  chain_last = p;
+}
+
+void final_last(void*) { chain_runs[3]++; }
+_pony_type_t type_last = [] {
+  _pony_type_t t{};
+  t.final = final_last;
+  return t;
+}();
+
+void final_third(void*)
+{
+  chain_runs[2]++;
+  chain_alloc(&type_last, sizeclass_size(0));
+}
+_pony_type_t type_third = [] {
+  _pony_type_t t{};
+  t.final = final_third;
+  return t;
+}();
+
+void final_second(void*)
+{
+  chain_runs[1]++;
+  chain_alloc(&type_third, sizeclass_size(1));
+}
+_pony_type_t type_second = [] {
+  _pony_type_t t{};
+  t.final = final_second;
+  return t;
+}();
+
+void final_large_to_small(void*)
+{
+  chain_runs[1]++;
+  chain_alloc(&type_last, sizeclass_size(0));
+}
+_pony_type_t type_large_to_small = [] {
+  _pony_type_t t{};
+  t.final = final_large_to_small;
+  return t;
+}();
+
+void final_small_to_large(void*)
+{
+  chain_runs[0]++;
+  chain_alloc(&type_large_to_small, HEAP_MAX * 2);
+}
+_pony_type_t type_small_to_large = [] {
+  _pony_type_t t{};
+  t.final = final_small_to_large;
+  return t;
+}();
+
+void final_first(void*)
+{
+  chain_runs[0]++;
+  chain_alloc(&type_second, sizeclass_size(2));
+}
+_pony_type_t type_first = [] {
+  _pony_type_t t{};
+  t.final = final_first;
+  return t;
+}();
+
+struct ChainHeap
+{
+  ReuseHeap h;
+
+  ChainHeap()
+  {
+    chain_actor = h.actor;
+    chain_heap = &h.heap;
+    memset(chain_runs, 0, sizeof(chain_runs));
+
+    // A live object in each small size class the chain allocates into. If a
+    // finaliser runs after the heap frees one of those size classes, its
+    // allocation goes into a freed chunk, not a new one.
+    for(size_t sc = 0; sc < 3; sc++)
+      h.alloc(sizeclass_size(sc));
+  }
+};
+}
+
+// Each finaliser in a chain of four allocates the next object in a smaller
+// size class. One ponyint_heap_final runs all four.
+TEST(Heap, FinalRunsFinalisersThatFinalisersAllocate)
+{
+  ChainHeap c;
+  chain_alloc(&type_first, sizeclass_size(3));
+
+  ponyint_heap_final(&c.h.heap);
+  EXPECT_EQ((size_t)1, chain_runs[0]);
+  EXPECT_EQ((size_t)1, chain_runs[1]);
+  EXPECT_EQ((size_t)1, chain_runs[2]);
+  EXPECT_EQ((size_t)1, chain_runs[3]);
+  EXPECT_EQ((size_t)0, c.h.finalisers());
+}
+
+// A small object's finaliser allocates a large one, whose finaliser allocates
+// a small one, so the chain goes from the small classes to the large list and
+// back.
+TEST(Heap, FinalRunsALargeFinaliserThatASmallFinaliserAllocates)
+{
+  ChainHeap c;
+  chain_alloc(&type_small_to_large, sizeclass_size(3));
+
+  ponyint_heap_final(&c.h.heap);
+  EXPECT_EQ((size_t)1, chain_runs[0]);
+  EXPECT_EQ((size_t)1, chain_runs[1]);
+  EXPECT_EQ((size_t)1, chain_runs[3]);
+  EXPECT_EQ((size_t)0, c.h.finalisers());
+}
+
+// Destroying a heap runs its pending finalisers, and the finalisers of the
+// objects they allocate, before it frees any chunk.
+TEST(Heap, DestroyRunsFinalisersThatFinalisersAllocate)
+{
+  ChainHeap c;
+  chain_alloc(&type_first, sizeclass_size(3));
+
+  ponyint_heap_destroy(&c.h.heap);
+  EXPECT_EQ((size_t)1, chain_runs[0]);
+  EXPECT_EQ((size_t)1, chain_runs[1]);
+  EXPECT_EQ((size_t)1, chain_runs[2]);
+  EXPECT_EQ((size_t)1, chain_runs[3]);
+
+  // The fixture destroys the heap again.
+  ponyint_heap_init(&c.h.heap);
+}
+
+namespace
+{
+// A chain of objects in which each object's finaliser allocates the next one.
+// Each object holds its index in the chain after its type pointer.
+struct Link
+{
+  pony_type_t* type;
+  size_t index;
+};
+
+const size_t LINK_LARGE = SIZE_MAX;
+size_t link_kinds[3];
+size_t link_count;
+size_t link_runs[3];
+bool link_fills_its_chunk;
+size_t link_chunks_filled;
+
+void final_link(void* p);
+_pony_type_t type_link = [] {
+  _pony_type_t t{};
+  t.final = final_link;
+  return t;
+}();
+
+Link* alloc_link(size_t index)
+{
+  size_t kind = link_kinds[index];
+  size_t size = (kind == LINK_LARGE) ? HEAP_MAX * 2 : sizeclass_size(kind);
+  Link* link = (Link*)ponyint_heap_alloc(chain_actor, chain_heap, size,
+    TRACK_ALL_FINALISERS);
+  link->type = &type_link;
+  link->index = index;
+  chain_last = link;
+  return link;
+}
+
+void final_link(void* p)
+{
+  size_t index = ((Link*)p)->index;
+  link_runs[index]++;
+
+  if((index + 1) >= link_count)
+    return;
+
+  Link* next = alloc_link(index + 1);
+
+  // Fill the chunk that holds the next link, so the chunk moves to the full
+  // list while the next link's finaliser is pending.
+  if(link_fills_its_chunk)
+  {
+    chunk_t* chunk = ponyint_pagemap_get_chunk(next);
+    void* q;
+
+    do
+    {
+      q = ponyint_heap_alloc(chain_actor, chain_heap,
+        sizeclass_size(link_kinds[index + 1]), TRACK_NO_FINALISERS);
+    } while(ponyint_pagemap_get_chunk(q) == chunk);
+
+    if(chain_heap->small_free[link_kinds[index + 1]] != chunk)
+      link_chunks_filled++;
+  }
+}
+
+// Runs the chain in link_kinds through ponyint_heap_final, or through
+// ponyint_heap_destroy, and checks that each link's finaliser ran once.
+void run_chain(size_t count, bool destroy)
+{
+  ChainHeap c;
+  link_count = count;
+  link_chunks_filled = 0;
+  memset(link_runs, 0, sizeof(link_runs));
+  alloc_link(0);
+
+  if(destroy)
+  {
+    ponyint_heap_destroy(&c.h.heap);
+    // The fixture destroys the heap again.
+    ponyint_heap_init(&c.h.heap);
+  } else {
+    ponyint_heap_final(&c.h.heap);
+    EXPECT_EQ((size_t)0, c.h.finalisers());
+  }
+
+  for(size_t i = 0; i < count; i++)
+    EXPECT_EQ((size_t)1, link_runs[i]) << "link " << i;
+}
+}
+
+// Every chain of two or three links, each in one of the first five small size
+// classes or the large list, runs each link's finaliser once, both when the
+// heap's finalisers are run and when the heap is destroyed. A chunk in size
+// class 4 holds two objects, so some of these chains leave a pending link in a
+// full chunk.
+TEST(Heap, EveryShortFinaliserChainRunsEachLinkOnce)
+{
+  const size_t kinds[] = {0, 1, 2, 3, 4, LINK_LARGE};
+  const size_t kind_count = sizeof(kinds) / sizeof(kinds[0]);
+  link_fills_its_chunk = false;
+
+  for(size_t count = 2; count <= 3; count++)
+  {
+    size_t chains = 1;
+    for(size_t i = 0; i < count; i++)
+      chains *= kind_count;
+
+    for(size_t chain = 0; chain < chains; chain++)
+    {
+      size_t rest = chain;
+      for(size_t i = 0; i < count; i++)
+      {
+        link_kinds[i] = kinds[rest % kind_count];
+        rest /= kind_count;
+      }
+
+      for(bool destroy : {false, true})
+      {
+        SCOPED_TRACE(testing::Message() << "chain " << chain << " of "
+          << count << " links, destroy " << destroy);
+        run_chain(count, destroy);
+      }
+    }
+  }
+}
+
+// Each link's finaliser allocates the next link, in the same size class, and
+// then fills the next link's chunk, so the chunk moves to the full list while
+// the next link's finaliser is pending.
+TEST(Heap, FinaliserChainThatFillsItsChunkRunsEachLinkOnce)
+{
+  link_fills_its_chunk = true;
+  for(size_t i = 0; i < 3; i++)
+    link_kinds[i] = 0;
+
+  for(bool destroy : {false, true})
+  {
+    SCOPED_TRACE(testing::Message() << "destroy " << destroy);
+    run_chain(3, destroy);
+    EXPECT_EQ((size_t)2, link_chunks_filled);
+  }
+
+  link_fills_its_chunk = false;
+}
+
+namespace
+{
+pony_actor_t* final_saw_current;
+pony_actor_t* final_alloc_owner;
+
+// Records the current actor, and the owner of an object it allocates the way
+// compiled code does.
+void final_records_current(void*)
+{
+  pony_ctx_t* ctx = pony_ctx();
+  final_saw_current = ctx->current;
+
+  void* q = pony_alloc_small_final(ctx, 0);
+  *(pony_type_t**)q = &type_last;
+  chain_last = q;
+  ponyint_pagemap_get(q, &final_alloc_owner);
+}
+_pony_type_t type_records_current = [] {
+  _pony_type_t t{};
+  t.final = final_records_current;
+  return t;
+}();
+
+void dispatch_nothing(pony_ctx_t* ctx, pony_actor_t* self, pony_msg_t* msg)
+{
+  (void)ctx;
+  (void)self;
+  (void)msg;
+}
+_pony_type_t destroyed_actor_type =
+  test_type((uint32_t)sizeof(pony_actor_t), nullptr, dispatch_nothing, 0);
+}
+
+// Destroying an actor while another actor is current runs the destroyed
+// actor's pending finalisers as the destroyed actor, so their allocations go to
+// its heap. The other actor is current again afterwards.
+TEST(Heap, ActorDestroyRunsPendingFinalisersAsTheActor)
+{
+  ponyint_register_thread();
+  pony_ctx_t* ctx = pony_ctx();
+  memset(chain_runs, 0, sizeof(chain_runs));
+  final_saw_current = NULL;
+  final_alloc_owner = NULL;
+
+  pony_actor_t* other = pony_create(ctx, &destroyed_actor_type, true);
+  pony_actor_t* actor = pony_create(ctx, &destroyed_actor_type, true);
+  void* p = ponyint_heap_alloc(actor, &actor->heap, sizeclass_size(1),
+    TRACK_ALL_FINALISERS);
+  *(pony_type_t**)p = &type_records_current;
+  chain_last = p;
+
+  ctx->current = other;
+  ponyint_destroy(actor);
+  EXPECT_EQ(actor, final_saw_current);
+  EXPECT_EQ(actor, final_alloc_owner);
+  EXPECT_EQ((size_t)1, chain_runs[3]);
+  EXPECT_EQ(other, ctx->current);
+
+  ctx->current = NULL;
+  ponyint_destroy(other);
+  ponyint_unregister_thread();
 }

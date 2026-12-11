@@ -1,0 +1,2 @@
+--ponynoblock
+--ponymaxthreads=1

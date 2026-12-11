@@ -59,8 +59,15 @@ PONY_API void ponyint_gc_final_ready(pony_ctx_t* ctx, void* p);
 
 void ponyint_heap_init(heap_t* heap);
 
+// Runs every pending finaliser as ponyint_heap_final does, then frees the
+// heap's memory. If a finaliser may be pending, make the heap's owner current
+// first.
 void ponyint_heap_destroy(heap_t* heap);
 
+// Runs every pending finaliser, including those of objects the finalisers
+// allocate, as the current actor. Make the heap's owner current first, so the
+// finalisers' allocations go to this heap. A chain of finalisers that always
+// allocates another object with a finaliser never ends.
 void ponyint_heap_final(heap_t* heap);
 
 __pony_spec_malloc__(
