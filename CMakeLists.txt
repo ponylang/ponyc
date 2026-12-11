@@ -876,17 +876,10 @@ else()
 
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/PonyGlob.cmake)
 
-    # Stamp file so tools rebuild when shared library sources change.
-    # Adding new shared libraries under tools/lib/ only requires updating
-    # the glob here rather than every tool's CMakeLists.txt.
+    # Every binary that add_pony_binary builds rebuilds when a source under
+    # tools/lib/ changes. A new shared library needs no change here or in any
+    # tool's CMakeLists.txt.
     pony_prereq_glob(TOOLS_LIB_SOURCES "tools/lib/*.pony")
-    set(TOOLS_LIB_STAMP ${CMAKE_BINARY_DIR}/tools_lib.stamp)
-    add_custom_command(OUTPUT ${TOOLS_LIB_STAMP}
-      COMMAND ${CMAKE_COMMAND} -E touch ${TOOLS_LIB_STAMP}
-      DEPENDS ${TOOLS_LIB_SOURCES}
-      COMMENT "Shared tool library sources changed"
-    )
-    add_custom_target(tools_lib_stamp DEPENDS ${TOOLS_LIB_STAMP})
 
     # Helper for compiling Pony binaries with the just-built ponyc (the tools and
     # the pony-*-tests). See cmake/PonyBinary.cmake.
@@ -901,11 +894,9 @@ else()
 
     # Test binaries compiled with the just-built ponyc. Built on demand, NOT under
     # ALL: each runs ponyc to compile builtin and the stdlib packages, so building
-    # them is expensive, and a plain build -- including the sanitizer and coverage
-    # smokes that build everything but never run these -- must not pay for
-    # them. Building four self-hosted tools under a sanitizer on a memory-constrained
-    # CI VM OOMs. The tool-tests aggregate target below builds all four; CI and
-    # developers build it before `ctest -L tools`.
+    # them is expensive, and a plain build must not pay for them. Building them
+    # under a sanitizer can also run out of memory on a small machine. The tool-tests aggregate target below builds them all. A
+    # new tool test goes in PONY_TOOL_TESTS there.
     add_pony_binary(pony-compiler-tests
         NAME pony-compiler-tests
         SOURCE ${CMAKE_SOURCE_DIR}/tools/lib/ponylang/pony_compiler/tests
@@ -950,15 +941,17 @@ else()
 
     # On-demand aggregate: build every self-hosted tool test in one target. Run
     # `cmake --build <dir> --target tool-tests` before `ctest -L tools`.
-    add_custom_target(tool-tests)
-    add_dependencies(tool-tests
+    set(PONY_TOOL_TESTS
         pony-compiler-tests pony-doc-tests pony-lint-tests pony-lsp-tests
         pony-dep-tests pony-agent-server-tests pony-mutate-tests)
+    set(PONY_TOOL_TESTS_TARGET tool-tests)
+    add_custom_target(${PONY_TOOL_TESTS_TARGET})
+    add_dependencies(${PONY_TOOL_TESTS_TARGET} ${PONY_TOOL_TESTS})
 
-    # ctest registration. Every test binary builds under ALL, so ctest only runs
-    # them. Labels group the suites: `ci-core` is the core CI suite (the old
-    # test-ci-core), `tools` the tool test suites, `frontend` the full programs
-    # whose results don't change with the target. Run e.g.
+    # ctest registration. The tool test binaries aren't built under ALL (see
+    # above); every other test binary is. Labels group the suites: `ci-core` is
+    # the core CI suite, `tools` the tool test suites, `frontend` the full
+    # programs whose results don't change with the target. Run e.g.
     # `ctest --test-dir <builddir> -L ci-core`.
     enable_testing()
 
@@ -1057,8 +1050,44 @@ else()
         set_tests_properties(pony-compiler-tests PROPERTIES
             ENVIRONMENT "PONYPATH=${CMAKE_SOURCE_DIR}/tools/lib/ponylang/pony_compiler:${CMAKE_SOURCE_DIR}/packages;PONYTEST_DB_DIR=${CMAKE_SOURCE_DIR}/.ponytest/pony-compiler-tests")
     endif()
-    set_tests_properties(pony-doc-tests pony-lsp-tests pony-lint-tests pony-compiler-tests
-        pony-dep-tests pony-agent-server-tests pony-mutate-tests PROPERTIES LABELS tools)
+    set_tests_properties(${PONY_TOOL_TESTS} PROPERTIES LABELS tools)
+
+    # A tool test binary can be missing or older than its inputs when ctest
+    # runs. ctest adds each tool test's <name>-binary-is-current fixture test to
+    # any run that selects the tool test, and doesn't run the tool test when the
+    # fixture test fails.
+    if(_multi_config)
+        set(_build_config_args -DCONFIG=$<CONFIG>)
+    else()
+        set(_build_config_args "")
+    endif()
+    foreach(_tool_test IN LISTS PONY_TOOL_TESTS)
+        get_property(_inputs_file GLOBAL PROPERTY
+            PONY_BINARY_INPUTS_FILE_${_tool_test})
+        if(NOT _inputs_file)
+            message(FATAL_ERROR "PONY_TOOL_TESTS lists ${_tool_test}, but no "
+                "add_pony_binary call has that NAME. Its add_pony_binary target "
+                "and NAME must both be ${_tool_test}.")
+        endif()
+        add_test(NAME ${_tool_test}-binary-is-current
+            COMMAND ${CMAKE_COMMAND}
+                -DINPUTS_FILE=${_inputs_file}
+                -DTARGET=${_tool_test}
+                -DAGGREGATE=${PONY_TOOL_TESTS_TARGET}
+                -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                ${_build_config_args}
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckPonyBinaryCurrent.cmake)
+        set_tests_properties(${_tool_test}-binary-is-current PROPERTIES
+            FIXTURES_SETUP ${_tool_test}-binary LABELS tools)
+        set_tests_properties(${_tool_test} PROPERTIES
+            FIXTURES_REQUIRED ${_tool_test}-binary)
+    endforeach()
+
+    add_test(NAME pony-binary-current-check
+        COMMAND ${CMAKE_COMMAND}
+            -DWORKDIR=${PONY_OUTPUT_DIR}
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunPonyBinaryCurrentCheck.cmake)
 
     # Compile-then-run ci-core tests. Each compiles Pony sources with the freshly
     # built ponyc and then runs (or diffs) the result, so they depend on ponyc
@@ -1357,7 +1386,7 @@ else()
             -P ${CMAKE_SOURCE_DIR}/cmake/RunMutationSpawnError.cmake)
 
     set_tests_properties(full-programs midbehavior-gc noalloc-link
-        full-program-runner-rejects-broken-config
+        pony-binary-current-check full-program-runner-rejects-broken-config
         full-program-runner-checks-expectations
         test-wrapper-reads-lldb-status asan-options-wrapper
         stdlib stdlib-wrapper-runs-each-package validate-grammar
