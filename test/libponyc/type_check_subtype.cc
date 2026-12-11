@@ -2922,3 +2922,245 @@ TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRef)
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(SubTypeTest, ClassNotSubInterfaceWhenTypeArgThisDiffersFromMethodThis)
+{
+  // See ponylang/ponyc#7414. S.get() is String val on an S val, but I[this->String ref].get() is
+  // String ref when exploit's receiver is ref.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class S\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class C\n"
+    "  fun box exploit(sb: S box): this->String ref =>\n"
+    "    let i: I[this->String ref] box = sb\n"
+    "    i.get()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, IsectNotSubInterfaceWhenTypeArgThisDiffersFromMethodThis)
+{
+  // Only J and K together provide I's methods.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "  fun box k()\n"
+    "interface J\n"
+    "  fun box get(): this->String ref\n"
+    "interface K\n"
+    "  fun box k()\n"
+    "class C\n"
+    "  fun box exploit(jk: (J box & K box)): this->String ref =>\n"
+    "    let i: I[this->String ref] box = jk\n"
+    "    i.get()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, ClassSubInterfaceWithTypeArgThisForEveryReceiver)
+{
+  // String val is a subtype of this->String box for every receiver.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class S\n"
+    "  fun box get(): String val => \"\"\n"
+    "class C\n"
+    "  fun box f(sb: S box): this->String box =>\n"
+    "    let i: I[this->String box] box = sb\n"
+    "    i.get()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, PrimitiveTypeArgThisStillCoversRef)
+{
+  // In P's method, `this` is val or box, but the nested check of again()
+  // matches the outer check as an assumption, and there `this` can be ref.
+  // Leaving ref out would let b.again().get() return a String ref.
+  const char* src =
+    "interface B[R]\n"
+    "  fun box get(): R\n"
+    "  fun box again(): B[this->String ref] box\n"
+    "class A\n"
+    "  fun box get(): String val => \"hello\"\n"
+    "  fun box again(): A box => this\n"
+    "primitive P\n"
+    "  fun box launder(a: A ref): String ref =>\n"
+    "    let b: B[this->String ref] ref = a\n"
+    "    b.again().get()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, ClassNotSubInterfaceWhenNestedTypeArgThisDiffers)
+{
+  // On a ref receiver, Outer.wrap().get() returns a String ref, but W.wrap()
+  // returns sv, an S val, whose get() returns a String val.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "interface Outer\n"
+    "  fun box wrap(): I[this->String ref] box\n"
+    "class S\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class W\n"
+    "  let sv: S val = S\n"
+    "  fun box wrap(): S box => sv\n"
+    "primitive P\n"
+    "  fun apply(w: W ref): Outer ref => w\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, TypeArgThisOnSubSideNotSubInterfaceWithMethodThis)
+{
+  // On a C val receiver, h is an H[String val], but J.get() returns a
+  // String ref on a ref receiver.
+  const char* src =
+    "interface J\n"
+    "  fun box get(): this->String ref\n"
+    "interface H[A]\n"
+    "  fun box get(): this->A\n"
+    "class C\n"
+    "  fun box exploit(h: H[this->String ref] ref): J ref => h\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, TypeArgThisOnBothSidesSubInterface)
+{
+  // Both `this` are f's receiver, so they take the same capability.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "interface H[A]\n"
+    "  fun box get(): A\n"
+    "class C\n"
+    "  fun box f(h: H[this->String box] box): I[this->String box] box => h\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, ObjectLiteralNotSubProvidesWhenTypeArgThisDiffers)
+{
+  // The provides list's `this` is f's receiver, but get()'s `this` is the
+  // object literal's.
+  const char* src =
+    "trait T[R]\n"
+    "  fun box get(): R\n"
+    "class C\n"
+    "  fun box f(): T[this->String ref] ref =>\n"
+    "    object ref is T[this->String ref]\n"
+    "      let s: String ref = String\n"
+    "      fun box get(): this->String ref => s\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+TEST_F(SubTypeTest, SelfNotSubInterfaceWithTypeArgThis)
+{
+  // I's get() runs on a box receiver, where S.get() returns a String box, so
+  // S box isn't an I[String ref] box when asi()'s receiver is ref.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class S\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "  fun box asi(): I[this->String ref] box => this\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// Known failing: inference copies g's `this` into the lambda, where `this` is
+// the lambda object. See ponylang/ponyc#7527.
+TEST_F(SubTypeTest, DISABLED_LambdaInferredParamTakesTypeArgThis)
+{
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(a) => true})\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, LambdaWithOwnThisParamNotSubLambdaTypeWithOuterThis)
+{
+  // In the lambda, `this` is the lambda object, not g's receiver.
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(a: this->A!): Bool => true})\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(SubTypeTest, LambdaWithBoxViewParamSubLambdaTypeWithOuterThis)
+{
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(a: box->A!): Bool => true})\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, IsectWithThisArrowMemberSubInterface)
+{
+  // Each capability of `this` turns this->S ref into a nominal member, so S
+  // and K together provide I's methods.
+  const char* src =
+    "interface I\n"
+    "  fun box get(): String val\n"
+    "  fun box k()\n"
+    "class S\n"
+    "  fun box get(): String val => \"\"\n"
+    "interface K\n"
+    "  fun box k()\n"
+    "class C\n"
+    "  fun box f(sk: (this->S ref & K box)): I box => sk\n";
+
+  TEST_COMPILE(src);
+}
+
+// Known failing, like DISABLED_LambdaInferredParamTakesTypeArgThis.
+TEST_F(SubTypeTest, DISABLED_LambdaInferredDontCareParamTakesTypeArgThis)
+{
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(_) => true})\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, LambdaInferredParamKeepsInterfaceMethodThis)
+{
+  // Fn.apply's own `this` becomes the lambda's `this`, so the inferred
+  // parameter matches Fn's.
+  const char* src =
+    "interface Fn\n"
+    "  fun box apply(xs: Array[this->String ref] box)\n"
+    "interface Id\n"
+    "  fun box apply(a: this->String ref): this->String ref\n"
+    "primitive P\n"
+    "  fun h() =>\n"
+    "    let f: Fn = {(xs) => None}\n"
+    "    let g: Id = {(a) => a}\n";
+
+  TEST_COMPILE(src);
+}

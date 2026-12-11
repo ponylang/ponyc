@@ -10,6 +10,7 @@
 #include "typeparam.h"
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
+#include "../ast/lexer.h"
 #include "../expr/literal.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -585,9 +586,55 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
 static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt);
 
+// A `this` in a type argument or an intersection member binds to the receiver
+// of the method where the type is written, not to the receiver of the
+// compared methods, so the two vary independently. Check each capability that
+// `this` can have, replaced the same way on both sides. Keep ref even in a
+// primitive's method: the assumption stack matches any `this` with any other,
+// so a nested check where `this` can be ref can match the assumption for this
+// check.
+static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt,
+  bool (*check)(ast_t*, ast_t*, check_cap_t, errorframe_t*, pass_opt_t*))
+{
+  static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
+
+  for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
+  {
+    ast_t* with = ast_from(sub, caps[i]);
+    ast_t* r_sub = viewpoint_replacethis(sub, with, true, opt);
+    ast_t* r_super = viewpoint_replacethis(super, with, true, opt);
+    ast_free_unattached(with);
+
+    bool ok = check(r_sub, r_super, check_cap, errorf, opt);
+
+    ast_free_unattached(r_sub);
+    ast_free_unattached(r_super);
+
+    if(!ok)
+    {
+      if(errorf != NULL)
+      {
+        ast_error_frame(errorf, sub,
+          "%s is not a subtype of %s when 'this' is %s",
+          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+          lexer_print(caps[i]));
+      }
+
+      return false;
+    }
+  }
+
+  return true;
+}
+
 static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
+  if(type_contains_thistype(sub) || type_contains_thistype(super))
+    return is_sub_for_each_this_cap(sub, super, check_cap, errorf, opt,
+      is_isect_sub_interface);
+
   bool saved = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
   bool ok = is_isect_sub_interface_members(sub, super, check_cap, errorf, opt);
@@ -595,14 +642,28 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
   return ok;
 }
 
+static bool is_nominal_sub_structural_any_cap(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt);
+
 static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
+  if(type_contains_thistype(sub) || type_contains_thistype(super))
+    return is_sub_for_each_this_cap(sub, super, CHECK_CAP_SUB, errorf, opt,
+      is_nominal_sub_structural_any_cap);
+
   bool saved = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
   bool ok = is_nominal_sub_structural_members(sub, super, errorf, opt);
   opt->check.comparing_methods = saved;
   return ok;
+}
+
+static bool is_nominal_sub_structural_any_cap(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  (void)check_cap;
+  return is_nominal_sub_structural(sub, super, errorf, opt);
 }
 
 static bool is_x_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,

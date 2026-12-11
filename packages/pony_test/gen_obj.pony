@@ -269,13 +269,13 @@ primitive Generators
           arr
       end)
 
-  fun shuffled_iter[T](array: Array[T]): Generator[Iterator[this->T!]] =>
+  fun shuffled_iter[T](array: Array[T]): Generator[Iterator[box->T!]] =>
     """
     Shuffle the elements of the array and return an iterator.
     """
-    Generator[Iterator[this->T!]](
-      object is GenObj[Iterator[this->T!]]
-        fun generate(rnd: Randomness): Iterator[this->T!]^ ? =>
+    Generator[Iterator[box->T!]](
+      object is GenObj[Iterator[box->T!]]
+        fun generate(rnd: Randomness): Iterator[box->T!]^ ? =>
           let cloned = array.clone()
           rnd.shuffle[this->T!](cloned)?
           cloned.values()
