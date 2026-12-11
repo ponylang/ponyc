@@ -573,8 +573,19 @@ def main():
               'root' in typed_g2)
 
     # ---- ssh_reachable with real sockets
-    check("ssh_reachable: returns False on unlistened port",
-          not d.ssh_reachable())
+    # A local VM can forward ssh to SSH_PORT, so check a port that was just
+    # bound and released instead.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(('127.0.0.1', 0))
+    free_port = probe.getsockname()[1]
+    probe.close()
+    saved_port = d.SSH_PORT
+    d.SSH_PORT = free_port
+    try:
+        check("ssh_reachable: returns False on unlistened port",
+              not d.ssh_reachable())
+    finally:
+        d.SSH_PORT = saved_port
 
     # ---- summary
     total = 70
