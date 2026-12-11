@@ -905,6 +905,253 @@ void subtype_reset_isect_depth(void)
   isect_iface_depth = 0;
 }
 
+// The type parameters whose upper bounds an aggregate check is following, as a
+// list kept on the stack, so a cycle of constraints ends.
+typedef struct isect_path_t
+{
+  ast_t* def;
+  const struct isect_path_t* parent;
+} isect_path_t;
+
+static bool isect_path_has(const isect_path_t* path, ast_t* def)
+{
+  for(; path != NULL; path = path->parent)
+  {
+    if(path->def == def)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `child` is written the same as an earlier member of its
+// intersection or union. Repeating a member changes neither which methods the
+// type provides nor its capability, and skipping repeats keeps a type built
+// from aliases that repeat each other from being walked once per repeat.
+static bool isect_repeats_sibling(ast_t* child)
+{
+  for(ast_t* earlier = ast_child(ast_parent(child));
+    earlier != child;
+    earlier = ast_sibling(earlier))
+  {
+    if(type_written_same(earlier, child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` is written the same as a member already in `members`.
+static bool isect_has_member(ast_t* members, ast_t* type)
+{
+  for(ast_t* member = ast_child(members);
+    member != NULL;
+    member = ast_sibling(member))
+  {
+    if(type_written_same(member, type))
+      return true;
+  }
+
+  return false;
+}
+
+// The type that a type parameter or an arrow is compared as, for a check of
+// kind `check_cap`: its upper bound, or with CHECK_CAP_IGNORE its constraint
+// or the arrow's right side. Sets *owned when the caller must free the result.
+// Returns NULL when there is none.
+static ast_t* upper_bound_for_check(ast_t* type, check_cap_t check_cap,
+  bool* owned, pass_opt_t* opt)
+{
+  *owned = false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    if(check_cap == CHECK_CAP_IGNORE)
+      return typeparam_constraint(type);
+
+    *owned = true;
+    return typeparam_upper(type);
+  }
+
+  pony_assert(ast_id(type) == TK_ARROW);
+
+  if(check_cap == CHECK_CAP_IGNORE)
+    return ast_childidx(type, 1);
+
+  *owned = true;
+  return viewpoint_upper(type, opt);
+}
+
+// The type that an aggregate check looks through `type` to: an alias's body,
+// or a type parameter's or an arrow's upper bound. Under CHECK_CAP_EQ an
+// arrow's upper bound doesn't prove the arrow's capability, so an arrow gives
+// nothing. Sets *def to a type parameter's definition, which the caller adds
+// to the path, and sets *owned when the caller must free the result. Returns
+// NULL when there is nothing to look through to, and sets *cut when that is
+// because the type parameter is already on the path.
+static ast_t* isect_look_through(ast_t* type, check_cap_t check_cap,
+  const isect_path_t* path, bool* owned, ast_t** def, bool* cut,
+  pass_opt_t* opt)
+{
+  *owned = false;
+  *def = NULL;
+  *cut = false;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    *owned = true;
+    return typealias_unfold(type);
+  }
+
+  if((ast_id(type) == TK_ARROW) && (check_cap == CHECK_CAP_EQ))
+    return NULL;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    *def = (ast_t*)ast_data(type);
+
+    if(isect_path_has(path, *def))
+    {
+      *cut = true;
+      return NULL;
+    }
+  }
+
+  return upper_bound_for_check(type, check_cap, owned, opt);
+}
+
+// What a walk of an aggregate check found for a type that it looks through:
+// whether the type provides the method being looked for, or its capability.
+typedef struct isect_memo_entry_t
+{
+  ast_t* key;
+  bool provides;
+  bool found;
+  bool uniform;
+  token_id cap;
+  token_id eph;
+} isect_memo_entry_t;
+
+// The types that one walk has looked through, and what it found. A type that
+// two members reach, such as a type parameter in the constraints of two
+// others, is walked once, not once for each way to reach it.
+typedef struct isect_memo_t
+{
+  isect_memo_entry_t* entries;
+  size_t count;
+  size_t size;
+} isect_memo_t;
+
+static void isect_memo_init(isect_memo_t* memo)
+{
+  memo->entries = NULL;
+  memo->count = 0;
+  memo->size = 0;
+}
+
+static void isect_memo_clear(isect_memo_t* memo)
+{
+  for(size_t i = 0; i < memo->count; i++)
+    ast_free_unattached(memo->entries[i].key);
+
+  if(memo->entries != NULL)
+    ponyint_pool_free_size(memo->size * sizeof(isect_memo_entry_t),
+      memo->entries);
+
+  isect_memo_init(memo);
+}
+
+static isect_memo_entry_t* isect_memo_find(isect_memo_t* memo, ast_t* type)
+{
+  for(size_t i = 0; i < memo->count; i++)
+  {
+    if(type_written_same(memo->entries[i].key, type))
+      return &memo->entries[i];
+  }
+
+  return NULL;
+}
+
+static isect_memo_entry_t* isect_memo_add(isect_memo_t* memo, ast_t* type)
+{
+  if(memo->count == memo->size)
+  {
+    size_t size = (memo->size == 0) ? 8 : (memo->size * 2);
+    memo->entries = (isect_memo_entry_t*)ponyint_pool_realloc_size(
+      memo->size * sizeof(isect_memo_entry_t),
+      size * sizeof(isect_memo_entry_t), memo->entries);
+    memo->size = size;
+  }
+
+  isect_memo_entry_t* entry = &memo->entries[memo->count++];
+  entry->key = ast_dup(type);
+  entry->provides = false;
+  entry->found = false;
+  entry->uniform = true;
+  entry->cap = TK_NONE;
+  entry->eph = TK_NONE;
+  return entry;
+}
+
+// Append the members of the intersection `type` to `members`, looking through
+// aliases, type parameters and arrows to the intersections they stand for, so
+// that the members are the same however they are grouped or named.
+static void isect_flatten_members(ast_t* type, ast_t* members,
+  check_cap_t check_cap, const isect_path_t* path, isect_memo_t* memo,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!isect_repeats_sibling(child))
+          isect_flatten_members(child, members, check_cap, path, memo, opt);
+      }
+      return;
+
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      // A type already looked through has added its members.
+      if(isect_memo_find(memo, type) != NULL)
+        return;
+
+      bool owned;
+      ast_t* def;
+      bool cut;
+      ast_t* through = isect_look_through(type, check_cap, path, &owned,
+        &def, &cut, opt);
+      isect_path_t next = {def, path};
+
+      if(through != NULL)
+      {
+        if(ast_id(through) == TK_ISECTTYPE)
+          isect_flatten_members(through, members, check_cap, &next, memo,
+            opt);
+        else if(!isect_has_member(members, type))
+          ast_append(members, ast_dup(type));
+      }
+
+      if(owned)
+        ast_free_unattached(through);
+
+      // A visit cut short by the path is no record of the type.
+      if(!cut)
+        isect_memo_add(memo, type);
+      return;
+    }
+
+    default:
+      if(!isect_has_member(members, type))
+        ast_append(members, ast_dup(type));
+      return;
+  }
+}
+
 // Whether a member of an intersection contributes methods and a capability to
 // the aggregate structural check against an interface. A struct, a
 // nosupertype type, or a type whose bareness differs from the interface's
@@ -933,6 +1180,392 @@ static bool is_isect_member_eligible(ast_t* member, bool super_bare,
   return is_bare(member, opt) == super_bare;
 }
 
+// The capability of a type, for the aggregate check. `found` is set when the
+// type has an eligible nominal type in it. `uniform` is set when every value
+// of the type has `cap` and `eph`.
+typedef struct isect_cap_t
+{
+  bool found;
+  bool uniform;
+  token_id cap;
+  token_id eph;
+} isect_cap_t;
+
+// Whether two capabilities are the same: written the same, or each a subcap
+// of the other, as ref and ref^ are.
+static bool isect_same_cap(token_id cap, token_id eph, token_id other_cap,
+  token_id other_eph)
+{
+  // A generic capability isn't a subcap of itself.
+  return ((cap == other_cap) && (eph == other_eph)) ||
+    (is_cap_sub_cap(cap, eph, other_cap, other_eph) &&
+      is_cap_sub_cap(other_cap, other_eph, cap, eph));
+}
+
+// The capability of the member whose capability is the same as, or a subcap
+// of, every other capability in `caps` and `ephs`. Returns false if there is
+// none, or if two members qualify with different capabilities.
+static bool isect_lowest_cap(token_id* caps, token_id* ephs, size_t count,
+  token_id* cap, token_id* eph)
+{
+  bool any = false;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    bool lowest = true;
+
+    for(size_t j = 0; lowest && (j < count); j++)
+    {
+      if(j != i)
+        lowest = isect_same_cap(caps[i], ephs[i], caps[j], ephs[j]) ||
+          is_cap_sub_cap(caps[i], ephs[i], caps[j], ephs[j]);
+    }
+
+    if(!lowest)
+      continue;
+
+    if(any && !isect_same_cap(caps[i], ephs[i], *cap, *eph))
+      return false;
+
+    any = true;
+    *cap = caps[i];
+    *eph = ephs[i];
+  }
+
+  return any;
+}
+
+static isect_cap_t isect_member_cap(ast_t* type, check_cap_t check_cap,
+  bool super_bare, const isect_path_t* path, isect_memo_t* memo,
+  pass_opt_t* opt)
+{
+  isect_cap_t result = {false, false, TK_NONE, TK_NONE};
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      if(is_isect_member_eligible(type, super_bare, opt))
+      {
+        result.found = true;
+        result.uniform = true;
+        result.cap = type_cap(type);
+        result.eph = type_eph(type);
+      }
+      return result;
+
+    case TK_ISECTTYPE:
+    {
+      // A value has every member's type, so its capability is the lowest of
+      // the members' that are uniform. A member that isn't uniform leaves the
+      // others to decide.
+      size_t count = ast_childcount(type);
+      token_id* caps = (token_id*)ponyint_pool_alloc_size(
+        count * sizeof(token_id));
+      token_id* ephs = (token_id*)ponyint_pool_alloc_size(
+        count * sizeof(token_id));
+      size_t cap_count = 0;
+
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(isect_repeats_sibling(child))
+          continue;
+
+        isect_cap_t c = isect_member_cap(child, check_cap, super_bare, path,
+          memo, opt);
+        result.found |= c.found;
+
+        if(c.found && c.uniform)
+        {
+          caps[cap_count] = c.cap;
+          ephs[cap_count] = c.eph;
+          cap_count++;
+        }
+      }
+
+      result.uniform = isect_lowest_cap(caps, ephs, cap_count, &result.cap,
+        &result.eph);
+      ponyint_pool_free_size(count * sizeof(token_id), caps);
+      ponyint_pool_free_size(count * sizeof(token_id), ephs);
+      return result;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      // A value can have any member's type, so every member must have the
+      // same capability.
+      result.uniform = true;
+      bool first = true;
+
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(isect_repeats_sibling(child))
+          continue;
+
+        isect_cap_t c = isect_member_cap(child, check_cap, super_bare, path,
+          memo, opt);
+        result.found |= c.found;
+
+        if(!c.found || !c.uniform)
+        {
+          result.uniform = false;
+        } else if(first) {
+          result.cap = c.cap;
+          result.eph = c.eph;
+        } else if(!isect_same_cap(c.cap, c.eph, result.cap, result.eph)) {
+          result.uniform = false;
+        }
+
+        first = false;
+      }
+
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      isect_memo_entry_t* entry = isect_memo_find(memo, type);
+
+      if(entry == NULL)
+      {
+        bool owned;
+        ast_t* def;
+        bool cut;
+        ast_t* through = isect_look_through(type, check_cap, path, &owned,
+          &def, &cut, opt);
+        isect_path_t next = {def, path};
+
+        if(through != NULL)
+          result = isect_member_cap(through, check_cap, super_bare, &next,
+            memo, opt);
+
+        if(owned)
+          ast_free_unattached(through);
+
+        // A visit cut short by the path is no record of the type.
+        if(!cut)
+        {
+          entry = isect_memo_add(memo, type);
+          entry->found = result.found;
+          entry->uniform = result.uniform;
+          entry->cap = result.cap;
+          entry->eph = result.eph;
+        }
+
+        return result;
+      }
+
+      result.found = entry->found;
+      result.uniform = entry->uniform;
+      result.cap = entry->cap;
+      result.eph = entry->eph;
+      return result;
+    }
+
+    default:
+      return result;
+  }
+}
+
+// Whether a capability passes a check of kind `check_cap` against the
+// interface's capability.
+static bool isect_cap_passes(token_id cap, token_id eph, token_id super_cap,
+  token_id super_eph, check_cap_t check_cap)
+{
+  switch(check_cap)
+  {
+    case CHECK_CAP_SUB:
+      return is_cap_sub_cap(cap, eph, super_cap, super_eph);
+
+    case CHECK_CAP_EQ:
+      return is_cap_sub_cap_constraint(cap, eph, super_cap, super_eph);
+
+    case CHECK_CAP_BOUND:
+      return is_cap_sub_cap_bound(cap, eph, super_cap, super_eph);
+
+    case CHECK_CAP_IGNORE:
+      return true;
+  }
+
+  return false;
+}
+
+// The intersection's capability is that of the member whose capability is
+// the same as, or a subcap of, every other member's in `caps` and `ephs`. If
+// there is none, the members' capabilities differ, which an intersection type
+// doesn't allow. The result doesn't depend on the order of the members.
+static bool isect_caps_pass(token_id* caps, token_id* ephs, size_t count,
+  token_id super_cap, token_id super_eph, check_cap_t check_cap)
+{
+  token_id cap;
+  token_id eph;
+  return isect_lowest_cap(caps, ephs, count, &cap, &eph) &&
+    isect_cap_passes(cap, eph, super_cap, super_eph, check_cap);
+}
+
+// Whether `member` provides every specialization in `super_default`'s method
+// group of an interface.
+static bool isect_member_provides_specs(ast_t* member, ast_t* super_default,
+  ast_t* super_typeparams, ast_t* super_typeargs, pass_opt_t* opt)
+{
+  ast_t* super_member_id = ast_childidx(super_default, 1);
+  ast_t* child_def = (ast_t*)ast_data(member);
+  ast_t* sub_raw = ast_get(child_def, ast_name(super_member_id), NULL);
+
+  if((sub_raw == NULL) || (ast_id(sub_raw) != TK_METHODGROUP))
+    return false;
+
+  bool ret = true;
+  ast_t* sub_typeargs = ast_childidx(member, 2);
+  ast_t* sub_typeparams = ast_childidx(child_def, 1);
+
+  for(ast_t* super_spec = ast_sibling(super_default);
+    ret && (super_spec != NULL);
+    super_spec = ast_sibling(super_spec))
+  {
+    ast_t* r_super_spec = reify_method_def(super_spec,
+      super_typeparams, super_typeargs, opt);
+    pony_assert(r_super_spec != NULL);
+
+    ast_t* sub_spec = ast_sibling(ast_child(sub_raw));
+    bool spec_found = false;
+    while(sub_spec != NULL)
+    {
+      ast_t* r_sub_spec = reify_method_def(sub_spec,
+        sub_typeparams, sub_typeargs, opt);
+      pony_assert(r_sub_spec != NULL);
+
+      if(is_fun_sub_fun(r_sub_spec, r_super_spec, NULL, opt) &&
+        spec_guards_equivalent(r_sub_spec, r_super_spec, opt))
+        spec_found = true;
+
+      ast_free_unattached(r_sub_spec);
+      if(spec_found)
+        break;
+      sub_spec = ast_sibling(sub_spec);
+    }
+
+    // An earlier specialization that the call would select instead must be
+    // compatible too.
+    ret = spec_found && (earlier_incompatible_spec(sub_raw, sub_spec,
+      sub_typeparams, sub_typeargs, super_spec, r_super_spec,
+      super_typeparams, super_typeargs, opt) == NULL);
+
+    ast_free_unattached(r_super_spec);
+  }
+
+  return ret;
+}
+
+// An interface method that the aggregate check looks for.
+typedef struct isect_method_t
+{
+  ast_t* super_default;
+  ast_t* r_super_member;
+  ast_t* super_typeparams;
+  ast_t* super_typeargs;
+  bool has_specs;
+  bool super_bare;
+  check_cap_t check_cap;
+} isect_method_t;
+
+// Whether `type` provides `method`: a nominal type with a compatible method
+// and every specialization, an intersection with a member that provides it,
+// or a union whose members all provide it. An alias, a type parameter or an
+// arrow provides it if the type it stands for does.
+static bool isect_type_provides(ast_t* type, isect_method_t* method,
+  const isect_path_t* path, isect_memo_t* memo, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      if(!is_isect_member_eligible(type, method->super_bare, opt))
+        return false;
+
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* name = ast_childidx(method->super_default, 1);
+      ast_t* sub_default = find_method_on_def(def, ast_name(name));
+
+      if(sub_default == NULL)
+        return false;
+
+      ast_t* r_sub_member = reify_method_def(sub_default,
+        ast_childidx(def, 1), ast_childidx(type, 2), opt);
+      pony_assert(r_sub_member != NULL);
+
+      bool ok = is_fun_sub_fun(r_sub_member, method->r_super_member, NULL,
+        opt);
+      ast_free_unattached(r_sub_member);
+
+      return ok && (!method->has_specs || isect_member_provides_specs(type,
+        method->super_default, method->super_typeparams,
+        method->super_typeargs, opt));
+    }
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!isect_repeats_sibling(child) &&
+          isect_type_provides(child, method, path, memo, opt))
+          return true;
+      }
+      return false;
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!isect_repeats_sibling(child) &&
+          !isect_type_provides(child, method, path, memo, opt))
+          return false;
+      }
+      return true;
+
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+    {
+      isect_memo_entry_t* entry = isect_memo_find(memo, type);
+
+      if(entry != NULL)
+        return entry->provides;
+
+      bool owned;
+      ast_t* def;
+      bool cut;
+      ast_t* through = isect_look_through(type, method->check_cap, path,
+        &owned, &def, &cut, opt);
+      isect_path_t next = {def, path};
+      bool ok = (through != NULL) &&
+        isect_type_provides(through, method, &next, memo, opt);
+
+      if(owned)
+        ast_free_unattached(through);
+
+      // A visit cut short by the path is no record of the type.
+      if(!cut)
+        isect_memo_add(memo, type)->provides = ok;
+
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether the intersection `sub` is a subtype of the interface `super`
+// because its members provide the interface's methods between them, looking
+// through aliases, type parameters, arrows and unions.
 static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -948,267 +1581,147 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
 
   bool super_bare = is_bare(super, opt);
 
+  isect_memo_t memo;
+  isect_memo_init(&memo);
+  ast_t* members = ast_from(sub, TK_ISECTTYPE);
+  isect_flatten_members(sub, members, check_cap, NULL, &memo, opt);
+  isect_memo_clear(&memo);
+  size_t count = ast_childcount(members);
+
+  // `caps` and `ephs` hold the capability of each member whose eligible
+  // nominal types all have the same one. The fallback below reuses them for
+  // the written nominal members.
+  size_t written = ast_childcount(sub);
+  size_t caps_size = ((count > written) ? count : written) * sizeof(token_id);
+  token_id* caps = (token_id*)ponyint_pool_alloc_size(caps_size);
+  token_id* ephs = (token_id*)ponyint_pool_alloc_size(caps_size);
+  size_t cap_count = 0;
   bool any_eligible = false;
-  for(ast_t* child = ast_child(sub);
-    child != NULL;
-    child = ast_sibling(child))
+
+  for(ast_t* member = ast_child(members);
+    member != NULL;
+    member = ast_sibling(member))
   {
-    if(is_isect_member_eligible(child, super_bare, opt))
+    isect_cap_t c = isect_member_cap(member, check_cap, super_bare, NULL,
+      &memo, opt);
+    any_eligible |= c.found;
+
+    if(c.found && c.uniform)
     {
-      any_eligible = true;
-      break;
+      caps[cap_count] = c.cap;
+      ephs[cap_count] = c.eph;
+      cap_count++;
     }
   }
 
-  // With no eligible member, an interface with no methods would match, and
-  // the capability check below would have no capability to compare.
-  if(!any_eligible)
-    return false;
+  isect_memo_clear(&memo);
 
-  ast_t* super_typeargs = ast_childidx(super, 2);
-  ast_t* super_typeparams = ast_childidx(super_def, 1);
-  ast_t* super_members = ast_childidx(super_def, 4);
-  ast_t* super_member = ast_child(super_members);
+  // With no eligible type in any member, an interface with no methods would
+  // match, and there would be no capability to compare.
+  bool ret = any_eligible;
+  ast_t* providers = members;
+  ast_t* nominals = NULL;
 
-  bool ret = true;
-  isect_iface_depth++;
-
-  while(super_member != NULL)
-  {
-    ast_t* super_default = super_member;
-    ast_t* super_group = NULL;
-    if(ast_id(super_default) == TK_METHODGROUP)
-    {
-      super_group = super_default;
-      super_default = ast_child(super_default);
-    }
-
-    ast_t* super_member_id = ast_childidx(super_default, 1);
-
-    ast_t* r_super_member = reify_method_def(super_default, super_typeparams,
-      super_typeargs, opt);
-    pony_assert(r_super_member != NULL);
-
-    // Search across all members of the intersection for a compatible method.
-    bool found = false;
-    ast_t* found_child = NULL;
-
-    for(ast_t* child = ast_child(sub);
-      child != NULL;
-      child = ast_sibling(child))
-    {
-      if(!is_isect_member_eligible(child, super_bare, opt))
-        continue;
-
-      ast_t* child_def = (ast_t*)ast_data(child);
-      ast_t* sub_default = find_method_on_def(child_def,
-        ast_name(super_member_id));
-
-      if(sub_default == NULL)
-        continue;
-
-      ast_t* sub_typeargs = ast_childidx(child, 2);
-      ast_t* sub_typeparams = ast_childidx(child_def, 1);
-
-      ast_t* r_sub_member = reify_method_def(sub_default, sub_typeparams,
-        sub_typeargs, opt);
-      pony_assert(r_sub_member != NULL);
-
-      bool ok = is_fun_sub_fun(r_sub_member, r_super_member, NULL, opt);
-      ast_free_unattached(r_sub_member);
-
-      if(ok)
-      {
-        found = true;
-        found_child = child;
-        break;
-      }
-    }
-
-    ast_free_unattached(r_super_member);
-
-    if(!found)
-    {
-      if(errorf != NULL)
-      {
-        ast_error_frame(errorf, sub,
-          "no element of %s provides method '%s' required by %s",
-          ast_print_type(sub, opt->strtab),
-          ast_name(super_member_id),
-          ast_print_type(super, opt->strtab));
-      }
-
-      ret = false;
-      super_member = ast_sibling(super_member);
-      continue;
-    }
-
-    // If the super has specializations, check them against the member that
-    // provided the default method.
-    if((super_group != NULL) && (ast_sibling(super_default) != NULL) &&
-      (found_child != NULL))
-    {
-      ast_t* child_def = (ast_t*)ast_data(found_child);
-      ast_t* sub_raw = ast_get(child_def, ast_name(super_member_id), NULL);
-
-      if((sub_raw == NULL) || (ast_id(sub_raw) != TK_METHODGROUP))
-      {
-        if(errorf != NULL)
-        {
-          ast_error_frame(errorf, sub,
-            "no element of %s provides specializations for method '%s' "
-            "required by %s",
-            ast_print_type(sub, opt->strtab),
-            ast_name(super_member_id),
-            ast_print_type(super, opt->strtab));
-        }
-        ret = false;
-      }
-      else
-      {
-        ast_t* sub_typeargs = ast_childidx(found_child, 2);
-        ast_t* sub_typeparams = ast_childidx(child_def, 1);
-
-        ast_t* super_spec = ast_sibling(super_default);
-        while(super_spec != NULL)
-        {
-          ast_t* r_super_spec = reify_method_def(super_spec,
-            super_typeparams, super_typeargs, opt);
-          pony_assert(r_super_spec != NULL);
-
-          ast_t* sub_spec = ast_sibling(ast_child(sub_raw));
-          bool spec_found = false;
-          while(sub_spec != NULL)
-          {
-            ast_t* r_sub_spec = reify_method_def(sub_spec,
-              sub_typeparams, sub_typeargs, opt);
-            pony_assert(r_sub_spec != NULL);
-
-            if(is_fun_sub_fun(r_sub_spec, r_super_spec, NULL, opt) &&
-              spec_guards_equivalent(r_sub_spec, r_super_spec, opt))
-              spec_found = true;
-
-            ast_free_unattached(r_sub_spec);
-            if(spec_found)
-              break;
-            sub_spec = ast_sibling(sub_spec);
-          }
-
-          ast_t* earlier = spec_found ? earlier_incompatible_spec(sub_raw,
-            sub_spec, sub_typeparams, sub_typeargs, super_spec, r_super_spec,
-            super_typeparams, super_typeargs, opt) : NULL;
-
-          if(earlier != NULL)
-          {
-            report_earlier_spec(errorf, sub, super, super_member_id, earlier,
-              sub_typeparams, sub_typeargs, super_spec, r_super_spec, opt);
-            ret = false;
-          }
-
-          if(!spec_found)
-          {
-            if(errorf != NULL)
-            {
-              ast_error_frame(errorf, sub,
-                "no element of %s provides a required specialization for "
-                "method '%s' of %s",
-                ast_print_type(sub, opt->strtab),
-                ast_name(super_member_id),
-                ast_print_type(super, opt->strtab));
-            }
-            ret = false;
-          }
-
-          ast_free_unattached(r_super_spec);
-          super_spec = ast_sibling(super_spec);
-        }
-      }
-    }
-
-    super_member = ast_sibling(super_member);
-  }
-
-  if(!ret)
-  {
-    isect_iface_depth--;
-    return false;
-  }
-
-  // The intersection's effective cap, taken from its eligible members, must be
-  // a subcap of the interface's cap.
-  if(check_cap != CHECK_CAP_IGNORE)
+  if(ret && (check_cap != CHECK_CAP_IGNORE))
   {
     token_id super_tcap = type_cap(super);
     token_id super_teph = type_eph(super);
+    ret = isect_caps_pass(caps, ephs, cap_count, super_tcap, super_teph,
+      check_cap);
 
-    token_id isect_cap = TK_NONE;
-    token_id isect_eph = TK_NONE;
-    bool first = true;
-
-    for(ast_t* child = ast_child(sub);
-      child != NULL;
-      child = ast_sibling(child))
+    // A member that looks through to a type with another capability stops
+    // the members' capabilities from agreeing. The written nominal members
+    // alone are a supertype, so they can still provide the methods and the
+    // capability.
+    if(!ret)
     {
-      if(!is_isect_member_eligible(child, super_bare, opt))
-        continue;
+      nominals = ast_from(sub, TK_ISECTTYPE);
+      size_t nominal_count = 0;
 
-      token_id tcap = type_cap(child);
-      token_id teph = type_eph(child);
+      for(ast_t* child = ast_child(sub);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(is_isect_member_eligible(child, super_bare, opt))
+        {
+          ast_append(nominals, ast_dup(child));
+          caps[nominal_count] = type_cap(child);
+          ephs[nominal_count] = type_eph(child);
+          nominal_count++;
+        }
+      }
 
-      if(first)
-      {
-        isect_cap = tcap;
-        isect_eph = teph;
-        first = false;
-      }
-      else if(is_cap_sub_cap(tcap, teph, isect_cap, isect_eph))
-      {
-        isect_cap = tcap;
-        isect_eph = teph;
-      }
+      ret = isect_caps_pass(caps, ephs, nominal_count, super_tcap,
+        super_teph, check_cap);
+      providers = nominals;
+    }
+  }
+
+  ponyint_pool_free_size(caps_size, caps);
+  ponyint_pool_free_size(caps_size, ephs);
+
+  if(!ret)
+  {
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, sub,
+        "%s is not a subtype of %s: the intersection's effective capability "
+        "is not a subcap of the interface's capability",
+        ast_print_type(sub, opt->strtab),
+        ast_print_type(super, opt->strtab));
     }
 
-    pony_assert(!first);
+    ast_free_unattached(nominals);
+    ast_free_unattached(members);
+    return false;
+  }
 
-    bool cap_ok = false;
-    switch(check_cap)
+  ast_t* super_members = ast_childidx(super_def, 4);
+
+  isect_method_t method;
+  method.super_typeparams = ast_childidx(super_def, 1);
+  method.super_typeargs = ast_childidx(super, 2);
+  method.super_bare = super_bare;
+  method.check_cap = check_cap;
+
+  isect_iface_depth++;
+
+  for(ast_t* super_member = ast_child(super_members);
+    ret && (super_member != NULL);
+    super_member = ast_sibling(super_member))
+  {
+    ast_t* super_default = super_member;
+    method.has_specs = false;
+
+    if(ast_id(super_default) == TK_METHODGROUP)
     {
-      case CHECK_CAP_SUB:
-        cap_ok = is_cap_sub_cap(isect_cap, isect_eph, super_tcap, super_teph);
-        break;
-
-      case CHECK_CAP_EQ:
-        cap_ok = is_cap_sub_cap_constraint(isect_cap, isect_eph, super_tcap,
-          super_teph);
-        break;
-
-      case CHECK_CAP_BOUND:
-        cap_ok = is_cap_sub_cap_bound(isect_cap, isect_eph, super_tcap,
-          super_teph);
-        break;
-
-      case CHECK_CAP_IGNORE:
-        cap_ok = true;
-        break;
+      super_default = ast_child(super_default);
+      method.has_specs = ast_sibling(super_default) != NULL;
     }
 
-    if(!cap_ok)
+    method.super_default = super_default;
+    method.r_super_member = reify_method_def(super_default,
+      method.super_typeparams, method.super_typeargs, opt);
+    pony_assert(method.r_super_member != NULL);
+
+    ret = isect_type_provides(providers, &method, NULL, &memo, opt);
+    isect_memo_clear(&memo);
+    ast_free_unattached(method.r_super_member);
+
+    if(!ret && (errorf != NULL))
     {
-      if(errorf != NULL)
-      {
-        ast_error_frame(errorf, sub,
-          "%s is not a subtype of %s: the intersection's effective capability "
-          "is not a subcap of the interface's capability",
-          ast_print_type(sub, opt->strtab),
-          ast_print_type(super, opt->strtab));
-      }
-      isect_iface_depth--;
-      return false;
+      ast_error_frame(errorf, sub,
+        "no element of %s provides method '%s' required by %s",
+        ast_print_type(sub, opt->strtab),
+        ast_name(ast_childidx(super_default, 1)),
+        ast_print_type(super, opt->strtab));
     }
   }
 
   isect_iface_depth--;
-  return true;
+  ast_free_unattached(nominals);
+  ast_free_unattached(members);
+  return ret;
 }
 
 static bool is_isect_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
@@ -1249,7 +1762,7 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
       // (T1 & T2) <: I k
       // Try the aggregate structural check first; fall through on failure
-      // to the per-member check, which also covers non-nominal members.
+      // to the per-member check.
       if(ast_id(super_def) == TK_INTERFACE)
       {
         if(is_isect_sub_interface(sub, super, check_cap, NULL, opt))
@@ -2874,30 +3387,11 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(is_typeparam_base_sub_x(sub, super, check_cap, NULL, opt))
     return true;
 
-  // If we want to ignore the cap, we can use the constraint of the type param.
-  if(check_cap == CHECK_CAP_IGNORE)
-  {
-    ast_t* constraint = typeparam_constraint(sub);
-
-    if(constraint == NULL)
-    {
-      if(errorf != NULL)
-      {
-        ast_error_frame(errorf, sub,
-          "%s is not a subtype of %s: the subtype has no constraint",
-          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
-      }
-
-      return false;
-    }
-
-    return is_x_sub_x(constraint, super, CHECK_CAP_IGNORE, errorf, opt);
-  }
-
   // upperbound(A k) <: T
   // ---
   // A k <: T
-  ast_t* sub_upper = typeparam_upper(sub);
+  bool owned;
+  ast_t* sub_upper = upper_bound_for_check(sub, check_cap, &owned, opt);
 
   if(sub_upper == NULL)
   {
@@ -2914,12 +3408,14 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // When super is sub's type parameter or bounds it, the direct comparison
   // holds the rule that failed, so report it. The upper bound's error names
   // the constraint, not the type parameter the code uses.
-  bool direct = (ast_id(super) == TK_TYPEPARAMREF) &&
-    typeparam_bounded_by(sub, super);
+  bool direct = (check_cap != CHECK_CAP_IGNORE) &&
+    (ast_id(super) == TK_TYPEPARAMREF) && typeparam_bounded_by(sub, super);
 
   bool ok = is_x_sub_x(sub_upper, super, check_cap, direct ? NULL : errorf,
     opt);
-  ast_free_unattached(sub_upper);
+
+  if(owned)
+    ast_free_unattached(sub_upper);
 
   if(!ok && direct && (errorf != NULL))
     is_typeparam_sub_typeparam(sub, super, check_cap, errorf, opt);
@@ -2958,21 +3454,18 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
 static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
-  // If we want to ignore the cap, we can ignore the left side of the arrow.
-  if(check_cap == CHECK_CAP_IGNORE)
-    return is_x_sub_x(ast_childidx(sub, 1), super, CHECK_CAP_IGNORE, errorf,
-      opt);
-
   // If checking for subtype while ignoring the cap fails, then there's no way
   // that it will succeed as a subtype when taking the cap into account.
   // Failing fast can avoid expensive ast_dup operations in viewpoint functions.
-  if(!is_x_sub_x(ast_childidx(sub, 1), super, CHECK_CAP_IGNORE, errorf, opt))
+  if((check_cap != CHECK_CAP_IGNORE) &&
+    !is_x_sub_x(ast_childidx(sub, 1), super, CHECK_CAP_IGNORE, errorf, opt))
     return false;
 
   // upperbound(T1->T2) <: N k
   // ---
   // T1->T2 <: N k
-  ast_t* sub_upper = viewpoint_upper(sub, opt);
+  bool owned;
+  ast_t* sub_upper = upper_bound_for_check(sub, check_cap, &owned, opt);
 
   if(sub_upper == NULL)
   {
@@ -2987,7 +3480,9 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
   }
 
   bool ok = is_x_sub_x(sub_upper, super, check_cap, errorf, opt);
-  ast_free_unattached(sub_upper);
+
+  if(owned)
+    ast_free_unattached(sub_upper);
 
   if(ok && (check_cap == CHECK_CAP_EQ) &&
     !arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super)))

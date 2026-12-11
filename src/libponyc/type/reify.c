@@ -262,9 +262,7 @@ bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
   return true;
 }
 
-// Whether two types are written the same: same tokens, names and
-// definitions.
-static bool same_type(ast_t* a, ast_t* b)
+bool type_written_same(ast_t* a, ast_t* b)
 {
   if(ast_id(a) != ast_id(b))
     return false;
@@ -280,7 +278,7 @@ static bool same_type(ast_t* a, ast_t* b)
       // its module was named where it was written. An ephemeral val, box or
       // tag is the same type as the plain one.
       if((ast_data(a) != ast_data(b)) ||
-        !same_type(ast_childidx(a, 2), ast_childidx(b, 2)) ||
+        !type_written_same(ast_childidx(a, 2), ast_childidx(b, 2)) ||
         (type_cap(a) != type_cap(b)))
         return false;
 
@@ -318,7 +316,7 @@ static bool same_type(ast_t* a, ast_t* b)
 
   while((ca != NULL) && (cb != NULL))
   {
-    if(!same_type(ca, cb))
+    if(!type_written_same(ca, cb))
       return false;
 
     ca = ast_sibling(ca);
@@ -330,10 +328,10 @@ static bool same_type(ast_t* a, ast_t* b)
 
 // A member's unfold, or NULL if the member is not an alias reference. A
 // reference whose unfold is being produced, as `T` is while `type T is G[T]`
-// unfolds through `G`'s body, is compared as written, the same way same_type
-// compares an alias reference nested inside a member. The answer is the same
-// as with the unfold: that unfold contains the union being built, so it can't
-// be the same type as one of the union's members.
+// unfolds through `G`'s body, is compared as written, the same way
+// type_written_same compares an alias reference nested inside a member. The
+// answer is the same as with the unfold: that unfold contains the union being
+// built, so it can't be the same type as one of the union's members.
 static ast_t* unfold_member(ast_t* member)
 {
   if((ast_id(member) != TK_TYPEALIASREF) || typealias_unfolding(member))
@@ -352,7 +350,7 @@ static bool same_member(ast_t* a, ast_t* b)
   ast_t* ua = unfold_member(a);
   ast_t* ub = unfold_member(b);
 
-  bool same = same_type((ua != NULL) ? ua : a, (ub != NULL) ? ub : b);
+  bool same = type_written_same((ua != NULL) ? ua : a, (ub != NULL) ? ub : b);
 
   if(ua != NULL)
     ast_free_unattached(ua);
