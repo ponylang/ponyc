@@ -418,6 +418,224 @@ TEST_F(NoAllocVirtualCallTest, NoAllocChainsNonNoAllocGenericBeInterfaceError)
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
 }
 
+// iftype specializations. See ponylang/ponyc#7388.
+
+TEST_F(NoAllocConformanceTest, NonNoAllocSpecializationOfNoAllocDefaultError)
+{
+  const char* src =
+    "trait val Worker\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize\n"
+    "\n"
+    "primitive Impl is Worker\n"
+    "  fun work[T: Any val](x: T): USize iftype T <: U8 =>\n"
+    "    1\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize =>\n"
+    "    0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "specialization is not 'noalloc' but the default is", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(NoAllocConformanceTest, NonNoAllocSpecializationOnTraitError)
+{
+  const char* src =
+    "trait val Worker\n"
+    "  fun work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "specialization is not 'noalloc' but the default is", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(NoAllocConformanceTest, NoAllocSpecializationOfNonNoAllocDefault)
+{
+  const char* src =
+    "trait val Worker\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsUndecidedNonNoAllocSpecializationError)
+{
+  // The default is noalloc, but X may be U8, so the call can run the
+  // specialization.
+  const char* src =
+    "trait val Worker\n"
+    "  fun work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run[X: Any val](w: Worker, x: X): USize =>\n"
+    "    w.work[X](x)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsSelectedNonNoAllocSpecializationError)
+{
+  // The default is noalloc, but work[U8] runs the specialization.
+  const char* src =
+    "trait val Worker\n"
+    "  fun work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(w: Worker): USize =>\n"
+    "    w.work[U8](1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsSelectedNoAllocSpecialization)
+{
+  // work[U8] skips the U16 specialization, whose guard is false, and runs
+  // the U8 one. Neither the U16 specialization nor the default can run.
+  const char* src =
+    "trait val Worker\n"
+    "  fun work[T: Any val](x: T): USize iftype T <: U16\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(w: Worker): USize =>\n"
+    "    w.work[U8](1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionWithNonNoAllocMemberError)
+{
+  // A's U8 specialization is noalloc, but a B receiver runs B's method.
+  const char* src =
+    "trait val A\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "trait val B\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ f(u: (A | B)): USize => u.work[U8](1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionConstraintWithNonNoAllocMemberError)
+{
+  const char* src =
+    "trait val A\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "trait val B\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ f[W: (A | B)](w: W): USize => w.work[U8](1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionAliasWithNonNoAllocMemberError)
+{
+  const char* src =
+    "trait val A\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "trait val B\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "type AB is (A | B)\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ f(u: AB): USize => u.work[U8](1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithUnionWithNonNoAllocMemberError)
+{
+  // A receiver of the intersection can be an A, whose U8 specialization
+  // isn't noalloc.
+  const char* src =
+    "trait val Marker\n"
+    "\n"
+    "trait val B\n"
+    "  fun \\noalloc\\ m[T: Any val](): USize iftype T <: U8\n"
+    "  fun m[T: Any val](): USize\n"
+    "\n"
+    "trait val A\n"
+    "  fun m[T: Any val](): USize iftype T <: U8\n"
+    "  fun m[T: Any val](): USize\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(x: (Marker & (B | A))): USize => x.m[U8]()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionWhoseMembersRunNoAllocSpecializations)
+{
+  // work[U8] runs a noalloc specialization on each member.
+  const char* src =
+    "trait val A\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "trait val B\n"
+    "  fun \\noalloc\\ work[T: Any val](x: T): USize iftype T <: U8\n"
+    "  fun work[T: Any val](x: T): USize\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ f(u: (A | B)): USize => u.work[U8](1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
 // --- LTO pass tests ---
 
 static void noalloc_diag_handler(const llvm::DiagnosticInfo *DI, void *context)

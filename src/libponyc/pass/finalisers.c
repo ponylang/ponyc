@@ -57,55 +57,19 @@ static void show_send(pass_opt_t* opt, ast_t* ast)
   }
 }
 
-static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
+// The FINAL_* flags for running `fun` on a receiver of type `type`, which
+// is_known() accepts.
+static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type)
 {
-  AST_GET_CHILDREN(ast, lhs, positional, named, question);
-  AST_GET_CHILDREN(lhs, receiver, method);
-
-  switch(ast_id(receiver))
-  {
-    case TK_NEWREF:
-    case TK_FUNREF:
-    case TK_FUNCHAIN:
-      // Qualified. Get the real receiver.
-      receiver = ast_child(receiver);
-      method = ast_sibling(receiver);
-      break;
-
-    default: {}
-  }
-
-  ast_t* type = ast_type(receiver);
-
-  // If we don't know the final type, we can't be certain of what all
-  // implementations of the method do. Leave it as might send.
-  if(!is_known(type))
-    return FINAL_MAY_SEND;
-
-  const char* method_name = ast_name(method);
-
-  // Use lookup_try to resolve the method, which handles inherited methods
-  // from the provides chain. ast_get only searches the entity's own scope.
-  deferred_reification_t* method_ref = lookup_try(opt, NULL, type,
-    method_name, true);
-
-  if(method_ref == NULL)
-    return FINAL_MAY_SEND;
-
-  ast_t* fun = method_ref->ast;
-  ast_t* def = (ast_t*)ast_data(type);
-
   // A call checked against a trait's `fun tag` sends a message when the type
   // it runs on implements that method with a behaviour.
   if(ast_id(fun) == TK_BE)
-  {
-    deferred_reify_free(method_ref);
-    ast_setsend(ast);
     return FINAL_CAN_SEND;
-  }
 
   AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, can_error,
     body);
+
+  ast_t* def = (ast_t*)ast_data(type);
 
   // If the receiver type has type arguments and the entity has type parameters,
   // reify the method body so generic type parameters are replaced with their
@@ -145,6 +109,53 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
     r = check_body_send(opt, body, false);
   }
 
+  return r;
+}
+
+static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
+{
+  AST_GET_CHILDREN(ast, lhs, positional, named, question);
+  AST_GET_CHILDREN(lhs, receiver, method);
+  ast_t* typeargs = NULL;
+
+  switch(ast_id(receiver))
+  {
+    case TK_NEWREF:
+    case TK_FUNREF:
+    case TK_FUNCHAIN:
+      // Qualified. Get the real receiver and the method's type arguments.
+      typeargs = method;
+      receiver = ast_child(receiver);
+      method = ast_sibling(receiver);
+      break;
+
+    default: {}
+  }
+
+  ast_t* type = ast_type(receiver);
+
+  // If we don't know the final type, we can't be certain of what all
+  // implementations of the method do. Leave it as might send.
+  if(!is_known(type))
+    return FINAL_MAY_SEND;
+
+  const char* method_name = ast_name(method);
+
+  // Use lookup_try to resolve the method, which handles inherited methods
+  // from the provides chain. ast_get only searches the entity's own scope.
+  deferred_reification_t* method_ref = lookup_try(opt, NULL, type,
+    method_name, true);
+
+  if(method_ref == NULL)
+    return FINAL_MAY_SEND;
+
+  astlist_t* methods = lookup_reachable_methods(opt, method_ref, typeargs);
+  int r = FINAL_NO_SEND;
+
+  for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
+    r |= check_method_send(opt, astlist_data(p), type);
+
+  astlist_free(methods);
   deferred_reify_free(method_ref);
 
   if(r == FINAL_NO_SEND)

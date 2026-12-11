@@ -13,40 +13,83 @@
 #include <string.h>
 
 static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
-  astlist_t** visited)
+  astlist_t** visited);
+
+// Checks every method a call on a receiver of `type` can run: each member of a
+// union, and each iftype specialization the call can select along with the
+// default when the call can reach it.
+static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
+  ast_t* type, const char* name, ast_t* typeargs, astlist_t** visited)
 {
-  token_id tk = ast_id(ast);
-  if((tk == TK_NEWREF) || (tk == TK_NEWBEREF) ||
-     (tk == TK_FUNREF) || (tk == TK_BEREF) ||
-     (tk == TK_FUNCHAIN) || (tk == TK_BECHAIN))
+  switch(ast_id(type))
   {
-    ast_t* receiver = ast_child(ast);
-    ast_t* method = ast_sibling(receiver);
-
-    if(ast_id(receiver) == ast_id(ast))
-      AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
-
-    // Allow private access. The privacy check compares against Main's
-    // package, but this walk follows calls into other packages' bodies, and
-    // each body already passed the privacy check in its own package during
-    // type checking.
-    deferred_reification_t* method_def = lookup_try(opt, ast,
-      ast_type(receiver), ast_name(method), true);
-
-    if(method_def == NULL)
+    case TK_UNIONTYPE:
     {
-      ast_error(opt->check.errors, ast,
-        "internal error: the method '%s' referred to here does not resolve "
-        "on its receiver", ast_name(method));
-      return false;
+      for(ast_t* member = ast_child(type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!verify_runtime_override_receiver(opt, ast, member, name, typeargs,
+          visited))
+          return false;
+      }
+
+      return true;
     }
 
-    ast_t* method_ast = method_def->ast;
+    case TK_ARROW:
+      return verify_runtime_override_receiver(opt, ast, ast_childidx(type, 1),
+        name, typeargs, visited);
 
-    // The deferred reification doesn't own the underlying AST so we can free it
-    // safely.
-    deferred_reify_free(method_def);
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
 
+      if(unfolded != NULL)
+      {
+        bool ok = verify_runtime_override_receiver(opt, ast, unfolded, name,
+          typeargs, visited);
+        ast_free_unattached(unfolded);
+        return ok;
+      }
+
+      break;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* constraint = typeparam_constraint(type);
+
+      if(constraint != NULL)
+        return verify_runtime_override_receiver(opt, ast, constraint, name,
+          typeargs, visited);
+
+      break;
+    }
+
+    default: {}
+  }
+
+  // Allow private access. The privacy check compares against Main's
+  // package, but this walk follows calls into other packages' bodies, and
+  // each body already passed the privacy check in its own package during
+  // type checking.
+  deferred_reification_t* method_def = lookup_try(opt, ast, type, name, true);
+
+  if(method_def == NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "internal error: the method '%s' referred to here does not resolve "
+      "on its receiver", name);
+    return false;
+  }
+
+  astlist_t* methods = lookup_reachable_methods(opt, method_def, typeargs);
+  deferred_reify_free(method_def);
+  bool ok = true;
+
+  for(astlist_t* p = methods; ok && (p != NULL); p = astlist_next(p))
+  {
+    ast_t* method_ast = astlist_data(p);
     ast_t* method_parent = ast_parent(method_ast);
     ast_t* method_entity = ast_parent(method_parent);
 
@@ -56,8 +99,9 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
     if(ast_id(method_entity) != TK_PRIMITIVE)
     {
       ast_error(opt->check.errors, ast,
-        "the runtime_override_defaults method of the Main actor can only call functions on primitives");
-      return false;
+        "the runtime_override_defaults method of the Main actor can only "
+        "call functions on primitives");
+      ok = false;
     }
     else if(astlist_find(*visited, method_ast) == NULL)
     {
@@ -65,11 +109,43 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
       // which calls `eq`. Walk each method body only once, or the recursion
       // overflows the stack.
       *visited = astlist_push(*visited, method_ast);
-
-      // recursively check function call tree for other non-primitive method calls
-      if(!verify_calls_runtime_override(opt, method_ast, visited))
-        return false;
+      ok = verify_calls_runtime_override(opt, method_ast, visited);
     }
+  }
+
+  astlist_free(methods);
+  return ok;
+}
+
+static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
+  astlist_t** visited)
+{
+  token_id tk = ast_id(ast);
+  ast_t* parent = ast_parent(ast);
+
+  // The reference inside a qualified one is checked with the qualified one,
+  // which holds the type arguments.
+  bool qualified_inner = (parent != NULL) && (ast_id(parent) == tk) &&
+    (ast_child(parent) == ast);
+
+  if(!qualified_inner &&
+    ((tk == TK_NEWREF) || (tk == TK_NEWBEREF) ||
+     (tk == TK_FUNREF) || (tk == TK_BEREF) ||
+     (tk == TK_FUNCHAIN) || (tk == TK_BECHAIN)))
+  {
+    ast_t* receiver = ast_child(ast);
+    ast_t* method = ast_sibling(receiver);
+    ast_t* typeargs = NULL;
+
+    if(ast_id(receiver) == ast_id(ast))
+    {
+      typeargs = method;
+      AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
+    }
+
+    if(!verify_runtime_override_receiver(opt, ast, ast_type(receiver),
+      ast_name(method), typeargs, visited))
+      return false;
   }
 
   ast_t* child = ast_child(ast);
@@ -1463,6 +1539,16 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
       ast_error(opt->check.errors, s_can_error,
         "specialization is partial but the default is not");
       ast_error_continue(opt->check.errors, d_can_error,
+        "default method is defined here");
+      return false;
+    }
+
+    if(ast_has_annotation(default_method, "noalloc", opt->strtab) &&
+      !ast_has_annotation(spec, "noalloc", opt->strtab))
+    {
+      ast_error(opt->check.errors, spec,
+        "specialization is not 'noalloc' but the default is");
+      ast_error_continue(opt->check.errors, default_method,
         "default method is defined here");
       return false;
     }

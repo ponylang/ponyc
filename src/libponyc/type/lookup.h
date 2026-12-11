@@ -22,6 +22,16 @@ deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private);
 
+// The methods of the method group holding `fun->ast` that a call with method
+// type arguments `typeargs` (NULL when the call has none) can run, judged
+// before full instantiation: in declaration order, each specialization whose
+// guard is true or undecided, up to and including the first true one, then the
+// default method if no guard is true. For a method outside a method group, the
+// list holds only that method. The method ASTs stay valid after `fun` is
+// freed. Free the list with astlist_free.
+astlist_t* lookup_reachable_methods(pass_opt_t* opt,
+  deferred_reification_t* fun, ast_t* typeargs);
+
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When
 // `lookup` returns NULL for a type that has the member, it has already

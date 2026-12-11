@@ -565,11 +565,19 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
         return false;
       }
 
-      ast_t* fun_def = method_def->ast;
+      ast_t* typeargs = (ast_id(ast_child(call_ast)) == ast_id(call_ast)) ?
+        ast_childidx(call_ast, 1) : NULL;
+      astlist_t* methods = lookup_reachable_methods(opt, method_def,
+        typeargs);
       deferred_reify_free(method_def);
+      bool ok = true;
 
-      return verify_method_field_not_referenced(opt, call_ast, fun_def, ctx,
-        consume_funs_map);
+      for(astlist_t* p = methods; ok && (p != NULL); p = astlist_next(p))
+        ok = verify_method_field_not_referenced(opt, call_ast,
+          astlist_data(p), ctx, consume_funs_map);
+
+      astlist_free(methods);
+      return ok;
     }
   }
 }
@@ -579,9 +587,17 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
   consume_funs_t* consume_funs_map)
 {
   token_id ast_token = ast_id(ast);
-  if((ast_token == TK_FUNREF) || (ast_token == TK_NEWREF) ||
+  ast_t* parent = ast_parent(ast);
+
+  // The reference inside a qualified one is checked with the qualified one,
+  // which holds the type arguments.
+  bool qualified_inner = (parent != NULL) && (ast_id(parent) == ast_token) &&
+    (ast_child(parent) == ast);
+
+  if(!qualified_inner &&
+    ((ast_token == TK_FUNREF) || (ast_token == TK_NEWREF) ||
     (ast_token == TK_NEWBEREF) || (ast_token == TK_FUNCHAIN) ||
-    (ast_token == TK_BEREF) || (ast_token == TK_BECHAIN))
+    (ast_token == TK_BEREF) || (ast_token == TK_BECHAIN)))
   {
     AST_GET_CHILDREN(ast, receiver, method);
 

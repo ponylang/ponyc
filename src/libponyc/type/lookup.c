@@ -1132,6 +1132,51 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   return NULL;
 }
 
+astlist_t* lookup_reachable_methods(pass_opt_t* opt,
+  deferred_reification_t* fun, ast_t* typeargs)
+{
+  ast_t* group = ast_parent(fun->ast);
+
+  if((group == NULL) || (ast_id(group) != TK_METHODGROUP))
+    return astlist_push(NULL, fun->ast);
+
+  ast_t* default_method = ast_child(group);
+  astlist_t* list = NULL;
+
+  for(ast_t* spec = ast_sibling(default_method); spec != NULL;
+    spec = ast_sibling(spec))
+  {
+    // A specialization can name its type parameters differently from the
+    // default, so bind the call's type arguments to its own.
+    deferred_reification_t* spec_fun = deferred_reify_dup(fun);
+    ast_free_unattached(spec_fun->method_typeparams);
+    spec_fun->method_typeparams = NULL;
+    ast_free_unattached(spec_fun->method_typeargs);
+    spec_fun->method_typeargs = NULL;
+
+    ast_t* spec_typeparams = ast_childidx(spec, 2);
+
+    if((typeargs != NULL) && (ast_id(spec_typeparams) != TK_NONE))
+      deferred_reify_add_method_typeparams(spec_fun, spec_typeparams, typeargs,
+        opt);
+
+    guard_result_t r = lookup_evaluate_guard(spec_fun, ast_childidx(spec, 5),
+      opt);
+    deferred_reify_free(spec_fun);
+
+    if(r == GUARD_FALSE)
+      continue;
+
+    list = astlist_push(list, spec);
+
+    if(r == GUARD_TRUE)
+      return astlist_reverse(list);
+  }
+
+  list = astlist_push(list, default_method);
+  return astlist_reverse(list);
+}
+
 bool lookup_has_member(ast_t* type, const char* name)
 {
   switch(ast_id(type))
