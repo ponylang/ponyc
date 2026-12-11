@@ -6711,7 +6711,7 @@ TEST_F(BadPonyTest, IntersectionWithOtherMemberProvidingMethodCompiles)
     "type W is V val\n"
     "trait A\n"
     "  fun g(): None\n"
-    "class Foo[T: I box]\n"
+    "class Foo[T: I #read]\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    Foo[(A & W)]";
@@ -6731,7 +6731,7 @@ TEST_F(BadPonyTest, IntersectionWithTypeParameterProvidingMethodCompiles)
     "  fun f(): None\n"
     "trait A\n"
     "  fun g(): None\n"
-    "class Foo[T: I box]\n"
+    "class Foo[T: I #read]\n"
     "class D[X: V val]\n"
     "  fun z(): Foo[(A & X)] => Foo[(A & X)]\n"
     "actor Main\n"

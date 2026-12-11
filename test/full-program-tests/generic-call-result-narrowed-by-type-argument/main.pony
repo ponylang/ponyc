@@ -1,4 +1,4 @@
-// G[Hi] calls get() through its type parameter A, whose constraint HasGet
+// G[Hi box] calls get() through its type parameter A, whose constraint HasGet
 // declares get(): (U64 | None); Hi's get() returns the narrower U64. The call
 // is typed (U64 | None), so the U64 Hi returns must be converted. Expects "7"
 // from the local and "u64 7" from the match.
@@ -22,5 +22,5 @@ class G[A: HasGet box]
 
 actor Main
   new create(env: Env) =>
-    env.out.print(G[Hi].f(Hi))
-    env.out.print(G[Hi].g(Hi))
+    env.out.print(G[Hi box].f(Hi))
+    env.out.print(G[Hi box].g(Hi))

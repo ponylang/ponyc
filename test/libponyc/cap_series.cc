@@ -1608,9 +1608,8 @@ TEST_F(CapSeriesTest, Issue6989MutatorNestedAliasRejected)
     "argument not assignable to parameter");
 }
 
-// ponylang/ponyc#6989 with `A: Any tag`. The constraint `tag` also accepts
-// `Foo ref`, so the alias's `tag` is recorded even though it matches the
-// constraint.
+// ponylang/ponyc#6989 with `A: Any tag`. The tag constraint also rejects
+// `Foo ref` (ponylang/ponyc#7421).
 TEST_F(CapSeriesTest, Issue6989CastOnTagConstraintRejected)
 {
   const char* src =
@@ -1628,8 +1627,12 @@ TEST_F(CapSeriesTest, Issue6989CastOnTagConstraintRejected)
     "    let r: Foo ref = c.cast(f)\n"
     "    r.set(42)\n";
 
-  TEST_ERRORS_1(src,
-    "right side must be a subtype of left side");
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 // A capability set on an alias to a type parameter, in an iftype condition,
@@ -2083,7 +2086,7 @@ TEST_F(CapSeriesTest, AliasCapOnTupleWithActorElement)
     "type Id[X] is X\n"
     "actor Actr\n"
     "primitive P\n"
-    "  fun f[Z: Any tag](x: Id[Z] val) => None\n"
+    "  fun f[Z: Any #share](x: Id[Z] val) => None\n"
     "  fun g(a: Actr tag) => f[(USize, Actr tag)]((1, a))\n";
 
   TEST_ERRORS_1(src, "argument not assignable to parameter");

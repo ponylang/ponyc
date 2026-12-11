@@ -4034,7 +4034,7 @@ TEST_F(IftypeTest, GuardOnThisTypesCallAsDefault)
   // but a `fun box` call dispatches as ref, where the first guard holds.
   const char* src =
     "class Foo\n"
-    "class Cell[T: Any box]\n"
+    "class Cell[T: Any #read]\n"
     "class C[A: Any ref]\n"
     "  new iso create() => None\n"
     "  fun box get(): String iftype A <: Cell[this->Foo ref] ref => \"s\"\n"

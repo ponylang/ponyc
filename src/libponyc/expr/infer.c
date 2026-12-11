@@ -4,6 +4,7 @@
 #include "../pass/expr.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
+#include "../type/cap.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -1067,6 +1068,167 @@ static void free_records(infer_record_t* records, size_t count,
   ponyint_pool_free_size(alloc_size, records);
 }
 
+// `type` with capability `cap`, or NULL if it can't take one. A type
+// parameter reference records the change, so reification replays it on the
+// type argument; a start capability would be lost there.
+static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* r_type = ast_dup(type);
+      type_clear_changes(r_type);
+      ast_t* result = set_start_cap_and_ephemeral(r_type, cap, TK_NONE);
+      ast_free_unattached(r_type);
+      return result;
+    }
+
+    case TK_TYPEPARAMREF:
+      return convert_cap_and_ephemeral(type, cap, TK_NONE, CAPENTRY_NEED, pos);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      ast_t* result = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* r_child = widen_cap_to(child, cap, pos);
+
+        if(r_child == NULL)
+        {
+          ast_free_unattached(result);
+          return NULL;
+        }
+
+        ast_append(result, r_child);
+      }
+
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = widen_cap_to(unfolded, cap, pos);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default: {}
+  }
+
+  return NULL;
+}
+
+// Whether `typearg`, as the type argument after the decided `typeargs`,
+// satisfies `typeparam`'s constraint.
+static bool widened_meets_constraint(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
+{
+  ast_t* trial = ast_dup(typeargs);
+  ast_append(trial, ast_dup(typearg));
+  bool ok = typearg_meets_constraint(typeparam, typearg, typeparams, trial,
+    NULL, opt);
+  ast_free_unattached(trial);
+  return ok;
+}
+
+// Returns `type` with its capability widened so it satisfies the type
+// parameter's constraint, or NULL if `type` already satisfies it or no
+// widening applies. The result's capability is the unique most specific one
+// for which `arg` can be passed as the result and the result satisfies the
+// constraint. For example, `[A: String box]` called with a `String ref`
+// infers `A = String box`.
+static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
+  ast_t* typeparams, ast_t* typeargs, ast_t* arg, pass_opt_t* opt)
+{
+  ast_t* constraint = ast_childidx(typeparam, 1);
+  ast_t* arg_type = ast_type(arg);
+
+  if((ast_id(constraint) == TK_NONE) || (arg_type == NULL))
+    return NULL;
+
+  // A constraint that names a later type parameter can't be judged yet.
+  ast_t* trial = ast_dup(typeargs);
+  ast_append(trial, ast_dup(type));
+  ast_t* r_constraint = reify(constraint, typeparams, trial, opt, true);
+  bool open = type_mentions_typeparams(r_constraint, typeparams);
+  ast_free_unattached(r_constraint);
+  ast_free_unattached(trial);
+
+  if(open ||
+    widened_meets_constraint(typeparam, type, typeparams, typeargs, opt))
+    return NULL;
+
+  static const token_id caps[] =
+    {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
+  const size_t cap_count = sizeof(caps) / sizeof(caps[0]);
+  ast_t* fits[sizeof(caps) / sizeof(caps[0])];
+  token_id fit_caps[sizeof(caps) / sizeof(caps[0])];
+  size_t fit_count = 0;
+
+  for(size_t i = 0; i < cap_count; i++)
+  {
+    ast_t* candidate = widen_cap_to(type, caps[i], arg);
+
+    if(candidate == NULL)
+      continue;
+
+    // The call checks an argument against the parameter's ephemeral form,
+    // so an iso^ argument fits box, but a trn local doesn't fit trn.
+    ast_t* wp = consume_type(candidate, TK_NONE, false, NULL, opt);
+    bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
+      widened_meets_constraint(typeparam, candidate, typeparams, typeargs,
+        opt);
+
+    if(wp != NULL)
+      ast_free_unattached(wp);
+
+    if(fit)
+    {
+      fits[fit_count] = candidate;
+      fit_caps[fit_count] = caps[i];
+      fit_count++;
+    } else {
+      ast_free_unattached(candidate);
+    }
+  }
+
+  ast_t* result = NULL;
+
+  for(size_t i = 0; (i < fit_count) && (result == NULL); i++)
+  {
+    bool most_specific = true;
+
+    for(size_t j = 0; j < fit_count; j++)
+    {
+      if(!is_cap_sub_cap(fit_caps[i], TK_NONE, fit_caps[j], TK_NONE))
+      {
+        most_specific = false;
+        break;
+      }
+    }
+
+    if(most_specific)
+      result = fits[i];
+  }
+
+  for(size_t i = 0; i < fit_count; i++)
+  {
+    if(fits[i] != result)
+      ast_free_unattached(fits[i]);
+  }
+
+  return result;
+}
+
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
   ast_t* error_at, const infer_names_t* names)
@@ -1302,8 +1464,11 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
         }
         else
         {
-          // Default is usable. Check if all arguments fit it.
-          bool default_ok = true;
+          // Default is usable. Check if all arguments fit it: as their
+          // aliases, and as their own types, which differ for an iso^ or
+          // trn^ argument.
+          bool alias_ok = true;
+          bool own_ok = true;
 
           if(rec->state == REC_BOUND || rec->state == REC_PINNED)
           {
@@ -1363,20 +1528,21 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
                           aliased_arg = a2_type;
                         }
 
-                        errorframe_t info = NULL;
-                        if(!is_subtype(aliased_arg, wp, &info, opt))
-                          default_ok = false;
-
-                        errorframe_discard(&info);
+                        if(!is_subtype(aliased_arg, wp, NULL, opt))
+                          alias_ok = false;
 
                         if(aliased_arg != a2_type)
                           ast_free_unattached(aliased_arg);
+
+                        if(!is_subtype(a2_type, wp, NULL, opt))
+                          own_ok = false;
 
                         ast_free_unattached(wp);
                       }
                       else
                       {
-                        default_ok = false;
+                        alias_ok = false;
+                        own_ok = false;
                       }
 
                       ast_free_unattached(trial_type);
@@ -1390,6 +1556,21 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
               a2 = ast_sibling(a2);
               a2_idx++;
             }
+          }
+
+          // An argument's own type decides only when the inferred type
+          // misses the constraint, so the call couldn't use it as it is: an
+          // iso^ argument then keeps a box default. Otherwise an iso^
+          // argument keeps inferring iso, as it always did.
+          bool default_ok = alias_ok;
+
+          if(!default_ok && own_ok)
+          {
+            ast_t* inferred = (rec->state == REC_BOUND) ?
+              rec->bound.type : rec->pinned.type;
+
+            default_ok = !widened_meets_constraint(tp_node, inferred,
+              typeparams, typeargs, opt);
           }
 
           if(default_ok)
@@ -1472,7 +1653,15 @@ report_unbound_label:
       break;
     }
 
-    ast_t* ta = ast_dup(resolved);
+    ast_t* ta = NULL;
+
+    if(!resolved_is_owned && (rec->state == REC_BOUND) &&
+      (rec->bound.arg != NULL))
+      ta = widen_direct_cap(resolved, tp_node, typeparams, typeargs,
+        rec->bound.arg, opt);
+
+    if(ta == NULL)
+      ta = ast_dup(resolved);
 
     if(resolved_is_owned)
       ast_free_unattached(resolved);

@@ -877,6 +877,20 @@ void deferred_reify_free(deferred_reification_t* deferred)
   }
 }
 
+bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt)
+{
+  // Generic code relies on a concrete constraint capability for aliasing and
+  // sendability, which capability subtyping doesn't keep: trn is a subtype
+  // of box, but trn! is box, not trn. So the check is is_subtype_constraint
+  // alone, which requires a concrete constraint capability to match exactly.
+  ast_t* r_constraint = reify(ast_childidx(typeparam, 1), typeparams,
+    typeargs, opt, true);
+  bool ok = is_subtype_constraint(typearg, r_constraint, errorf, opt);
+  ast_free_unattached(r_constraint);
+  return ok;
+}
+
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt)
 {
@@ -961,24 +975,16 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       default: {}
     }
 
-    // Reify the constraint.
     ast_t* constraint = ast_childidx(typeparam, 1);
-    ast_t* r_constraint = reify(constraint, typeparams, typeargs, opt,
-      true);
+    errorframe_t info = NULL;
 
-    // A bound type must be a subtype of the constraint.
-    // The constraint check handles generic cap sets correctly
-    // (val is a member of #read = {ref, val, box}), and the subtype check
-    // handles concrete caps correctly (val <: box).
-    // A type argument is valid if either check passes.
-    if(!is_subtype_constraint(typearg, r_constraint, NULL, opt) &&
-      !is_subtype(typearg, r_constraint, NULL, opt))
+    if(!typearg_meets_constraint(typeparam, typearg, typeparams, typeargs,
+      report_errors ? &info : NULL, opt))
     {
       if(report_errors)
       {
-        errorframe_t info = NULL;
-        is_subtype_constraint(typearg, r_constraint, &info, opt);
-
+        ast_t* r_constraint = reify(constraint, typeparams, typeargs, opt,
+          true);
         errorframe_t frame = NULL;
         ast_error_frame(&frame, orig,
           "type argument is outside its constraint");
@@ -988,13 +994,11 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
           "constraint: %s", ast_print_type(r_constraint, opt->strtab));
         errorframe_append(&frame, &info);
         errorframe_report(&frame, opt->check.errors);
+        ast_free_unattached(r_constraint);
       }
 
-      ast_free_unattached(r_constraint);
       return false;
     }
-
-    ast_free_unattached(r_constraint);
 
     // A constructable constraint can only be fulfilled by a concrete typearg.
     if(is_constructable(constraint) && !is_concrete(typearg))
