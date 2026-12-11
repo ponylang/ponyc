@@ -1271,12 +1271,12 @@ actor Pinger
   be ping() => None
 
 trait Foo
-  fun g() => Pinger
+  fun tag g() => Pinger
   fun _final() => g()
 
 class C1 is Foo
   new create() => None
-  fun g() => None
+  fun tag g() => None
 
 class C2 is Foo
   new create() => None
@@ -1378,7 +1378,7 @@ class G[A: Any val]
   fun g(p: Pinger box) =>
     iftype A <: String then p.ping() end
 
-class C
+actor C
   let _p: Quiet = Quiet
   new create() => None
   fun _final() => G[U8].g(_p)
@@ -1457,14 +1457,14 @@ actor Pinger
   be ping() => None
 
 trait Foo
-  fun g() => Pinger
+  fun tag g() => Pinger
   fun _final() =>
     var me = this
     me.g()
 
 class C is Foo
   new create() => None
-  fun g() => None
+  fun tag g() => None
 
 actor Main
   new create(env: Env) =>
@@ -1476,7 +1476,7 @@ After:
 
 ```pony
 trait Foo
-  fun g() => Pinger
+  fun tag g() => Pinger
   fun _final() =>
     this.g()
 ```

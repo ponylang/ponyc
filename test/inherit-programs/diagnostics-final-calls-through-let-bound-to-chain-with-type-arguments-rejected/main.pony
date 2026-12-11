@@ -4,15 +4,15 @@ actor Pinger
   be ping() => None
 
 trait Foo
-  fun g() => Pinger
-  fun q[X]() => None
+  fun tag g() => Pinger
+  fun tag q[X]() => None
   fun _final() =>
     let me = this.>q[U8]()
     me.g()
 
 class C is Foo
   new create() => None
-  fun g() => None
+  fun tag g() => None
 
 actor Main
   new create(env: Env) =>

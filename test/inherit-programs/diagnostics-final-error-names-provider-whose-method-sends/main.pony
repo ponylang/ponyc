@@ -5,12 +5,12 @@ actor Pinger
   be ping() => None
 
 trait Foo
-  fun g() => Pinger
+  fun tag g() => Pinger
   fun _final() => g()
 
 class C1 is Foo
   new create() => None
-  fun g() => None
+  fun tag g() => None
 
 class C2 is Foo
   new create() => None

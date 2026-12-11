@@ -15,7 +15,7 @@ trait T
       a.ping()
     end
 
-class C is T
+actor C is T
   let _a: A
   new create(a: A) => _a = a
   fun g(): U8 => 1

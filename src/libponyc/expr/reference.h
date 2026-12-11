@@ -33,6 +33,22 @@ bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type);
 // Frees `type` unless it is attached.
 ast_t* recover_outer_tag(ast_t* type, ast_t* pos);
 
+// Whether the method being checked is a `_final` on a class or trait, where
+// `this` is `tag` except as the receiver of a direct field read.
+bool final_restricts_this(pass_opt_t* opt);
+
+// In a class's `_final`, the type a read of the field `name` produces, given
+// the field's unadapted type `f_type` and its viewpoint-adapted type
+// `adapted`: `adapted` for a `primitive` field, `Pointer[A] tag` for a
+// `Pointer[A]` field. Reports an error at `pos` and returns NULL for any other
+// field. Frees `adapted` unless it returns it.
+ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
+  ast_t* f_type, ast_t* adapted);
+
+// Adds a note to `frame` when `expr` is `this`, or a read of a `Pointer` field
+// of `this`, made a `tag` by a class's or trait's `_final`.
+void final_tag_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr);
+
 PONY_EXTERN_C_END
 
 #endif

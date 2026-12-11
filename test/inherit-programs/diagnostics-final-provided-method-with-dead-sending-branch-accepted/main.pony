@@ -9,7 +9,7 @@ trait T[X: Any val]
   fun g() =>
     iftype X <: String then pinger().ping() end
 
-class C is T[U8]
+actor C is T[U8]
   let _p: A
   new create(p: A) => _p = p
   fun pinger(): A => _p

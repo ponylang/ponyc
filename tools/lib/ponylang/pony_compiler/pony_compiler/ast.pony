@@ -15,7 +15,7 @@ use @ast_len[USize](ast: Pointer[_AST] box)
 use @ast_has_scope[Bool](ast: Pointer[_AST] box)
 use @ast_get_symtab[Pointer[_Symtab]](ast: Pointer[_AST] box)
 
-use @ast_free[None](ast: Pointer[_AST] box)
+use @ast_free[None](ast: Pointer[_AST] tag)
 // only free the AST if it has no parent
 use @ast_free_unattached[None](ast: Pointer[_AST])
 // only for string or id

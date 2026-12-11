@@ -55,9 +55,15 @@ class val Program
   A compiled Pony program, wrapping the underlying AST.
   """
   let ast: AST
+  // _final can't read through `ast`, so it frees the AST and string table
+  // through these pointers.
+  let _raw: Pointer[_AST] val
+  let _strtab: Pointer[_StrTable] tag
 
   new val create(ast': AST) =>
     ast = ast'
+    _raw = ast'.raw
+    _strtab = ast'.strtab
 
   fun val module(): (Module | None) =>
     """
@@ -86,9 +92,9 @@ class val Program
   fun _final() =>
     // The Program owns the AST and its interned-string table. Free the table
     // after the AST, because the AST references its strings.
-    if not ast.raw.is_null() then
-      @ast_free(ast.raw)
+    if not _raw.is_null() then
+      @ast_free(_raw)
     end
-    if not ast.strtab.is_null() then
-      @stringtab_free(ast.strtab)
+    if not _strtab.is_null() then
+      @stringtab_free(_strtab)
     end

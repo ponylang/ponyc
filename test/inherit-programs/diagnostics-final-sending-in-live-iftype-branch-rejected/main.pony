@@ -1,19 +1,16 @@
 // C gets _final() from Foo, and C fills A with U8, so the iftype branch that
-// sends a message runs. Expects the error that _final can't send messages.
-actor Pinger
-  be ping() => None
-
+// calls ping() runs. C implements ping() as a behaviour, so the call sends a
+// message. Expects the error that _final can't send messages.
 trait Foo[A: Any val]
-  fun pinger(): Pinger
+  fun tag ping()
+
   fun _final() =>
     iftype A <: U8 then
-      pinger().ping()
+      ping()
     end
 
-class C is Foo[U8]
-  let _p: Pinger
-  new create(p: Pinger) => _p = p
-  fun pinger(): Pinger => _p
+actor C is Foo[U8]
+  be ping() => None
 
 actor Main
-  new create(env: Env) => C(Pinger)
+  new create(env: Env) => C

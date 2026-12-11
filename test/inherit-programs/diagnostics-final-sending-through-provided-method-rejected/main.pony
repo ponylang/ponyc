@@ -6,7 +6,7 @@ actor A
 trait T
   fun g(a: A) => a.ping()
 
-class D is T
+actor D is T
   let _a: A
   new create(a: A) => _a = a
   fun _final() => g(_a)
