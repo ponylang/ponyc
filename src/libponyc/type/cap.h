@@ -146,6 +146,7 @@ typedef struct cap_series_failure_t
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   token_id sub_eph, cap_series_failure_t* fail);
 
+// Six capabilities, each with no ephemerality, ^ or !.
 #define CAP_SPLIT_MAX 18
 
 /**

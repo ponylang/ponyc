@@ -67,6 +67,35 @@ TEST_F(FlattenTest, TypeparamCap)
   TEST_ERROR(src);
 }
 
+TEST_F(FlattenTest, BoxViewOfAnyTypeParameterIsNotSendableAsBehaviourParam)
+{
+  // box->T is T box when T is ref. See ponylang/ponyc#7413.
+  const char* src =
+    "actor A[T: Any #any]\n"
+    "  be f(x: box->T) => None\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, TrnViewOfAnyTypeParameterIsNotSendableAsBehaviourParam)
+{
+  // trn->T is T trn when T is ref.
+  const char* src =
+    "actor A[T: Any #any]\n"
+    "  be f(x: trn->T) => None\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, BoxViewOfAnyTypeParameterIsNotSendableAsValConstructorParam)
+{
+  const char* src =
+    "class C[T: Any #any]\n"
+    "  new val create(x: box->T) => None\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
 TEST_F(FlattenTest, SendableParamConstructor)
 {
   const char* src =

@@ -2927,134 +2927,6 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ok;
 }
 
-// The capabilities a value of `type` can have, each with its ephemerality,
-// added to `caps` and `ephs`, which have room for `CAP_PAIRS_MAX`. Returns
-// false if they can't be listed.
-// Six capabilities, each with no ephemerality, ^ or !.
-#define CAP_PAIRS_MAX 18
-
-static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
-  token_id* ephs, int* count)
-{
-  for(int i = 0; i < *count; i++)
-  {
-    if((caps[i] == cap) && (ephs[i] == eph))
-      return true;
-  }
-
-  if(*count == CAP_PAIRS_MAX)
-    return false;
-
-  caps[*count] = cap;
-  ephs[*count] = eph;
-  (*count)++;
-  return true;
-}
-
-static bool possible_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count)
-{
-  token_id members[6];
-
-  switch(ast_id(type))
-  {
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-      return add_cap_pair(ast_id(type), TK_NONE, caps, ephs, count);
-
-    case TK_THISTYPE:
-    {
-      // viewpoint_lower takes a receiver to be any of these.
-      int n = cap_set_members(TK_CAP_READ, members);
-
-      for(int i = 0; i < n; i++)
-      {
-        if(!add_cap_pair(members[i], TK_NONE, caps, ephs, count))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    {
-      int n = cap_set_members(type_cap(type), members);
-
-      for(int i = 0; i < n; i++)
-      {
-        if(!add_cap_pair(members[i], type_eph(type), caps, ephs, count))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!possible_caps(child, caps, ephs, count))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool ok = possible_caps(unfolded, caps, ephs, count);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(type, left, right);
-      token_id l_caps[CAP_PAIRS_MAX];
-      token_id l_ephs[CAP_PAIRS_MAX];
-      token_id r_caps[CAP_PAIRS_MAX];
-      token_id r_ephs[CAP_PAIRS_MAX];
-      int l_count = 0;
-      int r_count = 0;
-
-      if(!possible_caps(left, l_caps, l_ephs, &l_count) ||
-        !possible_caps(right, r_caps, r_ephs, &r_count))
-        return false;
-
-      for(int i = 0; i < l_count; i++)
-      {
-        for(int j = 0; j < r_count; j++)
-        {
-          token_id cap = r_caps[j];
-          token_id eph = r_ephs[j];
-
-          if(!cap_view_upper(l_caps[i], l_ephs[i], &cap, &eph) ||
-            !add_cap_pair(cap, eph, caps, ephs, count))
-            return false;
-        }
-      }
-
-      return true;
-    }
-
-    default: {}
-  }
-
-  return false;
-}
-
 // Whether every capability an arrow can have meets a constraint's
 // capability, as check_constraints in reify.c checks a concrete type
 // argument: within the constraint, or a subcap of it. Passing the arrow's
@@ -3066,11 +2938,11 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
     !type_cap_depends_on_typeparam(ast_childidx(arrow, 1)))
     return true;
 
-  token_id caps[CAP_PAIRS_MAX];
-  token_id ephs[CAP_PAIRS_MAX];
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps(arrow, caps, ephs, &count))
+  if(!viewpoint_possible_caps(arrow, caps, ephs, &count))
     return false;
 
   for(int i = 0; i < count; i++)

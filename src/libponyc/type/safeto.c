@@ -30,46 +30,23 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
     case TK_ARROW:
     {
-      // Safe to write if the lower bounds is safe to write.
-      ast_t* lower = viewpoint_lower(type, opt);
+      // Safe to move only if every capability the viewpoint can give is safe
+      // to move. A single bound isn't enough: box->(A #any) lower-bounds to
+      // A val, but is A box when A is ref.
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
 
-      if(lower == NULL)
+      if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
         return false;
 
-      // An ephemeral lower bound marks a generic-cap approximation
-      // (e.g. lower(trn, #read) = trn^).  Some concrete members of the
-      // generic cap are less permissive than the bound — box is in #read
-      // but cap_safetomove(trn, box, WRITE) = false — and cap_safetomove
-      // is not monotonic under cap subtyping, so the bound passing does
-      // not imply all members pass.  Reject conservatively.
-      if(ast_id(lower) == TK_NOMINAL || ast_id(lower) == TK_TYPEPARAMREF)
+      for(int i = 0; i < count; i++)
       {
-        if(type_eph(lower) == TK_EPHEMERAL)
-        {
-          token_id lcap = type_cap(lower);
-
-          // Only reject when cap_aliasing preserves the ephemeral —
-          // iso, trn, #send, #any.  For other caps (#read, #alias,
-          // #share, ref, val, box, tag), cap_aliasing strips the
-          // ephemeral, so the AST ephemeral is inert and the bound
-          // is concrete.
-          if(lcap == TK_ISO || lcap == TK_TRN ||
-            lcap == TK_CAP_SEND || lcap == TK_CAP_ANY)
-          {
-            if(lower != type)
-              ast_free_unattached(lower);
-
-            return false;
-          }
-        }
+        if(!cap_safetomove(cap, caps[i], direction))
+          return false;
       }
 
-      bool ok = safe_field_move(cap, lower, direction, opt);
-
-      if(lower != type)
-        ast_free_unattached(lower);
-
-      return ok;
+      return true;
     }
 
     case TK_NOMINAL:

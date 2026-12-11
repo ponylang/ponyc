@@ -803,118 +803,19 @@ bool sendable(ast_t* type, pass_opt_t* opt)
 
     case TK_ARROW:
     {
-      AST_GET_CHILDREN(type, left, right);
+      // Every capability the viewpoint can give has to be sendable. The upper
+      // bound isn't enough: box->(A #any) upper-bounds to tag, but is A box
+      // when A is ref.
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
 
-      // Determine if the left side has a generic cap that needs
-      // case-splitting. For generic caps, viewpoint_upper computes a single
-      // bound that can incorrectly classify non-sendable types as sendable
-      // (e.g. this->(T #any !) with box receiver upper-bounds to tag, which
-      // is sendable, but ref->(T #any !) = T #alias which is not).
-      //
-      // Case-splitting enumerates the concrete capabilities the left side
-      // could be and checks sendability for each, as viewpoint_reifythis and
-      // viewpoint_reifytypeparam do for subtyping. Unlike viewpoint_reifythis,
-      // it keeps ref for `this` in a primitive, because the check of box->T
-      // for a generic T is not exact and the ref case covers it.
-      token_id concrete_caps[6];
-      int num_caps = 0;
+      if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
+        return false;
 
-      switch(ast_id(left))
+      for(int i = 0; i < count; i++)
       {
-        case TK_THISTYPE:
-          concrete_caps[0] = TK_REF;
-          concrete_caps[1] = TK_VAL;
-          concrete_caps[2] = TK_BOX;
-          num_caps = 3;
-          break;
-
-        case TK_NOMINAL:
-        case TK_TYPEPARAMREF:
-        case TK_TYPEALIASREF:
-        {
-          switch(type_cap(left))
-          {
-            case TK_CAP_READ:
-              concrete_caps[0] = TK_REF;
-              concrete_caps[1] = TK_VAL;
-              concrete_caps[2] = TK_BOX;
-              num_caps = 3;
-              break;
-
-            case TK_CAP_SEND:
-              concrete_caps[0] = TK_ISO;
-              concrete_caps[1] = TK_VAL;
-              concrete_caps[2] = TK_TAG;
-              num_caps = 3;
-              break;
-
-            case TK_CAP_SHARE:
-              concrete_caps[0] = TK_VAL;
-              concrete_caps[1] = TK_TAG;
-              num_caps = 2;
-              break;
-
-            case TK_CAP_ALIAS:
-              concrete_caps[0] = TK_REF;
-              concrete_caps[1] = TK_VAL;
-              concrete_caps[2] = TK_BOX;
-              concrete_caps[3] = TK_TAG;
-              num_caps = 4;
-              break;
-
-            case TK_CAP_ANY:
-              concrete_caps[0] = TK_ISO;
-              concrete_caps[1] = TK_TRN;
-              concrete_caps[2] = TK_REF;
-              concrete_caps[3] = TK_VAL;
-              concrete_caps[4] = TK_BOX;
-              concrete_caps[5] = TK_TAG;
-              num_caps = 6;
-              break;
-
-            default:
-              break;
-          }
-          break;
-        }
-
-        default:
-          break;
-      }
-
-      if(num_caps == 0)
-      {
-        // Single concrete cap: use viewpoint_upper directly.
-        ast_t* upper = viewpoint_upper(type, opt);
-
-        if(upper == NULL)
-          return false;
-
-        bool ok = sendable(upper, opt);
-        ast_free_unattached(upper);
-        return ok;
-      }
-
-      // Generic cap: check that ALL concrete instantiations are sendable.
-      for(int i = 0; i < num_caps; i++)
-      {
-        ast_t* temp_left = ast_from(left, concrete_caps[i]);
-
-        BUILD(temp_arrow, type,
-          NODE(TK_ARROW,
-            TREE(temp_left)
-            TREE(ast_dup(right))));
-
-        ast_t* upper = viewpoint_upper(temp_arrow, opt);
-        ast_free_unattached(temp_arrow);
-
-        if(upper == NULL)
-          return false;
-
-        bool ok = sendable(upper, opt);
-        ast_free_unattached(upper);
-
-        if(!ok)
+        if(!cap_sendable(caps[i]))
           return false;
       }
 
