@@ -23,9 +23,9 @@ ponyup update ponyc release
 
 On Debian, Ubuntu, and distributions based on them, install `gcc`. ponyc's own binaries need `libatomic` to start, and the programs ponyc builds link against gcc's runtime libraries (`libgcc`, `libgcc_s`, and `libatomic`). Installing `gcc` installs those along with `libc6-dev`, the C library development package. `libc6-dev` alone isn't enough.
 
-On Alpine, install `musl-dev`. Installing a C compiler package also works since it pulls it in as a dependency.
+On Alpine, install `gcc` and `musl-dev`. ponyc's own binaries need `libgcc_s` to start, and the programs ponyc builds link against gcc's runtime libraries (`libgcc`, `libgcc_s`, and `libatomic`) and the C library's startup files. Installing `gcc` installs gcc's runtime libraries, but on Alpine it doesn't install `musl-dev`, the C library development package.
 
-ponyc bundles its own linker and doesn't run a C compiler. It links your program against the system C library and its CRT startup objects, plus gcc's runtime libraries on Debian and Ubuntu.
+ponyc bundles its own linker and doesn't run a C compiler. It links your program against the system C library and its CRT startup objects, plus gcc's runtime libraries.
 
 ## macOS
 
