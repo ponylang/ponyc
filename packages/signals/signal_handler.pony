@@ -19,6 +19,11 @@ actor SignalHandler is AsioEventNotify
   is called with the reason and the handler is automatically disposed;
   `apply` will not have run.
 
+  A child that `StartProcess` starts gets the signal's disposition from before
+  the runtime changed it, not the handler's. On macOS and the BSDs the runtime
+  ignores a signal while a handler is registered for it, and a child started
+  another way, such as through FFI, inherits that ignore.
+
   If the wait parameter is true, the program will not terminate until
   the SignalHandler's dispose method is called or the SignalNotify
   returns false after handling the signal. Disposing a SignalHandler

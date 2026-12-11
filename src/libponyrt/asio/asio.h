@@ -94,6 +94,16 @@ bool ponyint_asio_start();
  */
 asio_backend_t* ponyint_asio_get_backend();
 
+#if defined(PLATFORM_IS_POSIX_BASED)
+/**
+ * Runs in a child forked from the multithreaded runtime, before execve, so it
+ * must stay async-signal-safe. The caller blocks every blockable signal. For
+ * each subscribed signal whose disposition is still the runtime's own, puts
+ * back the disposition the signal had before the runtime subscribed.
+ */
+void ponyint_asio_backend_child_reset_signals(asio_backend_t* b);
+#endif
+
 void ponyint_asio_send_tracing_update(uint64_t categories);
 void ponyint_asio_backend_send_message(asio_backend_t* backend, pony_msg_t* msg);
 bool ponyint_asio_handle_message(pony_msg_t* msg);

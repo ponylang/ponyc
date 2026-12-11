@@ -43,7 +43,8 @@ typedef uint32_t kevent_flag_t;
 // Signal registration protocol — the same shape lives in epoll.c, kqueue.c,
 // and sock_notify.c. They compile platform-exclusively, so a concurrency fix
 // made to one backend and not the others is invisible on every other platform;
-// keep them in step.
+// keep them in step. A forked child reads this table without synchronization;
+// see ponyint_asio_backend_child_reset_signals.
 // `registered` is a tri-state: 0 = no OS registration, -1 = a thread is
 // mid-install or the ASIO thread is mid-teardown, 1 = registered.
 // Subscribe (any scheduler thread) loops: wait for 1 (installing via
@@ -74,6 +75,8 @@ typedef struct signal_subscribers_t {
   // next delivery. Written by the first subscriber before it publishes
   // registered == 1 and read by the last canceler after it claims
   // registered, so the registered protocol orders the two with no extra sync.
+  // A forked child also reads it, with no sync; see
+  // ponyint_asio_backend_child_reset_signals.
   struct sigaction saved_action;
 } signal_subscribers_t;
 
@@ -125,6 +128,33 @@ static bool open_cloexec_pipe(int fds[2])
 #else
   return pipe2(fds, O_CLOEXEC) == 0;
 #endif
+}
+
+// The runtime's own disposition is SIG_IGN, and SIG_IGN alone doesn't show
+// the runtime set it, so this needs `registered`. It restores saved_action
+// only when `registered` is 1. The first subscriber stores 1 after sigaction
+// has written saved_action. Fork copies the dispositions and the memory at
+// different times, and a first subscribe or a last teardown on another thread
+// can land between the two copies. The child then finds `registered` at 0 or
+// -1 with the runtime's SIG_IGN in place and keeps the ignore. See #7464.
+void ponyint_asio_backend_child_reset_signals(asio_backend_t* b)
+{
+  for(int sig = 1; sig < MAX_SIGNAL; sig++)
+  {
+    signal_subscribers_t* subs = &b->sighandlers[sig];
+
+    if(atomic_load_explicit(&subs->registered, memory_order_relaxed) != 1)
+      continue;
+
+    struct sigaction current;
+
+    if(sigaction(sig, NULL, &current) != 0)
+      continue;
+
+    if(((current.sa_flags & SA_SIGINFO) == 0) &&
+      (current.sa_handler == SIG_IGN))
+      sigaction(sig, &subs->saved_action, NULL);
+  }
 }
 
 asio_backend_t* ponyint_asio_backend_init()

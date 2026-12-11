@@ -5,9 +5,14 @@ PONY_EXTERN_C_BEGIN
 
 #ifdef PLATFORM_IS_POSIX_BASED
 
+#include "../asio/asio.h"
+#include "socket.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
+#include <signal.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -247,6 +252,70 @@ static void close_fds_except(int keep, int32_t fd_limit)
 #endif
 }
 
+// No supported platform has a signal number above this; FreeBSD's
+// _SIG_MAXSIG is 128.
+#define CHILD_SIGNAL_MAX 128
+
+// sa_handler and sa_sigaction share storage, so with or without SA_SIGINFO a
+// disposition of SIG_DFL or SIG_IGN reads the same through sa_handler.
+static bool has_handler(const struct sigaction* action)
+{
+  return (action->sa_handler != SIG_DFL) && (action->sa_handler != SIG_IGN);
+}
+
+/**
+ * Forks with every blockable signal blocked. The parent gets its mask
+ * back and the child's pid, or -1. The child, with signals still blocked, puts
+ * back what the runtime changed: each subscribed signal's disposition from
+ * before the runtime subscribed, and SIGPIPE's from before the runtime ignored
+ * it. It sets SIG_DFL for every other signal that has a handler. It then gets
+ * the parent's mask back and returns 0. A signal sent to the child before then
+ * stays pending until the mask comes back and then takes the restored
+ * disposition; no runtime handler runs in the child. The child's part must
+ * stay async-signal-safe.
+ */
+PONY_API int32_t ponyint_child_fork()
+{
+  sigset_t all;
+  sigset_t old;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &old);
+
+  pid_t pid = fork();
+
+  if(pid != 0)
+  {
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return (int32_t)pid;
+  }
+
+  asio_backend_t* b = ponyint_asio_get_backend();
+
+  // The backend reset goes first: for a subscribed SIGPIPE it puts back the
+  // runtime's SIG_IGN, which the SIGPIPE reset then replaces.
+  if(b != NULL)
+    ponyint_asio_backend_child_reset_signals(b);
+
+  ponyint_os_sockets_child_reset_sigpipe();
+
+  for(int sig = 1; sig <= CHILD_SIGNAL_MAX; sig++)
+  {
+    struct sigaction current;
+
+    if((sigaction(sig, NULL, &current) == 0) && has_handler(&current))
+    {
+      struct sigaction dfl;
+      memset(&dfl, 0, sizeof(dfl));
+      dfl.sa_handler = SIG_DFL;
+      sigemptyset(&dfl.sa_mask);
+      sigaction(sig, &dfl, NULL);
+    }
+  }
+
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  return 0;
+}
+
 /**
  * Runs in the child between fork and execve, so it makes only system calls.
  * It puts the far ends of the stdin, stdout and stderr pipes on 0, 1 and 2,
@@ -257,9 +326,7 @@ static void close_fds_except(int keep, int32_t fd_limit)
  * had closed that descriptor. Each far end has close-on-exec set, and a dup2
  * onto its own number leaves the flag set. A descriptor that sits on a number
  * the function must overwrite first moves to a free number of 3 or more. The
- * move fails if no number under the descriptor limit is free. A move never
- * goes to a fixed number, so the error pipe can't land on a descriptor that
- * the signal handlers write to (see ponyint_child_close_fds).
+ * move fails if no number under the descriptor limit is free.
  */
 PONY_API int32_t ponyint_child_dup_std_fds(uint32_t in_fd, uint32_t out_fd,
   uint32_t err_out_fd, uint32_t err_pipe)
@@ -307,13 +374,6 @@ PONY_API int32_t ponyint_child_dup_std_fds(uint32_t in_fd, uint32_t out_fd,
  * at fd_limit (see ponyint_child_fd_limit). The program that execve starts
  * then inherits only stdin, stdout and stderr. Returns 0, or -1 if it can't
  * set close-on-exec on err_fd.
- *
- * Don't move the error pipe to a fixed number. Until execve, the child runs
- * the runtime's signal handlers, and they can write to descriptors that the
- * parent opened. On Linux, signal_handler in asio/epoll.c writes to an
- * eventfd. If the error pipe got that eventfd's number, a signal would write
- * into the error pipe, and the parent would report a chdir or execve failure
- * that didn't happen.
  */
 PONY_API int32_t ponyint_child_close_fds(uint32_t err_fd, int32_t fd_limit)
 {

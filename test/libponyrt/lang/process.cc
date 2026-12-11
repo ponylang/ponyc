@@ -4,13 +4,17 @@
 #ifdef PLATFORM_IS_POSIX_BASED
 
 #include <lang/process.h>
+#include <lang/socket.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <memory>
 #include <vector>
 
 #ifdef PLATFORM_IS_LINUX
@@ -641,6 +645,403 @@ TEST(ProcessChildDupStdFds, FailsWhenAFarEndOnItsOwnNumberIsntOpen)
   spec.close_in_far = true;
   spec.expect_failure = true;
   ASSERT_EQ(ok, run_dup_child(spec));
+}
+
+namespace
+{
+  // Exit codes for the ponyint_child_fork children.
+  const int fork_ok = 0;
+  const int fork_query_failed = 40;
+  const int fork_wrong_state = 41;
+  const int fork_handler_ran = 42;
+
+  // Puts a signal's disposition back when the test ends, even when an
+  // assertion ends it early.
+  class DispositionGuard
+  {
+  public:
+    explicit DispositionGuard(int sig) : sig_(sig)
+    {
+      saved_ = (sigaction(sig, NULL, &old_) == 0);
+    }
+
+    DispositionGuard(const DispositionGuard&) = delete;
+    DispositionGuard& operator=(const DispositionGuard&) = delete;
+
+    ~DispositionGuard()
+    {
+      if(saved_)
+        sigaction(sig_, &old_, NULL);
+    }
+
+    bool saved() const { return saved_; }
+
+  private:
+    int sig_;
+    bool saved_;
+    struct sigaction old_;
+  };
+
+  // Puts the thread's signal mask back when the test ends.
+  class MaskGuard
+  {
+  public:
+    MaskGuard()
+    {
+      pthread_sigmask(SIG_SETMASK, NULL, &old_);
+    }
+
+    ~MaskGuard()
+    {
+      pthread_sigmask(SIG_SETMASK, &old_, NULL);
+    }
+
+  private:
+    sigset_t old_;
+  };
+
+  int wait_child(pid_t pid)
+  {
+    int status = 0;
+    EXPECT_EQ(pid, waitpid(pid, &status, 0));
+    EXPECT_TRUE(WIFEXITED(status));
+    return WEXITSTATUS(status);
+  }
+
+  // Waits up to ten seconds for the child. Returns false if waitpid fails or
+  // the time runs out; on a timeout it kills the child first.
+  bool wait_child_status(pid_t pid, int* status)
+  {
+    for(int i = 0; i < 10000; i++)
+    {
+      pid_t r = waitpid(pid, status, WNOHANG);
+
+      if(r == pid)
+        return true;
+
+      if(r < 0)
+        return false;
+
+      usleep(1000);
+    }
+
+    kill(pid, SIGKILL);
+    waitpid(pid, status, 0);
+    return false;
+  }
+
+  void handle_signal(int sig)
+  {
+    (void)sig;
+  }
+
+  void handle_signal_info(int sig, siginfo_t* info, void* context)
+  {
+    (void)sig;
+    (void)info;
+    (void)context;
+  }
+
+  void exit_from_handler(int sig)
+  {
+    (void)sig;
+    _exit(fork_handler_ran);
+  }
+
+  bool is_ignored(int sig)
+  {
+    struct sigaction current;
+    return (sigaction(sig, NULL, &current) == 0) &&
+      ((current.sa_flags & SA_SIGINFO) == 0) && (current.sa_handler == SIG_IGN);
+  }
+
+  bool is_default(int sig)
+  {
+    struct sigaction current;
+    return (sigaction(sig, NULL, &current) == 0) &&
+      ((current.sa_flags & SA_SIGINFO) == 0) && (current.sa_handler == SIG_DFL);
+  }
+
+  bool set_disposition(int sig, void (*handler)(int), int flags)
+  {
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = handler;
+    action.sa_flags = flags;
+    sigemptyset(&action.sa_mask);
+    return sigaction(sig, &action, NULL) == 0;
+  }
+
+  int child_sigpipe(void (*expected)(int))
+  {
+    pid_t pid = ponyint_child_fork();
+    EXPECT_GE(pid, 0);
+
+    if(pid < 0)
+      return -1;
+
+    if(pid == 0)
+    {
+      bool right = (expected == SIG_IGN) ?
+        is_ignored(SIGPIPE) : is_default(SIGPIPE);
+      _exit(right ? fork_ok : fork_wrong_state);
+    }
+
+    return wait_child(pid);
+  }
+}
+
+// The child gets the parent's signal mask back, and the parent keeps it.
+TEST(ProcessChildFork, KeepsTheSignalMask)
+{
+  MaskGuard mask_guard;
+  sigset_t block;
+  sigemptyset(&block);
+  sigaddset(&block, SIGUSR2);
+  ASSERT_EQ(0, pthread_sigmask(SIG_BLOCK, &block, NULL));
+  sigset_t unblock;
+  sigemptyset(&unblock);
+  sigaddset(&unblock, SIGUSR1);
+  ASSERT_EQ(0, pthread_sigmask(SIG_UNBLOCK, &unblock, NULL));
+
+  pid_t pid = ponyint_child_fork();
+  ASSERT_GE(pid, 0);
+
+  if(pid == 0)
+  {
+    sigset_t mask;
+
+    if(pthread_sigmask(SIG_SETMASK, NULL, &mask) != 0)
+      _exit(fork_query_failed);
+
+    // SIGUSR2 was blocked before the fork; SIGUSR1 wasn't, and would be if
+    // the child kept every signal blocked.
+    bool right = (sigismember(&mask, SIGUSR2) == 1) &&
+      (sigismember(&mask, SIGUSR1) == 0);
+    _exit(right ? fork_ok : fork_wrong_state);
+  }
+
+  sigset_t after;
+  ASSERT_EQ(0, pthread_sigmask(SIG_SETMASK, NULL, &after));
+  EXPECT_EQ(1, sigismember(&after, SIGUSR2));
+  EXPECT_EQ(0, sigismember(&after, SIGUSR1));
+  EXPECT_EQ(fork_ok, wait_child(pid));
+}
+
+// A handler the parent installed doesn't run in the child: the child's
+// disposition is SIG_DFL.
+TEST(ProcessChildFork, ResetsHandlersToDefault)
+{
+  DispositionGuard guard(SIGUSR1);
+  ASSERT_TRUE(guard.saved());
+  ASSERT_TRUE(set_disposition(SIGUSR1, handle_signal, 0));
+
+  pid_t pid = ponyint_child_fork();
+  ASSERT_GE(pid, 0);
+
+  if(pid == 0)
+    _exit(is_default(SIGUSR1) ? fork_ok : fork_wrong_state);
+
+  EXPECT_EQ(fork_ok, wait_child(pid));
+}
+
+// The same holds for a handler installed with SA_SIGINFO.
+TEST(ProcessChildFork, ResetsSiginfoHandlersToDefault)
+{
+  DispositionGuard guard(SIGUSR1);
+  ASSERT_TRUE(guard.saved());
+  struct sigaction action;
+  memset(&action, 0, sizeof(action));
+  action.sa_sigaction = handle_signal_info;
+  action.sa_flags = SA_SIGINFO;
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(0, sigaction(SIGUSR1, &action, NULL));
+
+  pid_t pid = ponyint_child_fork();
+  ASSERT_GE(pid, 0);
+
+  if(pid == 0)
+    _exit(is_default(SIGUSR1) ? fork_ok : fork_wrong_state);
+
+  EXPECT_EQ(fork_ok, wait_child(pid));
+}
+
+// Every signal number that takes a handler gets SIG_DFL in the child, up to
+// the highest signal number the platform has.
+TEST(ProcessChildFork, ResetsEverySignalThatTakesAHandler)
+{
+  // SIGPIPE gets a handler here, so the runtime's SIGPIPE reset leaves it
+  // alone. Set the state ponyint_os_sockets_init saves anyway, so the test
+  // doesn't depend on what other tests left there.
+  DispositionGuard sigpipe_guard(SIGPIPE);
+  ASSERT_TRUE(sigpipe_guard.saved());
+  ASSERT_TRUE(set_disposition(SIGPIPE, SIG_DFL, 0));
+  ASSERT_TRUE(ponyint_os_sockets_init());
+
+  std::vector<std::unique_ptr<DispositionGuard>> guards;
+  std::vector<int> handled;
+
+  for(int sig = 1; sig <= 128; sig++)
+  {
+    if((sig == SIGKILL) || (sig == SIGSTOP))
+      continue;
+
+    struct sigaction old;
+
+    if(sigaction(sig, NULL, &old) != 0)
+      continue;
+
+    guards.emplace_back(new DispositionGuard(sig));
+
+    // SA_RESTART keeps waitpid from failing with EINTR when SIGCHLD arrives.
+    if(set_disposition(sig, handle_signal, SA_RESTART))
+      handled.push_back(sig);
+  }
+
+  pid_t pid = ponyint_child_fork();
+
+  if(pid == 0)
+  {
+    // The exit code names the first signal left with a handler.
+    for(int sig : handled)
+    {
+      if(!is_default(sig))
+        _exit(sig);
+    }
+
+    _exit(fork_ok);
+  }
+
+  ASSERT_GE(pid, 0);
+  // Every platform has more than 20 signals that take a handler.
+  EXPECT_LT(20u, handled.size());
+  EXPECT_EQ(fork_ok, wait_child(pid));
+}
+
+// An ignore set with SA_SIGINFO in the flags stays an ignore in the child.
+TEST(ProcessChildFork, KeepsAnIgnoreSetWithSiginfo)
+{
+  DispositionGuard guard(SIGUSR1);
+  ASSERT_TRUE(guard.saved());
+  struct sigaction action;
+  memset(&action, 0, sizeof(action));
+  action.sa_handler = SIG_IGN;
+  action.sa_flags = SA_SIGINFO;
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(0, sigaction(SIGUSR1, &action, NULL));
+
+  pid_t pid = ponyint_child_fork();
+  ASSERT_GE(pid, 0);
+
+  if(pid == 0)
+  {
+    struct sigaction current;
+
+    if(sigaction(SIGUSR1, NULL, &current) != 0)
+      _exit(fork_query_failed);
+
+    _exit((current.sa_handler == SIG_IGN) ? fork_ok : fork_wrong_state);
+  }
+
+  EXPECT_EQ(fork_ok, wait_child(pid));
+}
+
+// A signal sent to the child right after the fork, while ponyint_child_fork
+// may still be resetting dispositions, never runs the parent's handler: it is
+// either blocked until the reset is done or arrives after it. The child dies
+// from the signal every time.
+TEST(ProcessChildFork, ASignalDuringTheResetTakesTheDefault)
+{
+  MaskGuard mask_guard;
+  sigset_t unblock;
+  sigemptyset(&unblock);
+  sigaddset(&unblock, SIGUSR1);
+  ASSERT_EQ(0, pthread_sigmask(SIG_UNBLOCK, &unblock, NULL));
+  DispositionGuard guard(SIGUSR1);
+  ASSERT_TRUE(guard.saved());
+  ASSERT_TRUE(set_disposition(SIGUSR1, exit_from_handler, 0));
+
+  for(int i = 0; i < 500; i++)
+  {
+    pid_t pid = ponyint_child_fork();
+    ASSERT_GE(pid, 0);
+
+    if(pid == 0)
+    {
+      for(;;)
+        pause();
+    }
+
+    ASSERT_EQ(0, kill(pid, SIGUSR1));
+    int status = 0;
+    ASSERT_TRUE(wait_child_status(pid, &status))
+      << "iteration " << i << ": the child didn't end";
+    ASSERT_TRUE(WIFSIGNALED(status) && (WTERMSIG(status) == SIGUSR1))
+      << "iteration " << i << ": child exited with "
+      << (WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+  }
+}
+
+// A SIGPIPE disposition other than an ignore, set by the program after the
+// runtime ignored SIGPIPE, stays in the child.
+TEST(ProcessChildFork, KeepsASigpipeDefaultTheProgramSet)
+{
+  DispositionGuard guard(SIGPIPE);
+  ASSERT_TRUE(guard.saved());
+
+  ASSERT_TRUE(set_disposition(SIGPIPE, SIG_IGN, 0));
+  ASSERT_TRUE(ponyint_os_sockets_init());
+  ASSERT_TRUE(set_disposition(SIGPIPE, SIG_DFL, 0));
+  EXPECT_EQ(fork_ok, child_sigpipe(SIG_DFL));
+}
+
+// An ignore with SA_SIGINFO in the flags isn't the runtime's plain ignore, so
+// it stays in the child.
+TEST(ProcessChildFork, KeepsASigpipeIgnoreSetWithSiginfo)
+{
+  DispositionGuard guard(SIGPIPE);
+  ASSERT_TRUE(guard.saved());
+
+  ASSERT_TRUE(set_disposition(SIGPIPE, SIG_DFL, 0));
+  ASSERT_TRUE(ponyint_os_sockets_init());
+  ASSERT_TRUE(set_disposition(SIGPIPE, SIG_IGN, SA_SIGINFO));
+
+  struct sigaction set;
+  ASSERT_EQ(0, sigaction(SIGPIPE, NULL, &set));
+
+  if((set.sa_flags & SA_SIGINFO) == 0)
+    GTEST_SKIP() << "this platform doesn't keep SA_SIGINFO on an ignore";
+
+  pid_t pid = ponyint_child_fork();
+  ASSERT_GE(pid, 0);
+
+  if(pid == 0)
+  {
+    struct sigaction current;
+
+    if(sigaction(SIGPIPE, NULL, &current) != 0)
+      _exit(fork_query_failed);
+
+    _exit((current.sa_handler == SIG_IGN) ? fork_ok : fork_wrong_state);
+  }
+
+  EXPECT_EQ(fork_ok, wait_child(pid));
+}
+
+// The child gets SIGPIPE's disposition from before the runtime ignored it,
+// whichever it was.
+TEST(ProcessChildFork, RestoresSigpipeFromBeforeTheRuntime)
+{
+  DispositionGuard guard(SIGPIPE);
+  ASSERT_TRUE(guard.saved());
+
+  ASSERT_TRUE(set_disposition(SIGPIPE, SIG_IGN, 0));
+  ASSERT_TRUE(ponyint_os_sockets_init());
+  EXPECT_EQ(fork_ok, child_sigpipe(SIG_IGN));
+
+  ASSERT_TRUE(set_disposition(SIGPIPE, SIG_DFL, 0));
+  ASSERT_TRUE(ponyint_os_sockets_init());
+  EXPECT_EQ(fork_ok, child_sigpipe(SIG_DFL));
 }
 
 #endif

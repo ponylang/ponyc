@@ -122,6 +122,14 @@ PONY_API pony_socket_result_t pony_os_udp_send(int fd, const char* buf,
 
 bool ponyint_os_sockets_init();
 
+#ifdef PLATFORM_IS_POSIX_BASED
+// Runs in a child forked from the multithreaded runtime, before execve, so it
+// must stay async-signal-safe. The caller blocks every blockable signal. If
+// SIGPIPE is still ignored, puts back its disposition from before
+// ponyint_os_sockets_init ignored it.
+void ponyint_os_sockets_child_reset_sigpipe();
+#endif
+
 void ponyint_os_sockets_final();
 
 PONY_EXTERN_C_END

@@ -153,11 +153,11 @@ bool ponyint_asio_stop()
     // signal woke after quiescence — sees NULL from
     // ponyint_asio_get_backend() and drops its work, instead of
     // dereferencing the backend after the asio thread frees it (#5564).
-    // The backends also restore the default disposition for
-    // still-registered signals before freeing. One sliver remains: a
-    // reader — signal handler or actor-side entrant — that loaded the
-    // pointer just before this store can still touch the backend when the
-    // free lands. That race predates this guard and cannot be closed from
+    // Before freeing, the backends also put back each still-registered
+    // signal's disposition from before the runtime subscribed. One sliver
+    // remains: a reader — signal handler or actor-side entrant — that loaded
+    // the pointer just before this store can still touch the backend when
+    // the free lands. That race predates this guard and cannot be closed from
     // here.
     atomic_store_explicit(&running_base.backend, NULL, memory_order_relaxed);
 

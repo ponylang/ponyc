@@ -1330,6 +1330,13 @@ PONY_API void pony_os_socket_close(int fd)
 #endif
 }
 
+#ifdef PLATFORM_IS_POSIX_BASED
+// SIGPIPE's disposition before ponyint_os_sockets_init ignored it, and whether
+// it did.
+static struct sigaction sigpipe_before;
+static bool sigpipe_changed = false;
+#endif
+
 bool ponyint_os_sockets_init()
 {
 #ifdef PLATFORM_IS_WINDOWS
@@ -1353,12 +1360,31 @@ bool ponyint_os_sockets_init()
   sigemptyset(&sa.sa_mask);
   sa.sa_flags = 0;
 
-  if(sigaction(SIGPIPE, &sa, 0) == -1)
+  if(sigaction(SIGPIPE, &sa, &sigpipe_before) == -1)
     return false;
+
+  sigpipe_changed = true;
 #endif
 
   return true;
 }
+
+#ifdef PLATFORM_IS_POSIX_BASED
+void ponyint_os_sockets_child_reset_sigpipe()
+{
+  if(!sigpipe_changed)
+    return;
+
+  // Restores only while SIGPIPE is still a plain SIG_IGN, which can be the
+  // runtime's. A program's own later SIG_IGN looks the same and is replaced
+  // too; any other disposition is left alone.
+  struct sigaction current;
+
+  if((sigaction(SIGPIPE, NULL, &current) == 0) &&
+    ((current.sa_flags & SA_SIGINFO) == 0) && (current.sa_handler == SIG_IGN))
+    sigaction(SIGPIPE, &sigpipe_before, NULL);
+}
+#endif
 
 void ponyint_os_sockets_final()
 {

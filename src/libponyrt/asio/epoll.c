@@ -73,7 +73,8 @@ typedef struct signal_subscribers_t {
   // leaving it to terminate the process on the next delivery. Written by the
   // first subscriber before it publishes registered == 1 and read by the last
   // canceler after it claims registered, so the registered protocol orders
-  // the two with no extra sync.
+  // the two with no extra sync. A forked child also reads it, with no sync;
+  // see ponyint_asio_backend_child_reset_signals.
   struct sigaction saved_action;
 } signal_subscribers_t;
 
@@ -136,6 +137,28 @@ static void signal_handler(int sig)
     return;
 
   eventfd_write(fd, 1);
+}
+
+// Only the runtime installs signal_handler, and never with SA_SIGINFO, so
+// finding it is enough and `registered` isn't read. Fork copies the
+// dispositions and the memory at different times, and a subscribe on another
+// thread can land between the two copies. The child can then find
+// signal_handler with a zeroed or stale saved_action and put that back. See
+// #7464.
+void ponyint_asio_backend_child_reset_signals(asio_backend_t* b)
+{
+  for(int sig = 1; sig < MAX_SIGNAL; sig++)
+  {
+    signal_subscribers_t* subs = &b->sighandlers[sig];
+    struct sigaction current;
+
+    if(sigaction(sig, NULL, &current) != 0)
+      continue;
+
+    if(((current.sa_flags & SA_SIGINFO) == 0) &&
+      (current.sa_handler == signal_handler))
+      sigaction(sig, &subs->saved_action, NULL);
+  }
 }
 
 static void handle_queue(asio_backend_t* b)

@@ -18,6 +18,21 @@ that your program inherited itself. On a system where the runtime can neither
 close descriptors by range nor list them, a descriptor numbered at or above
 the soft limit on open files can still reach the child.
 
+On POSIX systems no runtime signal handler runs in the child. SIGPIPE, and
+each signal your program subscribes to with a `SignalHandler`, start with the
+disposition your program had before the Pony runtime changed it. A signal
+your program started with ignored stays ignored in the child.
+
+There are two exceptions. When the runtime tracing flight recorder is on, the
+child gets SIG_DFL for each signal the flight recorder handles, even if your
+program started with it ignored. A child started at the same moment your
+program changes its `SignalHandler`s for a signal can get the wrong
+disposition for that signal. On Linux, a child started during your program's
+first subscription to a signal can get SIG_DFL, or the disposition from
+before an earlier subscription, in place of the right one. On macOS and the
+BSDs, a child started during the first subscription or the disposal of the
+last one can keep the runtime's ignore.
+
 ## Example program
 
 The following program will spawn an external program and write to its
