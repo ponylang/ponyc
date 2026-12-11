@@ -1,8 +1,10 @@
 #include "type_assume.h"
+#include "cap.h"
 #include "../ast/ast.h"
 #include "../ast/token.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <limits.h>
 
 
 // One entry on the assumption stack. The stored ASTs are raw pointers
@@ -13,6 +15,8 @@ typedef struct
 {
   ast_t* a;
   ast_t* b;  // NULL for single-argument operations
+  int tag;   // The caller's context for the assumption; see type_assume.h.
+  int rests_on; // For a proven pair; see type_assume_leave_proven.
 } assume_entry_t;
 
 
@@ -31,36 +35,19 @@ typedef struct
 
 static __pony_thread_local assume_stack_t assume_stacks[TYPE_ASSUME_OP_COUNT];
 
+// Per-op pairs proven during the current top-level check. Unlike the stack,
+// these entries own copies of their ASTs.
+static __pony_thread_local assume_stack_t proven_stacks[TYPE_ASSUME_OP_COUNT];
 
-// True when the query '(a, b)' matches a stored entry. NULL on either
-// side is the sentinel for a single-argument operation; matching NULL
-// requires the stored slot to be NULL too.
-//
-// The comparison is purely structural: type-ref kinds match on ast_data
-// def-pointer plus structurally-equivalent typeargs; compound types
-// match by walking children pairwise. Cap and eph are intentionally
-// omitted from the type-ref comparison — two queries that differ only
-// by cap or eph match as the same assumption. Cycle equality is
-// weaker than answer equality: a false-positive cycle hit returns the
-// co-inductive `true`, and the surrounding is_x_sub_x_impl machinery's
-// own cap/eph reasoning still arbitrates the final answer. The subtype
-// cache's fingerprint (subtype_cache.c::fingerprint_node) does include
-// cap and eph because the cache stores answers, not assumptions, and
-// answer equality is the stronger relation.
-//
-// Cycle detection only needs to recognize the same query starting
-// again — semantic equivalence (is_eqtype) is not required, and using
-// it here would re-enter the subtype machinery on every typearg, which
-// on mutually-recursive alias SCCs branches exponentially through the
-// ring (an SCC-3 ring of size N=3 produced ~25M type_assume_enter
-// calls and 10M is_eqtype re-entries through this matcher before the
-// matcher was made structural). Structural matching is conservative
-// in the other direction too — it may fail to recognize an
-// equivalent-but-not-identical query as a cycle and let the recursion
-// descend an extra step before some other check terminates it, which
-// is safe; the alternative (treating equivalent queries as the same)
-// is what the cost came from.
-static bool is_assumption_match(ast_t* query, ast_t* stored)
+
+// The capability comparison follows the subtype cache's fingerprint
+// (subtype_cache.c, fingerprint_node): if the two differ, a cycle can close on
+// an assumption whose answer differs from the query's. Without `caps`, a type
+// parameter's recorded changes still count, so the types that match one
+// query that way are finitely many: type_assume_drift_count relies on that.
+// Structural comparison never re-enters the subtype machinery, as semantic
+// equivalence (is_eqtype) would on every type argument.
+bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 {
   if((query == NULL) || (stored == NULL))
     return query == stored;
@@ -80,6 +67,17 @@ static bool is_assumption_match(ast_t* query, ast_t* stored)
       if(ast_data(query) != ast_data(stored))
         return false;
 
+      if(caps)
+      {
+        token_id q_cap = (qid == TK_NOMINAL) ? type_cap(query) :
+          type_start_cap(query);
+        token_id s_cap = (qid == TK_NOMINAL) ? type_cap(stored) :
+          type_start_cap(stored);
+
+        if((q_cap != s_cap) || (type_eph(query) != type_eph(stored)))
+          return false;
+      }
+
       // typeargs at index 2 for TK_NOMINAL, index 1 for TK_TYPEALIASREF
       size_t idx = (qid == TK_NOMINAL) ? 2 : 1;
       ast_t* q_arg = ast_child(ast_childidx(query, idx));
@@ -87,7 +85,7 @@ static bool is_assumption_match(ast_t* query, ast_t* stored)
 
       while((q_arg != NULL) && (s_arg != NULL))
       {
-        if(!is_assumption_match(q_arg, s_arg))
+        if(!type_assume_same(q_arg, s_arg, caps))
           return false;
 
         q_arg = ast_sibling(q_arg);
@@ -98,18 +96,26 @@ static bool is_assumption_match(ast_t* query, ast_t* stored)
     }
 
     case TK_TYPEPARAMREF:
-      return ast_data(query) == ast_data(stored);
+      if(ast_data(query) != ast_data(stored))
+        return false;
+
+      if(caps && ((type_start_cap(query) != type_start_cap(stored)) ||
+        (type_eph(query) != type_eph(stored))))
+        return false;
+
+      return cap_series_equal(query, stored);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
+    case TK_TYPEARGS:
     {
       ast_t* q_child = ast_child(query);
       ast_t* s_child = ast_child(stored);
 
       while((q_child != NULL) && (s_child != NULL))
       {
-        if(!is_assumption_match(q_child, s_child))
+        if(!type_assume_same(q_child, s_child, caps))
           return false;
 
         q_child = ast_sibling(q_child);
@@ -126,8 +132,8 @@ static bool is_assumption_match(ast_t* query, ast_t* stored)
       ast_t* s_lhs = ast_child(stored);
       ast_t* s_rhs = ast_sibling(s_lhs);
 
-      return is_assumption_match(q_lhs, s_lhs)
-        && is_assumption_match(q_rhs, s_rhs);
+      return type_assume_same(q_lhs, s_lhs, caps)
+        && type_assume_same(q_rhs, s_rhs, caps);
     }
 
     // Capability and viewpoint leaves. They appear as the LHS of a
@@ -155,13 +161,11 @@ static bool is_assumption_match(ast_t* query, ast_t* stored)
 }
 
 
-// Append '(a, b)' to op's stack, growing the buffer if needed.
-static void push_assumption(type_assume_op_t op, ast_t* a, ast_t* b)
+// Append '(a, b)' to `stack`, growing the buffer if needed.
+static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b, int tag,
+  int rests_on)
 {
-  pony_assert(op < TYPE_ASSUME_OP_COUNT);
   pony_assert(a != NULL);
-
-  assume_stack_t* stack = &assume_stacks[op];
 
   if(stack->len == stack->cap)
   {
@@ -175,39 +179,114 @@ static void push_assumption(type_assume_op_t op, ast_t* a, ast_t* b)
 
   stack->entries[stack->len].a = a;
   stack->entries[stack->len].b = b;
+  stack->entries[stack->len].tag = tag;
+  stack->entries[stack->len].rests_on = rests_on;
   stack->len++;
 }
 
 
-int type_assume_enter_indexed(type_assume_op_t op, ast_t* a, ast_t* b)
+// Whether `entry` answers the query '(a, b)' made under `tag`.
+static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
+  int tag, type_assume_implies_t implies)
+{
+  if(entry->tag != tag)
+    return false;
+
+  return (type_assume_same(a, entry->a, true) &&
+    type_assume_same(b, entry->b, true)) ||
+    ((implies != NULL) && (b != NULL) && (entry->b != NULL) &&
+      implies(a, b, entry->a, entry->b, tag));
+}
+
+
+int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
+  int tag, type_assume_implies_t implies, int* rests_on)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   pony_assert(a != NULL);
 
-  // Walk existing entries first; if any matches the query, the caller
-  // is on a cycle and we return its index without pushing.
-  // is_assumption_match is purely structural and never re-enters the
-  // subtype machinery, so walking before pushing is safe (older
-  // revisions pushed first because is_eqtype-based matching could
-  // recursively call back into this API).
+  // Walk existing entries first; if any implies the query, the caller is on
+  // a cycle and we return its index without pushing. Matching never
+  // re-enters the subtype machinery, so walking before pushing is safe.
   assume_stack_t* stack = &assume_stacks[op];
   for(size_t i = 0; i < stack->len; i++)
   {
-    if(is_assumption_match(a, stack->entries[i].a) &&
-      is_assumption_match(b, stack->entries[i].b))
-    {
+    if(entry_answers(&stack->entries[i], a, b, tag, implies))
       return (int)i;
+  }
+
+  assume_stack_t* proven = &proven_stacks[op];
+  for(size_t i = 0; i < proven->len; i++)
+  {
+    if(entry_answers(&proven->entries[i], a, b, tag, implies))
+    {
+      if(rests_on != NULL)
+        *rests_on = proven->entries[i].rests_on;
+
+      return TYPE_ASSUME_PROVEN;
     }
   }
 
-  push_assumption(op, a, b);
+  push_entry(stack, a, b, tag, 0);
   return -1;
+}
+
+
+void type_assume_leave_proven(type_assume_op_t op, int rests_on)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  assume_stack_t* stack = &assume_stacks[op];
+  pony_assert(stack->len > 0);
+
+  stack->len--;
+  assume_entry_t* entry = &stack->entries[stack->len];
+  push_entry(&proven_stacks[op], ast_dup(entry->a),
+    (entry->b != NULL) ? ast_dup(entry->b) : NULL, entry->tag, rests_on);
+}
+
+
+size_t type_assume_proven_mark(type_assume_op_t op)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  return proven_stacks[op].len;
+}
+
+
+void type_assume_proven_settle(type_assume_op_t op, size_t mark, int depth,
+  int rests_on)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  assume_stack_t* proven = &proven_stacks[op];
+  pony_assert(mark <= proven->len);
+
+  for(size_t i = mark; i < proven->len; i++)
+  {
+    int entry_rests_on = proven->entries[i].rests_on;
+
+    if((entry_rests_on != INT_MAX) && (entry_rests_on >= depth))
+      proven->entries[i].rests_on = rests_on;
+  }
+}
+
+
+void type_assume_proven_rollback(type_assume_op_t op, size_t mark)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  assume_stack_t* proven = &proven_stacks[op];
+  pony_assert(mark <= proven->len);
+
+  while(proven->len > mark)
+  {
+    proven->len--;
+    ast_free_unattached(proven->entries[proven->len].a);
+    ast_free_unattached(proven->entries[proven->len].b);
+  }
 }
 
 
 bool type_assume_enter(type_assume_op_t op, ast_t* a, ast_t* b)
 {
-  return type_assume_enter_indexed(op, a, b) < 0;
+  return type_assume_enter_tagged(op, a, b, 0, NULL, NULL) == -1;
 }
 
 
@@ -232,40 +311,41 @@ size_t type_assume_depth(type_assume_op_t op)
 }
 
 
-size_t type_assume_same_def_count(type_assume_op_t op, void* a_data,
-  void* b_data)
+size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
-  // Definition pointer equality has no meaningful answer when 'a_data'
-  // is NULL — every entry whose stored 'a' has NULL ast_data (compound
-  // types like TK_TUPLETYPE) would match, which is never what a caller
-  // wants. Force callers to pass non-NULL.
-  pony_assert(a_data != NULL);
+  pony_assert((a != NULL) && (ast_data(a) != NULL));
+  pony_assert((b != NULL) && (ast_data(b) != NULL));
 
   assume_stack_t* stack = &assume_stacks[op];
   size_t count = 0;
   for(size_t i = 0; i < stack->len; i++)
   {
-    if(ast_data(stack->entries[i].a) != a_data)
+    assume_entry_t* entry = &stack->entries[i];
+
+    if((ast_data(entry->a) != ast_data(a)) || (entry->b == NULL) ||
+      (ast_data(entry->b) != ast_data(b)))
       continue;
 
-    // NULL-equality on the b-side: matching NULL requires both to be
-    // NULL. For two-argument operations the caller passes the queried
-    // def pointer; for single-argument operations the caller passes
-    // NULL and the entry's NULL 'b' matches.
-    ast_t* stored_b = stack->entries[i].b;
-    if(b_data == NULL)
+    // An entry that differs from the query only in capabilities is one of
+    // finitely many, so it isn't drift.
+    if(type_assume_same(a, entry->a, false) &&
+      type_assume_same(b, entry->b, false))
+      continue;
+
+    // Count each structure once, whatever its capabilities or tag.
+    bool counted = false;
+
+    for(size_t j = 0; !counted && (j < i); j++)
     {
-      if(stored_b != NULL)
-        continue;
-    }
-    else
-    {
-      if((stored_b == NULL) || (ast_data(stored_b) != b_data))
-        continue;
+      assume_entry_t* earlier = &stack->entries[j];
+      counted = (earlier->b != NULL) &&
+        type_assume_same(entry->a, earlier->a, false) &&
+        type_assume_same(entry->b, earlier->b, false);
     }
 
-    count++;
+    if(!counted)
+      count++;
   }
 
   return count;

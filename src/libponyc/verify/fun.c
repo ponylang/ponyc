@@ -725,9 +725,10 @@ static bool guards_same_typeparamref(ast_t* a, ast_t* b)
   return false;
 }
 
-// Structural equality including capability and ephemerality for open
-// recursive-alias cycle detection. type_assume_enter omits both, causing
-// false cycle hits when aliases differ only in capability or ephemerality.
+// Structural equality for open recursive-alias cycle detection. Unlike
+// type_assume_same, it matches a method's type parameter with the parameter
+// in the same position of the other method, and ignores the start
+// capability of two references to the same parameter.
 static bool guard_assume_ast_equal(ast_t* a, ast_t* b)
 {
   if((a == NULL) || (b == NULL))

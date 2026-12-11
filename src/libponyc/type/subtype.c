@@ -3688,6 +3688,66 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
 static __pony_thread_local bool dontcare_exact = false;
 
+// The bits of is_x_sub_x's cache mode: the check kind, whether `this` can be
+// ref, and whether is_subtype_exact_dontcare is running. The cache mode is
+// also the tag of each subtype assumption, apart from the structure
+// assumptions below.
+#define CACHE_MODE_CHECK_CAP 0x3f
+#define CACHE_MODE_THIS_CAN_BE_REF 0x40
+#define CACHE_MODE_DONTCARE_EXACT 0x80
+
+// The tag of an assumption about a nominal type's structure alone, with no
+// capabilities; see is_capless_assumption.
+#define ASSUME_TAG_CAPLESS 0x100
+
+// Whether the subtype check of two nominal types is a capability comparison
+// together with a check of the structure that ignores both capabilities and
+// the check kind: against an interface (is_nominal_sub_interface) or an
+// entity (is_nominal_sub_entity). A trait is checked by what the subtype
+// provides at the trait's capability, so it isn't.
+static bool is_capless_assumption(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  if((ast_id(sub) != TK_NOMINAL) || (ast_id(super) != TK_NOMINAL))
+    return false;
+
+  // A bare type is a subtype of Pointer[None] whatever the capabilities.
+  if(is_bare(sub, opt) && is_pointer(super))
+    return false;
+
+  switch(ast_id((ast_t*)ast_data(super)))
+  {
+    case TK_INTERFACE:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether a structure assumption stored_sub <: stored_super answers the
+// query query_sub <: query_super, which has the same tag: the two have the
+// same definitions and exactly the same type arguments, whatever their
+// top-level capabilities (see is_capless_assumption).
+static bool assumption_implies(ast_t* query_sub, ast_t* query_super,
+  ast_t* stored_sub, ast_t* stored_super, int tag)
+{
+  return ((tag & ASSUME_TAG_CAPLESS) != 0) &&
+    (ast_id(query_sub) == TK_NOMINAL) &&
+    (ast_id(stored_sub) == TK_NOMINAL) &&
+    (ast_id(query_super) == TK_NOMINAL) &&
+    (ast_id(stored_super) == TK_NOMINAL) &&
+    (ast_data(query_sub) == ast_data(stored_sub)) &&
+    (ast_data(query_super) == ast_data(stored_super)) &&
+    type_assume_same(ast_childidx(query_sub, 2),
+      ast_childidx(stored_sub, 2), true) &&
+    type_assume_same(ast_childidx(query_super, 2),
+      ast_childidx(stored_super, 2), true);
+}
+
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3747,16 +3807,20 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // correctness issue, and any heap-spilled fingerprint storage is
   // reclaimed at the next clear.
   if(my_depth == 0)
+  {
     subtype_cache_clear();
+    type_assume_proven_rollback(TYPE_ASSUME_SUBTYPE, 0);
+  }
 
-  pony_assert((uint8_t)check_cap < 0x40);
+  pony_assert((uint8_t)check_cap <= CACHE_MODE_CHECK_CAP);
   // Where `this` can't be ref, a `this->` type has fewer cases, so a cached
   // result depends on whether `this` can be ref. The cast on the whole
   // expression keeps gcc 10's -Wconversion from reporting the int that |
   // produces.
   uint8_t cache_mode =
-    (uint8_t)((uint8_t)check_cap | (dontcare_exact ? 0x80 : 0) |
-      (viewpoint_this_can_be_ref(opt) ? 0x40 : 0));
+    (uint8_t)((uint8_t)check_cap |
+      (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
+      (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
 
   // Skip the cache when the caller is collecting diagnostics. Two
   // reasons gate this together:
@@ -3824,18 +3888,18 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // produce subtype queries where every level shares the same def
     // pair (Iter, Iter) but has strictly larger typeargs at each step
     // (Iter[A] <: Iter[(B, A)], then Iter[(B', A)] <: Iter[(B', (B, A))],
-    // ...). is_assumption_match is purely structural, so drifting
-    // typeargs never match earlier entries; the structural cycle
+    // ...). Drifting typeargs never match earlier entries, so the cycle
     // detection below cannot terminate the chain. Without a divergence
     // bound the recursion grows without limit.
     //
     // When the new query is a (NOMINAL, NOMINAL) pair and the SUBTYPE
     // assume stack already holds SAME_DEF_LIMIT entries with the same
-    // (sub_def, super_def), bail with `false` rather than push another
-    // frame. Bailing with `false` is the conservative answer: a
-    // convergent proof would have closed structurally by this depth;
-    // the alternative (returning true coinductively when typeargs
-    // differ) is unsound.
+    // (sub_def, super_def) that differ from the query in more than
+    // capabilities, bail with `false` rather than push another frame.
+    // Bailing with `false` is the conservative answer: a convergent proof
+    // revisits a structure rather than making new ones, and would have done
+    // so by this depth; the alternative (returning true coinductively when
+    // typeargs differ) is unsound.
     //
     // The four call sites in is_reified_fun_sub_fun (covariant result
     // for TK_NEW and TK_FUN/TK_BE, contravariant type-parameter
@@ -3852,9 +3916,9 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     if((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL))
     {
       const size_t SAME_DEF_LIMIT = 4;
-      size_t same_def = type_assume_same_def_count(TYPE_ASSUME_SUBTYPE,
-        ast_data(sub), ast_data(super));
-      if(same_def >= SAME_DEF_LIMIT)
+      size_t drift = type_assume_drift_count(TYPE_ASSUME_SUBTYPE, sub,
+        super);
+      if(drift >= SAME_DEF_LIMIT)
       {
         if(errorf != NULL)
         {
@@ -3875,14 +3939,36 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       }
     }
 
-    int matched = type_assume_enter_indexed(TYPE_ASSUME_SUBTYPE, sub, super);
-    if(matched >= 0)
+    // A nominal type is a subtype of an interface or an entity when its
+    // capability is a subcap and, apart from capabilities, its structure
+    // matches. The structure part doesn't depend on either capability or on
+    // the check kind, so the assumption is the structure part alone, and a
+    // cycle on it still compares the query's capabilities. Assuming the
+    // structure once, not once for each capability and check kind, keeps a
+    // recursive interface's check from trying every order of them.
+    bool structural = is_capless_assumption(sub, super, opt);
+    int tag = structural ?
+      (ASSUME_TAG_CAPLESS | (cache_mode &
+        (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT))) :
+      cache_mode;
+
+    int rests_on = INT_MAX;
+    int matched = type_assume_enter_tagged(TYPE_ASSUME_SUBTYPE, sub, super,
+      tag, assumption_implies, &rests_on);
+    if((matched >= 0) || (matched == TYPE_ASSUME_PROVEN))
     {
-      // Cycle base case. Record the matched stack index as a cycle
-      // hit so the caller's classification can see how shallow this
-      // cycle reaches.
-      if(matched < subtype_cache_min_match_idx_get())
-        subtype_cache_min_match_idx_set(matched);
+      // Cycle base case, or a pair proven earlier. Record the stack index
+      // the answer rests on as a cycle hit so the caller's classification
+      // can see how shallow it reaches.
+      if(matched >= 0)
+        rests_on = matched;
+
+      if(rests_on < subtype_cache_min_match_idx_get())
+        subtype_cache_min_match_idx_set(rests_on);
+
+      if(structural)
+        return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
+
       return true;
     }
     entered = true;
@@ -3896,37 +3982,55 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   subtype_cache_min_match_idx_set(INT_MAX);
   subtype_cache_subtree_poisoned_set(false);
 
+  size_t proven_mark = type_assume_proven_mark(TYPE_ASSUME_SUBTYPE);
   bool result = is_x_sub_x_impl(sub, super, check_cap, errorf, opt);
-
-  if(entered)
-    type_assume_leave(TYPE_ASSUME_SUBTYPE);
 
   int my_min = subtype_cache_min_match_idx_get();
   bool my_poisoned = subtype_cache_subtree_poisoned_get();
+
+  // A pair this check proved stays proven for the rest of the top-level
+  // check, recording the shallowest assumption its proof rested on. If this
+  // check fails, the pairs proven inside it may have rested on an assumption
+  // that failed, so they're discarded.
+  if(entered)
+  {
+    if(result)
+    {
+      // The pairs proven inside this check that rested on it, or on checks
+      // inside it, now rest on what this check rests on.
+      int rests_on = (my_min >= (int)my_depth) ? INT_MAX : my_min;
+      type_assume_proven_settle(TYPE_ASSUME_SUBTYPE, proven_mark,
+        (int)my_depth, rests_on);
+      type_assume_leave_proven(TYPE_ASSUME_SUBTYPE, rests_on);
+    } else {
+      type_assume_leave(TYPE_ASSUME_SUBTYPE);
+    }
+  }
+
+  if(!result)
+    type_assume_proven_rollback(TYPE_ASSUME_SUBTYPE, proven_mark);
 
   // Categorize and cache. Errorf-bearing calls skip insertion (same
   // reason as the lookup bypass above). Poisoned subtrees skip
   // insertion (the divergence-guard bail is conservative, not a real
   // subtype refutation). Shallow depths skip insertion (same reason
-  // as the lookup bypass). Intermediate min_match_idx (in the open
-  // range (0, my_depth)) is intentionally not cached: the entry would
-  // depend on an intermediate assumption with no clean invalidation
-  // hook. SCC reach-pass workloads collapse entirely to
-  // {INT_MAX, 0, >= my_depth}; the intermediate case matters only for
-  // nested-top-level scenarios and is parked.
-  if((errorf == NULL) && !my_poisoned && (my_depth >= 8))
+  // as the lookup bypass). A result that rests on a check still in
+  // progress, at any stack index below this frame's, isn't cached: that
+  // check can still fail, and the entry would outlive it. min_match_idx
+  // records only the shallowest index, so a result that rests on the
+  // top-level check can rest on an intermediate one too. The pairs proven
+  // so far (type_assume_leave_proven) give the reuse within one top-level
+  // check, and they are rolled back when a check they rest on fails.
+  if((errorf == NULL) && !my_poisoned && (my_depth >= 8) &&
+    ((my_min == INT_MAX) || (my_min >= (int)my_depth)))
   {
-    if((my_min == INT_MAX) || (my_min >= (int)my_depth))
-    {
-      subtype_cache_insert(sub, super, cache_mode, result,
-        CACHE_UNCONDITIONAL);
-    }
-    else if(my_min == 0)
-    {
-      subtype_cache_insert(sub, super, cache_mode, result,
-        CACHE_DEPENDS_ON_TOP_LEVEL);
-    }
+    subtype_cache_insert(sub, super, cache_mode, result,
+      CACHE_UNCONDITIONAL);
   }
+
+  // A top-level check's proven pairs aren't needed after it.
+  if(my_depth == 0)
+    type_assume_proven_rollback(TYPE_ASSUME_SUBTYPE, 0);
 
   // Propagate to caller: take the min of caller's saved and my own,
   // and OR the poison flags so any ancestor that picks up our

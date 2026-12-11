@@ -343,12 +343,9 @@ TEST_F(RecursiveTypeAliasTest, RecursiveAliasUnderArrowViewpoint)
   // type A is (None | Array[box->A]). A appears as the RHS of an
   // arrow viewpoint inside Array's typearg. The legality pass accepts
   // this (A -> A constructive via Array, base case None in the
-  // union). The cycle protection in viewpoint_type was hitting an
-  // is_assumption_match that didn't recognize cap-only leaves
-  // (TK_BOX, TK_ISO, TK_REF, etc. used as arrow LHS), so two
-  // identical 'box -> A' assumptions never matched and the cycle
-  // recursed until stack exhaustion. Regression test: confirms the
-  // arrow LHS leaf nodes match correctly.
+  // union). Two identical 'box -> A' assumptions must match, arrow
+  // LHS cap leaves (TK_BOX, TK_ISO, TK_REF, etc.) included, or the
+  // cycle in viewpoint_type recurses until stack exhaustion.
   const char* src =
     "type A is (None | Array[box->A])\n"
 
@@ -364,12 +361,9 @@ TEST_F(RecursiveTypeAliasTest, RecursiveAliasInMatchExpression)
 {
   // type A is (None | Array[A] val). Pattern matching on a value of A
   // forces matchtype to compare the recursive union operand against
-  // each pattern. This exercises the cycle-protected matchtype path
-  // and (verified empirically by instrumenting is_assumption_match)
-  // routes through the TK_UNIONTYPE compound-key branch many times
-  // per match. Coverage test: confirms matchtype handles recursive
-  // unions without falling into infinite recursion or rejecting
-  // correctly-typed pattern arms.
+  // each pattern, many times per match. Coverage test: confirms
+  // matchtype handles recursive unions without falling into infinite
+  // recursion or rejecting correctly-typed pattern arms.
   const char* src =
     "type A is (None | Array[A] val)\n"
     "actor Main\n"
@@ -387,9 +381,9 @@ TEST_F(RecursiveTypeAliasTest, RecursiveAliasInMatchExpression)
 TEST_F(RecursiveTypeAliasTest, RecursiveAliasUnderArrowViewpointAllCaps)
 {
   // Same shape as RecursiveAliasUnderArrowViewpoint, broadened across
-  // every cap leaf is_assumption_match has to match: iso, trn, ref,
+  // every cap leaf type_assume_same has to match: iso, trn, ref,
   // val, tag, box. Each leaf appears once as an arrow LHS in a
-  // recursive alias. If is_assumption_match drops a cap kind, the
+  // recursive alias. If type_assume_same drops a cap kind, the
   // co-inductive cycle in viewpoint_type fails to find a match and
   // recurses until stack exhaustion.
   const char* src =
@@ -782,10 +776,10 @@ TEST_F(RecursiveTypeAliasTest, MutualSccCompilesInBoundedTime)
   // Regression test for compile-time DoS on small mutually-recursive
   // alias SCCs. A ring `type Ai is (None | Array[A((i+1) mod N)])`
   // forces the type checker to walk the SCC repeatedly while proving
-  // is_subtype on the resulting Array nominals. Before is_assumption_match
-  // was made structural in `src/libponyc/type/type_assume.c`, the matcher
+  // is_subtype on the resulting Array nominals. An assumption matcher
+  // (type_assume_same in `src/libponyc/type/type_assume.c`) that
   // re-entered the full subtype machinery via `is_eqtype` on every
-  // typearg comparison; cost grew exponentially in N.
+  // typearg comparison made the cost grow exponentially in N.
   //
   // Standalone ponyc measurements (release build, full stdlib) on the
   // same shape: N=3 ~32-39s; N=4 didn't finish in 90s; N=50 didn't
@@ -808,7 +802,7 @@ TEST_F(RecursiveTypeAliasTest, MutualSccCompilesInBoundedTime)
   // interfaces* (drifting same-def chains, ponylang/ponyc#1216), see
   // BadPonyTest.RecursiveGenericInterfaceDoesNotHang in badpony.cc.
   // That shape is bounded by the divergence guard in is_x_sub_x
-  // rather than by structural cycle detection in is_assumption_match.
+  // rather than by structural cycle detection in type_assume_same.
   const size_t scc_size = 3;
 
   std::string src;
@@ -834,25 +828,16 @@ TEST_F(RecursiveTypeAliasTest, MutualSccCompilesInBoundedTime)
     std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
   ASSERT_LT(seconds, compile_duration_limit(30))
     << "SCC-" << scc_size << " compile took " << seconds
-    << "s; expected <30s. Suggests is_assumption_match regressed to "
+    << "s; expected <30s. Suggests type_assume_same regressed to "
        "calling is_eqtype on typeargs (see type_assume.c).";
 }
 
 
-// Smoke coverage of cap-correct subtype outcomes on recursive aliases.
-// is_assumption_match in type_assume.c intentionally omits cap and eph
-// (the subtype_cache fingerprint includes them; the matcher does not),
-// and these tests pin the user-visible compile outcomes for a few cap
-// pairs against a recursive alias.
-//
-// What these tests don't do: they don't pin the matcher's mechanism.
-// Patching is_assumption_match to be cap-aware produces the same
-// compile outcomes on these inputs — the assumption stack rarely sees
-// the same nominal/def queried at different cap pairs on these
-// shapes, so the cap-blindness doesn't get to matter. Treat these as
-// observational coverage that recursive aliases produce cap-correct
-// compile outcomes through the typecheck path, not as a regression
-// test for the cap-blind/cap-aware choice.
+// Smoke coverage of cap-correct subtype outcomes on recursive aliases: these
+// tests pin the user-visible compile outcomes for a few cap pairs against a
+// recursive alias. The assumption stack rarely sees the same nominal queried
+// at different cap pairs on these shapes, so they don't test whether
+// assumptions compare capabilities.
 
 TEST_F(RecursiveTypeAliasTest, RecursiveAliasValToBoxCompiles)
 {
@@ -1722,6 +1707,42 @@ TEST_F(RecursiveTypeAliasTest, ChainThroughRepeatingUnionCompilesInBoundedTime)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let x: T0 = None";
+
+  auto start = std::chrono::steady_clock::now();
+  DO(test_compile(src.c_str(), "expr"));
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, compile_duration_limit(15))
+    << "compiling took " << seconds << "s";
+}
+
+TEST_F(RecursiveTypeAliasTest,
+  RecursiveInterfaceWithTypeArgumentCapabilitiesCompilesInBoundedTime)
+{
+  // Each method's result is C at another capability of one type argument,
+  // so checking C[String tag, String tag] <: I[String tag, String tag]
+  // reaches 36 pairs, and a search that checked each pair again on every
+  // path to it would take time factorial in the number of methods.
+  std::string iface = "interface I[P0, P1]\n";
+  std::string cls = "class C[P0, P1]\n  new create() => None\n";
+  const char* caps[] = {"iso", "trn", "ref", "val", "box", "tag"};
+
+  for(const char* cap : caps)
+  {
+    std::string c(cap);
+    iface += "  fun m0_" + c + "(): I[String " + c + ", P1]\n";
+    iface += "  fun m1_" + c + "(): I[P0, String " + c + "]\n";
+    cls += "  fun m0_" + c + "(): C[String " + c + ", P1] => C[String " + c
+      + ", P1]\n";
+    cls += "  fun m1_" + c + "(): C[P0, String " + c + "] => C[P0, String "
+      + c + "]\n";
+  }
+
+  std::string src = iface + cls +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I[String tag, String tag] = C[String tag, String tag]";
 
   auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "expr"));

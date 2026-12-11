@@ -50,14 +50,18 @@ typedef enum
  * defense in depth; once the legality pass was strengthened those
  * wrappers became unreachable and were removed.
  *
- * - **is_x_sub_x (subtype.c)** returns 'true'. Subtype is a greatest
- *   fixed point: assuming A <: B and showing all per-rule subgoals
- *   hold under that assumption gives A <: B by co-induction. Carries
- *   a divergence guard (SAME_DEF_LIMIT in subtype.c) for drifting
- *   same-def chains on recursive generic interfaces (ponylang/ponyc
- *   #1216). If a future op is found to exhibit drifting same-def
- *   recursion, add an analogous guard at its entry point using
- *   type_assume_same_def_count.
+ * - **is_x_sub_x (subtype.c)** returns 'true', or, for an assumption
+ *   about a nominal type's structure alone, the query's capability
+ *   comparison. Subtype is a greatest fixed point: assuming A <: B and
+ *   showing all per-rule subgoals hold under that assumption gives A <: B
+ *   by co-induction. That holds only for a query the assumption answers,
+ *   so is_x_sub_x tags each assumption with its check's context. It also
+ *   keeps the pairs it proves for the rest of a top-level check
+ *   (type_assume_leave_proven). Carries a divergence guard
+ *   (SAME_DEF_LIMIT in subtype.c) for drifting same-def chains on
+ *   recursive generic interfaces (ponylang/ponyc#1216). If a future op
+ *   is found to exhibit drifting same-def recursion, add an analogous
+ *   guard at its entry point using type_assume_drift_count.
  *
  * - **viewpoint_type (viewpoint.c)** returns ast_dup(r_type).
  *   Viewpoint adaptation of a self-referent value propagates the rhs
@@ -68,8 +72,8 @@ typedef enum
  * Note on the shared API with only two consumers
  *
  * The shared op-keyed mechanism may look heavy for two consumers.
- * It stays shared because is_assumption_match — the structural pair
- * comparator in type_assume.c, ~90 lines of subtle equality logic
+ * It stays shared because type_assume_same — the structural pair
+ * comparator in type_assume.c, subtle equality logic
  * tuned to avoid re-entering the subtype machinery on every typearg
  * — is too critical to duplicate. Silent drift between two copies of
  * that matcher would be very hard to catch and very bad if it
@@ -141,13 +145,9 @@ typedef enum
  * are caller's own arguments or local references that stay scoped
  * through the recursive call.
  *
- * Two assumptions match by structural identity (see is_assumption_match
- * in type_assume.c): same node kinds, equal definition pointers for
- * type-ref nodes, structurally equivalent typeargs and children, and
- * aligned NULL slots. Semantic equivalence (is_eqtype) is intentionally
- * not used — see the comment on is_assumption_match for why.
- *
- * The canonical use site is is_x_sub_x in subtype.c.
+ * Two assumptions match when type_assume_same with capabilities holds for
+ * both sides, with aligned NULL slots. Semantic equivalence (is_eqtype) is
+ * intentionally not used; see type_assume_same.
  *
  * Performance note. is_x_sub_x in subtype.c gates enter on a guard
  * predicate (TK_TYPEALIASREF or both-TK_NOMINAL operands) and only
@@ -159,30 +159,97 @@ typedef enum
 bool type_assume_enter(type_assume_op_t op, ast_t* a, ast_t* b);
 
 /**
- * Index-returning variant of type_assume_enter.
- *
- * Returns -1 after pushing '(a, b)' onto op's stack (caller continues
- * the recursive computation and pairs with type_assume_leave). Returns
- * the matched stack index (>= 0) when the query already matches a
- * stored entry — caller is on a cycle and must return the operation's
- * base case without calling type_assume_leave.
- *
- * Same lifetime, matching, and pairing contracts as type_assume_enter.
- *
- * Callers that need to know *which* assumption fired the cycle (e.g.,
- * is_x_sub_x's intra-call cache, which classifies a frame's result by
- * the smallest stack index any cycle base case fired against) use this
- * variant. Callers that only need the bool can use type_assume_enter,
- * which is now a one-line wrapper.
+ * Whether a stored assumption '(stored_a, stored_b)', made under the same
+ * tag, also answers the query '(query_a, query_b)' though the two differ.
+ * The caller that owns the operation's rule supplies it. It's called only
+ * for pairwise queries, and only when the query and the entry aren't the
+ * same types.
  */
-int type_assume_enter_indexed(type_assume_op_t op, ast_t* a, ast_t* b);
+typedef bool (*type_assume_implies_t)(ast_t* query_a, ast_t* query_b,
+  ast_t* stored_a, ast_t* stored_b, int tag);
+
+/**
+ * Enter that takes the context of the query and reports what it matched.
+ *
+ * A stored entry matches only a query with the same 'tag', the context the
+ * operation's answer depends on beyond its two types, such as is_x_sub_x's
+ * check kind. It matches when both sides are the same type
+ * (type_assume_same with capabilities), or when 'implies' is non-NULL and
+ * says the stored assumption answers the query.
+ *
+ * Returns:
+ *   - -1 after pushing '(a, b)'; the caller continues the recursive
+ *     computation and pairs it with type_assume_leave or
+ *     type_assume_leave_proven;
+ *   - the index (>= 0) of a matching entry on the stack: the caller is on a
+ *     cycle and returns the operation's base case without leaving;
+ *   - TYPE_ASSUME_PROVEN when a proven pair matches, setting '*rests_on', if
+ *     'rests_on' isn't NULL, to what that pair's proof rested on; the caller
+ *     returns the base case without leaving.
+ *
+ * type_assume_enter is this with tag 0, no 'implies' and no 'rests_on'.
+ * Same lifetime contract as type_assume_enter.
+ */
+int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
+  int tag, type_assume_implies_t implies, int* rests_on);
+
+/**
+ * What type_assume_enter_tagged returns, without pushing, when a pair proven
+ * earlier in the current check answers the query (see
+ * type_assume_leave_proven).
+ */
+#define TYPE_ASSUME_PROVEN (-2)
+
+/**
+ * Pop the most recent assumption, which the caller has proven, and keep a
+ * copy of it as a proven pair, with 'rests_on', the caller's record of the
+ * assumptions the proof rested on (for is_x_sub_x, the shallowest stack
+ * index of a check still in progress that a cycle in it reached, or INT_MAX
+ * when it rests on none). Later queries that it
+ * answers get TYPE_ASSUME_PROVEN from type_assume_enter_tagged instead of
+ * being checked again. A pair stays proven only while every check that was
+ * in progress when it was proven either is still in progress or has
+ * succeeded: a caller whose check fails rolls back to the mark it took when
+ * it started (type_assume_proven_mark, type_assume_proven_rollback). The
+ * caller rolls back to 0 when a new top-level check starts.
+ */
+void type_assume_leave_proven(type_assume_op_t op, int rests_on);
+
+/**
+ * The number of proven pairs for op, to roll back to.
+ */
+size_t type_assume_proven_mark(type_assume_op_t op);
+
+/**
+ * Discard the proven pairs for op past 'mark'.
+ */
+void type_assume_proven_rollback(type_assume_op_t op, size_t mark);
+
+/**
+ * For a check at stack index 'depth' that has succeeded, with proven pairs
+ * from 'mark' on proven inside it: a pair that rested on that check or on a
+ * check inside it now rests on 'rests_on', what the check itself rested on,
+ * since those checks are no longer on the stack.
+ */
+void type_assume_proven_settle(type_assume_op_t op, size_t mark, int depth,
+  int rests_on);
+
+/**
+ * Whether 'a' and 'b' are the same type, compared structurally: node kinds,
+ * definition pointers, type arguments and children, and, with 'caps', each
+ * type reference's capability and ephemerality as the subtype cache
+ * compares them. Without 'caps', capabilities are ignored but a type
+ * parameter's recorded capability changes still count. NULL matches only
+ * NULL.
+ */
+bool type_assume_same(ast_t* a, ast_t* b, bool caps);
 
 /**
  * Pop the most recent assumption from op's stack. Pairs with a true
- * return from type_assume_enter (or a -1 return from
- * type_assume_enter_indexed); calling on a cycle-hit path underflows
- * the per-op stack and asserts. The op kind passed here must match
- * the op the caller passed to enter.
+ * return from type_assume_enter or a -1 return from
+ * type_assume_enter_tagged, as type_assume_leave_proven also does; calling
+ * on a cycle-hit path underflows the per-op stack and asserts. The op kind
+ * passed here must match the op the caller passed to enter.
  */
 void type_assume_leave(type_assume_op_t op);
 
@@ -197,33 +264,25 @@ void type_assume_leave(type_assume_op_t op);
 size_t type_assume_depth(type_assume_op_t op);
 
 /**
- * Count entries on op's stack whose stored AST nodes have the
- * specified definition pointers.
+ * Count the structures on op's stack, for the pairwise query '(a, b)', that
+ * have the same definitions as 'a' and 'b' but differ from them in more than
+ * capabilities. Entries that differ from each other only in capabilities or
+ * tag count once. 'a' and 'b' must be type references with definitions.
  *
- * Walks the per-thread stack for op and counts entries where
- * 'ast_data(entry.a) == a_data'. 'a_data' must be non-NULL: this
- * function is meant for definition-pointer matching, and NULL is the
- * shared ast_data of every compound type (tuple, union, intersect),
- * which would be a meaningless match. For pairwise operations, also
- * requires 'ast_data(entry.b) == b_data'. The 'b_data' parameter
- * uses NULL-equality semantics: pass NULL when querying single-
- * argument operations (entries with NULL 'b' match), or when the
- * caller has no def pointer to compare against.
+ * Used by is_x_sub_x in subtype.c to detect "drifting same-def" recursion
+ * chains. Recursive generic interfaces (ponylang/ponyc#1216) produce subtype
+ * queries where each level shares the same definition pair but has
+ * strictly larger type arguments, so no stored entry ever matches. Counting
+ * those ancestors lets the consumer bound such chains with an empirical
+ * threshold. An ancestor that differs only in capabilities isn't counted:
+ * there are finitely many of those for one query, so a chain through them
+ * ends.
  *
- * Used by is_x_sub_x in subtype.c to detect "drifting same-def"
- * recursion chains. Recursive generic interfaces (ponylang/ponyc#1216)
- * produce subtype queries where each level shares the same def
- * pointer pair but has strictly larger typeargs, so the structural
- * matcher in is_assumption_match never fires a cycle hit. Counting
- * same-def ancestors lets the consumer bound such chains with an
- * empirical threshold.
- *
- * The walk is O(stack depth). Callers that pay this on every call
- * should gate it on a cheap predicate (the recurrence-prone shapes)
- * to avoid quadratic costs at typecheck scale.
+ * The walk is quadratic in the number of stack entries with the query's
+ * definitions. Callers that pay this on every call should gate it on a
+ * cheap predicate (the recurrence-prone shapes).
  */
-size_t type_assume_same_def_count(type_assume_op_t op, void* a_data,
-  void* b_data);
+size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b);
 
 PONY_EXTERN_C_END
 

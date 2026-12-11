@@ -1816,6 +1816,206 @@ TEST_F(SubTypeTest, NosupertypeIntersectNotAny)
 }
 
 
+TEST_F(SubTypeTest, RecursiveInterfaceChecksMethodCapability)
+{
+  // Checking C <: I compares f's results, C ref <: I iso^, while C <: I is
+  // assumed. The assumption gives the structure, and the capabilities still
+  // have to match: ref isn't a subcap of iso^, so C isn't a subtype of I.
+  // C2's f returns an iso^, so C2 is.
+  const char* src =
+    "interface I\n"
+    "  fun ref f(): I iso^\n"
+    "class C\n"
+    "  fun ref f(): C ref => this\n"
+    "class C2\n"
+    "  fun ref f(): C2 iso^ => C2\n"
+
+    "interface Test\n"
+    "  fun z(c: C, c2: C2, i: I)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+  ASSERT_FALSE(is_subtype_constraint(type_of("c"), type_of("i"), NULL,
+    &opt));
+  ASSERT_TRUE(is_subtype(type_of("c2"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, RecursiveInterfaceChecksTypeArgumentCapability)
+{
+  // Checking C <: I[String ref] compares f's results, C <: I[String iso],
+  // and then get's results, String ref <: String iso^.
+  const char* src =
+    "interface I[A]\n"
+    "  fun ref get(): A^\n"
+    "  fun ref f(): I[String iso]\n"
+    "class C\n"
+    "  var _s: String ref = String\n"
+    "  fun ref get(): String ref => _s\n"
+    "  fun ref f(): C => this\n"
+
+    "interface Test\n"
+    "  fun z(c: C, i: I[String ref])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, RecursiveInterfaceChecksLowerMethodCapability)
+{
+  // Checking C <: I compares f's results, C box <: I ref, while C <: I is
+  // assumed. C's f gives a box where I's gives a ref.
+  const char* src =
+    "interface I\n"
+    "  fun ref f(): I ref\n"
+    "class C\n"
+    "  fun ref f(): C box => this\n"
+
+    "interface Test\n"
+    "  fun z(c: C, i: I)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, RecursiveInterfaceChecksAliasTypeArgumentCapability)
+{
+  // As RecursiveInterfaceChecksTypeArgumentCapability, with the type
+  // argument written through an alias.
+  const char* src =
+    "type S is String\n"
+    "interface I[A]\n"
+    "  fun ref get(): A^\n"
+    "  fun ref f(): I[S iso]\n"
+    "class C\n"
+    "  var _s: String ref = String\n"
+    "  fun ref get(): S ref => _s\n"
+    "  fun ref f(): C => this\n"
+
+    "interface Test\n"
+    "  fun z(c: C, i: I[S ref])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, RecursiveInterfaceCapabilityVariantsArentDrift)
+{
+  // Each method's result is C at another type argument capability, so the
+  // check goes through four variants of C <: I. They differ only in
+  // capabilities, so they aren't drift, and each closes on its own
+  // assumption.
+  const char* src =
+    "interface I[A]\n"
+    "  fun a(): I[String iso]\n"
+    "  fun b(): I[String trn]\n"
+    "  fun c(): I[String ref]\n"
+    "  fun d(): I[String val]\n"
+    "class C[A]\n"
+    "  new create() => None\n"
+    "  fun a(): C[String iso] => C[String iso]\n"
+    "  fun b(): C[String trn] => C[String trn]\n"
+    "  fun c(): C[String ref] => C[String ref]\n"
+    "  fun d(): C[String val] => C[String val]\n"
+
+    "interface Test\n"
+    "  fun z(c: C[String tag], i: I[String tag])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, RecursiveInterfaceRotatingTypeArgumentsArentDrift)
+{
+  // The type arguments rotate through four orders. Each order is checked
+  // once, so the four structures stay under the drift limit; the fourth
+  // closes on the first.
+  const char* src =
+    "interface I[A, B, C, D]\n"
+    "  fun rot(): I[B, C, D, A]\n"
+    "class K[A, B, C, D]\n"
+    "  new create() => None\n"
+    "  fun rot(): K[B, C, D, A] => K[B, C, D, A]\n"
+    "primitive P\n"
+    "  fun f(k: K[U8, U16, U32, U64]): I[U8, U16, U32, U64] => k\n"
+
+    "interface Test\n"
+    "  fun z(k: K[U8, U16, U32, U64], i: I[U8, U16, U32, U64])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("k"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, RecursiveInterfaceDropsPairsProvenInFailedCheck)
+{
+  // Checking W's a against K's a tries C <: I first, which fails (C's f
+  // returns a ref where I's returns an iso^), and then C <: IZ, which holds.
+  // Before C <: I fails, comparing h's results finds that D <: I2 holds while
+  // C <: I is assumed. When C <: I fails, D <: I2 isn't proven any more, so
+  // checking b's results checks it again, and it fails.
+  const char* src =
+    "interface I\n"
+    "  fun ref h(): I2\n"
+    "  fun ref f(): I iso^\n"
+    "interface I2\n"
+    "  fun ref k(): I\n"
+    "interface IZ\n"
+    "  fun zz(): None\n"
+    "class C\n"
+    "  fun ref f(): C ref => this\n"
+    "  fun ref h(): D => D\n"
+    "  fun zz(): None => None\n"
+    "class D\n"
+    "  fun ref k(): C => C\n"
+    "interface K\n"
+    "  fun a(): (I | IZ)\n"
+    "  fun b(): I2\n"
+    "class W\n"
+    "  fun a(): C => C\n"
+    "  fun b(): D => D\n"
+
+    "interface Test\n"
+    "  fun z(w: W, k: K)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("w"), type_of("k"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, BareTypeIsSubtypeOfNonePointerInRecursiveCheck)
+{
+  // A bare type is a subtype of Pointer[None] whatever the capabilities, so
+  // both of C's methods match I's, whichever is checked first.
+  const char* src =
+    "type F is @{()}\n"
+    "interface I\n"
+    "  fun f(): Pointer[None] tag\n"
+    "  fun g(): Pointer[None] ref\n"
+    "class C\n"
+    "  fun f(): F => @{() => None}\n"
+    "  fun g(): F => @{() => None}\n"
+
+    "interface Test\n"
+    "  fun z(c: C, i: I)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+
 TEST_F(SubTypeTest, IsEqType)
 {
   const char* src =
