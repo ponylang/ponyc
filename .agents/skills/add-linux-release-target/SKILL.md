@@ -13,7 +13,7 @@ Use this skill when adding a new distro/version (e.g. Ubuntu 26.04) so ponyc pro
 The procedure encodes the **multi-platform builder pattern** — a single `.ci-dockerfiles/<distro><version>-builder/` directory containing one Dockerfile and one `build-and-push.bash` that builds and publishes a multi-arch image (linux/amd64 + linux/arm64) under `ghcr.io/ponylang/ponyc-ci-<distro><version>-builder`. This is the pattern used by Alpine 3.23+. New release-target adds — including new Ubuntu versions — should use it. Older builders still use a per-arch pattern (separate `x86-64-unknown-linux-...-builder/` and `arm64-unknown-linux-...-builder/` directories); leave those alone, don't migrate them as part of an add.
 
 **Out of scope:**
-- CI test-only workflows: `pr.yml`, `ponyc-tier2.yml`, `ponyc-weekly-checks.yml`, `stress-test-*.yml`. These reference Linux images for testing ponyc itself, not for producing release artifacts. Don't touch them.
+- CI test-only workflows: `pr.yml`, `ponyc-weekly-checks.yml`, `stress-test-*.yml`. These reference Linux images for testing ponyc itself, not for producing release artifacts. Don't touch them. `ponyc-tier2.yml` is the one exception: a new distro family gets Tier 2 coverage in the same PR (step 9).
 - `pr-docker-image-validation.yml` validates the user-facing `.dockerfiles/{nightly,release}/Dockerfile` images (Alpine-based). Not affected by adding a release target.
 - Dropping older releases. We support only the two newest releases of a distro, so adding a newer one eventually means dropping the now-oldest — but that drop is a separate, by-hand procedure, not covered here.
 - Migrating an existing per-arch builder to the multi-platform pattern. Different procedure, not covered here.
@@ -38,6 +38,7 @@ Existing files to edit:
 - `.github/workflows/update-lib-cache.yml` — the `x86_64-linux-release` and `arm64-linux` matrices (simpler shape: just `image:`)
 - `INSTALL.md` — the sentence that names the supported distributions (for a new distro family, or a distro that sentence names by version)
 - `BUILD.md` — the "Additional Requirements" table (only for a new distro family)
+- `.github/workflows/ponyc-tier2.yml` — `x86_64-linux` and `arm64-linux` matrices (only for a new distro family)
 - `RELEASE_PROCESS.md` — package names list
 
 New release notes file:
@@ -236,9 +237,18 @@ The arm64-linux matrix entry in those files uses the **same** `image:` string bu
 
 (In `release.yml` the arm64-linux job uses `docker run` directly rather than a `container:` job; ignore the surrounding job structure — the matrix entry shape is what matters.)
 
+**A new distro family also gets Tier 2 coverage.** In `.github/workflows/ponyc-tier2.yml`, add one entry to the `x86_64-linux` matrix and one to the `arm64-linux` matrix, the way #7312 added Debian 13:
+
+```yaml
+- image: ghcr.io/ponylang/ponyc-ci-<distro><version>-builder:<tag>
+  name: x86-64 Linux glibc <distro><version>
+```
+
+The arm64 entry uses the same `image:` and `name: arm64 Linux glibc <distro><version>` (`musl` for a musl distro). A new version of a distro we already build for doesn't change Tier 2.
+
 ### 10. Update docs
 
-`INSTALL.md`: the Linux section names the supported distributions in one sentence ("At the moment, we support all supported LTS Ubuntu versions ... Additionally, we support Debian 13 and recent Alpine Linux releases."). Update it when it names the distro by version (Debian today) or when the distro is a new family. Ubuntu and Alpine adds leave it alone. For a new family, also add a sentence to its "Linux additional requirements" section, once you've checked which packages a user needs to run ponyc there.
+`INSTALL.md`: the Linux section names the supported distributions in one sentence ("At the moment, we support the two newest Ubuntu LTS releases ... Additionally, we support Debian 13 and recent Alpine Linux releases."). Update it when it names the distro by version (Debian today) or when the distro is a new family. Ubuntu and Alpine adds leave it alone. For a new family, also add a sentence to its "Linux additional requirements" section, once you've checked which packages a user needs to run ponyc there.
 
 `BUILD.md`, only for a new distro family (one we've never built for, as Debian was in #7312): add a row to the "Additional Requirements" table, which lists the packages needed to build ponyc from source.
 
@@ -339,7 +349,7 @@ After this step, the add-a-release-target work is complete.
 
 ## Anti-patterns
 
-- **Don't conflate this with CI test workflows.** PR validation, tier 2, weekly checks, and stress tests are separate concerns. They may also need updating for new distros, but not as part of "add a release target."
+- **Don't conflate this with CI test workflows.** PR validation, weekly checks, and stress tests are separate concerns. They may also need updating for new distros, but not as part of "add a release target." Tier 2 is the exception: a new distro family gets its Tier 2 entries in the same PR.
 - **Don't migrate existing per-arch builders to multi-platform as a side effect.** That's a separate change.
 - **Don't skip the smoke test to save time.** A failed GHA multi-platform build is a 30-minute round-trip plus the human-attention cost of triaging it. A failed local build is 30 seconds.
 - **Don't run `build-and-push.bash` locally.** It pushes. The smoke test is `docker build` only.
