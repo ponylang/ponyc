@@ -485,7 +485,7 @@ VMDIR=~/vms/i386-alpine; SSH_PORT=2232
 SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=60 -i $VMDIR/vm_key -p $SSH_PORT pony@127.0.0.1"
 $SSH /bin/sh <<'EOF'
 cd /build/ponyc || exit 1
-PONY_DEBUG=1 ctest --preset debug -L ci-core -E '^stdlib$'
+PONY_DEBUG=1 ctest --preset debug -L ci-core -LE frontend -E '^stdlib$'
 PONY_DEBUG=1 ctest --preset debug -R '^stdlib-per-package$'
 EOF
 ```
@@ -495,14 +495,14 @@ re-run the build block above. For exact CI parity, the tier-3 `i386-linux` job
 (`.github/workflows/ponyc-tier3.yml`) runs more than this. After the debug build and the
 hello-world check, in order:
 
-- `PONY_DEBUG=1 ctest --preset debug -L ci-core -E '^stdlib$'`,
+- `PONY_DEBUG=1 ctest --preset debug -L ci-core -LE frontend -E '^stdlib$'`,
   `PONY_DEBUG=1 ctest --preset debug -L ci-weekly -E '^inherit-programs$'` and
   `PONY_DEBUG=1 ctest --preset debug -R "^stdlib-per-package$"` (debug runtime, debug
   codegen)
 - `ctest --preset debug -R "^full-programs$"` and
   `ctest --preset debug -R "^stdlib-per-package$"` (debug runtime, release codegen)
 - `cmake --preset release` and `cmake --build --preset release`
-- `PONY_DEBUG=1 ctest --preset release -L ci-core -E '^stdlib$'`,
+- `PONY_DEBUG=1 ctest --preset release -L ci-core -LE frontend -E '^stdlib$'`,
   `PONY_DEBUG=1 ctest --preset release -L ci-weekly -E '^inherit-programs$'` and
   `PONY_DEBUG=1 ctest --preset release -R "^stdlib-per-package$"` (release runtime, debug
   codegen)

@@ -6,7 +6,7 @@
 # It does two things:
 #   1. The host ponyc's own suites run natively: every ci-core test except the
 #      stdlib (cross-built below), with PONY_DEBUG=1 where codegen mode applies,
-#      and full-programs and inherit-programs without it.
+#      and full-programs, frontend-programs and inherit-programs without it.
 #   2. The stdlib is cross-compiled with the host ponyc pointed at the cross
 #      libponyrt (PONYPATH) and run under the emulator, in both codegen modes.
 #
@@ -55,7 +55,7 @@ esac
 
 # Move the host-arch .bc aside for the rest of the test run: the native tests
 # don't need runtime bitcode merge (it adds per-compilation LTO overhead that
-# makes the full-programs suite impractically slow).
+# makes the full-program suites impractically slow).
 # Run the tests that read the file first: the runtime bitcode checks, and
 # libponyc.tests, which loads it to test codegen against the real runtime.
 needs_bc='check-runtime-bitcode|runtime-bitcode-selection|libponyc\.tests'
@@ -66,7 +66,7 @@ cd ../..
 
 # 1. Host-native tests: all of ci-core except the stdlib (cross-built below).
 PONY_DEBUG=1 ctest --preset "$preset" -L ci-core -E "stdlib|$needs_bc"
-ctest --preset "$preset" -R "^(full-programs|inherit-programs)$"
+ctest --preset "$preset" -R "^(full-programs|frontend-programs|inherit-programs)$"
 
 # 2. Cross-compile the stdlib with the host ponyc + the cross libponyrt, run it
 # under the emulator in both codegen modes. cross_args, cross_runner, and

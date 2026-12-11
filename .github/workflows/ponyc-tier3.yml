@@ -158,16 +158,16 @@ jobs:
           # linked it against musl's loader.
           /build/hello/hello
           EOF
-      # The job skips inherit-programs in every step to fit GitHub's six-hour
-      # job limit. That suite checks how ponyc treats inherited trait code,
-      # which is mostly the same on every target.
+      # The job skips inherit-programs and the tests labeled frontend in every
+      # step to fit GitHub's six-hour job limit. The compiler front end decides
+      # the frontend tests' results, which don't depend on the target.
       - name: Test with Debug Runtime (debug codegen)
         if: ${{ !cancelled() && steps.build-debug.outcome == 'success' }}
         run: |
           ssh ponyc-i386-vm <<'EOF'
           set -e
           cd /build/ponyc
-          PONY_DEBUG=1 ctest --preset debug -L ci-core -E "^stdlib$"
+          PONY_DEBUG=1 ctest --preset debug -L ci-core -LE frontend -E "^stdlib$"
           PONY_DEBUG=1 ctest --preset debug -L ci-weekly -E "^inherit-programs$"
           EOF
       - name: Per-package stdlib (debug codegen)
@@ -214,7 +214,7 @@ jobs:
           ssh ponyc-i386-vm <<'EOF'
           set -e
           cd /build/ponyc
-          PONY_DEBUG=1 ctest --preset release -L ci-core -E "^stdlib$"
+          PONY_DEBUG=1 ctest --preset release -L ci-core -LE frontend -E "^stdlib$"
           PONY_DEBUG=1 ctest --preset release -L ci-weekly -E "^inherit-programs$"
           EOF
       - name: Per-package stdlib (release runtime, debug codegen)
@@ -359,9 +359,9 @@ jobs:
         # When off main and the libs aren't cached, build LLVM in the VM (hours)
         # and push it to the branch cache, so a re-dispatch reuses the build.
         run: bash .ci-scripts/bsd/openbsd-libs-cache.bash build-push-branch
-      # This job skips inherit-programs. That suite checks how ponyc treats
-      # inherited trait code, which is mostly the same on every target, and it
-      # is slow in a VM.
+      # This job skips inherit-programs and the tests labeled frontend, which
+      # are slow in a VM. The compiler front end decides the frontend tests'
+      # results, which don't depend on the target.
       - name: Build and test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
@@ -393,7 +393,7 @@ jobs:
           PONYPATH="$PWD/packages" ./build/debug/ponyc --static -o /build/static-smoke /build/static-smoke
           ! readelf -d /build/static-smoke/static-smoke | grep -q '(NEEDED)'
           /build/static-smoke/static-smoke | grep -q 'static ok'
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core -LE frontend
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly -E "^inherit-programs$"
           ctest --preset x86-64-debug -R "^(stdlib|full-programs)$"
           ctest --preset x86-64-debug -R pony-doc-tests
@@ -402,7 +402,7 @@ jobs:
           ctest --preset x86-64-debug -R pony-mutate-tests
           cmake --preset x86-64-release
           cmake --build --preset x86-64-release
-          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core -LE frontend
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly -E "^inherit-programs$"
           ctest --preset x86-64-release -R "^(stdlib|full-programs)$"
           EOF
@@ -496,9 +496,9 @@ jobs:
         # When off main and the libs aren't cached, build LLVM in the VM (hours)
         # and push it to the branch cache, so a re-dispatch reuses the build.
         run: bash .ci-scripts/bsd/freebsd-libs-cache.bash build-push-branch
-      # This job skips inherit-programs. That suite checks how ponyc treats
-      # inherited trait code, which is mostly the same on every target, and it
-      # is slow in a VM.
+      # This job skips inherit-programs and the tests labeled frontend, which
+      # are slow in a VM. The compiler front end decides the frontend tests'
+      # results, which don't depend on the target.
       - name: Build and test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
@@ -521,7 +521,7 @@ jobs:
           PONYPATH="$PWD/packages" ./build/debug/ponyc --static -o /home/freebsd/static-smoke /home/freebsd/static-smoke
           file /home/freebsd/static-smoke/static-smoke | grep -q 'statically linked'
           /home/freebsd/static-smoke/static-smoke
-          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core -LE frontend
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly -E "^inherit-programs$"
           ctest --preset x86-64-debug -R "^(stdlib|full-programs)$"
           ctest --preset x86-64-debug -R pony-doc-tests
@@ -530,7 +530,7 @@ jobs:
           ctest --preset x86-64-debug -R pony-mutate-tests
           cmake --preset x86-64-release
           cmake --build --preset x86-64-release
-          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 ctest --preset x86-64-release -L ci-core -LE frontend
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly -E "^inherit-programs$"
           ctest --preset x86-64-release -R "^(stdlib|full-programs)$"
           # native sanitizer link smoke test — see the script for details.
@@ -621,7 +621,7 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly
       - name: Test with Debug Runtime (release codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-debug -R "^(stdlib|full-programs|inherit-programs)$"
+        run: ctest --preset x86-64-debug -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       - name: Build Release Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
@@ -634,7 +634,7 @@ jobs:
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly
       - name: Test with Release Runtime (release codegen)
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
-        run: ctest --preset x86-64-release -R "^(stdlib|full-programs|inherit-programs)$"
+        run: ctest --preset x86-64-release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       - name: Test pony-doc
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-doc-tests
@@ -739,9 +739,9 @@ jobs:
         # When off main and the libs aren't cached, build LLVM in the VM (hours)
         # and push it to the branch cache, so a re-dispatch reuses the build.
         run: bash .ci-scripts/bsd/dragonfly-libs-cache.bash build-push-branch
-      # This job skips inherit-programs. That suite checks how ponyc treats
-      # inherited trait code, which is mostly the same on every target, and it
-      # is slow in a VM.
+      # This job skips inherit-programs and the tests labeled frontend, which
+      # are slow in a VM. The compiler front end decides the frontend tests'
+      # results, which don't depend on the target.
       - name: Build and test
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: |
@@ -769,7 +769,7 @@ jobs:
           PONYPATH="$PWD/packages" ./build/debug/ponyc --static -o /build/static-smoke /build/static-smoke
           file /build/static-smoke/static-smoke | grep -q 'statically linked'
           /build/static-smoke/static-smoke
-          PONY_DEBUG=1 PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-debug -L ci-core
+          PONY_DEBUG=1 PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-debug -L ci-core -LE frontend
           PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-weekly -E "^inherit-programs$"
           PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-debug -R "^(stdlib|full-programs)$"
           ctest --preset x86-64-debug -R pony-doc-tests
@@ -778,7 +778,7 @@ jobs:
           ctest --preset x86-64-debug -R pony-mutate-tests
           cmake --preset x86-64-release -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
           cmake --build --preset x86-64-release
-          PONY_DEBUG=1 PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-release -L ci-core
+          PONY_DEBUG=1 PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-release -L ci-core -LE frontend
           PONY_DEBUG=1 ctest --preset x86-64-release -L ci-weekly -E "^inherit-programs$"
           PONY_STDLIB_TEST_EXCLUDES=--sequential ctest --preset x86-64-release -R "^(stdlib|full-programs)$"
           # gcc use=coverage smoke test — see the script for details. It does a
