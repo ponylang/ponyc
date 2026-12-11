@@ -23,8 +23,8 @@ on:
       # ponyc-weekly-checks); suspend-drain runs by hand. The stress
       # harness's Python is linted by lint-python.yml and tested by
       # test-rt-stress.yml; rt-systematic has no Python. Excluded here AND in
-      # pr_changed_suites.py, except some workloads' .pony source (re-included
-      # below and compiled in the ponyc suite, which also runs
+      # pr_changed_suites.py, except the stress workloads' .pony source
+      # (re-included below and compiled in the ponyc suite, which also runs
       # reask-activation).
       - '!test/rt-stress/**'
       - '!test/rt-systematic/**'
@@ -32,6 +32,7 @@ on:
       - 'test/rt-stress/tcp-swarm/**/*.pony'
       - 'test/rt-stress/udp-swarm/**/*.pony'
       - 'test/rt-stress/reask-activation/**/*.pony'
+      - 'test/rt-stress/suspend-drain/**/*.pony'
       - 'src/libponyc/**'
       - 'tools/lib/ponylang/pony_compiler/**'
       - '.github/workflows/pr.yml'
@@ -147,6 +148,8 @@ jobs:
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b tcp-swarm -o build/debug test/rt-stress/tcp-swarm/
       - name: Compile udp-swarm stress engine
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b udp-swarm -o build/debug test/rt-stress/udp-swarm/
+      - name: Compile suspend-drain stress test
+        run: PONYPATH=packages build/debug/ponyc -d --pic -b suspend-drain -o build/debug test/rt-stress/suspend-drain/
       - name: Compile and run reask-activation check
         timeout-minutes: 5
         run: |
