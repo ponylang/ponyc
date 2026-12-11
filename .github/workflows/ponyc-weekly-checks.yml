@@ -411,10 +411,12 @@ jobs:
     runs-on: ubuntu-latest
 
     # One job per runtime and suite, so each gets its own job time limit. The
-    # thin LTO tests are two suites: with the runtime instrumented too, the
-    # debug runtime's four thin LTO test sets take more than the six-hour job
-    # limit. The stdlib tests run one package at a time (stdlib-per-package): a
-    # ponyc built with AddressSanitizer runs out of the runner's memory when it
+    # core tests are two suites: with AddressSanitizer and the debug runtime,
+    # ci-core alone takes about four hours of the six-hour job limit. The thin
+    # LTO tests are two suites too: with the runtime instrumented, the debug
+    # runtime's four thin LTO test sets take more than the six-hour job limit.
+    # The stdlib tests run one package at a time (stdlib-per-package): a ponyc
+    # built with AddressSanitizer runs out of the runner's memory when it
     # compiles the whole stdlib as one program.
     strategy:
       fail-fast: false
@@ -425,11 +427,9 @@ jobs:
         directives:
           - pool_memalign,address_sanitizer,undefined_behavior_sanitizer
         runtime: [debug, release]
-        suite: [core, thin-lto-programs, thin-lto-libs]
+        suite: [ci-core, weekly-stdlib, thin-lto-programs, thin-lto-libs]
         # #7282 tracks adding ThreadSanitizer rows for the release runtime and
-        # the thin LTO suites. ThreadSanitizer splits the core suite in two:
-        # as one job, its tests have taken up to five hours of the six-hour job
-        # limit.
+        # the thin LTO suites.
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
             directives: thread_sanitizer,undefined_behavior_sanitizer
@@ -466,16 +466,16 @@ jobs:
         run: |
           cmake --preset x86-64-${{ matrix.runtime }} -DPONY_USES=${{ matrix.directives }}
           cmake --build --preset x86-64-${{ matrix.runtime }}
-      # Each core test set is its own step, so a failure in one still runs the
+      # Each test set is its own step, so a failure in one still runs the
       # others.
       - name: Test ci-core
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.suite == 'core' || matrix.suite == 'ci-core') }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'ci-core' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-core -E "^stdlib$"
       - name: Test ci-weekly
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.suite == 'core' || matrix.suite == 'weekly-stdlib') }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'weekly-stdlib' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -L ci-weekly
       - name: Test stdlib per package
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.suite == 'core' || matrix.suite == 'weekly-stdlib') }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'weekly-stdlib' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-${{ matrix.runtime }} -R "^stdlib-per-package$"
       - name: Test programs with thin LTO
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.suite == 'thin-lto-programs' }}
