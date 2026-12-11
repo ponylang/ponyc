@@ -33,6 +33,13 @@ bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt);
 ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate);
 
+/**
+ * Whether two types are written the same: same tokens, names and
+ * definitions. An ephemeral val, box or tag is the same type as the plain
+ * one.
+ */
+bool type_written_same(ast_t* a, ast_t* b);
+
 ast_t* reify_method_def(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt);
 

@@ -3426,6 +3426,59 @@ TEST_F(TraitsTest, EarlierCompatibleSpecializationThroughIntersectionAccepted)
   DO(test_compile(src, "verify"));
 }
 
+TEST_F(TraitsTest, SpecializationFromLaterIntersectionMemberAccepted)
+{
+  // Plain has f but not its specialization, and D has both. Whichever comes
+  // first, D provides f.
+  const char* src =
+    "interface val I\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "  fun g(): U8\n"
+    "trait val Plain\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+    "trait val D\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+    "trait val J\n"
+    "  fun g(): U8 => 1\n"
+    "primitive P\n"
+    "  fun a(x: (Plain & D & J)): I =>\n"
+    "    x\n"
+    "  fun b(x: (D & Plain & J)): I =>\n"
+    "    x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, CompatibleMemberAfterEarlierSpecializationAccepted)
+{
+  // H's first specialization is selected before the one that matches I's
+  // and returns what I's doesn't, so H doesn't provide f. D does, whichever
+  // comes first.
+  const char* src =
+    "interface val I\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "  fun g(): U8\n"
+    "trait val H\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: U16 => \"oops\"\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+    "trait val D\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+    "trait val J\n"
+    "  fun g(): U8 => 1\n"
+    "primitive P\n"
+    "  fun a(x: (H & D & J)): I =>\n"
+    "    x\n"
+    "  fun b(x: (D & H & J)): I =>\n"
+    "    x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(TraitsTest, EarlierInterfaceGuardBeforeOtherInterfaceGuardRejected)
 {
   // X is an I1 and I1 is an I2, but X isn't an I2: its tuple specialization
