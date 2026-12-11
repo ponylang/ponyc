@@ -428,8 +428,7 @@ jobs:
           - pool_memalign,address_sanitizer,undefined_behavior_sanitizer
         runtime: [debug, release]
         suite: [ci-core, weekly-stdlib, thin-lto-programs, thin-lto-libs]
-        # #7282 tracks adding ThreadSanitizer rows for the release runtime and
-        # the thin LTO suites.
+        # #7282 tracks adding ThreadSanitizer rows for the thin LTO suites.
         include:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
             directives: thread_sanitizer,undefined_behavior_sanitizer
@@ -438,6 +437,14 @@ jobs:
           - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
             directives: thread_sanitizer,undefined_behavior_sanitizer
             runtime: debug
+            suite: weekly-stdlib
+          - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+            directives: thread_sanitizer,undefined_behavior_sanitizer
+            runtime: release
+            suite: ci-core
+          - image: ghcr.io/ponylang/ponyc-ci-ubuntu26.04-builder:20261016
+            directives: thread_sanitizer,undefined_behavior_sanitizer
+            runtime: release
             suite: weekly-stdlib
 
     name: with sanitizers ${{ matrix.directives }} (${{ matrix.runtime }} runtime, ${{ matrix.suite }})
