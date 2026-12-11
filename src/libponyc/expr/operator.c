@@ -991,6 +991,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
       ast_error_frame(&frame, right,
         "this might be possible if all fields were already defined");
 
+    final_tag_note(opt, &frame, right);
+
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
     return false;
@@ -1003,6 +1005,8 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     if(ast_checkflag(ast_type(right), AST_FLAG_INCOMPLETE))
       ast_error_frame(&frame, right,
         "this might be possible if all fields were already defined");
+
+    final_tag_note(opt, &frame, right);
 
     viewpoint_adaptation_info(&frame, right, r_type, wl_type, opt);
     errorframe_append(&frame, &info);

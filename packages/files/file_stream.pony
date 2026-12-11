@@ -1,12 +1,15 @@
 actor FileStream is OutStream
   """
   Asynchronous access to a File object. Wraps file operations print, write,
-  printv and writev. The File will be disposed through File._final.
+  printv and writev; each writes its data when the behaviour runs. When the
+  FileStream is garbage collected, its file is synced to storage, if its path
+  has the `FileSync` capability, and closed.
   """
   let _file: File
 
   new create(file: File iso) =>
     _file = consume file
+    _file._set_sync_on_collection()
 
   be print(data: ByteSeq) =>
     """

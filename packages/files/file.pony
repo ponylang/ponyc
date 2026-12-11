@@ -99,6 +99,12 @@ primitive OpenFile
 class File
   """
   Operations on a file.
+
+  Call `dispose` when you are done with a file. It writes any queued data,
+  syncs the file if it was written and its path has the `FileSync`
+  capability, and closes it. A file that is garbage collected without
+  `dispose` is closed, but its queued data is not written, and it is not
+  synced unless a `FileStream` owns it.
   """
   let path: FilePath
     """
@@ -112,6 +118,9 @@ class File
   let _newline: String = "\n"
   var _unsynced_data: Bool = false
   var _unsynced_metadata: Bool = false
+  // Set for a File that a FileStream owns. The sync has to happen in
+  // _final itself: an owner's _final can run after this one has closed _fd.
+  var _sync_when_collected: Bool = false
   var _fd: I32
   var _errno: FileErrNo = FileOK
   embed _pending_writev: Array[(Pointer[U8] tag, USize)] =
@@ -347,7 +356,8 @@ class File
     """
     Queue data to be written
     NOTE: Queue'd data will always be written before normal print/write
-    requested data
+    requested data. Queued data is written by `flush`, `dispose` or the next
+    print or write, and is lost if the file is garbage collected first.
     """
     _pending_writev .> push((data.cpointer(), data.size()))
     _pending_writev_total = _pending_writev_total + data.size()
@@ -356,7 +366,8 @@ class File
     """
     Queue an iterable collection of ByteSeqs to be written
     NOTE: Queue'd data will always be written before normal print/write
-    requested data
+    requested data. Queued data is written by `flush`, `dispose` or the next
+    print or write, and is lost if the file is garbage collected first.
     """
     for bytes in data.values() do
       queue(bytes)
@@ -643,7 +654,9 @@ class File
 
   fun ref dispose() =>
     """
-    Close the file. Future operations will do nothing.
+    Write any queued data, sync the file if it was written and its path has
+    the `FileSync` capability, and close it. Future operations will do
+    nothing.
     """
     if _fd != -1 then
       if (_pending_writev_total > 0) and (_errno is FileOK) then
@@ -678,28 +691,29 @@ class File
       end
     end
 
+  fun ref _set_sync_on_collection() =>
+    """
+    Make `_final` sync the file before closing it, if the file was written
+    and its path has the `FileSync` capability. For an owner such as
+    `FileStream` that has no way to call `dispose`.
+    """
+    _sync_when_collected = path.caps(FileSync)
+
   fun _final() =>
     """
-    Close the file.
+    Close the file. Queued data is lost, and unless `_set_sync_on_collection`
+    was called nothing is synced to storage: call `dispose` to write queued
+    data, sync and close.
     """
     if _fd != -1 then
-      if (_pending_writev_total > 0) and (_errno is FileOK) then
-        // attempt to write any buffered data
-        try
-          _write_to_disk()?
+      if _sync_when_collected and (_unsynced_data or _unsynced_metadata) then
+        ifdef windows then
+          @FlushFileBuffers(@_get_osfhandle(_fd))
+        else
+          @fsync(_fd)
         end
       end
-      if _unsynced_data or _unsynced_metadata then
-        // attempt to sync any un-synced data
-        if (path.caps.value() and FileSync.value()) > 0 then
-          ifdef windows then
-            @FlushFileBuffers(@_get_osfhandle(_fd))
-          else
-            @fsync(_fd)
-          end
-        end
-      end
-      // close file
+
       ifdef windows then
         @_close(_fd)
       else

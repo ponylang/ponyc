@@ -74,22 +74,24 @@ class _Final
   let num69: USize = 0
   let num70: USize = 0
   var other: (_Final | None) = None
+  var other_num: USize = 0
   
   new create(n: USize) =>
     num = n
 
+  // Each object finalises while it and its partner refer to each other. A
+  // class's _final can't read `other`, so Main also gives each object its
+  // partner's number in `other_num`.
   fun _final() =>
-    match \exhaustive\ other
-    | None => None
-    | let o: this->_Final => 
-      if 1025 == (num + o.num) then
-        @codegentest_large_dependent_finalisers_decrement_num_objects()
-      end
-    end  
+    if 1025 == (num + other_num) then
+      @codegentest_large_dependent_finalisers_decrement_num_objects()
+    end
 
 actor Main
   new create(env: Env) =>
     let f1 = _Final(1)
     let f2 = _Final(1024)
     f1.other = f2
+    f1.other_num = f2.num
     f2.other = f1
+    f2.other_num = f1.num

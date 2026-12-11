@@ -12,7 +12,7 @@ class G[A: Any val]
   fun g(p: Pinger box) =>
     iftype A <: String then p.ping() end
 
-class C
+actor C
   let _p: Quiet = Quiet
   new create() => None
   fun _final() => G[U8].g(_p)

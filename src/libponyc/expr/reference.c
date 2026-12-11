@@ -20,6 +20,7 @@
 #include "../type/typealias.h"
 #include "../ast/astbuild.h"
 #include "ponyassert.h"
+#include <string.h>
 
 static bool check_provides(pass_opt_t* opt, ast_t* type, ast_t* provides,
   errorframe_t* errorf)
@@ -305,6 +306,278 @@ static bool receiver_can_be_tag(pass_opt_t* opt, ast_t* type)
   return can_be_tag;
 }
 
+bool final_restricts_this(pass_opt_t* opt)
+{
+  ast_t* method = opt->check.frame->method;
+  ast_t* type = opt->check.frame->type;
+
+  // A `_final` with another signature is an error that the verify pass
+  // reports.
+  if((method == NULL) || (type == NULL) || (ast_id(method) != TK_FUN) ||
+    (ast_id(ast_child(method)) != TK_BOX))
+    return false;
+
+  if(strcmp(ast_name(ast_childidx(method, 1)), "_final") != 0)
+    return false;
+
+  return (ast_id(type) == TK_CLASS) || (ast_id(type) == TK_TRAIT);
+}
+
+// The expression that parentheses around `ast` enclose.
+static ast_t* strip_parens(ast_t* ast)
+{
+  while((ast_id(ast) == TK_SEQ) && ast_checkflag(ast, AST_FLAG_IN_PARENS) &&
+    (ast_childcount(ast) == 1))
+    ast = ast_child(ast);
+
+  return ast;
+}
+
+// The parent of `ast` once parentheses that enclose only `ast` are skipped.
+// Sets `*outer` to the outermost of those parentheses, or to `ast`.
+static ast_t* parent_past_parens(ast_t* ast, ast_t** outer)
+{
+  ast_t* parent = ast_parent(ast);
+
+  while((parent != NULL) && (ast_id(parent) == TK_SEQ) &&
+    ast_checkflag(parent, AST_FLAG_IN_PARENS) &&
+    (ast_childcount(parent) == 1))
+  {
+    ast = parent;
+    parent = ast_parent(ast);
+  }
+
+  *outer = ast;
+  return parent;
+}
+
+// Whether `recv` is the receiver of a TK_DOT that reads a field. `def`, if not
+// NULL, is the definition of `recv`'s type.
+static bool reads_field_of(ast_t* recv, ast_t* def)
+{
+  ast_t* outer;
+  ast_t* dot = parent_past_parens(recv, &outer);
+
+  if((dot == NULL) || (ast_id(dot) != TK_DOT) || (ast_child(dot) != outer))
+    return false;
+
+  ast_t* field = (ast_t*)ast_data(dot);
+  ast_t* right = ast_childidx(dot, 1);
+
+  // The refer pass records the field only when the receiver is a bare `this`.
+  if((field == NULL) && (def != NULL) && (ast_id(right) == TK_ID))
+    field = lookup_member_def(def, ast_name(right));
+
+  if(field == NULL)
+    return false;
+
+  switch(ast_id(field))
+  {
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether `recv` is the receiver of a TK_DOT that names no member of `def`,
+// the definition of `recv`'s type. The member lookup reports that error.
+static bool reads_unknown_member_of(ast_t* recv, ast_t* def)
+{
+  ast_t* outer;
+  ast_t* dot = parent_past_parens(recv, &outer);
+
+  if((def == NULL) || (dot == NULL) || (ast_id(dot) != TK_DOT) ||
+    (ast_child(dot) != outer))
+    return false;
+
+  ast_t* right = ast_childidx(dot, 1);
+  return (ast_id(right) == TK_ID) &&
+    (lookup_member_def(def, ast_name(right)) == NULL);
+}
+
+// Whether `ast`, alone or inside parentheses or a tuple, is the left side of
+// an assignment.
+static bool assigned_to(ast_t* ast)
+{
+  ast_t* parent = ast_parent(ast);
+
+  while(parent != NULL)
+  {
+    switch(ast_id(parent))
+    {
+      case TK_ASSIGN:
+        return ast_child(parent) == ast;
+
+      case TK_SEQ:
+        if(!ast_checkflag(parent, AST_FLAG_IN_PARENS) &&
+          (ast_id(ast_parent(parent)) != TK_TUPLE))
+          return false;
+
+        if(ast_childcount(parent) != 1)
+          return false;
+        break;
+
+      case TK_TUPLE:
+        break;
+
+      default:
+        return false;
+    }
+
+    ast = parent;
+    parent = ast_parent(ast);
+  }
+
+  return false;
+}
+
+// Whether `left`, a field read's receiver, is `this` or a chain of `embed`
+// fields that starts at `this`.
+static bool receiver_is_this(ast_t* left)
+{
+  left = strip_parens(left);
+
+  while(ast_id(left) == TK_EMBEDREF)
+    left = strip_parens(ast_child(left));
+
+  return ast_id(left) == TK_THIS;
+}
+
+// The type a field's type stands for, without type aliases or viewpoints.
+// Returns NULL, or a type the caller must free.
+static ast_t* final_underlying_type(ast_t* type)
+{
+  type = ast_dup(type);
+
+  while(type != NULL)
+  {
+    switch(ast_id(type))
+    {
+      case TK_ARROW:
+      {
+        ast_t* right = ast_dup(ast_childidx(type, 1));
+        ast_free_unattached(type);
+        type = right;
+        break;
+      }
+
+      case TK_TYPEALIASREF:
+      {
+        ast_t* unfolded = typealias_unfold(type);
+        ast_free_unattached(type);
+        type = unfolded;
+        break;
+      }
+
+      default:
+        return type;
+    }
+  }
+
+  return NULL;
+}
+
+ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
+  ast_t* f_type, ast_t* adapted)
+{
+  ast_t* underlying = final_underlying_type(f_type);
+  bool primitive = false;
+  bool pointer = false;
+
+  if((underlying != NULL) && (ast_id(underlying) == TK_NOMINAL))
+  {
+    ast_t* def = (ast_t*)ast_data(underlying);
+    primitive = (def != NULL) && (ast_id(def) == TK_PRIMITIVE);
+    pointer = is_pointer(underlying);
+  }
+
+  if(!primitive && !pointer)
+  {
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, pos,
+      "can't read the field '%s' in a class's _final", name);
+    ast_error_frame(&frame, pos,
+      "a class's _final can only read primitive and Pointer fields: the "
+      "objects other fields refer to may already be freed, or in use by "
+      "another actor");
+    ast_error_frame(&frame, pos, "the field's type is %s",
+      ast_print_type(f_type, opt->strtab));
+
+    if(underlying != NULL)
+    {
+      switch(ast_id(underlying))
+      {
+        case TK_UNIONTYPE:
+        case TK_ISECTTYPE:
+        case TK_TUPLETYPE:
+        case TK_TYPEPARAMREF:
+          ast_error_frame(&frame, pos,
+            "a union, intersection, tuple or type parameter is never allowed "
+            "here, even when it is made of or constrained to primitive "
+            "types");
+          break;
+
+        default: {}
+      }
+
+      ast_free_unattached(underlying);
+    }
+
+    errorframe_report(&frame, opt->check.errors);
+    ast_free_unattached(adapted);
+    return NULL;
+  }
+
+  if(primitive)
+  {
+    ast_free_unattached(underlying);
+    return adapted;
+  }
+
+  // The pointer may point into memory that has already been freed.
+  ast_t* tag_type = set_start_cap_and_ephemeral(underlying, TK_TAG, TK_NONE);
+  ast_free_unattached(underlying);
+  ast_free_unattached(adapted);
+  return tag_type;
+}
+
+void final_tag_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr)
+{
+  if((expr == NULL) || !final_restricts_this(opt))
+    return;
+
+  ast_t* inner = strip_parens(expr);
+
+  // A positional argument is a sequence holding the expression.
+  if((ast_id(inner) == TK_SEQ) && (ast_childcount(inner) == 1))
+    inner = strip_parens(ast_child(inner));
+
+  switch(ast_id(inner))
+  {
+    case TK_THIS:
+      ast_error_frame(frame, expr,
+        "in a class's or trait's _final, 'this' is a tag except as the "
+        "receiver of a read of a primitive or Pointer field, directly or "
+        "through embed fields; do other work in a method your code calls, "
+        "such as dispose");
+      break;
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+      if(receiver_is_this(ast_child(inner)) && is_pointer(ast_type(inner)))
+        ast_error_frame(frame, expr,
+          "in a class's _final, a Pointer[A] field of 'this' reads as "
+          "Pointer[A] tag");
+      break;
+
+    default: {}
+  }
+}
+
 bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
 {
   AST_GET_CHILDREN(ast, left, right);
@@ -344,6 +617,33 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
     }
 
     ast_free_unattached(upper);
+  }
+
+  // Writes are left to the assignment checks.
+  if(final_restricts_this(opt) && receiver_is_this(left) && !assigned_to(ast))
+  {
+    if(tid == TK_EMBEDREF)
+    {
+      ast_t* e_def = typealias_nominal_def(f_type);
+
+      if(!reads_field_of(ast, e_def) && !reads_unknown_member_of(ast, e_def))
+      {
+        ast_error(opt->check.errors, ast,
+          "in a class's _final, the embed field '%s' can only be used to "
+          "read one of its own fields", ast_name(right));
+        ast_free_unattached(type);
+        ast_free_unattached(f_type);
+        return false;
+      }
+    } else {
+      type = final_field_read_type(opt, ast, ast_name(right), f_type, type);
+
+      if(type == NULL)
+      {
+        ast_free_unattached(f_type);
+        return false;
+      }
+    }
   }
 
   // In a recover expression, we can access obj.field if field is sendable
@@ -1115,6 +1415,12 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
   }
 
   token_id cap = cap_for_this(&opt->check);
+
+  // In a class's or trait's `_final`, `this` is a tag except as the receiver
+  // of a field read, which expr_fieldref checks.
+  if(final_restricts_this(opt) &&
+    !reads_field_of(ast, opt->check.frame->type))
+    cap = TK_TAG;
 
   if(!cap_sendable(cap) && (opt->check.frame->recover != NULL))
   {

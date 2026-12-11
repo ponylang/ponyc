@@ -1,7 +1,6 @@
 use @symtab_new[Pointer[_Symtab] ref]()
-// box is needed as this is called in a finalizer
 use @symtab_free[None](
-  symtab: Pointer[_Symtab] box)
+  symtab: Pointer[_Symtab] tag)
 use @symtab_add[Bool](
   symtab: Pointer[_Symtab] ref,
   name: Pointer[U8] tag,

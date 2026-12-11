@@ -1,3 +1,82 @@
+## Restrict what a class's `_final` can do with `this`
+
+When the garbage collector runs a class instance's `_final`, the objects that instance's fields refer to may already have been freed, or another actor may still be using them. A `_final` that read such a field could read freed memory or race with that other actor. In a class's `_final`, `this` is now a `tag`, except when the code reads a field of `this` whose type is a primitive (such as `I32`, `Bool`, `None`, or your own `primitive`) or a `Pointer`. A class's `_final` can read such a field directly or through `embed` fields, as in `_inner.fd`, where `_inner` is an `embed` field. A `Pointer[A]` field reads as `Pointer[A] tag`, which you can still test with `is_null()` and pass to an FFI call that takes a `Pointer[A] tag` or a `Pointer[None]`.
+
+The rule covers every class `_final` (named classes, object literals and lambdas named `_final`) and every trait's default `_final`, whichever type inherits it. A `_final` written in an actor or a primitive is unchanged.
+
+Reading any other field is now a compile error in a class's `_final`. That includes a union of primitives such as `(I32 | None)`, a tuple, a field whose type is a type parameter, and a `NullablePointer`. Using an `embed` field as a value, and calling a method that needs more than a `tag` receiver, are also errors. Keep what the cleanup needs in primitive and `Pointer` fields, using a value such as `-1` in place of `None`, and do any other cleanup in a method your code calls, such as `dispose`. An `embed` field's own `_final` runs before the enclosing class's `_final`, so a `Pointer` you read through an `embed` field may already have been released by that field's `_final`.
+
+Before:
+
+```pony
+use @ctx_free[None](ctx: Pointer[_Ctx] box)
+
+primitive _Ctx
+
+class Session
+  let _ctx: Pointer[_Ctx]
+  let _name: String
+
+  new create(ctx: Pointer[_Ctx], name: String) =>
+    _ctx = ctx
+    _name = name
+
+  fun _final() =>
+    if _name.size() > 0 then @ctx_free(_ctx) end
+```
+
+After:
+
+```pony
+use @ctx_free[None](ctx: Pointer[_Ctx] tag)
+
+primitive _Ctx
+
+class Session
+  let _ctx: Pointer[_Ctx]
+  let _name: String
+
+  new create(ctx: Pointer[_Ctx], name: String) =>
+    _ctx = ctx
+    _name = name
+
+  fun _final() =>
+    if not _ctx.is_null() then @ctx_free(_ctx) end
+```
+
+The FFI declaration now takes a `Pointer[_Ctx] tag` instead of a `Pointer[_Ctx] box`, because that is what `_final` reads from `_ctx`, and the `if` condition no longer reads `_name`.
+
+## `File` no longer writes queued data or syncs when it is garbage collected
+
+When a `File` was garbage collected without a call to `dispose`, its `_final` wrote any data queued with `queue` or `queuev` and synced the file if it had been written. Its `_final` now only closes the file, so queued data that was never written is lost and nothing is synced. Call `dispose` when you are done with a `File`. It writes queued data, syncs the file if its path has the `FileSync` capability, and closes it.
+
+Before:
+
+```pony
+use "files"
+
+actor Main
+  new create(env: Env) =>
+    let path = FilePath(FileAuth(env.root), "log.txt")
+    let file = File(path)
+    file.queue("queued line\n")
+```
+
+0.78.2 wrote the queued line when the `File` was garbage collected. Now the line is lost unless the program calls `dispose`, directly or through a `with` block:
+
+```pony
+use "files"
+
+actor Main
+  new create(env: Env) =>
+    let path = FilePath(FileAuth(env.root), "log.txt")
+    let file = File(path)
+    file.queue("queued line\n")
+    file.dispose()
+```
+
+A `FileStream` is unchanged: it writes the data from each `print`, `write`, `printv` and `writev` as the behaviour runs, and when it is garbage collected it still syncs its file before the file is closed.
+
 ## Fix an intersection not being a subtype of a union that contains a supertype of it
 
 The compiler didn't treat an intersection type such as `(Bar val & Qux val)` as a subtype of a union such as `((Bar box & Qux box) | A)`, even though the intersection is a subtype of the union's first member. A method call on a value of type `((Bar val & Qux val) | A)` needs that check, so it failed with "receiver type is not a subtype of target type". The intersection is now a subtype of the union, so this compiles:
@@ -1271,12 +1350,12 @@ actor Pinger
   be ping() => None
 
 trait Foo
-  fun g() => Pinger
+  fun tag g() => Pinger
   fun _final() => g()
 
 class C1 is Foo
   new create() => None
-  fun g() => None
+  fun tag g() => None
 
 class C2 is Foo
   new create() => None
@@ -1378,7 +1457,7 @@ class G[A: Any val]
   fun g(p: Pinger box) =>
     iftype A <: String then p.ping() end
 
-class C
+actor C
   let _p: Quiet = Quiet
   new create() => None
   fun _final() => G[U8].g(_p)
@@ -1457,14 +1536,14 @@ actor Pinger
   be ping() => None
 
 trait Foo
-  fun g() => Pinger
+  fun tag g() => Pinger
   fun _final() =>
     var me = this
     me.g()
 
 class C is Foo
   new create() => None
-  fun g() => None
+  fun tag g() => None
 
 actor Main
   new create(env: Env) =>
@@ -1476,7 +1555,7 @@ After:
 
 ```pony
 trait Foo
-  fun g() => Pinger
+  fun tag g() => Pinger
   fun _final() =>
     this.g()
 ```

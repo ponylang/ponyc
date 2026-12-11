@@ -491,6 +491,8 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
         ast_error_frame(&frame, arg,
           "this might be possible if all fields were already defined");
 
+      final_tag_note(opt, &frame, arg);
+
       // Only explain the 'this->' viewpoint when it is actually the cause: the
       // reified requirement still carries the arrow (so it genuinely depends on
       // the receiver), and the argument would be assignable if capabilities
@@ -667,6 +669,8 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     if(ast_checkflag(ast_type(method_receiver(lhs)), AST_FLAG_INCOMPLETE))
       ast_error_frame(&frame, method_receiver(lhs),
         "this might be possible if all fields were already defined");
+
+    final_tag_note(opt, &frame, method_receiver(lhs));
 
     if(!can_recover && cap_recover && is_subtype(r_type, t_type, NULL, opt))
     {

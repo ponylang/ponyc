@@ -186,6 +186,29 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
           ast_free_unattached(upper);
         }
 
+        // In a class's `_final`, a captured field gets the type, and the
+        // errors, that a read of that field on `this` gets there.
+        if(final_restricts_this(opt))
+        {
+          const char* name = ast_name(ast_child(def));
+
+          if(ast_id(def) == TK_EMBED)
+          {
+            ast_error(opt->check.errors, capture,
+              "in a class's _final, a lambda or object literal can't capture "
+              "the embed field '%s'; capture the field you need from it "
+              "instead, as in {()(x = %s.x) => ...}", name, name);
+            ast_free_unattached(adapted);
+            return NULL;
+          }
+
+          adapted = final_field_read_type(opt, capture, name, ast_type(def),
+            adapted);
+
+          if(adapted == NULL)
+            return NULL;
+        }
+
         ast_t* result = alias(adapted, opt);
 
         if(result != adapted)

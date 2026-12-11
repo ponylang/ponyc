@@ -1,4 +1,5 @@
 #include "ffi.h"
+#include "reference.h"
 #include "literal.h"
 #include "../type/subtype.h"
 #include "../pkg/ifdef.h"
@@ -80,6 +81,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
                       ast_print_type(a_type, opt->strtab));
       ast_error_frame(&frame, param, "parameter type requires %s",
                       ast_print_type(p_type, opt->strtab));
+      final_tag_note(opt, &frame, arg);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
       ast_free_unattached(a_type);

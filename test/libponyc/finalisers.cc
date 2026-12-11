@@ -64,7 +64,7 @@ TEST_F(FinalisersTest, FinalCannotCallBehaviour)
   const char* src =
     "actor Actor\n"
     "  be apply() => None\n"
-    "class Foo\n"
+    "actor Foo\n"
     "  let a: Actor = Actor\n"
     "  fun _final() =>\n"
     "    a()";
@@ -77,7 +77,7 @@ TEST_F(FinalisersTest, FinalCannotCallBehaviourInBranch)
   const char* src =
     "actor Actor\n"
     "  be apply() => None\n"
-    "class Foo\n"
+    "actor Foo\n"
     "  let a: Actor = Actor\n"
     "  fun _final() =>\n"
     "    if true then a() end";
@@ -90,7 +90,7 @@ TEST_F(FinalisersTest, FinalCannotCallBehaviourInTryElseBlock)
   const char* src =
     "actor Actor\n"
     "  be apply() => None\n"
-    "class Foo\n"
+    "actor Foo\n"
     "  let a: Actor = Actor\n"
     "  fun _final() =>\n"
     "    try error else a() end";
@@ -103,7 +103,7 @@ TEST_F(FinalisersTest, FinalCannotCallChainedBehaviour)
   const char* src =
     "actor Actor\n"
     "  be apply() => None\n"
-    "class Foo\n"
+    "actor Foo\n"
     "  let a: Actor = Actor\n"
     "  fun _final() =>\n"
     "    a.>apply()";
@@ -149,9 +149,9 @@ TEST_F(FinalisersTest, FinalCannotCallMethodOnGenericClassThatSends)
     "  new create(h: Holder) => _h = h\n"
     "  fun send_msg() =>\n"
     "    _h.get().ping()\n"
-    "class Foo\n"
+    "actor Foo\n"
     "  let _g: Generic[U32]\n"
-    "  new create(h: Holder) => _g = Generic[U32](h)\n"
+    "  new create(p: Ping) => _g = Generic[U32](Holder(p))\n"
     "  fun _final() =>\n"
     "    _g.send_msg()";
 

@@ -2,7 +2,7 @@
 // can hold any T, so it keeps T's type, and the call through it might send a
 // message. Expects the _final error, with a note naming C.
 trait T
-  fun g(): U32 => 1
+  fun tag g(): U32 => 1
   fun _final() =>
     var me = this
     me.g()

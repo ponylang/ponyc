@@ -3,14 +3,14 @@
 // program to compile and print "ok": the finaliser's dead branch is no error.
 primitive P
 trait Foo[A: Any val]
-  fun mk(): A
+  fun tag mk(): A
   fun _final() =>
     iftype A <: Stringable val then
       let s: String = mk().string()
     end
 class C is Foo[P]
   new create() => None
-  fun mk(): P => P
+  fun tag mk(): P => P
 actor Main
   new create(env: Env) =>
     C

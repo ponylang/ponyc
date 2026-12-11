@@ -2,7 +2,7 @@
 // T's type, like a var would, so me.g() is a call through a trait, which might
 // send a message. Expects the error, reported for C.
 trait T
-  fun g(): U32 => 1
+  fun tag g(): U32 => 1
   fun _final() =>
     let me = this
     me.g()
