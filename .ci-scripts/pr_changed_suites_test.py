@@ -62,8 +62,8 @@ SINGLE_PATH_TABLE = [
     ('lib/CMakePresets.json', (True, False, True, False)),
     ('cmakefoo/build.cmake', (True, False, True, False)),
     ('cmake/notes.md', (False, False, False, False)),
-    # generative, tcp-swarm, udp-swarm and reask-activation .pony source
-    # triggers the ponyc suite (not excluded like the rest of
+    # generative, tcp-swarm, udp-swarm, reask-activation and suspend-drain
+    # .pony source triggers the ponyc suite (not excluded like the rest of
     # test/rt-stress/). Python and rt-systematic stay excluded.
     ('test/rt-stress/generative/main.pony', (True, False, True, False)),
     ('test/rt-stress/generative/orchestrate_normal_test.py', (False, False,
@@ -81,8 +81,10 @@ SINGLE_PATH_TABLE = [
                                                    False)),
     ('test/rt-stress/reask-activation/README.md', (False, False, False,
                                                    False)),
-    ('test/rt-stress/suspend-drain/suspend_drain.pony', (False, False,
-                                                         False, False)),
+    ('test/rt-stress/suspend-drain/suspend_drain.pony', (True, False, True,
+                                                         False)),
+    ('test/rt-stress/suspend-drain/README.md', (False, False, False,
+                                                False)),
     ('test/rt-systematic/order-signature/main.pony', (False, False,
                                                       False, False)),
     # ...but the still-built test/ subdirs (compiled by test-ci-core) stay IN,

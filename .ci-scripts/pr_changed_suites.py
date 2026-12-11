@@ -12,7 +12,7 @@ The rules are the suites' original `paths:` blocks, transcribed as plain
 prefix/suffix/exact tests -- no glob engine -- plus two deliberate departures
 from those blocks. First, `test/rt-stress/` and `test/rt-systematic/` are
 excluded from every suite -- with one exception: the `.pony` source of the
-generative, tcp-swarm, udp-swarm and reask-activation workloads
+generative, tcp-swarm, udp-swarm, reask-activation and suspend-drain workloads
 (`test/rt-stress/<workload>/**/*.pony`) triggers the `ponyc` suite so a compile
 check catches syntax errors, type errors, and stdlib API drift at PR time. The
 `ponyc` suite also runs the short reask-activation check. Other test workloads
@@ -60,7 +60,8 @@ def excluded(path):
             path.startswith('test/rt-stress/generative/')
             or path.startswith('test/rt-stress/tcp-swarm/')
             or path.startswith('test/rt-stress/udp-swarm/')
-            or path.startswith('test/rt-stress/reask-activation/')):
+            or path.startswith('test/rt-stress/reask-activation/')
+            or path.startswith('test/rt-stress/suspend-drain/')):
         return False
     return (path.endswith('.md') or path.endswith('.yml')
             or path.startswith('.dockerfiles/')
