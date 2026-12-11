@@ -4203,3 +4203,7 @@ A program could use that to get an `iso` reference to an object it still held an
 
 A recursive interface whose method rotates the interface's type arguments, such as `fun rot(): I[B, C, D, A]` in `interface I[A, B, C, D]`, was rejected with "recursion through generic typeargs that grow at each level" when the rotation took four steps to repeat. It's now accepted.
 
+## Fix a use-after-free when a Pony program exits
+
+On Linux and Windows, a program could use memory the runtime had already freed as the program exited. On Linux, the runtime could also write 8 bytes to a file descriptor it had closed, which a file or socket could be using by then. This could happen when the runtime's I/O thread woke for another reason, such as a timer or a signal, just as the runtime was stopping it.
+
