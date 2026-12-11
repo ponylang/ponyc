@@ -19,17 +19,19 @@ on:
       - '!.ci-dockerfiles/**'
       - '!.gitignore'
       - '!.markdownlintignore'
-      # Test workloads whose Pony runs only in scheduled workflows
-      # (stress-test-*, ponyc-weekly-checks). The stress harness's Python is
-      # linted by lint-python.yml and tested by test-rt-stress.yml;
-      # rt-systematic has no Python. Excluded here AND in
-      # pr_changed_suites.py, except the stress workloads' .pony source
-      # (re-included below; compiled in the ponyc suite).
+      # Test workloads. Some run in scheduled workflows (stress-test-*,
+      # ponyc-weekly-checks); suspend-drain runs by hand. The stress
+      # harness's Python is linted by lint-python.yml and tested by
+      # test-rt-stress.yml; rt-systematic has no Python. Excluded here AND in
+      # pr_changed_suites.py, except some workloads' .pony source (re-included
+      # below and compiled in the ponyc suite, which also runs
+      # reask-activation).
       - '!test/rt-stress/**'
       - '!test/rt-systematic/**'
       - 'test/rt-stress/generative/**/*.pony'
       - 'test/rt-stress/tcp-swarm/**/*.pony'
       - 'test/rt-stress/udp-swarm/**/*.pony'
+      - 'test/rt-stress/reask-activation/**/*.pony'
       - 'src/libponyc/**'
       - 'tools/lib/ponylang/pony_compiler/**'
       - '.github/workflows/pr.yml'
@@ -145,6 +147,30 @@ jobs:
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b tcp-swarm -o build/debug test/rt-stress/tcp-swarm/
       - name: Compile udp-swarm stress engine
         run: PONYPATH=packages build/debug/ponyc -d ${{ env.PONY_SSL_FLAG }} --pic -b udp-swarm -o build/debug test/rt-stress/udp-swarm/
+      - name: Compile and run reask-activation check
+        timeout-minutes: 5
+        run: |
+          PONYPATH=packages build/debug/ponyc -d --pic -b reask-activation -o build/debug test/rt-stress/reask-activation/
+          # A run can skip its check when the busy actor never settles on
+          # scheduler 0 alone; try again, and fail if no run reaches a verdict.
+          for _ in 1 2 3; do
+            rc=0
+            timeout 60 build/debug/reask-activation > reask-activation.out || rc=$?
+            cat reask-activation.out
+            if [ "$rc" -eq 0 ] && grep -q '^PASSED' reask-activation.out; then
+              exit 0
+            fi
+            if [ "$rc" -eq 0 ] && grep -q '^SKIPPED: one scheduler' reask-activation.out; then
+              echo "::warning::reask-activation needs two scheduler threads; this runner gives one"
+              exit 0
+            fi
+            if [ "$rc" -ne 0 ] || ! grep -q '^SKIPPED' reask-activation.out; then
+              echo "::error::reask-activation failed (exit $rc)"
+              exit 1
+            fi
+          done
+          echo "::error::reask-activation skipped its check on every attempt"
+          exit 1
 
   # Builds the runtime with GCC for 32-bit x86 in an i386 Alpine container; see
   # .ci-scripts/linux32/i386-gcc-build.bash.

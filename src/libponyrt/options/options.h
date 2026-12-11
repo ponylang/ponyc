@@ -75,6 +75,10 @@
   "                   itself to minimize resource consumption (max 1000 ms,\n" \
   "                   min 1 ms).\n" \
   "                   Defaults to 1 ms.\n" \
+  "                   A busy scheduler thread whose wake requests found no\n" \
+  "                   work wakes a suspended thread again at most once per\n" \
+  "                   64 times this value, or sooner after the thread it\n" \
+  "                   woke last finds work.\n" \
   "  --ponycdinterval Run cycle detection every N ms (max 1000 ms, min 10 ms).\n" \
   "                   Defaults to 100 ms.\n" \
   "  --ponygcinitial  Defer garbage collection until an actor is using at\n" \

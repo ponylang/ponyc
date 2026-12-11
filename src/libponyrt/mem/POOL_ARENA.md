@@ -125,7 +125,7 @@ Freed slabs smaller than the immediate-decommit span leave their pages committed
 
 ### Idle return
 
-When a parked scheduler thread's idle-backoff timer (`SCHED_TICK_MAX_NS`) reaches its 500 ms cap, `ponyint_pool_return_idle` runs:
+Each time a parked scheduler thread has paused for a total of `SCHED_TICK_MAX_NS` (500 ms) since it last started looking for work, `ponyint_pool_return_idle` runs:
 
 1. Flush the thread cache, routing each object by ownership.
 2. Deliver all pending chains.

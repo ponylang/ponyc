@@ -62,9 +62,9 @@ SINGLE_PATH_TABLE = [
     ('lib/CMakePresets.json', (True, False, True, False)),
     ('cmakefoo/build.cmake', (True, False, True, False)),
     ('cmake/notes.md', (False, False, False, False)),
-    # generative, tcp-swarm, and udp-swarm .pony source triggers the ponyc
-    # suite (not excluded like the rest of test/rt-stress/). Python and
-    # rt-systematic stay excluded.
+    # generative, tcp-swarm, udp-swarm and reask-activation .pony source
+    # triggers the ponyc suite (not excluded like the rest of
+    # test/rt-stress/). Python and rt-systematic stay excluded.
     ('test/rt-stress/generative/main.pony', (True, False, True, False)),
     ('test/rt-stress/generative/orchestrate_normal_test.py', (False, False,
                                                               False, False)),
@@ -77,6 +77,10 @@ SINGLE_PATH_TABLE = [
     ('test/rt-stress/udp-swarm/udp_swarm.pony', (True, False, True, False)),
     ('test/rt-stress/udp-swarm/orchestrate_udp.py', (False, False,
                                                      False, False)),
+    ('test/rt-stress/reask-activation/main.pony', (True, False, True,
+                                                   False)),
+    ('test/rt-stress/reask-activation/README.md', (False, False, False,
+                                                   False)),
     ('test/rt-stress/suspend-drain/suspend_drain.pony', (False, False,
                                                          False, False)),
     ('test/rt-systematic/order-signature/main.pony', (False, False,

@@ -516,14 +516,16 @@ uint64_t ponyint_cpu_tick()
 #  define PONY_CPU_TICK_BITS 64
 #endif
 
+pony_static_assert(PONY_CPU_TICK_BITS >= PONY_CPU_TICK_BITS_MIN,
+  "PONY_CPU_TICK_BITS_MIN must not exceed any platform's tick width");
+
 // Elapsed ticks between two ponyint_cpu_tick() readings, correct across a
 // single wrap of a `bits`-wide counter. For a 64-bit counter the unsigned
 // subtraction is already correct modulo 2^64, so we return it directly (and
 // avoid the undefined `1 << 64`). For a narrower counter we take the result
 // modulo 2^bits, which recovers the true elapsed value as long as it is
 // smaller than 2^bits. A longer interval reads as its value modulo 2^bits; see
-// ponyint_cpu_tick_diff for the one place that happens and why it stays
-// harmless.
+// ponyint_cpu_tick_diff for when that happens and why it stays harmless.
 uint64_t ponyint_cpu_tick_diff_bits(uint64_t supposedly_earlier,
   uint64_t supposedly_later, uint32_t bits)
 {
@@ -541,13 +543,11 @@ uint64_t ponyint_cpu_tick_diff_bits(uint64_t supposedly_earlier,
 // runtime (the PMU value when user-mode access is enabled, otherwise the
 // nanosecond clock), so we mask at the narrower 38-bit width. Nearly every
 // elapsed value the scheduler compares against a threshold is far below 2^38 in
-// its unit, so the mask returns the true value. The exception is the steal
-// loop, which diffs against a baseline taken on entry and can span an
-// arbitrarily long idle/suspend: when that exceeds the wrap period the value
-// read is the true elapsed modulo the counter width. The worst case is a single
-// transient, self-correcting timing decision (a delayed suspend, never an early
-// one, never a correctness error) -- still far better than the raw subtraction
-// this replaces, which misfired on every wrap.
+// its unit, so the mask returns the true value. A caller that diffs against a
+// baseline older than the wrap period reads the true elapsed modulo the
+// counter width. That value is smaller than the true one, so a threshold
+// check against it passes late, never early, and a check against the next
+// baseline is correct.
 uint64_t ponyint_cpu_tick_diff(uint64_t supposedly_earlier,
   uint64_t supposedly_later)
 {

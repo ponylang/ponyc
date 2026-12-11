@@ -26,11 +26,11 @@
 
 #define PONY_SCHED_BLOCK_THRESHOLD 2000000
 
-/// How long a passive thread pauses between visits: starts fast,
-/// doubles per quiet visit toward the cap, and snaps back to the floor
-/// when a visit consumes a message. The pause is the only wait there
-/// is — nothing wakes a passive thread; mail is read at its next
-/// visit.
+/// How long a passive thread pauses between visits: starts fast on each
+/// entry to passive, doubles per quiet visit toward the cap, and snaps
+/// back to the floor when a visit consumes a message. The pause is the
+/// only wait there is — nothing wakes a passive thread; mail is read at
+/// its next visit.
 #define SCHED_TICK_MIN_NS UINT64_C(10000000)
 #define SCHED_TICK_MAX_NS UINT64_C(500000000)
 
@@ -43,6 +43,7 @@ static uint64_t last_cd_tsc;
 static uint32_t scheduler_count;
 static uint32_t min_scheduler_count;
 static uint64_t scheduler_suspend_threshold;
+static uint64_t reask_interval;
 static scheduler_t* scheduler;
 // pthread_create declares its first (thread) and last (arg) parameters
 // restrict-qualified; they must not alias. The scheduler's tid lives here,
@@ -433,11 +434,8 @@ static bool read_msg(scheduler_t* sched, pony_actor_t* actor,
 
       case SCHED_UNBLOCK:
       {
-        sched->blocked_map[m->i / 64] &= ~(UINT64_C(1) << (m->i % 64));
-
-        // The sender took work in hand, so it is a fresh activation
-        // target again.
-        sched->poked_map[m->i / 64] &= ~(UINT64_C(1) << (m->i % 64));
+        ponyint_sched_note_unblock(sched->blocked_map, sched->poked_map,
+          &sched->reask, (uint32_t)m->i);
 
         if(0 == sched->index)
         {
@@ -814,19 +812,23 @@ static pony_actor_t* passive_wait(scheduler_t* sched)
     // this thread pauses.
     ponyint_pool_suspend_flush();
 
-    // Once the tick has backed off to its cap, this thread has been idle long
-    // enough that holding its freed memory no longer pays: give it up — cached
-    // blocks flushed, foreign ones sent home, own dirty pages
-    // decommitted, the oversized stash unmapped.
-    // Gating on the backoff keeps a thread that briefly parks and resumes
-    // from thrashing decommits; it rewarms its cache and pages when it runs.
-    if(tick_ns >= SCHED_TICK_MAX_NS)
+    // Each time this thread has paused SCHED_TICK_MAX_NS in total since it last
+    // started looking for work, give up its freed memory: cached blocks
+    // flushed, foreign ones sent home, own dirty pages decommitted, the
+    // oversized stash unmapped. Gate on paused time, not on tick_ns: the tick
+    // restarts at its minimum on each entry to passive, so a thread woken often
+    // would never reach the cap.
+    if((sched->idle_ns - sched->idle_returned_ns) >= SCHED_TICK_MAX_NS)
+    {
       ponyint_pool_return_idle();
+      sched->idle_returned_ns = sched->idle_ns;
+    }
 
     if(consumed)
       tick_ns = SCHED_TICK_MIN_NS;
 
     sched_tick_pause(tick_ns);
+    sched->idle_ns += tick_ns;
 
     tick_ns *= 2;
     if(tick_ns > SCHED_TICK_MAX_NS)
@@ -846,11 +848,26 @@ static pony_actor_t* passive_wait(scheduler_t* sched)
 }
 
 /**
+ * The lowest scheduler index that can go passive. A scheduler below it
+ * never goes passive, so steal clears an activation request to it without
+ * acting on it.
+ */
+static uint32_t sched_first_passive_index(void)
+{
+  return min_scheduler_count;
+}
+
+/**
  * Use mpmcqs to allow stealing directly from a victim, without waiting for a
  * response.
  */
 static pony_actor_t* steal(scheduler_t* sched)
 {
+  // Reset here, not on passive exit: a thread that resumes empty-handed
+  // stays in this loop, so its paused time keeps adding up.
+  sched->idle_ns = 0;
+  sched->idle_returned_ns = 0;
+
   bool suspend_eligible = false;
   uint32_t steal_attempts = 0;
   uint64_t tsc = sched_clock();
@@ -962,7 +979,8 @@ static pony_actor_t* steal(scheduler_t* sched)
     // the minimum stays staffed with zero coordination. A passive
     // thread stays counted as blocked the whole time, which is what
     // lets quiescence trigger while threads are passive.
-    if(suspend_eligible && ((uint32_t)sched->index >= min_scheduler_count) &&
+    if(suspend_eligible &&
+      ((uint32_t)sched->index >= sched_first_passive_index()) &&
       ((sched->index > 0) ? sched->blocked :
         ((sched->asio_noisy != 0) &&
           (ponyint_mutemap_size(&sched->mute_mapping) == 0))))
@@ -1062,35 +1080,195 @@ uint64_t ponyint_sched_cpu_used(pony_ctx_t* ctx)
 }
 #endif
 
-/**
- * Ask one blocked scheduler to go active, picked from this thread's
- * own blocked map. A poked bit per target debounces repeat requests
- * until that target's next unblock broadcast arrives. Every targeting
- * mistake is self-correcting: an ACTIVATE landing on an active thread
- * is cleared unread, doubled requests collapse in the target's
- * mailbox, and a thread activated for no reason finds nothing and
- * goes passive again on its own.
- */
-static void sched_maybe_activate(scheduler_t* sched)
+// The bits of word `w` that are candidate indices: at or above `min_index`
+// and not `self`.
+static uint64_t candidate_bits(size_t w, uint32_t self, uint32_t min_index)
 {
-  for(size_t w = 0; w < blocked_map_words(); w++)
+  uint64_t base = (uint64_t)w * 64;
+  uint64_t bits;
+
+  if(base + 64 <= min_index)
+    bits = 0;
+  else if(base >= min_index)
+    bits = ~UINT64_C(0);
+  else
+    bits = ~((UINT64_C(1) << (min_index - base)) - 1);
+
+  if((self / 64) == w)
+    bits &= ~(UINT64_C(1) << (self % 64));
+
+  return bits;
+}
+
+// Word `w` of the blocked map, with scheduler 0 added when `zero` is set.
+static uint64_t blocked_word(const uint64_t* blocked, size_t w, uint64_t zero)
+{
+  return (w == 0) ? (blocked[0] | zero) : blocked[w];
+}
+
+static int32_t pick_unmarked(const uint64_t* blocked,
+  const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
+  uint64_t zero)
+{
+  for(size_t w = 0; w < words; w++)
   {
-    uint64_t candidates = sched->blocked_map[w] & ~sched->poked_map[w];
+    uint64_t c = blocked_word(blocked, w, zero) & ~poked[w] &
+      candidate_bits(w, self, min_index);
 
-    // Broadcasts include the sender, so a thread's own blocked bit can
-    // be stale; never pick self.
-    if(w == ((uint32_t)sched->index / 64))
-      candidates &= ~(UINT64_C(1) << ((uint32_t)sched->index % 64));
-
-    if(candidates == 0)
-      continue;
-
-    uint32_t bit = __pony_ffsll(candidates) - 1;
-
-    sched->poked_map[w] |= (UINT64_C(1) << bit);
-    send_msg(sched->index, (uint32_t)(w * 64) + bit, SCHED_ACTIVATE, 0);
-    return;
+    if(c != 0)
+      return (int32_t)((w * 64) + (size_t)(__pony_ffsll(c) - 1));
   }
+
+  return -1;
+}
+
+static int32_t pick_reask(const uint64_t* blocked,
+  const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
+  uint64_t zero, uint32_t cursor)
+{
+  size_t start = cursor / 64;
+
+  for(size_t pass = 0; pass < 2; pass++)
+  {
+    size_t from = (pass == 0) ? start : 0;
+    size_t to = (pass == 0) ? words : (start + 1);
+
+    for(size_t w = from; (w < to) && (w < words); w++)
+    {
+      uint64_t c = blocked_word(blocked, w, zero) & poked[w] &
+        candidate_bits(w, self, min_index);
+
+      if((pass == 0) && (w == start) && ((cursor % 64) != 0))
+        c &= ~((UINT64_C(1) << (cursor % 64)) - 1);
+
+      if(c != 0)
+        return (int32_t)((w * 64) + (size_t)(__pony_ffsll(c) - 1));
+    }
+  }
+
+  return -1;
+}
+
+int32_t ponyint_sched_pick_activation(const uint64_t* blocked,
+  const uint64_t* poked, size_t words, uint32_t self, uint32_t min_index,
+  bool asio_noisy, bool allow_reask, sched_reask_t* reask, uint64_t interval,
+  uint64_t (*clock)(void))
+{
+  // Scheduler 0 goes passive only while ASIO is noisy, and then without a
+  // SCHED_BLOCK, so it never shows in the blocked map while it can be
+  // passive. While this thread sees ASIO noisy, it is a fallback, asked
+  // only when no blocked thread is a candidate: it never unblocks while
+  // ASIO is noisy, so once asked it stays marked, and as a regular
+  // candidate it would take re-ask turns even while it is active. While
+  // ASIO is quiet, it keeps stealing, so leave it out.
+  uint64_t zero = 0;
+
+  if(min_index == 0)
+  {
+    if(asio_noisy)
+      zero = 1;
+    else
+      min_index = 1;
+  }
+
+  int32_t target = pick_unmarked(blocked, poked, words, self, min_index, 0);
+
+  if((target < 0) && (zero != 0))
+    target = pick_unmarked(blocked, poked, words, self, min_index, zero);
+
+  if(target >= 0)
+  {
+    reask->last_target = target;
+    reask->skip_interval = false;
+    return target;
+  }
+
+  if(!allow_reask)
+    return -1;
+
+  target = pick_reask(blocked, poked, words, self, min_index, 0,
+    reask->cursor);
+
+  if((target < 0) && (zero != 0))
+    target = pick_reask(blocked, poked, words, self, min_index, zero,
+      reask->cursor);
+
+  if(target < 0)
+    return -1;
+
+  uint64_t now = clock();
+
+  if(!reask->skip_interval &&
+    (ponyint_cpu_tick_diff(reask->tsc, now) < interval))
+    return -1;
+
+  reask->tsc = now;
+  reask->cursor = (uint32_t)target + 1;
+  reask->last_target = target;
+  reask->skip_interval = false;
+  return target;
+}
+
+void ponyint_sched_note_unblock(uint64_t* blocked, uint64_t* poked,
+  sched_reask_t* reask, uint32_t from)
+{
+  uint64_t bit = UINT64_C(1) << (from % 64);
+
+  if(((poked[from / 64] & bit) != 0) && ((int32_t)from == reask->last_target))
+    reask->skip_interval = true;
+
+  blocked[from / 64] &= ~bit;
+  poked[from / 64] &= ~bit;
+}
+
+// Suspend-threshold windows between re-asks. A futile ask costs its target
+// one window of stealing and a few short passive visits, so this bounds that
+// cost to about 1/REASK_WINDOWS of a core per asking thread, plus one re-ask
+// each time the scheduler asked last takes work.
+#define REASK_WINDOWS 64
+#define REASK_INTERVAL(threshold) ((threshold) * REASK_WINDOWS)
+
+uint64_t ponyint_sched_reask_interval(uint64_t suspend_threshold)
+{
+  return REASK_INTERVAL(suspend_threshold);
+}
+
+// Converts a suspend threshold in ms to sched_clock units.
+#define SUSPEND_THRESHOLD_TICKS(ms) ((uint64_t)(ms) * 2000000)
+
+pony_static_assert(
+  REASK_INTERVAL(SUSPEND_THRESHOLD_TICKS(SUSPEND_THRESHOLD_MAX)) <
+    (UINT64_C(1) << PONY_CPU_TICK_BITS_MIN),
+  "At the highest suspend threshold, the re-ask interval must stay below "
+  "2^PONY_CPU_TICK_BITS_MIN ticks");
+
+/**
+ * Sends SCHED_ACTIVATE to the scheduler ponyint_sched_pick_activation
+ * picks, if any, and marks it. Every targeting mistake
+ * is self-correcting: an ACTIVATE landing on an active thread is
+ * cleared unread, doubled requests collapse in the target's mailbox,
+ * and a thread activated for no reason finds nothing and goes passive
+ * again on its own.
+ */
+static void sched_maybe_activate(scheduler_t* sched, bool allow_reask)
+{
+  // While no scheduler thread is passive, an ask can't help: an active thread
+  // drops an ACTIVATE unread. Checking the gauge first keeps a pop to one
+  // load while every thread is busy.
+  if(get_active_scheduler_count() >= scheduler_count)
+    return;
+
+  int32_t target = ponyint_sched_pick_activation(sched->blocked_map,
+    sched->poked_map, blocked_map_words(), (uint32_t)sched->index,
+    sched_first_passive_index(), sched->asio_noisy != 0, allow_reask,
+    &sched->reask, reask_interval, sched_clock);
+
+  if(target < 0)
+    return;
+
+  sched->poked_map[(uint32_t)target / 64] |=
+    (UINT64_C(1) << ((uint32_t)target % 64));
+  send_msg(sched->index, (uint32_t)target, SCHED_ACTIVATE, 0);
 }
 
 /**
@@ -1201,12 +1379,11 @@ static void run(scheduler_t* sched)
     // This is to err on the side of caution and activate more threads in case
     // of muted actors rather than potentially not activate enough threads.
     // If there isn't enough work, they'll go passive again.
-    // NOTE: This could result in a pathological case where only one thread
-    // has a muted actor but there is only one overloaded actor. In this case
-    // the extra scheduler threads would keep being activated and then go
-    // passive over and over again.
+    // NOTE: When every muted actor is muted on one overloaded actor, there is
+    // no work to share, so this site asks only unmarked threads. Actors that
+    // unmute go back on a run queue, and the reschedule below can ask again.
     if(ponyint_mutemap_size(&sched->mute_mapping) > 0)
-      sched_maybe_activate(sched);
+      sched_maybe_activate(sched, false);
 
     pony_assert(!ponyint_actor_is_pinned(actor));
 
@@ -1214,7 +1391,10 @@ static void run(scheduler_t* sched)
     bool reschedule = ponyint_actor_run(&sched->ctx, actor);
     sched->ctx.current = NULL;
     SYSTEMATIC_TESTING_YIELD();
-    pony_actor_t* next = pop_global(sched);
+
+    // Hand pinned actors to the pinned actor thread now, so the next actor
+    // is one this thread, or a helper, can run.
+    pony_actor_t* next = forward_pinned(sched, pop_global(sched));
 
     if(reschedule)
     {
@@ -1231,8 +1411,12 @@ static void run(scheduler_t* sched)
         // theory to have another scheduler thread be activated to do work in
         // parallel.
         // Try and activate a passive scheduler thread to help with the load.
-        // If there isn't enough work, they'll go passive again.
-        sched_maybe_activate(sched);
+        // If there isn't enough work, they'll go passive again. Skip the ask
+        // when the next actor is the cycle detector: its run is short, and
+        // this thread then returns to the pushed-back actor, so a second
+        // thread would find nothing to take.
+        if(!ponyint_is_cycle(next))
+          sched_maybe_activate(sched, true);
       }
     } else {
       // We aren't rescheduling, so run the next actor. This may be NULL if our
@@ -1573,7 +1757,9 @@ pony_ctx_t* ponyint_sched_init(uint32_t threads, bool noyield, bool pin,
   // convert to cycles for use with ponyint_cpu_tick()
   // 1 second = 2000000000 cycles (approx.)
   // based on same scale as ponyint_cpu_core_pause() uses
-  scheduler_suspend_threshold = (uint64_t)thread_suspend_threshold * 2000000;
+  scheduler_suspend_threshold =
+    SUSPEND_THRESHOLD_TICKS(thread_suspend_threshold);
+  reask_interval = ponyint_sched_reask_interval(scheduler_suspend_threshold);
 
   scheduler_count = threads;
   min_scheduler_count = min_threads;
@@ -1605,6 +1791,7 @@ pony_ctx_t* ponyint_sched_init(uint32_t threads, bool noyield, bool pin,
     scheduler[i].poked_map =
       (uint64_t*)ponyint_pool_alloc_size(blocked_map_size);
     memset(scheduler[i].poked_map, 0, blocked_map_size);
+    scheduler[i].reask.last_target = -1;
   }
 
   uint32_t tracing_cpu = -1;
