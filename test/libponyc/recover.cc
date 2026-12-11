@@ -1069,3 +1069,203 @@ TEST_F(RecoverTest, CantAutoRecover_CtorParamToComplexTypeWithNonSendableArg)
 
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
+
+// A viewpoint is sendable, or safe to move into an iso, trn or val, only when
+// every capability it can give is. See ponylang/ponyc#7413.
+
+TEST_F(RecoverTest, CantRecover_BoxViewOfAnyTypeParam)
+{
+  // box->A is A box when A is ref, which isn't sendable.
+  const char* src =
+    "class P\n"
+    "  fun box f[A: Any #any](x: box->A): Array[box->A] val =>\n"
+    "    recover val\n"
+    "      let a = Array[box->A]\n"
+    "      a.push(x)\n"
+    "      a\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantRecover_BoxViewOfAliasTypeParam)
+{
+  // box->A is A box when A is ref.
+  const char* src =
+    "class P\n"
+    "  fun box f[A: Any #alias](x: box->A): Array[box->A] val =>\n"
+    "    recover val\n"
+    "      let a = Array[box->A]\n"
+    "      a.push(x)\n"
+    "      a\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantRecover_NestedBoxViewOfAnyTypeParam)
+{
+  // box->box->A is A box when A is ref.
+  const char* src =
+    "class P\n"
+    "  fun box f[A: Any #any](x: box->box->A): Array[box->box->A] val =>\n"
+    "    recover val\n"
+    "      let a = Array[box->box->A]\n"
+    "      a.push(x)\n"
+    "      a\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CanRecover_EphemeralTrnViewOfBoxTypeParam)
+{
+  // (consume foo).x is trn^->A. A's capability is box, and trn^ viewing box
+  // gives val.
+  const char* src =
+    "class Foo[A: Any box]\n"
+    "  var x: A\n"
+    "  new create(x': A) => x = x'\n"
+
+    "primitive P\n"
+    "  fun f[A: Any box](foo: Foo[A] trn) =>\n"
+    "    let y = (consume foo).x\n"
+    "    let z = recover val y end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanRecover_BoxViewOfShareTypeParam)
+{
+  // box->A is A val or A tag when A is val or tag.
+  const char* src =
+    "class P\n"
+    "  fun box f[A: Any #share](x: box->A): Array[box->A] val =>\n"
+    "    recover val\n"
+    "      let a = Array[box->A]\n"
+    "      a.push(x)\n"
+    "      a\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanRecover_ValViewOfAnyTypeParam)
+{
+  // val->A is val or tag whatever A is.
+  const char* src =
+    "class P\n"
+    "  fun box f[A: Any #any](x: val->A): Array[val->A] val =>\n"
+    "    recover val\n"
+    "      let a = Array[val->A]\n"
+    "      a.push(x)\n"
+    "      a\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CantAutoRecover_BoxViewArg)
+{
+  // y is X box when the receiver is ref, so pushing it onto an iso array
+  // doesn't auto-recover.
+  const char* src =
+    "class X\n"
+    "class C\n"
+    "  fun box leak(y: this->X box): Array[X box] iso^ =>\n"
+    "    let a = recover iso Array[X box] end\n"
+    "    a.push(y)\n"
+    "    consume a\n";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_BoxViewOfAnyTypeParamArg)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any](x: box->A): Array[box->A] iso^ =>\n"
+    "    let a = recover iso Array[box->A] end\n"
+    "    a.push(x)\n"
+    "    consume a\n";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_CtorBoxViewOfAnyTypeParamArg)
+{
+  // Holder[A](x) stays ref, because x can be A box.
+  const char* src =
+    "class Holder[A: Any #any]\n"
+    "  let x: box->A\n"
+    "  new create(x': box->A) => x = x'\n"
+
+    "primitive P\n"
+    "  fun f[A: Any #any](x: box->A): Holder[A] val =>\n"
+    "    let h: Holder[A] val = Holder[A](x)\n"
+    "    h\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantRecover_FieldOfBoxReceiverOfAnyTypeParam)
+{
+  // foo.x is Foo[A] box->A, which is A box when A is ref.
+  const char* src =
+    "class Foo[A: Any #any]\n"
+    "  var x: A\n"
+    "  new create(x': A) => x = consume x'\n"
+
+    "primitive P\n"
+    "  fun f[A: Any #any](foo: Foo[A] box): Array[box->A] val =>\n"
+    "    let y = foo.x\n"
+    "    recover val\n"
+    "      let a = Array[box->A]\n"
+    "      a.push(y)\n"
+    "      a\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantWrite_BoxViewIntoIsoField)
+{
+  // y is X box when stash is called on a ref.
+  const char* src =
+    "class X\n"
+    "class Holder\n"
+    "  var f: (X box | None) = None\n"
+    "class C\n"
+    "  fun box stash(y: this->X box, h: Holder iso): Holder iso^ =>\n"
+    "    h.f = y\n"
+    "    consume h\n";
+
+  TEST_ERRORS_1(src, "not safe to write right side to left side");
+}
+
+TEST_F(RecoverTest, CantWrite_BoxViewOfAnyTypeParamIntoIsoField)
+{
+  const char* src =
+    "class Holder[A: Any #any]\n"
+    "  var x: (box->A | None) = None\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Holder[A] iso, y: box->A) =>\n"
+    "    h.x = y\n";
+
+  TEST_ERRORS_1(src, "not safe to write right side to left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_BoxViewOfAnyTypeParamResult)
+{
+  // h.get() is A box when A is ref, an alias into the iso.
+  const char* src =
+    "class Holder[A: Any #any]\n"
+    "  var x: A\n"
+    "  new create(x': A) => x = consume x'\n"
+    "  fun box get(): box->A => x\n"
+    "primitive P\n"
+    "  fun f[A: Any #any](h: Holder[A] iso) =>\n"
+    "    let y = h.get()\n";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}

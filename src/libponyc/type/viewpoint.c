@@ -761,3 +761,127 @@ bool type_contains_thistype(ast_t* ast)
 
   return false;
 }
+
+static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
+  token_id* ephs, int* count)
+{
+  for(int i = 0; i < *count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  if(*count == CAP_SPLIT_MAX)
+    return false;
+
+  caps[*count] = cap;
+  ephs[*count] = eph;
+  (*count)++;
+  return true;
+}
+
+bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count)
+{
+  token_id members[6];
+
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return add_cap_pair(ast_id(type), TK_NONE, caps, ephs, count);
+
+    case TK_THISTYPE:
+    {
+      // `this` is the receiver: ref, val or box, or iso or trn in an iso or
+      // trn method. For any right side, iso->R and trn->R are at least as
+      // safe to move and as sendable as ref->R, so ref stands in for them.
+      int n = cap_set_members(TK_CAP_READ, members);
+
+      for(int i = 0; i < n; i++)
+      {
+        if(!add_cap_pair(members[i], TK_NONE, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      int n = cap_set_members(type_cap(type), members);
+
+      for(int i = 0; i < n; i++)
+      {
+        if(!add_cap_pair(members[i], type_eph(type), caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!viewpoint_possible_caps(child, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = viewpoint_possible_caps(unfolded, caps, ephs, count);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      token_id l_caps[CAP_SPLIT_MAX];
+      token_id l_ephs[CAP_SPLIT_MAX];
+      token_id r_caps[CAP_SPLIT_MAX];
+      token_id r_ephs[CAP_SPLIT_MAX];
+      int l_count = 0;
+      int r_count = 0;
+
+      if(!viewpoint_possible_caps(left, l_caps, l_ephs, &l_count) ||
+        !viewpoint_possible_caps(right, r_caps, r_ephs, &r_count))
+        return false;
+
+      for(int i = 0; i < l_count; i++)
+      {
+        for(int j = 0; j < r_count; j++)
+        {
+          token_id cap = r_caps[j];
+          token_id eph = r_ephs[j];
+
+          if(!cap_view_upper(l_caps[i], l_ephs[i], &cap, &eph) ||
+            !add_cap_pair(cap, eph, caps, ephs, count))
+            return false;
+        }
+      }
+
+      return true;
+    }
+
+    default: {}
+  }
+
+  return false;
+}

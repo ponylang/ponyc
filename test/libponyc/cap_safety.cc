@@ -200,8 +200,7 @@ TEST_F(CapSafetyTest, NoWriteArrow)
 // check catches these cases before safe_field_move runs; these tests verify
 // the compiler rejects the programs regardless of which check fires first.
 //
-// #read: lower(trn, #read) = trn^, but #read includes box and
-// cap_safetomove(trn, box, WRITE) = false.
+// #read includes box, and cap_safetomove(trn, box, WRITE) is false.
 TEST_F(CapSafetyTest, NoAutorecoverTrnWithGenericReadArrowArg)
 {
   const char* src =
@@ -217,7 +216,7 @@ TEST_F(CapSafetyTest, NoAutorecoverTrnWithGenericReadArrowArg)
   TEST_ERROR(src);
 }
 
-// #alias: lower(trn, #alias) = trn^, but #alias includes ref and box.
+// #alias includes ref and box.
 TEST_F(CapSafetyTest, NoAutorecoverTrnWithGenericAliasArrowArg)
 {
   const char* src =
@@ -233,7 +232,7 @@ TEST_F(CapSafetyTest, NoAutorecoverTrnWithGenericAliasArrowArg)
   TEST_ERROR(src);
 }
 
-// #any (default): lower(trn, #any) = iso^, but #any includes ref and box.
+// #any (default) includes ref and box.
 TEST_F(CapSafetyTest, NoAutorecoverTrnWithGenericAnyArrowArg)
 {
   const char* src =

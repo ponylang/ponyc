@@ -23,6 +23,16 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Adds each capability a value of `type` can have, with its ephemerality,
+ * to `caps` and `ephs`, skipping pairs already in them, and updates
+ * `count`. The arrays have room for `CAP_SPLIT_MAX` pairs. Returns false if
+ * the capabilities can't be listed, including when a viewpoint in `type`
+ * can't be read through.
+ */
+bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count);
+
+/**
  * Replace all instances of `this` with some type.
  */
 ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate,
