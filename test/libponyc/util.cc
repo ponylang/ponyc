@@ -312,7 +312,6 @@ void PassTest::SetUp()
   // free to assume an empty cache on entry without remembering to
   // call subtype_cache_clear themselves.
   subtype_cache_clear();
-  subtype_reset_isect_depth();
   pass_opt_init(&opt);
   opt.argv0 = test_argv0;
   codegen_pass_init(&opt);

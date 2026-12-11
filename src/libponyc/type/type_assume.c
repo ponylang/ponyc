@@ -5,6 +5,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <limits.h>
+#include <string.h>
 
 
 // One entry on the assumption stack. The stored ASTs are raw pointers
@@ -35,16 +36,96 @@ typedef struct
 
 static __pony_thread_local assume_stack_t assume_stacks[TYPE_ASSUME_OP_COUNT];
 
-// Per-op pairs proven during the current top-level check. Unlike the stack,
-// these entries own copies of their ASTs.
+// Per-op pairs proven, and pairs refuted, during the current top-level check.
+// Unlike the stack, these entries own copies of their ASTs.
 static __pony_thread_local assume_stack_t proven_stacks[TYPE_ASSUME_OP_COUNT];
+static __pony_thread_local assume_stack_t refuted_stacks[TYPE_ASSUME_OP_COUNT];
+
+
+// Whether each member of the union or intersection `a` is the same as some
+// member of `b`, and each member of `b` the same as some member of `a`. A
+// member of `a` is compared with the member of `b` at the same position
+// first, and only the members of `b` that no member of `a` matched are
+// looked for in `a`, so two unions with their members in the same order are
+// compared once each, however deeply they nest.
+static bool members_same(ast_t* a, ast_t* b, bool caps)
+{
+  size_t b_count = ast_childcount(b);
+  bool local[32];
+  size_t size = b_count * sizeof(bool);
+  bool* matched = (b_count <= 32) ? local :
+    (bool*)ponyint_pool_alloc_size(size);
+  memset(matched, 0, size);
+
+  bool ok = true;
+  ast_t* b_at = ast_child(b);
+  size_t at = 0;
+
+  for(ast_t* a_child = ast_child(a);
+    ok && (a_child != NULL);
+    a_child = ast_sibling(a_child))
+  {
+    bool found = (b_at != NULL) && type_assume_same(a_child, b_at, caps);
+
+    if(found)
+      matched[at] = true;
+
+    size_t index = 0;
+
+    for(ast_t* b_child = ast_child(b);
+      !found && (b_child != NULL);
+      b_child = ast_sibling(b_child), index++)
+    {
+      if((b_child != b_at) && type_assume_same(a_child, b_child, caps))
+      {
+        found = true;
+        matched[index] = true;
+      }
+    }
+
+    ok = found;
+
+    if(b_at != NULL)
+    {
+      b_at = ast_sibling(b_at);
+      at++;
+    }
+  }
+
+  size_t index = 0;
+
+  for(ast_t* b_child = ast_child(b);
+    ok && (b_child != NULL);
+    b_child = ast_sibling(b_child), index++)
+  {
+    if(matched[index])
+      continue;
+
+    bool found = false;
+
+    for(ast_t* a_child = ast_child(a);
+      !found && (a_child != NULL);
+      a_child = ast_sibling(a_child))
+    {
+      found = type_assume_same(b_child, a_child, caps);
+    }
+
+    ok = found;
+  }
+
+  if(matched != local)
+    ponyint_pool_free_size(size, matched);
+
+  return ok;
+}
 
 
 // The capability comparison follows the subtype cache's fingerprint
 // (subtype_cache.c, fingerprint_node): if the two differ, a cycle can close on
 // an assumption whose answer differs from the query's. Without `caps`, a type
 // parameter's recorded changes still count, so the types that match one
-// query that way are finitely many: type_assume_drift_count relies on that.
+// query that way are finitely many, up to repeated union and intersection
+// members: type_assume_drift_count relies on that.
 // Structural comparison never re-enters the subtype machinery, as semantic
 // equivalence (is_eqtype) would on every type argument.
 bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
@@ -107,6 +188,11 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+      // The order of a union's or an intersection's members doesn't change
+      // the type, so each member of one has to be the same as some member
+      // of the other.
+      return members_same(query, stored, caps);
+
     case TK_TUPLETYPE:
     case TK_TYPEARGS:
     {
@@ -200,7 +286,8 @@ static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
 
 
 int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
-  int tag, type_assume_implies_t implies, int* rests_on)
+  int tag, type_assume_implies_t implies, bool use_refuted, int refute_tag,
+  int* rests_on)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   pony_assert(a != NULL);
@@ -227,8 +314,47 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
     }
   }
 
+  if(use_refuted)
+  {
+    assume_stack_t* refuted = &refuted_stacks[op];
+    for(size_t i = 0; i < refuted->len; i++)
+    {
+      if(entry_answers(&refuted->entries[i], a, b, refute_tag, NULL))
+        return TYPE_ASSUME_REFUTED;
+    }
+  }
+
   push_entry(stack, a, b, tag, 0);
   return -1;
+}
+
+
+void type_assume_leave_refuted(type_assume_op_t op, int refute_tag)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  assume_stack_t* stack = &assume_stacks[op];
+  pony_assert(stack->len > 0);
+
+  stack->len--;
+  assume_entry_t* entry = &stack->entries[stack->len];
+  push_entry(&refuted_stacks[op], ast_dup(entry->a),
+    (entry->b != NULL) ? ast_dup(entry->b) : NULL, refute_tag, 0);
+}
+
+
+void type_assume_check_reset(type_assume_op_t op)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  type_assume_proven_rollback(op, 0);
+
+  assume_stack_t* refuted = &refuted_stacks[op];
+
+  while(refuted->len > 0)
+  {
+    refuted->len--;
+    ast_free_unattached(refuted->entries[refuted->len].a);
+    ast_free_unattached(refuted->entries[refuted->len].b);
+  }
 }
 
 
@@ -286,7 +412,7 @@ void type_assume_proven_rollback(type_assume_op_t op, size_t mark)
 
 bool type_assume_enter(type_assume_op_t op, ast_t* a, ast_t* b)
 {
-  return type_assume_enter_tagged(op, a, b, 0, NULL, NULL) == -1;
+  return type_assume_enter_tagged(op, a, b, 0, NULL, false, 0, NULL) == -1;
 }
 
 
@@ -311,19 +437,37 @@ size_t type_assume_depth(type_assume_op_t op)
 }
 
 
+// Whether two types have the same definitions: for a type reference, the
+// same definition. All intersections count as having the same definitions:
+// type arguments substituted into an intersection's members can change which
+// definitions it refers to, so a chain of intersection checks could reach a
+// new set of definitions at every step. Each intersection check is against
+// an interface, whose definition the caller compares.
+static bool same_definitions(ast_t* a, ast_t* b)
+{
+  if((a == NULL) || (b == NULL) || (ast_id(a) != ast_id(b)))
+    return false;
+
+  if(ast_id(a) == TK_ISECTTYPE)
+    return true;
+
+  return (ast_data(a) != NULL) && (ast_data(a) == ast_data(b));
+}
+
+
 size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
-  pony_assert((a != NULL) && (ast_data(a) != NULL));
-  pony_assert((b != NULL) && (ast_data(b) != NULL));
+  pony_assert((a != NULL) && (b != NULL) && (ast_data(b) != NULL));
 
   assume_stack_t* stack = &assume_stacks[op];
   size_t count = 0;
+
   for(size_t i = 0; i < stack->len; i++)
   {
     assume_entry_t* entry = &stack->entries[i];
 
-    if((ast_data(entry->a) != ast_data(a)) || (entry->b == NULL) ||
+    if((entry->b == NULL) || !same_definitions(a, entry->a) ||
       (ast_data(entry->b) != ast_data(b)))
       continue;
 

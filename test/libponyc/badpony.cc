@@ -2940,6 +2940,23 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
        "headroom for Windows MSVC CI runners.)";
 }
 
+// Whether some frame of some error has `text` in its message.
+static bool error_frame_has(pass_opt_t* opt, const char* text)
+{
+  for(errormsg_t* e = errors_get_first(opt->check.errors); e != NULL;
+    e = e->next)
+  {
+    for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
+    {
+      if(strstr(ef->msg, text) != NULL)
+        return true;
+    }
+  }
+
+  return false;
+}
+
+
 TEST_F(BadPonyTest, RecursiveGenericInterfaceEmitsGuardDiagnostic)
 {
   // Companion to RecursiveGenericInterfaceDoesNotHang: when the
@@ -2965,20 +2982,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceEmitsGuardDiagnostic)
   // matters is that somewhere in the error tree the guard's message
   // is visible. If the text below is refactored in subtype.c, update
   // this match too; the two are deliberately coupled.
-  bool found_guard_frame = false;
-  for(errormsg_t* e = errors_get_first(opt.check.errors);
-    (e != NULL) && !found_guard_frame; e = e->next)
-  {
-    for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
-    {
-      if(strstr(ef->msg, "recursion-divergence guard") != NULL)
-      {
-        found_guard_frame = true;
-        break;
-      }
-    }
-  }
-  ASSERT_TRUE(found_guard_frame)
+  ASSERT_TRUE(error_frame_has(&opt, "recursion-divergence guard"))
     << "Expected the divergence guard diagnostic frame to be present in "
     << "the error output, but it was not found. The guard in "
     << "is_x_sub_x (src/libponyc/type/subtype.c) must call "
@@ -6530,4 +6534,452 @@ TEST_F(BadPonyTest, RecursiveInterfaceCacheDropsAnswerRestingOnTopAndFailedCheck
     "    let x: (J0 | None) = D0";
 
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(BadPonyTest, IntersectionInterfaceChecksDeepInChainCompile)
+{
+  // A chain of nine checks from C0 <: J0 reaches (A & D) <: I, which checks
+  // (E & F) <: L and (P1 & P2) <: K. A check of an intersection against an
+  // interface deep in the chain gives the same answer as near its start.
+  const char* src =
+    "interface I\n"
+    "  fun r(): L\n"
+    "  fun q(): K\n"
+    "trait A\n"
+    "  fun r(): (E & F)\n"
+    "  fun q(): (P1 & P2)\n"
+    "trait D\n"
+    "  fun r(): Z\n"
+    "interface L\n"
+    "  fun l(): L\n"
+    "  fun e()\n"
+    "  fun q(): K\n"
+    "trait E\n"
+    "  fun l(): (E & F)\n"
+    "  fun q(): (P1 & P2)\n"
+    "trait F\n"
+    "  fun e()\n"
+    "class Z\n"
+    "  fun l(): Z => Z\n"
+    "  fun e() => None\n"
+    "  fun q(): Y => Y\n"
+    "interface K\n"
+    "  fun k()\n"
+    "  fun m()\n"
+    "trait P1\n"
+    "  fun k()\n"
+    "trait P2\n"
+    "  fun m()\n"
+    "class Y is (P1 & P2)\n"
+    "  fun k() => None\n"
+    "  fun m() => None\n"
+    "interface J0\n"
+    "  fun g(): J1\n"
+    "trait C0\n"
+    "  fun g(): C1\n"
+    "interface J1\n"
+    "  fun g(): J2\n"
+    "trait C1\n"
+    "  fun g(): C2\n"
+    "interface J2\n"
+    "  fun g(): J3\n"
+    "trait C2\n"
+    "  fun g(): C3\n"
+    "interface J3\n"
+    "  fun g(): J4\n"
+    "trait C3\n"
+    "  fun g(): C4\n"
+    "interface J4\n"
+    "  fun g(): J5\n"
+    "trait C4\n"
+    "  fun g(): C5\n"
+    "interface J5\n"
+    "  fun g(): J6\n"
+    "trait C5\n"
+    "  fun g(): C6\n"
+    "interface J6\n"
+    "  fun g(): J7\n"
+    "trait C6\n"
+    "  fun g(): C7\n"
+    "interface J7\n"
+    "  fun g(): J8\n"
+    "trait C7\n"
+    "  fun g(): C8\n"
+    "interface J8\n"
+    "  fun g(): I\n"
+    "trait C8\n"
+    "  fun g(): (A & D)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun x(c: C0): J0 => c";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, IntersectionWithArrowMemberMeetsConstraint)
+{
+  // Under a constraint check, the aggregate check gives the arrow member no
+  // methods, but X->Y alone has I's f, so the intersection meets T's
+  // constraint.
+  const char* src =
+    "interface box I\n"
+    "  fun f(): None\n"
+    "class A\n"
+    "  fun f(): None => None\n"
+    "trait box B\n"
+    "  fun g(): None\n"
+    "class Foo[T: I #read]\n"
+    "class D[X: Any box, Y: A box]\n"
+    "  fun h(): Foo[(X->Y & B)] => Foo[(X->Y & B)]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, RefutedConstraintCheckDoesNotAnswerSubtypeCheck)
+{
+  // Checking D <: O compares f's results, C <: (I1 | I2). Trying C <: I1
+  // checks m's constraints, which fails A ref <: J box as a constraint. Then
+  // C <: I2 checks b's results, A ref <: J box as a subtype, which holds.
+  const char* src =
+    "interface J\n"
+    "  fun g(): None\n"
+    "class A\n"
+    "  fun g(): None => None\n"
+    "interface I1\n"
+    "  fun m[T: A ref](): None\n"
+    "interface I2\n"
+    "  fun b(): J box\n"
+    "class C\n"
+    "  fun m[T: J box](): None => None\n"
+    "  fun b(): A ref => A\n"
+    "interface O\n"
+    "  fun f(): (I1 | I2)\n"
+    "class D\n"
+    "  fun f(): C => C\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun z(x: D): O => x";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, ProvenSubtypeCheckDoesNotAnswerConstraintCheck)
+{
+  // Checking D against O compares f's results, C <: (I2 & I1). C <: I2
+  // proves A ref <: J box as a subtype, through b. C <: I1 then checks m's
+  // constraints, which needs A ref <: J box as a constraint, and that fails.
+  const char* src =
+    "interface J\n"
+    "  fun g(): None\n"
+    "class A\n"
+    "  fun g(): None => None\n"
+    "interface I1\n"
+    "  fun m[T: A ref](): None\n"
+    "interface I2\n"
+    "  fun b(): J box\n"
+    "class C\n"
+    "  fun m[T: J box](): None => None\n"
+    "  fun b(): A ref => A\n"
+    "interface O\n"
+    "  fun f(): (I2 & I1)\n"
+    "class D\n"
+    "  fun f(): C => C\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun z(x: D): O => x";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+
+TEST_F(BadPonyTest, IntersectionWithOtherMemberProvidingMethodCompiles)
+{
+  // A's ref and W's val don't agree, so the aggregate check uses A alone,
+  // which lacks f. W provides f, so the per-member rule still runs.
+  const char* src =
+    "interface I\n"
+    "  fun f(): None\n"
+    "trait val V\n"
+    "  fun f(): None\n"
+    "type W is V val\n"
+    "trait A\n"
+    "  fun g(): None\n"
+    "class Foo[T: I box]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Foo[(A & W)]";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, IntersectionWithTypeParameterProvidingMethodCompiles)
+{
+  // As IntersectionWithOtherMemberProvidingMethodCompiles, with a type
+  // parameter in place of the alias.
+  const char* src =
+    "interface I\n"
+    "  fun f(): None\n"
+    "trait val V\n"
+    "  fun f(): None\n"
+    "trait A\n"
+    "  fun g(): None\n"
+    "class Foo[T: I box]\n"
+    "class D[X: V val]\n"
+    "  fun z(): Foo[(A & X)] => Foo[(A & X)]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, IntersectionWithArrowsInUnionMeetsConstraint)
+{
+  // Under a constraint check, the aggregate check can't look through the
+  // arrows in the union, so it leaves the per-member rule to decide.
+  const char* src =
+    "interface box I\n"
+    "  fun f(): None\n"
+    "class A\n"
+    "  fun f(): None => None\n"
+    "class A2\n"
+    "  fun f(): None => None\n"
+    "trait box B\n"
+    "  fun g(): None\n"
+    "class Foo[T: I #read]\n"
+    "class D[X: Any box, Y: A box, Z: A2 box]\n"
+    "  fun h(): Foo[(B & (X->Y | X->Z))] => Foo[(B & (X->Y | X->Z))]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, IntersectionWithAliasOfArrowUnionMeetsConstraint)
+{
+  // Under a constraint check, the aggregate check can't look through the
+  // arrow in U's body, so it leaves the per-member rule to decide.
+  const char* src =
+    "interface box I\n"
+    "  fun f(): None\n"
+    "class A\n"
+    "  fun f(): None => None\n"
+    "trait box B\n"
+    "  fun g(): None\n"
+    "type U[X: Any box, Y: A box] is (X->Y | A box)\n"
+    "class D[X: Any box, Y: A box]\n"
+    "  fun m[T: I box]() => None\n"
+    "  fun h() => m[(B & U[X, Y])]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, IntersectionRotatingThroughFourOrdersCompiles)
+{
+  // The function body's type is ephemeral, so the rotation can't close on
+  // the first check. It closes on a later one.
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "primitive P4\n"
+    "interface I[T1, T2, T3, T4]\n"
+    "  fun f(): I[T2, T3, T4, T1]\n"
+    "  fun o()\n"
+    "trait A[T1, T2, T3, T4]\n"
+    "  fun f(): (A[T2, T3, T4, T1] & B)\n"
+    "  fun o()\n"
+    "trait B\n"
+    "  fun z()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun x(ab: (A[P1, P2, P3, P4] & B)):\n"
+    "    I[P1, P2, P3, P4] => ab";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, SubtypeErrorReportsEveryMissingMethod)
+{
+  const char* src =
+    "interface I\n"
+    "  fun f(): None\n"
+    "  fun g(): None\n"
+    "class C\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun x(c: C): I => c";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  ASSERT_TRUE(error_frame_has(&opt, "it has no method 'f'"));
+  ASSERT_TRUE(error_frame_has(&opt, "it has no method 'g'"));
+}
+
+
+TEST_F(BadPonyTest, SubtypeErrorThroughAliasReportsEveryMissingMethod)
+{
+  // The check against the alias comes first, so the comparison of C's
+  // methods with I's is the first one, though it isn't the first check.
+  const char* src =
+    "interface I\n"
+    "  fun f(): None\n"
+    "  fun g(): None\n"
+    "type AI is (I | I)\n"
+    "class C\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun x(c: C): AI => c";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  ASSERT_TRUE(error_frame_has(&opt, "it has no method 'f'"));
+  ASSERT_TRUE(error_frame_has(&opt, "it has no method 'g'"));
+}
+
+
+TEST_F(BadPonyTest, FailingIntersectionChainReportsInBoundedTime)
+{
+  // As SubTypeTest.IsSubTypeIntersectFailingChainEndsInBoundedTime, through
+  // a compile, so the check also runs with errors reported.
+  std::string src;
+  const int k_max = 12;
+
+  for(int k = 0; k < k_max; k++)
+  {
+    std::string n = std::to_string(k);
+    std::string next = std::to_string(k + 1);
+    std::string ret = "(S" + next + " & T" + next + ")";
+    src += "interface J" + n + "\n  fun f(): J" + next + "\n";
+    src += "trait S" + n + "\n  fun f(): " + ret + "\n";
+    src += "trait T" + n + "\n  fun f(): " + ret + "\n";
+  }
+
+  std::string last = std::to_string(k_max);
+  src += "interface J" + last + "\n  fun g(): J0\n  fun z()\n";
+  src += "trait S" + last + "\n  fun g(): (S0 & T0)\n";
+  src += "trait T" + last + "\n  fun g(): (S0 & T0)\n";
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun x(st: (S0 & T0)): J0 => st";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  auto start = std::chrono::steady_clock::now();
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, compile_duration_limit(15))
+    << "compiling took " << seconds << "s";
+}
+
+
+TEST_F(BadPonyTest, SubtypeErrorReportsNestedReasonForEachMethod)
+{
+  // Both of C's methods need D <: J, which fails because E lacks k. The
+  // second method's check fails the same way, and the error reports why for
+  // each method.
+  const char* src =
+    "interface K\n"
+    "  fun k(): None\n"
+    "interface J\n"
+    "  fun j(): K\n"
+    "class E\n"
+    "class D\n"
+    "  fun j(): E => E\n"
+    "interface I\n"
+    "  fun a(): J\n"
+    "  fun b(): J\n"
+    "class C\n"
+    "  fun a(): D => D\n"
+    "  fun b(): D => D\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun x(c: C): I => c";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  size_t count = 0;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
+    {
+      if(strstr(ef->msg, "it has no method 'k'") != NULL)
+        count++;
+    }
+  }
+
+  ASSERT_EQ(2u, count);
+}
+
+
+// A type of `depth` levels, each a class of its own applied to a union of
+// `width` primitives and the next level, with None at the bottom.
+static std::string nested_union_src(int depth, int width)
+{
+  std::string src;
+
+  for(int j = 0; j < width; j++)
+    src += "primitive P" + std::to_string(j) + "\n";
+
+  for(int k = 0; k < depth; k++)
+  {
+    src += "class B" + std::to_string(k) + "[A]\n"
+      "  new create() => None\n";
+  }
+
+  std::string type = "None";
+
+  for(int k = 0; k < depth; k++)
+  {
+    std::string members;
+
+    for(int j = 0; j < width; j++)
+      members += "P" + std::to_string(j) + " | ";
+
+    std::string name = "B" + std::to_string(k);
+    type = name + "[(" + members + type + ")]";
+  }
+
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: " + type + " = " + type + "\n"
+    "    a";
+
+  return src;
+}
+
+
+TEST_F(BadPonyTest, NestedUnionsOfDifferentClassesCompileInBoundedTime)
+{
+  // The type checks are what is timed, so the compile stops after them.
+  std::string src = nested_union_src(24, 3);
+
+  auto start = std::chrono::steady_clock::now();
+  DO(test_compile(src.c_str(), "expr"));
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, compile_duration_limit(15))
+    << "compiling took " << seconds << "s";
 }
