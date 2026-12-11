@@ -163,10 +163,10 @@ static void scratch_append_u8(uint8_t v)
 //     are required because is_x_sub_x's answer depends on them — two
 //     queries that differ only by cap can have different answers
 //     (is_typeparam_sub_typeparam routes through is_sub_cap_and_eph;
-//     typealias_unfold applies cap to the unfolded body). Diverges
-//     intentionally from is_assumption_match (type_assume.c), which
-//     stores cycle-detection assumptions rather than answers; see its
-//     docstring for the soundness rationale.
+//     typealias_unfold applies cap to the unfolded body). The
+//     assumption stack compares capabilities the same way (type_assume.c,
+//     type_assume_same), so a cycle closes only on an assumption that
+//     answers the query; keep the two in step.
 //   - Compound nodes (UNION/ISECT/TUPLE): append child count, recurse
 //     into each child. The count makes (A, B) and (A, B, C) hash
 //     differently without a sentinel byte.

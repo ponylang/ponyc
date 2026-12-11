@@ -2899,7 +2899,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
   // with strictly larger type arguments hangs the structural subtype
   // check: each level has the same def pointer (Iter) but drifting
   // typeargs (Iter[A], Iter[(B, A)], Iter[(B, (B, A))], ...). The
-  // structural cycle-detection in is_assumption_match
+  // structural cycle-detection in type_assume_same
   // (src/libponyc/type/type_assume.c) requires exact structural
   // equality of typeargs and never matches drifting chains.
   //
@@ -6361,4 +6361,173 @@ TEST_F(BadPonyTest, DestructureUnionWithIntersectionMember)
   TEST_ERRORS_1(src,
     "can't destructure an intersection using assignment, use pattern matching "
     "instead");
+}
+
+
+TEST_F(BadPonyTest, RecursiveInterfaceConstraintChecksMethodCapability)
+{
+  // The constraint check of C ref against I ref compares f's results, C ref
+  // <: I iso^, while C ref <: I ref is assumed for the constraint check.
+  const char* src =
+    "interface I\n"
+    "  fun ref f(): I iso^\n"
+    "class C\n"
+    "  fun ref f(): C ref => this\n"
+    "class Box[A: I ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Box[C ref]";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(BadPonyTest, RecursiveInterfaceCacheDropsAnswerRestingOnFailedCheck)
+{
+  // The J and D chain puts the check of CR <: IR deep enough for the subtype
+  // cache. Checking one's result tries CM <: IM, and inside it CX <: IX holds
+  // while CM <: IM is assumed. CM <: IM fails on z, and IZ lets one's result
+  // check succeed anyway. Then two's result checks CX <: IX again, and it
+  // must fail: it rests on CM <: IM.
+  const char* src =
+    "interface IZ\n"
+    "  fun zz(): None\n"
+    "interface IM\n"
+    "  fun a(): IA\n"
+    "  fun b(): IX\n"
+    "  fun z(): U8\n"
+    "interface IA\n"
+    "  fun p(): IP\n"
+    "  fun m(): IM\n"
+    "interface IP\n"
+    "  fun back(): IA\n"
+    "interface IX\n"
+    "  fun p(): IP\n"
+    "class CM\n"
+    "  fun a(): CA => CA\n"
+    "  fun b(): CX => CX\n"
+    "  fun z(): String => \"not a U8\"\n"
+    "  fun zz(): None => None\n"
+    "class CA\n"
+    "  fun p(): CP => CP\n"
+    "  fun m(): CM => CM\n"
+    "class CP\n"
+    "  fun back(): CA => CA\n"
+    "class CX\n"
+    "  fun p(): CP => CP\n"
+    "interface IR\n"
+    "  fun one(): (IM | IZ)\n"
+    "  fun two(): IX\n"
+    "class CR\n"
+    "  fun one(): CM => CM\n"
+    "  fun two(): CX => CX\n"
+    "interface J0\n"
+    "  fun n(): J1\n"
+    "interface J1\n"
+    "  fun n(): J2\n"
+    "interface J2\n"
+    "  fun n(): J3\n"
+    "interface J3\n"
+    "  fun n(): J4\n"
+    "interface J4\n"
+    "  fun n(): J5\n"
+    "interface J5\n"
+    "  fun n(): J6\n"
+    "interface J6\n"
+    "  fun n(): IR\n"
+    "class D0\n"
+    "  fun n(): D1 => D1\n"
+    "class D1\n"
+    "  fun n(): D2 => D2\n"
+    "class D2\n"
+    "  fun n(): D3 => D3\n"
+    "class D3\n"
+    "  fun n(): D4 => D4\n"
+    "class D4\n"
+    "  fun n(): D5 => D5\n"
+    "class D5\n"
+    "  fun n(): D6 => D6\n"
+    "class D6\n"
+    "  fun n(): CR => CR\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (J0 | None) = D0";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(BadPonyTest, RecursiveInterfaceCacheDropsAnswerRestingOnTopAndFailedCheck)
+{
+  // As RecursiveInterfaceCacheDropsAnswerRestingOnFailedCheck, but CX's top
+  // leads back to the top-level check, so CX <: IX rests on it as well as on
+  // CM <: IM.
+  const char* src =
+    "interface IZ\n"
+    "  fun zz(): None\n"
+    "interface IM\n"
+    "  fun a(): IA\n"
+    "  fun b(): IX\n"
+    "  fun z(): U8\n"
+    "interface IA\n"
+    "  fun p(): IP\n"
+    "  fun m(): IM\n"
+    "interface IP\n"
+    "  fun back(): IA\n"
+    "interface IX\n"
+    "  fun p(): IP\n"
+    "  fun top(): J0\n"
+    "class CM\n"
+    "  fun a(): CA => CA\n"
+    "  fun b(): CX => CX\n"
+    "  fun z(): String => \"not a U8\"\n"
+    "  fun zz(): None => None\n"
+    "class CA\n"
+    "  fun p(): CP => CP\n"
+    "  fun m(): CM => CM\n"
+    "class CP\n"
+    "  fun back(): CA => CA\n"
+    "class CX\n"
+    "  fun p(): CP => CP\n"
+    "  fun top(): D0 => D0\n"
+    "interface IR\n"
+    "  fun one(): (IM | IZ)\n"
+    "  fun two(): IX\n"
+    "class CR\n"
+    "  fun one(): CM => CM\n"
+    "  fun two(): CX => CX\n"
+    "interface J0\n"
+    "  fun n(): J1\n"
+    "interface J1\n"
+    "  fun n(): J2\n"
+    "interface J2\n"
+    "  fun n(): J3\n"
+    "interface J3\n"
+    "  fun n(): J4\n"
+    "interface J4\n"
+    "  fun n(): J5\n"
+    "interface J5\n"
+    "  fun n(): J6\n"
+    "interface J6\n"
+    "  fun n(): IR\n"
+    "class D0\n"
+    "  fun n(): D1 => D1\n"
+    "class D1\n"
+    "  fun n(): D2 => D2\n"
+    "class D2\n"
+    "  fun n(): D3 => D3\n"
+    "class D3\n"
+    "  fun n(): D4 => D4\n"
+    "class D4\n"
+    "  fun n(): D5 => D5\n"
+    "class D5\n"
+    "  fun n(): D6 => D6\n"
+    "class D6\n"
+    "  fun n(): CR => CR\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (J0 | None) = D0";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }

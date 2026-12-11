@@ -203,9 +203,8 @@ TEST_F(SubtypeCacheTest, StructurallyDifferentDoesNotHit)
 TEST_F(SubtypeCacheTest, CapDifferenceDistinguishes)
 {
   // Locks in that cap is part of the fingerprint (eph is locked in
-  // separately by EphDistinguishes). is_assumption_match omits both
-  // cap and eph (cycle equality is weaker than answer equality), but
-  // the cache stores answers and must distinguish them.
+  // separately by EphDistinguishes). Two queries that differ only in
+  // cap can have different answers, so the cache must distinguish them.
   TEST_COMPILE(TEST_SRC);
 
   ast_t* t_ref = type_of("t_ref");
