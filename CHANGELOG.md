@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `this->` in a type argument letting a `val` object hand out mutable data ([PR #7526](https://github.com/ponylang/ponyc/pull/7526))
 - Fix an intersection not being a subtype of a union that contains a supertype of it ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))
 - Fix unsound types after an `iftype` ([PR #7329](https://github.com/ponylang/ponyc/pull/7329))
 - Speed up scheduling actors ([PR #7225](https://github.com/ponylang/ponyc/pull/7225))
@@ -258,6 +259,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Change `Generators.shuffled_iter` to return `Generator[Iterator[box->T!]]` ([PR #7526](https://github.com/ponylang/ponyc/pull/7526))
 - A match on an intersection-typed value can now be exhaustive ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))
 - Some programs that rely on an `iftype` condition after the `iftype` no longer compile or behave differently ([PR #7329](https://github.com/ponylang/ponyc/pull/7329))
 - `--features=-cx16` now turns cx16 off on x86-64 ([PR #7225](https://github.com/ponylang/ponyc/pull/7225))

@@ -1,3 +1,63 @@
+## Fix `this->` in a type argument letting a `val` object hand out mutable data
+
+A `this->` viewpoint binds to the receiver of the method where you write it. When `ponyc` checked a class or an intersection against an interface, it gave a `this` in a type argument the same capability as the `this` in the methods it compared. It did not check the cases where the two receivers have different capabilities. Because of this, the program below compiled and changed a `val` object:
+
+```pony
+interface I[R]
+  fun box get(): R
+
+class S
+  var s: String ref
+  new create(s': String ref) => s = s'
+  fun box get(): this->String ref => s
+
+class C
+  fun box exploit(sb: S box): this->String ref =>
+    let i: I[this->String ref] box = sb
+    i.get()
+
+actor Main
+  new create(env: Env) =>
+    let sv: S val = recover val S(String.>append("hello")) end
+    let r: String ref = C.exploit(sv)
+    r.append(" mutated")
+    env.out.print(sv.get())
+```
+
+When `sb` is an `S val`, `S.get()` returns a `String val`. But when `exploit`'s receiver is `ref`, `I[this->String ref].get()` returns a `String ref`. `ponyc` now requires the check to hold for each capability that the type argument's `this` can have, independently of the `this` in the compared methods, so the assignment to `i` fails to compile.
+
+This change also rejects some sound programs. In a lambda, `this` is the lambda object, not the enclosing method's receiver. So a lambda whose parameter or result type holds the enclosing method's `this->` no longer matches a lambda type whose `this->` belongs to that method. That happens when you write `this->` in the lambda, as in `{(a: this->A!): Bool => true}`, and also when `ponyc` infers the type, as in `{(a) => true}`, when either lambda is passed to `filter` on a `List[A]` field. For a parameter, write `box->A!` instead. A result type has no workaround yet.
+
+Before:
+
+```pony
+fun box nonempty(): List[this->A!] =>
+  _list.filter({(a) => true})
+```
+
+After:
+
+```pony
+fun box nonempty(): List[this->A!] =>
+  _list.filter({(a: box->A!): Bool => true})
+```
+
+## Change `Generators.shuffled_iter` to return `Generator[Iterator[box->T!]]`
+
+`Generators.shuffled_iter` in `pony_test` now returns `Generator[Iterator[box->T!]]` instead of `Generator[Iterator[this->T!]]`. With a `ref` element type such as `Foo ref`, the old signature gave the iterator's elements the type `Foo val`, while the array that the caller passed in still held `Foo ref` aliases to them. The elements are now `Foo box`. For a `ref`, `trn` or `box` element type, the elements change from `val` to `box`. For other element types, nothing changes.
+
+Before:
+
+```pony
+let g: Generator[Iterator[Foo val]] = Generators.shuffled_iter[Foo ref](foos)
+```
+
+After:
+
+```pony
+let g: Generator[Iterator[Foo box]] = Generators.shuffled_iter[Foo ref](foos)
+```
+
 ## Fix an intersection not being a subtype of a union that contains a supertype of it
 
 The compiler didn't treat an intersection type such as `(Bar val & Qux val)` as a subtype of a union such as `((Bar box & Qux box) | A)`, even though the intersection is a subtype of the union's first member. A method call on a value of type `((Bar val & Qux val) | A)` needs that check, so it failed with "receiver type is not a subtype of target type". The intersection is now a subtype of the union, so this compiles:
