@@ -176,7 +176,7 @@ jobs:
           ssh ponyc-i386-vm <<'EOF'
           set -e
           cd /build/ponyc
-          PONY_DEBUG=1 sh .ci-scripts/i386-stdlib-perpkg.sh debug
+          PONY_DEBUG=1 ctest --preset debug -R "^stdlib-per-package$"
           EOF
       - name: Test with Debug Runtime (release codegen)
         if: ${{ !cancelled() && steps.build-debug.outcome == 'success' }}
@@ -192,7 +192,7 @@ jobs:
           ssh ponyc-i386-vm <<'EOF'
           set -e
           cd /build/ponyc
-          sh .ci-scripts/i386-stdlib-perpkg.sh debug
+          ctest --preset debug -R "^stdlib-per-package$"
           EOF
       - name: Build Release Runtime
         id: build-release
@@ -223,7 +223,7 @@ jobs:
           ssh ponyc-i386-vm <<'EOF'
           set -e
           cd /build/ponyc
-          PONY_DEBUG=1 sh .ci-scripts/i386-stdlib-perpkg.sh release
+          PONY_DEBUG=1 ctest --preset release -R "^stdlib-per-package$"
           EOF
       - name: Test with Release Runtime (release codegen)
         if: ${{ !cancelled() && steps.build-release.outcome == 'success' }}
@@ -239,7 +239,7 @@ jobs:
           ssh ponyc-i386-vm <<'EOF'
           set -e
           cd /build/ponyc
-          sh .ci-scripts/i386-stdlib-perpkg.sh release
+          ctest --preset release -R "^stdlib-per-package$"
           EOF
       - name: Test pony-doc
         if: ${{ !cancelled() && steps.build-debug.outcome == 'success' }}

@@ -80,15 +80,15 @@ boots Alpine's netboot kernel and initramfs directly, and its root filesystem is
   tests below.
 - **The monolithic `stdlib` test is excluded.** Linking every stdlib package into one test
   binary exhausts the 3 GB address space during LLVM code generation. CI runs `ctest` with
-  `-E '^stdlib$'` and then `.ci-scripts/i386-stdlib-perpkg.sh`, which compiles and runs
-  each package's tests separately. Do the same.
+  `-E '^stdlib$'` and then the `stdlib-per-package` test, which compiles and runs each
+  package's tests separately. Do the same.
 - **Don't derive the SSL flag from `openssl version`.** The build links against LibreSSL
   (`libressl-dev`), but the `openssl` command doesn't describe it: on a fresh boot of this
   setup `openssl` is OpenSSL 3 (the `openssl` package is installed next to LibreSSL), and a
   VM set up with a different package history may have no `openssl` command at all
-  (LibreSSL's own command is `libressl`). The per-package script reads the flag CMake chose
-  (`PONY_SSL_FLAG` in the preset's `CMakeCache.txt`). For a manual per-module compile,
-  take the flag from the same place:
+  (LibreSSL's own command is `libressl`). The `stdlib-per-package` test uses the flag CMake
+  chose, which CMake records as `PONY_SSL_FLAG` in the preset's `CMakeCache.txt`. For a
+  manual per-module compile, take the flag from the same place:
   `sed -n 's/^PONY_SSL_FLAG:[A-Z]*=//p' build/build_debug/CMakeCache.txt`.
 - **Alpine's sshd accepts no environment variables.** `ssh -o SendEnv` and `SetEnv` do
   nothing. Pass a value into a guest script as a positional argument
@@ -98,16 +98,6 @@ boots Alpine's netboot kernel and initramfs directly, and its root filesystem is
   an error.
 - **Detach long in-VM builds.** The libs build (LLVM) takes hours; run it
   `nohup … > /build/x.log 2>&1 &` and poll the log, so an ssh drop doesn't kill it.
-
-## Known i386 failures
-
-These are current failures, not accepted limitations; they need to be fixed. Before
-treating one of them as expected, run `gh issue view N` for its issue. If the issue is
-closed and the failure shows up, it is a regression, not the known failure.
-
-- **`buffered` segfaults in the per-package stdlib run** (#6440). It fails in all four
-  runtime and codegen combinations, so `.ci-scripts/i386-stdlib-perpkg.sh` reports one
-  package failed and exits nonzero.
 
 ## Step 0: verify prerequisites (do NOT assume they're installed)
 
@@ -160,10 +150,11 @@ reformatting it. The LLVM triple check and the hello-world build and run were ru
 an earlier VM that already had LLVM and a debug ponyc built. That earlier VM is also where
 the full build and test matrix ran: debug and release builds, `ci-core` with debug codegen
 on both runtimes, `full-programs` with release codegen on both, the per-package stdlib
-tests in all four combinations, and the three tool test suites, with the results in
-"Known i386 failures". It used the same Alpine 3.24.4 netboot, package list and default
-`libs` preset as here, but `-cpu coreduo` without the vendor pin, `-m 4G` (the guest sees
-about 3 GB), and a 79G data disk.
+tests in all four combinations, and the three tool test suites. It used the same Alpine
+3.24.4 netboot, package list and default `libs` preset as here, but `-cpu coreduo` without
+the vendor pin, `-m 4G` (the guest sees about 3 GB), and a 79G data disk. A later VM with
+this setup at CI's size (`-smp 4`) ran `stdlib-per-package` in all four runtime and codegen
+combinations, with the commands in "Using the VM".
 
 ## Setup
 
@@ -485,8 +476,7 @@ EOF
 
 Run the core tests with debug codegen, the way CI's first test step does, and then the
 per-package stdlib tests. The block has no `set -e`, so the per-package run still happens
-when `ctest` reports a failure. Expect the per-package script to exit nonzero while the
-`buffered` failure in "Known i386 failures" is open. These runs are long; for a run you
+when the first `ctest` reports a failure. These runs are long; for a run you
 can't afford to lose to an ssh drop, put the commands in a script and detach it the same
 way as the libs build.
 
@@ -496,7 +486,7 @@ SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel
 $SSH /bin/sh <<'EOF'
 cd /build/ponyc || exit 1
 PONY_DEBUG=1 ctest --preset debug -L ci-core -E '^stdlib$'
-PONY_DEBUG=1 sh .ci-scripts/i386-stdlib-perpkg.sh debug
+PONY_DEBUG=1 ctest --preset debug -R '^stdlib-per-package$'
 EOF
 ```
 
@@ -507,16 +497,17 @@ hello-world check, in order:
 
 - `PONY_DEBUG=1 ctest --preset debug -L ci-core -E '^stdlib$'`,
   `PONY_DEBUG=1 ctest --preset debug -L ci-weekly -E '^inherit-programs$'` and
-  `PONY_DEBUG=1 sh .ci-scripts/i386-stdlib-perpkg.sh debug` (debug runtime, debug codegen)
+  `PONY_DEBUG=1 ctest --preset debug -R "^stdlib-per-package$"` (debug runtime, debug
+  codegen)
 - `ctest --preset debug -R "^full-programs$"` and
-  `sh .ci-scripts/i386-stdlib-perpkg.sh debug` (debug runtime, release codegen)
+  `ctest --preset debug -R "^stdlib-per-package$"` (debug runtime, release codegen)
 - `cmake --preset release` and `cmake --build --preset release`
 - `PONY_DEBUG=1 ctest --preset release -L ci-core -E '^stdlib$'`,
   `PONY_DEBUG=1 ctest --preset release -L ci-weekly -E '^inherit-programs$'` and
-  `PONY_DEBUG=1 sh .ci-scripts/i386-stdlib-perpkg.sh release` (release runtime, debug
+  `PONY_DEBUG=1 ctest --preset release -R "^stdlib-per-package$"` (release runtime, debug
   codegen)
 - `ctest --preset release -R "^full-programs$"` and
-  `sh .ci-scripts/i386-stdlib-perpkg.sh release` (release runtime, release codegen)
+  `ctest --preset release -R "^stdlib-per-package$"` (release runtime, release codegen)
 - `ctest --preset debug -R pony-doc-tests`, `ctest --preset debug -R pony-lint-tests`
   and `ctest --preset debug -R pony-lsp-tests`
 
