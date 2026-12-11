@@ -23,7 +23,7 @@ The procedure encodes the **multi-platform builder pattern** — a single `.ci-d
 - **Adds only; the policy is newest-two.** This skill only adds a target. Our policy is to support the two newest releases of a distro, so adding a newer release usually pairs with dropping the now-oldest — but that drop is a separate, by-hand procedure (not covered here). Don't drop anything as part of this work.
 - **Both architectures by default.** Multi-platform images build linux/amd64 and linux/arm64 from one Dockerfile. Don't restrict arches without a concrete reason.
 - **GHCR builder packages are repo-scoped.** No manual "make public" step is needed for new packages — same-repo CI pulls them automatically.
-- **Mental model.** One multi-arch builder image gets pushed to GHCR with a date-stamp tag. Workflow files (`release.yml`, `nightlies.yml`, `update-lib-cache.yml`) reference that one image by exact tag from both their x86_64-linux and arm64-linux matrices — Docker pulls the matching arch on each runner. Adding a new release target = create the Dockerfile, build/push the image, then thread the resulting tag into every workflow that consumes it, plus update the user-facing docs.
+- **Mental model.** One multi-arch builder image gets pushed to GHCR with a date-stamp tag. Workflow files (`release.yml`, `nightlies.yml`, `update-lib-cache.yml`) reference that one image by exact tag from both their x86-64 and arm64 Linux matrices — Docker pulls the matching arch on each runner. Adding a new release target = create the Dockerfile, build/push the image, then thread the resulting tag into every workflow that consumes it, plus update the user-facing docs.
 
 ## File inventory
 
@@ -35,27 +35,28 @@ Existing files to edit:
 - `.github/workflows/build-builder-image.yml` — one dropdown option + one job block
 - `.github/workflows/release.yml` — `x86_64-linux` and `arm64-linux` matrices
 - `.github/workflows/nightlies.yml` — same matrices
-- `.github/workflows/update-lib-cache.yml` — same matrices (simpler shape: just `image:`)
-- `INSTALL.md` — supported-distro list + PLATFORM string table
+- `.github/workflows/update-lib-cache.yml` — the `x86_64-linux-release` and `arm64-linux` matrices (simpler shape: just `image:`)
+- `INSTALL.md` — the sentence that names the supported distributions (for a new distro family, or a distro that sentence names by version)
+- `BUILD.md` — the "Additional Requirements" table (only for a new distro family)
 - `RELEASE_PROCESS.md` — package names list
 
 New release notes file:
 - `.release-notes/add-<distro>-<version>.md`
 
-`BUILD.md` and `README.md` need no changes — neither contains version-specific content for this kind of add.
+`README.md` needs no changes. `BUILD.md` names no versions, so only a new distro family changes it.
 
 ## Before you begin
 
 - **Branch base:** start from a fresh `main`. `git checkout main && git pull`.
 - **Tools:** Docker daemon running (`docker info` succeeds), `gh` authenticated, `git` configured to push to origin.
-- **`gh` token scopes needed:** `workflow` (for dispatching builds) and `read:packages` (for querying GHCR tags). Check with `gh auth status`. If missing: `gh auth refresh -s workflow,read:packages`.
+- **`gh` token scope needed:** `workflow` (for dispatching builds). Check with `gh auth status`. If missing: `gh auth refresh -s workflow`.
 - **Placeholders in this document:** every `<distro>`, `<version>`, `<tag>`, etc. is a placeholder for substitution. The angle brackets are not part of any command. Example for Ubuntu 26.04: `<distro>` → `ubuntu`, `<version>` → `26.04`.
 
 ## Procedure
 
 The **structural exemplar** — directory layout, `build-and-push.bash`, `build-builder-image.yml` job block, workflow matrix entries — is the most recent Alpine multi-platform builder. As of writing, that's `alpine3.24-builder/`. Before starting, glance at `.ci-dockerfiles/` and pick whichever Alpine multi-platform builder dir is newest (`alpineX.Y-builder/`, no arch prefix); use it in place of `alpine3.24-builder` throughout this document.
 
-The **Dockerfile-content exemplar** is the most recent same-distro builder, regardless of pattern (per-arch is fine — only the package list and base image are reused). For Ubuntu adds at the time this skill was written, that's `x86-64-unknown-linux-ubuntu24.04-builder/Dockerfile`.
+The **Dockerfile-content exemplar** is the most recent same-distro builder, regardless of pattern (per-arch is fine — only the package list and base image are reused). For Ubuntu adds, that's `ubuntu26.04-builder/Dockerfile` as of writing. For a new glibc distro family, start from the newest glibc builder (`debian13-builder/` or `ubuntu26.04-builder/` as of writing).
 
 ### 1. Branch
 
@@ -70,7 +71,7 @@ git checkout -b add-<distro>-<version>-release-target
 mkdir -p .ci-dockerfiles/<distro><version>-builder
 ```
 
-**Dockerfile.** Copy the body from the most recent same-distro builder's Dockerfile (for Ubuntu, the per-arch x86-64 and arm64 Ubuntu 24.04 Dockerfiles are byte-identical, so either is fine), change the `FROM` line to the new version. The base image (e.g. `ubuntu:26.04`) must be a multi-arch manifest — it already is for the official `ubuntu` and `alpine` images. If adding a different distro, verify with:
+**Dockerfile.** Copy the body from the Dockerfile-content exemplar and change the `FROM` line to the new version. The base image (e.g. `ubuntu:26.04`) must be a multi-arch manifest — it already is for the official `ubuntu` and `alpine` images. If adding a different distro, verify with:
 
 ```bash
 docker manifest inspect <distro>:<version> | jq '.manifests[].platform'
@@ -142,10 +143,13 @@ The job map key replaces `.` with `_` (GitHub Actions job IDs allow only alphanu
   steps:
     - name: Checkout
       uses: actions/checkout@v6.0.2
+      with:
+        ref: ${{ inputs.ref || github.ref }}
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4
       with:
         version: v0.23.0
+        cache-binary: false
     - name: Login to GitHub Container Registry
       uses: docker/login-action@v4
       with:
@@ -157,6 +161,8 @@ The job map key replaces `.` with `_` (GitHub Actions job IDs allow only alphanu
 ```
 
 `runs-on: ubuntu-latest` is correct — the multi-platform build cross-compiles arm64 via QEMU on an x86-64 runner. Don't change it.
+
+Don't copy the `ubuntu26.04-builder` job, even for an Ubuntu add. Its last step, "Trigger SSL builder cascade", rebuilds the SSL builder images that are based on Ubuntu 26.04; the new builder has no SSL builders based on it.
 
 ### 5. Push branch (WIP commit is fine)
 
@@ -194,27 +200,28 @@ If the build fails: **STOP**. Read the failed logs with `gh run view "$RUN_ID" -
 
 ### 8. Discover the published tag
 
-The successful build pushes `ghcr.io/ponylang/ponyc-ci-<distro><version>-builder:YYYYMMDD`. Query GHCR:
+The successful build pushes `ghcr.io/ponylang/ponyc-ci-<distro><version>-builder:YYYYMMDD`, and the run's log names it in buildx's `pushing manifest for ...` line. Read it from the log:
 
 ```bash
-gh api -X GET /orgs/ponylang/packages/container/ponyc-ci-<distro><version>-builder/versions \
-  --jq '[.[].metadata.container.tags[]] | map(select(test("^[0-9]{8}$"))) | max'
+RUN_ID=$(gh run list --workflow=build-builder-image.yml \
+  --branch=add-<distro>-<version>-release-target \
+  --limit=1 --json databaseId --jq '.[].databaseId')
+gh run view "$RUN_ID" --log \
+  | grep -oE 'ponyc-ci-<distro><version>-builder:[0-9]{8}' | sort -u | tail -1
 ```
 
-The `select(test("^[0-9]{8}$"))` filter restricts to date-form tags (rejects `latest` or other future tags); `max` picks the most recent.
-
-If the API returns 403, the `gh` token lacks `read:packages` — see "Before you begin."
+The tag is the part after the colon. Reading the log needs no extra `gh` scope; querying the GHCR packages API instead would need `read:packages`.
 
 ### 9. Apply the tag to workflow files
 
-Add new matrix entries alongside the existing entries. The same image string goes into both the `x86_64-linux` and `arm64-linux` matrices — Docker pulls the matching arch on each runner.
+Add new matrix entries alongside the existing entries. The same image string goes into both the x86-64 and the arm64 Linux matrices — Docker pulls the matching arch on each runner.
 
 **Use the structural-exemplar entry (Alpine 3.24) from the same file/matrix as your template.** Existing same-distro entries are inconsistent (per-arch builders use different image-name shapes; some files have `triple-vendor: unknown` on arm64, others omit it). Avoid that ambiguity: copy the alpine3.24 entry from the file/matrix you're editing, then substitute `image:`, `name:`, and `triple-os:` with the new distro/version values. Keep all other fields (including `triple-vendor`'s presence or absence) exactly as alpine3.24 has them in that location.
 
 Files and matrices to edit:
 - `.github/workflows/release.yml` — `x86_64-linux` and `arm64-linux` matrices.
 - `.github/workflows/nightlies.yml` — `x86_64-linux` and `arm64-linux` matrices.
-- `.github/workflows/update-lib-cache.yml` — `x86_64-linux` and `arm64-linux` matrices (simpler shape: just `image:`).
+- `.github/workflows/update-lib-cache.yml` — `x86_64-linux-release` and `arm64-linux` matrices (simpler shape: just `image:`). Its other x86-64 jobs (`x86_64-linux-pr`, `x86_64-linux-other`) cache libs for CI-only images.
 
 Worked example for Ubuntu 26.04, x86_64-linux matrices in `release.yml` and `nightlies.yml`:
 
@@ -231,10 +238,9 @@ The arm64-linux matrix entry in those files uses the **same** `image:` string bu
 
 ### 10. Update docs
 
-`INSTALL.md`:
-- "Supported Glibc distributions" list (only relevant for distros listed there; Alpine adds use a different section): extend the existing comma-separated Ubuntu line in place. Add the new version to that line, don't add a new bullet.
-- If a corresponding Pop!_OS or Linux Mint release based on this Ubuntu version exists at this time, add it to its line and to the PLATFORM string table too. If it doesn't exist yet, skip — those rows can be added in a later PR when they ship.
-- PLATFORM string table: add two rows (amd64 and arm64). The existing rows for arm64 Ubuntu use `arm-linux-` (not `arm64-linux-`) — match that historical convention; don't "fix" it. PLATFORM strings (in INSTALL.md) and package names (in RELEASE_PROCESS.md) intentionally use different arch prefixes — match existing rows in each file rather than imposing consistency between them.
+`INSTALL.md`: the Linux section names the supported distributions in one sentence ("At the moment, we support all supported LTS Ubuntu versions ... Additionally, we support Debian 13 and recent Alpine Linux releases."). Update it when it names the distro by version (Debian today) or when the distro is a new family. Ubuntu and Alpine adds leave it alone. For a new family, also add a sentence to its "Linux additional requirements" section, once you've checked which packages a user needs to run ponyc there.
+
+`BUILD.md`, only for a new distro family (one we've never built for, as Debian was in #7312): add a row to the "Additional Requirements" table, which lists the packages needed to build ponyc from source.
 
 `RELEASE_PROCESS.md`:
 - "Package names will be:" list: add two lines (alphabetical). Artifact naming always uses the arch-prefixed form, regardless of how the builder image is named:
@@ -248,8 +254,10 @@ Create `.release-notes/add-<distro>-<version>.md`:
 ```markdown
 ## <Distro> <Version> added as a supported platform
 
-We've added arm64 and amd64 builds for <Distro> <Version>. We build ponyc releases for the two newest <Distro> releases, so we'll keep building for <Version> until two newer <Distro> releases have shipped, at which point we'll stop.
+We've added arm64 and amd64 builds for <Distro> <Version>. We'll keep building ponyc releases for <Distro> <Version> until two newer <Distro> releases have shipped.
 ```
+
+This wording holds for the first release of a new distro family too, as Debian 13's release note in #7312 did.
 
 This combined-arch form matches the precedent for fresh adds (e.g. `.release-notes/0.60.4.md`). The per-arch form ("X on arm64 added as a supported platform") is for the historical case of adding an arch to an already-supported version — not what this skill covers.
 
@@ -279,7 +287,7 @@ PR_URL=$(gh pr create \
   --title "<Distro> <Version> added as a supported platform" \
   --label "changelog - added" \
   --body "$(cat <<'EOF'
-Adds <Distro> <Version> as a supported release target. Builder image, release/nightly/lib-cache workflow entries, INSTALL/RELEASE_PROCESS docs, and a release note are all included.
+Adds <Distro> <Version> as a supported release target: the builder image, the release, nightly and lib-cache workflow entries, the doc updates, and a release note.
 EOF
 )")
 PR_NUM=${PR_URL##*/}
@@ -311,13 +319,13 @@ if [ -z "$LWIP" ]; then
   echo "No open LWIP issue. Wait until the next one is created (typically within a week) and post then. Don't open a new LWIP issue yourself."
 else
   gh issue comment "$LWIP" -R ponylang/ponylang-website --body "$(cat <<'EOF'
-<Distro> <Version> has been added as a supported platform for ponyc. Prebuilt binaries are available via [ponyup](https://github.com/ponylang/ponyup). We build releases for the two newest <Distro> releases, so we'll keep building for <Version> until two newer <Distro> releases ship.
+<Distro> <Version> has been added as a supported platform for ponyc. Prebuilt binaries are available via [ponyup](https://github.com/ponylang/ponyup). We'll keep building releases for <Distro> <Version> until two newer <Distro> releases ship.
 EOF
 )"
 fi
 ```
 
-The comment substance matches the release note: announcing the new platform and our policy of supporting the two newest releases. Format is short, single-paragraph prose matching existing LWIP comments.
+The comment substance matches the release note: announcing the new platform and how long we'll keep building it. Format is short, single-paragraph prose matching existing LWIP comments.
 
 After this step, the add-a-release-target work is complete.
 
@@ -325,7 +333,7 @@ After this step, the add-a-release-target work is complete.
 
 - **Local Dockerfile build fails inside the image.** Package gone, repo URL invalid, base image not yet published. Don't tweak the package list or "fix forward" without confirmation.
 - **GHA builder dispatch fails.** Read run logs with `gh run view <id> --log-failed`. Most causes are the same as above.
-- **GHCR tag query returns no result.** Build may not have pushed (auth failure, network error). Check the workflow run logs.
+- **The log has no tag.** The build may not have pushed (auth failure, network error). Read the rest of the run's log.
 - **arm64 build fails but amd64 succeeds (or vice versa).** Multi-platform `docker buildx` produces a single manifest covering both arches; if either platform fails, the whole build fails and nothing gets pushed. Triage from the failed-platform logs.
 - **PR CI checks fail.** Don't retry the merge. Read the failed check's logs, surface to the human. Possible causes range from a flaky test (rare on a docs/config-only PR like this) to a real interaction with workflows you didn't expect to touch.
 
