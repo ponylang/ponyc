@@ -47,10 +47,17 @@ limitations — they need to be fixed.
 - **Detach long builds.** Write a bash script to the machine, run it with `nohup`,
   and poll the log file. Don't use `tee` over SSH — it keeps the connection alive
   and the SSH session will time out. Redirect to a file instead.
-- **OpenSSL version matters for per-package tests.** Configure the preset
-  before running `.ci-scripts/i386-stdlib-perpkg.sh` (steps 4c and 5c): that
-  script reads `PONY_SSL_FLAG` from `CMakeCache.txt` and exits if it is missing.
-  Pass the same flag explicitly if you compile a single stdlib package by hand.
+- **OpenSSL version matters for per-package tests.** The `stdlib-per-package`
+  test (steps 4c and 5c) compiles each package with the SSL flag CMake chose
+  when it configured the preset, recorded as `PONY_SSL_FLAG` in
+  `CMakeCache.txt`. Pass the same flag explicitly if you compile a single
+  stdlib package by hand.
+- **The per-package test has time limits.** `stdlib-per-package` gives each
+  package 3600 seconds to compile and 1800 seconds to run
+  (`cmake/RunStdlibTest.cmake`), and the whole test 7200 seconds (its `TIMEOUT`
+  property in `CMakeLists.txt`). Nobody has timed it on this machine with
+  `--sequential`. `ctest --timeout` doesn't override a test's own `TIMEOUT`, so
+  if a limit is hit, raise it in those files for the run and report the times.
 - **LLVM build parallelism.** LLVM is memory-hungry. On machines with limited RAM,
   use `-DJOBS=2` (or lower) to avoid OOM during the LLVM build.
 
@@ -128,7 +135,7 @@ Run the test matrix on both runtime builds (`debug` and `release`). `PONY_DEBUG=
 selects debug code generation (`-d`) for suites that read it; leaving it unset
 selects release code generation.
 
-- **stdlib per-package** (both codegen modes): runs `.ci-scripts/i386-stdlib-perpkg.sh`,
+- **stdlib per-package** (both codegen modes): runs the `stdlib-per-package` test,
   which compiles and runs each testable package registered in
   `packages/stdlib/_test.pony` individually to stay within the ILP32 address
   space limit.
@@ -207,8 +214,8 @@ All nine must show OK.
 ### 4c. Run stdlib tests per-package (debug runtime)
 
 Compile and run each testable stdlib package individually in both codegen modes
-using `.ci-scripts/i386-stdlib-perpkg.sh` (which reads `PONY_SSL_FLAG` from
-`build/build_debug/CMakeCache.txt`). Run detached.
+with the `stdlib-per-package` test. `PONY_STDLIB_TEST_EXCLUDES=--sequential`
+runs each package's tests one at a time. Run detached.
 
 ```bash
 ssh pi@pony-rpi4-32 bash << 'ENDSSH'
@@ -217,9 +224,11 @@ cat > /home/pi/run-debug-stdlib-perpkg.sh << 'SCRIPT'
 cd /home/pi/code/ponylang/ponyc
 LOGFILE=/home/pi/debug-stdlib-perpkg.log
 
-PONY_DEBUG=1 sh ./.ci-scripts/i386-stdlib-perpkg.sh debug > "$LOGFILE" 2>&1
+PONY_STDLIB_TEST_EXCLUDES=--sequential PONY_DEBUG=1 \
+  ctest --preset debug -R '^stdlib-per-package$' --output-on-failure > "$LOGFILE" 2>&1
 rc1=$?
-sh ./.ci-scripts/i386-stdlib-perpkg.sh debug >> "$LOGFILE" 2>&1
+PONY_STDLIB_TEST_EXCLUDES=--sequential \
+  ctest --preset debug -R '^stdlib-per-package$' --output-on-failure >> "$LOGFILE" 2>&1
 rc2=$?
 
 if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
@@ -376,9 +385,11 @@ cat > /home/pi/run-release-stdlib-perpkg.sh << 'SCRIPT'
 cd /home/pi/code/ponylang/ponyc
 LOGFILE=/home/pi/release-stdlib-perpkg.log
 
-PONY_DEBUG=1 sh ./.ci-scripts/i386-stdlib-perpkg.sh release > "$LOGFILE" 2>&1
+PONY_STDLIB_TEST_EXCLUDES=--sequential PONY_DEBUG=1 \
+  ctest --preset release -R '^stdlib-per-package$' --output-on-failure > "$LOGFILE" 2>&1
 rc1=$?
-sh ./.ci-scripts/i386-stdlib-perpkg.sh release >> "$LOGFILE" 2>&1
+PONY_STDLIB_TEST_EXCLUDES=--sequential \
+  ctest --preset release -R '^stdlib-per-package$' --output-on-failure >> "$LOGFILE" 2>&1
 rc2=$?
 
 if [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ]; then
