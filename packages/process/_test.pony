@@ -2614,7 +2614,8 @@ class \nodoc\ iso _TestChildPidfdRefusesNonChild is UnitTest
 class \nodoc\ iso _TestChildPidfdRefusesThread is UnitTest
   """
   A freed pid can be taken by a thread of another process. pidfd_open fails
-  with EINVAL for a thread that isn't its process's leader, and
+  with EINVAL, or ENOENT on newer kernels, for a thread that isn't its
+  process's leader, and
   ponyint_child_pidfd_open returns -1 with errno ESRCH because the thread is
   not a child of this process. One of the test process's own threads stands
   in for that thread.
@@ -2637,12 +2638,14 @@ class \nodoc\ iso _TestChildPidfdRefusesThread is UnitTest
         return
       end
 
-      // Control: pidfd_open refuses the thread with EINVAL.
+      // Control: pidfd_open refuses the thread with EINVAL, or with ENOENT
+      // (2) on newer kernels.
       let any = @ponyint_pidfd_open(tid)
       let any_err = @pony_os_errno()
       if any >= 0 then @close(any.u32()) end
       h.assert_eq[I32](-1, any)
-      h.assert_eq[I32](_EINVAL(), any_err)
+      h.assert_true((any_err == _EINVAL()) or (any_err == 2),
+        "pidfd_open on a thread gave errno " + any_err.string())
 
       let fd = @ponyint_child_pidfd_open(tid)
       let err = @pony_os_errno()

@@ -420,13 +420,14 @@ static bool pid_is_child(int32_t pid)
 // errno, which can itself be ESRCH. Once the kernel has reaped a child (SIGCHLD
 // ignored or SA_NOCLDWAIT), another process or thread can take its pid. The
 // check runs even when pidfd_open fails, because a thread that takes the pid
-// makes pidfd_open fail with EINVAL, not ESRCH. The check passes for any child
-// of this process, including one created with CLONE_PARENT and an orphan
-// reparented to it as PID 1 or a child subreaper, and for a process it traces
-// with ptrace. If such a process takes the freed pid, this returns a pidfd for
-// that process. The pidfd is opened before the check, because a pidfd stays
-// tied to the process the pid named at the open. In the other order, the pid
-// could change hands between a passing check and the open.
+// makes pidfd_open fail with EINVAL, or ENOENT on newer kernels, not ESRCH. The
+// check passes for any child of this process, including one created with
+// CLONE_PARENT and an orphan reparented to it as PID 1 or a child subreaper,
+// and for a process it traces with ptrace. If such a process takes the freed
+// pid, this returns a pidfd for that process. The pidfd is opened before the
+// check, because a pidfd stays tied to the process the pid named at the open.
+// In the other order, the pid could change hands between a passing check and
+// the open.
 PONY_API int32_t ponyint_child_pidfd_open(int32_t pid) {
   int32_t fd = ponyint_pidfd_open(pid);
   int err = errno;
