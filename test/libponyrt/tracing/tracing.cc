@@ -407,8 +407,7 @@ namespace
 #endif
   }
 
-  // `option` is `--ponytracingoutput=<where>`. As one argument it can name
-  // `-`, which the parser would read as an option if it came separately.
+  // `option` is `--ponytracingoutput=<where>`.
   void start_tracing(char* option)
   {
     char program[] = "tracing-output-test";
