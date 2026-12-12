@@ -410,3 +410,147 @@ TEST(CpuAssignTest, PinnedSchedulersGetDistinctCores)
   free(scheds);
 }
 #endif
+
+#if defined(PLATFORM_IS_LINUX)
+namespace
+{
+bool first_sibling(const char* siblings, uint32_t cpu,
+  std::initializer_list<int> in_affinity)
+{
+  cpu_set_t affinity;
+  CPU_ZERO(&affinity);
+
+  for(int c : in_affinity)
+    CPU_SET(c, &affinity);
+
+  return ponyint_cpu_first_sibling(siblings, cpu, &affinity);
+}
+}
+
+TEST(CpuFirstSiblingTest, SecondSiblingAloneIsACore)
+{
+  EXPECT_TRUE(first_sibling("0,4", 4, {4}));
+  EXPECT_FALSE(first_sibling("0,4", 4, {0, 4}));
+  EXPECT_TRUE(first_sibling("0,4", 0, {0, 4}));
+}
+
+TEST(CpuFirstSiblingTest, ReadsTheKernelsTrailingNewline)
+{
+  EXPECT_TRUE(first_sibling("0,4\n", 4, {4}));
+  EXPECT_FALSE(first_sibling("0,4\n", 4, {0, 4}));
+}
+
+TEST(CpuFirstSiblingTest, Ranges)
+{
+  EXPECT_TRUE(first_sibling("0-3\n", 2, {2, 3}));
+  EXPECT_FALSE(first_sibling("0-3\n", 3, {2, 3}));
+  EXPECT_FALSE(first_sibling("0-1,8-9\n", 8, {1, 8}));
+  EXPECT_TRUE(first_sibling("0-1,8-9\n", 9, {9}));
+}
+
+TEST(CpuFirstSiblingTest, MultiDigitCpus)
+{
+  EXPECT_TRUE(first_sibling("12,140\n", 140, {140}));
+  EXPECT_FALSE(first_sibling("12,140\n", 140, {12, 140}));
+}
+
+TEST(CpuFirstSiblingTest, NoSiblings)
+{
+  EXPECT_TRUE(first_sibling("4\n", 4, {4}));
+}
+
+TEST(CpuFirstSiblingTest, EmptyOrUnparseableTextIsACore)
+{
+  EXPECT_TRUE(first_sibling("", 4, {0, 4}));
+  EXPECT_TRUE(first_sibling("abc", 4, {0, 4}));
+}
+
+// A sibling of a different core being in the affinity doesn't matter.
+TEST(CpuFirstSiblingTest, OnlyThisCoresSiblingsMatter)
+{
+  EXPECT_TRUE(first_sibling("1,5\n", 5, {0, 5}));
+}
+
+TEST(CpuFirstSiblingTest, LowerSiblingBeforeBadTextCounts)
+{
+  EXPECT_FALSE(first_sibling("0,4x", 4, {0, 4}));
+  EXPECT_TRUE(first_sibling("0,4x", 4, {4}));
+}
+
+namespace
+{
+// Restores the test thread's CPU affinity, and the runtime's CPU state built
+// from it, when it goes out of scope.
+struct AffinityGuard
+{
+  cpu_set_t original;
+
+  AffinityGuard() { sched_getaffinity(0, sizeof(original), &original); }
+
+  ~AffinityGuard()
+  {
+    sched_setaffinity(0, sizeof(original), &original);
+    ponyint_cpu_init();
+  }
+};
+}
+
+// A thread restricted to one CPU whose lower siblings it can't use still
+// counts that CPU as a core.
+TEST(CpuFirstSiblingTest, RestrictedToASecondSiblingCountsOneCore)
+{
+  // libnuma reads the affinity once, when ponyint_cpu_init first loads it,
+  // and later processor lists are sized from that count. Loaded under a
+  // one-CPU affinity, it would make the list too small once the full affinity
+  // is restored.
+  ponyint_cpu_init();
+
+  cpu_set_t original;
+  ASSERT_EQ(0, sched_getaffinity(0, sizeof(original), &original));
+
+  // A CPU in the affinity that has a lower sibling in the affinity.
+  int target = -1;
+
+  for(int c = 0; (c < CPU_SETSIZE) && (target < 0); c++)
+  {
+    if(!CPU_ISSET(c, &original))
+      continue;
+
+    char file[FILENAME_MAX];
+    snprintf(file, FILENAME_MAX,
+      "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", c);
+    FILE* fp = fopen(file, "re");
+
+    if(fp == NULL)
+      continue;
+
+    char buf[4096] = {0};
+    size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[len] = '\0';
+
+    if(!ponyint_cpu_first_sibling(buf, (uint32_t)c, &original))
+      target = c;
+  }
+
+  if(target < 0)
+    GTEST_SKIP() << "no CPU in the affinity has a lower hyperthread sibling";
+
+  uint32_t cores;
+
+  {
+    AffinityGuard guard;
+    cpu_set_t only;
+    CPU_ZERO(&only);
+    CPU_SET(target, &only);
+
+    if(sched_setaffinity(0, sizeof(only), &only) != 0)
+      GTEST_SKIP() << "can't restrict the thread to CPU " << target;
+
+    ponyint_cpu_init();
+    cores = ponyint_cpu_count();
+  }
+
+  EXPECT_EQ(1u, cores) << "restricted to CPU " << target;
+}
+#endif

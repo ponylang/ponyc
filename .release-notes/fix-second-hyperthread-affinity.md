@@ -1,0 +1,3 @@
+## Fix programs restricted to later hyperthreads getting too few schedulers
+
+On Linux, a Pony program whose CPU affinity held only the second hyperthread of a core counted no core for it. Restricted to second hyperthreads only, for example `taskset -c 4` where CPUs 0 and 4 share a core, a program started no scheduler threads and hung, and it rejected every `--ponymaxthreads` value. With a mixed affinity, such as `taskset -c 0,5` where CPUs 1 and 5 share a core, it got fewer schedulers than the cores it could use. Now a CPU counts as a core when none of its lower hyperthread siblings is in the program's affinity, so a program gets one scheduler per core it can use.

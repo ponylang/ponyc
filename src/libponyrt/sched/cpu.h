@@ -6,6 +6,10 @@
 #include <stdbool.h>
 #include <platform.h>
 
+#if defined(PLATFORM_IS_LINUX)
+#include <sched.h>
+#endif
+
 PONY_EXTERN_C_BEGIN
 
 void ponyint_cpu_init();
@@ -33,6 +37,15 @@ typedef struct cpu_core_mask_t
 // entries written.
 uint32_t ponyint_cpu_order_cores(const cpu_core_mask_t* cores, uint32_t count,
   uint32_t* list);
+
+#if defined(PLATFORM_IS_LINUX)
+// Whether `cpu` is the lowest CPU in `affinity` among the hyperthread siblings
+// listed in `siblings`, a sysfs `thread_siblings_list` such as "0,4\n" or
+// "0-3\n". Only siblings below `cpu` are checked, up to the first text that
+// isn't a CPU number, `-` or `,`. Empty or unparseable text gives true.
+bool ponyint_cpu_first_sibling(const char* siblings, uint32_t cpu,
+  const cpu_set_t* affinity);
+#endif
 
 void ponyint_cpu_core_pause(uint64_t tsc, uint64_t tsc2, bool yield);
 

@@ -113,26 +113,68 @@ static uint32_t cpus_online(void)
 static uint32_t hw_cpu_count;
 
 #if defined(PLATFORM_IS_LINUX)
-static bool cpu_physical(uint32_t cpu)
+bool ponyint_cpu_first_sibling(const char* siblings, uint32_t cpu,
+  const cpu_set_t* affinity)
 {
-  char file[FILENAME_MAX];
-  snprintf(file, FILENAME_MAX,
-    "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+  // The list is in ascending order, so only the entries before `cpu` matter.
+  const char* p = siblings;
 
-  FILE* fp = fopen(file, "re");
-
-  if(fp != NULL)
+  while((*p >= '0') && (*p <= '9'))
   {
-    char name[16];
-    size_t len = fread(name, 1, 15, fp);
-    name[len] = '\0';
-    fclose(fp);
+    char* end;
+    unsigned long first = strtoul(p, &end, 10);
+    unsigned long last = first;
 
-    if(cpu != (uint32_t)atoi(name))
-      return false;
+    if(*end == '-')
+    {
+      p = end + 1;
+
+      if((*p < '0') || (*p > '9'))
+        break;
+
+      last = strtoul(p, &end, 10);
+    }
+
+    for(unsigned long s = first; (s <= last) && (s < cpu); s++)
+    {
+      if(CPU_ISSET(s, affinity))
+        return false;
+    }
+
+    if((last >= cpu) || (*end != ','))
+      break;
+
+    p = end + 1;
   }
 
   return true;
+}
+
+// Whether `cpu` is the lowest of its hyperthread siblings in `affinity`. A
+// CPU whose sibling list can't be read counts as a core of its own.
+static bool cpu_physical(uint32_t cpu, const cpu_set_t* affinity)
+{
+  char file[FILENAME_MAX];
+  snprintf(file, FILENAME_MAX,
+    "/sys/devices/system/cpu/cpu%u/topology/thread_siblings_list", cpu);
+
+  FILE* fp = fopen(file, "re");
+
+  if(fp == NULL)
+    return true;
+
+  char buf[4096];
+  size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
+  bool whole = feof(fp) != 0;
+  fclose(fp);
+  buf[len] = '\0';
+
+  // A list longer than the buffer is cut off, possibly inside a number, so
+  // only a whole list is used.
+  if(!whole)
+    return true;
+
+  return ponyint_cpu_first_sibling(buf, cpu, affinity);
 }
 
 static uint32_t cpu_add_mask_to_list(uint32_t i, cpu_set_t* mask)
@@ -179,7 +221,7 @@ void ponyint_cpu_init()
   {
     if(CPU_ISSET(index, &all_cpus))
     {
-      if(cpu_physical(index))
+      if(cpu_physical(index, &all_cpus))
         CPU_SET(index, &hw_cpus);
       else
         CPU_SET(index, &ht_cpus);
