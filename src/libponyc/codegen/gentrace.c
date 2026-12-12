@@ -1133,11 +1133,13 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
 
   // If the original type is a subtype of the test type, then we are always
   // the correct cardinality. Otherwise, we need to dynamically check
-  // cardinality.
+  // cardinality. Inside a containing tuple, the test type keeps the other
+  // members of any union on the path to this tuple, so the original type can
+  // be a subtype of it through one of those, and we always check.
   LLVMBasicBlockRef is_true = codegen_block(c, "");
   LLVMBasicBlockRef is_false = codegen_block(c, "");
 
-  if(!is_subtype(orig, tuple, NULL, c->opt))
+  if(in_tuple || !is_subtype(orig, tuple, NULL, c->opt))
   {
     LLVMValueRef dynamic_count = gendesc_fieldcount(c, desc);
     LLVMValueRef static_count = LLVMConstInt(c->i32, cardinality, false);
