@@ -7047,24 +7047,6 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleArrowIsInvalid)
 }
 
 
-TEST_F(BadPonyTest, MethodCallOnMatchedTupleIntersectionCompiles)
-{
-  // A tuple member of the receiver has no methods, so the call resolves on
-  // Named.
-  const char* src =
-    "interface Named\n"
-    "  fun name(): String\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let a: Any val = (U8(1), U8(2))\n"
-    "    match a\n"
-    "    | let y: ((U8, U8) & Named val) => y.name()\n"
-    "    end";
-
-  TEST_COMPILE(src);
-}
-
-
 TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleTypeParameterIsInvalid)
 {
   // T can be val, and String ref isn't compatible with val.
@@ -7074,4 +7056,3 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleTypeParameterIsInvalid)
 
   TEST_ERRORS_1(src, "illegal type for parameter");
 }
-

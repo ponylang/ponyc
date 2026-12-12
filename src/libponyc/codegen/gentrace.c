@@ -280,8 +280,8 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
 
       case TRACE_DYNAMIC:
       case TRACE_TUPLE:
-        // A tuple, or a union whose members have different capabilities, is
-        // traced through each value's descriptor.
+        // A member that is traced through each value's descriptor makes the
+        // intersection traced that way.
         return TRACE_DYNAMIC;
 
       case TRACE_STATIC:
@@ -731,10 +731,12 @@ static int trace_cap_nominal(pass_opt_t* opt, ast_t* type, ast_t* orig,
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
 
-  // A value of an intersection has every member's type, so the object is
-  // traced as the strongest way any member can reach it: mutable, then
-  // immutable, then opaque.
-  if(ast_id(orig) == TK_ISECTTYPE)
+  // A value of a union has one member's type, and a value of an intersection
+  // has every member's type. Either way, code can reach the object through
+  // any member, so the object is traced the strongest way any member allows:
+  // mutable, then immutable, then opaque. The probe never goes past the
+  // object's own capability.
+  if((ast_id(orig) == TK_UNIONTYPE) || (ast_id(orig) == TK_ISECTTYPE))
   {
     int strongest = -1;
 

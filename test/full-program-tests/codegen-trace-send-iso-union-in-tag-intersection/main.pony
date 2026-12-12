@@ -6,7 +6,6 @@ use @pony_exitcode[None](code: I32)
 // while Keeper still holds it, and the Strings that churn allocates reuse its
 // memory. Both actors churn, so both GCs run.
 
-
 actor Keeper
   let _expected: String val
   let _held: Array[((String iso | Array[U8] val) & Any tag)] = _held.create()
