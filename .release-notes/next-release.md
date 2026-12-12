@@ -4684,3 +4684,9 @@ When SIGCHLD was ignored or had `SA_NOCLDWAIT` set, the kernel reaped a child as
 
 On Linux, `StartProcess` now checks that the pid still belongs to one of the program's children before it uses it. If it doesn't, `StartProcess` returns a `ProcessError` with `ForkError` and sends no signal. `ProcessMonitor.dispose` now signals the child through a handle that refers only to the child. A signal can still reach the wrong process in three cases: another child of the same program takes the pid, including an orphan that the kernel gives to a program running as PID 1 or as a child subreaper; `StartProcess` runs out of file descriptors and the child exits while `StartProcess` cleans up; or a seccomp profile blocks signaling through the handle. macOS and the BSDs still signal by pid.
 
+## Fix large allocations freed on another thread staying unusable
+
+When a scheduler thread freed a large allocation (more than 32 KiB) that a different scheduler thread had made, the memory could wait on the freeing thread until 32 frees of that thread's memory had piled up, or until the freeing thread went idle. The thread that made the allocation couldn't reuse that memory while it waited, so it reserved more. On 32-bit platforms, this could use up the address space and abort the program with "out of memory".
+
+Now a freed allocation larger than 32 KiB goes back to the thread that made it no later than when the freed memory waiting for that thread adds up to 1 MiB, and an allocation larger than 1 MiB goes back at once. As before, the freeing thread first keeps a few freed allocations of each size up to 1 MiB for its own reuse.
+
