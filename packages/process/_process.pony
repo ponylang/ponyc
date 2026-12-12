@@ -317,7 +317,8 @@ class _ProcessPosix is _Process
 
   fun box kill() =>
     """
-    Terminate the process, first trying SIGTERM and if that fails, try SIGKILL.
+    Terminate the process with SIGTERM, or with SIGKILL if sending SIGTERM
+    fails.
     Only ever called while the child is an unreaped zombie we own, so its pid
     cannot have been recycled.
     """

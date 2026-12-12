@@ -191,8 +191,8 @@ type _Lifecycle is (_Running | _Disposing | _Reaped)
   there is no "not started" state.
 
   - `_Running`: child alive, being monitored.
-  - `_Disposing`: the client called `dispose()`; the child was killed and the
-    pipes closed, and we are awaiting the exit event.
+  - `_Disposing`: the client called `dispose()`; termination was requested
+    and the pipes closed, and we are awaiting the exit event.
   - `_Reaped`: the child exited and we collected its status (or a reap error);
     absorbing and inert.
   """
@@ -330,9 +330,12 @@ actor ProcessMonitor is AsioEventNotify
 
   be dispose() =>
     """
-    Terminate the child and stop monitoring. The exit status of the killed
-    child is reported through `ProcessNotify.dispose` once its exit event
-    fires.
+    Attempt to terminate the child, and close its pipes. On POSIX systems this
+    sends the child SIGTERM: a child that SIGTERM ends reports `Signaled(15)`,
+    and a child that ignores or handles SIGTERM can keep running. On Windows
+    this calls `TerminateProcess`: a child that it ends reports `Exited(0)`.
+    The child's exit status is reported through `ProcessNotify.dispose` once
+    the child exits.
     """
     match \exhaustive\ _state
     | _Running =>
