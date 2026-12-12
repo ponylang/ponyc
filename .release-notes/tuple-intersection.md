@@ -22,4 +22,12 @@ let t: ((String val, USize), U32) = ((s, 1), 7)
 let u: ((((String val, USize) | None), U32) | None) = t
 ```
 
-The garbage collector could free `s` while `u` still held it. It now traces those objects.
+The garbage collector could free `s` while `u` still held it. The same happened when the element held a tuple boxed with another type, such as a union of tuples:
+
+```pony
+let p: ((String val, USize) | (String val, U8)) = (s, USize(1))
+let t: (((String val, USize) | (String val, U8)), U32) = (p, 7)
+let u: (((String val, (USize | U8)), U32) | None) = t
+```
+
+The garbage collector now traces those objects.

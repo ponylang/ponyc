@@ -3448,7 +3448,7 @@ TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
     "  fun z(p: P, s: String iso, x: (String iso & Any tag),\n"
     "    xt: ((String iso & Any tag), U8), st: (String iso, U8),\n"
     "    st3: (String iso, U8, U8), xn: ((String iso & Any tag) | None),\n"
-    "    u: (String iso | Any tag))";
+    "    u: (String iso | Any tag), r: String ref, b: (String box & Any box))";
 
   TEST_COMPILE(src);
 
@@ -3467,6 +3467,10 @@ TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
   // for the union.
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_extractable(type_of("u"), type_of("s"), &opt));
+
+  // When no member accepts, a member's denial is the intersection's.
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable(type_of("b"), type_of("r"), &opt));
 
   // A tuple of another size is rejected.
   ASSERT_EQ(MATCHTYPE_REJECT,

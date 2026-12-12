@@ -1,16 +1,9 @@
-// Regression test for type alias elements inside dynamically-traced tuples.
+// Type alias elements inside dynamically traced tuples:
 //
-// Two related scenarios in gentrace's trace_dynamic path:
+// 1. An outer tuple has an element that is a type alias for a tuple.
 //
-// 1. An outer tuple has a child that is a type alias expanding directly to a
-//    tuple. trace_dynamic_tuple's TRACE_TUPLE case used to iterate the alias
-//    ref as if it were a tuple, tripping an assertion on the TK_ID child.
-//
-// 2. An outer tuple has a child that is a type alias expanding to a union
-//    which in turn contains another alias that expands to a tuple.
-//    trace_dynamic's TK_TYPEALIASREF case unfolded the alias into a detached
-//    subtree; when that subtree recursed into trace_dynamic_tuple with
-//    tuple != NULL, ast_swap asserted on the detached type's NULL parent.
+// 2. An outer tuple has an element that is a type alias for a union, which
+//    contains another alias for a tuple.
 
 type _Pair is (U64, U64)
 type _Wrap is (_Pair | String)

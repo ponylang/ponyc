@@ -2642,13 +2642,17 @@ static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   }
 }
 
+// is_extractable copies the combining rules of is_x_match_x and the functions
+// it calls. A change to those rules must change it too.
 matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt)
 {
   return is_x_match_x(operand, pattern, errorf, true, opt);
 }
 
-// The combining rules below mirror is_x_match_x and the functions it calls.
+// The combining rules below mirror is_x_match_x and the functions it calls,
+// except for an intersection operand. A change to those rules must change
+// these too.
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
 {
   // As in is_matchtype, the pattern's unions, intersections and aliases are

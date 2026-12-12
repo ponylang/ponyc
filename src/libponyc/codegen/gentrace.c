@@ -1268,6 +1268,15 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));
           LLVMPositionBuilderAtEnd(c->builder, next_block);
 
+          // Only a field of a non-concrete type can hold a boxed tuple or a
+          // boxed machine word. An object in a field of a concrete type, such
+          // as a struct, has that type, which the members above cover.
+          LLVMBasicBlockRef boxable_block = codegen_block(c, "");
+          LLVMBuildCondBr(c->builder, is_null, boxable_block, skip_block);
+          LLVMMoveBasicBlockAfter(boxable_block,
+            LLVMGetInsertBlock(c->builder));
+          LLVMPositionBuilderAtEnd(c->builder, boxable_block);
+
           if(gentagged_has_any_taggable(c))
           {
             // A tagged pointer is never a tuple.
@@ -1522,11 +1531,9 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
         // If the alias itself has no parent, the only way to get here is
         // gentrace's own top-level TRACE_DYNAMIC case below, which always
         // passes tuple == NULL, so trace_dynamic_tuple's in_tuple branch
-        // never runs and the missing parent does not matter. The other
-        // callers of trace_dynamic (trace_dynamic_union_or_isect,
-        // trace_dynamic_tuple's TRACE_MUT/VAL/TAG/DYNAMIC case) always pass
-        // an attached type, and the recursive self-call below preserves
-        // that invariant.
+        // never runs and the missing parent does not matter. Every other
+        // caller of trace_dynamic passes an attached type, and the recursive
+        // self-call below preserves that invariant.
         if(ast_parent(type) != NULL)
         {
           ast_swap(type, unfolded);
