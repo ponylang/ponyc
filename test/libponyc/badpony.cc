@@ -7064,3 +7064,14 @@ TEST_F(BadPonyTest, MethodCallOnMatchedTupleIntersectionCompiles)
   TEST_COMPILE(src);
 }
 
+
+TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleTypeParameterIsInvalid)
+{
+  // T can be val, and String ref isn't compatible with val.
+  const char* src =
+    "class C[T: Any #share]\n"
+    "  fun f(x: ((String ref, USize) & T)) => None";
+
+  TEST_ERRORS_1(src, "illegal type for parameter");
+}
+

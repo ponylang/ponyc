@@ -1,10 +1,10 @@
 use @pony_exitcode[None](code: I32)
 
-// Holder[(String ref, USize)] reifies its field as
-// ((String ref, USize) & Any tag), a boxed tuple. Main's GC has to trace the
-// String inside it, though Any tag alone traces nothing. If it doesn't, the
-// GC frees the String while Main still holds it, and the Strings that churn
-// allocates reuse its memory.
+// Holder[(String ref, USize)] reifies its field as ((String ref, USize) & Any
+// tag), a boxed tuple. Main's GC has to trace the String inside it, though Any
+// tag alone doesn't trace what the box holds. If it doesn't, the GC frees the
+// String while Main still holds it, and the Strings that churn allocates reuse
+// its memory.
 
 class Holder[T: Any #alias]
   var h: (T & Any tag)
@@ -26,7 +26,7 @@ actor Main
     var i: USize = 0
     while i < 2000 do
       let s = String(256)
-      s.append("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+      s.append("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
       i = i + 1
     end
     if n < 200 then

@@ -212,8 +212,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
     }
 
     case TK_TUPLETYPE:
-      // A tuple has no methods, so a member of an intersection receiver that
-      // is a tuple can't be what the method is called on.
+      // A tuple has no methods.
       return false;
 
     case TK_TYPEALIASREF:

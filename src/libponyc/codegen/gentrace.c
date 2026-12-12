@@ -280,10 +280,8 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
 
       case TRACE_DYNAMIC:
       case TRACE_TUPLE:
-        // A member that can hold values of different kinds, such as a boxed
-        // tuple, whose elements keep their own capabilities, is traced
-        // through its descriptor, whatever capabilities the other members
-        // have.
+        // A tuple, or a union whose members have different capabilities, is
+        // traced through each value's descriptor.
         return TRACE_DYNAMIC;
 
       case TRACE_STATIC:
@@ -732,6 +730,26 @@ static int trace_cap_nominal(pass_opt_t* opt, ast_t* type, ast_t* orig,
   ast_t* tuple)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
+
+  // A value of an intersection has every member's type, so the object is
+  // traced as the strongest way any member can reach it: mutable, then
+  // immutable, then opaque.
+  if(ast_id(orig) == TK_ISECTTYPE)
+  {
+    int strongest = -1;
+
+    for(ast_t* member = ast_child(orig);
+      member != NULL;
+      member = ast_sibling(member))
+    {
+      int ret = trace_cap_nominal(opt, type, member, tuple);
+
+      if((ret >= 0) && ((strongest < 0) || (ret < strongest)))
+        strongest = ret;
+    }
+
+    return strongest;
+  }
 
   ast_t* match_type = (tuple == NULL) ? type : tuple;
   ast_t* match_type_dup = ast_dup(match_type);

@@ -1,9 +1,10 @@
 use @pony_exitcode[None](code: I32)
 
 // A value of the union can be a boxed tuple, so it is traced through its
-// descriptor. Main's GC has to trace the String inside the tuple, though
-// Any tag alone traces nothing. If it doesn't, the GC frees the String while
-// Main still holds it, and the Strings that churn allocates reuse its memory.
+// descriptor. Main's GC has to trace the String inside the tuple, though Any
+// tag alone doesn't trace what the box holds. If it doesn't, the GC frees the
+// String while Main still holds it, and the Strings that churn allocates reuse
+// its memory.
 actor Main
   let _expected: String val =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
@@ -19,7 +20,7 @@ actor Main
     var i: USize = 0
     while i < 2000 do
       let s = String(256)
-      s.append("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+      s.append("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
       i = i + 1
     end
 
