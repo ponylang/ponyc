@@ -218,6 +218,20 @@ static bool is_tuple_compat_tuple(ast_t* a, ast_t* b, bool allow_ephemeral,
   return (a_child == NULL) && (b_child == NULL);
 }
 
+// A tuple has no capability of its own, so it is compatible with a type that
+// isn't a tuple when each of its elements is.
+static bool is_tuple_elements_compat_x(ast_t* a, ast_t* b,
+  bool allow_ephemeral, pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
+  {
+    if(!is_compat_type(child, b, allow_ephemeral, opt))
+      return false;
+  }
+
+  return true;
+}
+
 static bool is_tuple_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
   pass_opt_t* opt)
 {
@@ -233,10 +247,9 @@ static bool is_tuple_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
       return is_tuple_compat_tuple(b, a, allow_ephemeral, opt);
 
     case TK_NOMINAL:
-      return false;
-
     case TK_TYPEPARAMREF:
-      return false;
+    case TK_ARROW:
+      return is_tuple_elements_compat_x(a, b, allow_ephemeral, opt);
 
     case TK_TYPEALIASREF:
     {
@@ -247,9 +260,6 @@ static bool is_tuple_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
       ast_free_unattached(unfolded);
       return ok;
     }
-
-    case TK_ARROW:
-      return false;
 
     default: {}
   }
