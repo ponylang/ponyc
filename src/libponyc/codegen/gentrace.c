@@ -677,6 +677,21 @@ static ast_t* find_dup(ast_t* original, ast_t* duplicate, ast_t* target)
   return NULL;
 }
 
+// A value of an intersection has each member's type. While a member is
+// traced, it stands in for the intersection in the tuple pattern.
+static ast_t* isect_standin_begin(ast_t* isect, ast_t* member)
+{
+  ast_t* standin = ast_dup(member);
+  ast_swap(isect, standin);
+  return standin;
+}
+
+static void isect_standin_end(ast_t* isect, ast_t* standin)
+{
+  ast_swap(standin, isect);
+  ast_free_unattached(standin);
+}
+
 // Returns MATCHTYPE_ACCEPT when code can get a value of the pattern type out of
 // a value of the operand type. This is is_matchtype, except for intersections:
 // a value of an intersection has every member's type, so code can assign it to
@@ -930,21 +945,6 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
   {
     trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
   }
-}
-
-// A value of an intersection has each member's type. While a member is
-// traced, it stands in for the intersection in the tuple pattern.
-static ast_t* isect_standin_begin(ast_t* isect, ast_t* member)
-{
-  ast_t* standin = ast_dup(member);
-  ast_swap(isect, standin);
-  return standin;
-}
-
-static void isect_standin_end(ast_t* isect, ast_t* standin)
-{
-  ast_swap(standin, isect);
-  ast_free_unattached(standin);
 }
 
 static bool has_tuple_member(ast_t* type)
