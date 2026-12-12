@@ -587,6 +587,8 @@ void ponyint_cpu_core_pause(uint64_t tsc, uint64_t tsc2, bool yield)
  * platform timer granularity (Windows especially, ~15ms) can make the
  * actual pause considerably longer than asked.
  */
+static uint64_t wake_now_ns();
+
 void ponyint_cpu_sleep_ns(uint64_t ns)
 {
 #ifdef PLATFORM_IS_WINDOWS
@@ -597,10 +599,28 @@ void ponyint_cpu_sleep_ns(uint64_t ns)
 
   SleepEx(ms, true);
 #else
-  struct timespec ts;
-  ts.tv_sec = (time_t)(ns / 1000000000);
-  ts.tv_nsec = (long)(ns % 1000000000);
-  nanosleep(&ts, NULL);
+  // A caught signal ends a nanosleep early, and the time left that it reports
+  // can be less than the time actually left, so sleep until the monotonic
+  // clock is ns past the start.
+  uint64_t start = wake_now_ns();
+  uint64_t left = ns;
+
+  while(true)
+  {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(left / 1000000000);
+    ts.tv_nsec = (long)(left % 1000000000);
+
+    if((nanosleep(&ts, NULL) != 0) && (errno != EINTR))
+      return;
+
+    uint64_t elapsed = wake_now_ns() - start;
+
+    if(elapsed >= ns)
+      return;
+
+    left = ns - elapsed;
+  }
 #endif
 }
 
@@ -971,8 +991,9 @@ uint32_t ponyint_wake_prepare(ponyint_wake_t* w)
   return atomic_load_explicit(&w->word, memory_order_seq_cst);
 }
 
-// Sleeps until the monotonic clock reaches deadline. A sleep can end a little
-// early, so it sleeps again for whatever is left.
+// Sleeps until the monotonic clock reaches deadline. A sleep can still end
+// early on Windows, where SleepEx counts whole milliseconds and an alertable
+// sleep ends on an APC, so it sleeps again for whatever is left.
 static void sleep_until(uint64_t deadline)
 {
   while(true)

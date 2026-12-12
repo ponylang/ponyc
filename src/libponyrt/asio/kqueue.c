@@ -43,8 +43,9 @@ typedef uint32_t kevent_flag_t;
 // Signal registration protocol — the same shape lives in epoll.c, kqueue.c,
 // and sock_notify.c. They compile platform-exclusively, so a concurrency fix
 // made to one backend and not the others is invisible on every other platform;
-// keep them in step. A forked child reads this table without synchronization;
-// see ponyint_asio_backend_child_reset_signals.
+// keep them in step. epoll.c and kqueue.c also share the forked child's reset
+// rule in ponyint_asio_backend_child_reset_signals: restore saved_action where
+// the runtime's handler is installed.
 // `registered` is a tri-state: 0 = no OS registration, -1 = a thread is
 // mid-install or the ASIO thread is mid-teardown, 1 = registered.
 // Subscribe (any scheduler thread) loops: wait for 1 (installing via
@@ -68,7 +69,7 @@ typedef struct signal_subscribers_t {
   PONY_ATOMIC(int) registered;  // 0=no, -1=in-progress, 1=yes
   PONY_ATOMIC(asio_event_t*) subscribers[MAX_SIGNAL_SUBSCRIBERS];
   // The disposition in place before the first subscriber replaced it with
-  // SIG_IGN, captured by sigaction's oldact at install and put back on
+  // signal_noop, captured by sigaction's oldact at install and put back on
   // last-subscriber teardown. Restoring this instead of SIG_DFL returns a
   // signal the runtime had configured — SIGPIPE to SIG_IGN — to that
   // configuration, rather than leaving it to terminate the process on the
@@ -136,29 +137,33 @@ static bool open_cloexec_pipe(int fds[2])
   return true;
 }
 
-// The runtime's own disposition is SIG_IGN, and SIG_IGN alone doesn't show
-// the runtime set it, so this needs `registered`. It restores saved_action
-// only when `registered` is 1. The first subscriber stores 1 after sigaction
-// has written saved_action. Fork copies the dispositions and the memory at
-// different times, and a first subscribe or a last teardown on another thread
-// can land between the two copies. The child then finds `registered` at 0 or
-// -1 with the runtime's SIG_IGN in place and keeps the ignore. See #7464.
+// The disposition the runtime installs for a subscribed signal. EVFILT_SIGNAL
+// reports the signal, so the handler itself does nothing. A handler,
+// unlike SIG_IGN, doesn't make the kernel reap children when the signal is
+// SIGCHLD, and execve resets it to the default in a child.
+static void signal_noop(int sig)
+{
+  (void)sig;
+}
+
+// Only the runtime installs signal_noop, and never with SA_SIGINFO, so
+// finding it is enough and `registered` isn't read. Fork copies the
+// dispositions and the memory at different times, and a subscribe on another
+// thread can land between the two copies. The child can then find
+// signal_noop with a zeroed or stale saved_action and put that back. See
+// #7464.
 void ponyint_asio_backend_child_reset_signals(asio_backend_t* b)
 {
   for(int sig = 1; sig < MAX_SIGNAL; sig++)
   {
     signal_subscribers_t* subs = &b->sighandlers[sig];
-
-    if(atomic_load_explicit(&subs->registered, memory_order_relaxed) != 1)
-      continue;
-
     struct sigaction current;
 
     if(sigaction(sig, NULL, &current) != 0)
       continue;
 
     if(((current.sa_flags & SA_SIGINFO) == 0) &&
-      (current.sa_handler == SIG_IGN))
+      (current.sa_handler == signal_noop))
       sigaction(sig, &subs->saved_action, NULL);
   }
 }
@@ -312,7 +317,7 @@ static void handle_queue(asio_backend_t* b)
             if(still_empty)
             {
               // Last subscriber is gone: put back the disposition that was in
-              // place before the first subscriber installed SIG_IGN (see
+              // place before the first subscriber installed signal_noop (see
               // saved_action), remove the kevent registration. Teardown errors
               // are benign (matching unsubscribe's convention), so the
               // EV_DELETE is unchecked.
@@ -649,9 +654,9 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
   }
 
   // Put back the saved disposition for any signal still registered (an
-  // undisposed wait=false handler doesn't block quiescence); the SIG_IGN
-  // dispositions this backend installs would otherwise outlive the
-  // runtime (#5564).
+  // undisposed wait=false handler doesn't block quiescence). Otherwise
+  // signal_noop would outlive the runtime (#5564) and swallow a signal that
+  // should take its earlier disposition.
   for(int i = 0; i < MAX_SIGNAL; i++)
   {
     if(atomic_load_explicit(&b->sighandlers[i].registered,
@@ -726,13 +731,13 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
           &expected, -1, memory_order_seq_cst, memory_order_seq_cst))
         {
           // First subscriber. sigaction goes first — EVFILT_SIGNAL needs a
-          // non-terminating disposition in place before registration; SIG_IGN
-          // prevents default termination while EVFILT_SIGNAL still detects
-          // the signal. The kevent registration is checked via EV_RECEIPT,
-          // and the publish comes last so "subscribe returned" implies the
-          // signal is being detected.
+          // non-terminating disposition in place before registration;
+          // signal_noop prevents default termination while EVFILT_SIGNAL
+          // still detects the signal. The kevent registration is checked via
+          // EV_RECEIPT, and the publish comes last so "subscribe returned"
+          // implies the signal is being detected.
           struct sigaction new_action;
-          new_action.sa_handler = SIG_IGN;
+          new_action.sa_handler = signal_noop;
           sigemptyset(&new_action.sa_mask);
 
           // ask to restart interrupted syscalls to match `signal` behavior
