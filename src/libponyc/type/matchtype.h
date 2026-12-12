@@ -49,8 +49,8 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
  * of operand, either directly or after it assigns the value to one member of
  * an intersection in operand. It differs from is_matchtype() only where
  * operand has an intersection: a value of an intersection has every member's
- * type, so the intersection accepts when any member accepts. Other results have the
- * same meaning as for is_matchtype(). It reports no errors.
+ * type, so the intersection accepts when any member accepts. Other results
+ * have the same meaning as for is_matchtype(). It reports no errors.
  */
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt);
 
