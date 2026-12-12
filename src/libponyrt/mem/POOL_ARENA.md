@@ -93,13 +93,13 @@ Foreign-freed objects reach their owner through the chain, run, and inbox stages
 
 ### Chains
 
-Each thread has an open-addressing hash map of `chain_t` entries, keyed by owner slot. `chain_push` appends a freed object to the head of the chain for that owner and increments the chain's count.
+Each thread has an open-addressing hash map of `chain_t` entries, keyed by owner slot. `chain_push` appends a freed object to the head of the chain for that owner, increments the chain's count, and adds the object's size to the chain's byte total.
 
 ### Runs
 
 A "run" in this section is a batch of freed objects grouped for cross-thread delivery (the `run_header_t` structure), unrelated to the "contiguous run of units" that describes a slab's span elsewhere in this document.
 
-When a chain's count reaches `BATCH_SIZE` (32), or at a flush, the freeing thread calls `chain_flush`. `chain_flush` sorts the chain's objects into per-unit groups. Within each group, the objects are linked through their first words. The last object's first bytes are overwritten with a `run_header_t` (24 bytes on 64-bit) containing the run's first-object pointer, length, and a link to the next run. All runs are linked into a list.
+When a chain's count reaches `BATCH_SIZE` (32), when its byte total reaches `CHAIN_FLUSH_BYTES` (1 MiB), or at a flush, the freeing thread calls `chain_flush`. The byte limit keeps a few large objects from waiting on the chain for a full batch. With objects of 32 KiB or less, the chain reaches a full batch no later than the byte limit. A chain of 64 KiB objects goes to the owner every 16 objects. Pushing a 1 MiB object or a block sends the chain at once, together with any smaller objects already on it. `chain_flush` sorts the chain's objects into per-unit groups. Within each group, the objects are linked through their first words. The last object's first bytes are overwritten with a `run_header_t` (24 bytes on 64-bit) containing the run's first-object pointer, length, and a link to the next run. All runs are linked into a list.
 
 ### Inbox delivery
 
@@ -168,7 +168,7 @@ An exited thread's inbox persists as one cache line in a segment.
 
 ## Thread cleanup
 
-`ponyint_pool_thread_cleanup` runs at thread exit. It flushes the cache (routing by ownership), delivers all pending chains, drains the inbox, purges all retained pages and stashed mappings, and frees the chain map. Arenas stay mapped — other threads may still hold live objects in them.
+`ponyint_pool_thread_cleanup` runs at thread exit. It flushes the cache (routing by ownership), delivers all pending chains, drains the inbox, releases the current slabs that are empty, purges all retained pages and stashed mappings, releases the arena slot of every empty arena (including the one kept in reserve), and frees the chain map. No other thread can claim an arena slot that the exited thread still holds, so an empty arena kept past exit is address space that no thread can use again. An arena that still holds live objects keeps its slot, because other threads may still use them. Regions stay mapped.
 
 ## Empty-arena policy
 
@@ -176,7 +176,7 @@ An exited thread's inbox persists as one cache line in a segment.
 
 Under large retention, freed block spans in an empty arena may be retained. Up to `LARGE_RETAIN_EMPTY_CAP - 1` (3) retained empty arenas may persist. When the count reaches `LARGE_RETAIN_EMPTY_CAP` (4), the retained pages in the newly emptied arena are decommitted and the slot is released.
 
-Idle return releases empty arenas down to one.
+Idle return releases empty arenas down to one. Thread cleanup releases them all.
 
 ## The tuning dial
 
