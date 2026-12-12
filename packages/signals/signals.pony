@@ -92,5 +92,7 @@ Note that raising a signal after every handler for it has been disposed
 delivers it to the disposition the signal had before it was first handled —
 the operating system default for most signals (process death for the
 terminating ones), and SIG_IGN for one the runtime keeps ignored, like
-SIGPIPE.
+SIGPIPE. For SIGCHLD, if the disposition put back is SIG_IGN, the kernel reaps
+child processes and a `ProcessMonitor` can't read their exit statuses; see
+[Exit statuses and SIGCHLD](process--index.md#exit-statuses-and-sigchld).
 """

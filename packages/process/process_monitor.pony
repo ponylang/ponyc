@@ -20,9 +20,12 @@ primitive StartProcess
   ```
 
   On a `ProcessError` return, no process was started and none of the notifier's
-  callbacks will fire. On Linux, starting a process requires kernel 5.3 or
-  newer; on an older kernel, `StartProcess` returns an `UnsupportedKernel`
-  error.
+  callbacks will fire. One exception is a `ForkError` on Linux when the kernel
+  reaped the child before `StartProcess` could monitor it: the child ran. See
+  [Exit statuses and SIGCHLD](process--index.md#exit-statuses-and-sigchld).
+
+  On Linux, starting a process requires kernel 5.3 or newer; on an older
+  kernel, `StartProcess` returns an `UnsupportedKernel` error.
   """
   fun apply(
     auth: StartProcessAuth,
