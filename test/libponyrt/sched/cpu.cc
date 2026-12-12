@@ -3,6 +3,12 @@
 
 #include <sched/cpu.h>
 
+#include <stdlib.h>
+#include <string.h>
+#include <set>
+#include <thread>
+#include <vector>
+
 /** Two identical readings mean no time elapsed, at every width.
  *
  */
@@ -105,3 +111,302 @@ TEST(CpuSleepTest, SleepsAtLeastTheRequest)
 
   ASSERT_GE(ponyint_cpu_tick_diff(before, after), floor_ticks);
 }
+
+namespace
+{
+uint32_t bits_set(uint64_t mask)
+{
+  uint32_t n = 0;
+
+  for(; mask != 0; mask &= mask - 1)
+    n++;
+
+  return n;
+}
+
+// Orders `cores` and checks that exactly one list entry per processor was
+// written.
+std::vector<uint32_t> order(const std::vector<cpu_core_mask_t>& cores)
+{
+  uint32_t total = 0;
+
+  for(const cpu_core_mask_t& core : cores)
+    total += bits_set(core.mask);
+
+  std::vector<uint32_t> list(total + 1, UINT32_MAX);
+  uint32_t n = ponyint_cpu_order_cores(cores.data(), (uint32_t)cores.size(),
+    list.data());
+
+  EXPECT_EQ(total, n);
+  EXPECT_EQ(UINT32_MAX, list[total]);
+  list.resize(n);
+  return list;
+}
+}
+
+TEST(CpuOrderCoresTest, CoresFirstThenSiblings)
+{
+  EXPECT_EQ((std::vector<uint32_t>{0, 2, 4, 6, 1, 3, 5, 7}),
+    order({{0, 0x3}, {0, 0xC}, {0, 0x30}, {0, 0xC0}}));
+}
+
+TEST(CpuOrderCoresTest, NoHyperthreadsKeepsProcessorOrder)
+{
+  EXPECT_EQ((std::vector<uint32_t>{0, 1, 2}),
+    order({{0, 0x1}, {0, 0x2}, {0, 0x4}}));
+}
+
+TEST(CpuOrderCoresTest, LowestSiblingFirstWhenSiblingsArentAdjacent)
+{
+  EXPECT_EQ((std::vector<uint32_t>{0, 4}), order({{0, 0x11}}));
+}
+
+TEST(CpuOrderCoresTest, SkipsCoresWithNoProcessors)
+{
+  EXPECT_EQ((std::vector<uint32_t>{0, 2, 1, 3}),
+    order({{0, 0x3}, {0, 0x0}, {0, 0xC}}));
+}
+
+// Two groups, each with 24 cores of two processors.
+TEST(CpuOrderCoresTest, SecondGroupIsNumberedFrom64)
+{
+  std::vector<cpu_core_mask_t> cores;
+  std::vector<uint32_t> expected;
+
+  for(uint16_t group = 0; group < 2; group++)
+  {
+    for(uint32_t core = 0; core < 24; core++)
+    {
+      cores.push_back({group, (uint64_t)0x3 << (core * 2)});
+      expected.push_back((group * 64) + (core * 2));
+    }
+  }
+
+  for(uint16_t group = 0; group < 2; group++)
+  {
+    for(uint32_t core = 0; core < 24; core++)
+      expected.push_back((group * 64) + (core * 2) + 1);
+  }
+
+  EXPECT_EQ(expected, order(cores));
+}
+
+TEST(CpuOrderCoresTest, HighProcessorNumbers)
+{
+  EXPECT_EQ((std::vector<uint32_t>{62, 64, 63, 127}),
+    order({{0, 0xC000000000000000}, {1, 0x8000000000000001}}));
+}
+
+#if defined(PLATFORM_IS_WINDOWS)
+namespace
+{
+// Pins a new thread to `cpu` and returns that thread's group affinity, so the
+// test thread's own affinity never changes.
+GROUP_AFFINITY affinity_after_pinning(uint32_t cpu)
+{
+  GROUP_AFFINITY affinity;
+  memset(&affinity, 0, sizeof(affinity));
+
+  std::thread t([&] {
+    ponyint_cpu_affinity(cpu);
+    GetThreadGroupAffinity(GetCurrentThread(), &affinity);
+  });
+
+  t.join();
+  return affinity;
+}
+
+// The cores this process can pin to, as ponyint_cpu_init filters them, and
+// in `own_group_cores` the number of cores in the calling thread's group.
+std::vector<cpu_core_mask_t> usable_cores(uint32_t* own_group_cores = NULL)
+{
+  GROUP_AFFINITY self;
+  memset(&self, 0, sizeof(self));
+  GetThreadGroupAffinity(GetCurrentThread(), &self);
+
+  DWORD_PTR process_mask = 0;
+  DWORD_PTR system_mask = 0;
+  GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask);
+
+  DWORD len = 0;
+  GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
+  std::vector<char> buf(len);
+  std::vector<cpu_core_mask_t> cores;
+
+  if(!GetLogicalProcessorInformationEx(RelationProcessorCore,
+    (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf.data(), &len))
+    return cores;
+
+  for(DWORD offset = 0; offset < len;)
+  {
+    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
+      (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf.data() + offset);
+    GROUP_AFFINITY* core = &info->Processor.GroupMask[0];
+    uint64_t mask = core->Mask;
+
+    if(core->Group == self.Group)
+    {
+      if(own_group_cores != NULL)
+        (*own_group_cores)++;
+
+      if(process_mask != 0)
+        mask &= process_mask;
+    }
+
+    if(mask != 0)
+      cores.push_back({core->Group, mask});
+
+    offset += info->Size;
+  }
+
+  return cores;
+}
+
+// The index of the core in `cores` that holds processor `cpu`, or
+// `cores.size()` if none does.
+size_t core_of(const std::vector<cpu_core_mask_t>& cores, uint32_t cpu)
+{
+  for(size_t c = 0; c < cores.size(); c++)
+  {
+    if((cores[c].group == (cpu >> 6)) && ((cores[c].mask >> (cpu & 63)) & 1))
+      return c;
+  }
+
+  return cores.size();
+}
+}
+
+TEST(CpuAffinityTest, PinsToAProcessorInTheFirstGroup)
+{
+  GROUP_AFFINITY self;
+  memset(&self, 0, sizeof(self));
+  GetThreadGroupAffinity(GetCurrentThread(), &self);
+
+  DWORD_PTR process_mask = 0;
+  DWORD_PTR system_mask = 0;
+  GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask);
+
+  if((self.Group != 0) || (GetActiveProcessorCount(0) < 2) ||
+    ((process_mask & 0x2) == 0))
+    GTEST_SKIP() << "needs processor 1 of group 0";
+
+  GROUP_AFFINITY affinity = affinity_after_pinning(1);
+  EXPECT_EQ(0, affinity.Group);
+  EXPECT_EQ((KAFFINITY)0x2, affinity.Mask);
+}
+
+TEST(CpuAffinityTest, PinsToAProcessorInTheSecondGroup)
+{
+  uint64_t group_1 = 0;
+
+  for(const cpu_core_mask_t& core : usable_cores())
+  {
+    if(core.group == 1)
+      group_1 |= core.mask;
+  }
+
+  if(group_1 == 0)
+    GTEST_SKIP() << "needs a usable processor in a second processor group";
+
+  uint32_t bit = 0;
+
+  while(((group_1 >> bit) & 1) == 0)
+    bit++;
+
+  GROUP_AFFINITY affinity = affinity_after_pinning(64 + bit);
+  EXPECT_EQ(1, affinity.Group);
+  EXPECT_EQ((KAFFINITY)1 << bit, affinity.Mask);
+}
+
+// With the process restricted to some of its group's cores, every processor
+// handed out is one of those cores', including when the schedulers outnumber
+// the cores and wrap around.
+TEST(CpuAssignTest, PinsOnlyToProcessorsTheProcessMayUse)
+{
+  DWORD_PTR process_mask = 0;
+  DWORD_PTR system_mask = 0;
+  GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask);
+
+  std::vector<cpu_core_mask_t> cores = usable_cores();
+
+  if((GetActiveProcessorGroupCount() > 1) || (process_mask == 0) ||
+    (cores.size() < 2))
+    GTEST_SKIP() << "needs one processor group and at least two cores";
+
+  // Keep every core but the last.
+  DWORD_PTR restricted = process_mask & ~(DWORD_PTR)cores.back().mask;
+  ASSERT_TRUE(SetProcessAffinityMask(GetCurrentProcess(), restricted));
+
+  ponyint_cpu_init();
+  uint32_t n = (uint32_t)cores.size() + 1;
+  scheduler_t* scheds = (scheduler_t*)calloc(n, sizeof(scheduler_t));
+  uint32_t tracing_cpu;
+  ponyint_cpu_assign(n, scheds, true, false, false, false, &tracing_cpu);
+
+  for(uint32_t i = 0; i < n; i++)
+  {
+    uint32_t cpu = scheds[i].cpu;
+    EXPECT_EQ(0u, cpu >> 6) << "processor " << cpu;
+    EXPECT_TRUE((restricted >> (cpu & 63)) & 1) << "processor " << cpu;
+  }
+
+  free(scheds);
+  SetProcessAffinityMask(GetCurrentProcess(), process_mask);
+  ponyint_cpu_init();
+}
+#endif
+
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS)
+// Pinned schedulers, up to the number of usable cores, each get a different
+// processor, and on Windows a different core. The asio and tracing threads
+// get processors from the same list. Initializing twice gives the same core
+// count.
+TEST(CpuAssignTest, PinnedSchedulersGetDistinctCores)
+{
+  ponyint_cpu_init();
+  uint32_t cores = ponyint_cpu_count();
+  ponyint_cpu_init();
+  ASSERT_EQ(cores, ponyint_cpu_count());
+
+#if defined(PLATFORM_IS_WINDOWS)
+  uint32_t own_group_cores = 0;
+  std::vector<cpu_core_mask_t> usable = usable_cores(&own_group_cores);
+  EXPECT_EQ(own_group_cores, cores);
+  uint32_t n = (uint32_t)usable.size();
+#else
+  uint32_t n = cores;
+#endif
+  ASSERT_GT(n, 0u);
+
+  scheduler_t* scheds = (scheduler_t*)calloc(n, sizeof(scheduler_t));
+  uint32_t tracing_cpu;
+  uint32_t asio_cpu =
+    ponyint_cpu_assign(n, scheds, true, true, false, true, &tracing_cpu);
+  EXPECT_NE((uint32_t)-1, asio_cpu);
+  EXPECT_NE((uint32_t)-1, tracing_cpu);
+
+  std::set<uint32_t> processors;
+#if defined(PLATFORM_IS_WINDOWS)
+  std::set<size_t> used_cores;
+#endif
+
+  for(uint32_t i = 0; i < n; i++)
+  {
+    uint32_t cpu = scheds[i].cpu;
+    EXPECT_TRUE(processors.insert(cpu).second) << "processor " << cpu;
+
+#if defined(PLATFORM_IS_WINDOWS)
+    size_t found = core_of(usable, cpu);
+    ASSERT_LT(found, usable.size()) << "processor " << cpu;
+    EXPECT_TRUE(used_cores.insert(found).second) << "processor " << cpu;
+#endif
+  }
+
+#if defined(PLATFORM_IS_WINDOWS)
+  EXPECT_LT(core_of(usable, asio_cpu), usable.size());
+  EXPECT_LT(core_of(usable, tracing_cpu), usable.size());
+#endif
+
+  free(scheds);
+}
+#endif

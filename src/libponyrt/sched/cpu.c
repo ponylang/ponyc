@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <string.h>
 #include <time.h>
 
 #if defined(PLATFORM_IS_LINUX)
@@ -42,11 +43,47 @@
   #include <dlfcn.h>
 #endif
 
-#if defined(PLATFORM_IS_LINUX)
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS)
+// The processors ponyint_cpu_assign hands out, physical cores first, then
+// their hyperthreads.
 static uint32_t avail_cpu_count;
 static uint32_t* avail_cpu_list;
 static uint32_t avail_cpu_size;
+
+static void free_avail_cpu_list()
+{
+  if(avail_cpu_list != NULL)
+    ponyint_pool_free_size(avail_cpu_size * sizeof(uint32_t), avail_cpu_list);
+
+  avail_cpu_list = NULL;
+  avail_cpu_count = avail_cpu_size = 0;
+}
 #endif
+
+uint32_t ponyint_cpu_order_cores(const cpu_core_mask_t* cores, uint32_t count,
+  uint32_t* list)
+{
+  uint32_t n = 0;
+
+  for(uint32_t i = 0; i < count; i++)
+  {
+    if(cores[i].mask != 0)
+      list[n++] = (cores[i].group * 64) + (__pony_ffsll(cores[i].mask) - 1);
+  }
+
+  for(uint32_t i = 0; i < count; i++)
+  {
+    uint64_t rest = cores[i].mask & (cores[i].mask - 1);
+
+    while(rest != 0)
+    {
+      list[n++] = (cores[i].group * 64) + (__pony_ffsll(rest) - 1);
+      rest &= rest - 1;
+    }
+  }
+
+  return n;
+}
 
 #if defined(PLATFORM_IS_MACOSX) || (defined(PLATFORM_IS_BSD) && !defined(PLATFORM_IS_OPENBSD))
 
@@ -121,6 +158,10 @@ static uint32_t cpu_add_mask_to_list(uint32_t i, cpu_set_t* mask)
 
 void ponyint_cpu_init()
 {
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS)
+  free_avail_cpu_list();
+#endif
+
 #if defined(PLATFORM_IS_LINUX)
   cpu_set_t all_cpus;
   cpu_set_t hw_cpus;
@@ -190,50 +231,116 @@ void ponyint_cpu_init()
 #elif defined(PLATFORM_IS_EMSCRIPTEN)
   hw_cpu_count = emscripten_num_logical_cores();
 #elif defined(PLATFORM_IS_WINDOWS)
-  PSYSTEM_LOGICAL_PROCESSOR_INFORMATION info = NULL;
-  PSYSTEM_LOGICAL_PROCESSOR_INFORMATION ptr = NULL;
+  hw_cpu_count = 0;
+
+  GROUP_AFFINITY self;
+  memset(&self, 0, sizeof(self));
+  GetThreadGroupAffinity(GetCurrentThread(), &self);
+
+  // GetProcessAffinityMask reports the affinity within one group: the calling
+  // thread's primary group on Windows 11, the process's only group before
+  // that. Before Windows 11 it reports zero masks when the process's threads
+  // span groups. This runs before the runtime moves any thread, so the calling
+  // thread's group is its primary group.
+  DWORD_PTR process_mask = 0;
+  DWORD_PTR system_mask = 0;
+  GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask);
+
+  char* buf = NULL;
   DWORD len = 0;
-  DWORD offset = 0;
+  DWORD used = 0;
 
   while(true)
   {
     DWORD new_len = len;
-    DWORD rc = GetLogicalProcessorInformation(info, &new_len);
 
-    if(rc != FALSE)
-      break;
-
-    if(GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+    if(GetLogicalProcessorInformationEx(RelationProcessorCore,
+      (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &new_len))
     {
-      ptr = info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION)
-        ponyint_pool_realloc_size(len, new_len, ptr);
-      len = new_len;
-      continue;
-    } else {
-      if(ptr != NULL)
-        ponyint_pool_free_size(len, ptr);
+      used = new_len;
+      break;
+    }
 
+    if(GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+    {
+      if(buf != NULL)
+        ponyint_pool_free_size(len, buf);
+
+      hw_cpu_count = GetActiveProcessorCount(self.Group);
       return;
     }
+
+    buf = (char*)ponyint_pool_realloc_size(len, new_len, buf);
+    len = new_len;
   }
 
-  while((offset + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION)) <= len)
+  uint32_t cores = 0;
+
+  for(DWORD offset = 0; offset < used;)
   {
-    switch(info->Relationship)
-    {
-      case RelationProcessorCore:
-        hw_cpu_count++;
-        break;
+    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
+      (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf + offset);
 
-      default: {}
-    }
+    if(info->Size == 0)
+      break;
 
-    offset += sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
-    info++;
+    cores++;
+    offset += info->Size;
   }
 
-  if(ptr != NULL)
-    ponyint_pool_free_size(len, ptr);
+  size_t cores_size = cores * sizeof(cpu_core_mask_t);
+  cpu_core_mask_t* core_masks = NULL;
+  uint32_t processors = 0;
+  uint32_t i = 0;
+
+  if(cores > 0)
+    core_masks = (cpu_core_mask_t*)ponyint_pool_alloc_size(cores_size);
+
+  // The calling thread's group comes first, so the default number of
+  // schedulers, which is its core count, is placed in that group.
+  for(int pass = 0; pass < 2; pass++)
+  {
+    for(DWORD offset = 0; (offset < used) && (i < cores);)
+    {
+      PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info =
+        (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf + offset);
+      GROUP_AFFINITY* core = &info->Processor.GroupMask[0];
+      bool own_group = (core->Group == self.Group);
+      offset += info->Size;
+
+      if(own_group != (pass == 0))
+        continue;
+
+      uint64_t mask = core->Mask;
+
+      if(own_group)
+      {
+        hw_cpu_count++;
+
+        if(process_mask != 0)
+          mask &= process_mask;
+      }
+
+      core_masks[i].group = core->Group;
+      core_masks[i].mask = mask;
+      processors += __pony_popcount((uint32_t)mask) +
+        __pony_popcount((uint32_t)(mask >> 32));
+      i++;
+    }
+  }
+
+  ponyint_pool_free_size(len, buf);
+
+  if(processors > 0)
+  {
+    avail_cpu_size = processors;
+    avail_cpu_list =
+      (uint32_t*)ponyint_pool_alloc_size(avail_cpu_size * sizeof(uint32_t));
+    avail_cpu_count = ponyint_cpu_order_cores(core_masks, i, avail_cpu_list);
+  }
+
+  if(core_masks != NULL)
+    ponyint_pool_free_size(cores_size, core_masks);
 #endif
 }
 
@@ -249,6 +356,11 @@ uint32_t ponyint_cpu_assign(uint32_t count, scheduler_t* scheduler,
   uint32_t pat_cpu = -1;
   *tracing_cpu = -1;
 
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS)
+  if(avail_cpu_count == 0)
+    pin = false;
+#endif
+
   if(!pin)
   {
     for(uint32_t i = 0; i < count; i++)
@@ -257,15 +369,22 @@ uint32_t ponyint_cpu_assign(uint32_t count, scheduler_t* scheduler,
       scheduler[i].node = 0;
     }
 
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS)
+    free_avail_cpu_list();
+#endif
     return asio_cpu;
   }
 
-#if defined(PLATFORM_IS_LINUX)
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS)
   for(uint32_t i = 0; i < count; i++)
   {
     uint32_t cpu = avail_cpu_list[i % avail_cpu_count];
     scheduler[i].cpu = cpu;
+#if defined(PLATFORM_IS_LINUX)
     scheduler[i].node = ponyint_numa_node_of_cpu(cpu);
+#else
+    scheduler[i].node = 0;
+#endif
   }
 
   // If pinning asio thread to a core is requested override the default
@@ -279,9 +398,7 @@ uint32_t ponyint_cpu_assign(uint32_t count, scheduler_t* scheduler,
   if(pin_tracing_thread)
     *tracing_cpu = avail_cpu_list[(count + 2) % avail_cpu_count];
 
-  ponyint_pool_free_size(avail_cpu_size * sizeof(uint32_t), avail_cpu_list);
-  avail_cpu_list = NULL;
-  avail_cpu_count = avail_cpu_size = 0;
+  free_avail_cpu_list();
 #elif defined(PLATFORM_IS_BSD)
   // FreeBSD does not currently do thread pinning, as we can't yet determine
   // which cores are hyperthreads.
@@ -303,7 +420,7 @@ uint32_t ponyint_cpu_assign(uint32_t count, scheduler_t* scheduler,
     scheduler[i].node = 0;
   }
 #else
-  // Affinity groups rather than processor numbers.
+  // macOS affinity tags rather than processor numbers.
   for(uint32_t i = 0; i < count; i++)
   {
     scheduler[i].cpu = i;
@@ -349,9 +466,11 @@ void ponyint_cpu_affinity(uint32_t cpu)
   thread_policy_set(mach_thread_self(), THREAD_AFFINITY_POLICY,
     (thread_policy_t)&policy, THREAD_AFFINITY_POLICY_COUNT);
 #elif defined(PLATFORM_IS_WINDOWS)
+  // Processor numbers are `group * 64 + number`; see ponyint_cpu_order_cores.
   GROUP_AFFINITY affinity;
-  affinity.Mask = (uint64_t)1 << (cpu >> 6);
-  affinity.Group = (cpu % 64);
+  memset(&affinity, 0, sizeof(affinity));
+  affinity.Group = (WORD)(cpu >> 6);
+  affinity.Mask = (KAFFINITY)1 << (cpu & 63);
 
   SetThreadGroupAffinity(ponyint_thread_self(), &affinity, NULL);
 #endif

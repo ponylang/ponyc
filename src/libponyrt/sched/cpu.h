@@ -18,6 +18,22 @@ uint32_t ponyint_cpu_assign(uint32_t count, scheduler_t* scheduler,
 
 void ponyint_cpu_affinity(uint32_t cpu);
 
+// A core's logical processors: a processor group and a mask of processor
+// numbers within it.
+typedef struct cpu_core_mask_t
+{
+  uint16_t group;
+  uint64_t mask;
+} cpu_core_mask_t;
+
+// Writes the processors of `cores` to `list` as `group * 64 + number`: the
+// lowest processor of every core first, in the order of `cores`, then the
+// rest, so the first entries are on distinct cores. Cores with an empty mask
+// are skipped. `list` must hold one entry per set bit. Returns the number of
+// entries written.
+uint32_t ponyint_cpu_order_cores(const cpu_core_mask_t* cores, uint32_t count,
+  uint32_t* list);
+
 void ponyint_cpu_core_pause(uint64_t tsc, uint64_t tsc2, bool yield);
 
 void ponyint_cpu_relax();
