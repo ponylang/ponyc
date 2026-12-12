@@ -44,7 +44,6 @@ actor \nodoc\ Main is TestList
     test(_TestArrayTrim)
     test(_TestArrayTrimInPlace)
     test(_TestArrayTrimInPlaceWithAppend)
-    test(_TestArrayUnchop)
     test.property[(U16, U16)](_ArrayUpdateU16Property)
     test.property[(U32, U32)](_ArrayUpdateU32Property)
     test.property[(U64, U64)](_ArrayUpdateU64Property)
@@ -119,7 +118,6 @@ actor \nodoc\ Main is TestList
     test(_TestStringTrimInPlace)
     test(_TestStringTrimInPlaceWithAppend)
     test(_TestStringTruncate)
-    test(_TestStringUnchop)
     test(_TestStringUTF32)
     test(_TestSubc)
     test(_TestUnsignedPartialArithmetic)
@@ -1676,6 +1674,7 @@ class \nodoc\ iso _TestStringChop is UnitTest
     case(h, "0123456", "", "0123456".clone(), 7)
     case(h, "", "0123456", "0123456".clone(), 0)
     case(h, "0123", "456", "0123456789".clone().chop(7)._1, 4)
+    case(h, "3456", "789", "0123456789".clone().chop(3)._2, 4)
     case(h, "0123456", "", "0123456".clone(), 10)
 
   fun case(
@@ -1685,7 +1684,18 @@ class \nodoc\ iso _TestStringChop is UnitTest
     orig: String iso,
     split_point: USize)
   =>
+    let original: String tag = orig
+    let base = orig.cpointer().usize()
     (let left: String iso, let right: String iso) = (consume orig).chop(split_point)
+    h.assert_is[String tag](original, left)
+    if left.size() > 0 then
+      h.assert_eq[USize](base, left.cpointer().usize())
+    end
+    if right.size() > 0 then
+      h.assert_eq[USize](base + split_point, right.cpointer().usize())
+      h.assert_true(
+        (left.cpointer().usize() + left.space()) <= (base + split_point))
+    end
     h.assert_eq[String box](expected_left, consume left)
     h.assert_eq[String box](expected_right, consume right)
 
@@ -1701,70 +1711,6 @@ class \nodoc\ iso _TestStringChopWithPush is UnitTest
     cat.push('s')
     h.assert_eq[String box]("cats", consume cat)
     h.assert_eq[String box]("dog", consume dog)
-
-class \nodoc\ iso _TestStringUnchop is UnitTest
-  """
-  Test unchopping a string
-  """
-  fun name(): String => "builtin/String.unchop"
-
-  fun apply(h: TestHelper) =>
-    case(h, "0123456", "0123456".clone(), 4, true)
-    case(h, "0123456", "0123456".clone(), 6, true)
-    case(h, "0123456", "0123456".clone(), 1, true)
-    case(h, "0123456", "0123456".clone(), 7, true)
-    case(h, "0123456", "0123456".clone(), 0, false)
-    case(h, "0123456", "0123456".clone(), 10, true)
-    let s: String = "0123456789" * 20
-    case(h, s, s.clone(), None, true)
-
-  fun case(
-    h: TestHelper,
-    orig: String,
-    orig_clone1: String iso,
-    split_point: (USize | None),
-    is_true: Bool)
-  =>
-    let str_tag: String tag = orig_clone1
-    try
-      let unchopped = chop_unchop(consume orig_clone1, split_point)?
-      if is_true then
-        h.assert_is[String tag](str_tag, unchopped)
-      else
-        h.assert_isnt[String tag](str_tag, unchopped)
-      end
-      h.assert_eq[String box](orig, consume unchopped)
-    else
-      h.assert_eq[String box](orig, "")
-    end
-
-  fun chop_unchop(x: String iso, split_point: (USize | None)): String iso^ ? =>
-    if x.size() < 4 then
-      return consume x
-    end
-
-    let sp = match \exhaustive\ split_point
-             | None => x.size()/2
-             | let z: USize => z
-             end
-    (let left: String iso, let right: String iso) = (consume x).chop(sp)
-    let unchopped = (chop_unchop(consume left, None)?)
-      .unchop(chop_unchop(consume right, None)?)
-
-    match consume unchopped
-    | let y: String iso =>
-      (let left2: String iso, let right2: String iso) = (consume y).chop(sp)
-      let unchopped2 = (chop_unchop(consume left2, None)?)
-        .unchop(chop_unchop(consume right2, None)?)
-
-      match consume unchopped2
-      | let z: String iso => return consume z
-      else
-        error
-      end
-    else
-      error
-    end
 
 class \nodoc\ iso _TestStringRepeatStr is UnitTest
   """
@@ -2284,6 +2230,10 @@ class \nodoc\ iso _TestArrayChop is UnitTest
     case(h, [0; 1; 2; 3; 4; 5; 6], Array[U8], recover [0; 1; 2; 3; 4; 5; 6] end, 7)
     case(h, Array[U8], [0; 1; 2; 3; 4; 5; 6], recover [0; 1; 2; 3; 4; 5; 6] end, 0)
     case(h, [0; 1; 2; 3; 4; 5; 6], Array[U8], recover [0; 1; 2; 3; 4; 5; 6] end, 10)
+    case(h, [0; 1; 2; 3], [4; 5; 6],
+      (recover [as U8: 0; 1; 2; 3; 4; 5; 6; 7; 8; 9] end).chop(7)._1, 4)
+    case(h, [3; 4; 5; 6], [7; 8; 9],
+      (recover [as U8: 0; 1; 2; 3; 4; 5; 6; 7; 8; 9] end).chop(3)._2, 4)
 
   fun case(
     h: TestHelper,
@@ -2292,7 +2242,18 @@ class \nodoc\ iso _TestArrayChop is UnitTest
     orig: Array[U8] iso,
     split_point: USize)
   =>
+    let original: Array[U8] tag = orig
+    let base = orig.cpointer().usize()
     (let left: Array[U8] iso, let right: Array[U8] iso) = (consume orig).chop(split_point)
+    h.assert_is[Array[U8] tag](original, left)
+    if left.size() > 0 then
+      h.assert_eq[USize](base, left.cpointer().usize())
+    end
+    if right.size() > 0 then
+      h.assert_eq[USize](base + split_point, right.cpointer().usize())
+      h.assert_true(
+        (left.cpointer().usize() + left.space()) <= (base + split_point))
+    end
     h.assert_array_eq[U8](expected_left, consume left)
     h.assert_array_eq[U8](expected_right, consume right)
 
@@ -2308,79 +2269,6 @@ class \nodoc\ iso _TestArrayChopWithPush is UnitTest
     cat.push('s')
     h.assert_array_eq[U8](['c'; 'a'; 't'; 's'], consume cat)
     h.assert_array_eq[U8](['d'; 'o'; 'g'], consume dog)
-
-class \nodoc\ iso _TestArrayUnchop is UnitTest
-  """
-  Test unchopping an array
-  """
-  fun name(): String => "builtin/Array.unchop"
-
-  fun apply(h: TestHelper) =>
-    case(h, [0; 1; 2; 3; 4; 5; 6], recover [0; 1; 2; 3; 4; 5; 6] end, 4, true)
-    case(h, [0; 1; 2; 3; 4; 5; 6], recover [0; 1; 2; 3; 4; 5; 6] end, 6, true)
-    case(h, [0; 1; 2; 3; 4; 5; 6], recover [0; 1; 2; 3; 4; 5; 6] end, 1, true)
-    case(h, [0; 1; 2; 3; 4; 5; 6], recover [0; 1; 2; 3; 4; 5; 6] end, 7, true)
-    case(h, [0; 1; 2; 3; 4; 5; 6], recover [0; 1; 2; 3; 4; 5; 6] end, 0, false)
-    case(h, [0; 1; 2; 3; 4; 5; 6], recover [0; 1; 2; 3; 4; 5; 6] end, 10, true)
-    case(h, [0; 1; 2; 3; 4; 5; 6; 7; 8; 9
-             0; 1; 2; 3; 4; 5; 6; 7; 8; 9
-             0; 1; 2; 3; 4; 5; 6; 7; 8; 9], recover
-            [0; 1; 2; 3; 4; 5; 6; 7; 8; 9
-             0; 1; 2; 3; 4; 5; 6; 7; 8; 9
-             0; 1; 2; 3; 4; 5; 6; 7; 8; 9] end, None, true)
-
-  fun case(
-    h: TestHelper,
-    orig: Array[U8],
-    orig_clone1: Array[U8] iso,
-    split_point: (USize | None),
-    is_true: Bool)
-  =>
-    let arr_tag: Array[U8] tag = orig_clone1
-    try
-      let unchopped = chop_unchop(consume orig_clone1, split_point)?
-      if is_true then
-        h.assert_is[Array[U8] tag](arr_tag, unchopped)
-      else
-        h.assert_isnt[Array[U8] tag](arr_tag, unchopped)
-      end
-      h.assert_array_eq[U8](orig, consume unchopped)
-    else
-      h.assert_array_eq[U8](orig, Array[U8])
-    end
-
-  fun chop_unchop(x: Array[U8] iso,
-    split_point: (USize | None)): Array[U8] iso^ ?
-  =>
-    let sp =
-      match \exhaustive\ split_point
-      | None => x.size()/2
-        if x.size() < 4 then
-          return consume x
-        end
-        x.size()/2
-      | let z: USize => z
-    end
-
-    (let left: Array[U8] iso, let right: Array[U8] iso) = (consume x).chop(sp)
-    let unchopped = (chop_unchop(consume left, None)?)
-      .unchop(chop_unchop(consume right, None)?)
-
-    match consume unchopped
-    | let y: Array[U8] iso =>
-      (let left2: Array[U8] iso, let right2: Array[U8] iso) =
-        (consume y).chop(sp)
-      let unchopped2 = (chop_unchop(consume left2, None)?)
-        .unchop(chop_unchop(consume right2, None)?)
-
-      match consume unchopped2
-      | let z: Array[U8] iso => return consume z
-      else
-        error
-      end
-    else
-      error
-    end
 
 class \nodoc\ iso _TestArrayFromCPointer is UnitTest
   """

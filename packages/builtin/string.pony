@@ -440,48 +440,6 @@ actor Main
 
     (consume this, consume right)
 
-  fun iso unchop(b: String iso): ((String iso^, String iso^) | String iso^) =>
-    """
-    Unchops two iso strings to return the original string they were chopped
-    from. Both input strings are isolated and mutable and were originally
-    chopped from a single string. This function checks that they are indeed two
-    strings chopped from the same original string and can be unchopped before
-    doing the unchopping and returning the unchopped string. If the two strings
-    cannot be unchopped it returns both strings without modifying them.
-    The operation does not allocate a new string pointer nor copy elements.
-    """
-    if _size == 0 then
-      return consume b
-    end
-
-    if b.size() == 0 then
-      return consume this
-    end
-
-    (let unchoppable, let a_left) =
-      if (_size == _alloc) and (cpointer(_size) == b.cpointer()) then
-        (true, true)
-      elseif (b.size() == b.space()) and (b.cpointer(b.size()) == cpointer())
-        then
-        (true, false)
-      else
-        (false, false)
-      end
-
-    if not unchoppable then
-      return (consume this, consume b)
-    end
-
-    if a_left then
-      _alloc = _alloc + b._alloc
-      _size = _size + b._size
-      consume this
-    else
-      b._alloc = b._alloc + _alloc
-      b._size = b._size + _size
-      consume b
-    end
-
   fun is_null_terminated(): Bool =>
     """
     Return true if the string is null-terminated and safe to pass to an FFI
