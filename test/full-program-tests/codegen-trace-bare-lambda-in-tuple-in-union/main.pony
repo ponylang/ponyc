@@ -1,7 +1,5 @@
-use @pony_exitcode[None](code: I32)
-
 // _held holds a (@{(): None}, U32), so its first element is a bare lambda's
-// function pointer, which has no descriptor. Main's GC traces _held as each
+// function pointer, which has no descriptor. The Main actor's GC traces _held as each
 // tuple member of the union, including ((String val, USize), U32), whose first
 // element can be a pointer to a boxed tuple. It must not read the function
 // pointer as if it were one. If it does, it loads a descriptor from the

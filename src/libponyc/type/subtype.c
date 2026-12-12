@@ -2083,7 +2083,8 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
     ast_t* super_typeargs = ast_childidx(super, 2);
     ast_t* super_typearg = ast_child(super_typeargs);
 
-    // A bare type is a subtype of Pointer[None].
+    // A bare type is a subtype of Pointer[None]. may_hold_bare depends on
+    // this rule.
     if(is_none(super_typearg))
       return true;
   }
@@ -4609,6 +4610,57 @@ bool is_known(ast_t* type)
   }
 
   pony_assert(0);
+  return false;
+}
+
+bool may_hold_bare(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_hold_bare(child, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_NOMINAL:
+      // A bare type is a subtype of Pointer[None] (see is_nominal_sub_entity),
+      // so a value of that type can hold a bare function pointer.
+      if(is_pointer(type))
+      {
+        ast_t* typearg = ast_child(ast_childidx(type, 2));
+
+        if((typearg != NULL) && is_none(typearg))
+          return true;
+      }
+
+      return is_bare(type, opt);
+
+    case TK_ARROW:
+      return may_hold_bare(ast_childidx(type, 1), opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = may_hold_bare(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
   return false;
 }
 
