@@ -1290,10 +1290,10 @@ token_id cap_dispatch(ast_t* type)
         child != NULL;
         child = ast_sibling(child))
       {
-        if(ast_id(child) == TK_TUPLETYPE)
-          continue;
-
         token_id child_cap = cap_dispatch(child);
+
+        if(child_cap == TK_NONE)
+          continue;
 
         if((cap == TK_NONE) ||
           is_cap_sub_cap(child_cap, TK_NONE, cap, TK_NONE))
@@ -1305,6 +1305,10 @@ token_id cap_dispatch(ast_t* type)
 
     case TK_NOMINAL:
       return cap_single(type);
+
+    case TK_TUPLETYPE:
+      // A tuple has no methods.
+      return TK_NONE;
 
     case TK_TYPEALIASREF:
     {

@@ -677,11 +677,13 @@ static ast_t* find_dup(ast_t* original, ast_t* duplicate, ast_t* target)
   return NULL;
 }
 
-// Whether code can get a value of the pattern type out of a value of the
-// operand type. This is match, except for intersections: a value of an
-// intersection has every member's type, so code can assign it to any member
-// and match on that. A value of a union has one member's type, so, as in
-// match, any member that denies the pattern denies it for the union.
+// Returns MATCHTYPE_ACCEPT when code can get a value of the pattern type out of
+// a value of the operand type. This is is_matchtype, except for intersections:
+// a value of an intersection has every member's type, so code can assign it to
+// any member and match on that. A value of a union has one member's type, so,
+// as in is_matchtype, any member that denies the pattern denies it for the
+// union. Unions and tuples combine their members' results as is_matchtype
+// does.
 static matchtype_t trace_extract(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt)
 {
@@ -791,8 +793,8 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
     return PONY_TRACE_MUTABLE;
 
   // If code can extract the source type from the destination type with a
-  // given cap, then we must trace as this cap. Try iso,
-  // val and tag in that order.
+  // given cap, then we must trace as this cap. Try iso, val and tag in that
+  // order.
   if(orig_cap == TK_ISO)
   {
     if(trace_extract(orig, match_type, opt) == MATCHTYPE_ACCEPT)
@@ -897,14 +899,9 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
   {
     if((tuple != NULL) && (ast_id(type) == TK_ISECTTYPE))
     {
-      // The intersection is an element of the tuple pattern. A value of it
-      // has this member's type, so the pattern holds this member alone while
-      // the member is traced.
-      ast_t* member = ast_dup(child);
-      ast_swap(type, member);
-      trace_dynamic(c, ctx, object, member, orig, tuple, next_block);
-      ast_swap(member, type);
-      ast_free_unattached(member);
+      ast_t* standin = isect_standin_begin(type, child);
+      trace_dynamic(c, ctx, object, standin, orig, tuple, next_block);
+      isect_standin_end(type, standin);
     } else {
       trace_dynamic(c, ctx, object, child, orig, tuple, next_block);
     }
@@ -933,6 +930,21 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
   {
     trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
   }
+}
+
+// A value of an intersection has each member's type. While a member is
+// traced, it stands in for the intersection in the tuple pattern.
+static ast_t* isect_standin_begin(ast_t* isect, ast_t* member)
+{
+  ast_t* standin = ast_dup(member);
+  ast_swap(isect, standin);
+  return standin;
+}
+
+static void isect_standin_end(ast_t* isect, ast_t* standin)
+{
+  ast_swap(standin, isect);
+  ast_free_unattached(standin);
 }
 
 static bool has_tuple_member(ast_t* type)
@@ -972,11 +984,199 @@ static bool has_tuple_member(ast_t* type)
   return false;
 }
 
+// Whether type has an interface or trait member.
+static bool has_unknown_member(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return !is_known(type);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_unknown_member(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = has_unknown_member(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+// type without its tuple members, or NULL if nothing is left.
+static ast_t* strip_tuple_members(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return NULL;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      ast_t* stripped = ast_from(type, ast_id(type));
+      size_t count = 0;
+
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* member = strip_tuple_members(child);
+
+        if(member != NULL)
+        {
+          ast_append(stripped, member);
+          count++;
+        }
+      }
+
+      if(count == 0)
+      {
+        ast_free_unattached(stripped);
+        return NULL;
+      }
+
+      if(count == 1)
+      {
+        ast_t* member = ast_pop(stripped);
+        ast_free_unattached(stripped);
+        return member;
+      }
+
+      return stripped;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return ast_dup(type);
+
+      ast_t* stripped = strip_tuple_members(unfolded);
+      ast_free_unattached(unfolded);
+      return stripped;
+    }
+
+    default: {}
+  }
+
+  return ast_dup(type);
+}
+
+// Whether a boxed tuple of type, which is in the tuple pattern, would be
+// traced as an interface or trait member other than as opaque.
+static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
+  ast_t* tuple)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      if(is_known(type))
+        return false;
+
+      int mutability = trace_cap_nominal(opt, type, orig, tuple);
+      return (mutability == PONY_TRACE_MUTABLE) ||
+        (mutability == PONY_TRACE_IMMUTABLE);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        bool r;
+
+        if(ast_id(type) == TK_ISECTTYPE)
+        {
+          ast_t* standin = isect_standin_begin(type, child);
+          r = inline_tuple_readable(opt, standin, orig, tuple);
+          isect_standin_end(type, standin);
+        } else {
+          r = inline_tuple_readable(opt, child, orig, tuple);
+        }
+
+        if(r)
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      ast_swap(type, unfolded);
+      bool r = inline_tuple_readable(opt, unfolded, orig, tuple);
+      ast_swap(unfolded, type);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Trace the fields of an inline tuple with its descriptor's trace function,
+// which takes the tuple as if it were boxed.
+static void trace_inline_tuple_fields(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef ptr, LLVMValueRef desc)
+{
+  LLVMValueRef trace_fn = gendesc_trace(c, desc);
+  LLVMValueRef has_fn = LLVMBuildIsNotNull(c->builder, trace_fn, "");
+  LLVMBasicBlockRef call_block = codegen_block(c, "");
+  LLVMBasicBlockRef done_block = codegen_block(c, "");
+  LLVMBuildCondBr(c->builder, has_fn, call_block, done_block);
+
+  LLVMMoveBasicBlockAfter(call_block, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, call_block);
+  LLVMValueRef offset = gendesc_fieldoffset(c, desc);
+  offset = LLVMBuildZExt(c->builder, offset, c->intptr, "");
+  offset = LLVMBuildNeg(c->builder, offset, "");
+  LLVMValueRef box = LLVMBuildInBoundsGEP2(c->builder, c->i8, ptr, &offset,
+    1, "");
+  LLVMValueRef args[2];
+  args[0] = ctx;
+  args[1] = box;
+  LLVMBuildCall2(c->builder, c->trace_fn, trace_fn, args, 2, "");
+  LLVMBuildBr(c->builder, done_block);
+
+  LLVMMoveBasicBlockAfter(done_block, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, done_block);
+}
+
 static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* orig, ast_t* tuple);
 
-// Trace a tuple stored inline as each tuple member of type. type is in the
-// tuple pattern, and each tuple member checks the descriptor's cardinality.
+// Trace a tuple as each tuple member of type, which is in the tuple pattern.
+// Tracing as a tuple member whose cardinality differs from the descriptor's
+// traces nothing.
 static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* orig, ast_t* tuple)
 {
@@ -997,13 +1197,9 @@ static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
 
         if(ast_id(type) == TK_ISECTTYPE)
         {
-          // A value of the intersection has this member's type, so the
-          // pattern holds this member alone while the member is traced.
-          ast_t* member = ast_dup(child);
-          ast_swap(type, member);
-          trace_inline_tuple_members(c, ctx, ptr, desc, member, orig, tuple);
-          ast_swap(member, type);
-          ast_free_unattached(member);
+          ast_t* standin = isect_standin_begin(type, child);
+          trace_inline_tuple_members(c, ctx, ptr, desc, standin, orig, tuple);
+          isect_standin_end(type, standin);
         } else {
           trace_inline_tuple_members(c, ctx, ptr, desc, child, orig, tuple);
         }
@@ -1120,13 +1316,22 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntNE, is_object,
           LLVMConstInt(c->i32, 0, false), "");
 
-        if(has_tuple_member(child))
+        // If we are (A, B), turn (_, _) into (A, _).
+        ast_t* swap = ast_dup(child);
+        ast_swap(dc_child, swap);
+
+        // A tuple that is a subtype of the element's type can be stored
+        // inline: the type the value had when it was boxed decides, not the
+        // element's type. Only a tuple member or an interface or trait can
+        // have a tuple as a subtype.
+        bool tuple_member = has_tuple_member(swap);
+        bool may_be_inline = tuple_member || has_unknown_member(swap);
+        LLVMBasicBlockRef inline_block = NULL;
+
+        if(may_be_inline)
         {
-          // A tuple member of the element can be stored inline: the boxed
-          // value's type decides, not the element's type. Trace inline data
-          // through its own descriptor.
           LLVMBasicBlockRef not_object_block = codegen_block(c, "");
-          LLVMBasicBlockRef inline_block = codegen_block(c, "");
+          inline_block = codegen_block(c, "");
           LLVMBuildCondBr(c->builder, test, trace_block, not_object_block);
 
           LLVMMoveBasicBlockAfter(not_object_block,
@@ -1137,24 +1342,6 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           LLVMValueRef is_tuple = LLVMBuildICmp(c->builder, LLVMIntEQ,
             category, LLVMConstInt(c->i32, 2, false), "");
           LLVMBuildCondBr(c->builder, is_tuple, inline_block, skip_block);
-
-          LLVMMoveBasicBlockAfter(inline_block,
-            LLVMGetInsertBlock(c->builder));
-          LLVMPositionBuilderAtEnd(c->builder, inline_block);
-
-          // If we are (A, B), turn (_, _) into (A, _).
-          ast_t* inline_swap = ast_dup(child);
-          ast_swap(dc_child, inline_swap);
-
-          LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
-          trace_inline_tuple_members(c, ctx, field_ptr, field_desc,
-            inline_swap, orig, tuple);
-
-          // Restore (A, _) to (_, _).
-          ast_swap(inline_swap, dc_child);
-          ast_free_unattached(inline_swap);
-
-          LLVMBuildBr(c->builder, skip_block);
         } else {
           LLVMBuildCondBr(c->builder, test, trace_block, skip_block);
         }
@@ -1163,29 +1350,115 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         LLVMMoveBasicBlockAfter(trace_block,
           LLVMGetInsertBlock(c->builder));
         LLVMPositionBuilderAtEnd(c->builder, trace_block);
-
-        // If we are (A, B), turn (_, _) into (A, _).
-        ast_t* swap = ast_dup(child);
-        ast_swap(dc_child, swap);
-
-        // Create a next block.
         LLVMBasicBlockRef next_block = codegen_block(c, "");
-
-        // Load the object from the tuple field.
         LLVMValueRef object = gendesc_fieldload(c, ptr, field_info);
 
-        // Trace dynamic, even if the tuple thinks the field isn't dynamic.
-        trace_dynamic(c, ctx, object, swap, orig, tuple, next_block);
+        // An inline tuple and a boxed tuple are traced as the element's tuple
+        // members in one place, from a pointer to the fields and a
+        // descriptor.
+        LLVMBasicBlockRef join_block = NULL;
+        LLVMValueRef join_fields[2] = {NULL, NULL};
+        LLVMValueRef join_descs[2] = {NULL, NULL};
+        LLVMBasicBlockRef join_from[2] = {NULL, NULL};
 
-        // Continue into the next block.
-        LLVMBuildBr(c->builder, next_block);
-        LLVMPositionBuilderAtEnd(c->builder, next_block);
+        if(tuple_member)
+        {
+          // Trace dynamic as every member but the tuples, even if the tuple
+          // thinks the field isn't dynamic.
+          ast_t* stripped = strip_tuple_members(swap);
+
+          if(stripped != NULL)
+          {
+            ast_swap(swap, stripped);
+            trace_dynamic(c, ctx, object, stripped, orig, tuple, next_block);
+            ast_swap(stripped, swap);
+            ast_free_unattached(stripped);
+          }
+
+          LLVMBuildBr(c->builder, next_block);
+          LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));
+          LLVMPositionBuilderAtEnd(c->builder, next_block);
+
+          if(gentagged_has_any_taggable(c))
+          {
+            // A tagged pointer is never a tuple.
+            LLVMValueRef is_tagged = gentagged_is_tagged(c, object);
+            LLVMBasicBlockRef untagged_block = codegen_block(c, "");
+            LLVMBuildCondBr(c->builder, is_tagged, skip_block, untagged_block);
+            LLVMMoveBasicBlockAfter(untagged_block,
+              LLVMGetInsertBlock(c->builder));
+            LLVMPositionBuilderAtEnd(c->builder, untagged_block);
+          }
+
+          LLVMValueRef object_desc = gendesc_fetch(c, object);
+          LLVMValueRef object_type_id = gendesc_typeid(c, object_desc);
+          LLVMValueRef object_category = LLVMBuildAnd(c->builder,
+            object_type_id, LLVMConstInt(c->i32, 3, false), "");
+          LLVMValueRef is_box = LLVMBuildICmp(c->builder, LLVMIntEQ,
+            object_category, LLVMConstInt(c->i32, 2, false), "");
+          LLVMBasicBlockRef box_block = codegen_block(c, "");
+          LLVMBuildCondBr(c->builder, is_box, box_block, skip_block);
+
+          // A boxed tuple: trace the box, then its fields at the join.
+          LLVMMoveBasicBlockAfter(box_block, LLVMGetInsertBlock(c->builder));
+          LLVMPositionBuilderAtEnd(c->builder, box_block);
+          trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
+          join_fields[0] = gendesc_ptr_to_fields(c, object, object_desc);
+          join_descs[0] = object_desc;
+          join_from[0] = LLVMGetInsertBlock(c->builder);
+          join_block = codegen_block(c, "");
+          LLVMBuildBr(c->builder, join_block);
+        } else {
+          // Trace dynamic, even if the tuple thinks the field isn't dynamic.
+          trace_dynamic(c, ctx, object, swap, orig, tuple, next_block);
+          LLVMBuildBr(c->builder, next_block);
+          LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));
+          LLVMPositionBuilderAtEnd(c->builder, next_block);
+          LLVMBuildBr(c->builder, skip_block);
+        }
+
+        if(may_be_inline)
+        {
+          // Field is an inline tuple.
+          LLVMMoveBasicBlockAfter(inline_block,
+            LLVMGetInsertBlock(c->builder));
+          LLVMPositionBuilderAtEnd(c->builder, inline_block);
+          LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
+
+          // A boxed tuple traced as an interface or trait member, other than
+          // as opaque, has its fields traced by its descriptor's trace
+          // function. Do the same here.
+          if(inline_tuple_readable(c->opt, swap, orig, tuple))
+            trace_inline_tuple_fields(c, ctx, field_ptr, field_desc);
+
+          if(tuple_member)
+          {
+            join_fields[1] = field_ptr;
+            join_descs[1] = field_desc;
+            join_from[1] = LLVMGetInsertBlock(c->builder);
+            LLVMBuildBr(c->builder, join_block);
+          } else {
+            LLVMBuildBr(c->builder, skip_block);
+          }
+        }
+
+        if(join_block != NULL)
+        {
+          LLVMMoveBasicBlockAfter(join_block, LLVMGetInsertBlock(c->builder));
+          LLVMPositionBuilderAtEnd(c->builder, join_block);
+          LLVMValueRef fields = LLVMBuildPhi(c->builder, c->ptr, "");
+          LLVMAddIncoming(fields, join_fields, join_from, 2);
+          LLVMValueRef fields_desc = LLVMBuildPhi(c->builder, c->ptr, "");
+          LLVMAddIncoming(fields_desc, join_descs, join_from, 2);
+          trace_inline_tuple_members(c, ctx, fields, fields_desc, swap, orig,
+            tuple);
+          LLVMBuildBr(c->builder, skip_block);
+        }
 
         // Restore (A, _) to (_, _).
         ast_swap(swap, dc_child);
         ast_free_unattached(swap);
 
-        LLVMBuildBr(c->builder, skip_block);
         LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
         LLVMPositionBuilderAtEnd(c->builder, skip_block);
         break;
