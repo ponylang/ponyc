@@ -958,6 +958,91 @@ static std::string gnu_multiarch_arch(const Triple& triple)
   }
 }
 
+const char* target_dynamic_linker(pass_opt_t* opt, bool is_musl)
+{
+  // FreeBSD uses a single rtld for all architectures.
+  if(target_is_freebsd(opt->triple))
+    return "/libexec/ld-elf.so.1";
+
+  // DragonFly's base binaries name /libexec/ld-elf.so.2 in INTERP.
+  // /usr/libexec/ld-elf.so.2 is a symlink and works, but /libexec/ is the
+  // convention.
+  if(target_is_dragonfly(opt->triple))
+    return "/libexec/ld-elf.so.2";
+
+  // OpenBSD has a single rtld for all architectures. /libexec/ld.so doesn't
+  // exist on OpenBSD; base binaries name /usr/libexec/ld.so in INTERP.
+  if(target_is_openbsd(opt->triple))
+    return "/usr/libexec/ld.so";
+
+  if(!target_is_linux(opt->triple))
+    return NULL;
+
+  Triple triple(opt->triple);
+
+  switch(triple.getArch())
+  {
+    case Triple::x86_64:
+      return is_musl ? "/lib/ld-musl-x86_64.so.1"
+                     : "/lib64/ld-linux-x86-64.so.2";
+    case Triple::aarch64:
+      return is_musl ? "/lib/ld-musl-aarch64.so.1"
+                     : "/lib/ld-linux-aarch64.so.1";
+    case Triple::x86:
+      return is_musl ? "/lib/ld-musl-i386.so.1"
+                     : "/lib/ld-linux.so.2";
+    case Triple::riscv64:
+      return is_musl ? "/lib/ld-musl-riscv64.so.1"
+                     : "/lib/ld-linux-riscv64-lp64d.so.1";
+    case Triple::arm:
+    case Triple::thumb:
+    {
+      Triple::EnvironmentType env = triple.getEnvironment();
+      bool is_hf = (env == Triple::MuslEABIHF) || (env == Triple::GNUEABIHF);
+      if(is_musl)
+      {
+        return is_hf ? "/lib/ld-musl-armhf.so.1"
+                     : "/lib/ld-musl-arm.so.1";
+      }
+      return is_hf ? "/lib/ld-linux-armhf.so.3"
+                   : "/lib/ld-linux.so.3";
+    }
+    default: return NULL;
+  }
+}
+
+static const char* path_file_name(const char* path)
+{
+  const char* slash = strrchr(path, '/');
+  return (slash != NULL) ? slash + 1 : path;
+}
+
+const char* triple_dynamic_linker(pass_opt_t* opt)
+{
+  // A cross build always has an explicit triple, and the triple names the
+  // target's C library.
+  return target_dynamic_linker(opt, Triple(opt->triple).isMusl());
+}
+
+bool nixenv_probe_target(pass_opt_t* opt, nixenv_t* nix)
+{
+  if(!nixenv_probe(nix, opt->strtab))
+    return false;
+
+  if(!is_cross_compiling(opt))
+    return true;
+
+  const char* target_loader = triple_dynamic_linker(opt);
+
+  if((nix->dynamic_linker != NULL) && (target_loader != NULL)
+    && (strcmp(path_file_name(nix->dynamic_linker),
+      path_file_name(target_loader)) == 0))
+    return true;
+
+  memset(nix, 0, sizeof(nixenv_t));
+  return false;
+}
+
 const char* system_triple(pass_opt_t* opt)
 {
   Triple triple(opt->triple);

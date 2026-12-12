@@ -19,6 +19,8 @@ typedef struct nixenv_t
 
 PONY_EXTERN_C_BEGIN
 
+// Reads the Nix environment without checking which platform its toolchain
+// builds for. nixenv_probe_target adds that check.
 bool nixenv_probe(nixenv_t* nix, strtable_t* strtab);
 
 PONY_EXTERN_C_END

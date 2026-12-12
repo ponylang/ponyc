@@ -15,6 +15,7 @@
 #include <climits>
 #include <string>
 #include <cstdio>
+#include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -1881,6 +1882,541 @@ TEST_F(CodegenTest, TargetLibcMuslDetection)
   ASSERT_FALSE(target_libc_is_musl(&opt));
   ASSERT_EQ(unlink((nix_libc + "/lib/libc.so.6").c_str()), 0);
   ASSERT_TRUE(target_libc_is_musl(&opt));
+}
+
+namespace
+{
+  // Restores NIX_CC, NIX_LDFLAGS and NIX_CFLAGS_COMPILE on every exit path,
+  // and starts each test with all three unset.
+  struct NixVariables
+  {
+    const char* names[3] = {"NIX_CC", "NIX_LDFLAGS", "NIX_CFLAGS_COMPILE"};
+    bool had[3];
+    std::string values[3];
+
+    NixVariables()
+    {
+      for(int i = 0; i < 3; i++)
+      {
+        const char* value = getenv(names[i]);
+        had[i] = value != NULL;
+        values[i] = had[i] ? value : "";
+        unsetenv(names[i]);
+      }
+    }
+
+    ~NixVariables()
+    {
+      for(int i = 0; i < 3; i++)
+      {
+        if(had[i])
+          setenv(names[i], values[i].c_str(), 1);
+        else
+          unsetenv(names[i]);
+      }
+    }
+  };
+
+  // A Linux triple of an architecture other than the build machine's, so a
+  // build for it is a cross build on any host. Its environment is env.
+  std::string cross_linux_triple(const char* env)
+  {
+    char* host = LLVMGetDefaultTargetTriple();
+    bool host_is_aarch64 = (strncmp(host, "aarch64", 7) == 0)
+      || (strncmp(host, "arm64", 5) == 0);
+    LLVMDisposeMessage(host);
+    return std::string(host_is_aarch64 ? "x86_64" : "aarch64")
+      + "-unknown-linux-" + env;
+  }
+
+  // A Nix-store path of the glibc loader for an architecture other than
+  // triple's.
+  const char* other_arch_glibc_loader(const std::string& triple)
+  {
+    return (triple.compare(0, 7, "aarch64") == 0)
+      ? "/nix/store/x-glibc/lib/ld-linux-x86-64.so.2"
+      : "/nix/store/x-glibc/lib/ld-linux-aarch64.so.1";
+  }
+
+  // Write <wrapper>/nix-support/dynamic-linker naming loader, or remove it
+  // when loader is NULL.
+  bool set_nix_loader(const std::string& wrapper, const char* loader)
+  {
+    std::string file = wrapper + "/nix-support/dynamic-linker";
+    unlink(file.c_str());
+
+    if(loader == NULL)
+      return true;
+
+    FILE* f = fopen(file.c_str(), "w");
+    if(f == NULL)
+      return false;
+
+    int written = fprintf(f, "%s\n", loader);
+    return (fclose(f) == 0) && (written > 0);
+  }
+}
+
+// The dynamic linker each target's binaries name in PT_INTERP.
+TEST_F(CodegenTest, TargetDynamicLinkerForEachTarget)
+{
+  struct LoaderCase
+  {
+    const char* triple;
+    bool is_musl;
+    const char* loader;
+  };
+
+  const LoaderCase cases[] = {
+    {"x86_64-unknown-linux-gnu", false, "/lib64/ld-linux-x86-64.so.2"},
+    {"x86_64-unknown-linux-musl", true, "/lib/ld-musl-x86_64.so.1"},
+    // is_musl, not the triple's environment, picks the C library.
+    {"x86_64-unknown-linux-gnu", true, "/lib/ld-musl-x86_64.so.1"},
+    {"aarch64-unknown-linux-musl", false, "/lib/ld-linux-aarch64.so.1"},
+    {"aarch64-unknown-linux-gnu", false, "/lib/ld-linux-aarch64.so.1"},
+    {"aarch64-unknown-linux-musl", true, "/lib/ld-musl-aarch64.so.1"},
+    {"i686-unknown-linux-gnu", false, "/lib/ld-linux.so.2"},
+    {"i686-unknown-linux-musl", true, "/lib/ld-musl-i386.so.1"},
+    {"riscv64-unknown-linux-gnu", false, "/lib/ld-linux-riscv64-lp64d.so.1"},
+    {"riscv64-unknown-linux-musl", true, "/lib/ld-musl-riscv64.so.1"},
+    {"armv7-unknown-linux-gnueabihf", false, "/lib/ld-linux-armhf.so.3"},
+    {"armv7-unknown-linux-musleabihf", true, "/lib/ld-musl-armhf.so.1"},
+    {"armv6-unknown-linux-gnueabi", false, "/lib/ld-linux.so.3"},
+    {"armv6-unknown-linux-musleabi", true, "/lib/ld-musl-arm.so.1"},
+    {"x86_64-unknown-freebsd", false, "/libexec/ld-elf.so.1"},
+    {"x86_64-unknown-dragonfly", false, "/libexec/ld-elf.so.2"},
+    {"x86_64-unknown-openbsd", false, "/usr/libexec/ld.so"},
+    {"arm64-apple-macosx", false, NULL},
+    {"x86_64-pc-windows-msvc", false, NULL},
+    {"powerpc64le-unknown-linux-gnu", false, NULL},
+    {"riscv32-unknown-linux-gnu", false, NULL},
+  };
+
+  for(const LoaderCase& c : cases)
+  {
+    set_triple(&opt, c.triple);
+    const char* loader = target_dynamic_linker(&opt, c.is_musl);
+
+    if(c.loader == NULL)
+      EXPECT_EQ(loader, nullptr) << c.triple;
+    else
+      EXPECT_STREQ(loader, c.loader) << c.triple;
+  }
+}
+
+// A native build uses the Nix environment as nixenv_probe reads it. A cross
+// build uses it only when the Nix toolchain's dynamic linker is the target's.
+TEST_F(CodegenTest, NixEnvironmentUsedOnlyForItsTarget)
+{
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_nix_target_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string wrapper = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{wrapper};
+  mkdir_p(wrapper + "/nix-support");
+  ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
+
+  nixenv_t nix;
+
+  // Native build (the host's default triple): the target check doesn't
+  // apply.
+  char* host = LLVMGetDefaultTargetTriple();
+  set_triple(&opt, host);
+  LLVMDisposeMessage(host);
+  opt.user_triple = false;
+  EXPECT_TRUE(nixenv_probe_target(&opt, &nix));
+
+  std::string gnu = cross_linux_triple("gnu");
+  std::string musl = cross_linux_triple("musl");
+  std::string arch = gnu.substr(0, gnu.find('-'));
+  std::string glibc_loader = std::string("/nix/store/y-glibc/lib/")
+    + (arch == "aarch64" ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2");
+  std::string musl_loader = std::string("/nix/store/z-musl/lib/ld-musl-")
+    + arch + ".so.1";
+
+  // A native build uses whatever loader the Nix toolchain records, even one
+  // that doesn't match the default triple's C library: LLVM's default triple
+  // names gnu on musl hosts.
+  ASSERT_TRUE(set_nix_loader(wrapper,
+    "/nix/store/w-musl/lib/ld-musl-native.so.1"));
+  EXPECT_TRUE(nixenv_probe_target(&opt, &nix));
+  EXPECT_STREQ(nix.dynamic_linker, "/nix/store/w-musl/lib/ld-musl-native.so.1");
+  opt.user_triple = true;
+
+  // The Nix toolchain is for another architecture: not used.
+  set_triple(&opt, gnu.c_str());
+  ASSERT_TRUE(set_nix_loader(wrapper, other_arch_glibc_loader(gnu)));
+  EXPECT_FALSE(nixenv_probe_target(&opt, &nix));
+  EXPECT_EQ(nix.dynamic_linker, nullptr);
+
+  // The Nix toolchain targets this architecture and C library: used.
+  ASSERT_TRUE(set_nix_loader(wrapper, glibc_loader.c_str()));
+  EXPECT_TRUE(nixenv_probe_target(&opt, &nix));
+
+  // No recorded dynamic linker: not used for a cross build.
+  ASSERT_TRUE(set_nix_loader(wrapper, NULL));
+  EXPECT_FALSE(nixenv_probe_target(&opt, &nix));
+
+  // A musl Nix toolchain is used for a musl target of its architecture...
+  set_triple(&opt, musl.c_str());
+  ASSERT_TRUE(set_nix_loader(wrapper, musl_loader.c_str()));
+  EXPECT_TRUE(nixenv_probe_target(&opt, &nix));
+
+  // ...but not a glibc target of the same architecture.
+  set_triple(&opt, gnu.c_str());
+  EXPECT_FALSE(nixenv_probe_target(&opt, &nix));
+}
+
+// Without --sysroot, a cross build looks for a cross toolchain under /usr,
+// and a Nix environment can supply its crt1.o. For a target ponyc knows no
+// dynamic linker for, no Nix environment qualifies, and the error says so.
+TEST_F(CodegenTest, CrossSysrootIgnoresNixEnvironmentForUnknownLoader)
+{
+  // ponyc has no ELF machine for powerpc64le, so any crt1.o counts as the
+  // target's.
+  const char* triple = "powerpc64le-unknown-linux-gnu";
+  const char* candidates[] = {
+    "/usr/powerpc64le-linux-gnu", "/usr/local/powerpc64le-linux-gnu",
+  };
+  for(const char* candidate : candidates)
+  {
+    struct stat st;
+    if(stat(candidate, &st) == 0)
+      GTEST_SKIP() << candidate << " exists on this host";
+  }
+
+  set_triple(&opt, triple);
+  opt.user_triple = true;
+  if(!is_cross_compiling(&opt))
+    GTEST_SKIP() << triple << " is this host's own platform";
+
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_nix_sysroot_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string wrapper = root + "/wrapper";
+  std::string libdir = root + "/lib";
+  mkdir_p(wrapper + "/nix-support");
+  mkdir_p(libdir);
+  ASSERT_TRUE(set_nix_loader(wrapper,
+    "/nix/store/x-glibc/lib/ld-linux-x86-64.so.2"));
+  int fd = open((libdir + "/crt1.o").c_str(), O_CREAT | O_WRONLY, 0644);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
+  ASSERT_EQ(setenv("NIX_LDFLAGS", ("-L" + libdir).c_str(), 1), 0);
+
+  errors_t* errors = opt.check.errors;
+
+  EXPECT_EQ(find_cross_toolchain_sysroot(&opt, errors), nullptr);
+  ASSERT_EQ(errors_get_count(errors), 1u);
+  std::string msg = errors_get_first(errors)->msg;
+  EXPECT_NE(msg.find("requires --sysroot"), std::string::npos) << msg;
+  EXPECT_NE(msg.find("ponyc doesn't use the Nix environment (NIX_CC)"),
+    std::string::npos) << msg;
+  EXPECT_NE(msg.find("ponyc knows no dynamic linker for this target"),
+    std::string::npos) << msg;
+
+  // A Nix toolchain that records no dynamic linker.
+  ASSERT_TRUE(set_nix_loader(wrapper, NULL));
+  errors_free(opt.check.errors);
+  opt.check.errors = errors_alloc();
+  errors = opt.check.errors;
+  EXPECT_EQ(find_cross_toolchain_sysroot(&opt, errors), nullptr);
+  ASSERT_EQ(errors_get_count(errors), 1u);
+  msg = errors_get_first(errors)->msg;
+  EXPECT_NE(msg.find("dynamic linker is not recorded"), std::string::npos)
+    << msg;
+
+  // Outside a Nix shell the error says nothing about Nix.
+  ASSERT_EQ(unsetenv("NIX_CC"), 0);
+  errors_free(opt.check.errors);
+  opt.check.errors = errors_alloc();
+  errors = opt.check.errors;
+  EXPECT_EQ(find_cross_toolchain_sysroot(&opt, errors), nullptr);
+  ASSERT_EQ(errors_get_count(errors), 1u);
+  msg = errors_get_first(errors)->msg;
+  EXPECT_EQ(msg.find("Nix environment"), std::string::npos) << msg;
+}
+
+// The dynamic linker the ELF link names in PT_INTERP: the Nix toolchain's
+// when it builds for the target, the target's otherwise, and a BSD target's
+// own loader whatever the Nix environment holds.
+TEST_F(CodegenTest, DynamicLinkerPathUsesNixOnlyForItsTarget)
+{
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_nix_loader_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string wrapper = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{wrapper};
+  mkdir_p(wrapper + "/nix-support");
+  ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
+
+  std::string gnu = cross_linux_triple("gnu");
+  std::string target_loader = (gnu.compare(0, 7, "aarch64") == 0)
+    ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2";
+  std::string nix_target_loader = "/nix/store/y-glibc"
+    + target_loader.substr(target_loader.find("/ld-"));
+  opt.user_triple = true;
+
+  // Cross build in a Nix shell for another architecture: the target's loader.
+  set_triple(&opt, gnu.c_str());
+  ASSERT_TRUE(set_nix_loader(wrapper, other_arch_glibc_loader(gnu)));
+  EXPECT_STREQ(dynamic_linker_path(&opt), target_loader.c_str());
+
+  // Cross build in a Nix shell for the target: the Nix loader.
+  ASSERT_TRUE(set_nix_loader(wrapper, nix_target_loader.c_str()));
+  EXPECT_STREQ(dynamic_linker_path(&opt), nix_target_loader.c_str());
+
+  // Cross build for a musl target in a glibc Nix shell: the target's musl
+  // loader.
+  std::string musl = cross_linux_triple("musl");
+  set_triple(&opt, musl.c_str());
+  EXPECT_STREQ(dynamic_linker_path(&opt),
+    ("/lib/ld-musl-" + musl.substr(0, musl.find('-')) + ".so.1").c_str());
+
+  // A BSD target keeps its own loader, even when a Nix toolchain records one
+  // with the same file name.
+  set_triple(&opt, "x86_64-unknown-freebsd");
+  ASSERT_TRUE(set_nix_loader(wrapper,
+    "/nix/store/x-freebsd/libexec/ld-elf.so.1"));
+  EXPECT_STREQ(dynamic_linker_path(&opt), "/libexec/ld-elf.so.1");
+
+  // Native build in a Nix shell: the Nix loader.
+  char* host = LLVMGetDefaultTargetTriple();
+  set_triple(&opt, host);
+  LLVMDisposeMessage(host);
+  opt.user_triple = false;
+  ASSERT_TRUE(set_nix_loader(wrapper, other_arch_glibc_loader(gnu)));
+  EXPECT_STREQ(dynamic_linker_path(&opt), other_arch_glibc_loader(gnu));
+}
+
+// find_gcc_lib_dir takes the newest GCC built for the target's architecture
+// and OS. It skips a GCC built for another OS or for no OS, even a newer one.
+TEST_F(CodegenTest, FindGccLibDirTakesOnlyGccForTargetOs)
+{
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_gcc_os_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  // <sysroot>/../lib/gcc holds x86-64 GCCs for several OSes. Their versions
+  // are higher than any real GCC's, so a GCC on the host never wins.
+  std::string sysroot = root + "/sysroot";
+  std::string gcc = sysroot + "/../lib/gcc/";
+  const char* dirs[] = {
+    "x86_64-unknown-freebsd14.1/10000",
+    "x86_64-linux-gnu/10001",
+    "x86_64-alpine-linux-musl/10002",
+    "x86_64-pc-linux-gnu/10003",
+    "x86_64-redhat-linux/10004",
+    "x86_64-none-elf/10005",
+    "x86_64-w64-mingw32/10006",
+  };
+  mkdir_p(sysroot);
+  for(const char* dir : dirs)
+  {
+    mkdir_p(root + "/lib/gcc/" + dir);
+    int fd = open((root + "/lib/gcc/" + dir + "/libgcc.a").c_str(),
+      O_CREAT | O_WRONLY, 0644);
+    ASSERT_GE(fd, 0);
+    close(fd);
+  }
+
+  opt.user_triple = true;
+
+  // FreeBSD: only the FreeBSD GCC counts.
+  set_triple(&opt, "x86_64-unknown-freebsd");
+  const char* found = find_gcc_lib_dir(sysroot.c_str(), "x86_64-", &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(std::string(found), gcc + dirs[0]);
+
+  // Linux: the newest Linux GCC, whatever the vendor and C library in its
+  // name, and not the newer bare-metal or mingw-w64 GCC.
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
+  found = find_gcc_lib_dir(sysroot.c_str(), "x86_64-", &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(std::string(found), gcc + dirs[4]);
+
+  // A GCC in the target's root filesystem, <sysroot>/usr/lib/gcc.
+  std::string rootfs = root + "/rootfs";
+  std::string rootfs_gcc =
+    rootfs + "/usr/lib/gcc/x86_64-alpine-linux-musl/10007";
+  mkdir_p(rootfs_gcc);
+  int fd = open((rootfs_gcc + "/libgcc.a").c_str(), O_CREAT | O_WRONLY, 0644);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  found = find_gcc_lib_dir(rootfs.c_str(), "x86_64-", &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(std::string(found), rootfs_gcc);
+
+  // A GCC in the target's root filesystem, <sysroot>/usr/lib64/gcc.
+  std::string rootfs64 = root + "/rootfs64";
+  std::string rootfs64_gcc =
+    rootfs64 + "/usr/lib64/gcc/x86_64-suse-linux/10008";
+  mkdir_p(rootfs64_gcc);
+  fd = open((rootfs64_gcc + "/libgcc.a").c_str(), O_CREAT | O_WRONLY, 0644);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  found = find_gcc_lib_dir(rootfs64.c_str(), "x86_64-", &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(std::string(found), rootfs64_gcc);
+}
+
+// The Nix fallback in find_gcc_lib_dir takes a Nix toolchain's libgcc.a only
+// when that toolchain builds for the target.
+TEST_F(CodegenTest, FindGccLibDirUsesNixOnlyForItsTarget)
+{
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_gcc_nix_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string wrapper = root + "/wrapper";
+  std::string libdir = root + "/lib";
+  std::string sysroot = root + "/sysroot";
+  mkdir_p(wrapper + "/nix-support");
+  mkdir_p(libdir);
+  mkdir_p(sysroot);
+  int fd = open((libdir + "/libgcc.a").c_str(), O_CREAT | O_WRONLY, 0644);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
+  ASSERT_EQ(setenv("NIX_LDFLAGS", ("-L" + libdir).c_str(), 1), 0);
+
+  std::string gnu = cross_linux_triple("gnu");
+  std::string arch_prefix = gnu.substr(0, gnu.find('-') + 1);
+  std::string nix_target_loader = std::string("/nix/store/y-glibc/lib/")
+    + (arch_prefix == "aarch64-"
+      ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2");
+  set_triple(&opt, gnu.c_str());
+  opt.user_triple = true;
+
+  // A Nix toolchain for another architecture: its libgcc.a doesn't count.
+  ASSERT_TRUE(set_nix_loader(wrapper, other_arch_glibc_loader(gnu)));
+  const char* found = find_gcc_lib_dir(sysroot.c_str(), arch_prefix.c_str(),
+    &opt);
+  EXPECT_TRUE((found == NULL) || (libdir != found)) << found;
+
+  // A Nix toolchain for the target: its libgcc.a counts when no installed
+  // GCC builds for the target.
+  ASSERT_TRUE(set_nix_loader(wrapper, nix_target_loader.c_str()));
+  found = find_gcc_lib_dir(sysroot.c_str(), arch_prefix.c_str(), &opt);
+  ASSERT_NE(found, nullptr);
+  if(libdir != found)
+    GTEST_SKIP() << "this host has a GCC for the target: " << found;
+}
+
+// For a target with a known dynamic linker, a Nix environment that builds for
+// it supplies the cross toolchain's crt1.o, as in a nixpkgs cross shell. One
+// that builds for another C library doesn't, and the error names the dynamic
+// linker the target needs.
+TEST_F(CodegenTest, CrossSysrootUsesNixEnvironmentOnlyForItsTarget)
+{
+  std::string triple = cross_linux_triple("musl");
+  std::string arch = triple.substr(0, triple.find('-'));
+  std::string sys = arch + "-linux-musl";
+  const std::string candidates[] = {
+    "/usr/" + sys, "/usr/local/" + sys,
+  };
+  for(const std::string& candidate : candidates)
+  {
+    struct stat st;
+    if(stat(candidate.c_str(), &st) == 0)
+      GTEST_SKIP() << candidate << " exists on this host";
+  }
+
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_nix_musl_sysroot_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string wrapper = root + "/wrapper";
+  std::string libdir = root + "/lib";
+  mkdir_p(wrapper + "/nix-support");
+  mkdir_p(libdir);
+
+  // An ELF header whose e_machine (offset 18, little-endian) is the target's.
+  unsigned char header[20] = {0x7f, 'E', 'L', 'F', 2, 1};
+  uint16_t machine = (arch == "aarch64") ? 183 : 62;
+  header[18] = (unsigned char)(machine & 0xff);
+  header[19] = (unsigned char)(machine >> 8);
+  FILE* crt = fopen((libdir + "/crt1.o").c_str(), "wb");
+  ASSERT_NE(crt, nullptr);
+  size_t written = fwrite(header, 1, sizeof(header), crt);
+  ASSERT_EQ(fclose(crt), 0);
+  ASSERT_EQ(written, sizeof(header));
+
+  ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
+  ASSERT_EQ(setenv("NIX_LDFLAGS", ("-L" + libdir).c_str(), 1), 0);
+  set_triple(&opt, triple.c_str());
+  opt.user_triple = true;
+  errors_t* errors = opt.check.errors;
+
+  // A musl toolchain for the target's architecture: its crt1.o counts.
+  std::string musl_loader = "/nix/store/z-musl/lib/ld-musl-" + arch + ".so.1";
+  ASSERT_TRUE(set_nix_loader(wrapper, musl_loader.c_str()));
+  EXPECT_NE(find_cross_toolchain_sysroot(&opt, errors), nullptr);
+  EXPECT_EQ(errors_get_count(errors), 0u);
+
+  // A glibc toolchain for the same architecture: not used.
+  std::string glibc_loader = std::string("/nix/store/y-glibc/lib/")
+    + (arch == "aarch64" ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2");
+  ASSERT_TRUE(set_nix_loader(wrapper, glibc_loader.c_str()));
+  EXPECT_EQ(find_cross_toolchain_sysroot(&opt, errors), nullptr);
+  ASSERT_EQ(errors_get_count(errors), 1u);
+  std::string msg = errors_get_first(errors)->msg;
+  EXPECT_NE(msg.find("the Nix toolchain's dynamic linker is " + glibc_loader),
+    std::string::npos) << msg;
+  EXPECT_NE(msg.find("the target's is /lib/ld-musl-" + arch + ".so.1"),
+    std::string::npos) << msg;
+
+  // A musl toolchain for the target with no crt1.o: ponyc uses the Nix
+  // environment and finds nothing in it, so the error says nothing about Nix.
+  ASSERT_TRUE(set_nix_loader(wrapper, musl_loader.c_str()));
+  ASSERT_EQ(unlink((libdir + "/crt1.o").c_str()), 0);
+  errors_free(opt.check.errors);
+  opt.check.errors = errors_alloc();
+  errors = opt.check.errors;
+  EXPECT_EQ(find_cross_toolchain_sysroot(&opt, errors), nullptr);
+  ASSERT_EQ(errors_get_count(errors), 1u);
+  msg = errors_get_first(errors)->msg;
+  EXPECT_EQ(msg.find("Nix environment"), std::string::npos) << msg;
 }
 
 #endif

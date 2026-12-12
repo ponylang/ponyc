@@ -698,8 +698,10 @@ ast_t* create_module(ast_t* program, const char* name,
 }
 
 
-// Check that the given path exists and add it to our module search paths
-static bool add_path(const char* path, pass_opt_t* opt)
+// Add the given path to our module search paths if it is a directory that
+// isn't on the list yet. Returns the interned path if it was added, otherwise
+// NULL.
+static const char* append_search_path(const char* path, pass_opt_t* opt)
 {
 #ifdef PLATFORM_IS_WINDOWS
   // The Windows implementation of stat() cannot cope with a trailing separator
@@ -719,17 +721,37 @@ static bool add_path(const char* path, pass_opt_t* opt)
   struct stat s;
   int err = stat(path, &s);
 
-  if((err != -1) && S_ISDIR(s.st_mode))
-  {
-    path = stringtab(opt->strtab, path);
-    strlist_t* search = opt->module_search_paths;
+  if((err == -1) || !S_ISDIR(s.st_mode))
+    return NULL;
 
-    if(strlist_find(search, path) == NULL)
-      opt->module_search_paths = strlist_append(search, path);
-  }
+  path = stringtab(opt->strtab, path);
+  strlist_t* search = opt->module_search_paths;
 
+  if(strlist_find(search, path) != NULL)
+    return NULL;
+
+  opt->module_search_paths = strlist_append(search, path);
+  return path;
+}
+
+// Check that the given path exists and add it to our module search paths
+static bool add_path(const char* path, pass_opt_t* opt)
+{
+  append_search_path(path, opt);
   return true;
 }
+
+#ifdef PLATFORM_IS_POSIX_BASED
+// Add a search path that the host OS supplies, and record it in
+// os_search_paths if this call added it.
+static void add_os_path(const char* path, pass_opt_t* opt)
+{
+  const char* added = append_search_path(path, opt);
+
+  if(added != NULL)
+    opt->os_search_paths = strlist_append(opt->os_search_paths, added);
+}
+#endif
 
 // Safely concatenate paths and add it to module search paths
 static bool add_relative_path(const char* path, const char* relpath,
@@ -876,11 +898,11 @@ bool module_init(pass_opt_t* opt)
 
   // Finally we add OS specific paths.
 #ifdef PLATFORM_IS_POSIX_BASED
-  add_path("/usr/local/lib", opt);
-  add_path("/opt/local/lib", opt);
+  add_os_path("/usr/local/lib", opt);
+  add_os_path("/opt/local/lib", opt);
 #endif
 #ifdef PLATFORM_IS_DRAGONFLY
-  add_path("/usr/local/cxx_atomics", opt);
+  add_os_path("/usr/local/cxx_atomics", opt);
 #endif
 
   // Convert all the safe modules to their full paths.
@@ -1698,6 +1720,9 @@ void module_done(pass_opt_t* opt)
 {
   strlist_free(opt->module_search_paths);
   opt->module_search_paths = NULL;
+
+  strlist_free(opt->os_search_paths);
+  opt->os_search_paths = NULL;
 
   strlist_free(opt->lib_search_paths);
   opt->lib_search_paths = NULL;

@@ -44,7 +44,9 @@ const char* program_lib_args(ast_t* program);
 
 /** Build library arguments for embedded LLD linking.
  * Collects all library paths (source-defined and CLI/PONYPATH) and library
- * names into structured arrays without shell-specific formatting.
+ * names into structured arrays without shell-specific formatting. A cross
+ * build leaves out the paths module_init added for the host OS
+ * (os_search_paths).
  * Mutually exclusive with program_lib_build_args() — call one or the other.
  */
 void program_lib_build_args_embedded(ast_t* program, pass_opt_t* opt);
