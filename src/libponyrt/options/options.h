@@ -2,6 +2,7 @@
 #define options_options_h
 
 #include <stdint.h>
+#include <platform.h>
 
 #define OPT_ARG_REQUIRED 1 << 0
 #define OPT_ARG_OPTIONAL 1 << 1
@@ -118,6 +119,8 @@
   "NOTE: These can be programmatically overridden. See the docstring in the\n" \
   "      `RuntimeOptions` struct in the `builtin` module.\n"
 
+PONY_EXTERN_C_BEGIN
+
 typedef struct opt_arg_t
 {
   const char* long_opt;
@@ -153,5 +156,7 @@ void ponyint_opt_init(const opt_arg_t* args, opt_state_t* s, int* argc,
  * -2 when an error is detected and an error message is printed.
  */
 int ponyint_opt_next(opt_state_t* s);
+
+PONY_EXTERN_C_END
 
 #endif

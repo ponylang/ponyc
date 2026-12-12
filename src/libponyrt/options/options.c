@@ -88,9 +88,15 @@ static const opt_arg_t* find_match(opt_state_t* s)
   return match;
 }
 
+// A lone "-" is a value, not an option.
+static bool is_option(const char* arg)
+{
+  return (arg[0] == '-') && (arg[1] != '\0');
+}
+
 static bool is_positional(const opt_state_t* s)
 {
-  return (s->argv[s->idx][0] != '-' || s->argv[s->idx][1] == '\0');
+  return !is_option(s->argv[s->idx]);
 }
 
 static bool skip_non_options(opt_state_t* s)
@@ -130,7 +136,7 @@ static void parse_long_opt_arg(opt_state_t* s)
     s->arg_val = s->opt_end + 1;
     s->opt_start += strlen(s->opt_start);
   }
-  else if(s->argv[s->idx + 1][0] != '-')
+  else if(!is_option(s->argv[s->idx + 1]))
   {
     s->arg_val = s->argv[s->idx + 1];
     s->opt_start += strlen(s->opt_start);
