@@ -1680,6 +1680,7 @@ TEST(PoolArena, CrossThreadManyOwners)
 
       ponyint_pool_free_size(16 * 1024, recarved);
       ponyint_pool_free(1, bundles[t][cap]);
+      ponyint_pool_thread_cleanup();
     });
   }
 
@@ -1713,6 +1714,31 @@ TEST(PoolArena, CrossThreadManyOwners)
 
   for(int t = 0; t < owners; t++)
     owner_threads[t].join();
+}
+
+// A thread that exits gives back the arenas it emptied, so the next
+// thread to need an arena claims the same slot instead of reserving new
+// address space. Each thread here claims one arena, frees its one object
+// and cleans up. Releasing that slot restores every region's slot map, and
+// no other thread claims an arena in between, so each later thread walks
+// the same regions and carves the first thread's slot again.
+TEST(PoolArena, ThreadCleanupReleasesEmptyArenas)
+{
+  static const int threads = 4;
+  uintptr_t bases[threads];
+
+  for(int t = 0; t < threads; t++)
+  {
+    std::thread([&bases, t]{
+      void* p = ponyint_pool_alloc(0);
+      bases[t] = arena_base_of(p);
+      ponyint_pool_free(0, p);
+      ponyint_pool_thread_cleanup();
+    }).join();
+  }
+
+  for(int t = 1; t < threads; t++)
+    ASSERT_EQ(bases[t], bases[0]) << "thread " << t;
 }
 
 extern "C" uint32_t ponyint_pool_arena_owner_slots_for_test();
@@ -1768,6 +1794,7 @@ TEST(PoolArena, OwnerRegistryGrowth)
 
       ponyint_pool_free_size(16 * 1024, recarved);
       ponyint_pool_free(0, o.objs[cap]);
+      ponyint_pool_thread_cleanup();
     });
 
     while(o.stage.load() != 1)
@@ -1784,6 +1811,7 @@ TEST(PoolArena, OwnerRegistryGrowth)
     std::thread([]{
       void* p = ponyint_pool_alloc(0);
       ponyint_pool_free(0, p);
+      ponyint_pool_thread_cleanup();
     }).join();
   }
 
@@ -1854,6 +1882,7 @@ TEST(PoolArena, ChainMapGrowth)
       char* again = (char*)ponyint_pool_alloc(0);
       ASSERT_EQ(again, obj);
       ponyint_pool_free(0, again);
+      ponyint_pool_thread_cleanup();
     });
   }
 
@@ -2581,6 +2610,7 @@ TEST(PoolArena, OwnerRegistryAppendRace)
     std::thread([]{
       void* p = ponyint_pool_alloc(0);
       ponyint_pool_free(0, p);
+      ponyint_pool_thread_cleanup();
     }).join();
   }
 
@@ -2627,6 +2657,7 @@ TEST(PoolArena, OwnerRegistryAppendRace)
       char* again = (char*)ponyint_pool_alloc(0);
       EXPECT_EQ(again, r[i].obj);
       ponyint_pool_free(0, again);
+      ponyint_pool_thread_cleanup();
     });
   }
 
@@ -3540,7 +3571,7 @@ TEST(PoolArena, CleanupReturnsRetention)
   ASSERT_EQ(held_after_cleanup, (size_t)0);
 #ifdef PLATFORM_IS_LINUX
   // The pages went back, not just the ledger: the retained span is
-  // decommitted (its arena stays mapped) and the stashed mapping's pages
+  // decommitted (its region stays mapped) and the stashed mapping's pages
   // are gone with it (residency, not maps coverage -- a freed hole can be
   // re-mapped by the C library's own allocation).
   ASSERT_EQ(resident_bytes(b, block), (size_t)0);

@@ -168,7 +168,7 @@ An exited thread's inbox persists as one cache line in a segment.
 
 ## Thread cleanup
 
-`ponyint_pool_thread_cleanup` runs at thread exit. It flushes the cache (routing by ownership), delivers all pending chains, drains the inbox, purges all retained pages and stashed mappings, and frees the chain map. Arenas stay mapped — other threads may still hold live objects in them.
+`ponyint_pool_thread_cleanup` runs at thread exit. It flushes the cache (routing by ownership), delivers all pending chains, drains the inbox, releases the current slabs that are empty, purges all retained pages and stashed mappings, releases the slot of every empty arena (the reserve included), and frees the chain map. No other thread can claim a slot the exited thread still holds, so an empty arena kept past exit would stay reserved address space for the life of the process. An arena that still holds live objects keeps its slot, because other threads may still use them. Regions stay mapped.
 
 ## Empty-arena policy
 
@@ -176,7 +176,7 @@ An exited thread's inbox persists as one cache line in a segment.
 
 Under large retention, freed block spans in an empty arena may be retained. Up to `LARGE_RETAIN_EMPTY_CAP - 1` (3) retained empty arenas may persist. When the count reaches `LARGE_RETAIN_EMPTY_CAP` (4), the retained pages in the newly emptied arena are decommitted and the slot is released.
 
-Idle return releases empty arenas down to one.
+Idle return releases empty arenas down to one. Thread cleanup releases them all.
 
 ## The tuning dial
 

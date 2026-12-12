@@ -2370,18 +2370,48 @@ void ponyint_pool_thread_cleanup()
   // through the chains must precede the chain flush below or they would sit
   // in flushed chains while the map is freed. Then deliver every pending
   // foreign free to its owner and take back what others delivered here
-  // (crediting one's own inbox touches only this thread's arenas). The
-  // arenas themselves stay mapped: threads exit in no fixed order, and
-  // unmapping could hit memory another thread still uses. Retained pages
-  // and the oversized stash, though, are this thread's alone and would
-  // outlive it as committed memory nothing ever returns, so the sweep and
-  // purge run here — after the drain, which can admit retention on this
-  // dying thread.
+  // (crediting one's own inbox touches only this thread's arenas).
   cache_flush_routed();
   chains_flush_all();
   inbox_drain();
 
+  // A thread keeps its current slab for each class even when it empties.
+  // Nothing allocates from it after cleanup, so an empty one goes now,
+  // before the sweep below decommits the pages it leaves dirty.
+  for(size_t i = 0; i < POOL_COUNT; i++)
+  {
+    arena_unit_t* rec = this_thread.class_slab[i];
+
+    if((rec != NULL) && (rec->live == 0))
+    {
+      this_thread.class_slab[i] = NULL;
+      slab_release(arena_of(rec), rec);
+    }
+  }
+
+  // Retained pages and the oversized stash are this thread's alone and
+  // would outlive it as committed memory nothing ever returns, so the sweep
+  // and purge run here — after the drain, which can admit retention on this
+  // dying thread.
   large_retain_purge();
+
+  // Every empty arena gives its slot back, the kept reserve included. No
+  // other thread can claim a slot this thread holds, so an empty arena kept
+  // past exit stays reserved address space for the life of the process. An
+  // empty arena holds nothing live: an object of this thread's that another
+  // thread still holds, caches or chains counts as live. An arena that still
+  // holds objects stays, and so does its region's mapping.
+  arena_t* arena = this_thread.arenas;
+
+  while(arena != NULL)
+  {
+    arena_t* next = arena->next;
+
+    if(arena->used_units == arena_header_units())
+      arena_release(arena);
+
+    arena = next;
+  }
 
   chain_t* map = this_thread.chains;
 
