@@ -14,3 +14,12 @@ The compiler rejected the assignment with "Invalid type for field of assignment"
 A value of such an intersection works like the tuple when you assign it, pass it, send it, or store it. You can match on it too, though a capture can't take a capability that the other type doesn't allow, such as `String ref` from `((String ref, USize) & Any box)`. You can't read its elements (`x._1`) or destructure it directly, and you can't assign an untyped tuple literal such as `(1, 2)` to it directly; go through the tuple type first.
 
 An intersection with `Any tag` didn't keep objects alive when its other member was a tuple that holds objects, as in a generic `(T & Any tag)` with `T` a tuple, or a union whose members have different capabilities, such as `((String ref | Array[U8] val) & Any tag)`. The garbage collector could free those objects while the program still used them, and the program then read freed memory. The same happened when such an intersection was a member of a union, as in a generic `((T & Any tag) | None)`. These objects are now kept alive, both in an actor's own fields and when the value is sent to another actor.
+
+A related problem didn't need an intersection. When a tuple element's type is a union with a tuple member, such as `(((String val, USize) | None), U32)`, and the program assigned it a value whose element is a plain tuple, the garbage collector didn't trace the objects in that element:
+
+```pony
+let t: ((String val, USize), U32) = ((s, 1), 7)
+let u: ((((String val, USize) | None), U32) | None) = t
+```
+
+The garbage collector could free `s` while `u` still held it. It now traces those objects.
