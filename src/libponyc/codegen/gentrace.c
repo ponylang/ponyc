@@ -677,6 +677,97 @@ static ast_t* find_dup(ast_t* original, ast_t* duplicate, ast_t* target)
   return NULL;
 }
 
+// Whether code can get a value of the pattern type out of a value of the
+// operand type. This is match, except for intersections: a value of an
+// intersection has every member's type, so code can assign it to any member
+// and match on that. A value of a union has one member's type, so, as in
+// match, any member that denies the pattern denies it for the union.
+static matchtype_t trace_extract(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  switch(ast_id(operand))
+  {
+    case TK_UNIONTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      for(ast_t* child = ast_child(operand);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = trace_extract(child, pattern, opt);
+
+        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          return r;
+
+        if(r == MATCHTYPE_ACCEPT)
+          ok = MATCHTYPE_ACCEPT;
+      }
+
+      return ok;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      for(ast_t* child = ast_child(operand);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = trace_extract(child, pattern, opt);
+
+        if(r == MATCHTYPE_ACCEPT)
+          return r;
+
+        if(r != MATCHTYPE_REJECT)
+          ok = r;
+      }
+
+      return ok;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      if((ast_id(pattern) != TK_TUPLETYPE) ||
+        (ast_childcount(operand) != ast_childcount(pattern)))
+        break;
+
+      ast_t* operand_child = ast_child(operand);
+      ast_t* pattern_child = ast_child(pattern);
+
+      while(operand_child != NULL)
+      {
+        matchtype_t r = trace_extract(operand_child, pattern_child, opt);
+
+        if(r != MATCHTYPE_ACCEPT)
+          return r;
+
+        operand_child = ast_sibling(operand_child);
+        pattern_child = ast_sibling(pattern_child);
+      }
+
+      return MATCHTYPE_ACCEPT;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(operand);
+
+      if(unfolded == NULL)
+        break;
+
+      matchtype_t r = trace_extract(unfolded, pattern, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return is_matchtype(operand, pattern, NULL, opt);
+}
+
 static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
   ast_t* match_type)
 {
@@ -699,12 +790,12 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
   if((orig_cap == TK_TRN) || (orig_cap == TK_REF) || (orig_cap == TK_BOX))
     return PONY_TRACE_MUTABLE;
 
-  // If it's possible to use match or to extract the source type from the
-  // destination type with a given cap, then we must trace as this cap. Try iso,
+  // If code can extract the source type from the destination type with a
+  // given cap, then we must trace as this cap. Try iso,
   // val and tag in that order.
   if(orig_cap == TK_ISO)
   {
-    if(is_matchtype(orig, match_type, NULL, opt) == MATCHTYPE_ACCEPT)
+    if(trace_extract(orig, match_type, opt) == MATCHTYPE_ACCEPT)
       return PONY_TRACE_MUTABLE;
 
     type_replace_cap(type, TK_VAL);
@@ -712,7 +803,7 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
 
   if(type_cap(type) == TK_VAL)
   {
-    if(is_matchtype(orig, match_type, NULL, opt) == MATCHTYPE_ACCEPT)
+    if(trace_extract(orig, match_type, opt) == MATCHTYPE_ACCEPT)
       return PONY_TRACE_IMMUTABLE;
 
     type_replace_cap(type, TK_TAG);
@@ -720,7 +811,7 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
 
   pony_assert(type_cap(type) == TK_TAG);
 
-  if(is_matchtype(orig, match_type, NULL, opt) == MATCHTYPE_ACCEPT)
+  if(trace_extract(orig, match_type, opt) == MATCHTYPE_ACCEPT)
     return PONY_TRACE_OPAQUE;
 
   return -1;
@@ -730,28 +821,6 @@ static int trace_cap_nominal(pass_opt_t* opt, ast_t* type, ast_t* orig,
   ast_t* tuple)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
-
-  // A value of a union has one member's type, and a value of an intersection
-  // has every member's type. Either way, code can reach the object through
-  // any member, so the object is traced the strongest way any member allows:
-  // mutable, then immutable, then opaque. The probe never goes past the
-  // object's own capability.
-  if((ast_id(orig) == TK_UNIONTYPE) || (ast_id(orig) == TK_ISECTTYPE))
-  {
-    int strongest = -1;
-
-    for(ast_t* member = ast_child(orig);
-      member != NULL;
-      member = ast_sibling(member))
-    {
-      int ret = trace_cap_nominal(opt, type, member, tuple);
-
-      if((ret >= 0) && ((strongest < 0) || (ret < strongest)))
-        strongest = ret;
-    }
-
-    return strongest;
-  }
 
   ast_t* match_type = (tuple == NULL) ? type : tuple;
   ast_t* match_type_dup = ast_dup(match_type);
