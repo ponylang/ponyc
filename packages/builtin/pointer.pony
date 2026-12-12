@@ -1,8 +1,10 @@
 struct Pointer[A]
   """
-  A Pointer[A] is a raw memory pointer. It has no descriptor and thus can't be
-  included in a union or intersection, or be a subtype of any interface. Most
-  functions on a Pointer[A] are private to maintain memory safety.
+  A raw memory pointer to values of type A (or an opaque pointer when A is
+  None). Because struct values carry no per-value runtime type information,
+  Pointer[A] cannot be a member of a union or intersection type, or a subtype
+  of any trait or interface. Most functions on a Pointer[A] are private to
+  maintain memory safety.
   """
   new create() =>
     """
