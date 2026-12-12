@@ -393,7 +393,7 @@ static bool add_system_include_args(pass_opt_t* opt, const char* sysroot,
   // Nix include dirs must precede the FHS probes.
   {
     nixenv_t nix;
-    if(nixenv_probe(&nix, opt->strtab))
+    if(nixenv_probe_target(opt, &nix))
     {
       for(size_t i = 0; i < nix.include_dir_count; i++)
       {

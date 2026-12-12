@@ -20,6 +20,20 @@ bool genexe(compile_t* c, ast_t* program);
  */
 const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors);
 
+/** The dynamic linker the ELF link names in the program's PT_INTERP, or NULL
+ * for a target ponyc knows no loader for.
+ */
+const char* dynamic_linker_path(pass_opt_t* opt);
+
+/** The directory holding the newest libgcc.a of a GCC that builds for the
+ * target's architecture and OS, found under the build machine's GCC
+ * directories or relative to sysroot; or else the library directory holding
+ * libgcc.a of a Nix toolchain that builds for the target; or NULL. arch_prefix
+ * is the GNU architecture followed by '-'.
+ */
+const char* find_gcc_lib_dir(const char* sysroot, const char* arch_prefix,
+  pass_opt_t* opt);
+
 /** The macOS SDK a macOS target builds against: --sysroot when given,
  * otherwise the directory `xcrun --show-sdk-path` names, or else the
  * CommandLineTools SDK. A root qualifies only if it has both usr/lib and

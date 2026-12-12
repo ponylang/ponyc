@@ -1,6 +1,7 @@
 #include "program.h"
 #include "package.h"
 #include "../ast/stringtab.h"
+#include "../codegen/genopt.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -453,6 +454,17 @@ static const char* unquote(const char* quoted, pass_opt_t* opt)
 }
 
 
+// True if a cross build must leave this module search path out of the link:
+// the host OS added it (see os_search_paths), so it holds the build machine's
+// libraries. Call is_cross_compiling last: it needs opt->triple, which a
+// caller with no OS paths can leave NULL.
+static bool skip_link_search_path(pass_opt_t* opt, const char* path)
+{
+  return (opt->os_search_paths != NULL)
+    && (strlist_find(opt->os_search_paths, path) != NULL)
+    && is_cross_compiling(opt);
+}
+
 void program_lib_build_args_embedded(ast_t* program, pass_opt_t* opt)
 {
   pony_assert(program != NULL);
@@ -470,6 +482,9 @@ void program_lib_build_args_embedded(ast_t* program, pass_opt_t* opt)
     path_count++;
   for(strlist_t* p = opt->module_search_paths; p != NULL; p = strlist_next(p))
   {
+    if(skip_link_search_path(opt, strlist_data(p)))
+      continue;
+
     if(quoted_locator(opt, NULL, strlist_data(p)) != NULL)
       path_count++;
   }
@@ -488,6 +503,9 @@ void program_lib_build_args_embedded(ast_t* program, pass_opt_t* opt)
     for(strlist_t* p = opt->module_search_paths; p != NULL;
       p = strlist_next(p))
     {
+      if(skip_link_search_path(opt, strlist_data(p)))
+        continue;
+
       const char* quoted = quoted_locator(opt, NULL, strlist_data(p));
       if(quoted != NULL)
         data->embedded_paths[i++] = unquote(quoted, opt);

@@ -324,6 +324,13 @@ typedef struct pass_opt_t
   bool user_triple;
 
   strlist_t* module_search_paths;
+
+  // The entries of module_search_paths that module_init added because of the
+  // host OS (such as /usr/local/lib), not because the user listed them. They
+  // hold the build machine's libraries, so a cross build doesn't link from
+  // them. Pony package lookup still searches them.
+  strlist_t* os_search_paths;
+
   strlist_t* safe_modules;
   magic_module_t* magic_modules;
 

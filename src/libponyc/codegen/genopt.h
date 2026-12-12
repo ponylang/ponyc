@@ -50,10 +50,10 @@ const char* target_constant_section(char* triple);
 // descriptor from other constants.
 const char* target_descriptor_section(char* triple);
 
-// Target introspection shared by the executable linker (genexe) and the C
-// shim compiler (gencshim). They take pass_opt_t rather than the target_is_*
-// family's bare triple because system_triple also needs the interned-string
-// table, and gencshim runs before a compile_t exists, so all three take opt.
+// Target introspection that takes pass_opt_t, not a bare triple:
+// system_triple and nixenv_probe_target need opt->strtab, and gencshim runs
+// before a compile_t exists. The rest take opt too, so the group has one
+// calling convention.
 
 // True if opt->triple names a target different from the host (different
 // arch, OS, or environment). Native macOS is not cross even though the host
@@ -63,6 +63,25 @@ bool is_cross_compiling(pass_opt_t* opt);
 // The arch-os-environment form distros use for multiarch directories
 // (e.g. x86_64-linux-gnu), interned in opt->strtab.
 const char* system_triple(pass_opt_t* opt);
+
+// The path of the dynamic linker a binary for opt->triple names in PT_INTERP,
+// or NULL for a target ponyc knows no loader for (any OS other than Linux,
+// FreeBSD, DragonFly and OpenBSD, or a Linux architecture with no loader
+// entry). is_musl picks the musl loader over the glibc one on Linux.
+const char* target_dynamic_linker(pass_opt_t* opt, bool is_musl);
+
+// The dynamic linker target_dynamic_linker returns for opt->triple, with the C
+// library the triple names, or NULL.
+const char* triple_dynamic_linker(pass_opt_t* opt);
+
+// nixenv_probe, limited to a Nix toolchain that builds for opt->triple.
+// NIX_CC wraps the build machine's toolchain in a native Nix shell and the
+// target's toolchain in a nixpkgs cross shell. For a native build, returns
+// what nixenv_probe returns. For a cross build, returns true only when the Nix
+// toolchain's dynamic linker has the same file name as the path
+// triple_dynamic_linker returns, and otherwise zeroes nix and returns
+// false.
+bool nixenv_probe_target(pass_opt_t* opt, nixenv_t* nix);
 
 PONY_EXTERN_C_END
 

@@ -408,66 +408,21 @@ static bool file_exists(const char* path)
   return stat(path, &st) == 0;
 }
 
-static const char* dynamic_linker_path(compile_t* c)
+const char* dynamic_linker_path(pass_opt_t* opt)
 {
-  llvm::Triple triple(c->opt->triple);
+  // A BSD target's loader is at a fixed path, whatever the C library or the
+  // Nix environment.
+  if(target_is_bsd(opt->triple))
+    return target_dynamic_linker(opt, false);
 
-  // FreeBSD uses a single rtld for all arches (ponyc supports x86-64 only).
-  if(target_is_freebsd(c->opt->triple))
-    return "/libexec/ld-elf.so.1";
-
-  // DragonFly's base toolchain uses /libexec/ld-elf.so.2 (verified: all
-  // base binaries' INTERP points here). /usr/libexec/ld-elf.so.2 is a
-  // symlink and works, but /libexec/ is the convention.
-  if(target_is_dragonfly(c->opt->triple))
-    return "/libexec/ld-elf.so.2";
-
-  // OpenBSD: single rtld at /usr/libexec/ld.so for all arches (ponyc
-  // supports x86-64 only). Verified: /libexec/ld.so does NOT exist on
-  // OpenBSD; /usr/libexec/ld.so is the only one. Base binaries' INTERP
-  // points here.
-  if(target_is_openbsd(c->opt->triple))
-    return "/usr/libexec/ld.so";
-
-  // On NixOS, libc.so.6 is absent from FHS paths, so the musl/glibc
-  // probe below misidentifies glibc as musl. The Nix environment records
-  // the exact dynamic linker path; use it when available.
+  // On NixOS the loader is in the Nix store, not at the FHS path
+  // target_dynamic_linker returns. Use the path the Nix environment records
+  // when the Nix toolchain builds for the target.
   nixenv_t nix;
-  if(nixenv_probe(&nix, c->opt->strtab) && nix.dynamic_linker != NULL)
+  if(nixenv_probe_target(opt, &nix) && nix.dynamic_linker != NULL)
     return nix.dynamic_linker;
 
-  bool is_musl = target_libc_is_musl(c->opt);
-
-  switch(triple.getArch())
-  {
-    case llvm::Triple::x86_64:
-      return is_musl ? "/lib/ld-musl-x86_64.so.1"
-                     : "/lib64/ld-linux-x86-64.so.2";
-    case llvm::Triple::aarch64:
-      return is_musl ? "/lib/ld-musl-aarch64.so.1"
-                     : "/lib/ld-linux-aarch64.so.1";
-    case llvm::Triple::x86:
-      return is_musl ? "/lib/ld-musl-i386.so.1"
-                     : "/lib/ld-linux.so.2";
-    case llvm::Triple::riscv64:
-      return is_musl ? "/lib/ld-musl-riscv64.so.1"
-                     : "/lib/ld-linux-riscv64-lp64d.so.1";
-    case llvm::Triple::arm:
-    case llvm::Triple::thumb:
-    {
-      llvm::Triple::EnvironmentType env = triple.getEnvironment();
-      bool is_hf = (env == llvm::Triple::MuslEABIHF)
-        || (env == llvm::Triple::GNUEABIHF);
-      if(is_musl)
-      {
-        return is_hf ? "/lib/ld-musl-armhf.so.1"
-                     : "/lib/ld-musl-arm.so.1";
-      }
-      return is_hf ? "/lib/ld-linux-armhf.so.3"
-                   : "/lib/ld-linux.so.3";
-    }
-    default: return NULL;
-  }
+  return target_dynamic_linker(opt, target_libc_is_musl(opt));
 }
 
 // The GNU/Debian-family multiarch architecture component for a target.
@@ -600,7 +555,7 @@ static void libc_lib_dirs(const char* sysroot, const char* sys_triple,
 }
 
 static const char* find_libc_crt_dir(const char* sysroot,
-  const char* sys_triple, uint16_t target_machine, strtable_t* strtab)
+  const char* sys_triple, uint16_t target_machine, pass_opt_t* opt)
 {
   // Per candidate directory, try crt1.o first (Linux/FreeBSD/DragonFly), then
   // crt0.o (OpenBSD, which has no crt1.o at all). The sentinel is validated
@@ -612,7 +567,7 @@ static const char* find_libc_crt_dir(const char* sysroot,
   // sufficient because the multilib/per-OS layouts ship matched sets of startup
   // objects in each directory.
   const char* candidates[6];
-  libc_lib_dirs(sysroot, sys_triple, strtab, candidates);
+  libc_lib_dirs(sysroot, sys_triple, opt->strtab, candidates);
 
   static const char* sentinels[] = { "crt1.o", "crt0.o" };
   char buf[PATH_MAX];
@@ -630,7 +585,7 @@ static const char* find_libc_crt_dir(const char* sysroot,
   // Nix fallback: CRT objects live under /nix/store paths exposed via
   // NIX_LDFLAGS -L dirs.
   nixenv_t nix;
-  if(nixenv_probe(&nix, strtab))
+  if(nixenv_probe_target(opt, &nix))
   {
     for(size_t i = 0; i < nix.lib_dir_count; i++)
     {
@@ -689,7 +644,8 @@ bool target_libc_is_musl(pass_opt_t* opt)
   }
 
   // Nix fallback: on NixOS, libc.so.6 is absent from FHS paths but
-  // present under /nix/store.
+  // present under /nix/store. This branch runs only when no --triple was
+  // given, so the build is native and nixenv_probe needs no target check.
   nixenv_t nix;
   if(nixenv_probe(&nix, opt->strtab))
   {
@@ -893,8 +849,8 @@ static const char* find_dragonfly_gcc_lib_dir(const char* sysroot,
   return best_dir;
 }
 
-static const char* find_gcc_lib_dir(const char* sysroot,
-  const char* arch_prefix, strtable_t* strtab)
+const char* find_gcc_lib_dir(const char* sysroot,
+  const char* arch_prefix, pass_opt_t* opt)
 {
   // Search for GCC runtime library directory containing libgcc.a.
   // Check multiple base paths and pick the highest version.
@@ -905,19 +861,21 @@ static const char* find_gcc_lib_dir(const char* sysroot,
   // (x86_64-alpine-linux-musl on Alpine), or something else entirely
   // (x86_64-pc-linux-gnu on Arch). Rather than guessing which vendor
   // string GCC uses, enumerate all subdirectories under each base path
-  // and check each for versioned libgcc.a. Filter by arch_prefix to
-  // avoid picking up cross-compiler directories.
+  // and check each for versioned libgcc.a. Filter by arch_prefix and by OS
+  // to skip GCCs that build for another platform.
   //
   // Debian/Ubuntu cross-compiler packages install to /usr/lib/gcc-cross/
   // rather than /usr/lib/gcc/. Custom GCC cross-compiler builds (e.g. the
   // arm/armhf CI containers) install to /usr/local/lib/gcc/.
-  const char* base_patterns[9];
+  const char* base_patterns[11];
   int pattern_count = 0;
 
   char sysroot_rel[PATH_MAX];
   char sysroot_rel_cross[PATH_MAX];
   char sysroot_parent_rel[PATH_MAX];
   char sysroot_parent_rel_cross[PATH_MAX];
+  char sysroot_usr_lib[PATH_MAX];
+  char sysroot_usr_lib64[PATH_MAX];
 
   base_patterns[pattern_count++] = "/usr/lib64/gcc";
   base_patterns[pattern_count++] = "/usr/lib/gcc";
@@ -942,8 +900,19 @@ static const char* find_gcc_lib_dir(const char* sysroot,
     "%s/../../lib/gcc-cross", sysroot);
   base_patterns[pattern_count++] = sysroot_parent_rel_cross;
 
+  // <sysroot>/usr/lib/gcc (a GCC installed in the target's root filesystem,
+  // such as an Alpine root used as a sysroot)
+  snprintf(sysroot_usr_lib, sizeof(sysroot_usr_lib), "%s/usr/lib/gcc",
+    sysroot);
+  base_patterns[pattern_count++] = sysroot_usr_lib;
+
+  snprintf(sysroot_usr_lib64, sizeof(sysroot_usr_lib64), "%s/usr/lib64/gcc",
+    sysroot);
+  base_patterns[pattern_count++] = sysroot_usr_lib64;
+
   const char* best_dir = NULL;
   int best_version = -1;
+  llvm::Triple::OSType target_os = llvm::Triple(opt->triple).getOS();
 
   for(int p = 0; p < pattern_count; p++)
   {
@@ -962,6 +931,14 @@ static const char* find_gcc_lib_dir(const char* sysroot,
 
       // Skip cross-compiler directories for a different architecture.
       if(!arch_prefix_matches(triple_entry->d_name, arch_prefix, prefix_len))
+        continue;
+
+      // Skip a GCC that builds for another OS or for no OS, such as the
+      // build machine's Linux GCC when the target is FreeBSD, a mingw-w64
+      // GCC, or a bare-metal arm-none-eabi GCC. A hosted GCC names its OS.
+      llvm::Triple::OSType dir_os = llvm::Triple(
+        llvm::Triple::normalize(triple_entry->d_name)).getOS();
+      if(dir_os != target_os)
         continue;
 
       char triple_dir[PATH_MAX];
@@ -994,7 +971,7 @@ static const char* find_gcc_lib_dir(const char* sysroot,
           char result[PATH_MAX];
           snprintf(result, sizeof(result), "%s/%s",
             triple_dir, ver_entry->d_name);
-          best_dir = stringtab(strtab, result);
+          best_dir = stringtab(opt->strtab, result);
         }
       }
 
@@ -1009,7 +986,7 @@ static const char* find_gcc_lib_dir(const char* sysroot,
   if(best_dir == NULL)
   {
     nixenv_t nix;
-    if(nixenv_probe(&nix, strtab))
+    if(nixenv_probe_target(opt, &nix))
     {
       char candidate[PATH_MAX];
       for(size_t i = 0; i < nix.lib_dir_count; i++)
@@ -1055,18 +1032,34 @@ const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors)
 
   for(int i = 0; i < 4; i++)
   {
-    if(find_libc_crt_dir(candidates[i], sys_triple, target_machine,
-      opt->strtab) != NULL)
+    if(find_libc_crt_dir(candidates[i], sys_triple, target_machine, opt)
+      != NULL)
       return candidates[i];
+  }
+
+  std::string nix_note;
+  nixenv_t nix;
+  nixenv_t target_nix;
+  if(nixenv_probe(&nix, opt->strtab) && !nixenv_probe_target(opt, &target_nix))
+  {
+    const char* target_loader = triple_dynamic_linker(opt);
+    nix_note = std::string("\n  ponyc doesn't use the Nix environment (NIX_CC)"
+      " for this build: the Nix toolchain's dynamic linker is ")
+      + ((nix.dynamic_linker != NULL) ? nix.dynamic_linker : "not recorded")
+      + ((target_loader != NULL)
+        ? std::string(", and the target's is ") + target_loader + "."
+        : std::string(", and ponyc knows no dynamic linker for this"
+          " target."));
   }
 
   errorf(errors, NULL,
     "cross-compiling for %s requires --sysroot=<path>\n"
     "  Searched: /usr/%s/, /usr/local/%s/,\n"
     "           /usr/%s/libc/, /usr/local/%s/libc/\n"
-    "  Install a cross-toolchain or specify --sysroot explicitly.",
+    "  Install a cross-toolchain or specify --sysroot explicitly.%s",
     opt->triple,
-    sys_triple, sys_triple, sys_triple, sys_triple);
+    sys_triple, sys_triple, sys_triple, sys_triple, nix_note.c_str());
+
   return NULL;
 }
 
@@ -1078,7 +1071,8 @@ static const char* resolve_sysroot(compile_t* c, const char* sys_triple,
   // If user specified --sysroot, validate it.
   if(c->opt->sysroot != NULL && c->opt->sysroot[0] != '\0')
   {
-    if(find_libc_crt_dir(c->opt->sysroot, sys_triple, target_machine, c->opt->strtab) != NULL)
+    if(find_libc_crt_dir(c->opt->sysroot, sys_triple, target_machine, c->opt)
+      != NULL)
       return c->opt->sysroot;
 
     errorf(errors, NULL,
@@ -1333,7 +1327,7 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
     return false;
   }
 
-  const char* dynlinker = dynamic_linker_path(c);
+  const char* dynlinker = dynamic_linker_path(c->opt);
   if(!c->opt->staticbin && dynlinker == NULL)
   {
     errorf(errors, NULL,
@@ -1344,7 +1338,7 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   // Find CRT directories.
   uint16_t target_machine = expected_elf_machine(c->opt->triple);
   const char* libc_crt_dir = find_libc_crt_dir(sysroot, sys_triple,
-    target_machine, c->opt->strtab);
+    target_machine, c->opt);
   if(libc_crt_dir == NULL)
   {
     errorf(errors, NULL,
@@ -1425,7 +1419,7 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   }
   else
   {
-    gcc_lib_dir = find_gcc_lib_dir(sysroot, arch_prefix.c_str(), c->opt->strtab);
+    gcc_lib_dir = find_gcc_lib_dir(sysroot, arch_prefix.c_str(), c->opt);
   }
 
   // Build argument vector.
@@ -1714,7 +1708,7 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   // default search, so each gets both -L and -rpath.
   {
     nixenv_t nix;
-    if(nixenv_probe(&nix, c->opt->strtab))
+    if(nixenv_probe_target(c->opt, &nix))
     {
       for(size_t i = 0; i < nix.lib_dir_count; i++)
       {
@@ -2348,7 +2342,9 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
 
   // Standard library fallback paths for Homebrew and other system
   // locations. The SDK path above only covers the Xcode/CLT SDK; libraries
-  // installed via Homebrew or from source end up in these locations.
+  // installed via Homebrew or from source end up in these locations. They
+  // hold the build machine's libraries, so a cross build leaves them out.
+  if(!is_cross_compiling(c->opt))
   {
     const char* fallback_dirs[] = {
       "/opt/homebrew/lib",
@@ -2373,7 +2369,7 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
   // build time.
   {
     nixenv_t nix;
-    if(nixenv_probe(&nix, c->opt->strtab))
+    if(nixenv_probe_target(c->opt, &nix))
     {
       for(size_t i = 0; i < nix.lib_dir_count; i++)
       {
