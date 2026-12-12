@@ -1003,12 +1003,72 @@ bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type)
     !sendable(type, opt);
 }
 
+bool is_outer_reference(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* recover = opt->check.frame->recover;
+
+  if(recover == NULL)
+    return false;
+
+  while(true)
+  {
+    switch(ast_id(ast))
+    {
+      case TK_TUPLEELEMREF:
+        ast = ast_child(ast);
+        break;
+
+      case TK_CALL:
+      {
+        ast_t* receiver = chain_receiver(ast);
+
+        if(receiver == NULL)
+          return false;
+
+        ast = receiver;
+        break;
+      }
+
+      case TK_THIS:
+        return true;
+
+      case TK_LETREF:
+      case TK_VARREF:
+      case TK_PARAMREF:
+      {
+        ast_t* def = (ast_t*)ast_data(ast);
+        pony_assert(def != NULL);
+        return ast_nearest(def, TK_RECOVER) != recover;
+      }
+
+      default:
+        return false;
+    }
+  }
+}
+
 ast_t* recover_outer_tag(ast_t* type, ast_t* pos)
 {
   ast_t* tag_type = convert_cap_and_ephemeral(type, TK_TAG, TK_NONE,
     CAPENTRY_RECOVER_OUTER, pos);
   ast_free_unattached(type);
   return tag_type;
+}
+
+ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type)
+{
+  if(!is_outer_reference(opt, ast))
+    return type;
+
+  // A receiver keeps its type; the method call and field read checks restrict
+  // it instead.
+  ast_t* parent = ast_parent(ast);
+
+  if((ast_id(parent) == TK_DOT) || (ast_id(parent) == TK_CHAIN) ||
+    sendable(type, opt))
+    return type;
+
+  return recover_outer_tag(type, ast);
 }
 
 // Sets the type of a reference to a local or parameter. A reference that is
