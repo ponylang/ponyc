@@ -247,6 +247,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Stop StartProcess children from inheriting the runtime's signal handling ([PR #7463](https://github.com/ponylang/ponyc/pull/7463))
 - Fix a recursive interface accepting a class whose method returns the wrong capability ([PR #7528](https://github.com/ponylang/ponyc/pull/7528))
 - Fix a use-after-free when a Pony program exits ([PR #7512](https://github.com/ponylang/ponyc/pull/7512))
+- Fix subtype checks that rejected recursive intersections ([PR #7552](https://github.com/ponylang/ponyc/pull/7552))
 
 ### Added
 
@@ -305,6 +306,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix the recursive type alias check ([PR #7451](https://github.com/ponylang/ponyc/pull/7451))
 - Combine a bare `!` or `^` on a type alias with the modifier in its body ([PR #7498](https://github.com/ponylang/ponyc/pull/7498))
 - Stop StartProcess children from inheriting the runtime's signal handling ([PR #7463](https://github.com/ponylang/ponyc/pull/7463))
+- Fix subtype checks that rejected recursive intersections ([PR #7552](https://github.com/ponylang/ponyc/pull/7552))
 
 ## [0.78.2] - 2026-11-12
 
