@@ -300,19 +300,20 @@ size_t type_assume_depth(type_assume_op_t op);
 
 /**
  * Count the structures on op's stack, for the pairwise query '(a, b)', that
- * have the same definitions as 'a' and 'b' but differ from them in more than
- * capabilities. Entries that differ from each other only in capabilities or
- * tag, or in the order of a union's or an intersection's members, count
- * once. 'b' must be a type reference with a definition, and 'a' either one
- * or an intersection; all intersections count as having the same
- * definitions.
+ * have the same definitions as 'a' and 'b' but differ from both '(a, b)' and
+ * '(b, a)' in more than capabilities. Entries that differ from each other
+ * only in capabilities, tag, the order of the pair, or the order of a
+ * union's or an intersection's members, count once. 'b' must be a type
+ * reference with a definition, and 'a' either one or an intersection; all
+ * intersections count as having the same definitions.
  *
  * Used by is_x_sub_x in subtype.c to detect "drifting same-def" recursion
  * chains. Recursive generic interfaces (ponylang/ponyc#1216) produce subtype
  * queries where each level shares the same definition pair but has
  * strictly larger type arguments, so no stored entry ever matches. Counting
  * those ancestors lets the consumer bound such chains with an empirical
- * threshold. An ancestor that differs only in capabilities isn't counted:
+ * threshold. An ancestor that differs only in capabilities, or is the query
+ * reversed, isn't counted:
  * there are finitely many of those for one query, so a chain through them
  * ends.
  *
