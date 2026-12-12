@@ -877,8 +877,7 @@ actor Main
       _set(0, value)
       _size = _size + 1
     else
-      _set(0, 0)
-      _size = 0
+      clear()
     end
 
   fun ref shift(): U8 ? =>
@@ -957,8 +956,10 @@ actor Main
     """
     Truncate the string to zero length.
     """
-    _set(0, 0)
     _size = 0
+    if _alloc > 0 then
+      _set(0, 0)
+    end
 
   fun insert(offset: ISize, that: String): String iso^ =>
     """
