@@ -283,8 +283,8 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
 
       case TRACE_TUPLE:
         // A value of the intersection is a boxed tuple, whose elements keep
-        // their own capabilities, so it is traced through its descriptor
-        // whatever the other members say.
+        // their own capabilities, so it is traced through its descriptor,
+        // whatever capabilities the other members have.
         return TRACE_DYNAMIC;
 
       case TRACE_STATIC:

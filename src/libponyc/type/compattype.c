@@ -223,6 +223,10 @@ static bool is_tuple_compat_tuple(ast_t* a, ast_t* b, bool allow_ephemeral,
 static bool is_tuple_elements_compat_x(ast_t* a, ast_t* b,
   bool allow_ephemeral, pass_opt_t* opt)
 {
+  // T1 ~ T3
+  // T2 ~ T3
+  // ---
+  // (T1, T2) ~ T3
   for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
   {
     if(!is_compat_type(child, b, allow_ephemeral, opt))

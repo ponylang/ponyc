@@ -6989,11 +6989,13 @@ TEST_F(BadPonyTest, TupleIntersectionWithCompatibleTypesIsValid)
 {
   // A tuple has no capability of its own, so it is compatible with a type
   // that isn't a tuple when each element is: here Any box, a type parameter
-  // whose constraint allows val, a nested tuple, and a tuple behind an alias.
+  // whose every capability is compatible with val, an arrow, a nested tuple,
+  // and a tuple behind an alias.
   const char* src =
     "type Pair is (USize, USize)\n"
     "class C[T: Any #share]\n"
     "  fun f(x: ((USize, USize) & T)) => None\n"
+    "  fun box g(x: ((USize, USize) & this->Any box)) => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let t: (USize, USize) = (1, 2)\n"
@@ -7013,7 +7015,7 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleElementIsInvalid)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let t: (String ref, USize) = (String, 1)\n"
-    "    let x: ((String ref, USize) & Any val) = consume t";
+    "    let x: ((String ref, USize) & Any val) = t";
 
   TEST_ERRORS_1(src, "Invalid type for field of assignment");
 }
@@ -7030,5 +7032,17 @@ TEST_F(BadPonyTest, TupleIntersectionWithTraitIsNotSupertypeOfTuple)
     "    let x: ((USize, USize) & T val) = t";
 
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleArrowIsInvalid)
+{
+  // T can be ref, and ref->Any val is val, but String ref isn't compatible
+  // with val.
+  const char* src =
+    "class C[T: Any #read]\n"
+    "  fun f(x: ((USize, String ref) & T->Any val)) => None";
+
+  TEST_ERRORS_1(src, "illegal type for parameter");
 }
 
