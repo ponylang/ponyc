@@ -248,6 +248,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a recursive interface accepting a class whose method returns the wrong capability ([PR #7528](https://github.com/ponylang/ponyc/pull/7528))
 - Fix a use-after-free when a Pony program exits ([PR #7512](https://github.com/ponylang/ponyc/pull/7512))
 - Fix subtype checks that rejected recursive intersections ([PR #7552](https://github.com/ponylang/ponyc/pull/7552))
+- Fix crashes when finalisers create objects whose finalisers allocate ([PR #7551](https://github.com/ponylang/ponyc/pull/7551))
 
 ### Added
 
