@@ -1,10 +1,26 @@
 #include <gtest/gtest.h>
 #include <string>
+#include <chrono>
 #include <platform.h>
 #include <type/subtype.h>
 #include <type/alias.h>
 #include <type/assemble.h>
+#include <type/type_assume.h>
 #include "util.h"
+
+// Asserts that `check`, a statement, ends in bounded time and leaves the
+// subtype assumption stack empty.
+#define ASSERT_ENDS_IN_BOUNDED_TIME(check) \
+  { \
+    auto start_ = std::chrono::steady_clock::now(); \
+    check; \
+    ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE)); \
+    auto elapsed_ = std::chrono::steady_clock::now() - start_; \
+    auto seconds_ = \
+      std::chrono::duration_cast<std::chrono::seconds>(elapsed_).count(); \
+    ASSERT_LT(seconds_, compile_duration_limit(15)) \
+      << "checking took " << seconds_ << "s"; \
+  }
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 
@@ -2013,6 +2029,768 @@ TEST_F(SubTypeTest, BareTypeIsSubtypeOfNonePointerInRecursiveCheck)
   TEST_COMPILE(src);
 
   ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectRecursiveInterface)
+{
+  // Checking (A & B) <: I compares f's results, which needs (A & B) <: I
+  // again. That check closes on the assumption, as a class's would.
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o()\n"
+    "trait A\n"
+    "  fun f(): (A & B)\n"
+    "trait B\n"
+    "  fun o()\n"
+
+    "interface Test\n"
+    "  fun z(ab: (A & B), i: I)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectRecursiveInterfaceChecksCapability)
+{
+  // As IsSubTypeIntersectRecursiveInterface, but I's f returns an iso^ and
+  // A's f a ref, so the recursive check fails on the capability.
+  const char* src =
+    "interface I\n"
+    "  fun ref f(): I iso^\n"
+    "  fun o()\n"
+    "trait A\n"
+    "  fun ref f(): (A ref & B ref)\n"
+    "trait B\n"
+    "  fun o()\n"
+
+    "interface Test\n"
+    "  fun z(ab: (A & B), i: I)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_FALSE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectChainOfInterfaces)
+{
+  // Each (Ak & Bk) <: Ik needs (Ak+1 & Bk+1) <: Ik+1, and A5 and B5 each
+  // provide one of I5's methods. The chain is six checks deep.
+  std::string src;
+
+  for(int k = 0; k < 6; k++)
+  {
+    std::string n = std::to_string(k);
+    std::string next = std::to_string(k + 1);
+    src += "interface I" + n + "\n";
+
+    if(k < 5)
+      src += "  fun f(): I" + next + "\n";
+    else
+      src += "  fun p" + n + "()\n";
+
+    src += "  fun o" + n + "()\n";
+    src += "trait A" + n + "\n";
+
+    if(k < 5)
+      src += "  fun f(): (A" + next + " & B" + next + ")\n";
+    else
+      src += "  fun p" + n + "()\n";
+
+    src += "trait B" + n + "\n  fun o" + n + "()\n";
+  }
+
+  src += "interface Test\n  fun z(ab: (A0 & B0), i: I0)";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectAgainstIntersectionOfRecursiveInterfaces)
+{
+  // (A & B) <: (I & J) checks (A & B) <: I and (A & B) <: J. Comparing I's
+  // f needs (A & B) <: (I & J) again.
+  const char* src =
+    "interface I\n"
+    "  fun f(): (I & J)\n"
+    "interface J\n"
+    "  fun o()\n"
+    "trait A\n"
+    "  fun f(): (A & B)\n"
+    "trait B\n"
+    "  fun o()\n"
+
+    "interface Test\n"
+    "  fun z(ab: (A & B), ij: (I & J))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("ij"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectGrowingRecursionEnds)
+{
+  // Each level's intersection has a larger type argument than the last, as
+  // in #1216, so no check repeats; the recursion-divergence guard ends the
+  // recursion. Its answer is false; what matters is that the check ends.
+  const char* src =
+    "interface Iter[X]\n"
+    "  fun enum[Y](): Iter[(Y, X)]\n"
+    "  fun o()\n"
+    "trait A[X]\n"
+    "  fun enum[Y](): (A[(Y, X)] & B)\n"
+    "trait B\n"
+    "  fun o()\n"
+
+    "interface Test\n"
+    "  fun z(ab: (A[U8] & B), i: Iter[U8])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt)));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectGrowingMembersRecursionEnds)
+{
+  // From the second level on, each level's intersection has one more member
+  // than the last, all of them referring to A, B or Q, so the
+  // recursion-divergence guard ends the recursion. Its answer is false; what
+  // matters is that the check ends.
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "trait Q\n"
+    "trait B[X: Any ref]\n"
+    "trait A[T: Any ref]\n"
+    "  fun f(): (A[(T & B[T])] & T)\n"
+
+    "interface Test\n"
+    "  fun z(aq: (A[Q] & Q), i: I)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("aq"), type_of("i"), NULL, &opt)));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectRecursiveInterfaceManyOrders)
+{
+  // Each method returns the intersection in another order. They're all the
+  // same type, so each check closes on the first, however many orders there
+  // are.
+  const char* src =
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun g(): I\n"
+    "  fun h(): I\n"
+    "  fun k(): I\n"
+    "trait A\n"
+    "  fun f(): (B & A & C)\n"
+    "  fun g(): (C & B & A)\n"
+    "trait B\n"
+    "  fun h(): (A & C & B)\n"
+    "  fun k(): (C & A & B)\n"
+    "trait C\n"
+
+    "interface Test\n"
+    "  fun z(abc: (A & B & C), i: I)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("abc"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectRecursiveInterfaceInUnion)
+{
+  // Checking (A & B) against a union with I checks (A & B) <: I, and
+  // comparing I's f needs (A & B) <: (I | None), and so (A & B) <: I, again.
+  const char* src =
+    "interface I\n"
+    "  fun f(): (I | None)\n"
+    "  fun o()\n"
+    "trait A\n"
+    "  fun f(): (A & B)\n"
+    "trait B\n"
+    "  fun o()\n"
+
+    "interface Test\n"
+    "  fun z(ab: (A & B), i: (I | None))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectRotatingTypeArgumentsClose)
+{
+  // The four orders leave three earlier checks on the stack, under the
+  // recursion-divergence guard's limit, so the check runs until the rotation
+  // comes back to the first.
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "primitive P4\n"
+    "interface I[T1, T2, T3, T4]\n"
+    "  fun f(): I[T2, T3, T4, T1]\n"
+    "  fun o()\n"
+    "trait A[T1, T2, T3, T4]\n"
+    "  fun f(): (A[T2, T3, T4, T1] & B)\n"
+    "  fun o()\n"
+    "trait B\n"
+    "  fun z()\n"
+    "interface Test\n"
+    "  fun z(ab: (A[P1, P2, P3, P4] & B),\n"
+    "    i: I[P1, P2, P3, P4])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectFailingChainEndsInBoundedTime)
+{
+  // A chain of twelve intersection checks whose last level closes on the
+  // first and lacks z. The check ends with false.
+  std::string src;
+  const int k_max = 12;
+
+  for(int k = 0; k < k_max; k++)
+  {
+    std::string n = std::to_string(k);
+    std::string next = std::to_string(k + 1);
+    std::string ret = "(S" + next + " & T" + next + ")";
+    src += "interface J" + n + "\n  fun f(): J" + next + "\n";
+    src += "trait S" + n + "\n  fun f(): " + ret + "\n";
+    src += "trait T" + n + "\n  fun f(): " + ret + "\n";
+  }
+
+  std::string last = std::to_string(k_max);
+  src += "interface J" + last + "\n  fun g(): J0\n  fun z()\n";
+  src += "trait S" + last + "\n  fun g(): (S0 & T0)\n";
+  src += "trait T" + last + "\n  fun g(): (S0 & T0)\n";
+  src += "interface Test\n  fun z(st: (S0 & T0), j: J0)";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("st"), type_of("j"), NULL, &opt)));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectThreeGenericMembersRecursionEnds)
+{
+  // Three members whose type arguments grow at each level, as in #1216. The
+  // recursion-divergence guard's answer is false; what matters is that the
+  // check ends.
+  const char* src =
+    "interface I[X]\n"
+    "  fun f(): I[(U8, X)]\n"
+    "trait A1[X]\n"
+    "  fun f(): (A1[(U8, X)] & A2[(U8, X)] & A3[(U8, X)] & B)\n"
+    "trait A2[X]\n"
+    "  fun f(): (A1[(U8, X)] & A2[(U8, X)] & A3[(U8, X)] & B)\n"
+    "trait A3[X]\n"
+    "  fun f(): (A1[(U8, X)] & A2[(U8, X)] & A3[(U8, X)] & B)\n"
+    "trait B\n"
+    "  fun o(): None\n"
+
+    "interface Test\n"
+    "  fun z(x: (A1[U8] & A2[U8] & A3[U8] & B), i: I[U8])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("x"), type_of("i"), NULL, &opt)));
+}
+
+
+TEST_F(SubTypeTest,
+  IsSubTypeIntersectFailingChainWithMixedCapsEndsInBoundedTime)
+{
+  // As IsSubTypeIntersectFailingChainEndsInBoundedTime, with a val member W
+  // at each level, so the members' capabilities don't agree and the
+  // aggregate check falls back to the nominal members alone.
+  std::string src = "trait val V\ntype W is V val\n";
+  const int k_max = 12;
+
+  for(int k = 0; k < k_max; k++)
+  {
+    std::string n = std::to_string(k);
+    std::string next = std::to_string(k + 1);
+    std::string ret = "(S" + next + " & T" + next + " & W)";
+    src += "interface J" + n + "\n  fun f(): J" + next + "\n";
+    src += "trait S" + n + "\n  fun f(): " + ret + "\n";
+    src += "trait T" + n + "\n  fun f(): " + ret + "\n";
+  }
+
+  std::string last = std::to_string(k_max);
+  src += "interface J" + last + "\n  fun g(): J0\n  fun z()\n";
+  src += "trait S" + last + "\n  fun g(): (S0 & T0 & W)\n";
+  src += "trait T" + last + "\n  fun g(): (S0 & T0 & W)\n";
+  src += "interface Test\n  fun z(st: (S0 & T0 & W), j: J0)";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("st"), type_of("j"), NULL, &opt)));
+}
+
+
+// Checking A[...] <: I[...] reaches a second rotation, (C & D) <: K, through
+// g. f_first chooses which of I's methods comes first, which must not change
+// the answer.
+static std::string nested_rotations_src(bool f_first)
+{
+  std::string f = "  fun f(): I[T2, T3, T4, T1]\n";
+  std::string g = "  fun g(): K[T1, T2, T3, T4]\n";
+
+  return "interface I[T1, T2, T3, T4]\n" + (f_first ? (f + g) : (g + f)) +
+    "  fun o()\n"
+    "trait A[T1, T2, T3, T4]\n"
+    "  fun f(): (A[T2, T3, T4, T1] & B)\n"
+    "  fun g(): (C[T1, T2, T3, T4] & D)\n"
+    "  fun o()\n"
+    "trait B\n"
+    "  fun z()\n"
+    "interface K[T1, T2, T3, T4]\n"
+    "  fun h(): K[T2, T3, T4, T1]\n"
+    "  fun q()\n"
+    "trait C[T1, T2, T3, T4]\n"
+    "  fun h(): (C[T2, T3, T4, T1] & D)\n"
+    "  fun q()\n"
+    "trait D\n"
+    "  fun w()\n"
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "primitive P4\n"
+    "interface Test\n"
+    "  fun z(ab: (A[P1, P2, P3, P4] & B), i: I[P1, P2, P3, P4])";
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectNestedRotationsFFirst)
+{
+  std::string src = nested_rotations_src(true);
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectNestedRotationsGFirst)
+{
+  std::string src = nested_rotations_src(false);
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectThreeMemberFailingChainEndsInBoundedTime)
+{
+  // As IsSubTypeIntersectFailingChainEndsInBoundedTime, with three members
+  // at each level, each of which provides f. Each level's check is made
+  // once, not once for each member that leads to it.
+  std::string src;
+  const int k_max = 12;
+
+  for(int k = 0; k < k_max; k++)
+  {
+    std::string n = std::to_string(k);
+    std::string next = std::to_string(k + 1);
+    std::string ret = "(S" + next + " & T" + next + " & Q" + next + ")";
+    src += "interface J" + n + "\n  fun f(): J" + next + "\n";
+    src += "trait S" + n + "\n  fun f(): " + ret + "\n";
+    src += "trait T" + n + "\n  fun f(): " + ret + "\n";
+    src += "trait Q" + n + "\n  fun f(): " + ret + "\n";
+  }
+
+  std::string last = std::to_string(k_max);
+  std::string first = "(S0 & T0 & Q0)";
+  src += "interface J" + last + "\n  fun g(): J0\n  fun z()\n";
+  src += "trait S" + last + "\n  fun g(): " + first + "\n";
+  src += "trait T" + last + "\n  fun g(): " + first + "\n";
+  src += "trait Q" + last + "\n  fun g(): " + first + "\n";
+  src += "interface Test\n  fun z(st: " + first + ", j: J0)";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("st"), type_of("j"), NULL, &opt)));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectSeparateRotationChainsNest)
+{
+  // Five chains whose type arguments rotate through four orders, each
+  // reached from the one before through g. The chains have different
+  // definitions, so the recursion-divergence guard counts each chain's
+  // checks separately, though the chains nest about 20 checks deep.
+  const int chains = 5;
+  std::string t = "T1, T2, T3, T4";
+  std::string r = "T2, T3, T4, T1";
+  std::string src =
+    "primitive P1\nprimitive P2\nprimitive P3\nprimitive P4\n";
+
+  for(int i = 1; i <= chains; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    bool last = i == chains;
+
+    src += "interface I" + n + "[" + t + "]\n";
+    src += "  fun f(): I" + n + "[" + r + "]\n";
+    if(!last)
+      src += "  fun g(): I" + next + "[" + t + "]\n";
+    src += "  fun o" + n + "()\n";
+
+    src += "trait A" + n + "[" + t + "]\n";
+    src += "  fun f(): (A" + n + "[" + r + "] & B" + n + ")\n";
+    if(!last)
+      src += "  fun g(): (A" + next + "[" + t + "] & B" + next + ")\n";
+    src += "  fun o" + n + "()\n";
+
+    src += "trait B" + n + "\n  fun z" + n + "()\n";
+  }
+
+  src += "interface Test\n"
+    "  fun z(ab: (A1[P1, P2, P3, P4] & B1), i: I1[P1, P2, P3, P4])";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectRotationRepeatingItself)
+{
+  // The type arguments rotate through four orders, and s returns the same
+  // intersection at each order. The repeat closes as a cycle.
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "primitive P4\n"
+    "interface I[T1, T2, T3, T4]\n"
+    "  fun f(): I[T2, T3, T4, T1]\n"
+    "  fun s(): I[T1, T2, T3, T4]\n"
+    "trait A[T1, T2, T3, T4]\n"
+    "  fun f(): (A[T2, T3, T4, T1] & B)\n"
+    "  fun s(): (A[T1, T2, T3, T4] & B)\n"
+    "trait B\n"
+    "  fun z()\n"
+    "interface Test\n"
+    "  fun z(ab: (A[P1, P2, P3, P4] & B), i: I[P1, P2, P3, P4])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectAlternatingRotations)
+{
+  // Two rotations, (A & B) <: I and (C & D) <: J, that reach each other
+  // through g with the type arguments rotated.
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "primitive P4\n"
+    "interface I[T1, T2, T3, T4]\n"
+    "  fun f(): I[T2, T3, T4, T1]\n"
+    "  fun g(): J[T1, T2, T3, T4]\n"
+    "interface J[T1, T2, T3, T4]\n"
+    "  fun f(): J[T2, T3, T4, T1]\n"
+    "  fun g(): I[T2, T3, T4, T1]\n"
+    "trait A[T1, T2, T3, T4]\n"
+    "  fun f(): (A[T2, T3, T4, T1] & B)\n"
+    "  fun g(): (C[T1, T2, T3, T4] & D)\n"
+    "trait B\n"
+    "  fun z()\n"
+    "trait C[T1, T2, T3, T4]\n"
+    "  fun f(): (C[T2, T3, T4, T1] & D)\n"
+    "  fun g(): (A[T2, T3, T4, T1] & B)\n"
+    "trait D\n"
+    "  fun y()\n"
+    "interface Test\n"
+    "  fun z(ab: (A[P1, P2, P3, P4] & B), i: I[P1, P2, P3, P4])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+  ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE));
+}
+
+
+TEST_F(SubTypeTest, AssumptionMatchesUnionAndIntersectionInAnyOrder)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "interface Test\n"
+    "  fun z(u1: (T1 | T2), u2: (T2 | T1), u3: (T1 | T3),\n"
+    "    u4: (T1 | T2 | T3), i1: (T1 & T2), i2: (T2 & T1), i3: (T1 & T3),\n"
+    "    i4: (T1 & T2 & T3))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(type_assume_same(type_of("u1"), type_of("u2"), true));
+  ASSERT_FALSE(type_assume_same(type_of("u1"), type_of("u3"), true));
+  ASSERT_TRUE(type_assume_same(type_of("i1"), type_of("i2"), true));
+  ASSERT_FALSE(type_assume_same(type_of("i1"), type_of("i3"), true));
+  ASSERT_FALSE(type_assume_same(type_of("u1"), type_of("u4"), true));
+  ASSERT_FALSE(type_assume_same(type_of("u4"), type_of("u1"), true));
+  ASSERT_FALSE(type_assume_same(type_of("i1"), type_of("i4"), true));
+  ASSERT_FALSE(type_assume_same(type_of("i4"), type_of("i1"), true));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeLargePermutationGroupEndsInBoundedTime)
+{
+  // Three methods permute I's eight type arguments in different ways, so
+  // the check can reach every order of them, more than the
+  // recursion-divergence guard allows in one chain. Its answer is false;
+  // what matters is that the check ends.
+  std::string t = "T1, T2, T3, T4, T5, T6, T7, T8";
+  std::string rot = "T2, T3, T4, T5, T6, T7, T8, T1";
+  std::string swap12 = "T2, T1, T3, T4, T5, T6, T7, T8";
+  std::string swap23 = "T1, T3, T2, T4, T5, T6, T7, T8";
+  std::string p = "P1, P2, P3, P4, P5, P6, P7, P8";
+
+  std::string src =
+    "primitive P1\nprimitive P2\nprimitive P3\nprimitive P4\n"
+    "primitive P5\nprimitive P6\nprimitive P7\nprimitive P8\n"
+    "interface I[" + t + "]\n"
+    "  fun f(): I[" + rot + "]\n"
+    "  fun g(): I[" + swap12 + "]\n"
+    "  fun h(): I[" + swap23 + "]\n"
+    "trait A[" + t + "]\n"
+    "  fun f(): A[" + rot + "]\n"
+    "  fun g(): A[" + swap12 + "]\n"
+    "  fun h(): A[" + swap23 + "]\n"
+    "interface Test\n"
+    "  fun z(a: A[" + p + "], i: I[" + p + "])";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("a"), type_of("i"), NULL, &opt)));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeLargeGrowingTypeEndsInBoundedTime)
+{
+  // As in #1216, the type arguments grow at each level, here from a tuple of
+  // 300 members. The recursion-divergence guard's answer is false; what
+  // matters is that the check ends.
+  std::string tuple = "(U8";
+
+  for(int k = 1; k < 300; k++)
+    tuple += ", U8";
+
+  tuple += ")";
+
+  std::string src =
+    "interface Iter[A]\n"
+    "  fun enum[B](): Iter[(B, A)]\n"
+    "trait T[A]\n"
+    "  fun enum[B](): T[(B, A)]\n"
+    "interface Test\n"
+    "  fun z(t: T[" + tuple + "], i: Iter[" + tuple + "])";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("t"), type_of("i"), NULL, &opt)));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectGrowingUnionEndsInBoundedTime)
+{
+  // Each of six methods adds a member to the union type argument, so the
+  // union grows along each chain of checks until it holds all six. Each
+  // level can take any of six methods, and what matters is that the check
+  // ends, whatever its answer.
+  std::string src;
+  std::string i_methods;
+  std::string a_methods;
+
+  for(int k = 1; k <= 6; k++)
+  {
+    std::string n = std::to_string(k);
+    src += "primitive P" + n + "\n";
+    i_methods += "  fun f" + n + "(): I[(X | P" + n + ")]\n";
+    a_methods += "  fun f" + n + "(): (A[(X | P" + n + ")] & B)\n";
+  }
+
+  src +=
+    "interface I[X]\n" + i_methods + "  fun o()\n"
+    "trait A[X]\n" + a_methods +
+    "trait B\n"
+    "  fun o()\n"
+    "interface Test\n"
+    "  fun z(ab: (A[None] & B), i: I[None])";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
+{
+  // G's type arguments are permuted by cycles of 3, 5, 7, 11 and 13, so the
+  // chain of checks repeats only after 15015 steps, and the intersection's
+  // other members change with them at every step.
+  const int cycles[] = {3, 5, 7, 11, 13};
+  std::string perm[39];
+  std::string heads;
+  std::string q_heads;
+  int start = 0;
+
+  for(int c : cycles)
+  {
+    for(int j = 0; j < c; j++)
+      perm[start + j] = "X" + std::to_string(start + ((j + 1) % c));
+
+    heads += " & " + perm[start];
+    q_heads += " & Q" + std::to_string(start);
+    start += c;
+  }
+
+  std::string src;
+  std::string params;
+  std::string args;
+  std::string qs;
+
+  for(int k = 0; k < 39; k++)
+  {
+    std::string sep = (k == 0) ? "" : ", ";
+    src += "trait Q" + std::to_string(k) + "\n";
+    params += sep + "X" + std::to_string(k);
+    args += sep + perm[k];
+    qs += sep + "Q" + std::to_string(k);
+  }
+
+  src +=
+    "trait G[" + params + "]\n"
+    "  fun f(): (G[" + args + "]" + heads + ")\n"
+    "interface J\n"
+    "  fun f(): J\n"
+    "interface Test\n"
+    "  fun z(x: (G[" + qs + "]" + q_heads + "), j: J)";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    is_subtype(type_of("x"), type_of("j"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeRotationThroughUnionAlternativesEnds)
+{
+  // A's type arguments rotate by one at each level, and I's method returns
+  // a union of three rotations, so each level tries three alternatives.
+  const int k = 17;
+  std::string t;
+  std::string p;
+  std::string prims;
+
+  for(int j = 0; j < k; j++)
+  {
+    std::string sep = (j == 0) ? "" : ", ";
+    t += sep + "T" + std::to_string(j);
+    p += sep + "P" + std::to_string(j);
+    prims += "primitive P" + std::to_string(j) + "\n";
+  }
+
+  auto rot = [&](int s)
+  {
+    std::string r;
+
+    for(int j = 0; j < k; j++)
+      r += ((j == 0) ? "" : ", ") + std::string("T") +
+        std::to_string((j + s) % k);
+
+    return r;
+  };
+
+  std::string src = prims +
+    "interface I[" + t + "]\n"
+    "  fun f(): (I[" + rot(1) + "] | I[" + rot(2) + "] | I[" + rot(3) + "])\n"
+    "trait A[" + t + "]\n"
+    "  fun f(): A[" + rot(1) + "]\n"
+    "interface Test\n"
+    "  fun z(a: A[" + p + "], i: I[" + p + "])";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    is_subtype(type_of("a"), type_of("i"), NULL, &opt));
+}
+
+
+TEST_F(SubTypeTest, IsSubTypeLargeReorderedUnionsInBoundedTime)
+{
+  // U and V are the same union of 200 primitives, written in opposite
+  // orders, and each of C's 10 methods takes and returns V where I's takes
+  // and returns U.
+  const int n = 200;
+  std::string src;
+  std::string u;
+  std::string v;
+
+  for(int k = 0; k < n; k++)
+  {
+    src += "primitive P" + std::to_string(k) + "\n";
+    u += ((k == 0) ? "" : " | ") + std::string("P") + std::to_string(k);
+    v += ((k == 0) ? "" : " | ") + std::string("P") +
+      std::to_string(n - 1 - k);
+  }
+
+  src += "type U is (" + u + ")\n";
+  src += "type V is (" + v + ")\n";
+  src += "interface I\n";
+
+  for(int m = 0; m < 10; m++)
+    src += "  fun m" + std::to_string(m) + "(x: U): U\n";
+
+  src += "class C\n";
+
+  for(int m = 0; m < 10; m++)
+    src += "  fun m" + std::to_string(m) + "(x: V): V => x\n";
+
+  src +=
+    "interface Test\n"
+    "  fun z(c: C, i: I)";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt)));
 }
 
 

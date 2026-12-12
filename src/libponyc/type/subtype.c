@@ -580,17 +580,23 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
 // type arguments and type parameter constraints written in other types, so it
 // can be ref even in a primitive.
 static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
-  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt);
+  check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
+  pass_opt_t* opt);
 
 static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt);
 
+// Sets *missing_method when no member provides one of the interface's
+// methods, and every member could be looked at; then no member on its own is
+// a subtype either.
 static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
-  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+  check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
+  pass_opt_t* opt)
 {
   bool saved = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
-  bool ok = is_isect_sub_interface_members(sub, super, check_cap, errorf, opt);
+  bool ok = is_isect_sub_interface_members(sub, super, check_cap,
+    missing_method, errorf, opt);
   opt->check.comparing_methods = saved;
   return ok;
 }
@@ -893,18 +899,6 @@ static ast_t* find_method_on_def(ast_t* def, const char* name)
   return raw;
 }
 
-// is_isect_sub_interface can re-enter itself through is_fun_sub_fun when
-// method parameter or return types contain intersections against interfaces.
-// Reification creates fresh AST nodes at each level, so pointer-identity
-// cycle detection can't catch the recursion. Bail out conservatively.
-static __pony_thread_local size_t isect_iface_depth = 0;
-#define ISECT_IFACE_DEPTH_LIMIT 4
-
-void subtype_reset_isect_depth(void)
-{
-  isect_iface_depth = 0;
-}
-
 // The type parameters whose upper bounds an aggregate check is following, as a
 // list kept on the stack, so a cycle of constraints ends.
 typedef struct isect_path_t
@@ -1098,7 +1092,7 @@ static isect_memo_entry_t* isect_memo_add(isect_memo_t* memo, ast_t* type)
 // that the members are the same however they are grouped or named.
 static void isect_flatten_members(ast_t* type, ast_t* members,
   check_cap_t check_cap, const isect_path_t* path, isect_memo_t* memo,
-  pass_opt_t* opt)
+  bool* undecided, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1108,7 +1102,8 @@ static void isect_flatten_members(ast_t* type, ast_t* members,
         child = ast_sibling(child))
       {
         if(!isect_repeats_sibling(child))
-          isect_flatten_members(child, members, check_cap, path, memo, opt);
+          isect_flatten_members(child, members, check_cap, path, memo,
+            undecided, opt);
       }
       return;
 
@@ -1131,9 +1126,13 @@ static void isect_flatten_members(ast_t* type, ast_t* members,
       {
         if(ast_id(through) == TK_ISECTTYPE)
           isect_flatten_members(through, members, check_cap, &next, memo,
-            opt);
+            undecided, opt);
         else if(!isect_has_member(members, type))
           ast_append(members, ast_dup(type));
+      } else {
+        // The member is left out, but it might still be a subtype of the
+        // interface on its own.
+        *undecided = true;
       }
 
       if(owned)
@@ -1472,6 +1471,11 @@ typedef struct isect_method_t
   bool has_specs;
   bool super_bare;
   check_cap_t check_cap;
+
+  // Set when the check can't look through a type, such as an arrow in a
+  // constraint check, so a failure doesn't show that no member on its own
+  // provides the method.
+  bool undecided;
 } isect_method_t;
 
 // Whether `type` provides `method`: a nominal type with a compatible method
@@ -1545,6 +1549,9 @@ static bool isect_type_provides(ast_t* type, isect_method_t* method,
       ast_t* through = isect_look_through(type, method->check_cap, path,
         &owned, &def, &cut, opt);
       isect_path_t next = {def, path};
+      if(through == NULL)
+        method->undecided = true;
+
       bool ok = (through != NULL) &&
         isect_type_provides(through, method, &next, memo, opt);
 
@@ -1567,10 +1574,10 @@ static bool isect_type_provides(ast_t* type, isect_method_t* method,
 // because its members provide the interface's methods between them, looking
 // through aliases, type parameters, arrows and unions.
 static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
-  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
+  check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
+  pass_opt_t* opt)
 {
-  if(isect_iface_depth >= ISECT_IFACE_DEPTH_LIMIT)
-    return false;
+  *missing_method = false;
 
   ast_t* super_def = (ast_t*)ast_data(super);
   pony_assert(ast_id(super_def) == TK_INTERFACE);
@@ -1584,7 +1591,9 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   isect_memo_t memo;
   isect_memo_init(&memo);
   ast_t* members = ast_from(sub, TK_ISECTTYPE);
-  isect_flatten_members(sub, members, check_cap, NULL, &memo, opt);
+  bool flatten_undecided = false;
+  isect_flatten_members(sub, members, check_cap, NULL, &memo,
+    &flatten_undecided, opt);
   isect_memo_clear(&memo);
   size_t count = ast_childcount(members);
 
@@ -1621,6 +1630,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   bool ret = any_eligible;
   ast_t* providers = members;
   ast_t* nominals = NULL;
+  ast_t* others = NULL;
 
   if(ret && (check_cap != CHECK_CAP_IGNORE))
   {
@@ -1654,6 +1664,17 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
       ret = isect_caps_pass(caps, ephs, nominal_count, super_tcap,
         super_teph, check_cap);
       providers = nominals;
+
+      // The members the nominal members leave out.
+      others = ast_from(sub, TK_ISECTTYPE);
+
+      for(ast_t* member = ast_child(members);
+        member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!isect_has_member(nominals, member))
+          ast_append(others, ast_dup(member));
+      }
     }
   }
 
@@ -1671,6 +1692,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
         ast_print_type(super, opt->strtab));
     }
 
+    ast_free_unattached(others);
     ast_free_unattached(nominals);
     ast_free_unattached(members);
     return false;
@@ -1683,8 +1705,6 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
   method.super_typeargs = ast_childidx(super, 2);
   method.super_bare = super_bare;
   method.check_cap = check_cap;
-
-  isect_iface_depth++;
 
   for(ast_t* super_member = ast_child(super_members);
     ret && (super_member != NULL);
@@ -1704,8 +1724,27 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
       method.super_typeparams, method.super_typeargs, opt);
     pony_assert(method.r_super_member != NULL);
 
+    method.undecided = false;
     ret = isect_type_provides(providers, &method, NULL, &memo, opt);
     isect_memo_clear(&memo);
+
+    if(!ret)
+    {
+      // When the providers are the nominal members alone, the other members
+      // can still provide the method.
+      bool missing = (providers == members) ||
+        (ast_child(others) == NULL);
+
+      if(!missing)
+      {
+        missing = !isect_type_provides(others, &method, NULL, &memo, opt);
+        isect_memo_clear(&memo);
+      }
+
+      if(missing && !flatten_undecided && !method.undecided)
+        *missing_method = true;
+    }
+
     ast_free_unattached(method.r_super_member);
 
     if(!ret && (errorf != NULL))
@@ -1718,7 +1757,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     }
   }
 
-  isect_iface_depth--;
+  ast_free_unattached(others);
   ast_free_unattached(nominals);
   ast_free_unattached(members);
   return ret;
@@ -1731,17 +1770,29 @@ static bool is_isect_sub_isect(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // (T1 & T2) <: T4
   // ---
   // (T1 & T2) <: (T3 & T4)
+  // Each check goes through is_x_sub_x, so a check against an interface is
+  // assumed while it runs, and a recursive check of it closes.
   ast_t* super_child = ast_child(super);
 
   while(super_child != NULL)
   {
-    if(!is_isect_sub_x(sub, super_child, check_cap, errorf, opt))
+    if(!is_x_sub_x(sub, super_child, check_cap, errorf, opt))
       return false;
 
     super_child = ast_sibling(super_child);
   }
 
   return true;
+}
+
+static void isect_no_element_error(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(errorf != NULL)
+  {
+    ast_error_frame(errorf, sub, "no element of %s is a subtype of %s",
+      ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
+  }
 }
 
 static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
@@ -1762,11 +1813,21 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
       // (T1 & T2) <: I k
       // Try the aggregate structural check first; fall through on failure
-      // to the per-member check.
+      // to the per-member check, unless the members together lack one of
+      // I's methods, when none of them alone has them all.
       if(ast_id(super_def) == TK_INTERFACE)
       {
-        if(is_isect_sub_interface(sub, super, check_cap, NULL, opt))
+        bool missing_method;
+
+        if(is_isect_sub_interface(sub, super, check_cap, &missing_method,
+          NULL, opt))
           return true;
+
+        if(missing_method)
+        {
+          isect_no_element_error(sub, super, errorf, opt);
+          return false;
+        }
       }
       break;
     }
@@ -1807,12 +1868,7 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       return true;
   }
 
-  if(errorf != NULL)
-  {
-    ast_error_frame(errorf, sub, "no element of %s is a subtype of %s",
-      ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
-  }
-
+  isect_no_element_error(sub, super, errorf, opt);
   return false;
 }
 
@@ -2563,6 +2619,10 @@ static void report_missing_specialization(ast_t* sub_raw, ast_t* super_spec,
   }
 }
 
+// How many comparisons of one type's methods with another's are in
+// progress; see is_nominal_sub_structural_members.
+static __pony_thread_local size_t method_comparisons = 0;
+
 static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2615,7 +2675,14 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   ast_t* super_members = ast_childidx(super_def, 4);
   ast_t* super_member = ast_child(super_members);
 
-  while(super_member != NULL)
+  // After a method fails, only a check that reports errors and isn't inside
+  // another type's comparison of methods goes on to the other methods, to
+  // report them all. Going on inside a chain of checks would check every
+  // method at every level of the chain.
+  bool report_all = (errorf != NULL) && (method_comparisons == 0);
+  method_comparisons++;
+
+  while((super_member != NULL) && (ret || report_all))
   {
     ast_t* super_default = super_member;
     ast_t* super_group = NULL;
@@ -2756,6 +2823,7 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
     super_member = ast_sibling(super_member);
   }
 
+  method_comparisons--;
   return ret;
 }
 
@@ -3688,6 +3756,14 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
 static __pony_thread_local bool dontcare_exact = false;
 
+// How many checks is_x_sub_x has pushed onto the subtype assumption stack.
+static __pony_thread_local size_t subtype_pushes = 0;
+
+// The recursion-divergence guard stops a check when the assumption stack
+// holds this many checks with its definitions that differ from it in more
+// than capabilities; see is_x_sub_x.
+#define SAME_DEF_LIMIT 4
+
 // The bits of is_x_sub_x's cache mode: the check kind, whether `this` can be
 // ref, and whether is_subtype_exact_dontcare is running. The cache mode is
 // also the tag of each subtype assumption, apart from the structure
@@ -3809,7 +3885,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(my_depth == 0)
   {
     subtype_cache_clear();
-    type_assume_proven_rollback(TYPE_ASSUME_SUBTYPE, 0);
+    type_assume_check_reset(TYPE_ASSUME_SUBTYPE);
   }
 
   pony_assert((uint8_t)check_cap <= CACHE_MODE_CHECK_CAP);
@@ -3865,80 +3941,28 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   //   - pairs where at least one side is a TK_TYPEALIASREF (recursive
   //     alias unfolds, e.g., None <: A where A is (A | None) recurses
   //     to None <: A through the union dispatch).
-  // Compound shapes (union/isect/tuple/arrow) decompose to per-child
-  // is_x_sub_x calls in the impl, so any cycle they could form must
-  // pass through one of the leaf shapes above; gating only on those
-  // catches the cycles without paying the wrapper cost on every
-  // structural decomposition. Pushing on every pair would incorrectly
-  // treat ordinary structural subtype recursion that happens to
+  //   - an intersection against an interface, which compares the
+  //     interface's methods with its members' (is_isect_sub_interface),
+  //     so a method's types can need the same check again.
+  // Other compound shapes (union/tuple/arrow, and an intersection against
+  // anything else) decompose to per-child is_x_sub_x calls in the impl, so
+  // any cycle they could form must pass through one of the shapes above;
+  // gating only on those catches the cycles without paying the wrapper cost
+  // on every structural decomposition. Pushing on every pair would
+  // incorrectly treat ordinary structural subtype recursion that happens to
   // revisit the same shape as a cycle.
+  bool isect_iface = (ast_id(sub) == TK_ISECTTYPE) &&
+    (ast_id(super) == TK_NOMINAL) &&
+    (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE);
+
   bool guard = (ast_id(sub) == TK_TYPEALIASREF)
     || (ast_id(super) == TK_TYPEALIASREF)
-    || ((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL));
+    || ((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL))
+    || isect_iface;
 
   bool entered = false;
   if(guard)
   {
-    // Recursion-divergence guard for drifting same-def chains
-    // (ponylang/ponyc#1216). Recursive generic interfaces such as
-    //
-    //     interface Iter[A]
-    //       fun enum[B](): Iter[(B, A)] => this
-    //
-    // produce subtype queries where every level shares the same def
-    // pair (Iter, Iter) but has strictly larger typeargs at each step
-    // (Iter[A] <: Iter[(B, A)], then Iter[(B', A)] <: Iter[(B', (B, A))],
-    // ...). Drifting typeargs never match earlier entries, so the cycle
-    // detection below cannot terminate the chain. Without a divergence
-    // bound the recursion grows without limit.
-    //
-    // When the new query is a (NOMINAL, NOMINAL) pair and the SUBTYPE
-    // assume stack already holds SAME_DEF_LIMIT entries with the same
-    // (sub_def, super_def) that differ from the query in more than
-    // capabilities, bail with `false` rather than push another frame.
-    // Bailing with `false` is the conservative answer: a convergent proof
-    // revisits a structure rather than making new ones, and would have done
-    // so by this depth; the alternative (returning true coinductively when
-    // typeargs differ) is unsound.
-    //
-    // The four call sites in is_reified_fun_sub_fun (covariant result
-    // for TK_NEW and TK_FUN/TK_BE, contravariant type-parameter
-    // constraints, contravariant parameter types) are the recursions
-    // that drive this divergence on recursive generic interfaces; if
-    // those change, revisit this guard.
-    //
-    // SAME_DEF_LIMIT was inherited from upstream's empirical floor in
-    // 0483f9d99: K=2 was refuted by pony_test shapes that need more
-    // than one drifting round to converge; K=4 leaves headroom.
-    // Lowering K requires re-validating against pony_test
-    // (packages/pony_test/) and any other stdlib shape that exercises
-    // drifting same-def recursion. Raising K is always safe.
-    if((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL))
-    {
-      const size_t SAME_DEF_LIMIT = 4;
-      size_t drift = type_assume_drift_count(TYPE_ASSUME_SUBTYPE, sub,
-        super);
-      if(drift >= SAME_DEF_LIMIT)
-      {
-        if(errorf != NULL)
-        {
-          ast_error_frame(errorf, sub,
-            "%s is not a subtype of %s: recursion through generic "
-            "typeargs that grow at each level. The "
-            "recursion-divergence guard aborted after %zu same-def "
-            "frames (ponylang/ponyc#1216).",
-            ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab), SAME_DEF_LIMIT);
-        }
-
-        // Mark the subtree as poisoned so neither this frame nor any
-        // ancestor caches the bailed result. The bailed `false` is a
-        // conservative answer; caching it could give wrong answers in
-        // another stack context within the same top-level call.
-        subtype_cache_subtree_poisoned_set(true);
-        return false;
-      }
-    }
-
     // A nominal type is a subtype of an interface or an entity when its
     // capability is a subcap and, apart from capabilities, its structure
     // matches. The structure part doesn't depend on either capability or on
@@ -3952,9 +3976,15 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
         (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT))) :
       cache_mode;
 
+    // A call that reports errors doesn't use refuted pairs, so it runs the
+    // check again and reports what fails.
     int rests_on = INT_MAX;
     int matched = type_assume_enter_tagged(TYPE_ASSUME_SUBTYPE, sub, super,
-      tag, assumption_implies, &rests_on);
+      tag, assumption_implies, errorf == NULL, cache_mode, &rests_on);
+
+    if(matched == TYPE_ASSUME_REFUTED)
+      return false;
+
     if((matched >= 0) || (matched == TYPE_ASSUME_PROVEN))
     {
       // Cycle base case, or a pair proven earlier. Record the stack index
@@ -3971,8 +4001,77 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
       return true;
     }
+
+    // Recursion-divergence guard for drifting same-def chains
+    // (ponylang/ponyc#1216). Recursive generic interfaces such as
+    //
+    //     interface Iter[A]
+    //       fun enum[B](): Iter[(B, A)] => this
+    //
+    // produce subtype queries where every level shares the same def
+    // pair (Iter, Iter) but has strictly larger typeargs at each step
+    // (Iter[A] <: Iter[(B, A)], then Iter[(B', A)] <: Iter[(B', (B, A))],
+    // ...). Drifting typeargs never match earlier entries, so cycle
+    // detection cannot end the chain. Without a divergence bound the
+    // recursion grows without limit.
+    //
+    // When the new query is a (NOMINAL, NOMINAL) pair, or an intersection
+    // against an interface, that matched no assumption, and the stack holds
+    // SAME_DEF_LIMIT checks with the same definitions that differ from it in
+    // more than capabilities, bail with `false` rather than check it
+    // (type_assume_drift_count). All intersections against one interface
+    // count as having the same definitions: type arguments substituted into
+    // an intersection's members can change which definitions it refers to
+    // at every step. Ancestors that differ from the query only in
+    // capabilities are finitely many and aren't counted.
+    //
+    // Chains with the same definitions can also be finite but long, such as
+    // ones through a rotation of the type arguments, and each union
+    // alternative on the way tries the chain again, so the limit keeps their
+    // time and their C stack in bounds.
+    //
+    // Returning true when the type arguments differ would be unsound, so
+    // the guard's answer is `false`. It is marked as poisoned, so nothing
+    // caches it or records it as refuted.
+    //
+    // The four call sites in is_reified_fun_sub_fun (covariant result
+    // for TK_NEW and TK_FUN/TK_BE, contravariant type-parameter
+    // constraints, contravariant parameter types) are the recursions
+    // that drive this divergence on recursive generic interfaces; if
+    // those change, revisit this guard.
+    //
+    // SAME_DEF_LIMIT is 4: a rotation through four orders of type
+    // arguments closes under it, and a higher limit multiplies the time a
+    // chain takes through union alternatives and the C stack it takes.
+    if(((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL)) ||
+      isect_iface)
+    {
+      if(type_assume_drift_count(TYPE_ASSUME_SUBTYPE, sub, super) >=
+        SAME_DEF_LIMIT)
+      {
+        type_assume_leave(TYPE_ASSUME_SUBTYPE);
+
+        if(errorf != NULL)
+        {
+          ast_error_frame(errorf, sub,
+            "%s is not a subtype of %s: the check is nested inside at least "
+            "%zu checks with the same definitions and different type "
+            "arguments or members, so the recursion-divergence guard stopped "
+            "the recursion (ponylang/ponyc#1216).",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab), (size_t)SAME_DEF_LIMIT);
+        }
+
+        subtype_cache_subtree_poisoned_set(true);
+        return false;
+      }
+    }
+
     entered = true;
+    subtype_pushes++;
   }
+
+  size_t pushes_before = subtype_pushes;
 
   // Save the caller's accumulator state and run the impl with a fresh
   // baseline. The accumulator state the impl finishes with is this
@@ -3991,17 +4090,30 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // A pair this check proved stays proven for the rest of the top-level
   // check, recording the shallowest assumption its proof rested on. If this
   // check fails, the pairs proven inside it may have rested on an assumption
-  // that failed, so they're discarded.
+  // that failed, so they're discarded. A top-level check's pairs are all
+  // discarded when it ends, so it doesn't record its own. A check that made
+  // no check of its own on the assumption stack is as quick to make again as
+  // to look up, so it isn't recorded either, and nothing proven rests on it.
   if(entered)
   {
-    if(result)
+    if((my_depth == 0) || (subtype_pushes == pushes_before))
     {
+      type_assume_leave(TYPE_ASSUME_SUBTYPE);
+    } else if(result) {
       // The pairs proven inside this check that rested on it, or on checks
       // inside it, now rest on what this check rests on.
       int rests_on = (my_min >= (int)my_depth) ? INT_MAX : my_min;
       type_assume_proven_settle(TYPE_ASSUME_SUBTYPE, proven_mark,
         (int)my_depth, rests_on);
       type_assume_leave_proven(TYPE_ASSUME_SUBTYPE, rests_on);
+    } else if(!my_poisoned) {
+      // It failed while assuming the checks in progress hold, so it fails
+      // without them too: it stays refuted for the rest of the top-level
+      // check. The answer depends on the pair and the whole cache mode,
+      // check kind included even for a structure assumption, whose
+      // capability comparison uses it. A poisoned failure is a conservative
+      // answer, not a refutation.
+      type_assume_leave_refuted(TYPE_ASSUME_SUBTYPE, cache_mode);
     } else {
       type_assume_leave(TYPE_ASSUME_SUBTYPE);
     }
@@ -4028,9 +4140,9 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       CACHE_UNCONDITIONAL);
   }
 
-  // A top-level check's proven pairs aren't needed after it.
+  // A top-level check's proven and refuted pairs aren't needed after it.
   if(my_depth == 0)
-    type_assume_proven_rollback(TYPE_ASSUME_SUBTYPE, 0);
+    type_assume_check_reset(TYPE_ASSUME_SUBTYPE);
 
   // Propagate to caller: take the min of caller's saved and my own,
   // and OR the poison flags so any ancestor that picks up our

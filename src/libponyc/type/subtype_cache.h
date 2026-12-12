@@ -159,7 +159,8 @@ void subtype_cache_min_match_idx_set(int v);
  * another stack context within the same top-level call.
  *
  * is_x_sub_x reads this flag after its impl returns. When it is true,
- * the frame's result is not cached. The flag is propagated upward via
+ * the frame's result is not cached, and a failure isn't recorded as a
+ * refuted pair. The flag is propagated upward via
  * `saved_poisoned || my_poisoned` so ancestors that pick up a
  * poisoned subtree also skip caching. Sibling frames that reset the
  * flag to false before their own subtree runs cache normally on

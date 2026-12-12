@@ -41,7 +41,7 @@ typedef enum
  * result consistent with X under that assumption at every recurrence
  * point, then by co-induction the actual result is X.
  *
- * The set is exhaustive because PASS_TYPEALIAS_RECURSION
+ * The set of cycle checks is exhaustive because PASS_TYPEALIAS_RECURSION
  * (pass/typealias_recursion.c) bounds every other recursive type-
  * structural op the compiler runs: it rejects alias shapes whose
  * recursive arm doesn't thread through a TK_NOMINAL typearg, and the
@@ -56,10 +56,11 @@ typedef enum
  *   showing all per-rule subgoals hold under that assumption gives A <: B
  *   by co-induction. That holds only for a query the assumption answers,
  *   so is_x_sub_x tags each assumption with its check's context. It also
- *   keeps the pairs it proves for the rest of a top-level check
- *   (type_assume_leave_proven). Carries a divergence guard
- *   (SAME_DEF_LIMIT in subtype.c) for drifting same-def chains on
- *   recursive generic interfaces (ponylang/ponyc#1216). If a future op
+ *   keeps the pairs it proves, and those it refutes, for the rest of a
+ *   top-level check (type_assume_leave_proven, type_assume_leave_refuted).
+ *   Carries a divergence guard (SAME_DEF_LIMIT in subtype.c) for drifting
+ *   same-def chains on recursive generic interfaces, and on intersections
+ *   checked against an interface (ponylang/ponyc#1216). If a future op
  *   is found to exhibit drifting same-def recursion, add an analogous
  *   guard at its entry point using type_assume_drift_count.
  *
@@ -150,11 +151,12 @@ typedef enum
  * intentionally not used; see type_assume_same.
  *
  * Performance note. is_x_sub_x in subtype.c gates enter on a guard
- * predicate (TK_TYPEALIASREF or both-TK_NOMINAL operands) and only
- * pays for the stack walk and push on shapes that can actually form
- * cycles. viewpoint_type in viewpoint.c calls enter on every
- * invocation — adding a predicate is straightforward but the perf
- * win has not been measured to be material at typecheck scale.
+ * predicate (TK_TYPEALIASREF or both-TK_NOMINAL operands, or an
+ * intersection against an interface) and only pays for the stack walk and
+ * push on shapes that can actually form cycles. viewpoint_type in
+ * viewpoint.c calls enter on every invocation — adding a predicate is
+ * straightforward but the perf win has not been measured to be material at
+ * typecheck scale.
  */
 bool type_assume_enter(type_assume_op_t op, ast_t* a, ast_t* b);
 
@@ -179,19 +181,24 @@ typedef bool (*type_assume_implies_t)(ast_t* query_a, ast_t* query_b,
  *
  * Returns:
  *   - -1 after pushing '(a, b)'; the caller continues the recursive
- *     computation and pairs it with type_assume_leave or
- *     type_assume_leave_proven;
+ *     computation and pairs it with type_assume_leave,
+ *     type_assume_leave_proven or type_assume_leave_refuted;
  *   - the index (>= 0) of a matching entry on the stack: the caller is on a
  *     cycle and returns the operation's base case without leaving;
  *   - TYPE_ASSUME_PROVEN when a proven pair matches, setting '*rests_on', if
  *     'rests_on' isn't NULL, to what that pair's proof rested on; the caller
- *     returns the base case without leaving.
+ *     returns the base case without leaving;
+ *   - TYPE_ASSUME_REFUTED when 'use_refuted' is set and a refuted pair
+ *     recorded with 'refute_tag' is the same pair (no 'implies'); the caller
+ *     returns the failure without leaving.
  *
- * type_assume_enter is this with tag 0, no 'implies' and no 'rests_on'.
+ * type_assume_enter is this with tag 0, no 'implies', no refuted pairs and
+ * no 'rests_on'.
  * Same lifetime contract as type_assume_enter.
  */
 int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
-  int tag, type_assume_implies_t implies, int* rests_on);
+  int tag, type_assume_implies_t implies, bool use_refuted, int refute_tag,
+  int* rests_on);
 
 /**
  * What type_assume_enter_tagged returns, without pushing, when a pair proven
@@ -199,6 +206,31 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
  * type_assume_leave_proven).
  */
 #define TYPE_ASSUME_PROVEN (-2)
+
+/**
+ * What type_assume_enter_tagged returns, without pushing, when a pair refuted
+ * earlier in the current check is the query (see type_assume_leave_refuted).
+ */
+#define TYPE_ASSUME_REFUTED (-3)
+
+/**
+ * Pop the most recent assumption, which the caller has refuted, and keep a
+ * copy of it as a refuted pair under 'refute_tag'. A check that fails while
+ * it assumes the pairs in progress hold also fails without those
+ * assumptions, so a refuted pair stays refuted for the rest of the top-level
+ * check, whatever happens to the checks it was made in. That holds only when
+ * the answer depends on nothing but the pair and 'refute_tag', which must
+ * then hold all the context the answer depends on, even where the
+ * assumption's tag leaves some out. The caller refutes only a pair whose
+ * failure isn't a conservative answer, such as a bound on the recursion.
+ */
+void type_assume_leave_refuted(type_assume_op_t op, int refute_tag);
+
+/**
+ * Discard the proven and refuted pairs for op, when a top-level check starts
+ * or ends.
+ */
+void type_assume_check_reset(type_assume_op_t op);
 
 /**
  * Pop the most recent assumption, which the caller has proven, and keep a
@@ -211,7 +243,8 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
  * in progress when it was proven either is still in progress or has
  * succeeded: a caller whose check fails rolls back to the mark it took when
  * it started (type_assume_proven_mark, type_assume_proven_rollback). The
- * caller rolls back to 0 when a new top-level check starts.
+ * caller discards them with type_assume_check_reset when a top-level check
+ * starts or ends.
  */
 void type_assume_leave_proven(type_assume_op_t op, int rests_on);
 
@@ -236,7 +269,8 @@ void type_assume_proven_settle(type_assume_op_t op, size_t mark, int depth,
 
 /**
  * Whether 'a' and 'b' are the same type, compared structurally: node kinds,
- * definition pointers, type arguments and children, and, with 'caps', each
+ * definition pointers, type arguments and children (a union's or an
+ * intersection's members in any order), and, with 'caps', each
  * type reference's capability and ephemerality as the subtype cache
  * compares them. Without 'caps', capabilities are ignored but a type
  * parameter's recorded capability changes still count. NULL matches only
@@ -247,7 +281,8 @@ bool type_assume_same(ast_t* a, ast_t* b, bool caps);
 /**
  * Pop the most recent assumption from op's stack. Pairs with a true
  * return from type_assume_enter or a -1 return from
- * type_assume_enter_tagged, as type_assume_leave_proven also does; calling
+ * type_assume_enter_tagged, as type_assume_leave_proven and
+ * type_assume_leave_refuted also do; calling
  * on a cycle-hit path underflows the per-op stack and asserts. The op kind
  * passed here must match the op the caller passed to enter.
  */
@@ -267,7 +302,10 @@ size_t type_assume_depth(type_assume_op_t op);
  * Count the structures on op's stack, for the pairwise query '(a, b)', that
  * have the same definitions as 'a' and 'b' but differ from them in more than
  * capabilities. Entries that differ from each other only in capabilities or
- * tag count once. 'a' and 'b' must be type references with definitions.
+ * tag, or in the order of a union's or an intersection's members, count
+ * once. 'b' must be a type reference with a definition, and 'a' either one
+ * or an intersection; all intersections count as having the same
+ * definitions.
  *
  * Used by is_x_sub_x in subtype.c to detect "drifting same-def" recursion
  * chains. Recursive generic interfaces (ponylang/ponyc#1216) produce subtype
