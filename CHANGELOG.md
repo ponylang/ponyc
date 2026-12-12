@@ -255,6 +255,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix recursive types whose type arguments rotate through an invariant type argument ([PR #7559](https://github.com/ponylang/ponyc/pull/7559))
 - Fix thread pinning on Windows ([PR #7560](https://github.com/ponylang/ponyc/pull/7560))
 - Fix an empty option value being left in the program's arguments ([PR #7563](https://github.com/ponylang/ponyc/pull/7563))
+- Fix programs restricted to later hyperthreads getting too few schedulers ([PR #7562](https://github.com/ponylang/ponyc/pull/7562))
 
 ### Added
 
