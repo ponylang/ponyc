@@ -491,51 +491,6 @@ class Array[A] is ResizableSeq[A]
 
     (consume this, consume right)
 
-
-  fun iso unchop(b: Array[A] iso):
-    ((Array[A] iso^, Array[A] iso^) | Array[A] iso^)
-  =>
-    """
-    Unchops two iso arrays to return the original array they were chopped from.
-    Both input arrays are isolated and mutable and were originally chopped from
-    a single array. This function checks that they are indeed two arrays chopped
-    from the same original array and can be unchopped before doing the
-    unchopping and returning the unchopped array. If the two arrays cannot be
-    unchopped it returns both arrays without modifying them.
-    The operation does not allocate a new array pointer nor copy elements.
-    """
-    if _size == 0 then
-      return consume b
-    end
-
-    if b.size() == 0 then
-      return consume this
-    end
-
-    (let unchoppable, let a_left) =
-      if (_size == _alloc) and (cpointer(_size) == b.cpointer()) then
-        (true, true)
-      elseif (b.size() == b.space()) and (b.cpointer(b.size()) == cpointer())
-        then
-        (true, false)
-      else
-        (false, false)
-      end
-
-    if not unchoppable then
-      return (consume this, consume b)
-    end
-
-    if a_left then
-      _alloc = _alloc + b._alloc
-      _size = _size + b._size
-      consume this
-    else
-      b._alloc = b._alloc + _alloc
-      b._size = b._size + _size
-      consume b
-    end
-
   fun ref copy_from[B: (A & Real[B] val & U8) = A](
     src: Array[U8] box,
     src_idx: USize,
