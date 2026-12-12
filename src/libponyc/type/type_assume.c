@@ -455,6 +455,17 @@ static bool same_definitions(ast_t* a, ast_t* b)
 }
 
 
+// Whether the pairs (a1, b1) and (a2, b2) have the same structure, ignoring
+// capabilities, in either order. Checking an invariant type argument checks
+// a pair in both directions, and both are one structure.
+static bool same_structure(ast_t* a1, ast_t* b1, ast_t* a2, ast_t* b2)
+{
+  return (type_assume_same(a1, a2, false) &&
+      type_assume_same(b1, b2, false)) ||
+    (type_assume_same(a1, b2, false) && type_assume_same(b1, a2, false));
+}
+
+
 size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
@@ -471,21 +482,19 @@ size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b)
       (ast_data(entry->b) != ast_data(b)))
       continue;
 
-    // An entry that differs from the query only in capabilities is one of
-    // finitely many, so it isn't drift.
-    if(type_assume_same(a, entry->a, false) &&
-      type_assume_same(b, entry->b, false))
+    // An entry that differs from the query only in capabilities or order
+    // is one of finitely many, so it isn't drift.
+    if(same_structure(a, b, entry->a, entry->b))
       continue;
 
-    // Count each structure once, whatever its capabilities or tag.
+    // Count each structure once, whatever its capabilities, order or tag.
     bool counted = false;
 
     for(size_t j = 0; !counted && (j < i); j++)
     {
       assume_entry_t* earlier = &stack->entries[j];
       counted = (earlier->b != NULL) &&
-        type_assume_same(entry->a, earlier->a, false) &&
-        type_assume_same(entry->b, earlier->b, false);
+        same_structure(entry->a, entry->b, earlier->a, earlier->b);
     }
 
     if(!counted)

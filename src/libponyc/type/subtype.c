@@ -3760,8 +3760,8 @@ static __pony_thread_local bool dontcare_exact = false;
 static __pony_thread_local size_t subtype_pushes = 0;
 
 // The recursion-divergence guard stops a check when the assumption stack
-// holds this many checks with its definitions that differ from it in more
-// than capabilities; see is_x_sub_x.
+// holds this many checks with its definitions that differ from it, in either
+// order, in more than capabilities; see is_x_sub_x.
 #define SAME_DEF_LIMIT 4
 
 // The bits of is_x_sub_x's cache mode: the check kind, whether `this` can be
@@ -4017,13 +4017,14 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     //
     // When the new query is a (NOMINAL, NOMINAL) pair, or an intersection
     // against an interface, that matched no assumption, and the stack holds
-    // SAME_DEF_LIMIT checks with the same definitions that differ from it in
-    // more than capabilities, bail with `false` rather than check it
-    // (type_assume_drift_count). All intersections against one interface
-    // count as having the same definitions: type arguments substituted into
-    // an intersection's members can change which definitions it refers to
-    // at every step. Ancestors that differ from the query only in
-    // capabilities are finitely many and aren't counted.
+    // SAME_DEF_LIMIT checks with the same definitions that differ from it, in
+    // either order, in more than capabilities, bail with `false` rather than
+    // check it (type_assume_drift_count). All intersections against one
+    // interface count as having the same definitions: type arguments
+    // substituted into an intersection's members can change which definitions
+    // it refers to at every step. Ancestors that differ from the query only in
+    // capabilities, or are the query reversed, as checking an invariant type
+    // argument makes them, are finitely many and aren't counted.
     //
     // Chains with the same definitions can also be finite but long, such as
     // ones through a rotation of the type arguments, and each union
