@@ -260,6 +260,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix subscribing to SIGCHLD breaking `StartProcess` on macOS and the BSDs ([PR #7569](https://github.com/ponylang/ponyc/pull/7569))
 - Fix `recover` letting code mutate a `val` ([PR #7581](https://github.com/ponylang/ponyc/pull/7581))
 - Fix process start and dispose signaling an unrelated process on Linux ([PR #7584](https://github.com/ponylang/ponyc/pull/7584))
+- Fix large allocations freed on another thread staying unusable ([PR #7587](https://github.com/ponylang/ponyc/pull/7587))
 
 ### Added
 
