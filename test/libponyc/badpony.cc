@@ -6983,3 +6983,52 @@ TEST_F(BadPonyTest, NestedUnionsOfDifferentClassesCompileInBoundedTime)
   ASSERT_LT(seconds, compile_duration_limit(15))
     << "compiling took " << seconds << "s";
 }
+
+
+TEST_F(BadPonyTest, TupleIntersectionWithCompatibleTypesIsValid)
+{
+  // A tuple has no capability of its own, so it is compatible with a type
+  // that isn't a tuple when each element is: here Any box, a type parameter
+  // whose constraint allows val, a nested tuple, and a tuple behind an alias.
+  const char* src =
+    "type Pair is (USize, USize)\n"
+    "class C[T: Any #share]\n"
+    "  fun f(x: ((USize, USize) & T)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: (USize, USize) = (1, 2)\n"
+    "    let a: ((USize, USize) & Any box) = t\n"
+    "    let n: (USize, (String val, USize)) = (1, (\"s\", 2))\n"
+    "    let b: ((USize, (String val, USize)) & Any val) = n\n"
+    "    let c: (Pair & Any val) = t";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleElementIsInvalid)
+{
+  // String ref isn't compatible with val.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: (String ref, USize) = (String, 1)\n"
+    "    let x: ((String ref, USize) & Any val) = consume t";
+
+  TEST_ERRORS_1(src, "Invalid type for field of assignment");
+}
+
+
+TEST_F(BadPonyTest, TupleIntersectionWithTraitIsNotSupertypeOfTuple)
+{
+  // The intersection is a valid type, but no tuple provides the trait.
+  const char* src =
+    "trait T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: (USize, USize) = (1, 2)\n"
+    "    let x: ((USize, USize) & T val) = t";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
