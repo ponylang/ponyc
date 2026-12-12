@@ -7058,7 +7058,7 @@ TEST_F(BadPonyTest, MethodCallOnMatchedTupleIntersectionCompiles)
     "  new create(env: Env) =>\n"
     "    let a: Any val = (U8(1), U8(2))\n"
     "    match a\n"
-    "    | let y: ((U8, U8) & Named val) => y.name()\n"
+    "    | let y: ((U8, U8) & Named val) => env.out.print(y.name())\n"
     "    end";
 
   TEST_COMPILE(src);
