@@ -346,7 +346,7 @@ static bool tuple_access(pass_opt_t* opt, ast_t* ast)
   pony_assert(type != NULL);
 
   ast_setid(ast, TK_TUPLEELEMREF);
-  ast_settype(ast, type);
+  ast_settype(ast, recover_outer_value(opt, ast, type));
   return true;
 }
 

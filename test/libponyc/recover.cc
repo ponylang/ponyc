@@ -1579,3 +1579,300 @@ TEST_F(RecoverTest, CantRecover_TupleWithTrnElementBesideTrnLift)
 
   TEST_ERRORS_1(src, "can't recover to this capability");
 }
+
+// Inside recover, a non-sendable tuple element or chain result of an outer
+// local, parameter or this is tag as a value and, as a receiver, gets the
+// outer reference's method call check. See ponylang/ponyc#7317 and
+// ponylang/ponyc#7349.
+
+static const char* const outer_src =
+  "class C\n"
+  "  var n: U8 = 0\n"
+  "  new ref mk() => None\n"
+  "  fun size(): U8 => 3\n"
+  "  fun tag id(): U8 => 4\n"
+  "  fun g[T: Any val](): U8 => 5\n"
+  "  fun ref grow(x: C ref) => None\n";
+
+TEST_F(RecoverTest, CantRecover_OuterTupleElement)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: (C ref, U8)): C val =>\n"
+    "    recover val t._1 end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_OuterLocalTupleElement)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(): C val =>\n"
+    "    let t: (C ref, U8) = (C.mk(), 1)\n"
+    "    recover val t._1 end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_OuterNestedTupleElement)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: ((C ref, U8), U8)): C val =>\n"
+    "    recover val t._1._1 end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_OuterTupleElementFromEnclosingRecover)
+{
+  // t belongs to the enclosing recover, not the inner one.
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(): C val =>\n"
+    "    recover val\n"
+    "      let t: (C ref, U8) = (C.mk(), 1)\n"
+    "      let v: C val = recover val t._1 end\n"
+    "      v\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CanRecover_InnerTupleElement)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(): C iso =>\n"
+    "    recover iso\n"
+    "      let t = ((C.mk(), U8(1)), U8(2))\n"
+    "      t._1._1\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CanRecover_SendableOuterTupleElement)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: (C ref, U8)): U8 =>\n"
+    "    recover val t._2 end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CanAccess_OuterTupleElementMethodWithSendableSignature)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: (C ref, U8)): U8 =>\n"
+    "    recover val t._1.size() end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CantRecover_OuterChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C ref): C val =>\n"
+    "    recover val c.>size() end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_ThisChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "  fun ref h(): C val =>\n"
+    "    recover val this.>size() end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_OuterTupleElementChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: (C ref, U8)): C val =>\n"
+    "    recover val t._1.>size() end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_OuterChainOfChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C ref): C val =>\n"
+    "    recover val c.>size().>size() end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CanAccess_OuterChainOfChainDiscarded)
+{
+  // The first chain result is a receiver, so it keeps its type.
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C ref) =>\n"
+    "    recover val c.>size().>size(); U8(0) end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CantAccess_MethodOnOuterChainResultWithNonSendableArg)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C ref) =>\n"
+    "    recover val c.>size().grow(C.mk()); U8(0) end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't call method on non-sendable object inside of a recover expression");
+}
+
+TEST_F(RecoverTest, CanRecover_InnerChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(): C iso =>\n"
+    "    recover iso\n"
+    "      let c = C.mk()\n"
+    "      c.>size()\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CanRecover_SendableOuterChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C val): C val =>\n"
+    "    recover val c.>size() end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CantRecover_OuterLocalChainResultToIso)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let c: C ref = C.mk()\n"
+    "    let y: C iso = recover iso c.>size() end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_OuterTagMethodChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C ref): C val =>\n"
+    "    recover val c.>id() end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_OuterGenericMethodChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C ref): C val =>\n"
+    "    recover val c.>g[U8]() end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_ThisBehaviourChainResult)
+{
+  const char* src =
+    "actor A\n"
+    "  be b() => None\n"
+    "  fun ref f(): A val =>\n"
+    "    recover val this.>b() end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_ThisGenericBehaviourChainResult)
+{
+  const char* src =
+    "actor A\n"
+    "  be b[T: Any val]() => None\n"
+    "  fun ref f(): A val =>\n"
+    "    recover val this.>b[U8]() end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_ThisDefaultedGenericBehaviourChainResult)
+{
+  const char* src =
+    "actor A\n"
+    "  be b[T: Any val = U8]() => None\n"
+    "  fun ref f(): A val =>\n"
+    "    recover val this.>b() end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CanAccess_InnerChainResultMethodWithNonSendableArg)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(): C iso =>\n"
+    "    recover iso\n"
+    "      let t = (C.mk(), U8(1))\n"
+    "      t._1.>size().grow(C.mk())\n"
+    "      t._1\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CantAccess_MethodOnOuterTupleElementWithNonSendableArg)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: (C ref, U8)) =>\n"
+    "    recover val t._1.grow(C.mk()); U8(0) end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't call method on non-sendable object inside of a recover expression");
+}
+
+TEST_F(RecoverTest, CantRecover_ParenthesisedOuterTupleElement)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: (C ref, U8)): C val =>\n"
+    "    recover val (t)._1 end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_ParenthesisedOuterChainResult)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(c: C ref): C val =>\n"
+    "    recover val (c).>size() end";
+
+  // (c) is a value, so it is already tag as the receiver.
+  TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CanAccess_SendableFieldOfOuterTupleElement)
+{
+  std::string src = std::string(outer_src) +
+    "primitive P\n"
+    "  fun f(t: (C ref, U8)): U8 =>\n"
+    "    recover val t._1.n end";
+
+  TEST_COMPILE(src.c_str());
+}

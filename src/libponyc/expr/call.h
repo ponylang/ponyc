@@ -13,6 +13,9 @@ bool method_check_type_params(pass_opt_t* opt, ast_t** astp);
 // wraps the unqualified reference and its type arguments.
 ast_t* method_ref_unqualified(ast_t* ref);
 
+// The receiver of `call` when `call` is a method chain (x.>m()), or NULL.
+ast_t* chain_receiver(ast_t* call);
+
 bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast,
   pass_opt_t* opt);
 
