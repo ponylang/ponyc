@@ -2648,8 +2648,7 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   return is_x_match_x(operand, pattern, errorf, true, opt);
 }
 
-// The combining rules below mirror is_x_match_x and the functions it calls,
-// except for an intersection operand.
+// The combining rules below mirror is_x_match_x and the functions it calls.
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
 {
   // As in is_matchtype, the pattern's unions, intersections and aliases are

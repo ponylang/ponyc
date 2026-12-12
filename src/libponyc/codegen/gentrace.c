@@ -1174,15 +1174,16 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
       case TRACE_TAG_KNOWN:
       case TRACE_TAG_UNKNOWN:
       case TRACE_DYNAMIC:
+      case TRACE_TUPLE:
       {
-        // The expected element is a nominal type or dynamic union, stored
-        // as a pointer. But the actual tuple may be a different variant
-        // where this element is a machine word or nested tuple (inline
-        // data). Loading inline data as a pointer and dereferencing it
-        // crashes. Check the field's type_id category to verify it's an
-        // object (class/actor) before loading. Object type_ids are odd;
-        // numeric and tuple type_ids are even. A NULL field descriptor
-        // means a non-concrete type (trait/interface), always a pointer.
+        // The layout of the actual tuple follows the type the value had when
+        // it was boxed, so this element can be a pointer, a machine word or
+        // an inline tuple, whatever the element's type. Loading inline data
+        // as a pointer and dereferencing it crashes. Check the field's
+        // type_id category before loading: object type_ids are odd; numeric
+        // and tuple type_ids are even. A NULL field descriptor means a
+        // non-concrete field type, such as an interface or an intersection,
+        // which is always a pointer.
         LLVMValueRef field_info = gendesc_fieldinfo(c, desc, index);
         LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
         LLVMValueRef is_null = LLVMBuildIsNull(c->builder, field_desc, "");
@@ -1211,10 +1212,9 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         ast_t* swap = ast_dup(child);
         ast_swap(dc_child, swap);
 
-        // A tuple that is a subtype of the element's type can be stored
-        // inline: the layout follows the type the value had when it was
-        // boxed, not the element's type. Only a tuple member or an interface
-        // or trait can have a tuple as a subtype.
+        // Only an element type with a tuple member, or an interface or
+        // trait, can hold a tuple, inline or boxed. A tuple element type is
+        // its own tuple member.
         bool tuple_member = has_tuple_member(swap);
         bool may_be_inline = tuple_member ||
           has_member(swap, is_interface_or_trait);
@@ -1358,79 +1358,6 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         ast_swap(swap, dc_child);
         ast_free_unattached(swap);
 
-        LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
-        LLVMPositionBuilderAtEnd(c->builder, skip_block);
-        break;
-      }
-
-      case TRACE_TUPLE:
-      {
-        // The expected element is a nested tuple, stored inline. But the
-        // actual tuple may be a different variant where this element is an
-        // object pointer or machine word. Check the field's type_id
-        // category: tuple type_ids have (type_id & 3) == 2. A NULL field
-        // descriptor means a non-concrete type (always a pointer, not an
-        // inline tuple), so skip.
-        LLVMValueRef field_info = gendesc_fieldinfo(c, desc, index);
-        LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
-        LLVMValueRef is_null = LLVMBuildIsNull(c->builder, field_desc, "");
-
-        LLVMBasicBlockRef nonnull_block = codegen_block(c, "");
-        LLVMBasicBlockRef trace_block = codegen_block(c, "");
-        LLVMBasicBlockRef skip_block = codegen_block(c, "");
-        LLVMBuildCondBr(c->builder, is_null, skip_block, nonnull_block);
-
-        // Non-NULL descriptor: check if type_id indicates a tuple.
-        LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
-        LLVMValueRef type_id = gendesc_typeid(c, field_desc);
-        LLVMValueRef category = LLVMBuildAnd(c->builder, type_id,
-          LLVMConstInt(c->i32, 3, false), "");
-        LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, category,
-          LLVMConstInt(c->i32, 2, false), "");
-        LLVMBuildCondBr(c->builder, test, trace_block, skip_block);
-
-        // Field is an inline tuple: trace it.
-        LLVMMoveBasicBlockAfter(trace_block,
-          LLVMGetInsertBlock(c->builder));
-        LLVMPositionBuilderAtEnd(c->builder, trace_block);
-
-        // If we are (A, B), turn (_, _) into (A, _). If the element is a
-        // chained type alias for a tuple, unfold it so the recursive call
-        // sees the concrete TK_TUPLETYPE; iterating the alias ref's
-        // children (TK_ID, typeargs, cap, eph) as tuple elements would
-        // trip trace_type's default assertion. Termination is guaranteed
-        // because pass/typealias_recursion.c rejects tuple-element cycles,
-        // so any alias chain that reaches a tuple is acyclic.
-        ast_t* swap;
-
-        if(ast_id(child) == TK_TYPEALIASREF)
-        {
-          swap = typealias_unfold(child);
-          if(swap == NULL)
-          {
-            // Reify failure or escaped legality cycle. Fall back to
-            // duplicating the alias ref itself; downstream may
-            // mishandle the shape but won't crash on a NULL deref.
-            pony_assert(false);
-            swap = ast_dup(child);
-          }
-        } else {
-          swap = ast_dup(child);
-        }
-
-        ast_swap(dc_child, swap);
-
-        // Get a pointer to the unboxed tuple and its descriptor.
-        LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
-
-        // Trace the tuple dynamically.
-        trace_dynamic_tuple(c, ctx, field_ptr, field_desc, swap, orig, tuple);
-
-        // Restore (A, _) to (_, _).
-        ast_swap(swap, dc_child);
-        ast_free_unattached(swap);
-
-        LLVMBuildBr(c->builder, skip_block);
         LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
         LLVMPositionBuilderAtEnd(c->builder, skip_block);
         break;
