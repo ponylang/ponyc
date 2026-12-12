@@ -728,6 +728,7 @@ static FILE *log_file;
 #define LOG_FILE_OPEN    2
 static PONY_ATOMIC(int) log_file_state;
 static bool tracing_thread_started;
+static PONY_ATOMIC(uint64_t) tracing_visits_for_test;
 static scheduler_t tracing_thread;
 static PONY_ATOMIC(bool) stop_tracing_thread;
 static int pid;
@@ -867,7 +868,7 @@ static void flight_recorder_dump_signal_handler(int sig, siginfo_t* siginfo, voi
       sleep_counter++;
 
       // The tracing thread finds the dump message at its next tick,
-      // at most half a second in; the 15 second budget dwarfs it.
+      // well inside the 15 second budget.
     }
 
     if(sleep_counter >= 15)
@@ -999,7 +1000,7 @@ static void windows_flight_recorder_dump(int signal_number, const char* signal_n
       sleep_counter++;
 
       // The tracing thread finds the dump message at its next tick,
-      // at most half a second in; the 15 second budget dwarfs it.
+      // well inside the 15 second budget.
     }
 
     if(sleep_counter >= 15)
@@ -1150,21 +1151,36 @@ static const char* windows_format_frame(HANDLE process, void* addr, char* out,
 
 #endif // PLATFORM_IS_WINDOWS
 
-/// How long the tracing thread pauses between queue services when
-/// idle: starts fast, doubles per empty pass toward the cap. The
-/// pause is the only wait there is — nothing wakes this thread; mail
-/// is read at the next service.
+/// The tracing thread's pause between queue services while it ticks: it
+/// starts at TRACING_TICK_MIN_NS and doubles after each empty pass while
+/// below TRACING_TICK_MAX_NS, so the longest pause is 640 ms. It ticks while
+/// tracing is on, and while tracing is off where a wait can't be ended early.
+/// While tracing is on, trace messages don't wake this thread; it reads them
+/// at its next service.
 #define TRACING_TICK_MIN_NS UINT64_C(10000000)
 #define TRACING_TICK_MAX_NS UINT64_C(500000000)
 
 static uint64_t tracing_tick_ns = TRACING_TICK_MIN_NS;
 
-static void tracing_thread_pause()
+static void tracing_thread_pause(uint32_t seen)
 {
   // This thread frees other threads' trace messages continuously;
   // deliver the pending chains before pausing so their owners can
   // reclaim. Mail for this thread waits for the drain below.
   ponyint_pool_suspend_flush();
+
+  // While tracing is off, the thread waits without a timeout: a category
+  // change, a message sent just after tracing turned off, and stopping the
+  // runtime each wake it. Where a wait can't be ended early, it ticks
+  // instead.
+  if(!PONYINT_TRACING_ENABLED && ponyint_wake_supported())
+  {
+    ponyint_pool_return_idle();
+    ponyint_wake_wait(&tracing_thread.wake, seen, PONY_WAKE_FOREVER);
+    tracing_tick_ns = TRACING_TICK_MIN_NS;
+    ponyint_pool_drain();
+    return;
+  }
 
   // Once the pause has backed off past the cap, this thread has been
   // idle long enough that holding its freed memory no longer pays: give
@@ -1175,7 +1191,7 @@ static void tracing_thread_pause()
   if(tracing_tick_ns >= TRACING_TICK_MAX_NS)
     ponyint_pool_return_idle();
 
-  ponyint_cpu_sleep_ns(tracing_tick_ns);
+  ponyint_wake_wait(&tracing_thread.wake, seen, tracing_tick_ns);
 
   if(tracing_tick_ns < TRACING_TICK_MAX_NS)
     tracing_tick_ns *= 2;
@@ -1415,8 +1431,11 @@ static void send_trace_message(pony_msg_t* msg)
     // TODO: batching of messages for efficiency/minimizing contention on tracing thread mailbox?
     bool was_empty = ponyint_thread_messageq_push(&tracing_thread.mq, msg, msg);
 
-    // No wake: the tracing thread reads its queue at its next tick.
-    (void)was_empty;
+    // While tracing is on, the tracing thread reads its queue at its next
+    // tick. A message that arrives just after tracing turned off would wait
+    // for the next time tracing turns on, so it wakes the thread.
+    if(was_empty && !PONYINT_TRACING_ENABLED)
+      ponyint_wake(&tracing_thread.wake);
   }
 }
 
@@ -3320,15 +3339,22 @@ static DECLARE_THREAD_FN(run_thread)
   (void)arg;
   ponyint_cpu_affinity(tracing_thread.cpu);
 
-  while(!atomic_load_explicit(&stop_tracing_thread, memory_order_relaxed))
+  while(true)
   {
+    atomic_fetch_add_explicit(&tracing_visits_for_test, 1,
+      memory_order_relaxed);
+
+    // Read before the stop-flag check below, so a stop that lands after
+    // that check ends the pause at once.
+    uint32_t seen = ponyint_wake_prepare(&tracing_thread.wake);
+
+    if(atomic_load_explicit(&stop_tracing_thread, memory_order_relaxed))
+      break;
+
     handle_queue();
     if(ponyint_messageq_markempty(&tracing_thread.mq))
     {
-      // Queue is empty: pause for a tick. Everything that used to wake
-      // this thread now just lands in the queue and is read here, at
-      // most one tick later.
-      tracing_thread_pause();
+      tracing_thread_pause(seen);
     }
     else
     {
@@ -3469,6 +3495,11 @@ void ponyint_tracing_master_apply(sched_msg_t op, uint64_t categories)
     m->old_bitmask = old_bitmask;
     m->new_bitmask = new_bitmask;
     send_trace_message((pony_msg_t*)m);
+
+    // When the first category turns on, the tracing thread may be waiting
+    // without a timeout. When the last turns off, it may have started that
+    // wait before this message arrived. Either way it reads its queue now.
+    ponyint_wake(&tracing_thread.wake);
   }
 
   ponyint_sched_broadcast_tracing_update(new_bitmask);
@@ -3693,8 +3724,10 @@ void ponyint_tracing_stop()
     return;
   }
 
-  // The stop flag is read at the next tick; the join waits at most
-  // one backoff-capped pause longer than it used to.
+  // The thread reads the stop flag before every pause, and the wake ends a
+  // pause in progress.
+  ponyint_wake(&tracing_thread.wake);
+
   while(!ponyint_thread_join(tracing_thread.tid))
   { }
 
@@ -3705,11 +3738,6 @@ void ponyint_tracing_stop()
   SET_TRACING_ENABLED(false);
 
   ponyint_messageq_destroy(&tracing_thread.mq, false);
-
-#if defined(PLATFORM_IS_WINDOWS)
-  // the tracing thread's wake event was created in `ponyint_tracing_init` for
-  // both modes
-#endif
 
   // need to free all the flight recorder events for all schedulers
   if(flight_recorder_enabled)
@@ -3823,6 +3851,46 @@ PONY_API int32_t pony_tracing_set_categories(uint64_t categories)
     ponyint_sched_send_tracing_to_master(SCHED_TRACING_SET, categories);
 
   return PONY_TRACING_OK;
+}
+
+/// Test seam: whether the tracing thread runs.
+bool ponyint_tracing_thread_started_for_test()
+{
+  return tracing_thread_started;
+}
+
+/// Test seam: the tracing thread's wake word.
+ponyint_wake_t* ponyint_tracing_wake_for_test()
+{
+  return &tracing_thread.wake;
+}
+
+/// Test seam: one idle pause of the tracing thread, with its tick set to
+/// `ns`. The tick applies only while tracing is on.
+void ponyint_tracing_thread_pause_for_test(uint32_t seen, uint64_t ns)
+{
+  tracing_tick_ns = ns;
+  tracing_thread_pause(seen);
+}
+
+/// Test seam: sends one categories-changed record to the tracing thread, the
+/// way any trace message is sent.
+void ponyint_tracing_send_message_for_test()
+{
+  tracing_categories_changed_t* m =
+    (tracing_categories_changed_t*)pony_alloc_msg(
+      POOL_INDEX(sizeof(tracing_categories_changed_t)),
+      TRACING_MSG_CATEGORIES_CHANGED);
+  m->ts = get_time_nanos();
+  m->old_bitmask = 0;
+  m->new_bitmask = 0;
+  send_trace_message((pony_msg_t*)m);
+}
+
+/// Test seam: how many loop passes the tracing thread has started.
+uint64_t ponyint_tracing_visits_for_test()
+{
+  return atomic_load_explicit(&tracing_visits_for_test, memory_order_relaxed);
 }
 
 PONY_EXTERN_C_END

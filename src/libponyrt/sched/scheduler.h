@@ -13,6 +13,7 @@ typedef struct scheduler_t scheduler_t;
 #include "../pony.h"
 #include <platform.h>
 #include "mutemap.h"
+#include "wake.h"
 
 #define PONY_KQUEUE_SCHEDULER_INDEX        -10
 #define PONY_SOCK_NOTIFY_SCHEDULER_INDEX   -11
@@ -172,11 +173,18 @@ struct scheduler_t
   uint32_t block_count;
   int32_t ack_token;
   uint32_t ack_count;
+  /// Scheduler 0 only: true while the current round has sent CNF to the
+  /// pinned actor thread alone and no ACK from it has been read. Cleared when
+  /// the round's token changes.
+  bool cnf_waits_for_pinned;
   mutemap_t mute_mapping;
 
   // These are accessed by other scheduler threads. The mpmcq_t is aligned.
   mpmcq_t q;
   messageq_t mq;
+
+  /// What this thread sleeps on between visits; ponyint_wake ends the sleep.
+  ponyint_wake_t wake;
 };
 
 // The thread suspend threshold in ms. Each bound is a bare decimal literal,
@@ -305,6 +313,22 @@ size_t ponyint_sched_total_mem_size(pony_ctx_t* ctx);
  */
 size_t ponyint_sched_total_alloc_size(pony_ctx_t* ctx);
 #endif
+
+bool ponyint_sched_msg_wakes_for_test(uint32_t to, sched_msg_t msg);
+uint64_t ponyint_sched_wait_tick_for_test(messageq_t* mq, uint64_t ns);
+ponyint_wake_t* ponyint_sched_wake_for_test(int32_t index);
+void ponyint_sched_send_msg_for_test(uint32_t from, uint32_t to,
+  sched_msg_t msg);
+pony_actor_t* ponyint_sched_forward_pinned_for_test(pony_actor_t* actor);
+pony_actor_t* ponyint_sched_pinned_hand_off_for_test(pony_actor_t* actor);
+void ponyint_sched_set_active_count_for_test(uint32_t count);
+void ponyint_sched_tick_pause_for_test(int32_t index, uint32_t seen,
+  uint64_t ns);
+void ponyint_sched_send_msg_arg_for_test(uint32_t from, uint32_t to,
+  sched_msg_t msg, uint64_t arg);
+void ponyint_sched_read_msgs_for_test(int32_t index);
+int32_t ponyint_sched_ack_token_for_test();
+uint32_t ponyint_sched_ack_count_for_test();
 
 PONY_EXTERN_C_END
 

@@ -80,6 +80,12 @@ PONY_API int32_t pony_tracing_enable_categories(uint64_t categories);
 PONY_API int32_t pony_tracing_disable_categories(uint64_t categories);
 PONY_API int32_t pony_tracing_set_categories(uint64_t categories);
 
+bool ponyint_tracing_thread_started_for_test();
+ponyint_wake_t* ponyint_tracing_wake_for_test();
+void ponyint_tracing_thread_pause_for_test(uint32_t seen, uint64_t ns);
+uint64_t ponyint_tracing_visits_for_test();
+void ponyint_tracing_send_message_for_test();
+
 #define TRACING_INIT(FORMAT, OUTPUT, ENABLED_CATEGORIES_PATTERNS, MODE, FLIGHT_RECORDER_EVENTS_SIZE, HANDLE_TERM_INT) ponyint_tracing_init(FORMAT, OUTPUT, ENABLED_CATEGORIES_PATTERNS, MODE, FLIGHT_RECORDER_EVENTS_SIZE, HANDLE_TERM_INT)
 #define TRACING_SCHEDULERS_INIT(SCHED_COUNT, TRACING_CPU) ponyint_tracing_schedulers_init(SCHED_COUNT, TRACING_CPU)
 #define TRACING_START() ponyint_tracing_start()

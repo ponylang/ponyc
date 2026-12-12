@@ -1,3 +1,4 @@
+#define PONY_WANT_ATOMIC_DEFS
 #ifdef __linux__
 #define _GNU_SOURCE
 #endif
@@ -24,6 +25,22 @@
 
 #include "cpu.h"
 #include "../mem/pool.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <time.h>
+
+#if defined(PLATFORM_IS_LINUX)
+  #include <linux/futex.h>
+  #include <sys/syscall.h>
+#elif defined(PLATFORM_IS_FREEBSD)
+  #include <sys/types.h>
+  #include <sys/umtx.h>
+#elif defined(PLATFORM_IS_OPENBSD)
+  #include <sys/futex.h>
+#elif defined(PLATFORM_IS_MACOSX)
+  #include <dlfcn.h>
+#endif
 
 #if defined(PLATFORM_IS_LINUX)
 static uint32_t avail_cpu_count;
@@ -553,4 +570,382 @@ uint64_t ponyint_cpu_tick_diff(uint64_t supposedly_earlier,
 {
   return ponyint_cpu_tick_diff_bits(supposedly_earlier, supposedly_later,
     PONY_CPU_TICK_BITS);
+}
+
+// Set when a platform wait reports an error other than a wake, a timeout, a
+// changed value or an interruption, such as ENOSYS from futex_time64 on an
+// older kernel. From then on every wait is a timed sleep,
+// so a wait that can't block never turns the idle loops into a spin.
+static PONY_ATOMIC(bool) wait_broken;
+
+static PONY_ATOMIC(bool) force_wait_error_for_test;
+static PONY_ATOMIC(bool) force_unsupported_for_test;
+
+#if defined(PLATFORM_IS_MACOSX)
+// os_sync_wait_on_address_with_timeout and os_sync_wake_by_address_all arrived
+// in macOS 14.4. Looking them up at run time keeps libponyrt free of a link
+// reference that an older SDK can't resolve. PONY_OS_CLOCK_MACH_ABSOLUTE_TIME
+// matches the SDK's OS_CLOCK_MACH_ABSOLUTE_TIME, and the 0 flags are the
+// SDK's _NONE flag values.
+typedef int (*os_sync_wait_fn)(void* addr, uint64_t value, size_t size,
+  uint32_t flags, uint32_t clockid, uint64_t timeout_ns);
+typedef int (*os_sync_wake_fn)(void* addr, size_t size, uint32_t flags);
+
+#define PONY_OS_CLOCK_MACH_ABSOLUTE_TIME 32
+
+#define OS_SYNC_UNKNOWN 0
+#define OS_SYNC_PRESENT 1
+#define OS_SYNC_ABSENT 2
+#define OS_SYNC_LOOKING 3
+static PONY_ATOMIC(int) os_sync_state;
+static os_sync_wait_fn os_sync_wait;
+static os_sync_wake_fn os_sync_wake;
+
+static bool os_sync_present()
+{
+  int state = atomic_load_explicit(&os_sync_state, memory_order_acquire);
+
+  // Only the thread that moves the state from UNKNOWN to LOOKING writes the
+  // pointers; the release store of the result publishes them. A thread that
+  // finds the lookup in progress treats the wait as absent this once, which
+  // costs it a timed sleep.
+  if((state == OS_SYNC_UNKNOWN) &&
+    atomic_compare_exchange_strong_explicit(&os_sync_state, &state,
+      OS_SYNC_LOOKING, memory_order_acquire, memory_order_acquire))
+  {
+    os_sync_wait = (os_sync_wait_fn)dlsym(RTLD_DEFAULT,
+      "os_sync_wait_on_address_with_timeout");
+    os_sync_wake = (os_sync_wake_fn)dlsym(RTLD_DEFAULT,
+      "os_sync_wake_by_address_all");
+    state = ((os_sync_wait != NULL) && (os_sync_wake != NULL)) ?
+      OS_SYNC_PRESENT : OS_SYNC_ABSENT;
+    atomic_store_explicit(&os_sync_state, state, memory_order_release);
+  }
+
+  return state == OS_SYNC_PRESENT;
+}
+#endif
+
+static bool platform_has_wait()
+{
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS) || \
+  defined(PLATFORM_IS_FREEBSD) || defined(PLATFORM_IS_OPENBSD) || \
+  defined(PLATFORM_IS_DRAGONFLY)
+  return true;
+#elif defined(PLATFORM_IS_MACOSX)
+  return os_sync_present();
+#else
+  return false;
+#endif
+}
+
+bool ponyint_wake_supported()
+{
+  if(atomic_load_explicit(&force_unsupported_for_test, memory_order_relaxed))
+    return false;
+
+  if(atomic_load_explicit(&wait_broken, memory_order_relaxed))
+    return false;
+
+  return platform_has_wait();
+}
+
+static uint64_t wake_now_ns()
+{
+#if defined(PLATFORM_IS_WINDOWS)
+  // GetTickCount64 moves in 10 to 16 ms steps, too coarse for the 10 ms
+  // tick. The counter frequency is fixed at boot, so racing first calls
+  // store the same value.
+  static PONY_ATOMIC(uint64_t) frequency;
+  uint64_t f = atomic_load_explicit(&frequency, memory_order_relaxed);
+
+  if(f == 0)
+  {
+    LARGE_INTEGER li;
+    QueryPerformanceFrequency(&li);
+    f = (uint64_t)li.QuadPart;
+    atomic_store_explicit(&frequency, f, memory_order_relaxed);
+  }
+
+  LARGE_INTEGER counter;
+  QueryPerformanceCounter(&counter);
+  uint64_t c = (uint64_t)counter.QuadPart;
+
+  // Split the conversion so c * 1e9 can't overflow.
+  return ((c / f) * 1000000000) + (((c % f) * 1000000000) / f);
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ((uint64_t)ts.tv_sec * 1000000000) + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+// Waits while *word == seen, for at most ns, so a change made before the
+// call makes it return at once. Returns false on an error that means the
+// platform wait can't be used; a wake, a timeout, a changed value or an
+// interruption all return true.
+static bool platform_wait(PONY_ATOMIC(uint32_t)* word, uint32_t seen,
+  uint64_t ns)
+{
+  if(atomic_load_explicit(&force_wait_error_for_test, memory_order_relaxed))
+    return false;
+
+#if defined(PLATFORM_IS_LINUX)
+  long r;
+
+  if(sizeof(time_t) > sizeof(long))
+  {
+    // A 32-bit target with a 64-bit time_t: SYS_futex reads a timespec of
+    // two longs.
+#  if defined(SYS_futex_time64)
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ns / 1000000000);
+    ts.tv_nsec = (long)(ns % 1000000000);
+    r = syscall(SYS_futex_time64, word, FUTEX_WAIT_PRIVATE, seen, &ts, NULL, 0);
+#  else
+    struct { long tv_sec; long tv_nsec; } kts;
+    kts.tv_sec = (long)(ns / 1000000000);
+    kts.tv_nsec = (long)(ns % 1000000000);
+    r = syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, seen, &kts, NULL, 0);
+#  endif
+  } else {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ns / 1000000000);
+    ts.tv_nsec = (long)(ns % 1000000000);
+    r = syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, seen, &ts, NULL, 0);
+  }
+
+  if(r == 0)
+    return true;
+
+  return (errno == EAGAIN) || (errno == ETIMEDOUT) || (errno == EINTR);
+#elif defined(PLATFORM_IS_WINDOWS)
+  uint64_t ms = (ns + 999999) / 1000000;
+
+  if(ms >= INFINITE)
+    ms = INFINITE - 1;
+
+  if(WaitOnAddress((volatile VOID*)word, &seen, sizeof(uint32_t), (DWORD)ms))
+    return true;
+
+  return GetLastError() == ERROR_TIMEOUT;
+#elif defined(PLATFORM_IS_MACOSX)
+  // A zero timeout is an error, so wait at least a nanosecond.
+  if(ns == 0)
+    ns = 1;
+
+  if(os_sync_wait((void*)word, seen, sizeof(uint32_t), 0,
+    PONY_OS_CLOCK_MACH_ABSOLUTE_TIME, ns) >= 0)
+    return true;
+
+  return (errno == ETIMEDOUT) || (errno == EINTR);
+#elif defined(PLATFORM_IS_FREEBSD)
+  struct _umtx_time t;
+  t._timeout.tv_sec = (time_t)(ns / 1000000000);
+  t._timeout.tv_nsec = (long)(ns % 1000000000);
+  t._flags = 0;
+  t._clockid = CLOCK_MONOTONIC;
+
+  if(_umtx_op((void*)word, UMTX_OP_WAIT_UINT_PRIVATE, seen,
+    (void*)(uintptr_t)sizeof(t), &t) == 0)
+    return true;
+
+  return (errno == ETIMEDOUT) || (errno == EINTR);
+#elif defined(PLATFORM_IS_OPENBSD)
+  struct timespec ts;
+  ts.tv_sec = (time_t)(ns / 1000000000);
+  ts.tv_nsec = (long)(ns % 1000000000);
+
+  if(futex((volatile uint32_t*)word, FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+    (int)seen, &ts, NULL) == 0)
+    return true;
+
+  return (errno == EAGAIN) || (errno == ETIMEDOUT) || (errno == EINTR) ||
+    (errno == ECANCELED);
+#elif defined(PLATFORM_IS_DRAGONFLY)
+  // A zero timeout means wait forever.
+  uint64_t us = ns / 1000;
+
+  if(us == 0)
+    us = 1;
+  else if(us > INT_MAX)
+    us = INT_MAX;
+
+  if(umtx_sleep((volatile const int*)word, (int)seen, (int)us) == 0)
+    return true;
+
+  return (errno == EWOULDBLOCK) || (errno == EINTR) || (errno == EBUSY);
+#else
+  (void)word;
+  (void)seen;
+  (void)ns;
+  return false;
+#endif
+}
+
+static void platform_wake(PONY_ATOMIC(uint32_t)* word)
+{
+  // Errors are ignored: macOS reports ENOENT when nobody waits.
+#if defined(PLATFORM_IS_LINUX)
+  syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+#elif defined(PLATFORM_IS_WINDOWS)
+  WakeByAddressAll((PVOID)word);
+#elif defined(PLATFORM_IS_MACOSX)
+  if(os_sync_present())
+    os_sync_wake((void*)word, sizeof(uint32_t), 0);
+#elif defined(PLATFORM_IS_FREEBSD)
+  _umtx_op((void*)word, UMTX_OP_WAKE_PRIVATE, INT_MAX, NULL, NULL);
+#elif defined(PLATFORM_IS_OPENBSD)
+  futex((volatile uint32_t*)word, FUTEX_WAKE | FUTEX_PRIVATE_FLAG, INT_MAX,
+    NULL, NULL);
+#elif defined(PLATFORM_IS_DRAGONFLY)
+  umtx_wakeup((volatile const int*)word, 0);
+#else
+  (void)word;
+#endif
+}
+
+uint32_t ponyint_wake_prepare(ponyint_wake_t* w)
+{
+  return atomic_load_explicit(&w->word, memory_order_seq_cst);
+}
+
+// Sleeps until the monotonic clock reaches deadline. A sleep can end a little
+// early, so it sleeps again for whatever is left.
+static void sleep_until(uint64_t deadline)
+{
+  while(true)
+  {
+    uint64_t now = wake_now_ns();
+
+    if(now >= deadline)
+      return;
+
+    ponyint_cpu_sleep_ns(deadline - now);
+  }
+}
+
+// The longest single platform wait. A longer wait is a series of these.
+#define PLATFORM_WAIT_MAX_NS UINT64_C(3600000000000)
+
+// A timed sleep can't be ended by ponyint_wake, so a wait that falls back to
+// one sleeps at most this long when it was asked to wait without a timeout.
+#define FALLBACK_SLEEP_MAX_NS UINT64_C(10000000)
+
+static uint64_t fallback_deadline(uint64_t ns, uint64_t deadline)
+{
+  if(ns != PONY_WAKE_FOREVER)
+    return deadline;
+
+  return wake_now_ns() + FALLBACK_SLEEP_MAX_NS;
+}
+
+uint64_t ponyint_wake_wait(ponyint_wake_t* w, uint32_t seen, uint64_t ns)
+{
+  uint64_t start = wake_now_ns();
+  uint64_t deadline = (ns > (UINT64_MAX - start)) ? UINT64_MAX : (start + ns);
+  atomic_store_explicit(&w->sleeping, true, memory_order_seq_cst);
+
+  // Re-read after setting `sleeping`: if a waker changed the word but read
+  // `sleeping` as false and skipped the system call, this read sees the
+  // change and skips the wait.
+  if(atomic_load_explicit(&w->word, memory_order_seq_cst) == seen)
+  {
+    if(!ponyint_wake_supported())
+    {
+      sleep_until(fallback_deadline(ns, deadline));
+    } else {
+      uint64_t remaining = ns;
+
+      while(true)
+      {
+        // Only the owner writes the count, so a load and a store suffice.
+        atomic_store_explicit(&w->platform_waits,
+          atomic_load_explicit(&w->platform_waits, memory_order_relaxed) + 1,
+          memory_order_relaxed);
+
+        if(remaining > PLATFORM_WAIT_MAX_NS)
+          remaining = PLATFORM_WAIT_MAX_NS;
+
+        if(!platform_wait(&w->word, seen, remaining))
+        {
+          atomic_store_explicit(&wait_broken, true, memory_order_relaxed);
+          sleep_until(fallback_deadline(ns, deadline));
+          break;
+        }
+
+        if(atomic_load_explicit(&w->word, memory_order_acquire) != seen)
+          break;
+
+        // A spurious return or an interruption: wait out the rest.
+        uint64_t now = wake_now_ns();
+
+        if(now >= deadline)
+          break;
+
+        remaining = deadline - now;
+      }
+
+#if defined(PLATFORM_IS_WINDOWS)
+      // WaitOnAddress isn't alertable. Run the APCs that arrived during the
+      // wait, such as completion routines that FFI code queued to this
+      // thread.
+      SleepEx(0, TRUE);
+#endif
+    }
+  }
+
+  atomic_store_explicit(&w->sleeping, false, memory_order_relaxed);
+  return wake_now_ns() - start;
+}
+
+void ponyint_wake(ponyint_wake_t* w)
+{
+  atomic_fetch_add_explicit(&w->word, 1, memory_order_seq_cst);
+
+  // Make the call even after a wait error switched waits to timed sleeps: a
+  // thread that entered its platform wait before the switch still needs it.
+  if(atomic_load_explicit(&w->sleeping, memory_order_seq_cst) &&
+    platform_has_wait())
+    platform_wake(&w->word);
+}
+
+/// Test seam: makes every platform wait report an error while `force` is
+/// true.
+void ponyint_wake_force_wait_error_for_test(bool force)
+{
+  atomic_store_explicit(&force_wait_error_for_test, force,
+    memory_order_relaxed);
+}
+
+/// Test seam: reports the platform wait as unsupported while `force` is true.
+void ponyint_wake_force_unsupported_for_test(bool force)
+{
+  atomic_store_explicit(&force_unsupported_for_test, force,
+    memory_order_relaxed);
+}
+
+/// Test seam: whether the owner of `w` is inside ponyint_wake_wait.
+bool ponyint_wake_sleeping_for_test(ponyint_wake_t* w)
+{
+  return atomic_load_explicit(&w->sleeping, memory_order_seq_cst);
+}
+
+/// Test seam: whether a failed platform wait switched waits to timed sleeps.
+bool ponyint_wake_broken_for_test()
+{
+  return atomic_load_explicit(&wait_broken, memory_order_relaxed);
+}
+
+/// Test seam: one call of the platform wait on `w`.
+bool ponyint_wake_platform_wait_for_test(ponyint_wake_t* w, uint32_t seen,
+  uint64_t ns)
+{
+  return platform_wait(&w->word, seen, ns);
+}
+
+/// Test seam: how many platform waits the owner of `w` has made.
+uint32_t ponyint_wake_platform_waits_for_test(ponyint_wake_t* w)
+{
+  return atomic_load_explicit(&w->platform_waits, memory_order_relaxed);
 }

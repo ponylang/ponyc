@@ -4,7 +4,7 @@ Drives the arena allocator's suspend-and-drain path with real
 schedulers. Memory is allocated on every scheduler thread, the threads
 scale down and suspend, and the memory is then freed from the one
 remaining active scheduler — foreign frees whose owners are suspended.
-Nothing wakes a suspended thread: a freed block is delivered to its
+A free doesn't wake a suspended thread: a freed block is delivered to its
 owner's allocator inbox, and the owner drains that inbox on its
 polling tick. The suspended owners must take the memory back through
 those tick-drains without any of them coming active for work.
