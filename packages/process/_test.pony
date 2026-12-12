@@ -15,6 +15,8 @@ use @ponyint_o_rdwr[I32]() if windows
 use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
   if windows
 use @signal[Pointer[None]](signum: I32, handler: Pointer[None])
+use @waitid[I32](idtype: I32, id: I32, info: Pointer[U8] tag, options: I32)
+  if linux
 
 actor \nodoc\ Main is TestList
   new create(env: Env) => PonyTest(env, this)
@@ -71,6 +73,13 @@ actor \nodoc\ Main is TestList
     test(_TestDoubleDispose)
     test(_TestNoKillAfterReap)
     test(_TestWriteAfterExitIsDropped)
+    // Linux pidfd child check and signaling
+    ifdef linux then
+      test(_TestChildPidfdRefusesNonChild)
+      test(_TestChildPidfdRefusesThread)
+      test(_TestChildPidfdOpensZombieChild)
+      test(_TestPidfdSignalRefusedIsNotBlocked)
+    end
     // backpressure release (real process)
     test(_TestBackpressureAppliedThenReleased)
 
@@ -2578,3 +2587,150 @@ class \nodoc\ _SignalChildProcessNotify is ProcessNotify
     child_exit_status: ProcessExitStatus)
   =>
     _probe.child_done(child_exit_status)
+
+class \nodoc\ iso _TestChildPidfdRefusesNonChild is UnitTest
+  """
+  ponyint_child_pidfd_open returns -1 with errno ESRCH for a pid that is not
+  a child of this process, such as a pid the kernel freed after reaping a
+  child. The test process's own pid exists and is not its own child.
+  """
+  fun name(): String => "process/child-pidfd-refuses-non-child"
+
+  fun apply(h: TestHelper) =>
+    ifdef linux then
+      let pid = @getpid()
+      // Control: pidfd_open accepts any process that exists, child or not.
+      let any = @ponyint_pidfd_open(pid)
+      h.assert_true(any >= 0, "pidfd_open on the test's own pid failed")
+      if any >= 0 then @close(any.u32()) end
+
+      let fd = @ponyint_child_pidfd_open(pid)
+      let err = @pony_os_errno()
+      if fd >= 0 then @close(fd.u32()) end
+      h.assert_eq[I32](-1, fd)
+      h.assert_eq[I32](_ESRCH(), err)
+    end
+
+class \nodoc\ iso _TestChildPidfdRefusesThread is UnitTest
+  """
+  A freed pid can be taken by a thread of another process. pidfd_open fails
+  with EINVAL for a thread that isn't its process's leader, and
+  ponyint_child_pidfd_open returns -1 with errno ESRCH because the thread is
+  not a child of this process. One of the test process's own threads stands
+  in for that thread.
+  """
+  fun name(): String => "process/child-pidfd-refuses-thread"
+
+  fun apply(h: TestHelper) ? =>
+    ifdef linux then
+      let pid = @getpid()
+      let tasks: Array[String] val =
+        Directory(FilePath(FileAuth(h.env.root), "/proc/self/task"))?
+          .entries()?
+      var tid: I32 = 0
+      for t in tasks.values() do
+        let n = t.i32()?
+        if n != pid then tid = n; break end
+      end
+      if tid == 0 then
+        h.fail("the test process has no thread besides main")
+        return
+      end
+
+      // Control: pidfd_open refuses the thread with EINVAL.
+      let any = @ponyint_pidfd_open(tid)
+      let any_err = @pony_os_errno()
+      if any >= 0 then @close(any.u32()) end
+      h.assert_eq[I32](-1, any)
+      h.assert_eq[I32](_EINVAL(), any_err)
+
+      let fd = @ponyint_child_pidfd_open(tid)
+      let err = @pony_os_errno()
+      if fd >= 0 then @close(fd.u32()) end
+      h.assert_eq[I32](-1, fd)
+      h.assert_eq[I32](_ESRCH(), err)
+    end
+
+class \nodoc\ iso _TestChildPidfdOpensZombieChild is UnitTest
+  """
+  ponyint_child_pidfd_open returns a pidfd for a child that has exited but
+  that nothing has reaped yet, and leaves the child for the caller to reap.
+  Once the child is reaped, a signal through its pidfd fails with ESRCH, not
+  ENOSYS. The child stays a zombie only while SIGCHLD keeps its default
+  disposition.
+  """
+  fun name(): String => "process/child-pidfd-opens-zombie-child"
+
+  fun apply(h: TestHelper) =>
+    ifdef linux then
+      let pid = @ponyint_child_fork()
+      if pid == 0 then @_exit(0) end
+      if not h.assert_true(pid > 0, "fork failed") then return end
+
+      // Wait until the child is a zombie, without reaping it.
+      // P_PID is 1, WEXITED is 4 and WNOWAIT is 0x01000000.
+      let info = Array[U8].init(0, 128)
+      while @waitid(1, pid, info.cpointer(), 4 or 0x01000000) < 0 do
+        if @pony_os_errno() != _EINTR() then
+          h.fail("waitid failed")
+          var st: I32 = 0
+          @waitpid(pid, addressof st, 0)
+          return
+        end
+      end
+
+      let fd = @ponyint_child_pidfd_open(pid)
+      h.assert_true(fd >= 0, "no pidfd for the zombie child")
+
+      var status: I32 = 0
+      h.assert_eq[I32](pid, @waitpid(pid, addressof status, _WNOHANG()))
+
+      if fd >= 0 then
+        h.assert_eq[I32](-1, @ponyint_pidfd_send_signal(fd, 0))
+        h.assert_eq[I32](_ESRCH(), @pony_os_errno())
+        @close(fd.u32())
+      end
+    end
+
+class \nodoc\ iso _TestPidfdSignalRefusedIsNotBlocked is UnitTest
+  """
+  ponyint_pidfd_send_signal fails with ENOSYS only when pidfd_send_signal is
+  unavailable or blocked. A process that refuses the signal gives EPERM, so
+  the caller doesn't fall back to signaling by pid. An invalid signal to this
+  process gives EINVAL. Signal 0 to pid 1 checks permission without sending
+  anything. The test checks nothing more and logs a skip when
+  pidfd_send_signal is blocked, or when this process may signal pid 1, for
+  example as root or as the user that owns pid 1 in a container.
+  """
+  fun name(): String => "process/pidfd-signal-refused-is-not-blocked"
+
+  fun apply(h: TestHelper) =>
+    ifdef linux then
+      // Skip where pidfd_send_signal really is blocked: then even signal 0 to
+      // this process fails.
+      let self = @ponyint_pidfd_open(@getpid())
+      if not h.assert_true(self >= 0, "no pidfd for this process") then
+        return
+      end
+      let usable = @ponyint_pidfd_send_signal(self, 0) == 0
+      let bad = @ponyint_pidfd_send_signal(self, 1000)
+      let bad_err = @pony_os_errno()
+      @close(self.u32())
+      if not usable then
+        h.log("skipped: pidfd_send_signal is blocked")
+        return
+      end
+      h.assert_eq[I32](-1, bad)
+      h.assert_eq[I32](_EINVAL(), bad_err)
+
+      let fd = @ponyint_pidfd_open(1)
+      if not h.assert_true(fd >= 0, "no pidfd for pid 1") then return end
+      let r = @ponyint_pidfd_send_signal(fd, 0)
+      let err = @pony_os_errno()
+      @close(fd.u32())
+      if r < 0 then
+        h.assert_eq[I32](_EPERM(), err)
+      else
+        h.log("skipped: this process may signal pid 1")
+      end
+    end

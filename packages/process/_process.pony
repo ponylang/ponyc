@@ -3,6 +3,8 @@ use "files"
 use @pony_os_errno[I32]()
 use @ponyint_wnohang[I32]() if posix
 use @ponyint_pidfd_open[I32](pid: I32) if linux
+use @ponyint_child_pidfd_open[I32](pid: I32) if linux
+use @ponyint_pidfd_send_signal[I32](pidfd: I32, sig: U32) if linux
 use @ponyint_child_fd_limit[I32]()
 use @ponyint_child_close_fds[I32](err_fd: U32, fd_limit: I32)
 use @ponyint_child_dup_std_fds[I32](in_fd: U32, out_fd: U32, err_out_fd: U32,
@@ -63,7 +65,7 @@ primitive _EAGAIN
 primitive _EINVAL
   fun apply(): I32 => 22
 
-// Function not implemented (kernel too old for pidfd_open)
+// Function not implemented
 primitive _ENOSYS
   fun apply(): I32 =>
     ifdef linux then 38
@@ -232,15 +234,18 @@ class _ProcessPosix is _Process
         fd_limit)
     end
 
-    // Parent. Open the child's exit source. On Linux that is a pidfd; a
-    // failure here is defensive (the factory already probed pidfd support), so
-    // clean up the child we just forked rather than leaking it as a zombie.
+    // Parent. Open the child's exit source: a pidfd on Linux.
     ifdef linux then
-      let fd = @ponyint_pidfd_open(pid)
+      let fd = @ponyint_child_pidfd_open(pid)
       if fd < 0 then
-        // Force-kill and reap the child we forked but cannot monitor. SIGKILL,
-        // not SIGTERM: the child may have already exec'd into a program that
-        // ignores SIGTERM, and the reap below blocks. Retry on EINTR.
+        // ESRCH: the pid is no longer our child; the kernel reaped it (SIGCHLD
+        // ignored or SA_NOCLDWAIT). Nothing is left to signal or reap.
+        if @pony_os_errno() == _ESRCH() then error end
+        // Any other failure (e.g. out of file descriptors): force-kill and
+        // reap the child we cannot monitor. SIGKILL, not SIGTERM: an exec'd
+        // child can ignore SIGTERM, and the reap below blocks. If the kernel
+        // reaps the child after ponyint_child_pidfd_open returns, this kill
+        // reaches whatever process has taken the pid.
         @kill(pid, Sig.kill())
         var wstatus: I32 = 0
         while
@@ -318,22 +323,37 @@ class _ProcessPosix is _Process
   fun box kill() =>
     """
     Terminate the process with SIGTERM, or with SIGKILL if sending SIGTERM
-    fails.
-    Only ever called while the child is an unreaped zombie we own, so its pid
-    cannot have been recycled.
+    fails. On Linux the signal reaches only the process the pidfd was opened
+    for, which is the child unless another child of this process took its pid
+    first. If a seccomp profile blocks pidfd_send_signal, and on other
+    platforms, the signal goes to the pid, and reaches whatever process has
+    that pid if the kernel already reaped the child.
     """
     if pid > 0 then
       // Try a graceful termination
-      if @kill(pid, Sig.term()) < 0 then
+      if _signal(Sig.term()) < 0 then
         match @pony_os_errno()
         | _EINVAL() => None // Invalid argument, shouldn't happen but
                             // trying SIGKILL isn't likely to help.
         | _ESRCH() => None  // No such process, child has terminated
         else
           // Couldn't SIGTERM, as a last resort SIGKILL
-          @kill(pid, Sig.kill())
+          _signal(Sig.kill())
         end
       end
+    end
+
+  fun box _signal(sig: U32): I32 =>
+    ifdef linux then
+      let r = @ponyint_pidfd_send_signal(_exit_fd, sig)
+      // ENOSYS: pidfd_send_signal is unavailable or blocked.
+      if (r < 0) and (@pony_os_errno() == _ENOSYS()) then
+        @kill(pid, sig)
+      else
+        r
+      end
+    else
+      @kill(pid, sig)
     end
 
   fun ref arm_exit_event(owner: AsioEventNotify): AsioEventID =>

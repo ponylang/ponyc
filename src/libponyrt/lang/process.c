@@ -404,6 +404,75 @@ PONY_API int32_t ponyint_pidfd_open(int32_t pid) {
   return -1;
 #endif
 }
+
+// True unless pid is certainly not a child of this process. It must not reap:
+// _ProcessPosix.wait reaps the child later to read its exit status.
+static bool pid_is_child(int32_t pid)
+{
+  siginfo_t info;
+  memset(&info, 0, sizeof(info));
+  return (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0) ||
+    (errno != ECHILD);
+}
+
+// A pidfd for pid, or -1 with errno ESRCH if pid is not a child of this
+// process. If pid is a child and pidfd_open fails, returns -1 with pidfd_open's
+// errno, which can itself be ESRCH. Once the kernel has reaped a child (SIGCHLD
+// ignored or SA_NOCLDWAIT), another process or thread can take its pid. The
+// check runs even when pidfd_open fails, because a thread that takes the pid
+// makes pidfd_open fail with EINVAL, not ESRCH. The check passes for any child
+// of this process, including one created with CLONE_PARENT and an orphan
+// reparented to it as PID 1 or a child subreaper, and for a process it traces
+// with ptrace. If such a process takes the freed pid, this returns a pidfd for
+// that process. The pidfd is opened before the check, because a pidfd stays
+// tied to the process the pid named at the open. In the other order, the pid
+// could change hands between a passing check and the open.
+PONY_API int32_t ponyint_child_pidfd_open(int32_t pid) {
+  int32_t fd = ponyint_pidfd_open(pid);
+  int err = errno;
+
+  if(!pid_is_child(pid))
+  {
+    if(fd >= 0)
+      close(fd);
+
+    errno = ESRCH;
+    return -1;
+  }
+
+  errno = err;
+  return fd;
+}
+
+#if !defined(SYS_pidfd_send_signal) && defined(__NR_pidfd_send_signal)
+#  define SYS_pidfd_send_signal __NR_pidfd_send_signal
+#endif
+
+// Sends sig through pidfd. Fails with ENOSYS when pidfd_send_signal is
+// unavailable or blocked, for example by a seccomp profile that rejects it with
+// EPERM or another errno. A returned EPERM means the target refuses the signal.
+PONY_API int32_t ponyint_pidfd_send_signal(int32_t pidfd, uint32_t sig) {
+#ifdef SYS_pidfd_send_signal
+  if(syscall(SYS_pidfd_send_signal, pidfd, (int)sig, NULL, 0u) == 0)
+    return 0;
+
+  int err = errno;
+
+  // A seccomp filter rejects the call before the kernel looks at the fd, so
+  // the same call with no valid fd fails with EBADF only if the syscall runs.
+  if((syscall(SYS_pidfd_send_signal, -1, (int)sig, NULL, 0u) < 0) &&
+    (errno != EBADF))
+    err = ENOSYS;
+
+  errno = err;
+  return -1;
+#else
+  (void)pidfd;
+  (void)sig;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
 #endif
 
 #ifdef PLATFORM_IS_WINDOWS
