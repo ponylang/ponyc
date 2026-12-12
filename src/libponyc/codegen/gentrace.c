@@ -895,7 +895,19 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
     child != NULL;
     child = ast_sibling(child))
   {
-    trace_dynamic(c, ctx, object, child, orig, tuple, next_block);
+    if((tuple != NULL) && (ast_id(type) == TK_ISECTTYPE))
+    {
+      // The intersection is an element of the tuple pattern. A value of it
+      // has this member's type, so the pattern holds this member alone while
+      // the member is traced.
+      ast_t* member = ast_dup(child);
+      ast_swap(type, member);
+      trace_dynamic(c, ctx, object, member, orig, tuple, next_block);
+      ast_swap(member, type);
+      ast_free_unattached(member);
+    } else {
+      trace_dynamic(c, ctx, object, child, orig, tuple, next_block);
+    }
   }
 
   // No type matched. This may be a boxed primitive: trace it here. The value
