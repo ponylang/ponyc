@@ -26,7 +26,11 @@ interface ProcessNotify
     an exec/chdir failure the child reported as it started. These are followed
     by `dispose` once the child exits. `failed` is also called once, with a
     `WaitpidError`, if the child's exit status cannot be read; that is terminal
-    and replaces `dispose`.
+    and replaces `dispose`. On POSIX systems, one cause is that the kernel
+    reaped the child because SIGCHLD was ignored, or its action had
+    `SA_NOCLDWAIT` set. In that case, unread output
+    and an exec or chdir failure can also be lost; see
+    [Exit statuses and SIGCHLD](process--index.md#exit-statuses-and-sigchld).
     """
 
   fun ref expect(process: ProcessMonitor ref, qty: USize): USize =>

@@ -118,11 +118,78 @@ If a running program needs to be canceled and the
 and clean up all resources.
 
 Once the child process exits, its exit status is retrieved and
-[ProcessNotify.dispose](process-ProcessNotify.md#dispose) is called.
+[ProcessNotify.dispose](process-ProcessNotify.md#dispose) is called. If the
+exit status can't be retrieved,
+[ProcessNotify.failed](process-ProcessNotify.md#failed) is called with a
+[WaitpidError](process-WaitpidError.md) instead; see
+[Exit statuses and SIGCHLD](#exit-statuses-and-sigchld) below.
 
 The process exit status can be either an instance of
 [Exited](process-Exited.md) containing the process exit code in case the
 program exited on its own, or (only on posix systems like linux, osx or bsd) an
 instance of [Signaled](process-Signaled.md) containing the signal number that
 terminated the process.
+
+## Exit statuses and SIGCHLD
+
+On POSIX systems, the kernel can reap a child itself, before the
+`ProcessMonitor` reads the child's exit status. The kernel does this if
+SIGCHLD is ignored, or its action has the `SA_NOCLDWAIT` flag set, when the
+child exits. On macOS, a SIGCHLD that your program inherited as ignored when
+it started is an exception: it stays ignored, but the kernel does not reap
+children because of it.
+
+When the kernel reaps the child, the `ProcessMonitor` can't read the child's
+exit status. It calls [ProcessNotify.failed](process-ProcessNotify.md#failed)
+with a [WaitpidError](process-WaitpidError.md) in place of
+[ProcessNotify.dispose](process-ProcessNotify.md#dispose). Output that the
+child wrote and the `ProcessMonitor` had not yet read can be lost. An exec or
+chdir failure that the child reported as it started can also be lost.
+
+On Linux, the kernel can also reap the child before `StartProcess` opens the
+handle it uses to monitor the child. `StartProcess` then returns a
+`ProcessError` with [ForkError](process-ForkError.md) in place of a
+`ProcessMonitor`, although the child ran.
+
+SIGCHLD can end up ignored, or with `SA_NOCLDWAIT` set, in three ways:
+
+* Your program, or C code that it calls, ignores SIGCHLD or sets
+  `SA_NOCLDWAIT`.
+* On Linux, your program starts with SIGCHLD ignored because the program that
+  started it ignored SIGCHLD. FreeBSD, OpenBSD and DragonFly set SIGCHLD back
+  to its default when a program starts, so this can't happen there.
+* Your program disposes of its last SIGCHLD `SignalHandler`, which puts back
+  the disposition from before the first subscription. If your program started
+  with SIGCHLD ignored, SIGCHLD is ignored again. On macOS, this ignored
+  disposition makes the kernel reap children, although the inherited one did
+  not.
+
+If a program that ignores SIGCHLD can start your program, set SIGCHLD back to
+its default (`SIG_DFL`) at the start of your program. This is safe when
+SIGCHLD is already at its default. Do it before you subscribe a
+`SignalHandler` to SIGCHLD, so that disposing of the handler later puts back
+the default. If you do it after a `SignalHandler` subscribes to SIGCHLD, it
+replaces the runtime's handler, and that `SignalHandler` stops getting
+SIGCHLD. As a result of the change, children that you start also get the
+default disposition for SIGCHLD.
+
+```pony
+use "signals"
+
+use @signal[Pointer[None]](sig: I32, handler: Pointer[None])
+
+actor Main
+  new create(env: Env) =>
+    // SIG_DFL is the null handler.
+    ifdef posix then
+      @signal(Sig.chld().i32(), Pointer[None])
+    end
+    // Start processes and subscribe SignalHandlers after this.
+```
+
+Setting the default at startup does not help if your program, or C code that
+it calls, later ignores SIGCHLD or sets `SA_NOCLDWAIT`: exit statuses are lost
+while that setting is in place. The SIGCHLD disposition applies to the whole
+program, so a library that starts processes needs its documentation to tell
+the authors of the program that uses it to make this change.
 """

@@ -81,6 +81,10 @@ primitive ForkError
   """
   The child process could not be created (`fork` on posix, `CreateProcess` on
   Windows). Returned by `StartProcess`.
+
+  On Linux, `StartProcess` also returns it when the kernel reaped the child
+  before `StartProcess` could monitor it. In that case the child ran. See
+  [Exit statuses and SIGCHLD](process--index.md#exit-statuses-and-sigchld).
   """
   fun string(): String => "ForkError"
 
@@ -88,6 +92,13 @@ primitive WaitpidError
   """
   The child's exit status could not be read. Arrives through
   `ProcessNotify.failed` as a terminal error in place of `dispose`.
+
+  On POSIX systems, one cause is that the kernel reaped the child because
+  SIGCHLD was ignored, or its action had the `SA_NOCLDWAIT` flag set, when the
+  child exited. See
+  [Exit statuses and SIGCHLD](process--index.md#exit-statuses-and-sigchld) for
+  the output and exec or chdir failures that can also be lost, and for how to
+  keep exit statuses.
   """
   fun string(): String => "WaitpidError"
 
