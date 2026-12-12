@@ -3491,15 +3491,15 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ok;
 }
 
-// Whether every capability an arrow can have meets a constraint's
-// capability, as check_constraints in reify.c checks a concrete type
-// argument: within the constraint, or a subcap of it. Passing the arrow's
-// upper bound doesn't show that each capability it can have passes.
+// Whether every capability an arrow can have is in a constraint's
+// capability. The arrow's upper bound can pass when one of those doesn't,
+// and the left side varies even when the right side's capability is
+// concrete: K->String trn with K #read is String trn, String val or
+// String box.
 static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
   token_id super_eph)
 {
-  if((super_cap == TK_CAP_ANY) ||
-    !type_cap_depends_on_typeparam(ast_childidx(arrow, 1)))
+  if(super_cap == TK_CAP_ANY)
     return true;
 
   token_id caps[CAP_SPLIT_MAX];
@@ -3511,8 +3511,7 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
 
   for(int i = 0; i < count; i++)
   {
-    if(!is_cap_sub_cap_constraint(caps[i], ephs[i], super_cap, super_eph) &&
-      !is_cap_sub_cap(caps[i], ephs[i], super_cap, super_eph))
+    if(!is_cap_sub_cap_constraint(caps[i], ephs[i], super_cap, super_eph))
       return false;
   }
 

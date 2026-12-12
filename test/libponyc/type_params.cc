@@ -1792,3 +1792,141 @@ TEST_F(TypeParamsTest, InferenceKeepsIsoForEphemeralIsoArgumentInSendConstraint)
 
   TEST_COMPILE(src);
 }
+
+// A viewpoint type argument has to give the constraint's exact capability
+// for every capability its left side can have. See ponylang/ponyc#7573.
+
+TEST_F(TypeParamsTest, ViewpointTypeArgDoesNotSatisfyBoxConstraint)
+{
+  // K->String trn is String trn when K is ref.
+  const char* src =
+    "class Holder[A: String box]\n"
+    "primitive Mk[K: Any #read]\n"
+    "  fun make(): Holder[K->String trn] => Holder[K->String trn]";
+
+  // Both the result type and the constructor call are rejected.
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeParamsTest, ViewpointTypeArgDoesNotSatisfyTagConstraint)
+{
+  // K->String iso is String iso when K is ref.
+  const char* src =
+    "class Holder[A: String tag]\n"
+    "primitive Mk[K: Any #read]\n"
+    "  fun make(): Holder[K->String iso] => Holder[K->String iso]";
+
+  // Both the result type and the constructor call are rejected.
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeParamsTest, ViewpointTypeArgSatisfiesValConstraint)
+{
+  // K->String val is String val for every capability K can have.
+  const char* src =
+    "class Holder[A: String val]\n"
+    "primitive Mk[K: Any #read]\n"
+    "  fun make(): Holder[K->String val] => Holder[K->String val]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredViewpointWidensToBoxConstraint)
+{
+  // _s is this->String ref, which every receiver can pass as String box.
+  const char* src =
+    "class C\n"
+    "  let _s: String ref = String\n"
+    "  fun box f(): USize => take_box(_s)\n"
+    "  fun box take_box[A: String box](s: A): USize => 0";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, ThisViewpointTypeArgDoesNotSatisfyBoxConstraint)
+{
+  // this->String ref is String ref when this is ref.
+  const char* src =
+    "class Holder[A: String box]\n"
+    "class C\n"
+    "  fun box f(): Holder[this->String ref] => Holder[this->String ref]";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeParamsTest, ViewpointTypeArgSatisfiesReadConstraint)
+{
+  // K->String ref is String ref, val or box, each in #read.
+  const char* src =
+    "class Holder[A: String #read]\n"
+    "primitive Mk[K: Any #read]\n"
+    "  fun make(): Holder[K->String ref] => Holder[K->String ref]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, ViewpointTypeArgTrnDoesNotSatisfyReadConstraint)
+{
+  // K->String trn is String trn when K is ref, and trn isn't in #read.
+  const char* src =
+    "class Holder[A: String #read]\n"
+    "primitive Mk[K: Any #read]\n"
+    "  fun make(): Holder[K->String trn] => Holder[K->String trn]";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeParamsTest, InferredViewpointResultIsWidened)
+{
+  // id(_s) infers A = String box, not this->String ref, so it returns a
+  // String box.
+  const char* src =
+    "class C\n"
+    "  let _s: String ref = String\n"
+    "  fun box f(): this->String ref => id(_s)\n"
+    "  fun box id[A: String box](s: A): A => s";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, InferredOptionalViewpointWidensToUnionConstraint)
+{
+  // (this->String ref | None) widens its viewpoint to String box and keeps
+  // None val.
+  const char* src =
+    "class C\n"
+    "  var _s: (String ref | None) = None\n"
+    "  fun box f(): USize => take(_s)\n"
+    "  fun box take[A: (String box | None)](a: A): USize => 0";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredTypeParamViewpointWidensToBoxConstraint)
+{
+  // _a is this->A, whose right side is a type parameter.
+  const char* src =
+    "class C[A: Any ref]\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = a\n"
+    "  fun box f(): USize => take_box(_a)\n"
+    "  fun box take_box[B: Any box](b: B): USize => 0";
+
+  TEST_COMPILE(src);
+}

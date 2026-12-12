@@ -110,14 +110,6 @@ ast_t* typeparam_resolve(ast_t* ref, ast_t* scope, strtable_t* strtab);
 bool type_has_typeparamref(ast_t* type);
 
 /**
- * Whether the capability of a value of `type` depends on a type parameter:
- * `type` is a type parameter, or a union, intersection, tuple, arrow or type
- * alias with one in a position that gives the capability. A nominal type's
- * type arguments don't give its capability.
- */
-bool type_cap_depends_on_typeparam(ast_t* type);
-
-/**
  * If the upper bounds of a typeparamref is a subtype of a type T, then every
  * possible binding of the typeparamref is a subtype of T.
  */

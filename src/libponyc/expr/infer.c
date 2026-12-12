@@ -9,6 +9,7 @@
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -1109,6 +1110,11 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
       return result;
     }
 
+    case TK_ARROW:
+      // L->R is R with a capability that L changes, so R with `cap` is the
+      // arrow with `cap`.
+      return widen_cap_to(ast_childidx(type, 1), cap, pos);
+
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
@@ -1125,6 +1131,47 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
   }
 
   return NULL;
+}
+
+// `type` with each viewpoint in it replaced by the viewpoint's upper bound,
+// or NULL if it has no viewpoint or a viewpoint has no upper bound. The
+// rest of the type keeps its capabilities, so an optional field read as
+// (this->String ref | None) becomes (String box | None).
+static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      *changed = true;
+      return viewpoint_upper(type, opt);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* result = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* r_child = viewpoints_to_upper(child, changed, opt);
+
+        if(r_child == NULL)
+        {
+          ast_free_unattached(result);
+          return NULL;
+        }
+
+        ast_append(result, r_child);
+      }
+
+      return result;
+    }
+
+    default: {}
+  }
+
+  return ast_dup(type);
 }
 
 // Whether `typearg`, as the type argument after the decided `typeargs`,
@@ -1166,6 +1213,29 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
   if(open ||
     widened_meets_constraint(typeparam, type, typeparams, typeargs, opt))
     return NULL;
+
+  // First try each viewpoint at its upper bound, which keeps the
+  // capabilities of the type's other members.
+  bool changed = false;
+  ast_t* upper = viewpoints_to_upper(type, &changed, opt);
+
+  if(upper != NULL)
+  {
+    if(changed)
+    {
+      ast_t* wp = consume_type(upper, TK_NONE, false, NULL, opt);
+      bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
+        widened_meets_constraint(typeparam, upper, typeparams, typeargs, opt);
+
+      if(wp != NULL)
+        ast_free_unattached(wp);
+
+      if(fit)
+        return upper;
+    }
+
+    ast_free_unattached(upper);
+  }
 
   static const token_id caps[] =
     {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
