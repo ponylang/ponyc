@@ -141,4 +141,31 @@ TEST(OptionsTest, EmptyArgumentAfterLongOptionIsItsValue)
 
   ASSERT_EQ(OPT_OUT, ponyint_opt_next(&s));
   EXPECT_STREQ("", s.arg_val);
+  EXPECT_EQ(-1, ponyint_opt_next(&s));
+  EXPECT_EQ(1, a.argc);
+}
+
+TEST(OptionsTest, EmptyArgumentIsRemovedWithItsOption)
+{
+  Argv a({"prog", "--out", "", "x"});
+  opt_state_t s;
+  ponyint_opt_init(args, &s, &a.argc, a.argv.data());
+
+  ASSERT_EQ(OPT_OUT, ponyint_opt_next(&s));
+  EXPECT_STREQ("", s.arg_val);
+  EXPECT_EQ(-1, ponyint_opt_next(&s));
+  ASSERT_EQ(2, a.argc);
+  EXPECT_STREQ("x", a.argv[1]);
+}
+
+TEST(OptionsTest, EmptyArgumentAfterOptionalValueOptionIsItsValue)
+{
+  Argv a({"prog", "--maybe", ""});
+  opt_state_t s;
+  ponyint_opt_init(args, &s, &a.argc, a.argv.data());
+
+  ASSERT_EQ(OPT_MAYBE, ponyint_opt_next(&s));
+  EXPECT_STREQ("", s.arg_val);
+  EXPECT_EQ(-1, ponyint_opt_next(&s));
+  EXPECT_EQ(1, a.argc);
 }

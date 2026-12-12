@@ -140,10 +140,7 @@ static void parse_long_opt_arg(opt_state_t* s)
   {
     s->arg_val = s->argv[s->idx + 1];
     s->opt_start += strlen(s->opt_start);
-
-    // Only remove if there actually was an argument
-    if(s->argv[s->idx + 1][0])
-      s->remove++;
+    s->remove++;
   }
 }
 
