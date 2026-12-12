@@ -4459,3 +4459,7 @@ These programs now compile when the recursion goes through one `Array` and rotat
 
 On Windows, `--ponypin` pinned only the first scheduler thread, and `--ponypinasio`, `--ponypinpinnedactorthread` and `--ponypintracingthread` pinned nothing. Each pinned thread now stays on the processor the runtime assigns to it. As on Linux, pinned scheduler threads go to separate physical cores before any core gets a second thread, up to the number of cores the process can use. On machines with more than 64 logical processors, pinned threads can be placed in any processor group.
 
+## Fix an empty option value being left in the program's arguments
+
+A runtime or ponyc long option given an empty value as a separate argument, such as `--ponytracingoutput ""`, took the empty value but also left `""` in the arguments. A Pony program saw an extra empty argument in `env.args`, and ponyc treated it as an extra package path. Now the empty value is removed with its option, as it already was with `--ponytracingoutput=`.
+
