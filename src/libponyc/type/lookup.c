@@ -710,6 +710,21 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
           "can't lookup an _init function on a primitive");
 
       return NULL;
+    } else if((name == stringtab(opt->strtab, "_init")) &&
+      (ast_id(def) == TK_TRAIT) && (ast_id(find) == TK_FUN) &&
+      ((ast_id(ast_child(find)) == TK_BOX) ||
+        (ast_id(ast_child(find)) == TK_VAL)) &&
+      (ast_id(ast_childidx(find, 2)) == TK_NONE) &&
+      (ast_childcount(ast_childidx(find, 3)) == 0)) {
+      // A primitive can provide this _init as its own, and only the runtime
+      // calls that. verify_primitive_init requires a primitive's _init to be
+      // a box function with no type parameters or parameters, and a box
+      // function also provides a val one.
+      if(errors)
+        ast_error(opt->check.errors, from,
+          "can't lookup an _init function that a primitive can provide");
+
+      return NULL;
     }
   }
 

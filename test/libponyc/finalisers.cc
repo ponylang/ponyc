@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <string>
 #include <platform.h>
 
 #include "util.h"
@@ -180,6 +181,192 @@ TEST_F(FinalisersTest, CannotLookupPrimitiveInit)
     "    None";
 
   TEST_ERRORS_1(src, "can't lookup an _init function on a primitive");
+}
+
+// A primitive provides HasInit's _init as its own, so each test that uses
+// this source would call P's _init, which only the runtime calls.
+static const char* init_trait_src =
+  "trait HasInit\n"
+  "  fun _init() => None\n"
+  "primitive P is HasInit\n"
+  "  fun _init() => None\n";
+
+TEST_F(FinalisersTest, CannotLookupInitThroughTrait)
+{
+  std::string src = std::string(init_trait_src) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: HasInit val = P\n"
+    "    h._init()";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CannotLookupInitThroughTypeParameter)
+{
+  std::string src = std::string(init_trait_src) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    f[P](P)\n"
+    "  fun f[T: HasInit val](t: T) =>\n"
+    "    t._init()";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CannotPartiallyApplyInitThroughTrait)
+{
+  std::string src = std::string(init_trait_src) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: HasInit val = P\n"
+    "    h~_init()";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CannotLookupInitThroughIntersection)
+{
+  // An intersection looks up each member without reporting errors, so the
+  // error is the generic one.
+  std::string src = std::string(init_trait_src) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: (P & HasInit val) = P\n"
+    "    h._init()";
+
+  TEST_ERRORS_1(src.c_str(), "couldn't find '_init'");
+}
+
+TEST_F(FinalisersTest, CannotLookupValInitThroughTrait)
+{
+  const char* src =
+    "trait HasInit\n"
+    "  fun val _init() => None\n"
+    "primitive P is HasInit\n"
+    "  fun _init() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: HasInit val = P\n"
+    "    h._init()";
+
+  TEST_ERRORS_1(src,
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CannotLookupPartialInitThroughTrait)
+{
+  const char* src =
+    "trait HasInit\n"
+    "  fun _init() ?\n"
+    "primitive P is HasInit\n"
+    "  fun _init() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: HasInit val = P\n"
+    "    try h._init()? end";
+
+  TEST_ERRORS_1(src,
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CannotLookupInitFromTraitDefault)
+{
+  // P inherits trigger, which calls P's _init.
+  const char* src =
+    "trait HasInit\n"
+    "  fun _init() => None\n"
+    "  fun trigger() => _init()\n"
+    "primitive P is HasInit\n"
+    "  fun _init() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.trigger()";
+
+  TEST_ERRORS_1(src,
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CanLookupRefInitThroughTrait)
+{
+  // A primitive is always val, so a ref receiver is never a primitive.
+  const char* src =
+    "trait T\n"
+    "  fun ref _init() => None\n"
+    "class C is T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T ref = C\n"
+    "    t._init()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, CannotLookupInitThroughUnion)
+{
+  const char* src =
+    "trait HasInit\n"
+    "  fun _init() => None\n"
+    "primitive P is HasInit\n"
+    "  fun _init() => None\n"
+    "class C is HasInit\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: (HasInit val | C val) = P\n"
+    "    h._init()";
+
+  TEST_ERRORS_1(src,
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CannotLookupInheritedInitThroughTrait)
+{
+  // P inherits HasInit's _init, so the runtime calls that body at startup.
+  const char* src =
+    "trait HasInit\n"
+    "  fun _init() => None\n"
+    "primitive P is HasInit\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: HasInit val = P\n"
+    "    h._init()";
+
+  TEST_ERRORS_1(src,
+    "can't lookup an _init function that a primitive can provide");
+}
+
+TEST_F(FinalisersTest, CanLookupTraitInitWithTypeParameters)
+{
+  // No primitive can provide an _init that takes type parameters.
+  const char* src =
+    "trait T\n"
+    "  fun _init[A: Any val]() => None\n"
+    "class C is T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = C\n"
+    "    t._init[U8]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, CanLookupTraitInitThatTakesParameters)
+{
+  // No primitive can provide an _init that takes a parameter, so this one is
+  // an ordinary private method.
+  const char* src =
+    "trait T\n"
+    "  fun _init(x: U8) => None\n"
+    "class C is T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = C\n"
+    "    t._init(1)";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(FinalisersTest, FinalCannotCallSpecializationThatSends)
