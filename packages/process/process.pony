@@ -147,10 +147,22 @@ with a [WaitpidError](process-WaitpidError.md) in place of
 child wrote and the `ProcessMonitor` had not yet read can be lost. An exec or
 chdir failure that the child reported as it started can also be lost.
 
-On Linux, the kernel can also reap the child before `StartProcess` opens the
-handle it uses to monitor the child. `StartProcess` then returns a
-`ProcessError` with [ForkError](process-ForkError.md) in place of a
+On Linux, the kernel can also reap the child before `StartProcess` finishes
+setting up the handle it uses to monitor the child. `StartProcess` then
+returns a `ProcessError` with [ForkError](process-ForkError.md) in place of a
 `ProcessMonitor`, although the child ran.
+
+Once the kernel reaps the child, another process can take the child's pid. On
+Linux, `ProcessMonitor.dispose` signals the child through a handle that refers
+only to the child, so its SIGTERM doesn't reach that other process. It can
+still reach another process if a seccomp profile blocks signaling through the
+handle, or if another child of your program takes the pid before
+`StartProcess` sets up the handle. That includes an orphan that the kernel
+gives to your program when it runs as PID 1 or as a child subreaper. If
+`StartProcess` runs out of file descriptors as the child exits, its SIGKILL
+can reach the process that took the pid. On macOS and the BSDs, `dispose`
+signals the child by pid, so its SIGTERM can reach whatever process took the
+pid.
 
 SIGCHLD can end up ignored, or with `SA_NOCLDWAIT` set, in three ways:
 

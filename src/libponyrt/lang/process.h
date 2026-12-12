@@ -34,6 +34,10 @@ PONY_API int32_t ponyint_child_dup_std_fds(uint32_t in_fd, uint32_t out_fd,
 
 PONY_API int32_t ponyint_pidfd_open(int32_t pid);
 
+PONY_API int32_t ponyint_child_pidfd_open(int32_t pid);
+
+PONY_API int32_t ponyint_pidfd_send_signal(int32_t pidfd, uint32_t sig);
+
 #endif
 
 #endif
