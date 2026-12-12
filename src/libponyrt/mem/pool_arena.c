@@ -2375,9 +2375,11 @@ void ponyint_pool_thread_cleanup()
   chains_flush_all();
   inbox_drain();
 
-  // A thread keeps its current slab for each class even when it empties.
-  // Nothing allocates from it after cleanup, so an empty one goes now,
-  // before the sweep below decommits the pages it leaves dirty.
+  // A thread keeps its current slab for each class even when the slab
+  // empties, and an arena that holds one never counts as empty. An empty
+  // current slab is released now, before the sweep below decommits the
+  // pages its release leaves dirty. A later allocation on this thread
+  // reserves a new slab.
   for(size_t i = 0; i < POOL_COUNT; i++)
   {
     arena_unit_t* rec = this_thread.class_slab[i];
@@ -2395,12 +2397,12 @@ void ponyint_pool_thread_cleanup()
   // dying thread.
   large_retain_purge();
 
-  // Every empty arena gives its slot back, the kept reserve included. No
-  // other thread can claim a slot this thread holds, so an empty arena kept
-  // past exit stays reserved address space for the life of the process. An
-  // empty arena holds nothing live: an object of this thread's that another
-  // thread still holds, caches or chains counts as live. An arena that still
-  // holds objects stays, and so does its region's mapping.
+  // Cleanup releases the arena slot of every empty arena, the kept reserve
+  // included. No other thread can claim an arena slot this thread holds,
+  // so an empty arena kept past exit is address space that no thread can
+  // use again. An empty arena holds nothing live: an object of this
+  // thread's that another thread still holds, has in its cache or has on a
+  // chain counts as live. An arena that still holds objects keeps its slot.
   arena_t* arena = this_thread.arenas;
 
   while(arena != NULL)

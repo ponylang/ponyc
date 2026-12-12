@@ -1716,23 +1716,28 @@ TEST(PoolArena, CrossThreadManyOwners)
     owner_threads[t].join();
 }
 
-// A thread that exits gives back the arenas it emptied, so the next
-// thread to need an arena claims the same slot instead of reserving new
-// address space. Each thread here claims one arena, frees its one object
-// and cleans up. Releasing that slot restores every region's slot map, and
-// no other thread claims an arena in between, so each later thread walks
-// the same regions and carves the first thread's slot again.
+// Cleanup releases the arenas a thread emptied, so the next thread that
+// needs arenas claims the same arena slots instead of new ones. Each
+// thread here allocates and frees one object of every size class, which
+// leaves a current slab in each small class and can leave retained empty
+// arenas behind the large ones, then cleans up. Cleanup frees every slot
+// the thread claimed, and no other thread claims an arena in between, so
+// each later thread's walk over the regions finds the same free slots.
 TEST(PoolArena, ThreadCleanupReleasesEmptyArenas)
 {
   static const int threads = 4;
-  uintptr_t bases[threads];
+  std::set<uintptr_t> bases[threads];
 
   for(int t = 0; t < threads; t++)
   {
     std::thread([&bases, t]{
-      void* p = ponyint_pool_alloc(0);
-      bases[t] = arena_base_of(p);
-      ponyint_pool_free(0, p);
+      for(size_t i = 0; i < POOL_COUNT; i++)
+      {
+        void* p = ponyint_pool_alloc(i);
+        bases[t].insert(arena_base_of(p));
+        ponyint_pool_free(i, p);
+      }
+
       ponyint_pool_thread_cleanup();
     }).join();
   }
@@ -1927,6 +1932,7 @@ TEST(PoolArena, FreeOnlyThreadTakesNoSlot)
   std::thread([]{
     void* q = ponyint_pool_alloc(0);
     ponyint_pool_free(0, q);
+    ponyint_pool_thread_cleanup();
   }).join();
 
   ASSERT_EQ(ponyint_pool_arena_owner_slots_for_test(), before + 1);
@@ -2328,6 +2334,8 @@ TEST(PoolArena, ForeignFreeCachedAndReServed)
 
     while(stage.load() != 2)
       std::this_thread::yield();
+
+    ponyint_pool_thread_cleanup();
   });
 
   while(stage.load() != 1)
@@ -2375,6 +2383,7 @@ TEST(PoolArena, ReturnIdleDeliversForeignCache)
     // address.
     again = (char*)ponyint_pool_alloc(0);
     ponyint_pool_free(0, again);
+    ponyint_pool_thread_cleanup();
     stage.store(3);
   });
 
@@ -2405,15 +2414,35 @@ TEST(PoolArena, ReturnIdleDeliversForeignCache)
 
 // A slot outlives its thread: a foreign free of an exited owner's
 // object pushes to an inbox nothing will ever drain, and that must be
-// safe — the segment holding it is never freed or moved. The freeing
-// thread takes no slot, and the allocator keeps serving.
+// safe — the segment holding it is never freed or moved. The owner cleans
+// up while the object is still live, so its arena keeps its slot: the
+// object's memory stays intact, and a later thread claims a different
+// arena. The freeing thread takes no slot, and the allocator keeps
+// serving.
 TEST(PoolArena, FreeToExitedOwner)
 {
   char* obj = NULL;
 
   std::thread([&]{
     obj = (char*)ponyint_pool_alloc(0);
+    memset(obj, 0x5a, 32);
+    ponyint_pool_thread_cleanup();
   }).join();
+
+  ASSERT_EQ(ponyint_pool_base(obj), (void*)obj);
+  ASSERT_EQ((uint8_t)obj[0], (uint8_t)0x5a);
+  ASSERT_EQ((uint8_t)obj[31], (uint8_t)0x5a);
+
+  uintptr_t other = 0;
+
+  std::thread([&]{
+    void* q = ponyint_pool_alloc(0);
+    other = arena_base_of(q);
+    ponyint_pool_free(0, q);
+    ponyint_pool_thread_cleanup();
+  }).join();
+
+  ASSERT_NE(other, arena_base_of(obj));
 
   uint32_t before = ponyint_pool_arena_owner_slots_for_test();
 
@@ -3493,6 +3522,7 @@ TEST(PoolArena, CrossThreadRetainLedger)
     ponyint_pool_free(0, pin);
     ponyint_pool_return_idle();
     owner_held_after_idle = ponyint_pool_arena_large_retain_held_for_test();
+    ponyint_pool_thread_cleanup();
     stage.store(3);
   });
 
@@ -3730,9 +3760,12 @@ TEST(PoolArena, RegionCarveRace)
       while(!checked.load())
         std::this_thread::yield();
 
-      // Freed by their owner: the arenas empty and release locally.
+      // Freed by their owner: the arenas empty, and cleanup releases any
+      // the owner kept.
       for(char* p : blocks[t])
         ponyint_pool_free_size(big, p);
+
+      ponyint_pool_thread_cleanup();
     });
   }
 
