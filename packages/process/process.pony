@@ -25,13 +25,9 @@ your program started with ignored stays ignored in the child.
 
 There are two exceptions. When the runtime tracing flight recorder is on, the
 child gets SIG_DFL for each signal the flight recorder handles, even if your
-program started with it ignored. A child started at the same moment your
-program changes its `SignalHandler`s for a signal can get the wrong
-disposition for that signal. On Linux, a child started during your program's
-first subscription to a signal can get SIG_DFL, or the disposition from
-before an earlier subscription, in place of the right one. On macOS and the
-BSDs, a child started during the first subscription or the disposal of the
-last one can keep the runtime's ignore.
+program started with it ignored. A child started during your program's first
+subscription to a signal can get SIG_DFL for that signal, or the disposition
+from before an earlier subscription, in place of the right one.
 
 ## Example program
 

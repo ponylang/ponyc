@@ -5,9 +5,17 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <set>
 #include <thread>
 #include <vector>
+
+#if !defined(PLATFORM_IS_WINDOWS)
+#include <pthread.h>
+#include <signal.h>
+#endif
 
 /** Two identical readings mean no time elapsed, at every width.
  *
@@ -111,6 +119,70 @@ TEST(CpuSleepTest, SleepsAtLeastTheRequest)
 
   ASSERT_GE(ponyint_cpu_tick_diff(before, after), floor_ticks);
 }
+
+#if !defined(PLATFORM_IS_WINDOWS)
+namespace
+{
+std::atomic<bool> sleep_signal_handled{false};
+
+void note_sleep_signal(int sig)
+{
+  (void)sig;
+  sleep_signal_handled.store(true);
+}
+
+void require_sleep(bool condition, const char* message)
+{
+  if(!condition)
+  {
+    std::fprintf(stderr, "%s\n", message);
+    std::_Exit(1);
+  }
+}
+}
+
+// A caught signal doesn't cut the sleep short. The signal is SIGUSR2, which
+// must stay on the pass lists in .ci-scripts/test-debugger.sh; it's caught
+// only in the death test's child.
+TEST(CpuSleepTest, AnInterruptedSleepSleepsOutTheRest)
+{
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  ASSERT_EXIT(([] {
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = note_sleep_signal;
+    action.sa_flags = SA_RESTART;
+    sigemptyset(&action.sa_mask);
+    require_sleep(sigaction(SIGUSR2, &action, nullptr) == 0,
+      "could not install the signal handler");
+
+    std::atomic<bool> done{false};
+    uint64_t slept_ms = 0;
+
+    std::thread sleeper([&done, &slept_ms] {
+      auto start = std::chrono::steady_clock::now();
+      ponyint_cpu_sleep_ns(UINT64_C(200000000));
+      slept_ms = (uint64_t)std::chrono::duration_cast<
+        std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
+        .count();
+      done.store(true);
+    });
+
+    while(!done.load())
+    {
+      pthread_kill(sleeper.native_handle(), SIGUSR2);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    sleeper.join();
+
+    require_sleep(sleep_signal_handled.load(),
+      "the signal never reached the sleeper");
+    require_sleep(slept_ms >= 200, "an interrupted sleep returned early");
+    std::_Exit(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+#endif
 
 namespace
 {

@@ -515,12 +515,11 @@ class \nodoc\ iso _TestDisposeRestoresDefaultDisposition is UnitTest
   disposed, the signal takes the OS-default disposition again — observed by
   reading the disposition back rather than delivering the signal, which
   would kill the process for SIGTERM. If the last-subscriber teardown
-  regresses, the probe sees the runtime's handler (epoll and Windows) or
-  SIG_IGN (kqueue) instead of SIG_DFL. If SIGTERM registration itself
-  broke, this test passes vacuously; registration and delivery are pinned
-  by the other tests in this module. It shares SIGTERM with the
-  subscriber-limit test — see the note at the top of this file on why the
-  SIGTERM tests clean up fully before finishing.
+  regresses, the probe sees the runtime's handler instead of SIG_DFL. If
+  SIGTERM registration itself broke, this test passes vacuously; registration
+  and delivery are pinned by the other tests in this module. It shares SIGTERM
+  with the subscriber-limit test — see the note at the top of this file on why
+  the SIGTERM tests clean up fully before finishing.
   """
 
   fun name(): String => "signals/dispose restores default disposition"

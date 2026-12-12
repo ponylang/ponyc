@@ -11,9 +11,9 @@ use @pony_exitcode[None](code: I32)
 // can probe the disposition: signal() returns the previous handler, and
 // SIG_DFL is the null pointer on every supported platform. Exit code 42 is
 // set only when the probe sees SIG_DFL — if the sweep regresses, the
-// runtime's handler (epoll/Windows) or SIG_IGN (kqueue) is still installed,
-// the probe returns non-null, and the program exits 0. If SIGTERM
-// registration itself broke, this test would pass vacuously.
+// runtime's handler is still installed, the probe returns non-null, and the
+// program exits 0. If SIGTERM registration itself broke, this test would pass
+// vacuously.
 
 class _NoOpNotify is SignalNotify
   new iso create() =>

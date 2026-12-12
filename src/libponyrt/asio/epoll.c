@@ -36,7 +36,9 @@
 // Signal registration protocol — the same shape lives in epoll.c, kqueue.c,
 // and sock_notify.c. They compile platform-exclusively, so a concurrency fix
 // made to one backend and not the others is invisible on every other platform;
-// keep them in step.
+// keep them in step. epoll.c and kqueue.c also share the forked child's reset
+// rule in ponyint_asio_backend_child_reset_signals: restore saved_action where
+// the runtime's handler is installed.
 // `registered` is a tri-state: 0 = no OS registration,
 // -1 = a thread is mid-install or the ASIO thread is mid-teardown,
 // 1 = registered. Subscribe (any scheduler thread) loops: wait for 1
