@@ -256,6 +256,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix thread pinning on Windows ([PR #7560](https://github.com/ponylang/ponyc/pull/7560))
 - Fix an empty option value being left in the program's arguments ([PR #7563](https://github.com/ponylang/ponyc/pull/7563))
 - Fix programs restricted to later hyperthreads getting too few schedulers ([PR #7562](https://github.com/ponylang/ponyc/pull/7562))
+- Fix calling a primitive's `_init` through a trait ([PR #7566](https://github.com/ponylang/ponyc/pull/7566))
 
 ### Added
 
@@ -315,6 +316,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Combine a bare `!` or `^` on a type alias with the modifier in its body ([PR #7498](https://github.com/ponylang/ponyc/pull/7498))
 - Stop StartProcess children from inheriting the runtime's signal handling ([PR #7463](https://github.com/ponylang/ponyc/pull/7463))
 - Fix subtype checks that rejected recursive intersections ([PR #7552](https://github.com/ponylang/ponyc/pull/7552))
+- Fix calling a primitive's `_init` through a trait ([PR #7566](https://github.com/ponylang/ponyc/pull/7566))
 
 ## [0.78.2] - 2026-11-12
 
