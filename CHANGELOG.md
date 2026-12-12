@@ -257,6 +257,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix an empty option value being left in the program's arguments ([PR #7563](https://github.com/ponylang/ponyc/pull/7563))
 - Fix programs restricted to later hyperthreads getting too few schedulers ([PR #7562](https://github.com/ponylang/ponyc/pull/7562))
 - Fix calling a primitive's `_init` through a trait ([PR #7566](https://github.com/ponylang/ponyc/pull/7566))
+- Fix subscribing to SIGCHLD breaking `StartProcess` on macOS and the BSDs ([PR #7569](https://github.com/ponylang/ponyc/pull/7569))
 
 ### Added
 
