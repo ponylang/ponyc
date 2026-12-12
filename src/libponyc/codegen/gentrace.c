@@ -702,6 +702,69 @@ static void isect_standin_end(ast_t* isect, ast_t* standin)
 static matchtype_t trace_extract(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt)
 {
+  // As in is_matchtype, the pattern's unions, intersections and aliases are
+  // taken apart before the operand's, so that the intersection rule below
+  // applies under them.
+  switch(ast_id(pattern))
+  {
+    case TK_DONTCARETYPE:
+      return MATCHTYPE_ACCEPT;
+
+    case TK_UNIONTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      for(ast_t* child = ast_child(pattern);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = trace_extract(operand, child, opt);
+
+        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          return r;
+
+        if(r == MATCHTYPE_ACCEPT)
+          ok = MATCHTYPE_ACCEPT;
+      }
+
+      return ok;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_ACCEPT;
+
+      for(ast_t* child = ast_child(pattern);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = trace_extract(operand, child, opt);
+
+        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          return r;
+
+        if(r == MATCHTYPE_REJECT)
+          ok = MATCHTYPE_REJECT;
+      }
+
+      return ok;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(pattern);
+
+      if(unfolded == NULL)
+        return MATCHTYPE_REJECT;
+
+      matchtype_t r = trace_extract(operand, unfolded, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
   switch(ast_id(operand))
   {
     case TK_UNIONTYPE:
