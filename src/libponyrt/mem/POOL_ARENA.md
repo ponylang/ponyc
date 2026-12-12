@@ -93,13 +93,13 @@ Foreign-freed objects reach their owner through the chain, run, and inbox stages
 
 ### Chains
 
-Each thread has an open-addressing hash map of `chain_t` entries, keyed by owner slot. `chain_push` appends a freed object to the head of the chain for that owner and increments the chain's count.
+Each thread has an open-addressing hash map of `chain_t` entries, keyed by owner slot. `chain_push` appends a freed object to the head of the chain for that owner, increments the chain's count, and adds the object's size to the chain's byte total.
 
 ### Runs
 
 A "run" in this section is a batch of freed objects grouped for cross-thread delivery (the `run_header_t` structure), unrelated to the "contiguous run of units" that describes a slab's span elsewhere in this document.
 
-When a chain's count reaches `BATCH_SIZE` (32), or at a flush, the freeing thread calls `chain_flush`. `chain_flush` sorts the chain's objects into per-unit groups. Within each group, the objects are linked through their first words. The last object's first bytes are overwritten with a `run_header_t` (24 bytes on 64-bit) containing the run's first-object pointer, length, and a link to the next run. All runs are linked into a list.
+When a chain's count reaches `BATCH_SIZE` (32), when its byte total reaches `CHAIN_FLUSH_BYTES` (1 MiB), or at a flush, the freeing thread calls `chain_flush`. The byte limit keeps a few large objects from waiting on the chain for a full batch. With objects of 32 KiB or less, the chain reaches a full batch no later than the byte limit. A chain of 64 KiB objects goes to the owner every 16 objects. Pushing a 1 MiB object or a block sends the chain at once, together with any smaller objects already on it. `chain_flush` sorts the chain's objects into per-unit groups. Within each group, the objects are linked through their first words. The last object's first bytes are overwritten with a `run_header_t` (24 bytes on 64-bit) containing the run's first-object pointer, length, and a link to the next run. All runs are linked into a list.
 
 ### Inbox delivery
 

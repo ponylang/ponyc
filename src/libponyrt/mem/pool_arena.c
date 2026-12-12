@@ -97,16 +97,17 @@ typedef struct pool_item_t
 } pool_item_t;
 
 /* Cross-thread frees do not touch the owning thread's bookkeeping. A
- * foreign object goes into the freeing thread's cache like any other
- * freed block, and moves toward its owner only when it leaves the cache
- * — the cache was full when it arrived, or the thread flushes on idle
- * return or at exit. On that path the freeing thread accumulates foreign
- * objects in per-owner chains; at BATCH_SIZE, or at a flush, it sorts
- * the chain into runs — one run per unit, which is one run per slab,
- * since multi-unit slabs hold a single object at their base — and pushes
- * the linked runs onto the owner's inbox with one atomic
- * compare-and-swap. The owner takes the whole inbox with one atomic
- * exchange on its allocation slow path and credits each run to its slab.
+ * foreign object of a size class goes into the freeing thread's cache like
+ * any other freed object, and moves toward its owner only when it leaves
+ * the cache — the cache was full when it arrived, or the thread flushes on
+ * idle return or at exit. A foreign block skips the cache. On either path
+ * the freeing thread accumulates foreign objects in per-owner chains; at
+ * BATCH_SIZE objects or CHAIN_FLUSH_BYTES, or at a flush, it sorts the
+ * chain into runs — one run per unit, which is one run per slab, since
+ * multi-unit slabs hold a single object at their base — and pushes the
+ * linked runs onto the owner's inbox with one atomic compare-and-swap.
+ * The owner takes the whole inbox with one atomic exchange on its
+ * allocation slow path and credits each run to its slab.
  *
  * A run's objects are linked through their first words, except the last
  * object, which carries the run's header instead: the next run, the run's
@@ -130,7 +131,20 @@ typedef struct pool_item_t
  * as the price of never proving reuse safe.
  */
 
+/// Mirrored by the PoolArena tests' TEST_BATCH_SIZE; change both together.
 #define BATCH_SIZE 32
+
+/// A chain also goes to its owner once the objects on it add up to this
+/// many bytes. The owner can't reuse memory that waits on another thread's
+/// chain, and a batch of large objects can hold many megabytes. Mirrored by
+/// the PoolArena tests' TEST_CHAIN_FLUSH_BYTES; change both together.
+#define CHAIN_FLUSH_BYTES ((size_t)POOL_MAX)
+
+// A block is larger than POOL_MAX, so freeing one hands its chain over at
+// once.
+pony_static_assert(CHAIN_FLUSH_BYTES <= (POOL_MAX + 1),
+  "a foreign block free must reach the byte limit");
+
 #define NO_OWNER_SLOT UINT32_MAX
 
 /// Mirrored by the pool tests' forged_run_t; change both together.
@@ -163,6 +177,8 @@ typedef struct chain_t
   pool_item_t* head;
   uint32_t owner_slot;
   uint32_t count;
+  /// The total size of the objects on the chain.
+  size_t bytes;
 } chain_t;
 
 /// Inboxes per registry segment. A segment is one virt_alloc call; the
@@ -472,11 +488,11 @@ static __pony_thread_local pool_arena_thread_t this_thread =
 };
 
 // Thread cache: a per-class LIFO in front of the whole free path. It holds
-// freed blocks regardless of which thread owns them; ownership is decided
-// when a block leaves it downward. cache_cap sets each class's depth from two
+// freed objects regardless of which thread owns them; ownership is decided
+// when an object leaves it downward. cache_cap sets each class's depth from two
 // terms. A byte budget (active_cache_budget / class size) lets small classes
 // cache many and bounds what one class's cache holds resident. A floor count
-// (active_cache_floor) keeps a few blocks even for large classes, whose byte
+// (active_cache_floor) keeps a few objects even for large classes, whose byte
 // budget alone rounds to at most a few: without it, churning a large
 // working set deeper than the budget pays a slab reserve and release -- and,
 // for spans
@@ -485,7 +501,7 @@ static __pony_thread_local pool_arena_thread_t this_thread =
 // memory only while a thread actively churns. POOL_CACHE_DEPTH hard-caps the
 // count so the smallest class cannot cache an unbounded number; the budget
 // and the floor are set per memory profile. POOL_CACHE_SENTINEL is a
-// debug-only guard word (distinct from POISON) marking a block as sitting in
+// debug-only guard word (distinct from POISON) marking an object as sitting in
 // the cache.
 #define POOL_CACHE_BUDGET (640 * 1024)
 #define POOL_CACHE_DEPTH 512
@@ -511,8 +527,8 @@ static __pony_thread_local pool_arena_thread_t this_thread =
 static __pony_thread_local void* pool_cache[POOL_COUNT][POOL_CACHE_DEPTH];
 static __pony_thread_local uint32_t pool_cache_count[POOL_COUNT];
 
-// Test-only: lets unit tests route frees past the cache — own blocks straight
-// to the slab path, foreign blocks straight to the chain path — so they can
+// Test-only: lets unit tests route frees past the cache — own objects straight
+// to the slab path, foreign objects straight to the chain path — so they can
 // assert slab release/geometry or chain delivery the cache would otherwise
 // defer. cache_cap reads it only where the checks are active, so a release
 // build never consults it and pays no hot-path cost.
@@ -533,8 +549,8 @@ static size_t active_cache_budget = POOL_CACHE_BUDGET;
 // once at startup, read unsynchronized.
 static size_t active_large_retain = POOL_LARGE_RETAIN;
 
-// The number of class-`index` blocks the cache may hold: the larger of the byte
-// budget (active_cache_budget / class size) and the floor, capped at
+// The number of class-`index` objects the cache may hold: the larger of the
+// byte budget (active_cache_budget / class size) and the floor, capped at
 // POOL_CACHE_DEPTH. The floor keeps large classes -- whose byte budget rounds
 // to at most a few -- from paying a slab cycle on every same-thread churn.
 static size_t cache_cap(size_t index)
@@ -1542,23 +1558,26 @@ static chain_t* chain_for_owner(uint32_t owner)
   c->owner_slot = owner;
   c->head = NULL;
   c->count = 0;
+  c->bytes = 0;
   this_thread.chain_used++;
   return c;
 }
 
 static void chain_flush(chain_t* c);
 
-/// A free of another thread's object: hold it on that owner's chain, and
-/// hand the chain over once it reaches a batch.
-static void chain_push(uint32_t owner, void* p)
+/// A free of another thread's object of the given size: hold it on that
+/// owner's chain, and hand the chain over once it holds a batch of objects
+/// or CHAIN_FLUSH_BYTES.
+static void chain_push(uint32_t owner, void* p, size_t size)
 {
   chain_t* c = chain_for_owner(owner);
   pool_item_t* item = (pool_item_t*)p;
   item->next = c->head;
   c->head = item;
   c->count++;
+  c->bytes += size;
 
-  if(c->count >= BATCH_SIZE)
+  if((c->count >= BATCH_SIZE) || (c->bytes >= CHAIN_FLUSH_BYTES))
     chain_flush(c);
 }
 
@@ -1572,7 +1591,7 @@ static void chain_flush(chain_t* c)
 
 
   // groups[] below is sized to a full batch and nothing more; the push
-  // path flushes the moment a chain reaches BATCH_SIZE.
+  // path flushes the moment a chain reaches BATCH_SIZE, if not sooner.
   ARENA_CHECK(c->count <= BATCH_SIZE);
 
   struct
@@ -1615,6 +1634,7 @@ static void chain_flush(chain_t* c)
 
   c->head = NULL;
   c->count = 0;
+  c->bytes = 0;
 
   run_header_t* run_list = NULL;
 
@@ -1727,7 +1747,7 @@ void* ponyint_pool_alloc(size_t index)
 {
   pony_assert(index < POOL_COUNT);
 
-  // Serve from the thread cache if it holds a block for this class.
+  // Serve from the thread cache if it holds an object of this class.
   if(pool_cache_count[index] > 0)
   {
     void* p = pool_cache[index][--pool_cache_count[index]];
@@ -1772,9 +1792,9 @@ void* ponyint_pool_alloc(size_t index)
   return slab_get(arena_of(rec), rec, index);
 }
 
-/// Empties the thread cache: this thread's own blocks return to their
+/// Empties the thread cache: this thread's own objects return to their
 /// slabs, another thread's go onto their owners' chains. Callers that
-/// need the chained blocks delivered flush the chains after.
+/// need the chained objects delivered flush the chains after.
 static void cache_flush_routed()
 {
   for(size_t i = 0; i < POOL_COUNT; i++)
@@ -1785,7 +1805,7 @@ static void cache_flush_routed()
       arena_t* arena = arena_of(p);
 
       if(arena->owner_slot != this_thread.slot)
-        chain_push(arena->owner_slot, p);
+        chain_push(arena->owner_slot, p, class_size(i));
       else
         slab_free(i, p);
     }
@@ -1799,11 +1819,11 @@ void ponyint_pool_free(size_t index, void* p)
   arena_t* arena = arena_of(p);
   ARENA_CHECK(arena->kind == MAPPING_ARENA);
 
-  // Any freed block goes into the thread cache while there is room, and
-  // ownership is decided only when a block moves toward the slabs or an
-  // owner's chain: a block arriving at a full cache takes that path
+  // Any freed object goes into the thread cache while there is room, and
+  // ownership is decided only when an object moves toward the slabs or an
+  // owner's chain: an object arriving at a full cache takes that path
   // directly — nothing already cached is evicted for it — and the idle and
-  // teardown flushes empty the cache. A cached block stays live in its slab
+  // teardown flushes empty the cache. A cached object stays live in its slab
   // from the owner's view; caching it here only delays the real free.
   if(pool_cache_count[index] < cache_cap(index))
   {
@@ -1816,8 +1836,9 @@ void ponyint_pool_free(size_t index, void* p)
   {
     // Another thread's memory returns to its owner through the inbox. Nothing
     // of the owner's bookkeeping is touched here: only the object's own
-    // first word, this thread's chain, and (at a batch) the inbox head.
-    chain_push(arena->owner_slot, p);
+    // first word, this thread's chain, and (once the chain is handed over)
+    // the inbox head.
+    chain_push(arena->owner_slot, p, class_size(index));
     return;
   }
 
@@ -2103,7 +2124,7 @@ void ponyint_pool_free_size(size_t size, void* p)
 
   if(arena->owner_slot != this_thread.slot)
   {
-    chain_push(arena->owner_slot, p);
+    chain_push(arena->owner_slot, p, size);
     return;
   }
 
@@ -2204,8 +2225,8 @@ static void large_retain_purge()
 
 void ponyint_pool_return_idle()
 {
-  // Flush the thread cache — own blocks back to their slabs (their pages
-  // become dirty and free), foreign blocks home through their owners'
+  // Flush the thread cache — own objects back to their slabs (their pages
+  // become dirty and free), foreign objects home through their owners'
   // chains, delivered now rather than at this thread's next flush moment —
   // then decommit every dirty unit, budget-retained ones included, in the
   // arenas this thread owns, and unmap the oversized stash. Flushing runs
@@ -2345,7 +2366,7 @@ void ponyint_pool_drain()
 
 void ponyint_pool_thread_cleanup()
 {
-  // Empty the cache first — it can hold foreign blocks, and routing them
+  // Empty the cache first — it can hold foreign objects, and routing them
   // through the chains must precede the chain flush below or they would sit
   // in flushed chains while the map is freed. Then deliver every pending
   // foreign free to its owner and take back what others delivered here
@@ -2399,7 +2420,7 @@ bool ponyint_pool_arena_inbox_empty_for_test()
 }
 
 /// Test seam: flush and disable the thread cache so frees bypass it — own
-/// blocks to the slab path, foreign blocks to the chain path — and deliver
+/// objects to the slab path, foreign objects to the chain path — and deliver
 /// every pending chain. Lets tests assert slab release/geometry or chain
 /// delivery the cache defers. The disable takes effect only in checks-active
 /// builds (debug, or release with PONY_ALWAYS_ASSERT).
@@ -2420,7 +2441,7 @@ void ponyint_pool_arena_cache_enable_for_test()
 #endif
 }
 
-/// Test seam: how many blocks of a size class sit in the thread cache now.
+/// Test seam: how many objects of a size class sit in the thread cache now.
 uint32_t ponyint_pool_arena_cache_count_for_test(size_t index)
 {
   return pool_cache_count[index];

@@ -935,6 +935,8 @@ TEST(Pool, LiveRecordChurn)
 #define TEST_SWEEP_THRESHOLD ((TEST_ARENA_SIZE / TEST_UNIT_SIZE) / 16)
 #define TEST_SEGMENT_SLOTS 256
 #define TEST_CHAIN_MAP_INITIAL 128
+#define TEST_BATCH_SIZE 32
+#define TEST_CHAIN_FLUSH_BYTES ((size_t)POOL_MAX)
 
 static_assert((TEST_REGION_SIZE / TEST_ARENA_SIZE) == 32,
   "a region's slot bitmap is one 32-bit word; mirrors pool_arena.c");
@@ -1587,7 +1589,7 @@ TEST(PoolArena, CrossThreadBlockChurn)
 
       std::thread([p]{
         ponyint_pool_free_size(block, p);
-        ponyint_pool_thread_cleanup(); // delivers the sub-batch chain
+        ponyint_pool_thread_cleanup();
       }).join();
     }
 
@@ -1906,25 +1908,25 @@ extern "C" bool ponyint_pool_arena_inbox_empty_for_test();
 extern "C" uint32_t ponyint_pool_arena_cache_count_for_test(size_t index);
 
 // A foreign free waits in the owner's inbox until the owner drains it;
-// nothing notifies the owner. suspend_flush is the producer side — it
-// delivers this thread's pending chains — and drain is the owner side,
-// taking the whole inbox back. The producer frees one block past the
-// class's cache cap: at the default profile the largest class's byte
-// budget rounds to zero, so its cap is the profile floor (8 — the rung 3
-// row in pool_arena.c's memory_profiles), the first eight frees fill the
-// cache, and only the ninth reaches the chain, below the batch
-// threshold, so only suspend_flush delivers it. That keeps the test
-// independent of build mode and pins the cap boundary. The owner
-// observes the delivery waiting and reclaims it with drain, emptying
-// the slab and re-serving the same address. The producer parks after
-// the flush so its thread_cleanup cannot be the delivery under test.
+// nothing notifies the owner. suspend_flush delivers this thread's pending
+// chains, and drain takes the whole inbox back. At the default profile the
+// 128 KiB class's byte budget (5 objects) is below the profile floor, so
+// its cache cap is the floor. The producer frees one object past the cap,
+// so exactly one object reaches the chain, below both the batch and the
+// byte limit, and only suspend_flush can deliver it. The drain empties the
+// owner's current slab, so the next allocation re-serves the same address.
 TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
 {
-  static const size_t index = 15;  // 1 MiB blocks, one per slab
-  static const size_t cap = 8;     // default-profile floor
+  static const size_t size = 128 * 1024; // one object per slab
+  static const size_t cap = 8;           // default-profile floor
+  const size_t index = ponyint_pool_index(size);
+
+  static_assert(size < TEST_CHAIN_FLUSH_BYTES,
+    "one object stays on the chain");
 
   std::atomic<int> stage(0);
   char* objs[cap + 1];
+  bool inbox_empty_before = false;
   bool inbox_filled = false;
   bool overflowed_one = false;
   char* again = NULL;
@@ -1935,18 +1937,22 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
 
     stage.store(1);
 
-    while(stage.load() != 2) // the producer delivered via suspend_flush
+    while(stage.load() != 2) // the producer freed, nothing flushed yet
+      std::this_thread::yield();
+
+    inbox_empty_before = ponyint_pool_arena_inbox_empty_for_test();
+    stage.store(3);
+
+    while(stage.load() != 4) // the producer delivered via suspend_flush
       std::this_thread::yield();
 
     inbox_filled = !ponyint_pool_arena_inbox_empty_for_test();
     ponyint_pool_drain();
-
-    // The delivered block was its slab's only live one and that slab is
-    // the current one, so the drain emptied and reset it; the next
-    // allocation returns the same address.
     again = (char*)ponyint_pool_alloc(index);
     ponyint_pool_free(index, again);
-    stage.store(3);
+    stage.store(5);
+    ponyint_pool_return_idle();
+    ponyint_pool_thread_cleanup();
   });
 
   while(stage.load() != 1)
@@ -1959,10 +1965,17 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
     overflowed_one =
       ponyint_pool_arena_cache_count_for_test(index) == (uint32_t)cap;
 
-    ponyint_pool_suspend_flush();
     stage.store(2);
 
-    while(stage.load() != 3) // hold the chain map until the owner drained
+    while(stage.load() != 3)
+      std::this_thread::yield();
+
+    ponyint_pool_suspend_flush();
+    stage.store(4);
+
+    // Cleaning up delivers chains, so wait until the owner has checked
+    // that suspend_flush did.
+    while(stage.load() != 5)
       std::this_thread::yield();
 
     ponyint_pool_thread_cleanup();
@@ -1972,8 +1985,304 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
   producer.join();
 
   ASSERT_TRUE(overflowed_one);
+  ASSERT_TRUE(inbox_empty_before);
   ASSERT_TRUE(inbox_filled);
   ASSERT_EQ(again, objs[cap]);
+}
+
+// A block freed by a thread that doesn't own it reaches the owner's inbox
+// at the free, with no flush, and the owner's next allocation reuses its
+// units. A pin keeps the owner's arena from emptying, so the reuse comes
+// from the freed span, not from an empty-arena policy. The freer only
+// frees, so it takes no owner slot. Cleaning up delivers chains, so the
+// freer cleans up only after the owner has checked its inbox.
+TEST(PoolArena, CrossThreadBlockFreeArrivesWithoutFlush)
+{
+  static const size_t block = TEST_ARENA_FILLING_BLOCK;
+
+  static_assert(block >= TEST_CHAIN_FLUSH_BYTES,
+    "a block hands its chain over at once");
+
+  std::atomic<int> stage(0);
+  char* first = NULL;
+  char* again = NULL;
+  bool delivered = false;
+
+  std::thread owner([&]{
+    void* pin = ponyint_pool_alloc(0);
+    first = (char*)ponyint_pool_alloc_size(block);
+    stage.store(1);
+
+    while(stage.load() != 2) // the freer freed the block
+      std::this_thread::yield();
+
+    delivered = !ponyint_pool_arena_inbox_empty_for_test();
+    again = (char*)ponyint_pool_alloc_size(block);
+    ponyint_pool_free_size(block, again);
+    ponyint_pool_free(0, pin);
+    stage.store(3);
+    ponyint_pool_return_idle();
+    ponyint_pool_thread_cleanup();
+  });
+
+  std::thread freer([&]{
+    while(stage.load() != 1)
+      std::this_thread::yield();
+
+    ponyint_pool_free_size(block, first);
+    stage.store(2);
+
+    while(stage.load() != 3)
+      std::this_thread::yield();
+
+    ponyint_pool_thread_cleanup();
+  });
+
+  owner.join();
+  freer.join();
+
+  ASSERT_TRUE(delivered);
+  ASSERT_EQ(again, first);
+}
+
+// A block freed by a thread that doesn't own it carries the smaller
+// objects already waiting on the same chain to the owner. The freer's cache
+// is off, so the small object goes straight onto the chain. The owner's
+// small object is the only one in its slab, so once it comes back the
+// owner's next allocation of that class re-serves the same address.
+TEST(PoolArena, CrossThreadBlockFreeCarriesPendingSmallFrees)
+{
+  SKIP_WITHOUT_ARENA_CHECKS();
+
+  static const size_t block = TEST_CHAIN_FLUSH_BYTES + TEST_UNIT_SIZE;
+
+  std::atomic<int> stage(0);
+  char* small = NULL;
+  char* big = NULL;
+  char* again = NULL;
+  bool empty_after_small = false;
+  bool filled_after_block = false;
+
+  std::thread owner([&]{
+    small = (char*)ponyint_pool_alloc(0);
+    big = (char*)ponyint_pool_alloc_size(block);
+    stage.store(1);
+
+    while(stage.load() != 2) // the freer freed the small object
+      std::this_thread::yield();
+
+    empty_after_small = ponyint_pool_arena_inbox_empty_for_test();
+    stage.store(3);
+
+    while(stage.load() != 4) // the freer freed the block
+      std::this_thread::yield();
+
+    filled_after_block = !ponyint_pool_arena_inbox_empty_for_test();
+    ponyint_pool_drain();
+    again = (char*)ponyint_pool_alloc(0);
+    ponyint_pool_free(0, again);
+    stage.store(5);
+    ponyint_pool_return_idle();
+    ponyint_pool_thread_cleanup();
+  });
+
+  std::thread freer([&]{
+    ponyint_pool_arena_cache_disable_for_test();
+
+    while(stage.load() != 1)
+      std::this_thread::yield();
+
+    ponyint_pool_free(0, small);
+    stage.store(2);
+
+    while(stage.load() != 3)
+      std::this_thread::yield();
+
+    ponyint_pool_free_size(block, big);
+    stage.store(4);
+
+    while(stage.load() != 5)
+      std::this_thread::yield();
+
+    ponyint_pool_thread_cleanup();
+  });
+
+  owner.join();
+  freer.join();
+
+  ASSERT_TRUE(empty_after_small);
+  ASSERT_TRUE(filled_after_block);
+  ASSERT_EQ(again, small);
+}
+
+namespace
+{
+
+struct foreign_free_result_t
+{
+  // After each free, if the owner's inbox held anything: how many frees had
+  // happened. The owner drains the inbox each time.
+  std::vector<size_t> deliveries;
+
+  // How many objects of the last size's class sat in the freeing thread's
+  // cache after the last free.
+  uint32_t cached;
+};
+
+// Has one thread allocate an object of each given size and a second thread
+// free them one at a time, in order. The two threads move in lockstep, so
+// each check of the owner's inbox sees exactly the frees before it. With
+// cache_off, the freeing thread's cache is off, so every free goes straight
+// to the chain.
+foreign_free_result_t foreign_free_deliveries(
+  const std::vector<size_t>& sizes, bool cache_off)
+{
+  size_t count = sizes.size();
+  std::vector<char*> objs(count);
+  foreign_free_result_t result;
+  result.cached = 0;
+  std::atomic<size_t> step(0);
+  std::atomic<bool> freer_done(false);
+
+  std::thread owner([&]{
+    for(size_t i = 0; i < count; i++)
+      objs[i] = (char*)ponyint_pool_alloc_size(sizes[i]);
+
+    step.store(1);
+
+    for(size_t i = 0; i < count; i++)
+    {
+      while(step.load() != ((2 * i) + 2)) // the freer freed object i
+        std::this_thread::yield();
+
+      if(!ponyint_pool_arena_inbox_empty_for_test())
+      {
+        result.deliveries.push_back(i + 1);
+        ponyint_pool_drain();
+      }
+
+      step.store((2 * i) + 3);
+    }
+
+    while(!freer_done.load()) // its cleanup delivers anything left
+      std::this_thread::yield();
+
+    ponyint_pool_drain();
+    ponyint_pool_return_idle();
+    ponyint_pool_thread_cleanup();
+  });
+
+  std::thread freer([&]{
+    if(cache_off)
+      ponyint_pool_arena_cache_disable_for_test();
+
+    while(step.load() != 1)
+      std::this_thread::yield();
+
+    for(size_t i = 0; i < count; i++)
+    {
+      ponyint_pool_free_size(sizes[i], objs[i]);
+      step.store((2 * i) + 2);
+
+      while(step.load() != ((2 * i) + 3))
+        std::this_thread::yield();
+    }
+
+    result.cached = ponyint_pool_arena_cache_count_for_test(
+      ponyint_pool_index(sizes[count - 1]));
+    ponyint_pool_thread_cleanup();
+    freer_done.store(true);
+  });
+
+  owner.join();
+  freer.join();
+  return result;
+}
+
+} // namespace
+
+// When a full batch of an object's size would pass the byte limit, foreign
+// frees reach the owner each time the chain holds the limit's worth of
+// bytes. The second delivery shows the chain starts counting again from
+// zero after each one.
+TEST(PoolArena, ForeignFreesHandOverAtByteLimit)
+{
+  SKIP_WITHOUT_ARENA_CHECKS();
+
+  static const size_t size = 64 * 1024;
+  static const size_t per = TEST_CHAIN_FLUSH_BYTES / size;
+
+  static_assert(per < TEST_BATCH_SIZE,
+    "the byte limit comes before a full batch");
+
+  std::vector<size_t> sizes(2 * per, size);
+  std::vector<size_t> expected = {per, 2 * per};
+  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+}
+
+// The byte limit counts every object on the chain, whatever its size: no
+// one object here reaches the limit, but together the three do.
+TEST(PoolArena, ForeignFreesOfMixedSizesHandOverAtByteLimit)
+{
+  SKIP_WITHOUT_ARENA_CHECKS();
+
+  static const size_t half = TEST_CHAIN_FLUSH_BYTES / 2;
+  static const size_t quarter = TEST_CHAIN_FLUSH_BYTES / 4;
+
+  std::vector<size_t> sizes = {half, quarter, quarter};
+  std::vector<size_t> expected = {3};
+  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+}
+
+// When a full batch of an object's size stays under the byte limit,
+// foreign frees reach the owner only at a full batch.
+TEST(PoolArena, ForeignFreesOfSmallObjectsWaitForBatch)
+{
+  SKIP_WITHOUT_ARENA_CHECKS();
+
+  static const size_t size = 16 * 1024;
+
+  static_assert((TEST_BATCH_SIZE * size) < TEST_CHAIN_FLUSH_BYTES,
+    "a full batch stays under the byte limit");
+
+  std::vector<size_t> sizes(TEST_BATCH_SIZE, size);
+  std::vector<size_t> expected = {TEST_BATCH_SIZE};
+  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+}
+
+// Objects of 32 KiB, the largest size whose full batch fits within the
+// byte limit, still go to the owner in full batches. This fails if the
+// byte limit drops below a full batch of them.
+TEST(PoolArena, ForeignFreesUpTo32KiBKeepFullBatch)
+{
+  SKIP_WITHOUT_ARENA_CHECKS();
+
+  static const size_t size = 32 * 1024;
+
+  static_assert((TEST_BATCH_SIZE * size) == TEST_CHAIN_FLUSH_BYTES,
+    "a full batch is exactly the byte limit");
+
+  std::vector<size_t> sizes(TEST_BATCH_SIZE, size);
+  std::vector<size_t> expected = {TEST_BATCH_SIZE};
+  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+}
+
+// With the freeing thread's cache on, foreign frees of a large class fill
+// the cache first and then reach the owner once the chain holds the byte
+// limit's worth. At the default profile the 128 KiB class's cache cap is
+// the profile floor (8), and 8 more objects make up the byte limit.
+TEST(PoolArena, ForeignFreesPastCacheHandOverAtByteLimit)
+{
+  static const size_t size = 128 * 1024;
+  static const size_t cap = 8;           // default-profile floor
+  static const size_t per = TEST_CHAIN_FLUSH_BYTES / size;
+
+  std::vector<size_t> sizes(cap + per, size);
+  foreign_free_result_t result = foreign_free_deliveries(sizes, false);
+
+  std::vector<size_t> expected = {cap + per};
+  ASSERT_EQ(result.cached, (uint32_t)cap);
+  ASSERT_EQ(result.deliveries, expected);
 }
 
 // A foreign free is held in the freeing thread's cache and handed back
