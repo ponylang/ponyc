@@ -578,6 +578,17 @@ ast_t* method_ref_unqualified(ast_t* ref)
   return ref;
 }
 
+ast_t* chain_receiver(ast_t* call)
+{
+  pony_assert(ast_id(call) == TK_CALL);
+  ast_t* lhs = ast_child(call);
+
+  if((ast_id(lhs) != TK_FUNCHAIN) && (ast_id(lhs) != TK_BECHAIN))
+    return NULL;
+
+  return ast_child(method_ref_unqualified(lhs));
+}
+
 static ast_t* method_receiver(ast_t* method)
 {
   return ast_child(method_ref_unqualified(method));
@@ -770,6 +781,9 @@ static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
        ast_t* type = ast_type(ast);
        return sendable(type, opt);
      }
+
+     case TK_CALL:
+       return !is_outer_reference(opt, ast) || sendable(ast_type(ast), opt);
 
      case TK_LETREF:
      case TK_VARREF:
@@ -1750,9 +1764,9 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     token_id f_cap = ast_id(ast_child(f_type));
 
     ast_t* c_type = chain_type(r_type, f_cap, recovered, ast, opt);
-    ast_settype(ast, c_type);
+    ast_settype(ast, recover_outer_value(opt, ast, c_type));
   } else {
-    ast_settype(ast, r_type);
+    ast_settype(ast, recover_outer_value(opt, ast, r_type));
   }
 
   return true;

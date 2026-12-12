@@ -33,6 +33,17 @@ bool reads_outer_non_sendable(pass_opt_t* opt, ast_t* def, ast_t* type);
 // Frees `type` unless it is attached.
 ast_t* recover_outer_tag(ast_t* type, ast_t* pos);
 
+// Whether `ast` is `this`, a local or parameter defined outside the recover
+// expression that encloses it, or a tuple element or chain result of one.
+// False outside a recover expression.
+bool is_outer_reference(pass_opt_t* opt, ast_t* ast);
+
+// The type of `ast`, a tuple element or chain result: `type` as tag when
+// `ast` is a non-sendable outer reference (is_outer_reference) that isn't the
+// receiver of a `.` or `.>`, else `type`. Frees `type` unless it is attached
+// or returned.
+ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type);
+
 // Whether the method being checked is a `_final` on a class or trait, where
 // `this` is `tag` except as the receiver of a direct field read.
 bool final_restricts_this(pass_opt_t* opt);
