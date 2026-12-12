@@ -1164,8 +1164,8 @@ TEST_F(TypeArgInferenceTest, EphemeralIso_ConflictsWithDifferentBaseType)
 TEST_F(TypeArgInferenceTest, ConsumedIso_SatisfiesBoxConstraintInUnion)
 {
   // A consumed iso argument alongside a val argument with a union box
-  // constraint. The inferred type (Array[U8] val) must satisfy the box
-  // constraint even though val != box.
+  // constraint. Both arguments fit the default BS box, so inference keeps
+  // it.
   const char* src =
     "type BS is (String | Array[U8] val)\n"
 

@@ -755,7 +755,10 @@ TEST_F(TypeParamsTest, ConstrainedByTypeParam_SelfReferentialStillWorks)
   TEST_COMPILE(src);
 }
 
-TEST_F(TypeParamsTest, ValSatisfiesBoxConstraint)
+// A concrete capability constraint requires that exact capability. See
+// ponylang/ponyc#7421.
+
+TEST_F(TypeParamsTest, ValDoesNotSatisfyBoxConstraint)
 {
   const char* src =
     "actor Main\n"
@@ -765,10 +768,10 @@ TEST_F(TypeParamsTest, ValSatisfiesBoxConstraint)
 
     "  fun foo[A: Array[U8] box](x: A) => None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
-TEST_F(TypeParamsTest, RefSatisfiesBoxConstraint)
+TEST_F(TypeParamsTest, RefDoesNotSatisfyBoxConstraint)
 {
   const char* src =
     "actor Main\n"
@@ -778,10 +781,10 @@ TEST_F(TypeParamsTest, RefSatisfiesBoxConstraint)
 
     "  fun foo[A: Array[U8] box](x: A) => None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
-TEST_F(TypeParamsTest, TrnSatisfiesBoxConstraint)
+TEST_F(TypeParamsTest, TrnDoesNotSatisfyBoxConstraint)
 {
   const char* src =
     "actor Main\n"
@@ -791,7 +794,7 @@ TEST_F(TypeParamsTest, TrnSatisfiesBoxConstraint)
 
     "  fun foo[A: Array[U8] box](x: A) => None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
 TEST_F(TypeParamsTest, IsoDoesNotSatisfyBoxConstraint)
@@ -1535,4 +1538,257 @@ TEST_F(TypeParamsTest, DefaultUseWithTooFewTypeArguments)
     "    None";
 
   TEST_ERRORS_1(src, "not enough type arguments");
+}
+
+// Call-site inference widens a capability inferred from direct positions to
+// the unique most specific one the constraint allows. See
+// ponylang/ponyc#7421.
+
+TEST_F(TypeParamsTest, InferredRefAndValWidenToBoxConstraint)
+{
+  // ref and val are each subtypes of box, the only capability allowed.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: Array[U8] ref = Array[U8]\n"
+    "    let v: Array[U8] val = recover val Array[U8] end\n"
+    "    foo(r)\n"
+    "    foo(v)\n"
+
+    "  fun foo[A: Array[U8] box](x: A) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredEphemeralIsoWidensToBoxConstraint)
+{
+  // iso^ can be passed as box, the only capability allowed.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: Array[U8] iso = recover iso Array[U8] end\n"
+    "    foo(consume i)\n"
+
+    "  fun foo[A: Array[U8] box](x: A) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredTrnLocalSatisfiesReadConstraint)
+{
+  // A trn local passes as trn!, which is box, so A is Array[U8] box.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: Array[U8] trn = recover trn Array[U8] end\n"
+    "    foo(t)\n"
+
+    "  fun foo[A: Array[U8] #read](x: A) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredIsoDoesNotWidenToBoxConstraint)
+{
+  // A non-ephemeral iso doesn't subtype box.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: Array[U8] iso = recover iso Array[U8] end\n"
+    "    foo(i)\n"
+
+    "  fun foo[A: Array[U8] box](x: A) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, InferredEphemeralIsoIsAmbiguousInReadConstraint)
+{
+  // iso^ subtypes both ref and val, neither of which is more specific.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: Array[U8] iso = recover iso Array[U8] end\n"
+    "    foo(consume i)\n"
+
+    "  fun foo[A: Array[U8] #read](x: A) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, InferredNestedPositionDoesNotWiden)
+{
+  // Array's type argument is invariant: A must be Array[U8] ref exactly,
+  // which isn't box.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let xs: Array[Array[U8] ref] = Array[Array[U8] ref]\n"
+    "    foo(xs)\n"
+
+    "  fun foo[A: Array[U8] box](xs: Array[A]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, InferredTypeParamWidensToBoxConstraint)
+{
+  // B #read widens to B box, which satisfies Named box.
+  const char* src =
+    "interface Named\n"
+    "  fun box name(): String\n"
+    "primitive Q\n"
+    "  fun h[A: Named box](a: A): String => a.name()\n"
+    "  fun g[B: Named #read](b: B): String => h(b)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredRefWidensToMemberOfMixedUnionConstraint)
+{
+  // Only String box among the union's members accepts a String ref.
+  const char* src =
+    "primitive Q\n"
+    "  fun f[A: (String box | Array[U8] val)](a: A) => None\n"
+    "  fun g(s: String ref) => f(s)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredRefWidensToTagConstraint)
+{
+  // ref is a subtype of tag, the only capability allowed.
+  const char* src =
+    "primitive Q\n"
+    "  fun f[A: String tag](a: A) => None\n"
+    "  fun g(r: String ref) => f(r)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredEphemeralTrnWidensToBoxConstraint)
+{
+  // trn^ can be passed as box, the only capability allowed.
+  const char* src =
+    "primitive Q\n"
+    "  fun f[A: String box](a: A) => None\n"
+    "  fun g(t: String trn) => f(consume t)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredEphemeralTrnIsAmbiguousInReadConstraint)
+{
+  // trn^ subtypes both ref and val, neither of which is more specific.
+  const char* src =
+    "primitive Q\n"
+    "  fun f[A: String #read](a: A) => None\n"
+    "  fun g(t: String trn) => f(consume t)";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, InferredWidensAcrossTwoArguments)
+{
+  // The bound is String val, from v, and the consumed iso fits it; both fit
+  // String box.
+  const char* src =
+    "primitive Q\n"
+    "  fun f[A: String box](a: A, b: A) => None\n"
+    "  fun g(v: String val, i: String iso) => f(v, consume i)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredConstructorTypeArgWidens)
+{
+  // Constructor type arguments widen the same way.
+  const char* src =
+    "class Holder[A: String box]\n"
+    "  new create(a: A) => None\n"
+    "primitive Q\n"
+    "  fun g(r: String ref) => Holder(r)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferenceKeepsDefaultForEphemeralIsoArgument)
+{
+  // An iso^ argument can be passed as the default String box, and widening
+  // String iso within #read would be ambiguous, so inference keeps the
+  // default.
+  const char* src =
+    "primitive Q\n"
+    "  fun f[A: String #read = String box](x: A) => None\n"
+    "  fun g(i: String iso) => f(consume i)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredConcreteTypeParamWidensToBoxConstraint)
+{
+  // B is always String ref, so A = B box is String box when g is
+  // instantiated.
+  const char* src =
+    "primitive Q\n"
+    "  fun take_box[A: String box](s: A): USize => 0\n"
+    "  fun g[B: String ref](b: B): USize => take_box(b)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredUnionArgumentWidensToBoxConstraint)
+{
+  // Each member widens to box: (C1 box | C2 box) satisfies Named box.
+  const char* src =
+    "interface Named\n"
+    "  fun box name(): String\n"
+    "class C1\n"
+    "  fun box name(): String => \"c1\"\n"
+    "class C2\n"
+    "  fun box name(): String => \"c2\"\n"
+    "primitive Q\n"
+    "  fun f[A: Named box](a: A) => None\n"
+    "  fun g(x: (C1 ref | C2 ref)) => f(x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredAliasArgumentWidensToBoxConstraint)
+{
+  // BS unfolds to (String val | Array[U8] val), which widens to box.
+  const char* src =
+    "type BS is (String val | Array[U8] val)\n"
+    "primitive Q\n"
+    "  fun f[A: (String box | Array[U8] box)](a: A) => None\n"
+    "  fun g(x: BS) => f(x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferredWidensForConstraintNamingTheTypeParam)
+{
+  // Same[A] box names A, so each candidate is judged with itself as A.
+  const char* src =
+    "interface Same[T]\n"
+    "  fun box same(that: box->T): Bool\n"
+    "class C\n"
+    "  fun box same(that: C box): Bool => true\n"
+    "primitive Q\n"
+    "  fun f[A: Same[A] box](a: A) => None\n"
+    "  fun g(c: C ref) => f(c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, InferenceKeepsIsoForEphemeralIsoArgumentInSendConstraint)
+{
+  // String iso satisfies #send, so inference keeps it rather than the
+  // String val default, and a returns as String iso^.
+  const char* src =
+    "primitive Q\n"
+    "  fun f[A: String #send = String val](a: A): A^ => consume a\n"
+    "  fun g(i: String iso): String iso^ => f(consume i)";
+
+  TEST_COMPILE(src);
 }

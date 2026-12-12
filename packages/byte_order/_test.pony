@@ -216,11 +216,11 @@ class \nodoc\ iso _PropertyReadSeqConsistencyU16 is Property[U16]
     let arr_val: Array[U8] val = (consume buf).clone()
     let seq = _ByteSeq(arr_val)
     h.assert_eq[U16](
-      BigEndian.u16[Array[U8] val](arr_val)?,
-      BigEndian.u16[_ByteSeq](seq)?)
+      BigEndian.u16[Array[U8] box](arr_val)?,
+      BigEndian.u16[_ByteSeq box](seq)?)
     h.assert_eq[U16](
-      LittleEndian.u16[Array[U8] val](arr_val)?,
-      LittleEndian.u16[_ByteSeq](seq)?)
+      LittleEndian.u16[Array[U8] box](arr_val)?,
+      LittleEndian.u16[_ByteSeq box](seq)?)
 
 class \nodoc\ iso _PropertyReadSeqConsistencyU32 is Property[U32]
   fun name(): String => "byte_order/readseq_vs_array_u32"
@@ -232,11 +232,11 @@ class \nodoc\ iso _PropertyReadSeqConsistencyU32 is Property[U32]
     let arr_val: Array[U8] val = (consume buf).clone()
     let seq = _ByteSeq(arr_val)
     h.assert_eq[U32](
-      BigEndian.u32[Array[U8] val](arr_val)?,
-      BigEndian.u32[_ByteSeq](seq)?)
+      BigEndian.u32[Array[U8] box](arr_val)?,
+      BigEndian.u32[_ByteSeq box](seq)?)
     h.assert_eq[U32](
-      LittleEndian.u32[Array[U8] val](arr_val)?,
-      LittleEndian.u32[_ByteSeq](seq)?)
+      LittleEndian.u32[Array[U8] box](arr_val)?,
+      LittleEndian.u32[_ByteSeq box](seq)?)
 
 class \nodoc\ iso _PropertyReadSeqConsistencyU64 is Property[U64]
   fun name(): String => "byte_order/readseq_vs_array_u64"
@@ -248,11 +248,11 @@ class \nodoc\ iso _PropertyReadSeqConsistencyU64 is Property[U64]
     let arr_val: Array[U8] val = (consume buf).clone()
     let seq = _ByteSeq(arr_val)
     h.assert_eq[U64](
-      BigEndian.u64[Array[U8] val](arr_val)?,
-      BigEndian.u64[_ByteSeq](seq)?)
+      BigEndian.u64[Array[U8] box](arr_val)?,
+      BigEndian.u64[_ByteSeq box](seq)?)
     h.assert_eq[U64](
-      LittleEndian.u64[Array[U8] val](arr_val)?,
-      LittleEndian.u64[_ByteSeq](seq)?)
+      LittleEndian.u64[Array[U8] box](arr_val)?,
+      LittleEndian.u64[_ByteSeq box](seq)?)
 
 class \nodoc\ iso _PropertyReadSeqConsistencyU128 is Property[U128]
   fun name(): String => "byte_order/readseq_vs_array_u128"
@@ -264,11 +264,11 @@ class \nodoc\ iso _PropertyReadSeqConsistencyU128 is Property[U128]
     let arr_val: Array[U8] val = (consume buf).clone()
     let seq = _ByteSeq(arr_val)
     h.assert_eq[U128](
-      BigEndian.u128[Array[U8] val](arr_val)?,
-      BigEndian.u128[_ByteSeq](seq)?)
+      BigEndian.u128[Array[U8] box](arr_val)?,
+      BigEndian.u128[_ByteSeq box](seq)?)
     h.assert_eq[U128](
-      LittleEndian.u128[Array[U8] val](arr_val)?,
-      LittleEndian.u128[_ByteSeq](seq)?)
+      LittleEndian.u128[Array[U8] box](arr_val)?,
+      LittleEndian.u128[_ByteSeq box](seq)?)
 
 class \nodoc\ iso _PropertySignedRoundtripI16 is Property[U16]
   fun name(): String => "byte_order/signed_roundtrip_i16"
@@ -357,18 +357,18 @@ class \nodoc\ iso _TestKnownValueBE is UnitTest
 
   fun apply(h: TestHelper) ? =>
     let data: Array[U8] val = [0xDE; 0xAD; 0xBE; 0xEF]
-    h.assert_eq[U32](0xDEADBEEF, BigEndian.u32[Array[U8] val](data)?)
-    h.assert_eq[U16](0xDEAD, BigEndian.u16[Array[U8] val](data)?)
-    h.assert_eq[U16](0xBEEF, BigEndian.u16[Array[U8] val](data, 2)?)
+    h.assert_eq[U32](0xDEADBEEF, BigEndian.u32[Array[U8] box](data)?)
+    h.assert_eq[U16](0xDEAD, BigEndian.u16[Array[U8] box](data)?)
+    h.assert_eq[U16](0xBEEF, BigEndian.u16[Array[U8] box](data, 2)?)
 
 class \nodoc\ iso _TestKnownValueLE is UnitTest
   fun name(): String => "byte_order/LittleEndian.known_value"
 
   fun apply(h: TestHelper) ? =>
     let data: Array[U8] val = [0xEF; 0xBE; 0xAD; 0xDE]
-    h.assert_eq[U32](0xDEADBEEF, LittleEndian.u32[Array[U8] val](data)?)
-    h.assert_eq[U16](0xBEEF, LittleEndian.u16[Array[U8] val](data)?)
-    h.assert_eq[U16](0xDEAD, LittleEndian.u16[Array[U8] val](data, 2)?)
+    h.assert_eq[U32](0xDEADBEEF, LittleEndian.u32[Array[U8] box](data)?)
+    h.assert_eq[U16](0xBEEF, LittleEndian.u16[Array[U8] box](data)?)
+    h.assert_eq[U16](0xDEAD, LittleEndian.u16[Array[U8] box](data, 2)?)
 
 class \nodoc\ iso _TestOffsetRead is UnitTest
   fun name(): String => "byte_order/offset_read"
@@ -376,16 +376,16 @@ class \nodoc\ iso _TestOffsetRead is UnitTest
   fun apply(h: TestHelper) ? =>
     let data: Array[U8] val =
       [0x00; 0x01; 0x02; 0x03; 0x04; 0x05; 0x06; 0x07]
-    h.assert_eq[U16](0x0001, BigEndian.u16[Array[U8] val](data, 0)?)
-    h.assert_eq[U16](0x0203, BigEndian.u16[Array[U8] val](data, 2)?)
-    h.assert_eq[U16](0x0607, BigEndian.u16[Array[U8] val](data, 6)?)
-    h.assert_eq[U32](0x02030405, BigEndian.u32[Array[U8] val](data, 2)?)
+    h.assert_eq[U16](0x0001, BigEndian.u16[Array[U8] box](data, 0)?)
+    h.assert_eq[U16](0x0203, BigEndian.u16[Array[U8] box](data, 2)?)
+    h.assert_eq[U16](0x0607, BigEndian.u16[Array[U8] box](data, 6)?)
+    h.assert_eq[U32](0x02030405, BigEndian.u32[Array[U8] box](data, 2)?)
     h.assert_eq[U64](
-      0x0001020304050607, BigEndian.u64[Array[U8] val](data)?)
+      0x0001020304050607, BigEndian.u64[Array[U8] box](data)?)
 
-    h.assert_eq[U16](0x0100, LittleEndian.u16[Array[U8] val](data, 0)?)
-    h.assert_eq[U16](0x0302, LittleEndian.u16[Array[U8] val](data, 2)?)
-    h.assert_eq[U32](0x05040302, LittleEndian.u32[Array[U8] val](data, 2)?)
+    h.assert_eq[U16](0x0100, LittleEndian.u16[Array[U8] box](data, 0)?)
+    h.assert_eq[U16](0x0302, LittleEndian.u16[Array[U8] box](data, 2)?)
+    h.assert_eq[U32](0x05040302, LittleEndian.u32[Array[U8] box](data, 2)?)
 
 class \nodoc\ iso _TestShortDataError is UnitTest
   fun name(): String => "byte_order/short_data_error"
@@ -396,27 +396,27 @@ class \nodoc\ iso _TestShortDataError is UnitTest
     let seven_bytes: Array[U8] val =
       [0xFF; 0xFF; 0xFF; 0xFF; 0xFF; 0xFF; 0xFF]
 
-    h.assert_error({()? => BigEndian.u16[Array[U8] val](one_byte)? })
-    h.assert_error({()? => BigEndian.u32[Array[U8] val](three_bytes)? })
-    h.assert_error({()? => BigEndian.u64[Array[U8] val](seven_bytes)? })
+    h.assert_error({()? => BigEndian.u16[Array[U8] box](one_byte)? })
+    h.assert_error({()? => BigEndian.u32[Array[U8] box](three_bytes)? })
+    h.assert_error({()? => BigEndian.u64[Array[U8] box](seven_bytes)? })
     h.assert_error({()? =>
-      BigEndian.u128[Array[U8] val](seven_bytes)?
+      BigEndian.u128[Array[U8] box](seven_bytes)?
     })
 
-    h.assert_error({()? => LittleEndian.u16[Array[U8] val](one_byte)? })
-    h.assert_error({()? => LittleEndian.u32[Array[U8] val](three_bytes)? })
-    h.assert_error({()? => LittleEndian.u64[Array[U8] val](seven_bytes)? })
+    h.assert_error({()? => LittleEndian.u16[Array[U8] box](one_byte)? })
+    h.assert_error({()? => LittleEndian.u32[Array[U8] box](three_bytes)? })
+    h.assert_error({()? => LittleEndian.u64[Array[U8] box](seven_bytes)? })
     h.assert_error({()? =>
-      LittleEndian.u128[Array[U8] val](seven_bytes)?
+      LittleEndian.u128[Array[U8] box](seven_bytes)?
     })
 
     // Offset past end
     let four_bytes: Array[U8] val = [0xFF; 0xFF; 0xFF; 0xFF]
     h.assert_error({()? =>
-      BigEndian.u32[Array[U8] val](four_bytes, 1)?
+      BigEndian.u32[Array[U8] box](four_bytes, 1)?
     })
     h.assert_error({()? =>
-      LittleEndian.u32[Array[U8] val](four_bytes, 1)?
+      LittleEndian.u32[Array[U8] box](four_bytes, 1)?
     })
 
 class \nodoc\ iso _TestOffsetReadGeneric is UnitTest
@@ -426,13 +426,13 @@ class \nodoc\ iso _TestOffsetReadGeneric is UnitTest
     let data: Array[U8] val =
       [0x00; 0x01; 0x02; 0x03; 0x04; 0x05; 0x06; 0x07]
     let seq = _ByteSeq(data)
-    h.assert_eq[U16](0x0001, BigEndian.u16[_ByteSeq](seq, 0)?)
-    h.assert_eq[U16](0x0203, BigEndian.u16[_ByteSeq](seq, 2)?)
-    h.assert_eq[U32](0x02030405, BigEndian.u32[_ByteSeq](seq, 2)?)
+    h.assert_eq[U16](0x0001, BigEndian.u16[_ByteSeq box](seq, 0)?)
+    h.assert_eq[U16](0x0203, BigEndian.u16[_ByteSeq box](seq, 2)?)
+    h.assert_eq[U32](0x02030405, BigEndian.u32[_ByteSeq box](seq, 2)?)
 
-    h.assert_eq[U16](0x0100, LittleEndian.u16[_ByteSeq](seq, 0)?)
-    h.assert_eq[U16](0x0302, LittleEndian.u16[_ByteSeq](seq, 2)?)
-    h.assert_eq[U32](0x05040302, LittleEndian.u32[_ByteSeq](seq, 2)?)
+    h.assert_eq[U16](0x0100, LittleEndian.u16[_ByteSeq box](seq, 0)?)
+    h.assert_eq[U16](0x0302, LittleEndian.u16[_ByteSeq box](seq, 2)?)
+    h.assert_eq[U32](0x05040302, LittleEndian.u32[_ByteSeq box](seq, 2)?)
 
 class \nodoc\ iso _TestShortDataErrorGeneric is UnitTest
   fun name(): String => "byte_order/short_data_error_generic"
@@ -441,15 +441,15 @@ class \nodoc\ iso _TestShortDataErrorGeneric is UnitTest
     let one_byte = _ByteSeq([0xFF])
     let three_bytes = _ByteSeq([0xFF; 0xFF; 0xFF])
 
-    h.assert_error({()? => BigEndian.u16[_ByteSeq](one_byte)? })
-    h.assert_error({()? => BigEndian.u32[_ByteSeq](three_bytes)? })
-    h.assert_error({()? => LittleEndian.u16[_ByteSeq](one_byte)? })
-    h.assert_error({()? => LittleEndian.u32[_ByteSeq](three_bytes)? })
+    h.assert_error({()? => BigEndian.u16[_ByteSeq box](one_byte)? })
+    h.assert_error({()? => BigEndian.u32[_ByteSeq box](three_bytes)? })
+    h.assert_error({()? => LittleEndian.u16[_ByteSeq box](one_byte)? })
+    h.assert_error({()? => LittleEndian.u32[_ByteSeq box](three_bytes)? })
 
     let four_bytes = _ByteSeq([0xFF; 0xFF; 0xFF; 0xFF])
     h.assert_error({()? =>
-      BigEndian.u32[_ByteSeq](four_bytes, 1)?
+      BigEndian.u32[_ByteSeq box](four_bytes, 1)?
     })
     h.assert_error({()? =>
-      LittleEndian.u32[_ByteSeq](four_bytes, 1)?
+      LittleEndian.u32[_ByteSeq box](four_bytes, 1)?
     })
