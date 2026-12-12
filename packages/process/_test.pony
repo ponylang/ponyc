@@ -2644,8 +2644,8 @@ class \nodoc\ iso _TestChildPidfdRefusesThread is UnitTest
       let any_err = @pony_os_errno()
       if any >= 0 then @close(any.u32()) end
       h.assert_eq[I32](-1, any)
-      h.assert_true((any_err == _EINVAL()) or (any_err == 2),
-        "pidfd_open on a thread gave errno " + any_err.string())
+      let refused = (any_err == _EINVAL()) or (any_err == 2)
+      h.assert_true(refused, "pidfd_open gave errno " + any_err.string())
 
       let fd = @ponyint_child_pidfd_open(tid)
       let err = @pony_os_errno()
