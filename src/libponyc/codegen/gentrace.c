@@ -1032,7 +1032,8 @@ static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
 }
 
 // Trace the fields of an inline tuple with its descriptor's trace function,
-// which takes the tuple as if it were boxed.
+// which takes the tuple as if it were boxed. The pointer passed is not a real
+// box: make_trace's boxed tuple trace function only skips to the fields.
 static void trace_inline_tuple_fields(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef ptr, LLVMValueRef desc)
 {
@@ -1283,7 +1284,16 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           LLVMValueRef is_box = LLVMBuildICmp(c->builder, LLVMIntEQ,
             object_category, LLVMConstInt(c->i32, 2, false), "");
           LLVMBasicBlockRef box_block = codegen_block(c, "");
-          LLVMBuildCondBr(c->builder, is_box, box_block, skip_block);
+          LLVMBasicBlockRef other_block = codegen_block(c, "");
+          LLVMBuildCondBr(c->builder, is_box, box_block, other_block);
+
+          // Any other object, such as a boxed machine word, is traced as
+          // opaque, as a union traces an object that matched none of its
+          // members.
+          LLVMMoveBasicBlockAfter(other_block, LLVMGetInsertBlock(c->builder));
+          LLVMPositionBuilderAtEnd(c->builder, other_block);
+          trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
+          LLVMBuildBr(c->builder, skip_block);
 
           // A boxed tuple: trace the box, then its fields.
           LLVMMoveBasicBlockAfter(box_block, LLVMGetInsertBlock(c->builder));
