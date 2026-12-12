@@ -1113,6 +1113,39 @@ static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
   }
 }
 
+// Returns a test of whether desc is the descriptor of a tuple of cardinality
+// elements whose element at index has a bare type, or NULL if no such tuple
+// is reachable.
+static LLVMValueRef tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
+  size_t cardinality, size_t index)
+{
+  LLVMValueRef result = NULL;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if((t->underlying != TK_TUPLETYPE) || (t->field_count != cardinality) ||
+      (t->fields[index].type->bare_method == NULL))
+      continue;
+
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+    if(c_t->desc == NULL)
+      continue;
+
+    LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
+      codegen_resolve_global(c, c_t->desc), "");
+
+    if(result == NULL)
+      result = test;
+    else
+      result = LLVMBuildOr(c->builder, result, test, "");
+  }
+
+  return result;
+}
+
 static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* orig, ast_t* tuple)
 {
@@ -1194,9 +1227,17 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         LLVMBasicBlockRef skip_block = codegen_block(c, "");
         LLVMBuildCondBr(c->builder, is_null, null_block, nonnull_block);
 
-        // NULL descriptor: non-concrete type, always a pointer.
+        // NULL descriptor: non-concrete type, always a pointer. A bare
+        // element holds a function pointer, which has no descriptor, so skip
+        // it.
         LLVMPositionBuilderAtEnd(c->builder, null_block);
-        LLVMBuildBr(c->builder, trace_block);
+        LLVMValueRef is_bare_field = tuple_field_is_bare(c, desc, cardinality,
+          index);
+
+        if(is_bare_field != NULL)
+          LLVMBuildCondBr(c->builder, is_bare_field, skip_block, trace_block);
+        else
+          LLVMBuildBr(c->builder, trace_block);
 
         // Non-NULL descriptor: check if the type_id is odd (object).
         LLVMMoveBasicBlockAfter(nonnull_block,
@@ -1269,16 +1310,9 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           LLVMPositionBuilderAtEnd(c->builder, next_block);
 
           // Only a field of a non-concrete type can hold a boxed tuple or a
-          // boxed machine word. A field of a bare type is non-concrete too,
-          // but holds a function pointer with no descriptor to read, so
-          // don't look at the field if the value can hold one.
-          LLVMValueRef boxable = is_null;
-
-          if(may_hold_bare(orig, c->opt))
-            boxable = LLVMConstInt(c->i1, 0, false);
-
+          // boxed machine word.
           LLVMBasicBlockRef boxable_block = codegen_block(c, "");
-          LLVMBuildCondBr(c->builder, boxable, boxable_block, skip_block);
+          LLVMBuildCondBr(c->builder, is_null, boxable_block, skip_block);
           LLVMMoveBasicBlockAfter(boxable_block,
             LLVMGetInsertBlock(c->builder));
           LLVMPositionBuilderAtEnd(c->builder, boxable_block);

@@ -1,10 +1,10 @@
-// _held's type names no bare type, but a bare lambda is a Pointer[None], so
-// _held can hold a (@{(): None}, U32), whose first element is a function
-// pointer with no descriptor. The Main actor's GC traces _held as each tuple
-// member of the union, including ((String val, USize), U32), whose first
-// element can be a pointer to a boxed tuple. It must not read the function
-// pointer as if it were one. If it does, it loads a descriptor from the
-// function's code, and the program crashes.
+// _held's type names no bare type, but a bare lambda is a subtype of
+// Pointer[None], so _held can hold a (@{(): None}, U32), whose first element is
+// a function pointer with no descriptor. The Main actor's GC traces _held as
+// each tuple member of the union, including ((String val, USize), U32), whose
+// first element can be a pointer to a boxed tuple. It must not read the
+// function pointer as if it were one. If it does, it loads a descriptor from
+// the function's code, and the program crashes.
 
 actor Main
   var _held: (((String val, USize), U32) | (Pointer[None] tag, U32) | None) =

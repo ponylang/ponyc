@@ -1,12 +1,12 @@
 use @pony_exitcode[None](code: I32)
 
-// u's type names no bare type, but a bare lambda is a Pointer[None], so u can
-// hold a (@{(): None}, U32), whose first element is a function pointer with no
-// descriptor. Main sends u, so the send and the receive trace it as each tuple
-// member of the union, including ((String val, USize), U32), whose first
-// element can be a pointer to a boxed tuple. They must not read the function
-// pointer as if it were one. If they do, they load a descriptor from the
-// function's code, and the program crashes.
+// u's type names no bare type, but a bare lambda is a subtype of Pointer[None],
+// so u can hold a (@{(): None}, U32), whose first element is a function pointer
+// with no descriptor. Main sends u, so the send and the receive trace it as
+// each tuple member of the union, including ((String val, USize), U32), whose
+// first element can be a pointer to a boxed tuple. They must not read the
+// function pointer as if it were one. If they do, they load a descriptor from
+// the function's code, and the program crashes.
 
 actor Holder
   var _held: (((String val, USize), U32) | (Pointer[None] tag, U32) | None) =
