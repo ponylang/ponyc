@@ -395,6 +395,34 @@ bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
   return false;
 }
 
+bool is_cap_alias_compat_cap(token_id a, token_id b)
+{
+  if((a == TK_TAG) || (b == TK_TAG))
+    return true;
+
+  switch(a)
+  {
+    case TK_ISO:
+      return false;
+
+    case TK_TRN:
+      return b == TK_BOX;
+
+    case TK_REF:
+      return (b == TK_REF) || (b == TK_BOX);
+
+    case TK_VAL:
+      return (b == TK_VAL) || (b == TK_BOX);
+
+    case TK_BOX:
+      return (b == TK_TRN) || (b == TK_REF) || (b == TK_VAL) || (b == TK_BOX);
+
+    default:
+      // Not a concrete capability.
+      return false;
+  }
+}
+
 bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
   token_id right_cap, token_id right_eph, bool allow_ephemeral)
 {

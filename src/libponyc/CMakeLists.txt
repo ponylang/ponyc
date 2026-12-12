@@ -54,6 +54,7 @@ add_library(libponyc STATIC
     expr/lambda.c
     expr/literal.c
     expr/match.c
+    expr/matchfallthrough.c
     expr/operator.c
     expr/postfix.c
     expr/reference.c

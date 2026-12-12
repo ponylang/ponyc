@@ -56,6 +56,13 @@ bool is_cap_compat_cap(token_id left_cap, token_id left_eph,
   token_id right_cap, token_id right_eph, bool allow_ephemeral);
 
 /**
+ * Whether two distinct references with these concrete capabilities, after
+ * resolving `!` and stripping `^`, can safely refer to the same object in one
+ * actor. Unlike is_cap_compat_cap, iso with iso and trn with trn are not.
+ */
+bool is_cap_alias_compat_cap(token_id a, token_id b);
+
+/**
  * How a capability change on a type came about. Each change to the
  * capability of a nominal type or a type parameter reference is recorded as
  * an entry of one of these kinds. A CAPENTRY_START entry records where the

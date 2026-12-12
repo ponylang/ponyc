@@ -82,6 +82,12 @@ bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
 // Check whether a type AST contains any TK_THISTYPE node.
 bool type_contains_thistype(ast_t* ast);
 
+/**
+ * Returns a tuple of `type` with `this` replaced by `ref` (when `this` can be
+ * `ref` in the current entity), `val` and `box`.
+ */
+ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif
