@@ -1269,3 +1269,313 @@ TEST_F(RecoverTest, CantAutoRecover_BoxViewOfAnyTypeParamResult)
 
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
 }
+
+// An aliased type recovers by its alias's capability. In a tuple, a kept
+// element that can be ref or box can't sit beside a lifted element, and only
+// one element can lift to iso or trn. See ponylang/ponyc#7318,
+// ponylang/ponyc#7333 and ponylang/ponyc#7346.
+
+TEST_F(RecoverTest, CantRecover_AliasedTrnToIso)
+{
+  // trn! is box, so b can be the val v.
+  const char* src =
+    "class Foo\n"
+    "  fun apply(v: String val): String iso^ =>\n"
+    "    recover iso\n"
+    "      let b: String trn! = v\n"
+    "      b\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_AliasedTrnToRef)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun apply(v: String val): String ref =>\n"
+    "    recover ref\n"
+    "      let b: String trn! = v\n"
+    "      b\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CanRecover_AliasedTrnToVal)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun apply(v: String val): String val =>\n"
+    "    recover\n"
+    "      let b: String trn! = v\n"
+    "      b\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanRecover_TupleWithAliasedTrnBesideValLift)
+{
+  // trn! is box, so both elements lift to val.
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun ok(): (C val, D val) =>\n"
+    "    recover\n"
+    "      let t: C trn = C\n"
+    "      let b: C trn! = t\n"
+    "      let d: D box = D\n"
+    "      (b, d)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CantRecover_AliasedIsoToIso)
+{
+  // iso! is tag.
+  const char* src =
+    "primitive Foo\n"
+    "  fun apply(v: String val) =>\n"
+    "    let y = recover iso\n"
+    "      let b: String iso! = v\n"
+    "      b\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CanRecover_AliasedIsoToTag)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun apply(v: String val): String tag =>\n"
+    "    recover tag\n"
+    "      let b: String iso! = v\n"
+    "      b\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanRecover_AliasedAnyKeepsItsType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun ok[T: Any #any](make_t: {(): T^} val): T! =>\n"
+    "    recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      a\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanRecover_AliasedSendKeepsItsType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun ok[T: Any #send](make_t: {(): T^} val): T! =>\n"
+    "    recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      a\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanRecover_TupleWithTwoAliasElements)
+{
+  // Nothing is lifted, so keeping both elements as they are is safe.
+  const char* src =
+    "primitive P\n"
+    "  fun ok[T: Any #any](make_t: {(): T^} val): (T!, T!) =>\n"
+    "    recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      (a, a)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanRecover_TupleWithAliasElementBesideValElement)
+{
+  // v is already val, so nothing is lifted.
+  const char* src =
+    "primitive P\n"
+    "  fun ok[T: Any #any](v: String val, make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      (v, a)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+static const char* const wrapper_src =
+  "class Wrapper[T: Any #any]\n"
+  "  var inner: T!\n"
+  "  new ref create(t: T!) => inner = t\n";
+
+TEST_F(RecoverTest, CantRecover_TupleWithAliasElementAfterValLift)
+{
+  // a can be ref, and w, lifted to val, holds it.
+  std::string src = std::string(wrapper_src) +
+    "primitive P\n"
+    "  fun bad[T: Any #any](make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      let w: Wrapper[T] box = Wrapper[T](a)\n"
+    "      (w, a)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_TupleWithAliasElementBeforeValLift)
+{
+  std::string src = std::string(wrapper_src) +
+    "primitive P\n"
+    "  fun bad[T: Any #any](make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      let w: Wrapper[T] box = Wrapper[T](a)\n"
+    "      (a, w)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_TupleWithAliasElementAfterIsoLift)
+{
+  std::string src = std::string(wrapper_src) +
+    "primitive P\n"
+    "  fun bad[T: Any #any](make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      let w: Wrapper[T] ref = Wrapper[T](a)\n"
+    "      (w, a)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_TupleWithAliasElementBeforeIsoLift)
+{
+  std::string src = std::string(wrapper_src) +
+    "primitive P\n"
+    "  fun bad[T: Any #any](make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let t: T = make_t()\n"
+    "      let a: T! = t\n"
+    "      let w: Wrapper[T] ref = Wrapper[T](a)\n"
+    "      (a, w)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_TupleWithAnyElementBesideLift)
+{
+  // An unaliased T is #any.
+  std::string src = std::string(wrapper_src) +
+    "primitive P\n"
+    "  fun bad[T: Any #any](make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let t: T = make_t()\n"
+    "      let w: Wrapper[T] box = Wrapper[T](t)\n"
+    "      (w, consume t)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+static const char* const viewpoint_src =
+  "class Box[T: Any #any]\n"
+  "  var f: T\n"
+  "  new create(t: T) => f = consume t\n";
+
+TEST_F(RecoverTest, CanRecover_TupleWithSendableViewpointBesideLift)
+{
+  // v.f is val->T, which is sendable, so it doesn't count against the lifted
+  // C.
+  std::string src = std::string(viewpoint_src) +
+    "class C\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun ok[T: Any #any](v: Box[T] val) =>\n"
+    "    let y = recover (v.f, C) end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CanRecover_TupleWithSendableViewpointOfReadBesideLift)
+{
+  // The right side T lifts to val, but v.f is val->T, which is sendable.
+  std::string src = std::string(viewpoint_src) +
+    "class C\n"
+    "  new ref create() => None\n"
+    "primitive P\n"
+    "  fun ok[T: Any #read](v: Box[T] val) =>\n"
+    "    let y = recover (v.f, C) end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(RecoverTest, CantRecover_TupleWithReadableViewpointBeforeIsoLift)
+{
+  // bb.f is box->T, a view of the object that w, lifted to iso, holds.
+  std::string src = std::string(viewpoint_src) + wrapper_src +
+    "primitive P\n"
+    "  fun bad[T: Any #any](make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let b: Box[T] ref = Box[T](make_t())\n"
+    "      let w: Wrapper[T] ref = Wrapper[T](b.f)\n"
+    "      let bb: Box[T] box = b\n"
+    "      (bb.f, w)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_TupleWithReadableViewpointAfterIsoLift)
+{
+  std::string src = std::string(viewpoint_src) + wrapper_src +
+    "primitive P\n"
+    "  fun bad[T: Any #any](make_t: {(): T^} val) =>\n"
+    "    let y = recover\n"
+    "      let b: Box[T] ref = Box[T](make_t())\n"
+    "      let w: Wrapper[T] ref = Wrapper[T](b.f)\n"
+    "      let bb: Box[T] box = b\n"
+    "      (w, bb.f)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantRecover_TupleWithTrnElementBesideTrnLift)
+{
+  // a.f stays trn, and a, lifted to trn, holds it.
+  const char* src =
+    "class D\n"
+    "class A\n"
+    "  var f: D trn = recover trn D end\n"
+    "primitive P\n"
+    "  fun bad(): (A trn, D trn) =>\n"
+    "    recover trn\n"
+    "      let a: A ref = A\n"
+    "      (a, a.f)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
