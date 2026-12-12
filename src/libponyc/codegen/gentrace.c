@@ -1241,9 +1241,10 @@ static void trace_types_init(trace_types_t* t, ast_t* src_type,
   t->src = unfold_alias(src_type, &t->src_unfolded);
   t->dst = unfold_alias(dst_type, &t->dst_unfolded);
 
-  // gen_assign_cast unboxes a union value into the destination tuple, so the
-  // traced value has the destination's type.
-  if((ast_id(t->src) == TK_UNIONTYPE) && (ast_id(t->dst) == TK_TUPLETYPE))
+  // gen_assign_cast unboxes a union or intersection value into the
+  // destination tuple, so the traced value has the destination's type.
+  if(((ast_id(t->src) == TK_UNIONTYPE) || (ast_id(t->src) == TK_ISECTTYPE)) &&
+    (ast_id(t->dst) == TK_TUPLETYPE))
     t->src = t->dst;
 }
 
