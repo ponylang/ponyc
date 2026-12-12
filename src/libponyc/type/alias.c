@@ -12,9 +12,24 @@
 typedef enum recovery_t
 {
   RECOVERY_NONE,
-  RECOVERY_IMMUTABLE,
-  RECOVERY_MUTABLE
+  RECOVERY_LIFTED_IMMUTABLE,
+  RECOVERY_LIFTED_MUTABLE,
+  RECOVERY_KEPT_MUTABLE
 } recovery_t;
+
+// Elements of one recovered tuple can share objects. Of the elements that can
+// be ref or box, either all are lifted to val, all are kept as they are, or
+// there is only one and it is lifted to iso or trn. Sendable elements can sit
+// beside any of these.
+static bool tuple_elem_add(recovery_t* state, recovery_t elem)
+{
+  if((*state != RECOVERY_NONE) &&
+    ((*state != elem) || (elem == RECOVERY_LIFTED_MUTABLE)))
+    return false;
+
+  *state = elem;
+  return true;
+}
 
 static ast_t* alias_single(ast_t* type)
 {
@@ -61,6 +76,13 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
   token_id written_rcap = rcap;
   bool rec_eph = false;
 
+  // An aliased type has its alias's capability: trn! is box, and iso! is tag.
+  if(type_eph(type) == TK_ALIASED)
+  {
+    token_id teph = TK_ALIASED;
+    cap_aliasing(&tcap, &teph);
+  }
+
   switch(tcap)
   {
     case TK_ISO:
@@ -84,23 +106,21 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
       if(rcap == TK_NONE)
         rcap = TK_ISO;
 
-      if((tuple_elem_recover != NULL) && !cap_safetomove(rcap, tcap, WRITE))
+      // A trn recovered as trn^ counts as a lift too: another element can
+      // hold it.
+      if(tuple_elem_recover != NULL)
       {
         switch(rcap)
         {
           case TK_ISO:
           case TK_TRN:
-            if(*tuple_elem_recover != RECOVERY_NONE)
+            if(!tuple_elem_add(tuple_elem_recover, RECOVERY_LIFTED_MUTABLE))
               return NULL;
-
-            *tuple_elem_recover = RECOVERY_MUTABLE;
             break;
 
           case TK_VAL:
-            if(*tuple_elem_recover == RECOVERY_MUTABLE)
+            if(!tuple_elem_add(tuple_elem_recover, RECOVERY_LIFTED_IMMUTABLE))
               return NULL;
-
-            *tuple_elem_recover = RECOVERY_IMMUTABLE;
             break;
 
           default: {}
@@ -129,13 +149,9 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
           return NULL;
 
         case TK_VAL:
-          if((tuple_elem_recover != NULL) && (tcap != TK_VAL))
-          {
-            if(*tuple_elem_recover == RECOVERY_MUTABLE)
-              return NULL;
-
-            *tuple_elem_recover = RECOVERY_IMMUTABLE;
-          }
+          if((tuple_elem_recover != NULL) && (tcap != TK_VAL) &&
+            !tuple_elem_add(tuple_elem_recover, RECOVERY_LIFTED_IMMUTABLE))
+            return NULL;
           break;
 
         case TK_BOX:
@@ -154,11 +170,17 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
     case TK_CAP_SHARE:
     case TK_CAP_ALIAS:
     case TK_CAP_ANY:
-      // Recovers as tag or itself only.
+      // Recovers as tag or is kept as it is.
       if(rcap == TK_NONE)
-        rcap = tcap;
+        rcap = type_cap(type);
+      else if((rcap != TK_TAG) && (rcap != tcap))
+        return NULL;
 
-      if((rcap != TK_TAG) && (rcap != tcap))
+      // A kept #alias or #any element can be ref, so it can alias an object
+      // that a lifted element holds.
+      if((tuple_elem_recover != NULL) && (rcap != TK_TAG) &&
+        ((tcap == TK_CAP_ALIAS) || (tcap == TK_CAP_ANY)) &&
+        !tuple_elem_add(tuple_elem_recover, RECOVERY_KEPT_MUTABLE))
         return NULL;
       break;
 
@@ -605,8 +627,16 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       if(r_upper == NULL)
         return NULL;
 
+      // A sendable viewpoint, such as val->T, is safe beside a lifted element,
+      // whatever its right side is.
+      recovery_t scratch = RECOVERY_NONE;
+      recovery_t* right_recover = tuple_elem_recover;
+
+      if((right_recover != NULL) && sendable(type, opt))
+        right_recover = &scratch;
+
       ast_t* r_right = recover_type_inner(right, cap, pos, opt,
-        tuple_elem_recover);
+        right_recover);
 
       if(r_right == NULL)
         return NULL;
