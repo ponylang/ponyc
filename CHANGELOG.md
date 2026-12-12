@@ -319,6 +319,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix subtype checks that rejected recursive intersections ([PR #7552](https://github.com/ponylang/ponyc/pull/7552))
 - Fix calling a primitive's `_init` through a trait ([PR #7566](https://github.com/ponylang/ponyc/pull/7566))
 - Require an exact capability for a concrete capability constraint ([PR #7571](https://github.com/ponylang/ponyc/pull/7571))
+- Require an exact capability from a viewpoint type argument ([PR #7574](https://github.com/ponylang/ponyc/pull/7574))
 
 ## [0.78.2] - 2026-11-12
 
