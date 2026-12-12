@@ -12098,3 +12098,120 @@ TEST_F(VerifyTest, PartialDefaultArgumentOfForLoopHasNextInTry)
     "a for loop calls this method without passing 'n', and its default "
     "argument can raise an error inside this try, which no '?' marks");
 }
+
+// Checks that follow a call cover every iftype specialization the call can
+// run. See ponylang/ponyc#6941 and ponylang/ponyc#7002.
+
+TEST_F(VerifyTest, ConsumedFieldReadInUndecidedSpecialization)
+{
+  // Generic[T] can run the specialization, which reads the consumed field.
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+    "class Generic[A]\n"
+    "  fun ref read_it(m: Main ref, c: C iso): C iso^ iftype A <: U32 =>\n"
+    "    let x = m\n"
+    "    x.read_c()\n"
+    "    consume c\n"
+    "  fun ref read_it(m: Main ref, c: C iso): C iso^ =>\n"
+    "    consume c\n"
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  fun ref read_c() =>\n"
+    "    c\n"
+    "  fun ref run[T]() =>\n"
+    "    let g: Generic[T] ref = Generic[T]\n"
+    "    c = g.read_it(this, consume c)\n"
+    "  new create(env: Env) =>\n"
+    "    run[U32]()";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after consume");
+}
+
+TEST_F(VerifyTest, ConsumedFieldReadOnlyInUnreachableDefault)
+{
+  // read_it[U32] runs the specialization, not the default that reads the
+  // consumed field.
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+    "class Reader\n"
+    "  fun ref read_it[T: Any val](m: Main ref, c: C iso): C iso^\n"
+    "    iftype T <: U32\n"
+    "  =>\n"
+    "    consume c\n"
+    "  fun ref read_it[T: Any val](m: Main ref, c: C iso): C iso^ =>\n"
+    "    let x = m\n"
+    "    x.read_c()\n"
+    "    consume c\n"
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  fun ref read_c() =>\n"
+    "    c\n"
+    "  fun ref run() =>\n"
+    "    c = Reader.read_it[U32](this, consume c)\n"
+    "  new create(env: Env) =>\n"
+    "    run()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsSpecializationOnNonPrimitive)
+{
+  const char* src =
+    "class NonPrim\n"
+    "  new create(rto: RuntimeOptions) => None\n"
+    "primitive Helper\n"
+    "  fun configure[T: Any val](rto: RuntimeOptions) => None\n"
+    "  fun configure[T: Any val](rto: RuntimeOptions) iftype T <: U8 =>\n"
+    "    NonPrim(rto)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Helper.configure[U8](rto)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsSkipsUnreachableDefault)
+{
+  // configure[U8] runs the specialization, not the default that constructs
+  // a class.
+  const char* src =
+    "class NonPrim\n"
+    "  new create(rto: RuntimeOptions) => None\n"
+    "primitive Helper\n"
+    "  fun configure[T: Any val](rto: RuntimeOptions) => NonPrim(rto)\n"
+    "  fun configure[T: Any val](rto: RuntimeOptions) iftype T <: U8 =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Helper.configure[U8](rto)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsUnionMemberOnNonPrimitive)
+{
+  // x can be a P2, whose m constructs a class.
+  const char* src =
+    "class NonPrim\n"
+    "  new create(rto: RuntimeOptions) => None\n"
+    "primitive P1\n"
+    "  fun m(rto: RuntimeOptions) => None\n"
+    "primitive P2\n"
+    "  fun m(rto: RuntimeOptions) => NonPrim(rto)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    let x: (P1 | P2) = P2\n"
+    "    x.m(rto)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}

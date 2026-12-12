@@ -181,3 +181,51 @@ TEST_F(FinalisersTest, CannotLookupPrimitiveInit)
 
   TEST_ERRORS_1(src, "can't lookup an _init function on a primitive");
 }
+
+TEST_F(FinalisersTest, FinalCannotCallSpecializationThatSends)
+{
+  // See ponylang/ponyc#7002. ping[U8] runs the specialization, which sends a message.
+  const char* src =
+    "actor Sink\n"
+    "  be got() => None\n"
+    "class C\n"
+    "  let _s: Sink = Sink\n"
+    "  fun ping[T: Any val]() iftype T <: U8 => _s.got()\n"
+    "  fun ping[T: Any val]() => None\n"
+    "actor D\n"
+    "  let _c: C = C\n"
+    "  fun _final() => _c.ping[U8]()";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, FinalCanCallSpecializationThatDoesNotSend)
+{
+  // ping[U8] runs the specialization, not the default that sends.
+  const char* src =
+    "actor Sink\n"
+    "  be got() => None\n"
+    "class C\n"
+    "  let _s: Sink = Sink\n"
+    "  fun ping[T: Any val]() iftype T <: U8 => None\n"
+    "  fun ping[T: Any val]() => _s.got()\n"
+    "actor D\n"
+    "  let _c: C = C\n"
+    "  fun _final() => _c.ping[U8]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, FinalCannotCallUndecidedSpecializationThatSends)
+{
+  // See ponylang/ponyc#7002. WithFinal[A] can run the specialization, which sends a message.
+  const char* src =
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "actor WithFinal[A: Any val]\n"
+    "  fun box maybe_send() => None\n"
+    "  fun box maybe_send() iftype A <: U8 => Ping.ping()\n"
+    "  fun _final() => maybe_send()";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}

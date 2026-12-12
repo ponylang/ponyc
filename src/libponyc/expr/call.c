@@ -973,6 +973,125 @@ static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
   return true;
 }
 
+// Whether every method a call on a receiver of `type` can run is 'noalloc'.
+// Each member of a union is checked on its own. Reports an error at `ast` for
+// the first method that is not.
+static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* type, const char* name, ast_t* typeargs)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* member = ast_child(type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!check_noalloc_receiver(opt, ast, lhs, member, name, typeargs))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      // A receiver satisfies every member, so one member whose methods are
+      // all noalloc is enough. Try each member that has the method with its
+      // errors set aside, then report the first one's if none passes.
+      ast_t* first = NULL;
+
+      for(ast_t* member = ast_child(type); member != NULL;
+        member = ast_sibling(member))
+      {
+        deferred_reification_t* found = lookup_try(opt, lhs, member, name,
+          true);
+
+        if(found == NULL)
+          continue;
+
+        deferred_reify_free(found);
+
+        if(first == NULL)
+          first = member;
+
+        errors_t* saved_errors = opt->check.errors;
+        opt->check.errors = errors_alloc();
+        bool ok = check_noalloc_receiver(opt, ast, lhs, member, name,
+          typeargs);
+        errors_free(opt->check.errors);
+        opt->check.errors = saved_errors;
+
+        if(ok)
+          return true;
+      }
+
+      if(first != NULL)
+        return check_noalloc_receiver(opt, ast, lhs, first, name,
+          typeargs);
+
+      break;
+    }
+
+    case TK_ARROW:
+      return check_noalloc_receiver(opt, ast, lhs, ast_childidx(type, 1),
+        name, typeargs);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool ok = check_noalloc_receiver(opt, ast, lhs, unfolded, name,
+        typeargs);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* constraint = typeparam_constraint(type);
+
+      if(constraint != NULL)
+        return check_noalloc_receiver(opt, ast, lhs, constraint, name,
+          typeargs);
+
+      break;
+    }
+
+    default: {}
+  }
+
+  deferred_reification_t* callee = lookup_try(opt, lhs, type, name, true);
+
+  if(callee == NULL)
+    return true;
+
+  astlist_t* methods = lookup_reachable_methods(opt, callee, typeargs);
+  bool ok = true;
+
+  for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
+  {
+    ast_t* method = astlist_data(p);
+
+    if(!ast_has_annotation(method, "noalloc", opt->strtab))
+    {
+      ast_error(opt->check.errors, ast,
+        "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+        "method");
+      ast_error_continue(opt->check.errors, method,
+        "this method is not marked 'noalloc'");
+      ok = false;
+      break;
+    }
+  }
+
+  astlist_free(methods);
+  deferred_reify_free(callee);
+  return ok;
+}
+
 static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* r_type)
 {
@@ -1012,26 +1131,12 @@ static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
   if((enclosing != NULL) &&
     ast_has_annotation(enclosing, "noalloc", opt->strtab))
   {
-    ast_t* method_name = ast_childidx(method_ref_unqualified(lhs), 1);
-    const char* name = ast_name(method_name);
-    deferred_reification_t* callee =
-      lookup_try(opt, lhs, r_type, name, true);
+    ast_t* unqualified = method_ref_unqualified(lhs);
+    const char* name = ast_name(ast_childidx(unqualified, 1));
+    ast_t* typeargs = (unqualified != lhs) ? ast_childidx(lhs, 1) : NULL;
 
-    if(callee != NULL)
-    {
-      if(!ast_has_annotation(callee->ast, "noalloc", opt->strtab))
-      {
-        ast_error(opt->check.errors, ast,
-          "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
-          "method");
-        ast_error_continue(opt->check.errors, callee->ast,
-          "this method is not marked 'noalloc'");
-        deferred_reify_free(callee);
-        return false;
-      }
-
-      deferred_reify_free(callee);
-    }
+    if(!check_noalloc_receiver(opt, ast, lhs, r_type, name, typeargs))
+      return false;
   }
 
   return true;
