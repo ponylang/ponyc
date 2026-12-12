@@ -10,7 +10,9 @@ use @pony_exitcode[None](code: I32)
 // trace[B iso, Any tag] takes (B iso | Any tag). Main sends a B through the
 // Any tag member, so the send and the receive trace the B as opaque, and they
 // don't trace the A that its field holds, though the union's B iso member
-// could hold a B too.
+// could hold a B too. A value of a union has only one member's type, so a
+// member that denies extracting B iso denies it for the union; tracing a union
+// the strongest way any member allows would trace into the B.
 
 class A
 

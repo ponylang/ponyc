@@ -1,6 +1,6 @@
 ## Fix tuple intersections and garbage collection of tuples in unions and intersections
 
-An intersection of a tuple with a type that isn't a tuple, such as `Any val`, was rejected as an invalid type when you wrote it in a type, even when every element of the tuple is compatible with the other type:
+Pony rejected an intersection of a tuple with a type that isn't a tuple, such as `Any val`, as an invalid type, even when every element of the tuple is compatible with the other type:
 
 ```pony
 actor Main
@@ -15,7 +15,7 @@ A value of such an intersection works like the tuple when you assign it, pass it
 
 The garbage collector didn't trace some objects that a program could still reach through an intersection with `Any tag`. It missed them when the intersection's other member was a tuple that holds objects, as in a generic `(T & Any tag)` with `T` a tuple, or a union whose members have different capabilities, such as `((String ref | Array[U8] val) & Any tag)`. It also missed them when the intersection was inside a union or a tuple, as in a generic `((T & Any tag) | None)` or in `(((String iso & Any tag), U8) | None)`. It could free those objects while the program still used them, and the program then read freed memory. These objects are now kept alive, both in an actor's own fields and when the value is sent to another actor. A method call on a matched capture of an intersection with a tuple, such as `| let y: ((U8, U8) & Named val) => y.name()`, also crashed the compiler, and now compiles.
 
-A related problem didn't need an intersection. When a union held a tuple whose element type is a union with a tuple member or an interface, such as `(String val, USize) | None` or `Any val`, and the program assigned it a tuple whose element is a plain tuple, the garbage collector didn't trace the objects in that element:
+A related problem happened without an intersection. When a union held a tuple with an element whose type is an interface or trait, such as `Any val`, or a union with a tuple member, such as `((String val, USize) | None)`, and the program assigned it a tuple whose element is itself a tuple, the garbage collector didn't trace the objects in that element, in an actor's own fields or when the value was sent:
 
 ```pony
 let t: ((String val, USize), U32) = ((s, 1), 7)

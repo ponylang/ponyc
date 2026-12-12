@@ -45,6 +45,15 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt);
 
 /**
+ * Returns MATCHTYPE_ACCEPT when code can get a value of pattern out of a value
+ * of operand, by assigning it to another type and matching on that. It
+ * differs from is_matchtype() only for an intersection operand: a value of an
+ * intersection has every member's type, so code can assign it to any member,
+ * and the intersection accepts when any member accepts.
+ */
+matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt);
+
+/**
  * Same as is_matchtype() but it consumes the pattern type and then sees if a match works. Used in match.c and genmatch.c to close issue #4579.
  */
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,

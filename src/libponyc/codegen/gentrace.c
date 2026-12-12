@@ -242,6 +242,7 @@ static trace_t trace_type_union(ast_t* type, compile_t* c)
 static trace_t trace_type_isect(ast_t* type, compile_t* c)
 {
   trace_t trace = TRACE_DYNAMIC;
+  bool dynamic = false;
 
   for(ast_t* child = ast_child(type);
     child != NULL;
@@ -280,9 +281,8 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
 
       case TRACE_DYNAMIC:
       case TRACE_TUPLE:
-        // A member that is traced through each value's descriptor makes the
-        // intersection traced that way.
-        return TRACE_DYNAMIC;
+        dynamic = true;
+        break;
 
       case TRACE_STATIC:
         // Can't happen here.
@@ -290,6 +290,11 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
         break;
     }
   }
+
+  // If any member is traced through each value's descriptor, trace the
+  // intersection that way too.
+  if(dynamic)
+    return TRACE_DYNAMIC;
 
   return trace;
 }
@@ -692,162 +697,6 @@ static void isect_standin_end(ast_t* isect, ast_t* standin)
   ast_free_unattached(standin);
 }
 
-// Returns MATCHTYPE_ACCEPT when code can get a value of the pattern type out of
-// a value of the operand type. This is is_matchtype, except for intersections:
-// a value of an intersection has every member's type, so code can assign it to
-// any member and match on that. A value of a union has one member's type, so,
-// as in is_matchtype, any member that denies the pattern denies it for the
-// union. Unions and tuples combine their members' results as is_matchtype
-// does.
-static matchtype_t trace_extract(ast_t* operand, ast_t* pattern,
-  pass_opt_t* opt)
-{
-  // As in is_matchtype, the pattern's unions, intersections and aliases are
-  // taken apart before the operand's, so that the intersection rule below
-  // applies under them.
-  switch(ast_id(pattern))
-  {
-    case TK_DONTCARETYPE:
-      return MATCHTYPE_ACCEPT;
-
-    case TK_UNIONTYPE:
-    {
-      matchtype_t ok = MATCHTYPE_REJECT;
-
-      for(ast_t* child = ast_child(pattern);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        matchtype_t r = trace_extract(operand, child, opt);
-
-        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
-          return r;
-
-        if(r == MATCHTYPE_ACCEPT)
-          ok = MATCHTYPE_ACCEPT;
-      }
-
-      return ok;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      matchtype_t ok = MATCHTYPE_ACCEPT;
-
-      for(ast_t* child = ast_child(pattern);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        matchtype_t r = trace_extract(operand, child, opt);
-
-        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
-          return r;
-
-        if(r == MATCHTYPE_REJECT)
-          ok = MATCHTYPE_REJECT;
-      }
-
-      return ok;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(pattern);
-
-      if(unfolded == NULL)
-        return MATCHTYPE_REJECT;
-
-      matchtype_t r = trace_extract(operand, unfolded, opt);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default: {}
-  }
-
-  switch(ast_id(operand))
-  {
-    case TK_UNIONTYPE:
-    {
-      matchtype_t ok = MATCHTYPE_REJECT;
-
-      for(ast_t* child = ast_child(operand);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        matchtype_t r = trace_extract(child, pattern, opt);
-
-        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
-          return r;
-
-        if(r == MATCHTYPE_ACCEPT)
-          ok = MATCHTYPE_ACCEPT;
-      }
-
-      return ok;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      matchtype_t ok = MATCHTYPE_REJECT;
-
-      for(ast_t* child = ast_child(operand);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        matchtype_t r = trace_extract(child, pattern, opt);
-
-        if(r == MATCHTYPE_ACCEPT)
-          return r;
-
-        if(r != MATCHTYPE_REJECT)
-          ok = r;
-      }
-
-      return ok;
-    }
-
-    case TK_TUPLETYPE:
-    {
-      if((ast_id(pattern) != TK_TUPLETYPE) ||
-        (ast_childcount(operand) != ast_childcount(pattern)))
-        break;
-
-      ast_t* operand_child = ast_child(operand);
-      ast_t* pattern_child = ast_child(pattern);
-
-      while(operand_child != NULL)
-      {
-        matchtype_t r = trace_extract(operand_child, pattern_child, opt);
-
-        if(r != MATCHTYPE_ACCEPT)
-          return r;
-
-        operand_child = ast_sibling(operand_child);
-        pattern_child = ast_sibling(pattern_child);
-      }
-
-      return MATCHTYPE_ACCEPT;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(operand);
-
-      if(unfolded == NULL)
-        break;
-
-      matchtype_t r = trace_extract(unfolded, pattern, opt);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default: {}
-  }
-
-  return is_matchtype(operand, pattern, NULL, opt);
-}
-
 static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
   ast_t* match_type)
 {
@@ -875,7 +724,7 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
   // order.
   if(orig_cap == TK_ISO)
   {
-    if(trace_extract(orig, match_type, opt) == MATCHTYPE_ACCEPT)
+    if(is_extractable(orig, match_type, opt) == MATCHTYPE_ACCEPT)
       return PONY_TRACE_MUTABLE;
 
     type_replace_cap(type, TK_VAL);
@@ -883,7 +732,7 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
 
   if(type_cap(type) == TK_VAL)
   {
-    if(trace_extract(orig, match_type, opt) == MATCHTYPE_ACCEPT)
+    if(is_extractable(orig, match_type, opt) == MATCHTYPE_ACCEPT)
       return PONY_TRACE_IMMUTABLE;
 
     type_replace_cap(type, TK_TAG);
@@ -891,7 +740,7 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
 
   pony_assert(type_cap(type) == TK_TAG);
 
-  if(trace_extract(orig, match_type, opt) == MATCHTYPE_ACCEPT)
+  if(is_extractable(orig, match_type, opt) == MATCHTYPE_ACCEPT)
     return PONY_TRACE_OPAQUE;
 
   return -1;
@@ -1010,20 +859,19 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
   }
 }
 
-static bool has_tuple_member(ast_t* type)
+// Whether type, or a member of a union or intersection in it, satisfies
+// leaf.
+static bool has_member(ast_t* type, bool (*leaf)(ast_t* type))
 {
   switch(ast_id(type))
   {
-    case TK_TUPLETYPE:
-      return true;
-
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       for(ast_t* child = ast_child(type);
         child != NULL;
         child = ast_sibling(child))
       {
-        if(has_tuple_member(child))
+        if(has_member(child, leaf))
           return true;
       }
 
@@ -1036,7 +884,7 @@ static bool has_tuple_member(ast_t* type)
       if(unfolded == NULL)
         return false;
 
-      bool r = has_tuple_member(unfolded);
+      bool r = has_member(unfolded, leaf);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -1044,45 +892,22 @@ static bool has_tuple_member(ast_t* type)
     default: {}
   }
 
-  return false;
+  return leaf(type);
 }
 
-// Whether type has an interface or trait member.
-static bool has_unknown_member(ast_t* type)
+static bool is_tuple(ast_t* type)
 {
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-      return !is_known(type);
+  return ast_id(type) == TK_TUPLETYPE;
+}
 
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(type);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        if(has_unknown_member(child))
-          return true;
-      }
+static bool is_interface_or_trait(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) && !is_known(type);
+}
 
-      return false;
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool r = has_unknown_member(unfolded);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
-    default: {}
-  }
-
-  return false;
+static bool has_tuple_member(ast_t* type)
+{
+  return has_member(type, is_tuple);
 }
 
 // type without its tuple members, or NULL if nothing is left.
@@ -1146,8 +971,8 @@ static ast_t* strip_tuple_members(ast_t* type)
   return ast_dup(type);
 }
 
-// Whether a boxed tuple of type, which is in the tuple pattern, would be
-// traced as an interface or trait member other than as opaque.
+// Whether an interface or trait member of type, an element type in the tuple
+// pattern, would trace a boxed tuple as mutable or immutable.
 static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
   ast_t* tuple)
 {
@@ -1384,11 +1209,12 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         ast_swap(dc_child, swap);
 
         // A tuple that is a subtype of the element's type can be stored
-        // inline: the type the value had when it was boxed decides, not the
-        // element's type. Only a tuple member or an interface or trait can
-        // have a tuple as a subtype.
+        // inline: the layout follows the type the value had when it was
+        // boxed, not the element's type. Only a tuple member or an interface
+        // or trait can have a tuple as a subtype.
         bool tuple_member = has_tuple_member(swap);
-        bool may_be_inline = tuple_member || has_unknown_member(swap);
+        bool may_be_inline = tuple_member ||
+          has_member(swap, is_interface_or_trait);
         LLVMBasicBlockRef inline_block = NULL;
 
         if(may_be_inline)
@@ -1416,9 +1242,6 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         LLVMBasicBlockRef next_block = codegen_block(c, "");
         LLVMValueRef object = gendesc_fieldload(c, ptr, field_info);
 
-        // An inline tuple and a boxed tuple are traced as the element's tuple
-        // members in one place, from a pointer to the fields and a
-        // descriptor.
         LLVMBasicBlockRef join_block = NULL;
         LLVMValueRef join_fields[2] = {NULL, NULL};
         LLVMValueRef join_descs[2] = {NULL, NULL};
@@ -1426,8 +1249,8 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
 
         if(tuple_member)
         {
-          // Trace dynamic as every member but the tuples, even if the tuple
-          // thinks the field isn't dynamic.
+          // Trace dynamic as every member but the tuples, even when the
+          // element's static type isn't traced dynamically.
           ast_t* stripped = strip_tuple_members(swap);
 
           if(stripped != NULL)
@@ -1462,7 +1285,7 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           LLVMBasicBlockRef box_block = codegen_block(c, "");
           LLVMBuildCondBr(c->builder, is_box, box_block, skip_block);
 
-          // A boxed tuple: trace the box, then its fields at the join.
+          // A boxed tuple: trace the box, then its fields.
           LLVMMoveBasicBlockAfter(box_block, LLVMGetInsertBlock(c->builder));
           LLVMPositionBuilderAtEnd(c->builder, box_block);
           trace_unknown(c, ctx, object, PONY_TRACE_OPAQUE, orig);
@@ -1472,7 +1295,8 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           join_block = codegen_block(c, "");
           LLVMBuildBr(c->builder, join_block);
         } else {
-          // Trace dynamic, even if the tuple thinks the field isn't dynamic.
+          // Trace dynamic, even when the element's static type isn't traced
+          // dynamically.
           trace_dynamic(c, ctx, object, swap, orig, tuple, next_block);
           LLVMBuildBr(c->builder, next_block);
           LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));

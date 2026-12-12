@@ -3,9 +3,10 @@ use @pony_exitcode[None](code: I32)
 // Main sends a String iso in an element of type (String iso & Any tag), in a
 // tuple in a union, to Holder. Holder can widen the value and consume the
 // String out, so both the send and the receive have to trace the String as
-// mutable, though Any tag alone traces nothing. If they don't, a GC in either
-// actor can free the String while Holder still holds it, and the Strings that
-// churn allocates reuse its memory. Both actors churn, so both GCs run.
+// mutable, though Any tag alone traces the String only as opaque, which leaves
+// its contents untraced. If they don't, a GC in either actor can free the
+// String's contents while Holder still holds it, and the Strings that churn
+// allocates reuse its memory. Both actors churn, so both GCs run.
 
 primitive Churn
   fun apply() =>

@@ -2,9 +2,10 @@ use @pony_exitcode[None](code: I32)
 
 // Main holds a String iso in an element of type (String iso & Any tag), in a
 // tuple in a union. Code can widen the field and consume the String out, so
-// Main's GC has to trace the String as mutable, though Any tag alone traces
-// nothing. If it doesn't, the GC frees the String while Main still holds it,
-// and the Strings that churn allocates reuse its memory.
+// Main's GC has to trace the String as mutable, though Any tag alone traces the
+// String only as opaque, which leaves its contents untraced. If it doesn't, the
+// GC frees the String's contents while Main still holds it, and the Strings
+// that churn allocates reuse its memory.
 
 primitive Churn
   fun apply() =>

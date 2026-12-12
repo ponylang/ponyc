@@ -1,5 +1,5 @@
-// A tuple is a subtype of Any val when each of its elements is, so the
-// intersection is a valid type and holds the same values as the tuple.
+// Each element is compatible with Any val, so the intersection is a valid type,
+// and it holds the same values as the tuple.
 
 actor Main
   new create(env: Env) =>
