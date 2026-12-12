@@ -4729,3 +4729,41 @@ This printed `v.n=99`.
 
 Now a non-sendable element of an outer tuple, and the result of `.>` on a non-sendable outer reference, are `tag` when code uses them as a value inside `recover`. Both programs above are now compile errors. Code that binds such an element or chain result to a local inside the `recover` now gets a `tag` local, as it already does when it binds the outer reference itself. Code can call a method on such an element or chain result only when the method's arguments and result are all sendable, as on the outer reference itself. For a `.>` chain result this check is new: a method call on it that takes a non-sendable argument or returns a non-sendable result is now a compile error.
 
+## Remove unsafe `Array.unchop` and `String.unchop`
+
+`Array.unchop` and `String.unchop` are gone. They weren't memory safe.
+
+`unchop` merged two `iso` values when one had no spare capacity and its data ended at the address where the other's data began. Two values that came from separate allocations can sit next to each other in memory and pass that check. The merged value then covered memory that belonged to a different allocation. The garbage collector could free that memory and reuse it for another object, so writes through the merged value could change the other object.
+
+A safe zero-copy merge needs a change to how the runtime tracks allocations, and that change isn't designed yet. Until then, join two values by appending one to the other. This copies the second value's data. If the first value doesn't have enough spare capacity for that data, `append` also copies the first value's data into a new allocation.
+
+Before:
+
+```pony
+match (consume a).unchop(consume b)
+| let merged: Array[U8] iso => process(consume merged)
+| (let a': Array[U8] iso, let b': Array[U8] iso) =>
+  a'.append(consume b')
+  process(consume a')
+end
+```
+
+After:
+
+```pony
+a.append(consume b)
+process(consume a)
+```
+
+The same change applies to `String`.
+
+`append` doesn't accept an `Array` of `iso` elements. Reverse the second array and pop its elements onto the first, so they keep their order:
+
+```pony
+b.reverse_in_place()
+a.reserve(a.size() + b.size())
+try
+  while b.size() > 0 do a.push(b.pop()?) end
+end
+```
+
