@@ -164,7 +164,8 @@ class RuntimeBackend is TCPBackend
     turns it into `iovec` (POSIX) or `WSABUF` (Windows) as needed.
 
     `first_buffer_byte_offset` skips bytes in `data(from)` for partial
-    write resume.
+    write resume. Raises an error if it is greater than `data(from).size()`,
+    or if `data` has fewer than `from + count` entries.
 
     Returns the tri-state socket result plus the number of bytes sent on
     `SocketResultOk`. The call is synchronous and non-blocking on every
@@ -176,8 +177,20 @@ class RuntimeBackend is TCPBackend
     while i < (from + count) do
       let entry = data(i)?
       if (i == from) and (first_buffer_byte_offset > 0) then
-        iov.push((entry.cpointer(first_buffer_byte_offset),
-          entry.size() - first_buffer_byte_offset))
+        let entry_size = entry.size()
+        if first_buffer_byte_offset > entry_size then error end
+        let ptr =
+          if first_buffer_byte_offset == entry_size then
+            entry.cpointer()
+          else
+            try
+              entry.cpointer_at(first_buffer_byte_offset)?
+            else
+              _InvariantViolation()
+              error
+            end
+          end
+        iov.push((ptr, entry_size - first_buffer_byte_offset))
       else
         iov.push((entry.cpointer(), entry.size()))
       end

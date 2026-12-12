@@ -177,11 +177,19 @@ class _Pipe
   fun ref read(read_buf: Array[U8] iso, offset: USize):
     (Array[U8] iso^, ISize, I32)
   =>
+    let ptr =
+      try
+        if (offset > 0) and (offset >= read_buf.size()) then error end
+        read_buf.cpointer_at(offset)?
+      else
+        _InvariantViolation()
+        return (consume read_buf, -1, _EINVAL())
+      end
     ifdef posix then
       let len =
         @read(
           near_fd,
-          read_buf.cpointer(offset),
+          ptr,
           read_buf.size() - offset)
       if len == -1 then // OS signals read error
         (consume read_buf, len, @pony_os_errno())
@@ -227,7 +235,7 @@ class _Pipe
       let ok =
         @ReadFile(
           hnd,
-          read_buf.cpointer(offset),
+          ptr,
           bytes_to_read,
           addressof bytes_read,
           USize(0))
@@ -248,11 +256,19 @@ class _Pipe
     end
 
   fun ref write(data: ByteSeq box, offset: USize): (ISize, I32) =>
+    let ptr =
+      try
+        if (offset > 0) and (offset >= data.size()) then error end
+        data.cpointer_at(offset)?
+      else
+        _InvariantViolation()
+        return (-1, _EINVAL())
+      end
     ifdef posix then
       let len =
         @write(
           near_fd,
-          data.cpointer(offset),
+          ptr,
           data.size() - offset)
       if len == -1 then // OS signals write error
         (len, @pony_os_errno())
@@ -271,7 +287,7 @@ class _Pipe
       let ok =
         @WriteFile(
           hnd,
-          data.cpointer(offset),
+          ptr,
           bytes_to_write,
           addressof bytes_written,
           USize(0))

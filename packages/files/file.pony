@@ -3,7 +3,7 @@ use @open[I32](path: Pointer[U8] tag, flags: I32, ...) if not windows
 use @_read[I32](fd: I32, buffer: Pointer[None], bytes_to_read: I32) if windows
 use @read[ISize](fd: I32, buffer: Pointer[None], bytes_to_read: USize)
   if not windows
-use @_write[I32](fd: I32, buffer: Pointer[None], bytes_to_send: I32) if windows
+use @_write[I32](fd: I32, buffer: USize, bytes_to_send: I32) if windows
 use @writev[ISize](fd: I32, buffer: Pointer[None], num_to_send: I32)
   if not windows
 use @pony_os_lseek[I64](fd: I32, offset: I64, base: I32)
@@ -123,8 +123,15 @@ class File
   var _sync_when_collected: Bool = false
   var _fd: I32
   var _errno: FileErrNo = FileOK
-  embed _pending_writev: Array[(Pointer[U8] tag, USize)] =
-    _pending_writev.create()
+  // An address and a length for each queued buffer, laid out as writev's
+  // iovec entries. A resume after a partial write moves the first entry's
+  // address forward.
+  embed _pending_writev: Array[(USize, USize)] = _pending_writev.create()
+  // The pointer to each queued buffer, in the same order as _pending_writev.
+  // The garbage collector traces these pointers, so the memory behind each
+  // address stays allocated until it is written, even if the caller resizes
+  // the buffer into new memory.
+  embed _pending_buffers: Array[Pointer[U8] tag] = _pending_buffers.create()
   var _pending_writev_total: USize = 0
 
   new create(from: FilePath) =>
@@ -359,7 +366,9 @@ class File
     requested data. Queued data is written by `flush`, `dispose` or the next
     print or write, and is lost if the file is garbage collected first.
     """
-    _pending_writev .> push((data.cpointer(), data.size()))
+    let ptr = data.cpointer()
+    _pending_writev.push((ptr.usize(), data.size()))
+    _pending_buffers.push(ptr)
     _pending_writev_total = _pending_writev_total + data.size()
 
   fun ref queuev(data: ByteSeqIter box) =>
@@ -390,27 +399,19 @@ class File
       repeat
         (let result, let num_written, let new_pending_total,
           let partial_offset) = _write_to_disk()?
-        _pending_writev_total = new_pending_total
 
         if (num_written > 0) or (partial_offset > 0) then
           _unsynced_data = true
           _unsynced_metadata = true
         end
 
-        for d in Range[USize].till(0, num_written, 1) do
-          _pending_writev.shift()?
-        end
-
-        if partial_offset > 0 then
-          let entry = _pending_writev(0)?
-          _pending_writev(0)? =
-            (entry._1.offset(partial_offset), entry._2 - partial_offset)
-        end
+        _drop_written(num_written, partial_offset, new_pending_total)?
 
         if not result then return false end
       until _pending_writev_total == 0 end
 
       _pending_writev.clear()
+      _pending_buffers.clear()
       return true
     else
       // TODO: error recovery? EINTR?
@@ -420,6 +421,30 @@ class File
 
       dispose()
       return false
+    end
+
+  fun ref _drop_written(
+    num_written: USize,
+    partial_offset: USize,
+    remaining_total: USize)
+    ?
+  =>
+    """
+    Remove the first `num_written` queued buffers, which are fully written.
+    Then move the start of the next buffer past its first `partial_offset`
+    bytes, which are written too. `remaining_total` is the number of queued
+    bytes still to write.
+    """
+    _pending_writev_total = remaining_total
+
+    for d in Range[USize].till(0, num_written, 1) do
+      _pending_writev.shift()?
+      _pending_buffers.shift()?
+    end
+
+    if partial_offset > 0 then
+      (let addr, let len) = _pending_writev(0)?
+      _pending_writev(0)? = (addr + partial_offset, len - partial_offset)
     end
 
   fun _write_to_disk(): (Bool, USize, USize, USize) ? =>
@@ -466,15 +491,24 @@ class File
         // On Windows only write 1 buffer at a time.
         var len =
           ifdef windows then
-            @_write(
-              _fd,
-              _pending_writev(num_sent)?._1,
-              bytes_to_send.i32()).isize()
+            let ptr =
+              try
+                _pending_writev(num_sent)?._1
+              else
+                _InvariantViolation()
+                return (false, 0, 0, 0)
+              end
+            @_write(_fd, ptr, bytes_to_send.i32()).isize()
           else
-            @writev(
-              _fd,
-              _pending_writev.cpointer(num_sent),
-              num_to_send).isize()
+            let ptr =
+              try
+                if num_sent >= _pending_writev.size() then error end
+                _pending_writev.cpointer_at(num_sent)?
+              else
+                _InvariantViolation()
+                return (false, 0, 0, 0)
+              end
+            @writev(_fd, ptr, num_to_send).isize()
           end
 
         if len <= 0 then error end
@@ -678,6 +712,7 @@ class File
 
       _pending_writev_total = 0
       _pending_writev.clear()
+      _pending_buffers.clear()
     end
 
   fun ref _seek(offset: I64, base: I32) =>

@@ -361,6 +361,85 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
     end
     (SocketResultOk, total)
 
+class \nodoc\ _FBSendOkRecvSplit is TCPBackend
+  """
+  sendv: accepts all bytes.  receive: step 0 copies "ab" into buffer, step 1
+  copies "cd", step 2+ returns retry.
+  """
+  var _step: USize = 0
+
+  new create() => None
+
+  fun ref listen(the_actor: AsioEventNotify,
+    host: String,
+    port: String,
+    ip_version: IPVersion)
+    : AsioEventID
+  =>
+    AsioEvent.none()
+
+  fun ref accept(event: AsioEventID): I32 => 0
+
+  fun ref close(fd: U32) => @pony_os_socket_close(fd)
+
+  fun ref connect(the_actor: AsioEventNotify,
+    host: String,
+    port: String,
+    from: String,
+    asio_flags: U32,
+    ip_version: IPVersion)
+    : Array[AsioEventID]
+  =>
+    Array[AsioEventID]
+
+  fun ref keepalive(fd: U32, secs: U32) => None
+
+  fun ref peername(fd: U32, ip: NetAddress tag): Bool => false
+
+  fun ref shutdown(fd: U32) => None
+
+  fun ref sockname(fd: U32, ip: NetAddress tag): Bool => false
+
+  fun is_socket_connected(fd: U32): Bool => false
+
+  fun ref writev_max(): I32 => 1024
+
+  fun ref receive(event: AsioEventID,
+    buffer: Pointer[U8] tag,
+    size: USize)
+    : (SocketResult, USize)
+  =>
+    let step = _step
+    _step = _step + 1
+    if step == 0 then
+      let src: Array[U8] val = [as U8: 'a'; 'b']
+      @memcpy(buffer, src.cpointer(), 2)
+      (SocketResultOk, 2)
+    elseif step == 1 then
+      let src: Array[U8] val = [as U8: 'c'; 'd']
+      @memcpy(buffer, src.cpointer(), 2)
+      (SocketResultOk, 2)
+    else
+      (SocketResultRetry, 0)
+    end
+
+  fun ref sendv(event: AsioEventID,
+    data: Array[ByteSeq] box,
+    from: USize,
+    count: USize,
+    first_buffer_byte_offset: USize)
+    : (SocketResult, USize) ?
+  =>
+    var total: USize = 0
+    var i = from
+    let stop = from + count
+    while i < stop do
+      let s = data(i)?.size()
+      total = total + if i == from then s - first_buffer_byte_offset else s end
+      i = i + 1
+    end
+    (SocketResultOk, total)
+
 class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
   """
   sendv: accepts all bytes.  receive: step 0 copies "hello" into buffer,

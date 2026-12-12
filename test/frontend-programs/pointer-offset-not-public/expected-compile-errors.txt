@@ -1,0 +1,4 @@
+main.pony:7:25: couldn't find 'offset' in 'Pointer'
+main.pony:8:24: too many arguments
+main.pony:9:28: too many arguments
+main.pony:10:25: can't lookup private methods from outside the module

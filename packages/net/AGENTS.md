@@ -22,7 +22,7 @@ A client connect subscribes one socket per resolved address at once (Happy Eyeba
 
 ## Conventions
 
-- `_Unreachable()` in a branch the compiler cannot prove impossible, rather than an empty `else`.
+- `_InvariantViolation()` in a branch that runs only if this package's own offset or size bookkeeping is wrong, and `_Unreachable()` in any other branch the compiler cannot prove impossible. Never an empty `else`.
 - The runtime will not exit while an actor holds a live I/O resource, so a test has to dispose any actor that might still hold one when it ends, or CI hangs. That is the client a listener creates in `_on_listening` and every server actor returned from `_on_accept`. Happy Eyeballs can deliver more than one connection per client connect (one per resolved address), so store accepted servers in `let _servers: Array[Type]`, push in `_on_accept`, and iterate in `dispose`/`_on_closed`.
 - Tests bind listeners and sockets to port `"0"` (OS-assigned ephemeral port) and retrieve the actual port from `local_address()` in the ready callback (`_on_listening` for TCP, `_on_bound` for UDP, `_on_connected` for connected UDP). This avoids conflicts when multiple test runs execute concurrently on the same machine.
 - `\nodoc\` on test classes.

@@ -84,10 +84,13 @@ trait ref TCPBackend
     first_buffer_byte_offset: USize = 0)
     : (SocketResult, USize) ?
     """
-    Send `count` buffers from `data` starting at index `from`.
+    Send `count` buffers from `data` starting at index `from`, skipping the
+    first `first_buffer_byte_offset` bytes of `data(from)`.
     Returns the tri-state socket result plus the number of bytes
     sent on `SocketResultOk`. The call is synchronous and
-    non-blocking.
+    non-blocking. An implementation must raise an error if
+    `first_buffer_byte_offset` is greater than `data(from).size()`, or if
+    `data` has fewer than `from + count` entries.
     """
 
   fun is_socket_connected(fd: U32): Bool

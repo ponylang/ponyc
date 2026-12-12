@@ -38,6 +38,7 @@ actor \nodoc\ Main is TestList
     test(_TestBadExec)
     test(_TestWindowsEmptyEnvironment)
     test(_TestStdinWriteBuf)
+    test(_TestStdinWriteBufContent)
     test(_TestLongRunningChild)
     test(_TestKillLongRunningChild)
     test(_TestWaitingOnClosedProcessTwice)
@@ -1426,6 +1427,101 @@ class \nodoc\ iso _TestStdinWriteBuf is UnitTest
     h.log("_TestStdinWriteBuf.timed_out: ran for " +
       (Time.nanos() - _test_start).string() + " ns")
     try (_pm as ProcessMonitor).dispose() end
+
+class \nodoc\ iso _TestStdinWriteBufContent is UnitTest
+  """
+  Data larger than the pipe buffer reaches the child in order. The pipe
+  takes only part of the data in one write, so the rest is written from
+  where the last write stopped. `cat` echoes the data, and every byte must
+  come back unchanged. The test sends 256 KiB, so it covers the resume only
+  where a pipe holds less than that; Linux pipes hold 64 KiB by default.
+  """
+  var _pm: (ProcessMonitor | None) = None
+
+  fun name(): String => "process/STDIN-WriteBuf-content"
+  fun exclusion_group(): String => "process-monitor"
+
+  fun ref apply(h: TestHelper) =>
+    ifdef windows then
+      // `find`, the Windows stand-in for `cat`, changes line endings.
+      h.complete(true)
+    else
+      let size: USize = 256 * 1024
+      let message: Array[U8] val =
+        recover val
+          let a = Array[U8](size)
+          var i: USize = 0
+          while i < size do
+            a.push((i % 251).u8())
+            i = i + 1
+          end
+          a
+        end
+      try
+        let process_auth = StartProcessAuth(h.env.root)
+        let backpressure_auth = ApplyReleaseBackpressureAuth(h.env.root)
+        let file_auth = FileAuth(h.env.root)
+
+        let path_resolver = _PathResolver(h.env.vars, file_auth)
+        let path = FilePath(file_auth, _CatCommand.path(path_resolver)?)
+        let args: Array[String] val = _CatCommand.args()
+        let vars: Array[String] val = ["HOME=/"; "PATH=/bin"]
+
+        match \exhaustive\ StartProcess(
+          process_auth,
+          backpressure_auth,
+          _EchoCheckClient(message, h),
+          path,
+          args,
+          vars)
+        | let pm: ProcessMonitor =>
+          _pm = pm
+          pm.write(message)
+          pm.done_writing()
+          h.dispose_when_done(pm)
+        | let err: ProcessError =>
+          h.fail("StartProcess failed: " + err.string())
+        end
+        h.long_test(30_000_000_000)
+      else
+        h.fail("Error running STDIN-WriteBuf-content test")
+      end
+    end
+
+  fun timed_out(h: TestHelper) =>
+    try (_pm as ProcessMonitor).dispose() end
+
+class \nodoc\ _EchoCheckClient is ProcessNotify
+  let _expected: Array[U8] val
+  let _h: TestHelper
+  embed _received: Array[U8] = _received.create()
+
+  new iso create(expected: Array[U8] val, h: TestHelper) =>
+    _expected = expected
+    _h = h
+
+  fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+    _received.append(consume data)
+
+  fun ref failed(process: ProcessMonitor ref, actual: ProcessError) =>
+    _h.fail(actual.string())
+    _h.complete(false)
+
+  fun ref dispose(process: ProcessMonitor ref,
+    child_exit_status: ProcessExitStatus)
+  =>
+    _h.assert_eq[USize](_expected.size(), _received.size())
+    var i: USize = 0
+    while i < _expected.size().min(_received.size()) do
+      try
+        if _expected(i)? != _received(i)? then
+          _h.fail("first wrong byte at index " + i.string())
+          break
+        end
+      end
+      i = i + 1
+    end
+    _h.complete(true)
 
 class \nodoc\ _TestWaitingOnClosedProcessTwice is UnitTest
   """

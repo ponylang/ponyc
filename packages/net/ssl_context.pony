@@ -507,7 +507,7 @@ class val SSLContext
           // offset into one is an offset into the other. A name that is nowhere
           // in `inptr` is one the client never advertised, and raises.
           let offset = _ALPNProtocolList.offset_of(proto_arr_str, matched)?
-          var ptr = inptr.offset(offset)
+          var ptr = inptr.usize() + offset
           var len = size.u8()
           @memcpy(out, addressof ptr, USize(0).bytewidth())
           @memcpy(outlen, addressof len, USize(1))
