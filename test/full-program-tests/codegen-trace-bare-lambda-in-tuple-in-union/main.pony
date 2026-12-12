@@ -1,9 +1,9 @@
 // _held holds a (@{(): None}, U32), so its first element is a bare lambda's
-// function pointer, which has no descriptor. The Main actor's GC traces _held as each
-// tuple member of the union, including ((String val, USize), U32), whose first
-// element can be a pointer to a boxed tuple. It must not read the function
-// pointer as if it were one. If it does, it loads a descriptor from the
-// function's code, and the program crashes.
+// function pointer, which has no descriptor. The Main actor's GC traces _held
+// as each tuple member of the union, including ((String val, USize), U32),
+// whose first element can be a pointer to a boxed tuple. It must not read the
+// function pointer as if it were one. If it does, it loads a descriptor from
+// the function's code, and the program crashes.
 
 actor Main
   var _held: (((String val, USize), U32) | (@{(): None}, U32) | None) = None
