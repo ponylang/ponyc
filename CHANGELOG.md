@@ -250,6 +250,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix subtype checks that rejected recursive intersections ([PR #7552](https://github.com/ponylang/ponyc/pull/7552))
 - Fix crashes when finalisers create objects whose finalisers allocate ([PR #7551](https://github.com/ponylang/ponyc/pull/7551))
 - Stop Pony programs from waiting up to a second to exit ([PR #7508](https://github.com/ponylang/ponyc/pull/7508))
+- Fix checks that ignored `iftype` method specializations ([PR #7546](https://github.com/ponylang/ponyc/pull/7546))
 
 ### Added
 
