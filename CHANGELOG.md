@@ -254,6 +254,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `-` being rejected as the value of a long option ([PR #7557](https://github.com/ponylang/ponyc/pull/7557))
 - Fix recursive types whose type arguments rotate through an invariant type argument ([PR #7559](https://github.com/ponylang/ponyc/pull/7559))
 - Fix thread pinning on Windows ([PR #7560](https://github.com/ponylang/ponyc/pull/7560))
+- Fix an empty option value being left in the program's arguments ([PR #7563](https://github.com/ponylang/ponyc/pull/7563))
 
 ### Added
 
