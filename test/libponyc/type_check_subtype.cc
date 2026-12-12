@@ -4450,7 +4450,7 @@ TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRef)
   // when the check runs inside a primitive's method.
   const char* src =
     "class Foo\n"
-    "class Cell[T: Any box]\n"
+    "class Cell[T: Any #read]\n"
     "interface I[A: Any ref]\n"
     "  fun box get(a: A): U8\n"
     "  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref\n"

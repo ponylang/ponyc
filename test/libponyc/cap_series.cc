@@ -1276,14 +1276,29 @@ TEST_F(CapSeriesTest, ConsumeConcreteViewToItsBoundAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSeriesTest, ArrowOverNominalWithTypeParamArgMeetsConstraint)
+TEST_F(CapSeriesTest, ArrowOverNominalWithTypeParamArgOutsideConstraint)
 {
+  // this->B[Q] iso is B[Q] iso when this is ref, and iso isn't in #share.
+  // See ponylang/ponyc#7573.
   const char* src =
     "class B[Z]\n"
     "class HC[Y: B[Q] #share, Q]\n"
     "class G[Q]\n"
     "  fun box f() =>\n"
     "    let h = HC[this->B[Q] iso, Q]\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(CapSeriesTest, ArrowOverNominalWithTypeParamArgMeetsConstraint)
+{
+  // this->B[Q] ref is B[Q] ref, val or box, each in #read.
+  const char* src =
+    "class B[Z]\n"
+    "class HC[Y: B[Q] #read, Q]\n"
+    "class G[Q]\n"
+    "  fun box f() =>\n"
+    "    let h = HC[this->B[Q] ref, Q]\n";
 
   TEST_COMPILE(src);
 }

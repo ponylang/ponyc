@@ -1652,51 +1652,6 @@ bool type_has_typeparamref(ast_t* type)
   return false;
 }
 
-bool type_cap_depends_on_typeparam(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-      return true;
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    case TK_ARROW:
-    {
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(type_cap_depends_on_typeparam(child))
-          return true;
-      }
-
-      return false;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      // An alias body names only the alias's own type parameters, so the
-      // unfolded type has a type parameter only if a type argument does.
-      if(!type_has_typeparamref(ast_childidx(type, 1)))
-        return false;
-
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool depends = type_cap_depends_on_typeparam(unfolded);
-      ast_free_unattached(unfolded);
-      return depends;
-    }
-
-    default: {}
-  }
-
-  return false;
-}
-
 ast_t* typeparam_resolve(ast_t* ref, ast_t* scope, strtable_t* strtab)
 {
   pony_assert(ast_id(ref) == TK_TYPEPARAMREF);
