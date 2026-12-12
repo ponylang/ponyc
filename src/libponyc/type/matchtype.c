@@ -2594,6 +2594,8 @@ static matchtype_t is_x_match_arrow(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+// is_extractable copies the combining rules of this function and the
+// functions it calls. A change to those rules must change it too.
 static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -2642,8 +2644,6 @@ static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   }
 }
 
-// is_extractable copies the combining rules of is_x_match_x and the functions
-// it calls. A change to those rules must change it too.
 matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt)
 {

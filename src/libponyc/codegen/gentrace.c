@@ -905,6 +905,50 @@ static bool is_interface_or_trait(ast_t* type)
   return (ast_id(type) == TK_NOMINAL) && !is_known(type);
 }
 
+// Whether type names a bare type anywhere in it. A bare type is a subtype only
+// of bare types, so only a value of such a type can hold a bare function
+// pointer.
+static bool has_bare(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return is_bare(type, opt);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_bare(child, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ARROW:
+      return has_bare(ast_childidx(type, 1), opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = has_bare(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
 static bool has_tuple_member(ast_t* type)
 {
   return has_member(type, is_tuple);
@@ -1182,8 +1226,8 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         // as a pointer and dereferencing it crashes. Check the field's
         // type_id category before loading: object type_ids are odd; numeric
         // and tuple type_ids are even. A NULL field descriptor means a
-        // non-concrete field type, such as an interface or an intersection,
-        // which is always a pointer.
+        // non-concrete field type, such as an interface, an intersection or
+        // a bare type, which is always a pointer.
         LLVMValueRef field_info = gendesc_fieldinfo(c, desc, index);
         LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
         LLVMValueRef is_null = LLVMBuildIsNull(c->builder, field_desc, "");
@@ -1270,9 +1314,17 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
 
           // Only a field of a non-concrete type can hold a boxed tuple or a
           // boxed machine word. An object in a field of a concrete type, such
-          // as a struct, has that type, which the members above cover.
+          // as a struct, is never one. A field of a bare type is
+          // non-concrete too, but holds a function pointer, with no
+          // descriptor to read, so if the value's type names a bare type,
+          // don't look at the field.
+          LLVMValueRef boxable = is_null;
+
+          if(has_bare(orig, c->opt))
+            boxable = LLVMConstInt(c->i1, 0, false);
+
           LLVMBasicBlockRef boxable_block = codegen_block(c, "");
-          LLVMBuildCondBr(c->builder, is_null, boxable_block, skip_block);
+          LLVMBuildCondBr(c->builder, boxable, boxable_block, skip_block);
           LLVMMoveBasicBlockAfter(boxable_block,
             LLVMGetInsertBlock(c->builder));
           LLVMPositionBuilderAtEnd(c->builder, boxable_block);

@@ -1,0 +1,26 @@
+use @pony_exitcode[None](code: I32)
+
+// _held holds a (@{(): None}, U32), so its first element is a bare lambda's
+// function pointer, which has no descriptor. Main's GC traces _held as each
+// tuple member of the union, including ((String val, USize), U32), whose first
+// element can be a pointer to a boxed tuple. It must not read the function
+// pointer as if it were one. If it does, it loads a descriptor from the
+// function's code, and the program crashes.
+
+actor Main
+  var _held: (((String val, USize), U32) | (@{(): None}, U32) | None) = None
+
+  new create(env: Env) =>
+    let t: (@{(): None}, U32) = (@{() => None}, 7)
+    _held = t
+    churn(0)
+
+  be churn(n: USize) =>
+    var i: USize = 0
+    while i < 2000 do
+      let s = String(256)
+      s.append("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+      i = i + 1
+    end
+
+    if n < 50 then churn(n + 1) end
