@@ -116,7 +116,7 @@ jobs:
         run: cmake --build --preset windows-x86-64-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
       - name: Test tools
         if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
-        run: ctest --preset windows-x86-64-debug -L tools -E '^pony-compiler-tests$'
+        run: ctest --preset windows-x86-64-debug -L tools -E '^pony-compiler-tests(-binary-is-current)?$'
       - name: Test mutation reports with optimized codegen
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: ctest --preset windows-x86-64-debug -R '^mutation-reports$'
@@ -325,7 +325,7 @@ jobs:
         run: cmake --build --preset armv8-debug --target pony-doc-tests pony-lint-tests pony-lsp-tests pony-dep-tests pony-agent-server-tests pony-mutate-tests
       - name: Test tools
         if: ${{ !cancelled() && steps.tool-tests-build.outcome == 'success' }}
-        run: ctest --preset armv8-debug -L tools -E '^pony-compiler-tests$'
+        run: ctest --preset armv8-debug -L tools -E '^pony-compiler-tests(-binary-is-current)?$'
       - name: Test mutation reports with optimized codegen
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
         run: ctest --preset armv8-debug -R '^mutation-reports$'

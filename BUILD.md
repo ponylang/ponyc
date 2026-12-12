@@ -158,7 +158,7 @@ Run the stdlib, full-program, frontend-program and inherit-program tests again w
 env -u PONY_DEBUG ctest --preset x86-64-debug -R '^(stdlib|full-programs|frontend-programs|inherit-programs)$' --output-on-failure
 ```
 
-Build the six tool test binaries explicitly, then run them:
+Build the tool test binaries explicitly, then run them:
 
 ```bash
 cmake --build --preset x86-64-debug --target tool-tests

@@ -151,8 +151,9 @@ selects release code generation.
   ```
 
 - **tools** (release codegen, once per runtime build): builds the `tool-tests`
-  target and runs `ctest -L tools`. After configuring a preset, list the exact
-  tool suites with:
+  target and runs `ctest -L tools`. After configuring a preset, list the tool
+  suites, and the `<name>-binary-is-current` check that runs before each suite,
+  with:
 
   ```bash
   ctest --preset debug -N -L tools

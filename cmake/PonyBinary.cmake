@@ -14,8 +14,17 @@
 # cmake -P wrapper (BuildPonyBinary.cmake), so the flags are not baked in at
 # configure time.
 #
-# Rebuilds when any watched .pony source changes, when the shared tool libraries
-# change (TOOLS_LIB_STAMP), or when ponyc, ponyc-compiler or ponylink is rebuilt.
+# Rebuilds when a watched .pony source or a shared tool library source under
+# tools/lib (TOOLS_LIB_SOURCES) changes, when ponyc, ponyc-compiler, ponylink or
+# BuildPonyBinary.cmake changes, or when a reconfigure changes the ponyc
+# arguments or the list of inputs. Fails at configure time when a WATCH
+# directory gives no .pony file that the build can track.
+#
+# Writes the binary's path and its inputs, one per line, to
+# <name>-inputs-<config>.txt in the current binary directory. Records that
+# file's path in the global property PONY_BINARY_INPUTS_FILE_<name>.
+# CheckPonyBinaryCurrent.cmake reads the file to check the binary against its
+# inputs.
 
 # Provides pony_prereq_glob.
 include(${CMAKE_CURRENT_LIST_DIR}/PonyGlob.cmake)
@@ -33,12 +42,6 @@ function(add_pony_binary _target)
         list(APPEND _path_args --path ${_p})
     endforeach()
 
-    set(_watch_srcs "")
-    foreach(_w IN LISTS _pb_WATCH)
-        pony_prereq_glob(_found "${_w}/*.pony")
-        list(APPEND _watch_srcs ${_found})
-    endforeach()
-
     # Write the base arguments (one per line) to a file. file(GENERATE)
     # evaluates generator expressions ($<CONFIG> etc.) at generation time.
     # The cmake -P wrapper reads this file, prepends/appends env-var-driven
@@ -51,6 +54,37 @@ function(add_pony_binary _target)
     list(JOIN _ponyc_args "\n" _args_content)
     file(GENERATE OUTPUT ${_argsfile} CONTENT "${_args_content}\n")
 
+    # file(GENERATE) rewrites a file only when its content changes. The
+    # arguments file and the inputs file are therefore newer than the binary
+    # only after a reconfigure changes them. With both as inputs, the build
+    # rebuilds the binary after a source is deleted, or added with an mtime
+    # older than the binary.
+    set(_inputs_file "${CMAKE_CURRENT_BINARY_DIR}/${_pb_NAME}-inputs-$<CONFIG>.txt")
+    set(_inputs "")
+    foreach(_w IN LISTS _pb_WATCH)
+        pony_prereq_glob(_found "${_w}/*.pony")
+        if(NOT _found)
+            message(FATAL_ERROR "${_pb_NAME}: WATCH directory ${_w} holds no "
+                ".pony file that pony_prereq_glob keeps. Check the path; "
+                "cmake/PonyGlob.cmake says which paths it drops.")
+        endif()
+        list(APPEND _inputs ${_found})
+    endforeach()
+    list(APPEND _inputs
+        ${TOOLS_LIB_SOURCES}
+        ${CMAKE_SOURCE_DIR}/cmake/BuildPonyBinary.cmake
+        $<TARGET_FILE:ponyc>
+        $<TARGET_FILE:ponyc-compiler>
+        $<TARGET_FILE:ponylink>
+        ${_argsfile}
+        ${_inputs_file})
+    # A WATCH directory can lie under tools/lib.
+    list(REMOVE_DUPLICATES _inputs)
+    list(JOIN _inputs "\n" _inputs_content)
+    file(GENERATE OUTPUT ${_inputs_file}
+        CONTENT "${_exe}\n${_inputs_content}\n")
+    set_property(GLOBAL PROPERTY PONY_BINARY_INPUTS_FILE_${_pb_NAME} ${_inputs_file})
+
     add_custom_command(OUTPUT ${_exe}
         COMMAND echo "Building ${_pb_NAME}..."
         COMMAND ${CMAKE_COMMAND}
@@ -58,12 +92,7 @@ function(add_pony_binary _target)
             -DARGSFILE=${_argsfile}
             -DASAN_DEFAULT_OPTIONS=${PONY_ASAN_DEFAULT_OPTIONS}
             -P ${CMAKE_SOURCE_DIR}/cmake/BuildPonyBinary.cmake
-        DEPENDS
-            ${_watch_srcs}
-            ${TOOLS_LIB_STAMP}
-            $<TARGET_FILE:ponyc>
-            $<TARGET_FILE:ponyc-compiler>
-            $<TARGET_FILE:ponylink>
+        DEPENDS ${_inputs}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )
     if(_pb_ALL)
@@ -71,5 +100,5 @@ function(add_pony_binary _target)
     else()
         add_custom_target(${_target} DEPENDS ${_exe})
     endif()
-    add_dependencies(${_target} libponyc-standalone ponylink tools_lib_stamp)
+    add_dependencies(${_target} libponyc-standalone ponylink)
 endfunction()
