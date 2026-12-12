@@ -253,6 +253,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix checks that ignored `iftype` method specializations ([PR #7546](https://github.com/ponylang/ponyc/pull/7546))
 - Fix `-` being rejected as the value of a long option ([PR #7557](https://github.com/ponylang/ponyc/pull/7557))
 - Fix recursive types whose type arguments rotate through an invariant type argument ([PR #7559](https://github.com/ponylang/ponyc/pull/7559))
+- Fix thread pinning on Windows ([PR #7560](https://github.com/ponylang/ponyc/pull/7560))
 
 ### Added
 
