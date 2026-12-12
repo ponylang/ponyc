@@ -1282,19 +1282,22 @@ token_id cap_dispatch(ast_t* type)
     case TK_ISECTTYPE:
     {
       // Use the most specific capability. Because all capabilities will be
-      // locally compatible, there is a subtype relationship.
-      ast_t* child = ast_child(type);
-      token_id cap = cap_dispatch(child);
-      child = ast_sibling(child);
+      // locally compatible, there is a subtype relationship. A tuple member
+      // has no methods, so the method is dispatched on the other members.
+      token_id cap = TK_NONE;
 
-      while(child != NULL)
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
       {
+        if(ast_id(child) == TK_TUPLETYPE)
+          continue;
+
         token_id child_cap = cap_dispatch(child);
 
-        if(is_cap_sub_cap(child_cap, TK_NONE, cap, TK_NONE))
+        if((cap == TK_NONE) ||
+          is_cap_sub_cap(child_cap, TK_NONE, cap, TK_NONE))
           cap = child_cap;
-
-        child = ast_sibling(child);
       }
 
       return cap;
