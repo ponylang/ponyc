@@ -114,8 +114,9 @@ their `stdin` and can terminate.
 
 If a running program needs to be canceled and the
 [ProcessMonitor](process-ProcessMonitor.md) should be shut down, calling
-[dispose](process-ProcessMonitor.md#dispose) will terminate the child process
-and clean up all resources.
+[dispose](process-ProcessMonitor.md#dispose) will attempt to terminate the
+child process and close its pipes. How it does that, and whether the child
+can ignore it, differs by platform; see `dispose`.
 
 Once the child process exits, its exit status is retrieved and
 [ProcessNotify.dispose](process-ProcessNotify.md#dispose) is called.
