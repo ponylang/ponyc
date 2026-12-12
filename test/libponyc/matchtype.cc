@@ -3435,3 +3435,40 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughSharedBindings)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("operand"), type_of("pattern"), NULL, &opt));
 }
+
+
+TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
+{
+  // A value of an intersection has every member's type, so code can assign
+  // it to String iso and match on that, though Any tag alone denies.
+  const char* src =
+    "type P is (String iso & Any tag)\n"
+
+    "interface Test\n"
+    "  fun z(p: P, s: String iso, x: (String iso & Any tag),\n"
+    "    xt: ((String iso & Any tag), U8), st: (String iso, U8),\n"
+    "    st3: (String iso, U8, U8), xn: ((String iso & Any tag) | None),\n"
+    "    u: (String iso | Any tag))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("x"), type_of("s"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_extractable(type_of("x"), type_of("s"), &opt));
+
+  // Under a tuple, a union and an alias.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("xt"), type_of("st"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("xn"), type_of("s"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_extractable(type_of("p"), type_of("s"), &opt));
+
+  // A value of a union has one member's type, so a member that denies denies
+  // for the union.
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable(type_of("u"), type_of("s"), &opt));
+
+  // A tuple of another size is rejected.
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("xt"), type_of("st3"), &opt));
+}
