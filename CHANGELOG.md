@@ -258,6 +258,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix programs restricted to later hyperthreads getting too few schedulers ([PR #7562](https://github.com/ponylang/ponyc/pull/7562))
 - Fix calling a primitive's `_init` through a trait ([PR #7566](https://github.com/ponylang/ponyc/pull/7566))
 - Fix subscribing to SIGCHLD breaking `StartProcess` on macOS and the BSDs ([PR #7569](https://github.com/ponylang/ponyc/pull/7569))
+- Fix `recover` letting code mutate a `val` ([PR #7581](https://github.com/ponylang/ponyc/pull/7581))
 
 ### Added
 
