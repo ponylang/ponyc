@@ -272,6 +272,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix crashes when socket calls are given `AsioEvent.none()` ([PR #7629](https://github.com/ponylang/ponyc/pull/7629))
 - Allow calling a bare method directly from a `\noalloc\` method ([PR #7632](https://github.com/ponylang/ponyc/pull/7632))
 - Fix a timer cancel that could read from an unrelated file on Linux ([PR #7635](https://github.com/ponylang/ponyc/pull/7635))
+- Fix `is` for the same object seen through different types ([PR #7633](https://github.com/ponylang/ponyc/pull/7633))
 
 ### Added
 
