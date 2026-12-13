@@ -1089,10 +1089,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
         | (SocketResultError, _) => error
         end
       else
-        // sendv error or unreachable Array.apply bounds — non-graceful
-        // shutdown. Fire _on_sent for sends whose bytes already reached the
-        // OS in an earlier batch of this flush first, so hard_close fails only
-        // the rest.
+        // sendv raised or returned SocketResultError — non-graceful shutdown.
+        // Fire _on_sent for sends whose bytes already reached the OS in an
+        // earlier batch of this flush first, so hard_close fails only the
+        // rest.
         _fire_completed_sends()
         hard_close()
         return
