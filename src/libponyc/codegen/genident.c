@@ -788,6 +788,49 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
   return phi;
 }
 
+// Whether values of the known types a and b can be the same object. A known
+// intersection holds only values of its known members.
+static bool known_may_be_same_object(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  switch(ast_id(a))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(a);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = known_may_be_same_object(unfolded, b, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(a); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(is_known(child) && known_may_be_same_object(child, b, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ARROW:
+      return known_may_be_same_object(ast_childidx(a, 1), b, opt);
+
+    case TK_NOMINAL:
+      if(ast_id(b) != TK_NOMINAL)
+        return known_may_be_same_object(b, a, opt);
+
+      return reach_same_nominal(a, b, opt);
+
+    default: {}
+  }
+
+  return false;
+}
+
 static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
   ast_t* right_type, LLVMValueRef l_value, LLVMValueRef r_value)
 {
@@ -806,9 +849,10 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
       if(l_type == r_type)
         return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
 
-      // If left_type is a subtype of right_type, check if r_value is a boxed
-      // numeric primitive.
-      if(right_null || is_subtype(left_type, right_type, NULL, c->opt))
+      // If left_type is a subtype of right_type, ignoring capabilities, check
+      // if r_value is a boxed numeric primitive.
+      if(right_null ||
+        is_subtype_ignore_cap(left_type, right_type, NULL, c->opt))
         return raw_is_box(c, left_type, l_value, r_value);
 
       // It can't have the same identity.
@@ -822,9 +866,10 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
       if(l_type == r_type)
         return LLVMBuildFCmp(c->builder, LLVMRealOEQ, l_value, r_value, "");
 
-      // If left_type is a subtype of right_type, check if r_value is a boxed
-      // numeric primitive.
-      if(right_null || is_subtype(left_type, right_type, NULL, c->opt))
+      // If left_type is a subtype of right_type, ignoring capabilities, check
+      // if r_value is a boxed numeric primitive.
+      if(right_null ||
+        is_subtype_ignore_cap(left_type, right_type, NULL, c->opt))
         return raw_is_box(c, left_type, l_value, r_value);
 
       // It can't have the same identity.
@@ -871,8 +916,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
         if(sub_kind != SUBTYPE_KIND_NONE)
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       } else if(left_known && right_known) {
-        // If the types are the same, check the address.
-        if(r_left == r_right)
+        if(known_may_be_same_object(left_type, right_type, c->opt))
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       } else {
         ast_t* known;
@@ -887,8 +931,9 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
           unknown = left_type;
         }
 
-        // If the types can be the same, check the address.
-        if(right_null || is_subtype(known, unknown, NULL, c->opt))
+        // If the types can be the same, check the address. Capabilities don't
+        // change which object a value is.
+        if(right_null || is_subtype_ignore_cap(known, unknown, NULL, c->opt))
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       }
 

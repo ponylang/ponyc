@@ -171,6 +171,13 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
 
 reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
 
+/** Returns whether the nominal types a and b are the same nominal type: they
+ * have the same reach type, or the same definition and equivalent type
+ * arguments, such as S[(A | B)] and S[(B | A)]. Equivalent types can have
+ * separate reach types and descriptors, though they have the same layout.
+ */
+bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt);
+
 reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt);
 
 reach_method_t* reach_method(reach_type_t* t, token_id cap,

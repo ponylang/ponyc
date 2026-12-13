@@ -1143,30 +1143,6 @@ static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
   }
 }
 
-// Returns whether a and b are nominal types with the same definition and
-// equivalent type arguments. Reach can give two such types different
-// descriptors, such as S[(A | B)] and S[(B | A)], though they have the same
-// layout.
-static bool same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  if(ast_data(a) != ast_data(b))
-    return false;
-
-  ast_t* a_arg = ast_child(ast_childidx(a, 2));
-  ast_t* b_arg = ast_child(ast_childidx(b, 2));
-
-  while((a_arg != NULL) && (b_arg != NULL))
-  {
-    if(!is_eqtype(a_arg, b_arg, NULL, opt))
-      return false;
-
-    a_arg = ast_sibling(a_arg);
-    b_arg = ast_sibling(b_arg);
-  }
-
-  return (a_arg == NULL) && (b_arg == NULL);
-}
-
 // Returns a test of whether desc is the descriptor of a struct equivalent to
 // type, or NULL if type isn't a struct. The test is false if no such struct
 // is reachable.
@@ -1190,7 +1166,8 @@ static LLVMValueRef is_struct_desc(compile_t* c, LLVMValueRef desc,
 
   while((t = reach_types_next(&c->reach->types, &i)) != NULL)
   {
-    if((t->underlying != TK_STRUCT) || !same_nominal(t->ast, type, c->opt))
+    if((t->underlying != TK_STRUCT) ||
+      !reach_same_nominal(t->ast, type, c->opt))
       continue;
 
     compile_type_t* c_t = (compile_type_t*)t->c_type;
