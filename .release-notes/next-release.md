@@ -5018,3 +5018,7 @@ A tuple pattern also can't match an intersection that includes `Any tag`, such a
 
 Generic code that matches a tuple out of an unconstrained type parameter still compiles. When the type argument is an empty interface with a `tag` capability, such as `Any tag`, that case no longer matches at runtime.
 
+## Fix crashes when socket calls are given `AsioEvent.none()`
+
+`RuntimeBackend.accept`, `RuntimeBackend.receive`, `RuntimeBackend.sendv`, and `recvfrom` on `UDPRuntimeBackend` and `ConnectedUDPRuntimeBackend` crashed the program when the event was `AsioEvent.none()`, such as the event a failed `listen` or `bind` returns. On Windows, the two `recvfrom` calls were already safe. Now `accept` returns `-1`. `receive` and `sendv` return `SocketResultError` with a count of 0. The two `recvfrom` calls return `SocketResultError` and an empty buffer.
+
