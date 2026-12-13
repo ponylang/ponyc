@@ -43,13 +43,20 @@ class DTLS
     let mode = if verify then I32(3) else I32(0) end
     @SSL_set_verify(_ssl, mode, Pointer[None])
 
+    // `_final` doesn't run after this constructor raises an error, so each
+    // error below frees what the constructor has allocated.
     _input = @BIO_new(@BIO_s_mem())
-    if _input.is_null() then error end
+    if _input.is_null() then
+      @SSL_free(_ssl)
+      error
+    end
 
     _output = @BIO_new(@BIO_s_mem())
     if _output.is_null() then
+      // `SSL_set_bio` below is what hands the BIOs to the session, and it has
+      // not run, so `SSL_free` doesn't free `_input`.
       @BIO_free(_input)
-      _input = Pointer[_BIO]
+      @SSL_free(_ssl)
       error
     end
 

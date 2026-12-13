@@ -757,8 +757,11 @@ static LLVMValueRef gen_guarded_devirt_call(compile_t* c, reach_type_t* t,
 
 // If the callee is partial, extract the error flag from r, branch to the
 // error target (or propagate), and unwrap the result on the non-error path.
+// final_object is the object a class constructor call allocated with a
+// finaliser, or NULL. If the constructor raises an error, the object's
+// finaliser must not run.
 static LLVMValueRef handle_partial_call(compile_t* c, reach_method_t* m,
-  LLVMTypeRef func_type, LLVMValueRef r)
+  LLVMTypeRef func_type, LLVMValueRef r, LLVMValueRef final_object)
 {
   compile_method_t* c_m = (compile_method_t*)m->c_method;
 
@@ -772,6 +775,13 @@ static LLVMValueRef handle_partial_call(compile_t* c, reach_method_t* m,
   LLVMBuildCondBr(c->builder, error_flag, error_block, continue_block);
 
   LLVMPositionBuilderAtEnd(c->builder, error_block);
+
+  if(final_object != NULL)
+  {
+    LLVMValueRef cancel[] = {codegen_ctx(c), final_object};
+    gencall_runtime(c, "ponyint_gc_final_cancel", cancel, 2, "");
+  }
+
   if(c->frame->error_target != NULL)
   {
     LLVMBuildBr(c->builder, c->frame->error_target);
@@ -1289,6 +1299,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   }
 
   bool is_new_call = false;
+  LLVMValueRef final_object = NULL;
   const char* embed_field = (const char*)ast_data(ast);
 
   // A constructor makes its own receiver. Generate the receiver expression for
@@ -1314,6 +1325,11 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       case TK_NEWBEREF:
         args[0] = gen_constructor_receiver(c, t, ast, embed_field);
         is_new_call = true;
+
+        if((ast_id(postfix) == TK_NEWREF) && (t->underlying == TK_CLASS) &&
+          (((compile_type_t*)t->c_type)->final_fn != NULL) &&
+          (embed_field == NULL))
+          final_object = args[0];
         break;
 
       case TK_BEREF:
@@ -1446,7 +1462,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
     if(r != NULL)
     {
-      r = handle_partial_call(c, m, func_type, r);
+      r = handle_partial_call(c, m, func_type, r, final_object);
       codegen_debugloc(c, NULL);
       ponyint_pool_free_size(buf_size, params);
     }
@@ -1469,7 +1485,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
           LLVMSetMetadataStr(r, "pony.newcall", md);
         }
 
-        r = handle_partial_call(c, m, func_type, r);
+        r = handle_partial_call(c, m, func_type, r, final_object);
         codegen_debugloc(c, NULL);
         ponyint_pool_free_size(buf_size, params);
       }
@@ -1486,10 +1502,9 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
      (t->underlying == TK_CLASS))
   {
     r = args[0];
-    if(((compile_type_t*)t->c_type)->final_fn != NULL &&
-      embed_field == NULL)
+    if(final_object != NULL)
     {
-      LLVMValueRef ready[] = {codegen_ctx(c), r};
+      LLVMValueRef ready[] = {codegen_ctx(c), final_object};
       gencall_runtime(c, "ponyint_gc_final_ready", ready, 2, "");
     }
   }

@@ -107,7 +107,15 @@ class Directory
       compile_error "unsupported platform"
     end
 
-    _FileDes.set_rights(_fd, path)?
+    try
+      _FileDes.set_rights(_fd, path)?
+    else
+      // _final doesn't run after this constructor raises an error.
+      ifdef posix then
+        @close(_fd)
+      end
+      error
+    end
 
   new iso _relative(path': FilePath, fd': I32) =>
     """

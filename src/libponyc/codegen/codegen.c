@@ -450,6 +450,7 @@ static void init_runtime_decls(compile_t* c)
   LLVMAddFunction(c->module, "ponyint_gc_finish", type);
   type = LLVMFunctionType(c->void_type, params, 2, false);
   LLVMAddFunction(c->module, "ponyint_gc_final_ready", type);
+  LLVMAddFunction(c->module, "ponyint_gc_final_cancel", type);
   type = LLVMFunctionType(c->void_type, params, 1, false);
   LLVMAddFunction(c->module, "ponyint_gc_native_store", type);
   type = LLVMFunctionType(c->void_type, NULL, 0, false);

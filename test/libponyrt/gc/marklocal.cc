@@ -612,6 +612,37 @@ void final_node(void*)
   finalised++;
 }
 
+TEST_F(LocalGc, CancelledFinalisersDoNotRunOrDelayCollection)
+{
+  finalised = 0;
+  node_type.final = final_node;
+  Node* small = static_cast<Node*>(ponyint_heap_alloc(&actor, &actor.heap,
+    sizeof(Node), TRACK_ALL_FINALISERS));
+  Node* large = static_cast<Node*>(ponyint_heap_alloc(&actor, &actor.heap,
+    HEAP_MAX * 2, TRACK_ALL_FINALISERS));
+  Node* kept = static_cast<Node*>(ponyint_heap_alloc(&actor, &actor.heap,
+    sizeof(Node), TRACK_ALL_FINALISERS));
+  small->type = large->type = kept->type = &node_type;
+  small->child = large->child = kept->child = nullptr;
+  ponyint_gc_final_ready(ctx, kept);
+  ponyint_gc_final_cancel(ctx, small);
+  ponyint_gc_final_cancel(ctx, large);
+  // A pointer into an object leaves its finaliser in place.
+  ponyint_gc_final_cancel(ctx, &kept->child);
+
+  // Every remaining finaliser is ready, so the poll collects the cancelled
+  // objects without running their finalisers.
+  actor.heap.next_gc = 0;
+  size_t before = actor.heap.used;
+  ASSERT_TRUE(poll());
+  EXPECT_EQ(GC_WAIT_NONE, actor.gc_wait_finaliser);
+  EXPECT_LE(actor.heap.used, before - sizeof(Node) - HEAP_MAX * 2);
+  EXPECT_EQ(0u, finalised);
+
+  ponyint_heap_final(&actor.heap);
+  EXPECT_EQ(1u, finalised);
+}
+
 class FinaliserGcRequest : public LocalGc
 {
 protected:

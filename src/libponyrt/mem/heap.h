@@ -57,6 +57,8 @@ bool ponyint_heap_visit_finalisers(heap_t* heap, heap_final_visit_fn visit,
   void* arg, size_t* local_used);
 PONY_API void ponyint_gc_final_ready(pony_ctx_t* ctx, void* p);
 
+PONY_API void ponyint_gc_final_cancel(pony_ctx_t* ctx, void* p);
+
 void ponyint_heap_init(heap_t* heap);
 
 // Runs every pending finaliser as ponyint_heap_final does, then frees the
