@@ -226,6 +226,8 @@ cmake --build --preset release
 doas cmake --install build/build_release
 ```
 
+OpenBSD caps each process's data segment with the `datasize` setting in `/etc/login.conf`, and counts anonymous memory mappings against it. The stock limit of 1536M is too small to build LLVM or to run the runtime tests (`libponyrt.tests`). Raise `datasize-cur` and `datasize-max` for your login class to at least 8192M before you build.
+
 ### Unsupported OpenBSD build options
 
 Several `use=` build options aren't supported on OpenBSD, because OpenBSD doesn't ship the runtime, headers, or tooling they depend on:
