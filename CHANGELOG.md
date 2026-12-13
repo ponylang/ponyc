@@ -264,6 +264,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `recover` lifting an outer reference through a tuple element or `.>` ([PR #7589](https://github.com/ponylang/ponyc/pull/7589))
 - Fix a crash when clearing a String that has no allocated memory ([PR #7602](https://github.com/ponylang/ponyc/pull/7602))
 - Fix `match` letting a later case alias an `iso` that an earlier case exposed ([PR #7614](https://github.com/ponylang/ponyc/pull/7614))
+- Fix tuple intersections and garbage collection of values in unions and intersections ([PR #7613](https://github.com/ponylang/ponyc/pull/7613))
 
 ### Added
 
