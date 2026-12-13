@@ -112,11 +112,11 @@ class \nodoc\ _FBBackpressureRetry is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -182,11 +182,11 @@ class \nodoc\ _FBPartialWrite is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -569,14 +569,14 @@ class \nodoc\ _FBGracefulClose is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     if _shutdown_called then
-      (SocketResultError, 0)
+      (SocketResultError, 0, consume buffer)
     else
-      (SocketResultRetry, 0)
+      (SocketResultRetry, 0, consume buffer)
     end
 
   fun ref sendv(event: AsioEventID,

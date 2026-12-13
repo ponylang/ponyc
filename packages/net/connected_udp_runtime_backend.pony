@@ -54,19 +54,14 @@ class ConnectedUDPRuntimeBackend is ConnectedUDPBackend
     @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
     """
-    Read one datagram via `@pony_os_recvfrom`.
+    Read one datagram into `buffer` and return the buffer, truncated to the
+    bytes received.
     """
-    var count: USize = 0
-    let from = recover iso NetAddress end
-    let result =
-      SocketResultDecoder(
-        @pony_os_recvfrom(event, buffer, size, from, addressof count))
-    (result, count, consume from)
+    _OSRecvfrom(event, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     var count: USize = 0

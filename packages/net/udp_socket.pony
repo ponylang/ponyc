@@ -349,14 +349,14 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
           return
         end
 
-        let buffer =
-          recover Array[U8] .> undefined(_read_buffer_size) end
-        (let result, let count, let from) =
-          _udp.recvfrom(_event, buffer.cpointer(), _read_buffer_size)
+        (let result, let from, let buffer) =
+          _udp.recvfrom(
+            _event,
+            recover Array[U8] .> undefined(_read_buffer_size) end)
 
         match \exhaustive\ result
         | SocketResultOk =>
-          buffer.truncate(count)
+          let count = buffer.size()
           total_bytes_read = total_bytes_read + count
           datagrams_read = datagrams_read + 1
           match \exhaustive\ ler._on_received(consume buffer, consume from)

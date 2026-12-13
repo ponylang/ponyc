@@ -58,11 +58,11 @@ class \nodoc\ _FBSendOkRecvRetry is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -122,11 +122,11 @@ class \nodoc\ _FBSendErrorRecvRetry is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -181,11 +181,11 @@ class \nodoc\ _FBSendStepRecvRetryFailed is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -255,18 +255,19 @@ class \nodoc\ _FBSendOkRecvHello is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     let step = _step
     _step = _step + 1
     if step == 0 then
       let src: Array[U8] val = [as U8: 'h'; 'e'; 'l'; 'l'; 'o']
-      @memcpy(buffer, src.cpointer(), 5)
-      (SocketResultOk, 5)
+      let n = USize(5).min(buffer.size() - offset)
+      buffer.copy_from(src, 0, offset, n)
+      (SocketResultOk, n, consume buffer)
     else
-      (SocketResultRetry, 0)
+      (SocketResultRetry, 0, consume buffer)
     end
 
   fun ref sendv(event: AsioEventID,
@@ -330,18 +331,19 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     let step = _step
     _step = _step + 1
     if step == 0 then
       let src: Array[U8] val = recover val Array[U8].init('A', 10) end
-      @memcpy(buffer, src.cpointer(), 10)
-      (SocketResultOk, 10)
+      let n = USize(10).min(buffer.size() - offset)
+      buffer.copy_from(src, 0, offset, n)
+      (SocketResultOk, n, consume buffer)
     else
-      (SocketResultRetry, 0)
+      (SocketResultRetry, 0, consume buffer)
     end
 
   fun ref sendv(event: AsioEventID,
@@ -405,22 +407,24 @@ class \nodoc\ _FBSendOkRecvSplit is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     let step = _step
     _step = _step + 1
     if step == 0 then
       let src: Array[U8] val = [as U8: 'a'; 'b']
-      @memcpy(buffer, src.cpointer(), 2)
-      (SocketResultOk, 2)
+      let n = USize(2).min(buffer.size() - offset)
+      buffer.copy_from(src, 0, offset, n)
+      (SocketResultOk, n, consume buffer)
     elseif step == 1 then
       let src: Array[U8] val = [as U8: 'c'; 'd']
-      @memcpy(buffer, src.cpointer(), 2)
-      (SocketResultOk, 2)
+      let n = USize(2).min(buffer.size() - offset)
+      buffer.copy_from(src, 0, offset, n)
+      (SocketResultOk, n, consume buffer)
     else
-      (SocketResultRetry, 0)
+      (SocketResultRetry, 0, consume buffer)
     end
 
   fun ref sendv(event: AsioEventID,
@@ -484,18 +488,19 @@ class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     let step = _step
     _step = _step + 1
     if step == 0 then
       let src: Array[U8] val = [as U8: 'h'; 'e'; 'l'; 'l'; 'o']
-      @memcpy(buffer, src.cpointer(), 5)
-      (SocketResultOk, 5)
+      let n = USize(5).min(buffer.size() - offset)
+      buffer.copy_from(src, 0, offset, n)
+      (SocketResultOk, n, consume buffer)
     else
-      (SocketResultRetry, 0)
+      (SocketResultRetry, 0, consume buffer)
     end
 
   fun ref sendv(event: AsioEventID,
@@ -561,18 +566,19 @@ class \nodoc\ _FBSendOkRecvFillBuffer is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     let step = _step
     _step = _step + 1
     if step == 0 then
       let src: Array[U8] val = recover val Array[U8].init('A', 16) end
-      @memcpy(buffer, src.cpointer(), 16)
-      (SocketResultOk, 16)
+      let n = USize(16).min(buffer.size() - offset)
+      buffer.copy_from(src, 0, offset, n)
+      (SocketResultOk, n, consume buffer)
     else
-      (SocketResultRetry, 0)
+      (SocketResultRetry, 0, consume buffer)
     end
 
   fun ref sendv(event: AsioEventID,
@@ -636,18 +642,19 @@ class \nodoc\ _FBSendOkRecv10Yield is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     let step = _step
     _step = _step + 1
     if step == 0 then
       let src: Array[U8] val = recover val Array[U8].init('A', 10) end
-      @memcpy(buffer, src.cpointer(), 10)
-      (SocketResultOk, 10)
+      let n = USize(10).min(buffer.size() - offset)
+      buffer.copy_from(src, 0, offset, n)
+      (SocketResultOk, n, consume buffer)
     else
-      (SocketResultRetry, 0)
+      (SocketResultRetry, 0, consume buffer)
     end
 
   fun ref sendv(event: AsioEventID,
@@ -708,11 +715,11 @@ class \nodoc\ _FBSendOkRecvError is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultError, 0)
+    (SocketResultError, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -777,11 +784,11 @@ class \nodoc\ _FBConnect0 is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -838,11 +845,11 @@ class \nodoc\ _FBConnect1 is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -903,11 +910,11 @@ class \nodoc\ _FBConnect2 is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -962,11 +969,11 @@ class \nodoc\ _FBListenFail is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -1030,11 +1037,11 @@ class \nodoc\ _FBListenOk is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,
@@ -1090,11 +1097,11 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,

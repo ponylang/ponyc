@@ -116,6 +116,8 @@ actor \nodoc\ Main is TestList
     // The drain and write-only re-arm logic they cover is platform-neutral.
 
     // UDP tests
+    test(_TestUDPRuntimeBackendRecvfromStaysInBuffer)
+    test(_TestConnectedUDPRuntimeBackendRecvfromStaysInBuffer)
     test(_TestUDPBindFailure)
     test(_TestUDPSendOk)
     test(_TestUDPSendWouldBlock)
@@ -184,6 +186,10 @@ actor \nodoc\ Main is TestList
     test(_TestSendError)
     test(_TestSendFailedAfterClosed)
     test(_TestRecvError)
+    test(_TestRecvMoreThanFreeCloses)
+    test(_TestRecvGrowsBufferCloses)
+    test(_TestRecvShrinksBufferCloses)
+    test(_TestRecvOkZeroCloses)
     test(_TestRecvRetry)
     test(_TestRecvData)
     test(_TestRecvFramed)
@@ -219,6 +225,9 @@ actor \nodoc\ Main is TestList
     test(_TestSendDeliveredNotFailedOnHardClose)
     test(_TestMockReadableEventWriteRecovery)
     test(_TestRuntimeBackendSendvOffsetPastEnd)
+    test(_TestRuntimeBackendReceiveOffsetPastEnd)
+    test(_TestTCPReceiveStaysInReadBuffer)
+    test(_TestTCPFramedReceiveStaysInReadBuffer)
 
     // SSL/DTLS session tests (transport-independent)
     test(_TestALPNProtocolListEncoding)

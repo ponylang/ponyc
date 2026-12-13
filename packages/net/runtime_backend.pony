@@ -128,21 +128,35 @@ class RuntimeBackend is TCPBackend
     @pony_os_peername(fd, ip)
 
   fun receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     """
-    Receive up to `size` bytes into `buffer`. Returns the tri-state socket
-    result plus the number of bytes received on `SocketResultOk`. The call is
-    synchronous and non-blocking on every platform: `SocketResultRetry` means
-    no data was available (`EWOULDBLOCK`/`WSAEWOULDBLOCK`), `SocketResultError`
-    means an unrecoverable error or peer close.
+    Receive bytes into `buffer` from index `offset` to its end. Returns the
+    tri-state socket result, the number of bytes received on `SocketResultOk`,
+    and the buffer. If `offset` isn't below `buffer.size()`,
+    returns `SocketResultError` without a system call. The call is synchronous
+    and non-blocking on every platform: `SocketResultRetry` means no data was
+    available (`EWOULDBLOCK`/`WSAEWOULDBLOCK`), `SocketResultError` means an
+    unrecoverable error or peer close.
     """
+    let size = buffer.size()
+    if offset >= size then
+      return (SocketResultError, 0, consume buffer)
+    end
+    let ptr =
+      try
+        buffer.cpointer_at(offset)?
+      else
+        _InvariantViolation()
+        return (SocketResultError, 0, consume buffer)
+      end
     var count: USize = 0
     let result =
-      SocketResultDecoder(@pony_os_recv(event, buffer, size, addressof count))
-    (result, count)
+      SocketResultDecoder(
+        @pony_os_recv(event, ptr, size - offset, addressof count))
+    (result, count, consume buffer)
 
   fun shutdown(fd: U32) =>
     @pony_os_socket_shutdown(fd)

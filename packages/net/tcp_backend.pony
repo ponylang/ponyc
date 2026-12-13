@@ -56,14 +56,23 @@ trait ref TCPBackend
     """
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
     """
-    Receive up to `size` bytes into `buffer`. The call is synchronous
-    and non-blocking: `SocketResultRetry` means no data was
-    available, `SocketResultError` means an unrecoverable error or
-    peer close.
+    Receive bytes into `buffer`, starting at index `offset`. Returns the
+    tri-state socket result, the number of bytes received, and the same array.
+    The call is synchronous and non-blocking: `SocketResultRetry` means no
+    data was available, `SocketResultError` means an unrecoverable error or
+    peer close. If `offset` isn't below `buffer.size()`, returns
+    `SocketResultError` without receiving.
+
+    The bytes before `offset` are data the caller hasn't processed yet. Leave
+    them, and the array's size, unchanged. On `SocketResultOk` the number of
+    bytes received is at least 1 and at most `buffer.size() - offset`.
+    `TCPConnection` closes the connection when a receive changes the array's
+    size, or reports 0 bytes or more than `buffer.size() - offset` bytes on
+    `SocketResultOk`.
     """
 
   fun ref shutdown(fd: U32)

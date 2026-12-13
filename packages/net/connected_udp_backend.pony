@@ -33,12 +33,14 @@ trait ref ConnectedUDPBackend
     """
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
     """
-    Receive one datagram into `buffer`. Returns the tri-state socket result,
-    the number of bytes received, and the sender address.
+    Receive one datagram into `buffer`. Writes at most `buffer.size()` bytes;
+    the rest of a longer datagram is lost. Returns the tri-state socket
+    result, the sender address, and the same array. On `SocketResultOk` the
+    array must be truncated to the bytes received, because the caller takes
+    the datagram's length from the array's size.
     """
 
   fun ref send(fd: U32,
