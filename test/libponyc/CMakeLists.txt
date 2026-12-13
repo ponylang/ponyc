@@ -41,6 +41,7 @@ add_executable(libponyc.tests
     literal_inference.cc
     literal_limits.cc
     local_inference.cc
+    match_fallthrough.cc
     matchtype.cc
     nixenv.cc
     noalloc.cc

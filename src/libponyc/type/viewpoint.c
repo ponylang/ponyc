@@ -649,7 +649,7 @@ bool viewpoint_this_can_be_ref(pass_opt_t* opt)
     ast_checkflag(entity, AST_FLAG_OBJECT_LITERAL);
 }
 
-static ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
+ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
 {
   ast_t* tuple = ast_from(type, TK_TUPLETYPE);
 

@@ -1,4 +1,5 @@
 #include "match.h"
+#include "matchfallthrough.h"
 #include "literal.h"
 #include "../type/subtype.h"
 #include "../type/assemble.h"
@@ -28,7 +29,7 @@ ast_t* pattern_unwrap_seq(ast_t* pattern)
 
 // The expression whose value the match compares with the subject. A sequence
 // of any length evaluates to its last element.
-static ast_t* pattern_value(ast_t* pattern)
+ast_t* pattern_value(ast_t* pattern)
 {
   while(ast_id(pattern) == TK_SEQ)
     pattern = ast_childlast(pattern);
@@ -36,7 +37,7 @@ static ast_t* pattern_value(ast_t* pattern)
   return pattern;
 }
 
-static bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
+bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
 {
   case_expr = pattern_value(case_expr);
 
@@ -478,6 +479,12 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
       ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
       return false;
     }
+  }
+
+  if(!check_match_fallthrough(opt, ast))
+  {
+    ast_free_unattached(type);
+    return false;
   }
 
   ast_settype(ast, type);
@@ -1032,7 +1039,10 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
   if(ast_id(guard) != TK_NONE)
   {
     if(jumps_away_no_value(opt, guard, "a match guard"))
+    {
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
       return false;
+    }
 
     ast_t* guard_type = ast_type(guard);
 
@@ -1042,8 +1052,15 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     } else if(!is_bool(guard_type)) {
       ast_error(opt->check.errors, guard,
         "guard must be a boolean expression");
+      ok = false;
     }
   }
+
+  // A case that failed these checks gets an error type, so checks of the
+  // whole match don't report on top of its error. A case that failed earlier
+  // has no type.
+  if(!ok)
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
 
   return ok;
 }

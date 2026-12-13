@@ -19,6 +19,17 @@ bool expr_match_capture(pass_opt_t* opt, ast_t* ast);
  */
 ast_t* pattern_unwrap_seq(ast_t* pattern);
 
+/**
+ * Returns the value of a pattern: the last element of a sequence.
+ */
+ast_t* pattern_value(ast_t* pattern);
+
+/**
+ * Whether a case expression matches on type alone: a capture, `_`, a Bool
+ * literal, a qualifying `primitive` value pattern, or a tuple of those.
+ */
+bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr);
+
 PONY_EXTERN_C_END
 
 #endif
