@@ -17,10 +17,7 @@
 // The sugar pass appends a TK_REFERENCE("None") to the body of every
 // None-returning function (fun_defaults in sugar.c). By the time the expr
 // pass runs, the refer pass has resolved it to a TK_TYPEREF whose second
-// child is TK_ID("None"). When the preceding expression jumps away in all
-// branches, the expr pass would flag this trailing None as unreachable.
-// But the user never wrote it, so the error is misleading. This helper
-// identifies the shape so the error can be suppressed.
+// child is TK_ID("None"). The user never wrote it.
 bool is_trailing_none_ref(ast_t* ast)
 {
   if(ast_sibling(ast) != NULL)
@@ -34,6 +31,19 @@ bool is_trailing_none_ref(ast_t* ast)
   }
 
   return false;
+}
+
+// True if `ast` is the None that the sugar pass appends to the body of the
+// current method. A None that the user wrote at the end of a sequence has the
+// same shape, but the sugar pass appends only to a function that returns
+// None, and there its None is the last one.
+static bool is_appended_none(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* method = opt->check.frame->method;
+
+  return is_trailing_none_ref(ast) &&
+    (ast_parent(ast) == opt->check.frame->method_body) &&
+    (ast_id(method) == TK_FUN) && is_none(ast_childidx(method, 4));
 }
 
 bool expr_seq(pass_opt_t* opt, ast_t* ast)
@@ -69,6 +79,15 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
 
   if(!ok)
     return false;
+
+  // The sugar pass puts each with block and each for loop in a sequence of
+  // its own, so the code after one is the next sibling of that sequence.
+  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) && (ast_id(parent) == TK_SEQ) &&
+    (ast_sibling(ast) != NULL) && !is_appended_none(opt, ast_sibling(ast)))
+  {
+    ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
+    return false;
+  }
 
   // We might already have a type due to a return expression.
   ast_t* type = ast_type(ast);
@@ -666,15 +685,6 @@ bool expr_disposing_block(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, body);
   }
 
-  if((type == NULL) && (ast_sibling(ast) != NULL))
-  {
-    if(!is_trailing_none_ref(ast_sibling(ast)))
-    {
-      ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
-      return false;
-    }
-  }
-
   ast_t* dispose_type = ast_type(dispose_clause);
 
   if(is_typecheck_error(dispose_type))
@@ -822,25 +832,46 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
 
   ast_t* parent = ast_parent(ast);
   ast_t* current = ast;
+  bool ends_with_block = false;
 
-  while(ast_id(parent) == TK_SEQ)
+  // Find what the return ends. A return that ends a with block's body ends
+  // what the with block ends, because the with block does nothing after its
+  // body but dispose.
+  while(true)
   {
-    pony_assert(ast_childlast(parent) == current);
+    if(ast_id(parent) == TK_SEQ)
+    {
+      // Only a with block can have code after it here, because the syntax
+      // pass rejects code after a return. The None that the sugar pass
+      // appends is not code that follows.
+      if((ast_childlast(parent) != current) &&
+        !is_appended_none(opt, ast_sibling(current)))
+      {
+        pony_assert(ends_with_block);
+        break;
+      }
+    } else if(ast_id(parent) == TK_DISPOSING_BLOCK) {
+      pony_assert(ast_child(parent) == current);
+      ends_with_block = true;
+    } else {
+      break;
+    }
+
     current = parent;
     parent = ast_parent(parent);
   }
 
   if(current == opt->check.frame->method_body)
   {
-    ast_error(opt->check.errors, ast,
-      "use return only to exit early from a method, not at the end");
-    return false;
-  }
+    if(ends_with_block)
+    {
+      ast_error(opt->check.errors, ast,
+        "use return only to exit early from a with block, not at the end");
+    } else {
+      ast_error(opt->check.errors, ast,
+        "use return only to exit early from a method, not at the end");
+    }
 
-  if(ast_id(parent) == TK_DISPOSING_BLOCK)
-  {
-    ast_error(opt->check.errors, ast,
-      "use return only to exit early from a with block, not at the end");
     return false;
   }
 

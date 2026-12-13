@@ -36,6 +36,335 @@ TEST_F(WithTest, NoEarlyReturnFromWith)
     "use return only to exit early from a with block, not at the end");
 }
 
+TEST_F(WithTest, ReturnEndsNestedWithBlocksAtMethodEnd)
+{
+  // The inner with block ends the outer one, and the outer one ends the
+  // method, so the return exits nothing early.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with a = D do\n"
+    "      with b = D do\n"
+    "        return\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "use return only to exit early from a with block, not at the end");
+}
+
+TEST_F(WithTest, ReturnEndsWithBlockAtFunctionEnd)
+{
+  // The sugar pass appends a None to the body of a function that returns
+  // None. The with block still ends the function.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    with d = D do\n"
+    "      return\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()";
+
+  TEST_ERRORS_1(src,
+    "use return only to exit early from a with block, not at the end");
+}
+
+TEST_F(WithTest, ReturnEndsNestedWithBlocksAtFunctionEnd)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    with a = D do\n"
+    "      with b = D do\n"
+    "        return\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()";
+
+  TEST_ERRORS_1(src,
+    "use return only to exit early from a with block, not at the end");
+}
+
+TEST_F(WithTest, ReturnEndsWithBlockInsideConditional)
+{
+  // From issue #7338. The with block is not at the end of the method, so the
+  // return exits the method early.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool): U8 =>\n"
+    "    if cond then\n"
+    "      with d = D do\n"
+    "        return 1\n"
+    "      end\n"
+    "    end\n"
+    "    2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(WithTest, ReturnEndsWithBlockInsideConditionalAtMethodEnd)
+{
+  // As for a return that ends an if branch, the if is not walked through.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    if cond then\n"
+    "      with d = D do\n"
+    "        return\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(WithTest, ReturnEndsNestedWithBlocksInsideConditional)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool): Bool =>\n"
+    "    if cond then\n"
+    "      with a = D do\n"
+    "        with b = D do\n"
+    "          return true\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "    false\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(WithTest, ReturnEndsWithBlockInsideLoop)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool): Bool =>\n"
+    "    while cond do\n"
+    "      with d = D do\n"
+    "        return true\n"
+    "      end\n"
+    "    end\n"
+    "    false\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(WithTest, CodeAfterWithBlockThatReturnsIsUnreachable)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with d = D do\n"
+    "      return\n"
+    "    end\n"
+    "    let x = \"foo\"";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, CodeAfterWithBlockWhoseBranchesAllJumpAwayIsUnreachable)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    with d = D do\n"
+    "      if cond then return else return end\n"
+    "    end\n"
+    "    let x = \"foo\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, NoneWrittenAfterWithBlockThatReturnsIsUnreachable)
+{
+  // The function doesn't return None, so the sugar pass appends nothing and
+  // the None is code that the user wrote.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(): (Bool | None) =>\n"
+    "    with d = D do\n"
+    "      return true\n"
+    "    end\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, NoneWrittenAfterWithBlockInsideConditionalIsUnreachable)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    if cond then\n"
+    "      with d = D do\n"
+    "        return\n"
+    "      end\n"
+    "      None\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, CodeAfterInnerWithBlockThatReturnsIsUnreachable)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    with a = D do\n"
+    "      with b = D do\n"
+    "        return\n"
+    "      end\n"
+    "      let x = \"foo\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, CodeAfterWithBlockThatErrorsIsUnreachable)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f() ? =>\n"
+    "    with d = D do\n"
+    "      error\n"
+    "    end\n"
+    "    let x = \"foo\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try P.f()? end";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, CodeAfterWithBlockThatBreaksIsUnreachable)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    while cond do\n"
+    "      with d = D do\n"
+    "        break\n"
+    "      end\n"
+    "      let x = \"foo\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, CodeAfterWithBlockThatContinuesIsUnreachable)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    while cond do\n"
+    "      with d = D do\n"
+    "        continue\n"
+    "      end\n"
+    "      let x = \"foo\"\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(WithTest, WithBlockWhoseBranchesAllJumpAwayAtMethodEnd)
+{
+  // The only thing after the with block is the None that the sugar pass
+  // appends, which the user did not write.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(cond: Bool) =>\n"
+    "    with d = D do\n"
+    "      if cond then return else return end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(WithTest, DontcareInTupleSecondBindingIsRejected)
 {
   // Regression: build_with_dispose must recurse through every tuple element.
