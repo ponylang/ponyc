@@ -265,7 +265,9 @@ class SSL
       var offset: USize = 0
       while offset < total do
         let chunk = (total - offset).min(max_chunk)
-        @BIO_write(_input, data.cpointer(offset), chunk.i32())
+        let ptr =
+          try data.cpointer_at(offset)? else _InvariantViolation(); return end
+        @BIO_write(_input, ptr, chunk.i32())
         offset = offset + chunk
       end
     end
@@ -328,7 +330,14 @@ class SSL
     len = len.min(I32.max_value().usize())
     _read_buf.undefined(offset + len)
     @ERR_clear_error()
-    let r = @SSL_read(_ssl, _read_buf.cpointer(offset), len.i32())
+    let ptr =
+      try
+        _read_buf.cpointer_at(offset)?
+      else
+        _InvariantViolation()
+        return SSLError
+      end
+    let r = @SSL_read(_ssl, ptr, len.i32())
 
     let filled = if r > 0 then r.usize() else 0 end
     _read_buf.truncate(offset + filled)
@@ -393,7 +402,9 @@ class SSL
       while offset < total do
         let chunk = (total - offset).min(max_chunk)
         @ERR_clear_error()
-        let r = @SSL_write(_ssl, data.cpointer(offset), chunk.i32())
+        let ptr =
+          try data.cpointer_at(offset)? else _InvariantViolation(); return end
+        let r = @SSL_write(_ssl, ptr, chunk.i32())
         if r <= 0 then
           match @SSL_get_error(_ssl, r)
           | _SSLErrorCode.ssl()

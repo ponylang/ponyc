@@ -1205,11 +1205,20 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     _resize_read_buffer_if_needed()
 
+    let ptr =
+      try
+        if _bytes_in_read_buffer >= _read_buffer.size() then error end
+        _read_buffer.cpointer_at(_bytes_in_read_buffer)?
+      else
+        _InvariantViolation()
+        return None
+      end
+
     let bytes_read =
       match \exhaustive\ _state.receive(
         this,
         _event,
-        _read_buffer.cpointer(_bytes_in_read_buffer),
+        ptr,
         _read_buffer.size() - _bytes_in_read_buffer)
       | (SocketResultOk, let n: USize) => n
       | (SocketResultRetry, _) =>

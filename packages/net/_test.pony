@@ -187,6 +187,7 @@ actor \nodoc\ Main is TestList
     test(_TestRecvRetry)
     test(_TestRecvData)
     test(_TestRecvFramed)
+    test(_TestRecvFramedAcrossReads)
     test(_TestMuteFromRecv)
     test(_TestYieldReading)
     test(_TestGracefulClose)
@@ -217,6 +218,7 @@ actor \nodoc\ Main is TestList
     test(_TestGracefulCloseWithPending)
     test(_TestSendDeliveredNotFailedOnHardClose)
     test(_TestMockReadableEventWriteRecovery)
+    test(_TestRuntimeBackendSendvOffsetPastEnd)
 
     // SSL/DTLS session tests (transport-independent)
     test(_TestALPNProtocolListEncoding)

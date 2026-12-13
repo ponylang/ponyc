@@ -218,11 +218,38 @@ actor Main
     """
     _ptr._offset(from_offset)._copy_to(ptr._offset(to_offset), copy_len)
 
-  fun cpointer(offset: USize = 0): Pointer[U8] tag =>
+  fun cpointer(): Pointer[U8] tag =>
     """
-    Returns a C compatible pointer to the underlying string allocation.
+    Return a C-style pointer to the first byte of the string's memory. When
+    `space()` is 0 and the string isn't null-terminated, the pointer can be
+    null.
     """
-    _ptr._offset(offset)
+    _ptr
+
+  fun cpointer_at(offset: USize): Pointer[U8] tag ? =>
+    """
+    Return a C-style pointer to the byte at `offset`, counted in bytes from
+    `cpointer()`.
+
+    Raises an error if `offset` isn't 0 and is greater than `space()`. It also
+    raises if `offset` isn't 0, is equal to `space()`, and the string isn't
+    null-terminated. A null-terminated string keeps one byte past `space()`
+    for its terminator, so offset `space()` is inside its memory. Offset 0
+    returns the same pointer as `cpointer()`.
+
+    Only the pointer is checked. If C reads or writes the data, the length must not be
+    more than `size() - offset`, so check `offset <= size()` before you
+    compute the length.
+
+    Whether `cpointer_at(size())` raises depends on `space()` and on whether
+    the string is null-terminated. To pass C a pointer with a length of 0,
+    use `cpointer()`.
+    """
+    if (offset == 0) or (offset < _alloc) then
+      _ptr._offset(offset)
+    else
+      error
+    end
 
   fun cstring(): Pointer[U8] tag =>
     """
@@ -424,7 +451,7 @@ actor Main
     Both strings are isolated and mutable, as they do not share memory.
     The operation does not allocate a new string pointer nor copy elements.
     """
-    let start_ptr = cpointer(split_point)
+    let start_ptr = _ptr._tag_offset(split_point)
     let size' = _size - _size.min(split_point)
     let alloc = _alloc - _size.min(split_point)
 
@@ -1589,9 +1616,11 @@ actor Main
       let ptr = this.cstring()
       var endp: Pointer[U8] box = Pointer[U8]
       @pony_os_clear_errno()
-      let res = @strtof(ptr.offset(index), addressof endp)
+      let res = @strtof(ptr._tag_offset(index), addressof endp)
       let errno: I32 = @pony_os_errno()
-      if (endp != ptr.offset(_size)) or ((errno != 0) and res.infinite()) then
+      if (endp != ptr._tag_offset(_size))
+        or ((errno != 0) and res.infinite())
+      then
         error
       else
         res
@@ -1626,9 +1655,11 @@ actor Main
       let ptr = this.cstring()
       var endp: Pointer[U8] box = Pointer[U8]
       @pony_os_clear_errno()
-      let res = @strtod(ptr.offset(index), addressof endp)
+      let res = @strtod(ptr._tag_offset(index), addressof endp)
       let errno: I32 = @pony_os_errno()
-      if (endp != ptr.offset(_size)) or ((errno != 0) and res.infinite()) then
+      if (endp != ptr._tag_offset(_size))
+        or ((errno != 0) and res.infinite())
+      then
         error
       else
         res

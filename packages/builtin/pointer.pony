@@ -65,9 +65,11 @@ struct Pointer[A]
     """
     compile_intrinsic
 
-  fun tag offset(n: USize): Pointer[A] tag =>
+  fun tag _tag_offset(n: USize): Pointer[A] tag =>
     """
-    Return a tag pointer to the n-th element.
+    Return a tag pointer to the n-th element. It doesn't check `n`, so the
+    pointer can point past the allocation. A pointer past the allocation must
+    never leave builtin.
     """
      _unsafe()._offset(n)
 

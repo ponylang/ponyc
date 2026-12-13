@@ -160,11 +160,33 @@ class Array[A] is ResizableSeq[A]
     """
     _ptr._offset(from_offset)._copy_to(ptr._offset(to_offset), copy_len)
 
-  fun cpointer(offset: USize = 0): Pointer[A] tag =>
+  fun cpointer(): Pointer[A] tag =>
     """
-    Return the underlying C-style pointer.
+    Return a C-style pointer to the first element of the array's memory. When
+    `space()` is 0, the pointer can be null.
     """
-    _ptr._offset(offset)
+    _ptr
+
+  fun cpointer_at(offset: USize): Pointer[A] tag ? =>
+    """
+    Return a C-style pointer to the element at `offset`, counted in elements
+    from `cpointer()`.
+
+    Raises an error if `offset` isn't 0 and is `space()` or greater. Offset 0
+    returns the same pointer as `cpointer()`.
+
+    Only the pointer is checked. If C reads or writes the data, the length must not be
+    more than `size() - offset`, so check `offset <= size()` before you
+    compute the length.
+
+    Whether `cpointer_at(size())` raises depends on `space()`. To pass C a
+    pointer with a length of 0, use `cpointer()`.
+    """
+    if (offset == 0) or (offset < _alloc) then
+      _ptr._offset(offset)
+    else
+      error
+    end
 
   fun size(): USize =>
     """
@@ -475,7 +497,7 @@ class Array[A] is ResizableSeq[A]
       end
     ```
     """
-    let start_ptr = cpointer(split_point)
+    let start_ptr = _ptr._tag_offset(split_point)
     let size' = _size - _size.min(split_point)
     let alloc = _alloc - _size.min(split_point)
 

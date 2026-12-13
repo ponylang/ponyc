@@ -901,6 +901,67 @@ actor \nodoc\ _TestRecvFramedActor
   be dispose() =>
     _tcp_connection.hard_close()
 
+class \nodoc\ iso _TestRecvFramedAcrossReads is UnitTest
+  """
+  receive delivers "ab" and then "cd", buffer_until(4). Verify: the second
+  read lands after the first, so _on_received gets "abcd" once.
+  """
+  fun name(): String => "net/RecvFramedAcrossReads"
+
+  fun apply(h: TestHelper) =>
+    h.expect_action("received_abcd")
+
+    let a = _TestRecvFramedAcrossReadsActor(h)
+    h.dispose_when_done(a)
+
+    h.long_test(5_000_000_000)
+
+actor \nodoc\ _TestRecvFramedAcrossReadsActor
+  is (TCPConnectionActor[_FBSendOkRecvSplit]
+    & ServerLifecycleEventReceiver[_FBSendOkRecvSplit])
+  var _tcp_connection: TCPConnection[_FBSendOkRecvSplit] =
+    TCPConnection[_FBSendOkRecvSplit].none()
+  let _h: TestHelper
+
+  new create(h: TestHelper) =>
+    _h = h
+    try
+      let fd = _FakeServerFd()?
+      _tcp_connection =
+        TCPConnection[_FBSendOkRecvSplit].server(
+          TCPServerAuth(_h.env.root),
+          fd,
+          this,
+          this)
+      match MakeBufferSize(4)
+      | let b: BufferSize => _tcp_connection.buffer_until(b)
+      else _Unreachable()
+      end
+    else
+      _h.fail("could not allocate socket")
+      _h.complete(false)
+    end
+
+  fun ref _connection(): TCPConnection[_FBSendOkRecvSplit] =>
+    _tcp_connection
+
+  fun ref _on_start_failure(reason: StartFailureReason) =>
+    None
+
+  fun ref _on_received(data: Array[U8] iso): ReadAction =>
+    let s = String.from_iso_array(consume data)
+    if s == "abcd" then
+      _tcp_connection.mute()
+      _h.complete_action("received_abcd")
+    else
+      _h.fail("expected 'abcd', got '" + consume s + "'")
+      _h.complete(false)
+    end
+    KeepReading
+
+  be dispose() =>
+    _tcp_connection.hard_close()
+
 class \nodoc\ iso _TestMuteFromRecv is UnitTest
   """
   mute() before read loop runs prevents _on_received from firing. unmute()

@@ -34,6 +34,7 @@ actor \nodoc\ Main is TestList
     test(_TestArrayFromCPointer)
     test(_TestArrayCopyFrom)
     test(_TestArrayCopyTo)
+    test(_TestArrayCPointerAt)
     test(_TestArrayCopyOverflowBounds)
     test(_TestArrayAppendConcatOverflowBounds)
     test(_TestArrayMultiByteOverflowBounds)
@@ -87,6 +88,7 @@ actor \nodoc\ Main is TestList
     test(_TestStringCut)
     test(_TestStringFind)
     test(_TestStringFromArray)
+    test(_TestStringCPointerAt)
     test(_TestStringFromCPointer)
     test(_TestStringFromIsoArray)
     test(_TestStringIsNullTerminated)
@@ -3875,4 +3877,99 @@ class \nodoc\ iso _SubnormalF32RoundtripProperty is Property[U32]
     else
       ph.fail("f32() errored on subnormal; bits=" + bits.string() +
         " string=\"" + s + "\"")
+    end
+
+class \nodoc\ iso _TestArrayCPointerAt is UnitTest
+  """
+  `cpointer_at` returns a pointer inside the allocation. It raises for any
+  offset at or past the allocation's end, except offset 0.
+  """
+  fun name(): String => "builtin/Array.cpointer_at"
+
+  fun apply(h: TestHelper) ? =>
+    let empty = Array[U32]
+    h.assert_true(empty.cpointer_at(0)? == empty.cpointer())
+    _raises(h, empty, 1, "empty, offset 1")
+
+    let a = Array[U32].init(7, 5)
+    let last = a.space() - 1
+    h.assert_true(a.cpointer_at(0)? == a.cpointer())
+    h.assert_eq[USize](a.cpointer().usize() + (last * U32(0).bytewidth()),
+      a.cpointer_at(last)?.usize())
+    _raises(h, a, a.space(), "offset space()")
+    _raises(h, a, a.space() + 1, "offset space() + 1")
+    _raises(h, a, USize.max_value(), "offset USize.max_value()")
+
+    let whole: Array[U8] val = recover val Array[U8].init(1, 16) end
+    let view = whole.trim(4, 10)
+    h.assert_eq[USize](6, view.space())
+    h.assert_eq[USize](whole.cpointer().usize() + 4, view.cpointer().usize())
+    h.assert_eq[USize](view.cpointer().usize() + (view.space() - 1),
+      view.cpointer_at(view.space() - 1)?.usize())
+    _raises(h, view, view.space(), "trimmed view, offset space()")
+
+    let original = recover iso Array[U8].init(1, 16) end
+    let original_space = original.space()
+    (let left, let right) = (consume original).chop(6)
+    h.assert_eq[USize](6, left.space())
+    h.assert_eq[USize](left.cpointer().usize() + 6, right.cpointer().usize())
+    _raises(h, consume left, 6, "chopped left half, offset 6")
+    let right_space = original_space - 6
+    h.assert_eq[USize](right_space, right.space())
+    h.assert_eq[USize](right.cpointer().usize() + (right_space - 1),
+      right.cpointer_at(right_space - 1)?.usize())
+    _raises(h, consume right, right_space, "chopped right half, offset space()")
+
+  fun _raises[A: Any val](h: TestHelper, a: Array[A] box, offset: USize,
+    what: String)
+  =>
+    try
+      a.cpointer_at(offset)?
+      h.fail("cpointer_at didn't raise: " + what)
+    end
+
+class \nodoc\ iso _TestStringCPointerAt is UnitTest
+  """
+  `cpointer_at` returns a pointer inside the allocation. It raises for any
+  offset at or past the allocation's end, except offset 0, whether or not the
+  string is null-terminated.
+  """
+  fun name(): String => "builtin/String.cpointer_at"
+
+  fun apply(h: TestHelper) ? =>
+    let s = String(9) .> append("abcde")
+    h.assert_true(s.is_null_terminated())
+    // A null-terminated string's allocation is one byte larger than `space()`.
+    let alloc = s.space() + 1
+    h.assert_true(s.cpointer_at(0)? == s.cpointer())
+    h.assert_eq[USize](s.cpointer().usize() + (alloc - 1),
+      s.cpointer_at(alloc - 1)?.usize())
+    _raises(h, s, alloc, "null-terminated, offset alloc")
+    _raises(h, s, alloc + 1, "null-terminated, offset alloc + 1")
+    _raises(h, s, USize.max_value(), "offset USize.max_value()")
+
+    (let left, let right) =
+      (recover iso String(8) .> append("abcdefgh") end).chop(3)
+    h.assert_false(left.is_null_terminated())
+    h.assert_eq[USize](3, left.space())
+    h.assert_eq[USize](left.cpointer().usize() + 3, right.cpointer().usize())
+    h.assert_eq[USize](left.cpointer().usize() + 2,
+      left.cpointer_at(2)?.usize())
+    let chopped: String val = consume left
+    _raises(h, chopped, 3, "chopped left half, offset 3")
+    _raises(h, chopped, 4, "chopped left half, offset 4")
+    _raises(h, chopped, USize.max_value(),
+      "chopped left half, offset USize.max_value()")
+    h.assert_true(right.cpointer_at(0)? == right.cpointer())
+
+    // Chopping at 0 leaves a left half with no allocation.
+    (let none, _) = (recover iso String(4) .> append("abcd") end).chop(0)
+    h.assert_eq[USize](0, none.space())
+    h.assert_true(none.cpointer_at(0)? == none.cpointer())
+    _raises(h, consume none, 1, "no allocation, offset 1")
+
+  fun _raises(h: TestHelper, s: String box, offset: USize, what: String) =>
+    try
+      s.cpointer_at(offset)?
+      h.fail("cpointer_at didn't raise: " + what)
     end

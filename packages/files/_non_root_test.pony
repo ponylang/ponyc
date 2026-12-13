@@ -43,6 +43,8 @@ actor \nodoc\ Main is TestList
     test(_TestFilePathFromNetworkEscape)
     test(_TestFilePathFromNul)
     test(_TestFileQueue)
+    test(_TestFileQueueResumeAfterPartialWrite)
+    test(_TestFileQueueKeepsBufferAlive)
     test(_TestFileQueuev)
     test(_TestFileReadMore)
     test(_TestFileRemoveReadOnly)
@@ -1448,34 +1450,128 @@ class \nodoc\ iso _TestFileMixedWriteQueue is UnitTest
     end
 
 class \nodoc\ iso _TestFileWritevLarge is UnitTest
+  """
+  `writev` with more buffers than one system call takes writes every buffer
+  once, in order.
+  """
   fun name(): String => "files/File.writevlarge"
 
   fun apply(h: TestHelper) =>
     try
-      let wb: Writer ref = Writer
-      let writev_batch_size: USize = 10 + @pony_os_writev_max().usize()
-      var count: USize = 0
-      while count < writev_batch_size do
-        wb.write(count.string() + "\n")
-        count = count + 1
-      end
+      let buffer_count: USize = 10 + @pony_os_writev_max().usize()
+      // One buffer per line. A `Writer` would join the lines into fewer
+      // buffers than one system call takes.
+      let data =
+        recover val
+          let a = Array[ByteSeq](buffer_count)
+          var i: USize = 0
+          while i < buffer_count do
+            a.push(i.string() + "\n")
+            i = i + 1
+          end
+          a
+        end
       let path = "tmp.writevlarge"
       let filepath = FilePath(FileAuth(h.env.root), path)
       with file = CreateFile(filepath) as File do
-        h.assert_true(file.writev(wb.done()))
+        h.assert_true(file.writev(data))
       end
       with file2 = CreateFile(filepath) as File do
-        count = 0
+        var count: USize = 0
         for line in file2.lines() do
           h.assert_eq[String](count.string(), consume line)
           count = count + 1
-          h.log(count.string())
         end
+        h.assert_eq[USize](buffer_count, count)
       end
       filepath.remove()
     else
       h.fail("Unhandled error!")
     end
+
+class \nodoc\ iso _TestFileQueueKeepsBufferAlive is UnitTest
+  """
+  `flush` writes the bytes a buffer held when it was queued, even after the
+  caller grows the buffer into new memory and garbage collection runs
+  before the flush.
+  """
+  fun name(): String => "files/File.queue-keeps-buffer-alive"
+
+  fun apply(h: TestHelper) ? =>
+    let dir = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestQueueAlive.")?
+    let path = FilePath.from(dir, "out")?
+    h.long_test(30_000_000_000)
+    _QueueKeepsBufferAlive(h, dir, path)
+
+actor \nodoc\ _QueueKeepsBufferAlive
+  let _h: TestHelper
+  let _dir: FilePath
+  let _path: FilePath
+  let _file: File
+  let _buffer: String ref = String.create(5)
+  var _rounds: USize = 0
+
+  new create(h: TestHelper, dir: FilePath, path: FilePath) =>
+    _h = h
+    _dir = dir
+    _path = path
+    _file = File.create(path)
+    _buffer.append("hello")
+    _file.queue(_buffer)
+    // Growing past the allocation moves the data to new memory. Only the
+    // queued write still refers to the old memory.
+    _buffer.append("Z" * 200)
+    _churn()
+
+  be _churn() =>
+    // Allocate garbage over several behaviours so that garbage collection
+    // runs and the allocator reuses the memory it freed.
+    var i: USize = 0
+    while i < 2000 do
+      String.create(5) .> append("QQQQQ")
+      i = i + 1
+    end
+    _rounds = _rounds + 1
+    if _rounds < 200 then _churn() else _finish() end
+
+  be _finish() =>
+    _h.assert_true(_file.flush())
+    _file.dispose()
+    try
+      with file = OpenFile(_path) as File do
+        _h.assert_eq[String]("hello", file.read_string(100))
+      end
+    else
+      _h.fail("couldn't read the file back")
+    end
+    _dir.remove()
+    _h.complete(true)
+
+class \nodoc\ iso _TestFileQueueResumeAfterPartialWrite is UnitTest
+  """
+  After a partial write, `flush` writes the rest of the queued data from
+  where the write stopped. The test records a partial write by hand: the
+  first buffer and two bytes of the second are written.
+  """
+  fun name(): String => "files/File.queue-resume-after-partial-write"
+
+  fun apply(h: TestHelper) ? =>
+    let dir = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestQueueResume.")?
+    try
+      let path = FilePath.from(dir, "out")?
+      with file = File.create(path) do
+        file.queue("hello")
+        file.queue("world")
+        file._drop_written(1, 2, 3)?
+        h.assert_true(file.flush())
+      end
+      with file = OpenFile(path) as File do
+        h.assert_eq[String]("rld", file.read_string(100))
+      end
+    else
+      h.fail("couldn't write or read the file")
+    end
+    dir.remove()
 
 class \nodoc\ iso _TestFileFlush is UnitTest
   fun name(): String => "files/File.flush"
