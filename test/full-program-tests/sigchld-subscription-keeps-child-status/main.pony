@@ -1,10 +1,12 @@
 // A program that subscribes to SIGCHLD still gets its StartProcess child's
-// exit status (#7465).
+// exit status (#7465), and its SIGCHLD handler sees the child exit.
 //
 // The program subscribes to SIGCHLD, raises it, and starts `sh -c 'exit 3'`
 // after the handler first runs. It exits with 0 only if the child is
-// reported as having exited with 3. The handler waits: without that, the
-// program can quiesce and exit before the raised SIGCHLD reaches the handler.
+// reported as having exited with 3 and the handler runs again after the
+// child starts. The handler waits, so the program can't quiesce and exit
+// before a SIGCHLD reaches it, and a SIGCHLD from the child that is never
+// reported makes the test time out rather than pass.
 use "backpressure"
 use "constrained_types"
 use "files"
@@ -16,6 +18,8 @@ use @pony_exitcode[None](code: I32)
 actor Main
   let _env: Env
   var _handler: (SignalHandler | None) = None
+  var _exited_with_3: (Bool | None) = None
+  var _child_signaled: Bool = false
 
   new create(env: Env) =>
     _env = env
@@ -41,14 +45,28 @@ actor Main
     match StartProcess(StartProcessAuth(_env.root),
       ApplyReleaseBackpressureAuth(_env.root), _Exited(this), path, args, vars)
     | let pm: ProcessMonitor => pm.done_writing()
-    | let e: ProcessError => finished(false)
+    | let e: ProcessError =>
+      _exited_with_3 = false
+      _finish()
     end
+
+  be child_signaled() =>
+    _child_signaled = true
+    _finish()
 
   be finished(exited_with_3: Bool) =>
-    if exited_with_3 then
+    _exited_with_3 = exited_with_3
+    _finish()
+
+  fun ref _finish() =>
+    match _exited_with_3
+    | false => _dispose()
+    | true if _child_signaled =>
       @pony_exitcode(0)
+      _dispose()
     end
 
+  fun ref _dispose() =>
     match _handler
     | let h: SignalHandler => h.dispose(SignalAuth(_env.root))
     end
@@ -64,6 +82,8 @@ class _Subscribed is SignalNotify
     if _first then
       _first = false
       _main.subscribed()
+    else
+      _main.child_signaled()
     end
     true
 

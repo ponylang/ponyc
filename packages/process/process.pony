@@ -25,9 +25,14 @@ your program started with ignored stays ignored in the child.
 
 There are two exceptions. When the runtime tracing flight recorder is on, the
 child gets SIG_DFL for each signal the flight recorder handles, even if your
-program started with it ignored. A child started during your program's first
-subscription to a signal can get SIG_DFL for that signal, or the disposition
-from before an earlier subscription, in place of the right one.
+program started with it ignored. A child started at the same moment your
+program changes its `SignalHandler`s for a signal can get the wrong
+disposition for that signal. On Linux, a child started during your program's
+first subscription to a signal can get SIG_DFL, or the disposition from
+before an earlier subscription, in place of the right one. On macOS and the
+BSDs, a child started during the first subscription or the disposal of the
+last `SignalHandler` can keep the runtime's disposition: an ignore, or SIG_DFL
+for SIGCHLD.
 
 ## Example program
 
@@ -181,9 +186,7 @@ If a program that ignores SIGCHLD can start your program, set SIGCHLD back to
 its default (`SIG_DFL`) at the start of your program. This is safe when
 SIGCHLD is already at its default. Do it before you subscribe a
 `SignalHandler` to SIGCHLD, so that disposing of the handler later puts back
-the default. If you do it after a `SignalHandler` subscribes to SIGCHLD, it
-replaces the runtime's handler, and that `SignalHandler` stops getting
-SIGCHLD. As a result of the change, children that you start also get the
+the default. Setting the default also gives children that you start the
 default disposition for SIGCHLD.
 
 ```pony
@@ -199,6 +202,13 @@ actor Main
     end
     // Start processes and subscribe SignalHandlers after this.
 ```
+
+Setting the default after a `SignalHandler` subscribes to SIGCHLD doesn't
+work. On Linux, the `@signal` call replaces the runtime's handler, and that
+`SignalHandler` stops getting SIGCHLD. On macOS and the BSDs, the runtime has
+already set SIGCHLD to its default, so the call changes nothing: children that
+`StartProcess` starts, and the later disposal of the last handler, still get
+the disposition from before the first subscription.
 
 Setting the default at startup does not help if your program, or C code that
 it calls, later ignores SIGCHLD or sets `SA_NOCLDWAIT`: exit statuses are lost

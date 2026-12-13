@@ -20,10 +20,13 @@ actor SignalHandler is AsioEventNotify
   `apply` will not have run.
 
   A child that `StartProcess` starts gets the signal's disposition from before
-  the runtime changed it, not the handler's. On POSIX systems a program that a
-  child started another way runs, such as through FFI `fork` and `exec`,
-  starts with the signal's default disposition, even if your program ignored
-  the signal before it subscribed.
+  the runtime changed it, not the handler's. A program that a child starts
+  another way, such as through FFI `fork` and `exec`, gets a disposition that
+  depends on the platform. On macOS and the BSDs the runtime ignores a signal
+  other than SIGCHLD while a handler is registered for it, and that program
+  inherits the ignore. For SIGCHLD there, and for every signal on Linux, that
+  program starts with the signal's default disposition, even if your program
+  ignored the signal before it subscribed.
 
   If the wait parameter is true, the program will not terminate until
   the SignalHandler's dispose method is called or the SignalNotify
