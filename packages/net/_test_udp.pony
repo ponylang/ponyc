@@ -29,11 +29,10 @@ class \nodoc\ _FBUDPBindFail is UDPBackend
   fun ref close(fd: U32) => None
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultError, 0, recover iso NetAddress end)
+    (SocketResultError, recover iso NetAddress end, consume buffer)
 
   fun ref sendto(fd: U32,
     data: ByteSeq,
@@ -70,11 +69,10 @@ class \nodoc\ _FBUDPSendOk is UDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0, recover iso NetAddress end)
+    (SocketResultRetry, recover iso NetAddress end, consume buffer)
 
   fun ref sendto(fd: U32,
     data: ByteSeq,
@@ -111,11 +109,10 @@ class \nodoc\ _FBUDPSendWouldBlock is UDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0, recover iso NetAddress end)
+    (SocketResultRetry, recover iso NetAddress end, consume buffer)
 
   fun ref sendto(fd: U32,
     data: ByteSeq,
@@ -152,11 +149,10 @@ class \nodoc\ _FBUDPSendError is UDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0, recover iso NetAddress end)
+    (SocketResultRetry, recover iso NetAddress end, consume buffer)
 
   fun ref sendto(fd: U32,
     data: ByteSeq,
@@ -196,17 +192,18 @@ class \nodoc\ _FBUDPRecvHello is UDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
     if _step == 0 then
       _step = 1
       let msg = "hello"
-      @memcpy(buffer, msg.cpointer(), msg.size())
-      (SocketResultOk, msg.size(), recover iso NetAddress end)
+      let n = msg.size().min(buffer.size())
+      buffer.copy_from(msg.array(), 0, 0, n)
+      buffer.truncate(n)
+      (SocketResultOk, recover iso NetAddress end, consume buffer)
     else
-      (SocketResultRetry, 0, recover iso NetAddress end)
+      (SocketResultRetry, recover iso NetAddress end, consume buffer)
     end
 
   fun ref sendto(fd: U32,
@@ -597,11 +594,10 @@ class \nodoc\ _FBUDPRecvError is UDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultError, 0, recover iso NetAddress end)
+    (SocketResultError, recover iso NetAddress end, consume buffer)
 
   fun ref sendto(fd: U32,
     data: ByteSeq,
@@ -639,13 +635,14 @@ class \nodoc\ _FBUDPRecvAlways is UDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
     let msg = "x"
-    @memcpy(buffer, msg.cpointer(), msg.size())
-    (SocketResultOk, 1, recover iso NetAddress end)
+    let n = msg.size().min(buffer.size())
+    buffer.copy_from(msg.array(), 0, 0, n)
+    buffer.truncate(n)
+    (SocketResultOk, recover iso NetAddress end, consume buffer)
 
   fun ref sendto(fd: U32,
     data: ByteSeq,

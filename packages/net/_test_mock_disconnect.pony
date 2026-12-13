@@ -102,11 +102,11 @@ class \nodoc\ _FBRecvError is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultError, 0)
+    (SocketResultError, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,

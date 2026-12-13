@@ -45,11 +45,11 @@ class \nodoc\ _FBPartialThenPartial is TCPBackend
   fun ref writev_max(): I32 => 1024
 
   fun ref receive(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0)
+    (SocketResultRetry, 0, consume buffer)
 
   fun ref sendv(event: AsioEventID,
     data: Array[ByteSeq] box,

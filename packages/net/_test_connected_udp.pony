@@ -257,11 +257,10 @@ class \nodoc\ _FBConnectedUDPOk is ConnectedUDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0, recover iso NetAddress end)
+    (SocketResultRetry, recover iso NetAddress end, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     SocketResultOk
@@ -303,11 +302,10 @@ class \nodoc\ _FBConnectedUDPConnectFail is ConnectedUDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultError, 0, recover iso NetAddress end)
+    (SocketResultError, recover iso NetAddress end, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     SocketResultError
@@ -340,11 +338,10 @@ class \nodoc\ _FBConnectedUDPBindFail is ConnectedUDPBackend
   fun ref close(fd: U32) => None
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultError, 0, recover iso NetAddress end)
+    (SocketResultError, recover iso NetAddress end, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     SocketResultError
@@ -386,11 +383,10 @@ class \nodoc\ _FBConnectedUDPSendWouldBlock is ConnectedUDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0, recover iso NetAddress end)
+    (SocketResultRetry, recover iso NetAddress end, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     SocketResultRetry
@@ -432,11 +428,10 @@ class \nodoc\ _FBConnectedUDPSendError is ConnectedUDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultRetry, 0, recover iso NetAddress end)
+    (SocketResultRetry, recover iso NetAddress end, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     SocketResultError
@@ -481,17 +476,18 @@ class \nodoc\ _FBConnectedUDPRecvHello is ConnectedUDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
     if _step == 0 then
       _step = 1
       let msg = "hello"
-      @memcpy(buffer, msg.cpointer(), msg.size())
-      (SocketResultOk, msg.size(), recover iso NetAddress end)
+      let n = msg.size().min(buffer.size())
+      buffer.copy_from(msg.array(), 0, 0, n)
+      buffer.truncate(n)
+      (SocketResultOk, recover iso NetAddress end, consume buffer)
     else
-      (SocketResultRetry, 0, recover iso NetAddress end)
+      (SocketResultRetry, recover iso NetAddress end, consume buffer)
     end
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
@@ -535,11 +531,10 @@ class \nodoc\ _FBConnectedUDPRecvError is ConnectedUDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
-    (SocketResultError, 0, recover iso NetAddress end)
+    (SocketResultError, recover iso NetAddress end, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     SocketResultOk
@@ -582,13 +577,14 @@ class \nodoc\ _FBConnectedUDPRecvAlways is ConnectedUDPBackend
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
   fun ref recvfrom(event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize, NetAddress iso^)
+    buffer: Array[U8] iso)
+    : (SocketResult, NetAddress iso^, Array[U8] iso^)
   =>
     let msg = "x"
-    @memcpy(buffer, msg.cpointer(), msg.size())
-    (SocketResultOk, 1, recover iso NetAddress end)
+    let n = msg.size().min(buffer.size())
+    buffer.copy_from(msg.array(), 0, 0, n)
+    buffer.truncate(n)
+    (SocketResultOk, recover iso NetAddress end, consume buffer)
 
   fun ref send(fd: U32, data: ByteSeq): SocketResult =>
     SocketResultOk

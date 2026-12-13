@@ -1192,8 +1192,9 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     Get more bytes off the socket. Returns the number read, or `None` when the
     socket has nothing more to give (read interest is re-armed first). Raises
-    when the read fails — a peer close, or an unrecoverable socket error.
-    `_read()` hard closes on either.
+    when the read fails — a peer close, an unrecoverable socket error, or a
+    backend `receive` that breaks the `TCPBackend.receive` contract. `_read()`
+    hard closes on all three.
 
     The only place that knows whether this connection is using SSL. For SSL the
     bytes go to the session rather than to the application, and `_ssl_poll()`
@@ -1205,27 +1206,31 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     _resize_read_buffer_if_needed()
 
-    let ptr =
-      try
-        if _bytes_in_read_buffer >= _read_buffer.size() then error end
-        _read_buffer.cpointer_at(_bytes_in_read_buffer)?
-      else
-        _InvariantViolation()
-        return None
-      end
+    if _bytes_in_read_buffer >= _read_buffer.size() then
+      _InvariantViolation()
+      return None
+    end
+
+    let size = _read_buffer.size()
+    let buffer = _read_buffer = recover Array[U8] end
+    (let result, let n, _read_buffer) =
+      _state.receive(this, _event, consume buffer, _bytes_in_read_buffer)
+
+    // A resized buffer would corrupt the read buffer's bookkeeping.
+    if _read_buffer.size() != size then error end
 
     let bytes_read =
-      match \exhaustive\ _state.receive(
-        this,
-        _event,
-        ptr,
-        _read_buffer.size() - _bytes_in_read_buffer)
-      | (SocketResultOk, let n: USize) => n
-      | (SocketResultRetry, _) =>
+      match \exhaustive\ result
+      | SocketResultOk =>
+        // More bytes than the free space would corrupt the read buffer's
+        // bookkeeping. Zero bytes would make `_read()` loop without end.
+        if (n == 0) or (n > (size - _bytes_in_read_buffer)) then error end
+        n
+      | SocketResultRetry =>
         _set_unreadable()
         _asio.resubscribe_read(_event)
         return None
-      | (SocketResultError, _) => error
+      | SocketResultError => error
       end
 
     _bytes_in_read_buffer = _bytes_in_read_buffer + bytes_read

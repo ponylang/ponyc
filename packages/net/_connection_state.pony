@@ -132,9 +132,9 @@ trait _ConnectionState[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
     """
     Read from the socket. Only states that can receive perform it.
     """
@@ -242,12 +242,12 @@ class _ConnectionNone[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     _Unreachable()
-    (SocketResultError, 0)
+    (SocketResultError, 0, consume buffer)
 
 class _ClientConnecting[TCP: TCPBackend ref, Asio: AsioBackend ref]
   is _ConnectionState[TCP, Asio]
@@ -362,12 +362,12 @@ class _ClientConnecting[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     _Unreachable()
-    (SocketResultError, 0)
+    (SocketResultError, 0, consume buffer)
 
 class _Open[TCP: TCPBackend ref, Asio: AsioBackend ref]
   is _ConnectionState[TCP, Asio]
@@ -474,11 +474,11 @@ class _Open[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    conn._tcp_ops().receive(event, buffer, size)
+    conn._tcp_ops().receive(event, consume buffer, offset)
 
 class _Closing[TCP: TCPBackend ref, Asio: AsioBackend ref]
   is _ConnectionState[TCP, Asio]
@@ -586,11 +586,11 @@ class _Closing[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    conn._tcp_ops().receive(event, buffer, size)
+    conn._tcp_ops().receive(event, consume buffer, offset)
 
 class _UnconnectedClosing[TCP: TCPBackend ref, Asio: AsioBackend ref]
   is _ConnectionState[TCP, Asio]
@@ -701,12 +701,12 @@ class _UnconnectedClosing[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
     _Unreachable()
-    (SocketResultError, 0)
+    (SocketResultError, 0, consume buffer)
 
 class _Closed[TCP: TCPBackend ref, Asio: AsioBackend ref]
   is _ConnectionState[TCP, Asio]
@@ -807,11 +807,11 @@ class _Closed[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    (SocketResultError, 0)
+    (SocketResultError, 0, consume buffer)
 
 class _SSLHandshaking[TCP: TCPBackend ref, Asio: AsioBackend ref]
   is _ConnectionState[TCP, Asio]
@@ -926,11 +926,11 @@ class _SSLHandshaking[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    conn._tcp_ops().receive(event, buffer, size)
+    conn._tcp_ops().receive(event, consume buffer, offset)
 
 class _TLSUpgrading[TCP: TCPBackend ref, Asio: AsioBackend ref]
   is _ConnectionState[TCP, Asio]
@@ -1042,8 +1042,8 @@ class _TLSUpgrading[TCP: TCPBackend ref, Asio: AsioBackend ref]
 
   fun ref receive(conn: TCPConnection[TCP, Asio] ref,
     event: AsioEventID,
-    buffer: Pointer[U8] tag,
-    size: USize)
-    : (SocketResult, USize)
+    buffer: Array[U8] iso,
+    offset: USize)
+    : (SocketResult, USize, Array[U8] iso^)
   =>
-    conn._tcp_ops().receive(event, buffer, size)
+    conn._tcp_ops().receive(event, consume buffer, offset)
