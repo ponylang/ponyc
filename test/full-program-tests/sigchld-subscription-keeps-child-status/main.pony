@@ -3,7 +3,8 @@
 //
 // The program subscribes to SIGCHLD, raises it, and starts `sh -c 'exit 3'`
 // after the handler first runs. It exits with 0 only if the child is
-// reported as having exited with 3.
+// reported as having exited with 3. The handler waits: without that, the
+// program can quiesce and exit before the raised SIGCHLD reaches the handler.
 use "backpressure"
 use "constrained_types"
 use "files"
@@ -25,7 +26,7 @@ actor Main
 
       match MakeHandleableSignal(Sig.chld())
       | let sig: HandleableSignal =>
-        let h = SignalHandler(auth, _Subscribed(this), sig)
+        let h = SignalHandler(auth, _Subscribed(this), sig where wait = true)
         _handler = h
         h.raise(auth)
       | let f: ValidationFailure => None
