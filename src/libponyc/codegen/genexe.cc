@@ -3396,6 +3396,7 @@ bool genexe(compile_t* c, ast_t* program)
   reach(c->reach, env_ast, c->str__create, NULL, c->opt);
 
   reach_exported_types(c, program);
+  reach_finish(c->reach, c->opt);
 
   // reach() can't signal failure through its void return. If it aborted on an
   // over-large generic instantiation it left stub types behind and already

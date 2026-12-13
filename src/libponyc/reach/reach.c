@@ -11,6 +11,7 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
+#include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
@@ -205,8 +206,8 @@ static size_t reach_type_depth(ast_t* type)
 // reporters share the emit-once guard (the same flag) so a run reports at most
 // one limit error regardless of how many over-limit types or methods we hit;
 // the genexe / codegen_gen_test drivers check reach_limit_exceeded after
-// reach() and fail the build (see reach_limit_exceeded). `ast` should be the
-// user's generic definition so the error lands on their source.
+// reach_finish() and fail the build (see reach_limit_exceeded). `ast` should
+// be the user's generic definition so the error lands on their source.
 static void report_type_size_exceeded(reach_t* r, ast_t* ast, pass_opt_t* opt)
 {
   if(r->limit_exceeded)
@@ -1045,6 +1046,58 @@ static bool has_all_method_names(ast_t* sub_def, ast_t* super_def)
   return true;
 }
 
+typedef struct reach_stopped_pair_t
+{
+  reach_type_t* concrete;
+  reach_type_t* abstract;
+} reach_stopped_pair_t;
+
+static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
+  reach_type_t* concrete, pass_opt_t* opt)
+{
+  reach_type_cache_put(&abstract->subtypes, concrete);
+  reach_type_cache_put(&concrete->subtypes, abstract);
+  add_methods_to_type(r, abstract, concrete, opt);
+
+  if(concrete->underlying == TK_TUPLETYPE)
+    add_internal(r, abstract, "__is", opt);
+
+  if(concrete->can_be_boxed)
+    add_internal(r, abstract, "__digestof", opt);
+}
+
+// A pair whose check the recursion-divergence guard stopped goes on
+// r->stopped for reach_finish to try again. A struct is never a subtype of an
+// abstract type, even one it lists after `is`, so its pairs don't.
+static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
+  reach_type_t* concrete, pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_noting_guard(concrete->ast, abstract->ast, &stopped, opt))
+  {
+    add_subtype_edge(r, abstract, concrete, opt);
+    return;
+  }
+
+  if(!stopped || (concrete->underlying == TK_STRUCT))
+    return;
+
+  if(r->stopped_count == r->stopped_size)
+  {
+    size_t old_size = r->stopped_size * sizeof(reach_stopped_pair_t);
+    size_t new_count = (r->stopped_size == 0) ? 8 : (r->stopped_size * 2);
+    size_t new_size = new_count * sizeof(reach_stopped_pair_t);
+    r->stopped = (reach_stopped_pair_t*)ponyint_pool_realloc_size(old_size,
+      new_size, r->stopped);
+    r->stopped_size = new_count;
+  }
+
+  r->stopped[r->stopped_count].concrete = concrete;
+  r->stopped[r->stopped_count].abstract = abstract;
+  r->stopped_count++;
+}
+
 static void add_types_to_trait(reach_t* r, reach_type_t* t,
   pass_opt_t* opt)
 {
@@ -1097,17 +1150,7 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
 #ifdef USE_REACH_INSTRUMENT
         reach_ct_subtype_check_calls++;
 #endif
-        if(is_subtype(t2->ast, t->ast, NULL, opt))
-        {
-          reach_type_cache_put(&t->subtypes, t2);
-          reach_type_cache_put(&t2->subtypes, t);
-
-          if(ast_id(t->ast) == TK_NOMINAL)
-            add_methods_to_type(r, t, t2, opt);
-
-          if(t2->can_be_boxed)
-            add_internal(r, t, "__digestof", opt);
-        }
+        check_subtype_edge(r, t, t2, opt);
         break;
       }
 
@@ -1115,13 +1158,7 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
 #ifdef USE_REACH_INSTRUMENT
         reach_ct_subtype_check_calls++;
 #endif
-        if(is_subtype(t2->ast, t->ast, NULL, opt))
-        {
-          reach_type_cache_put(&t->subtypes, t2);
-          reach_type_cache_put(&t2->subtypes, t);
-          add_internal(r, t, "__is", opt);
-          add_internal(r, t, "__digestof", opt);
-        }
+        check_subtype_edge(r, t, t2, opt);
         break;
 
       default:
@@ -1200,18 +1237,7 @@ static void add_traits_to_type(reach_t* r, reach_type_t* t,
 #ifdef USE_REACH_INSTRUMENT
     reach_ct_subtype_check_calls++;
 #endif
-    if(is_subtype(t->ast, t2->ast, NULL, opt))
-    {
-      reach_type_cache_put(&t->subtypes, t2);
-      reach_type_cache_put(&t2->subtypes, t);
-      add_methods_to_type(r, t2, t, opt);
-
-      if(t->underlying == TK_TUPLETYPE)
-        add_internal(r, t2, "__is", opt);
-
-      if(t->can_be_boxed)
-        add_internal(r, t2, "__digestof", opt);
-    }
+    check_subtype_edge(r, t2, t, opt);
   }
 }
 
@@ -2293,6 +2319,9 @@ reach_t* reach_new()
   r->total_type_count = 0;
   r->trait_type_count = 0;
   r->limit_exceeded = false;
+  r->stopped = NULL;
+  r->stopped_count = 0;
+  r->stopped_size = 0;
   reach_types_init(&r->types, 64);
   reach_type_cache_init(&r->concretes, 1024);
   reach_type_cache_init(&r->traits, 128);
@@ -2314,6 +2343,11 @@ void reach_free(reach_t* r)
   reach_type_cache_destroy(&r->concretes);
   reach_type_cache_destroy(&r->traits);
   reach_types_destroy(&r->types);
+
+  if(r->stopped != NULL)
+    ponyint_pool_free_size(r->stopped_size * sizeof(reach_stopped_pair_t),
+      r->stopped);
+
   POOL_FREE(reach_t, r);
 }
 
@@ -2445,6 +2479,110 @@ bool reach_method_is_partial(reach_method_t* m)
   pony_assert(m->fun != NULL);
   ast_t* can_error = ast_childidx(m->fun->ast, 6);
   return (m->cap != TK_AT) && (ast_id(can_error) == TK_QUESTION);
+}
+
+// Appends to `list` the types that the nominal type `type` lists after `is`,
+// and the types those list, reified with the type arguments and at `ref`.
+static void collect_provided(ast_t* type, ast_t* list, pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_NOMINAL)
+    return;
+
+  ast_t* def = (ast_t*)ast_data(type);
+  AST_GET_CHILDREN(def, id, typeparams, defcap, provides);
+  ast_t* typeargs = ast_childidx(type, 2);
+
+  for(ast_t* child = ast_child(provides); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* r_child = reify(child, typeparams, typeargs, opt, true);
+    ast_t* provided = replace_cap_and_ephemeral(r_child, TK_REF, TK_NONE);
+
+    if(r_child != child)
+      ast_free_unattached(r_child);
+
+    // The flatten pass expands each provides list into nominal types.
+    pony_assert(ast_id(provided) == TK_NOMINAL);
+    ast_append(list, provided);
+    collect_provided(provided, list, opt);
+  }
+}
+
+// Whether a type that the concrete type lists after `is`, directly or through
+// another listed type, is a subtype of the abstract type, alone or together
+// with the others. The program may never reach those types: a value can pass
+// to the abstract type through a type parameter constrained by one of them,
+// or through a trait's default method.
+static bool has_provided_sub(reach_type_t* concrete, reach_type_t* abstract,
+  pass_opt_t* opt)
+{
+  ast_t* provided = ast_from(concrete->ast, TK_ISECTTYPE);
+  collect_provided(concrete->ast, provided, opt);
+  bool ok = false;
+
+  for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
+    ok = is_subtype(p, abstract->ast, NULL, opt);
+
+  if(!ok && (ast_childcount(provided) > 1))
+    ok = is_subtype(provided, abstract->ast, NULL, opt);
+
+  ast_free(provided);
+  return ok;
+}
+
+// Whether a type that reach recorded as a supertype of the concrete type (a
+// concrete type's `subtypes` holds its supertypes), or a type it lists after
+// `is`, is a subtype of the abstract type. Reach's checks or the concrete
+// type's declaration establish each of those, so the concrete type is a
+// subtype of the abstract type by transitivity, even where the direct check
+// needs more nested levels than the recursion-divergence guard allows.
+static bool has_supertype_sub(reach_type_t* concrete, reach_type_t* abstract,
+  pass_opt_t* opt)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* super;
+
+  while((super = reach_type_cache_next(&concrete->subtypes, &i)) != NULL)
+  {
+    if((super != abstract) && is_subtype(super->ast, abstract->ast, NULL, opt))
+      return true;
+  }
+
+  return has_provided_sub(concrete, abstract, opt);
+}
+
+void reach_finish(reach_t* r, pass_opt_t* opt)
+{
+  pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
+  bool changed = true;
+
+  while(changed && !r->limit_exceeded)
+  {
+    changed = false;
+
+    // add_subtype_edge can reach new types, and their checks can append to
+    // the list, so the loop reads the count each time.
+    for(size_t i = 0; (i < r->stopped_count) && !r->limit_exceeded; i++)
+    {
+      reach_type_t* concrete = r->stopped[i].concrete;
+      reach_type_t* abstract = r->stopped[i].abstract;
+
+      size_t index = HASHMAP_UNKNOWN;
+
+      if(reach_type_cache_get(&abstract->subtypes, concrete, &index) != NULL)
+        continue;
+
+      if(has_supertype_sub(concrete, abstract, opt))
+      {
+        add_subtype_edge(r, abstract, concrete, opt);
+        changed = true;
+      }
+    }
+
+    handle_method_stack(r, opt);
+  }
+
+  pass_timers_stop(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 }
 
 bool reach_limit_exceeded(reach_t* r)
