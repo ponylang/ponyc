@@ -266,6 +266,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `match` letting a later case alias an `iso` that an earlier case exposed ([PR #7614](https://github.com/ponylang/ponyc/pull/7614))
 - Fix tuple intersections and garbage collection of values in unions and intersections ([PR #7613](https://github.com/ponylang/ponyc/pull/7613))
 - Fix memory corruption when reading a Unix domain socket's address ([PR #7626](https://github.com/ponylang/ponyc/pull/7626))
+- Reject `this->` viewpoints in behaviours and constructors ([PR #7623](https://github.com/ponylang/ponyc/pull/7623))
 
 ### Added
 
