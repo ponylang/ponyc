@@ -327,6 +327,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require an exact capability from a viewpoint type argument ([PR #7574](https://github.com/ponylang/ponyc/pull/7574))
 - Remove unsafe `Array.unchop` and `String.unchop` ([PR #7591](https://github.com/ponylang/ponyc/pull/7591))
 - Remove unchecked pointer offsets ([PR #7594](https://github.com/ponylang/ponyc/pull/7594))
+- Pass the read buffer to net backend receive methods ([PR #7618](https://github.com/ponylang/ponyc/pull/7618))
 
 ## [0.78.2] - 2026-11-12
 
