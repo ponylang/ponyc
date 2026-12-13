@@ -262,6 +262,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix process start and dispose signaling an unrelated process on Linux ([PR #7584](https://github.com/ponylang/ponyc/pull/7584))
 - Fix large allocations freed on another thread staying unusable ([PR #7587](https://github.com/ponylang/ponyc/pull/7587))
 - Fix `recover` lifting an outer reference through a tuple element or `.>` ([PR #7589](https://github.com/ponylang/ponyc/pull/7589))
+- Fix a crash when clearing a String that has no allocated memory ([PR #7602](https://github.com/ponylang/ponyc/pull/7602))
 
 ### Added
 
