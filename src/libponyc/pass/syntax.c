@@ -442,6 +442,19 @@ static ast_result_t syntax_entity(pass_opt_t* opt, ast_t* ast,
 }
 
 
+// Whether `ast` is inside a lambda literal within `method`.
+static bool in_lambda_literal(ast_t* ast, ast_t* method)
+{
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+    p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_LAMBDA) || (ast_id(p) == TK_BARELAMBDA))
+      return true;
+  }
+
+  return false;
+}
+
 static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast != NULL);
@@ -462,18 +475,21 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
       "can only use 'this' for a viewpoint in a method");
     r = AST_ERROR;
   } else {
-    ast_t* cap = ast_child(opt->check.frame->method);
+    ast_t* method = opt->check.frame->method;
+    ast_t* cap = ast_child(method);
 
-    switch(ast_id(cap))
+    // The sugar pass hasn't filled in default capabilities yet. An unwritten
+    // capability means box only on a fun. Inside a lambda literal, only the
+    // capability is checked: which receiver that this-> reads through is an
+    // open design question (ponylang/ponyc#7414).
+    bool fun_required = !in_lambda_literal(ast, method);
+
+    if((fun_required && (ast_id(method) != TK_FUN)) ||
+      ((ast_id(cap) != TK_BOX) && (ast_id(cap) != TK_NONE)))
     {
-      case TK_BOX:
-      case TK_NONE:
-        break;
-
-      default:
-        ast_error(opt->check.errors, ast,
-          "can only use 'this' for a viewpoint in a box function");
-        r = AST_ERROR;
+      ast_error(opt->check.errors, ast,
+        "can only use 'this' for a viewpoint in a box function");
+      r = AST_ERROR;
     }
   }
 

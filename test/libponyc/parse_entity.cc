@@ -996,3 +996,121 @@ TEST_F(ParseEntityTest, CompileIntrinsicNotAllowedInControlStructure)
 
   TEST_ERROR(src);
 }
+
+
+// A this-> viewpoint is valid only in a fun box. See ponylang/ponyc#7381.
+
+#define TEST_THIS_ERROR(src) \
+  { const char* errs[] = \
+      {"can only use 'this' for a viewpoint in a box function", NULL}; \
+    DO(test_expected_errors(src, "syntax", errs)); }
+
+
+TEST_F(ParseEntityTest, ThisViewpointInDefaultFun)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: this->C ref): this->C ref => x";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInFunBox)
+{
+  const char* src =
+    "class C\n"
+    "  fun box f(x: this->C ref): this->C ref => x";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInFunRef)
+{
+  const char* src =
+    "class C\n"
+    "  fun ref f(x: this->C ref) => None";
+
+  TEST_THIS_ERROR(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInBehaviour)
+{
+  const char* src =
+    "actor A\n"
+    "  be b(x: this->String val) => None";
+
+  TEST_THIS_ERROR(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInDefaultConstructor)
+{
+  const char* src =
+    "class C\n"
+    "  new create(x: this->C ref) => None";
+
+  TEST_THIS_ERROR(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInBoxConstructor)
+{
+  const char* src =
+    "class C\n"
+    "  new box create(x: this->C ref) => None";
+
+  TEST_THIS_ERROR(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInConstructorBody)
+{
+  const char* src =
+    "class C\n"
+    "  new create() =>\n"
+    "    let y: this->C ref = C";
+
+  TEST_THIS_ERROR(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInLambdaTypeInBehaviour)
+{
+  // A lambda type's this-> reads through the behaviour's receiver.
+  const char* src =
+    "actor A\n"
+    "  be b() =>\n"
+    "    let g: {(this->String ref)} = {(x: String ref) => None}";
+
+  TEST_THIS_ERROR(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInObjectLiteralFunInBehaviour)
+{
+  // The object literal's fun is the method the this-> is written in.
+  const char* src =
+    "actor A\n"
+    "  be b() =>\n"
+    "    object\n"
+    "      fun f(x: this->String ref): this->String ref => x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInLambdaInConstructor)
+{
+  // Unchanged by ponylang/ponyc#7381: which receiver a this-> in a lambda
+  // literal reads through is ponylang/ponyc#7414.
+  const char* src =
+    "class C\n"
+    "  new create() =>\n"
+    "    let f = {(x: this->String ref): this->String ref => x}";
+
+  TEST_COMPILE(src);
+}
