@@ -1867,6 +1867,17 @@ TEST_F(CodegenTest, TargetLibcMuslDetection)
   opt.sysroot = const_cast<char*>(glibc_root.c_str());
   ASSERT_TRUE(target_libc_is_musl(&opt));
 
+  // Debian i386 keeps glibc in /usr/lib/i386-linux-gnu, whichever i*86 the
+  // default triple names.
+  char i386_tmpl[] = "/tmp/ponyc_libc_i386_XXXXXX";
+  ASSERT_NE(mkdtemp(i386_tmpl), nullptr);
+  std::string i386_root = i386_tmpl;
+  roots.push_back(i386_root);
+  ASSERT_TRUE(put_libc_so_6(i386_root, "/usr/lib/i386-linux-gnu"));
+  set_triple(&opt, "i686-pc-linux-gnu");
+  opt.sysroot = const_cast<char*>(i386_root.c_str());
+  ASSERT_FALSE(target_libc_is_musl(&opt));
+
   std::string nix_libc = glibc_root + "/nix-libc";
   ASSERT_TRUE(put_libc_so_6(nix_libc, "/lib"));
   std::string wrapper = glibc_root + "/wrapper";
@@ -2001,6 +2012,41 @@ TEST_F(CodegenTest, TargetDynamicLinkerForEachTarget)
       EXPECT_EQ(loader, nullptr) << c.triple;
     else
       EXPECT_STREQ(loader, c.loader) << c.triple;
+  }
+}
+
+// system_triple and cross_toolchain_triple differ for 32-bit x86 only: i386
+// for the multiarch tuple, the triple's own i*86 for the toolchain.
+TEST_F(CodegenTest, MultiarchTupleAndToolchainTripleForEachTarget)
+{
+  struct TripleCase
+  {
+    const char* triple;
+    const char* multiarch;
+    const char* toolchain;
+  };
+
+  const TripleCase cases[] = {
+    {"i686-pc-linux-gnu", "i386-linux-gnu", "i686-linux-gnu"},
+    {"i586-unknown-linux-gnu", "i386-linux-gnu", "i586-linux-gnu"},
+    {"i486-unknown-linux-gnu", "i386-linux-gnu", "i486-linux-gnu"},
+    {"i386-unknown-linux-gnu", "i386-linux-gnu", "i386-linux-gnu"},
+    {"i686-unknown-linux-musl", "i386-linux-musl", "i686-linux-musl"},
+    {"x86_64-unknown-linux-gnu", "x86_64-linux-gnu", "x86_64-linux-gnu"},
+    {"aarch64-unknown-linux-gnu", "aarch64-linux-gnu", "aarch64-linux-gnu"},
+    {"riscv64-unknown-linux-gnu", "riscv64-linux-gnu", "riscv64-linux-gnu"},
+    {"armv7l-unknown-linux-gnueabihf", "arm-linux-gnueabihf",
+      "arm-linux-gnueabihf"},
+    {"armv6-unknown-linux-gnueabi", "arm-linux-gnueabi", "arm-linux-gnueabi"},
+    {"thumbv7-unknown-linux-gnueabihf", "arm-linux-gnueabihf",
+      "arm-linux-gnueabihf"},
+  };
+
+  for(const TripleCase& c : cases)
+  {
+    set_triple(&opt, c.triple);
+    EXPECT_STREQ(system_triple(&opt), c.multiarch) << c.triple;
+    EXPECT_STREQ(cross_toolchain_triple(&opt), c.toolchain) << c.triple;
   }
 }
 
@@ -2151,6 +2197,32 @@ TEST_F(CodegenTest, CrossSysrootIgnoresNixEnvironmentForUnknownLoader)
   EXPECT_EQ(msg.find("Nix environment"), std::string::npos) << msg;
 }
 
+// A cross build for 32-bit x86 looks for its toolchain under the triple's own
+// i*86, as in Debian's /usr/i686-linux-gnu, not under the multiarch i386.
+TEST_F(CodegenTest, CrossSysrootSearchKeepsTheTriplesX86Variant)
+{
+  NixVariables variables;
+  set_triple(&opt, "i686-unknown-linux-gnu");
+  opt.user_triple = true;
+  errors_t* errors = opt.check.errors;
+
+  const char* sysroot = find_cross_toolchain_sysroot(&opt, errors);
+
+  if(sysroot != NULL)
+  {
+    // This host has an i686 cross toolchain installed.
+    EXPECT_NE(std::string(sysroot).find("/i686-linux-gnu"), std::string::npos)
+      << sysroot;
+    return;
+  }
+
+  ASSERT_EQ(errors_get_count(errors), 1u);
+  std::string msg = errors_get_first(errors)->msg;
+  EXPECT_NE(msg.find("Searched: /usr/i686-linux-gnu/, "
+    "/usr/local/i686-linux-gnu/"), std::string::npos) << msg;
+  EXPECT_EQ(msg.find("i386-linux-gnu"), std::string::npos) << msg;
+}
+
 // The dynamic linker the ELF link names in PT_INTERP: the Nix toolchain's
 // when it builds for the target, the target's otherwise, and a BSD target's
 // own loader whatever the Nix environment holds.
@@ -2284,6 +2356,51 @@ TEST_F(CodegenTest, FindGccLibDirTakesOnlyGccForTargetOs)
   found = find_gcc_lib_dir(rootfs64.c_str(), "x86_64-", &opt);
   ASSERT_NE(found, nullptr);
   EXPECT_EQ(std::string(found), rootfs64_gcc);
+}
+
+// For 32-bit x86, the GCC directory can use another i*86 than the prefix.
+TEST_F(CodegenTest, FindGccLibDirMatchesAnyX86VariantFor32BitX86)
+{
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_gcc_x86_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  // The versions are higher than any real GCC's, so a GCC on the host never
+  // wins. The x86-64 GCC is the newest, and it isn't for the target.
+  std::string sysroot = root + "/sysroot";
+  std::string gcc = sysroot + "/../lib/gcc/";
+  const char* dirs[] = {
+    "i386-linux-gnu/10000",
+    "i686-linux-gnu/10001",
+    "i586-alpine-linux-musl/10002",
+    "x86_64-linux-gnu/10003",
+  };
+  mkdir_p(sysroot);
+  for(const char* dir : dirs)
+  {
+    mkdir_p(root + "/lib/gcc/" + dir);
+    int fd = open((root + "/lib/gcc/" + dir + "/libgcc.a").c_str(),
+      O_CREAT | O_WRONLY, 0644);
+    ASSERT_GE(fd, 0);
+    close(fd);
+  }
+
+  opt.user_triple = true;
+  set_triple(&opt, "i686-pc-linux-gnu");
+
+  for(const char* prefix : {"i386-", "i486-", "i586-", "i686-"})
+  {
+    const char* found = find_gcc_lib_dir(sysroot.c_str(), prefix, &opt);
+    ASSERT_NE(found, nullptr) << prefix;
+    EXPECT_EQ(std::string(found), gcc + dirs[2]) << prefix;
+  }
 }
 
 // The Nix fallback in find_gcc_lib_dir takes a Nix toolchain's libgcc.a only
