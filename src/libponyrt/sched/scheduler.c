@@ -830,6 +830,7 @@ static scheduler_t* choose_victim(scheduler_t* sched)
  * drain (scheduler 0's own ACK, for example), so the thread uses the shortest
  * tick instead of the backed-off one.
  */
+#if !defined(USE_SYSTEMATIC_TESTING)
 static uint64_t sched_wait_tick(messageq_t* mq, uint64_t ns)
 {
   if(!ponyint_messageq_isempty(mq))
@@ -837,6 +838,7 @@ static uint64_t sched_wait_tick(messageq_t* mq, uint64_t ns)
 
   return ns;
 }
+#endif
 
 /**
  * Pause a passive thread for one tick, or until another thread wakes it.
