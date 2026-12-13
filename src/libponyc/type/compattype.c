@@ -251,6 +251,12 @@ static bool is_tuple_compat_x(ast_t* a, ast_t* b, bool allow_ephemeral,
       return is_tuple_compat_tuple(b, a, allow_ephemeral, opt);
 
     case TK_NOMINAL:
+      // No value is both a tuple and a struct.
+      if(ast_id((ast_t*)ast_data(b)) == TK_STRUCT)
+        return false;
+
+      return is_tuple_elements_compat_x(a, b, allow_ephemeral, opt);
+
     case TK_TYPEPARAMREF:
     case TK_ARROW:
       return is_tuple_elements_compat_x(a, b, allow_ephemeral, opt);

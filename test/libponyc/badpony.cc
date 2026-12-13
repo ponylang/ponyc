@@ -7021,6 +7021,21 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleElementIsInvalid)
 }
 
 
+TEST_F(BadPonyTest, TupleIntersectionWithStructIsInvalid)
+{
+  // No value is both a tuple and a struct, though each element is
+  // compatible with val.
+  const char* src =
+    "struct S\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: (U8, U8) = (1, 2)\n"
+    "    let x: ((U8, U8) & S val) = t";
+
+  TEST_ERRORS_1(src, "Invalid type for field of assignment");
+}
+
+
 TEST_F(BadPonyTest, TupleIntersectionWithTraitIsNotSupertypeOfTuple)
 {
   // The intersection is a valid type, but no tuple provides the trait.
