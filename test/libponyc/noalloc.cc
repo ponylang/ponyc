@@ -266,6 +266,125 @@ TEST_F(NoAllocConformanceTest, NoAllocOnInterfaceMethodError)
   DO(test_expected_errors(src, "syntax", errs));
 }
 
+// An interface can't inherit a \noalloc\ method from a trait it provides.
+// See ponylang/ponyc#7328.
+TEST_F(NoAllocConformanceTest, InterfaceProvidingNoAllocTraitError)
+{
+  const char* src =
+    "trait T\n"
+    "  fun \\noalloc\\ f(): U64\n"
+    "\n"
+    "interface I is T\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "interface I inherits the 'noalloc' method f, but interfaces can't have "
+    "'noalloc' methods",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(NoAllocConformanceTest, InterfaceProvidingNoAllocTraitWithBodyError)
+{
+  const char* src =
+    "trait T\n"
+    "  fun \\noalloc\\ f(): U64 => 42\n"
+    "\n"
+    "interface I is T\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "interface I inherits the 'noalloc' method f, but interfaces can't have "
+    "'noalloc' methods",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(NoAllocConformanceTest, InterfaceProvidingNoAllocConstructorError)
+{
+  const char* src =
+    "trait T\n"
+    "  new \\noalloc\\ create()\n"
+    "\n"
+    "interface I is T\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "interface I inherits the 'noalloc' method create, but interfaces can't "
+    "have 'noalloc' methods",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(NoAllocConformanceTest, InterfaceProvidingNoAllocSpecializationError)
+{
+  // Only the specialization is \noalloc\, and it is reported once.
+  const char* src =
+    "trait val T\n"
+    "  fun \\noalloc\\ f[A: Any val](x: A): USize iftype A <: U8\n"
+    "  fun f[A: Any val](x: A): USize\n"
+    "\n"
+    "interface val I is T\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "interface I inherits the 'noalloc' method f, but interfaces can't have "
+    "'noalloc' methods",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(NoAllocConformanceTest, InterfaceProvidingNoAllocMethodGroupReportsOnce)
+{
+  const char* src =
+    "trait val T\n"
+    "  fun \\noalloc\\ f[A: Any val](x: A): USize iftype A <: U8\n"
+    "  fun \\noalloc\\ f[A: Any val](x: A): USize\n"
+    "\n"
+    "interface val I is T\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "interface I inherits the 'noalloc' method f, but interfaces can't have "
+    "'noalloc' methods",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(NoAllocConformanceTest, InterfaceProvidingTraitWithoutNoAlloc)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): U64\n"
+    "\n"
+    "interface I is T\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(NoAllocConformanceTest, NonNoAllocImplOfNoAllocTraitError)
 {
   const char* src =
