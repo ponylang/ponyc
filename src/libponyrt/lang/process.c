@@ -445,6 +445,72 @@ PONY_API int32_t ponyint_child_pidfd_open(int32_t pid) {
   return fd;
 }
 
+// The kernel's idtype for waitid on a pidfd. Older C library headers don't
+// name it.
+#define PONY_P_PIDFD ((idtype_t)3)
+
+// Waits without blocking for a state change of the child that pidfd refers to.
+// Returns its pid and stores a waitpid-style status in wstatus, returns 0 if it
+// hasn't changed state, or returns -1 with errno set. A wait through the pidfd
+// never collects another process that has taken the child's pid. Kernels
+// before 5.4 reject the pidfd idtype with EINVAL, and a seccomp profile can
+// reject it with EPERM or ENOSYS, errors waitid doesn't return otherwise. In
+// those cases this falls back to waitpid on pid, which can collect such a
+// process.
+PONY_API int32_t ponyint_pidfd_wait(int32_t pidfd, int32_t pid,
+  int32_t* wstatus)
+{
+  // The kernel also returns EINVAL for a negative pidfd. Report that as a bad
+  // descriptor so it can't take the fallback.
+  if(pidfd < 0)
+  {
+    errno = EBADF;
+    return -1;
+  }
+
+  siginfo_t info;
+  memset(&info, 0, sizeof(info));
+
+  if(waitid(PONY_P_PIDFD, (id_t)pidfd, &info, WEXITED | WNOHANG) != 0)
+  {
+    if((errno == EINVAL) || (errno == EPERM) || (errno == ENOSYS))
+      return (int32_t)waitpid((pid_t)pid, (int*)wstatus, WNOHANG);
+
+    return -1;
+  }
+
+  if(info.si_pid == 0)
+    return 0;
+
+  switch(info.si_code)
+  {
+    case CLD_EXITED:
+      *wstatus = (info.si_status & 0xff) << 8;
+      break;
+
+    case CLD_KILLED:
+      *wstatus = info.si_status & 0x7f;
+      break;
+
+    case CLD_DUMPED:
+      *wstatus = (info.si_status & 0x7f) | 0x80;
+      break;
+
+    // Without WSTOPPED, waitid still reports these for a child this process
+    // traces.
+    case CLD_STOPPED:
+    case CLD_TRAPPED:
+      *wstatus = ((info.si_status & 0xffff) << 8) | 0x7f;
+      break;
+
+    default:
+      errno = EINVAL;
+      return -1;
+  }
+
+  return (int32_t)info.si_pid;
+}
+
 #if !defined(SYS_pidfd_send_signal) && defined(__NR_pidfd_send_signal)
 #  define SYS_pidfd_send_signal __NR_pidfd_send_signal
 #endif

@@ -1,0 +1,3 @@
+## Fix a process monitor reporting another process's exit status on Linux
+
+On Linux, if C code in a program reaped a child that a `ProcessMonitor` was watching, for example with `waitpid(-1)`, the monitor could later collect a different process. Once the child was reaped, another child of the program could get the same process id. The first monitor then reported that process's exit status as its own, and the second process's monitor failed with `WaitpidError`. On Linux 5.4 and later, a monitor no longer collects a process that took its child's process id after the child was reaped, unless a seccomp profile blocks waiting on a process file descriptor.
