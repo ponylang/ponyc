@@ -18,7 +18,9 @@
 // capability to, directly and through the `blocking` path kinds it reads for
 // nested alias references. If it misses one, the flatten pass accepts a
 // capability set on an alias to a type parameter, which can't be recorded as
-// a change.
+// a change. flatten.c's in_alias_cap_position must also cover the positions
+// this descends into: the flatten pass keeps a viewpoint there unreduced, so
+// that the capability applies under it.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
   ast_t* pos, ast_t* typeparams, ast_t* typeargs)
 {
@@ -678,6 +680,16 @@ ast_t* typealias_body(ast_t* def)
   pony_assert(ast_id(def) == TK_TYPE);
   ast_t* provides = ast_childidx(def, 3);
   return (ast_id(provides) == TK_PROVIDES) ? ast_child(provides) : NULL;
+}
+
+ast_t* typealias_body_under_viewpoint(ast_t* def)
+{
+  ast_t* body = typealias_body(def);
+
+  while((body != NULL) && (ast_id(body) == TK_ARROW))
+    body = ast_childidx(body, 1);
+
+  return body;
 }
 
 // The definition `def`'s body refers to when the body is an unmodified alias

@@ -619,9 +619,54 @@ void flatten_discard_deferred_types(pass_opt_t* opt)
   opt->deferred_viewpoint_types = NULL;
 }
 
+// Whether a capability on a reference to an alias reaches this arrow: the
+// arrow is the alias body, or is reached from it through union and
+// intersection members and the right side of `->`. These must cover the
+// positions typealias.c's apply_cap_to_type descends into. If they miss one,
+// the arrow there is reduced first, and the capability replaces the reduced
+// capability instead of applying under the viewpoint.
+static bool in_alias_cap_position(ast_t* arrow)
+{
+  ast_t* child = arrow;
+  ast_t* parent = ast_parent(child);
+
+  while(parent != NULL)
+  {
+    switch(ast_id(parent))
+    {
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+        break;
+
+      case TK_ARROW:
+        if(ast_childidx(parent, 1) != child)
+          return false;
+        break;
+
+      case TK_PROVIDES:
+      {
+        ast_t* def = ast_parent(parent);
+        return (def != NULL) && (ast_id(def) == TK_TYPE);
+      }
+
+      default:
+        return false;
+    }
+
+    child = parent;
+    parent = ast_parent(child);
+  }
+
+  return false;
+}
+
 static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
   AST_GET_CHILDREN(*astp, left, right);
+
+  // A capability on a reference to the alias applies to the right side before
+  // the viewpoint does, so an arrow it reaches stays until the alias unfolds.
+  bool keep = in_alias_cap_position(*astp);
 
   switch(ast_id(left))
   {
@@ -634,6 +679,9 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
     case TK_THISTYPE:
     case TK_TYPEPARAMREF:
     {
+      if(keep)
+        return AST_OK;
+
       ast_t* r_ast = viewpoint_type(left, right, opt);
       defer_adapted(opt, right);
       ast_replace(astp, r_ast);
@@ -648,6 +696,12 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 
       if((unfolded != NULL) && (ast_id(unfolded) == TK_TYPEPARAMREF))
       {
+        if(keep)
+        {
+          ast_free_unattached(unfolded);
+          return AST_OK;
+        }
+
         ast_t* r_ast = viewpoint_type(unfolded, right, opt);
         ast_free_unattached(unfolded);
         defer_whole(opt, left);
