@@ -3,6 +3,7 @@
 #include <type/alias.h>
 #include <type/cap.h>
 #include <type/compattype.h>
+#include <type/typealias.h>
 #include <ast/ast.h>
 
 #include "util.h"
@@ -1018,9 +1019,7 @@ TEST_F(AliasTest, CapOnNestedAliasWithItsOwnCapReplaces)
   TEST_COMPILE(src);
 }
 
-// Known to fail: the flatten pass reduces box->S! when W is declared, so the
-// iso replaces the reduced String tag's capability (ponylang/ponyc#7497).
-TEST_F(AliasTest, DISABLED_CapOnNestedBareModifiedAliasOnViewpointRight)
+TEST_F(AliasTest, CapOnNestedBareModifiedAliasOnViewpointRight)
 {
   // The capability applies under box->, to S, and S's kept ! then aliases
   // the result: box->String iso is String tag.
@@ -1033,4 +1032,239 @@ TEST_F(AliasTest, DISABLED_CapOnNestedBareModifiedAliasOnViewpointRight)
     "  fun b(x: W2[S] iso): W iso => x";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnNestedBareModifiedAliasUnderTypeParamViewpoint)
+{
+  // The capability applies to R under X->, and R's kept ! then aliases the
+  // result: String ref->String iso! is String iso!.
+  const char* src =
+    "type R is String ref\n"
+    "type D[X] is (X->R! | U8)\n"
+    "type D2[X, T] is (X->T! | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: D[String ref] iso): D2[String ref, R] iso => x\n"
+    "  fun b(x: D2[String ref, R] iso): D[String ref] iso => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnNominalOnViewpointRight)
+{
+  // The capability replaces ref under box->: box->String iso is String tag,
+  // and box->String trn is String box.
+  const char* src =
+    "type B is (box->String ref | U8)\n"
+    "type B2[T] is (box->T | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: B iso): B2[String ref] iso => x\n"
+    "  fun b(x: B2[String ref] iso): B iso => x\n"
+    "  fun c(x: B trn): B2[String ref] trn => x\n"
+    "  fun d(x: B2[String ref] trn): B trn => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnNominalOnViewpointRightAppliesUnderViewpoint)
+{
+  // B ref is String box, not String ref: the viewpoint applies after the
+  // capability.
+  const char* src =
+    "type B is (box->String ref | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: B ref): (String ref | U8 ref) => x";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(AliasTest, CapOnUnmodifiedAliasOnViewpointRight)
+{
+  const char* src =
+    "type R is String ref\n"
+    "type C is (box->R | U8)\n"
+    "type C2[T] is (box->T | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: C iso): C2[R] iso => x\n"
+    "  fun b(x: C2[R] iso): C iso => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnViewpointBody)
+{
+  const char* src =
+    "type E is box->String ref\n"
+    "type E2[T] is box->T\n"
+    "primitive Q\n"
+    "  fun a(x: E iso): E2[String ref] iso => x\n"
+    "  fun b(x: E2[String ref] iso): E iso => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnViewpointRightLeavesTypeArgumentViewpoint)
+{
+  // The capability replaces Array's capability under box->, and leaves the
+  // viewpoint in Array's type argument as written.
+  const char* src =
+    "type G is (box->Array[box->String ref] | None)\n"
+    "type G2[T] is (box->T | None)\n"
+    "primitive Q\n"
+    "  fun a(x: G ref): G2[Array[String box]] ref => x\n"
+    "  fun b(x: G2[Array[String box]] ref): G ref => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapSetOnViewpointRightIsArrowInConstraint)
+{
+  // box->String #read has no single capability, so it stays a viewpoint, as
+  // B2[String ref] #read does.
+  const char* src =
+    "type B is (box->String ref | U8)\n"
+    "class K[T: B #read]";
+
+  TEST_ERRORS_1(src,
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints");
+}
+
+TEST_F(AliasTest, CapOnViewpointOverTupleIsTupleAlias)
+{
+  // -> distributes over the tuple, so the body is a top-level tuple.
+  const char* src =
+    "type T is box->(String ref, U8)\n"
+    "primitive Q\n"
+    "  fun a(x: T iso) => None";
+
+  TEST_ERRORS_1(src, "can't apply a capability to a tuple type alias");
+}
+
+TEST_F(AliasTest, CapOnViewpointRightInIntersection)
+{
+  const char* src =
+    "type I is (box->String ref & Any ref)\n"
+    "type I2[T] is (box->T & Any ref)\n"
+    "primitive Q\n"
+    "  fun a(x: I iso): I2[String ref] iso => x\n"
+    "  fun b(x: I2[String ref] iso): I iso => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnViewpointRightOfViewpoint)
+{
+  const char* src =
+    "type A is (box->box->String ref | U8)\n"
+    "type A2[T] is (box->box->T | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: A trn): A2[String ref] trn => x\n"
+    "  fun b(x: A2[String ref] trn): A trn => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapOnNestedAliasWithViewpointBody)
+{
+  // The capability reaches V, and through V's body the right side of box->.
+  const char* src =
+    "type V is box->String ref\n"
+    "type W is (V | U8)\n"
+    "type W2[T] is (box->T | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: W iso): W2[String ref] iso => x\n"
+    "  fun b(x: W2[String ref] iso): W iso => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapAndModifierOnViewpointRight)
+{
+  // iso^ applies to String under box->: box->String iso^ is String tag.
+  const char* src =
+    "type B is (box->String ref | U8)\n"
+    "type B2[T] is (box->T | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: B iso^): B2[String ref] iso^ => x\n"
+    "  fun b(x: B2[String ref] iso^): B iso^ => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(AliasTest, CapSetOnViewpointRightIsArrowInIftype)
+{
+  const char* src =
+    "type B is (box->String ref | U8)\n"
+    "primitive Q\n"
+    "  fun a[A]() =>\n"
+    "    iftype A <: B #read then None end";
+
+  TEST_ERRORS_1(src,
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints");
+}
+
+TEST_F(AliasTest, CapSetOnViewpointRightBeforeDeclaration)
+{
+  // The result doesn't depend on whether the use comes before the alias.
+  const char* src =
+    "class K[T: B #read]\n"
+    "type B is (box->String ref | U8)";
+
+  TEST_ERRORS_1(src,
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints");
+}
+
+TEST_F(AliasTest, CapOnViewpointOverTupleAliasIsTupleAlias)
+{
+  const char* src =
+    "type Tup is (String ref, U8)\n"
+    "type T is box->Tup\n"
+    "primitive Q\n"
+    "  fun a(x: T iso) => None";
+
+  TEST_ERRORS_1(src, "can't apply a capability to a tuple type alias");
+}
+
+TEST_F(AliasTest, ViewpointMemberEqualToAnotherMemberUnfoldsOnce)
+{
+  // box->String ref is String box, the same as the other member.
+  const char* src =
+    "type U is (box->String ref | String box)\n"
+    "primitive Q\n"
+    "  fun a(x: U) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* type = type_of("x");
+  ASSERT_NE(type, nullptr);
+  ASSERT_ID(TK_TYPEALIASREF, type);
+  ast_t* unfolded = typealias_unfold(type);
+  ASSERT_NE(unfolded, nullptr);
+  const char* printed = ast_print_type(unfolded, opt.strtab);
+  ast_free_unattached(unfolded);
+  ASSERT_STREQ("String box", printed);
+}
+
+TEST_F(AliasTest, ViewpointOverUnionAliasUnfoldsToOneUnion)
+{
+  // box->S adapts each member of S, and the members join the enclosing
+  // union.
+  const char* src =
+    "type S is (String ref | Array[U8] ref)\n"
+    "type U is (box->S | U8)\n"
+    "primitive Q\n"
+    "  fun a(x: U) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* type = type_of("x");
+  ASSERT_NE(type, nullptr);
+  ASSERT_ID(TK_TYPEALIASREF, type);
+  ast_t* unfolded = typealias_unfold(type);
+  ASSERT_NE(unfolded, nullptr);
+  const char* printed = ast_print_type(unfolded, opt.strtab);
+  ast_free_unattached(unfolded);
+  ASSERT_STREQ("(String box | Array[U8 val] box | U8 val)", printed);
 }

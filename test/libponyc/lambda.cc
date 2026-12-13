@@ -6536,6 +6536,30 @@ TEST_F(LambdaTest, EarlierVarFieldAndCaptureReconstructedViaCreate)
   DO(test_compile(src, "verify"));
 }
 
+TEST_F(LambdaTest, EarlierVarFieldReconstructedViaCreateThroughViewpointAlias)
+{
+  // ViewAlias's body is a viewpoint, kept until the alias unfolds. The
+  // constructor call still names LocalBox.
+  const char* src =
+    "class LocalBox\n"
+    "  new iso create() => None\n"
+    "type ViewAlias is ref->LocalBox\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun take_local(b: LocalBox iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let o = object\n"
+    "      var a: ViewAlias iso = LocalBox\n"
+    "      let b: U8 = (\n"
+    "        a = (Sink.take_local(consume a); a.create())\n"
+    "        1)\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(LambdaTest, EarlierVarFieldConsumedNonConstructorCallRejected)
 {
   const char* src =

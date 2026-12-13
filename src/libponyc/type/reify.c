@@ -361,8 +361,10 @@ static bool same_member(ast_t* a, ast_t* b)
   return same;
 }
 
-// Whether a member of a union or intersection is a type argument put in place
-// of a type parameter (or a viewpoint of one) by this reification.
+// Whether this reification replaced a member of a union or intersection: a
+// type parameter by its type argument, a viewpoint by its reduction
+// (reify_arrow reduces every viewpoint), or a renaming alias by the type it
+// renames.
 static bool is_substituted(ast_t* member, ast_t** before, size_t index,
   size_t count)
 {
@@ -394,9 +396,11 @@ static void append_member(ast_t* to, ast_t* m, bool m_subst,
 // (A | None) in place of A again and again reach the same type instead of
 // growing, and (A | B) with U8 for both is U8.
 //
-// Only what the substitution made changes: a nested union or repeated member
-// written in the source stays as written. Other paths reach the same type
-// without reifying it, and they must name the same type.
+// Only what the reification replaced changes: a nested union or repeated
+// member written in the source stays as written. Other paths reach the same
+// type without reifying it, and they must name the same type. A viewpoint
+// that an alias body keeps for a capability (flatten_arrow) is reduced here,
+// where the flatten pass would have reduced and flattened it.
 static void flatten_substituted(ast_t** astp, ast_t** before, size_t count)
 {
   ast_t* ast = *astp;
@@ -513,8 +517,9 @@ static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt
   ast_t* child = ast_child(ast);
 
   // For a union or intersection, the members that are type parameters or
-  // viewpoints of one, so that flatten_substituted can tell which members
-  // this reification replaced.
+  // viewpoints, so that flatten_substituted can tell which members this
+  // reification replaced. reify_arrow replaces every viewpoint, including one
+  // an alias body keeps for a capability (flatten_arrow).
   bool is_typeexpr = (ast_id(ast) == TK_UNIONTYPE) ||
     (ast_id(ast) == TK_ISECTTYPE);
   size_t count = 0;
@@ -543,8 +548,7 @@ static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt
     for(ast_t* m = child; m != NULL; m = ast_sibling(m), i++)
     {
       before[i] = ((ast_id(m) == TK_TYPEPARAMREF) ||
-        ((ast_id(m) == TK_ARROW) &&
-          has_substituted_typeparam(m, typeparams, typeargs)) ||
+        (ast_id(m) == TK_ARROW) ||
         renamed_by(m, typeparams, typeargs)) ? m : NULL;
     }
   }

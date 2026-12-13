@@ -897,8 +897,7 @@ static bool is_constructed_from(ast_t* ast)
 
         if((typedefn != NULL) && (ast_id(typedefn) == TK_TYPE))
         {
-          ast_t* provides = ast_childidx(typedefn, 3);
-          ast_t* alias_body = (provides != NULL) ? ast_child(provides) : NULL;
+          ast_t* alias_body = typealias_body_under_viewpoint(typedefn);
 
           if((alias_body != NULL) && (ast_id(alias_body) == TK_TYPEALIASREF))
           {

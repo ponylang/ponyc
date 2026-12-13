@@ -99,6 +99,12 @@ ast_t* typealias_nominal_def(ast_t* type);
 ast_t* typealias_body(ast_t* def);
 
 /**
+ * The body of a type alias definition, or, while the body is a viewpoint, the
+ * type on the right of its `->`.
+ */
+ast_t* typealias_body_under_viewpoint(ast_t* def);
+
+/**
  * The position of the type parameter a TK_TYPEPARAMREF refers to among
  * `typeparams`, or SIZE_MAX if it refers to none of them.
  */
