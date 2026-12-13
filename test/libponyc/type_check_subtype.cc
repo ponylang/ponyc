@@ -3320,8 +3320,9 @@ TEST_F(SubTypeTest, TupleTagTagSubAnyTag)
 }
 
 
-TEST_F(SubTypeTest, TupleTagTagSubAnyVal)
+TEST_F(SubTypeTest, TupleTagTagNotSubAnyVal)
 {
+  // Each element must be a subtype of Any val, and C tag isn't.
   const char* src =
     "class C\n"
 
@@ -3329,7 +3330,7 @@ TEST_F(SubTypeTest, TupleTagTagSubAnyVal)
     "  fun apply(x: (C tag, C tag)) =>\n"
     "    let x': Any val = consume x";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 
@@ -3510,9 +3511,9 @@ TEST_F(SubTypeTest, TupleWithAnyConstrainedTypeParamElementSubAny)
 }
 
 
-TEST_F(SubTypeTest, TupleValTagDerivedCapIsVal)
+TEST_F(SubTypeTest, TupleValTagOutsideAnyReadConstraint)
 {
-  // A tuple of (val, tag) elements has derived cap val.
+  // Actr tag doesn't satisfy Any #read, so the tuple doesn't either.
   const char* src =
     "actor Actr\n"
 
@@ -3525,8 +3526,28 @@ TEST_F(SubTypeTest, TupleValTagDerivedCapIsVal)
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let pq = PQ[Rec]\n"
-    "    pq.insert((1, Actr))";
+    "    PQ[Rec]";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(SubTypeTest, TupleValTagSatisfiesAnySendConstraint)
+{
+  // Both USize and Actr tag are sendable.
+  const char* src =
+    "actor Actr\n"
+
+    "type Rec is (USize, Actr tag)\n"
+
+    "class Q[T: Any #send]\n"
+    "  let _data: Array[T]\n"
+    "  new create() => _data = Array[T]\n"
+    "  fun ref insert(value: T) => _data.push(consume value)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let q = Q[Rec]\n"
+    "    q.insert((1, Actr))";
 
   TEST_COMPILE(src);
 }
@@ -3534,8 +3555,8 @@ TEST_F(SubTypeTest, TupleValTagDerivedCapIsVal)
 
 TEST_F(SubTypeTest, TupleValTagWithExplicitValCap)
 {
-  // A capability on a tuple type alias is an error — the tuple's cap is
-  // derived from its elements, not applied from outside.
+  // A capability on a tuple type alias is an error: a tuple has no
+  // capability of its own.
   const char* src =
     "actor Actr\n"
 
@@ -3555,9 +3576,9 @@ TEST_F(SubTypeTest, TupleValTagWithExplicitValCap)
 }
 
 
-TEST_F(SubTypeTest, TupleIsoValDerivedCapIsIso)
+TEST_F(SubTypeTest, TupleIsoValNotSubAnyIso)
 {
-  // A tuple of (iso, val) elements has derived cap iso.
+  // C val isn't a subtype of Any iso.
   const char* src =
     "class C\n"
 
@@ -3565,13 +3586,51 @@ TEST_F(SubTypeTest, TupleIsoValDerivedCapIsIso)
     "  fun apply(x: (C iso, C val)) =>\n"
     "    let x': Any iso = consume x";
 
-  TEST_COMPILE(src);
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    "(C iso^, C val^) is not a subtype of Any iso^: the element C val^ is not "
+    "a subtype of Any iso^",
+    "C val^ is not a subtype of Any iso^: val^ is not a subcap of iso^",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
 
-TEST_F(SubTypeTest, TupleTrnValDerivedCapIsTrn)
+TEST_F(SubTypeTest, TupleViewpointElementOutsideConcreteConstraint)
 {
-  // A tuple of (trn, val) elements has derived cap trn.
+  // K->String trn is String trn, val or box. String trn isn't an Any box, so
+  // the tuple isn't either, for some K (#7576).
+  const char* src =
+    "class Holder[A: Any box]\n"
+    "  var x: A\n"
+    "  new create(a: A) => x = a\n"
+
+    "primitive Mk[K: Any #read]\n"
+    "  fun take(h: Holder[(K->String trn, U8)]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(SubTypeTest, TupleBoxTagNotSubAnyBox)
+{
+  // C tag isn't a subtype of Any box.
+  const char* src =
+    "class C\n"
+
+    "primitive P\n"
+    "  fun apply(x: (C box, C tag)) =>\n"
+    "    let x': Any box = x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+
+TEST_F(SubTypeTest, TupleTrnValNotSubAnyTrn)
+{
+  // C val isn't a subtype of Any trn.
   const char* src =
     "class C\n"
 
@@ -3579,13 +3638,13 @@ TEST_F(SubTypeTest, TupleTrnValDerivedCapIsTrn)
     "  fun apply(x: (C trn, C val)) =>\n"
     "    let x': Any trn = consume x";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 
-TEST_F(SubTypeTest, TupleValBoxDerivedCapIsBox)
+TEST_F(SubTypeTest, TupleValBoxSubAnyBox)
 {
-  // A tuple of (val, box) elements has derived cap box.
+  // C val and C box are both subtypes of Any box.
   const char* src =
     "class C\n"
 
@@ -3597,9 +3656,9 @@ TEST_F(SubTypeTest, TupleValBoxDerivedCapIsBox)
 }
 
 
-TEST_F(SubTypeTest, TupleIsoTrnDerivedCapIsTrn)
+TEST_F(SubTypeTest, TupleIsoTrnConsumedSubAnyTrn)
 {
-  // A tuple of (iso, trn) elements has derived cap trn.
+  // C iso^ and C trn^ are both subtypes of Any trn.
   const char* src =
     "class C\n"
 
@@ -3611,10 +3670,9 @@ TEST_F(SubTypeTest, TupleIsoTrnDerivedCapIsTrn)
 }
 
 
-TEST_F(SubTypeTest, TupleTrnBoxDerivedCapIsRef)
+TEST_F(SubTypeTest, TupleTrnBoxNotSubAnyRef)
 {
-  // A tuple of (trn, box) elements has derived cap ref, not trn,
-  // because box is not safe to write through trn.
+  // C box isn't a subtype of Any ref.
   const char* src =
     "class C\n"
 
@@ -3622,13 +3680,13 @@ TEST_F(SubTypeTest, TupleTrnBoxDerivedCapIsRef)
     "  fun apply(x: (C trn, C box)) =>\n"
     "    let x': Any ref = consume x";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 
 TEST_F(SubTypeTest, TupleTrnBoxNotSubAnyTrn)
 {
-  // A tuple of (trn, box) has derived cap ref, which is not a subcap of trn.
+  // C box isn't a subtype of Any trn.
   const char* src =
     "class C\n"
 
@@ -3642,7 +3700,7 @@ TEST_F(SubTypeTest, TupleTrnBoxNotSubAnyTrn)
 
 TEST_F(SubTypeTest, TupleValBoxNotSubAnyVal)
 {
-  // A tuple of (val, box) has derived cap box, which is not a subcap of val.
+  // C box isn't a subtype of Any val.
   const char* src =
     "class C\n"
 
@@ -3656,7 +3714,7 @@ TEST_F(SubTypeTest, TupleValBoxNotSubAnyVal)
 
 TEST_F(SubTypeTest, TupleRefIsoNotSubAnyVal)
 {
-  // A tuple of (ref, iso) elements has derived cap ref, not a subcap of val.
+  // Neither C ref nor C iso^ is a subtype of Any val.
   const char* src =
     "class C\n"
 
@@ -3668,40 +3726,38 @@ TEST_F(SubTypeTest, TupleRefIsoNotSubAnyVal)
 }
 
 
-TEST_F(SubTypeTest, TupleIsoValConsumedDerivedCapIsEphemeralIso)
+TEST_F(SubTypeTest, TupleIsoIsoConsumedSubAnyIso)
 {
-  // Consuming a tuple of (iso, val) produces ephemeral iso^ derived cap.
-  // Without ephemeral tracking, non-ephemeral iso is not a subcap of iso.
+  // Consuming the tuple makes each element iso^, and each is an Any iso.
   const char* src =
     "class C\n"
 
     "primitive P\n"
-    "  fun apply(x: (C iso, C val)) =>\n"
+    "  fun apply(x: (C iso, C iso)) =>\n"
     "    let x': Any iso = consume x";
 
   TEST_COMPILE(src);
 }
 
 
-TEST_F(SubTypeTest, TupleIsoValNonEphemeralNotSubAnyIso)
+TEST_F(SubTypeTest, TupleIsoIsoNonEphemeralNotSubAnyIso)
 {
-  // Without consume, the derived cap iso is non-ephemeral,
-  // which is not a subcap of iso.
+  // Without consume, each C iso aliases to C tag, which isn't a subtype of
+  // Any iso.
   const char* src =
     "class C\n"
 
     "primitive P\n"
-    "  fun apply(x: (C iso, C val)) =>\n"
+    "  fun apply(x: (C iso, C iso)) =>\n"
     "    let x': Any iso = x";
 
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 
-TEST_F(SubTypeTest, TupleGenericReadCapDerivedCapIsRef)
+TEST_F(SubTypeTest, TupleGenericReadCapAndTagNotSubAnyRef)
 {
-  // A type parameter with #read cap expands to {ref, val, box}.
-  // Combined with tag, the derived cap is ref.
+  // Neither a #read type parameter nor C tag is a subtype of Any ref.
   const char* src =
     "class C\n"
 
@@ -3709,49 +3765,84 @@ TEST_F(SubTypeTest, TupleGenericReadCapDerivedCapIsRef)
     "  fun apply[A: Any #read](x: (A, C tag)) =>\n"
     "    let x': Any ref = x";
 
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, TupleGenericReadCapAndTagSubAnyTag)
+{
+  const char* src =
+    "class C\n"
+
+    "primitive P\n"
+    "  fun apply[A: Any #read](x: (A, C tag)) =>\n"
+    "    let x': Any tag = x";
+
   TEST_COMPILE(src);
 }
 
 
 TEST_F(SubTypeTest, TupleGenericReadCapNotSubAnyVal)
 {
-  // A type parameter with #read cap expands to {ref, val, box}.
-  // Combined with tag, the derived cap is ref, not a subcap of val.
+  // A #read type parameter can be ref or box, which aren't subtypes of
+  // Any val, though C val is.
   const char* src =
     "class C\n"
 
     "primitive P\n"
-    "  fun apply[A: Any #read](x: (A, C tag)) =>\n"
+    "  fun apply[A: Any #read](x: (A, C val)) =>\n"
     "    let x': Any val = x";
 
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 
-TEST_F(SubTypeTest, TupleNestedDerivedCapFromLeafElements)
+TEST_F(SubTypeTest, TupleNestedNotSubAnyIso)
 {
-  // Nested tuple: caps are collected from all leaf elements.
-  // ((iso, val), tag) has leaf caps {iso, val, tag}, derived cap iso.
+  // The per-element rule applies to a nested tuple's elements too: only the
+  // nested C val isn't a subtype of Any iso.
   const char* src =
     "class C\n"
 
     "primitive P\n"
-    "  fun apply(x: ((C iso, C val), C tag)) =>\n"
+    "  fun apply(x: ((C iso, C val), C iso)) =>\n"
+    "    let x': Any iso = consume x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, TupleNestedIsoConsumedSubAnyIso)
+{
+  const char* src =
+    "class C\n"
+
+    "primitive P\n"
+    "  fun apply(x: ((C iso, C iso), C iso)) =>\n"
     "    let x': Any iso = consume x";
 
   TEST_COMPILE(src);
 }
 
 
-TEST_F(SubTypeTest, TupleTypeParamElementDerivedCap)
+TEST_F(SubTypeTest, TupleTypeParamElementNotSubAnyRef)
 {
-  // A type parameter element is handled as TK_TYPEPARAMREF.
-  // A ref type parameter combined with val gives derived cap ref.
+  // A ref type parameter is an Any ref, but C val isn't.
   const char* src =
     "class C\n"
 
     "primitive P\n"
     "  fun apply[A: C ref](x: (A, C val)) =>\n"
+    "    let x': Any ref = x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, TupleTypeParamElementSubAnyRef)
+{
+  const char* src =
+    "class C\n"
+
+    "primitive P\n"
+    "  fun apply[A: C ref](x: (A, C ref)) =>\n"
     "    let x': Any ref = x";
 
   TEST_COMPILE(src);
@@ -3760,8 +3851,7 @@ TEST_F(SubTypeTest, TupleTypeParamElementDerivedCap)
 
 TEST_F(SubTypeTest, TupleAliasCapAnnotationIsError)
 {
-  // Any capability on a tuple type alias is rejected, even when the cap
-  // matches the derived cap.
+  // Any capability on a tuple type alias is rejected.
   const char* src =
     "type Pair is (String, U64)\n"
 

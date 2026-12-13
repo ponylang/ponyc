@@ -4,7 +4,6 @@
 #include "../type/cap.h"
 #include "../type/matchtype.h"
 #include "../type/typealias.h"
-#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -779,118 +778,6 @@ static bool reachable(ast_t* operand, ast_t* p1, ast_t* t1, side_t* s1,
   return true;
 }
 
-// Capabilities of a fully instantiated leaf type, after resolving `!` and
-// stripping `^`. Returns false if they can't be listed.
-static bool leaf_caps(ast_t* type, token_id* caps, int* count)
-{
-  token_id ephs[CAP_SPLIT_MAX];
-  *count = 0;
-
-  if(!viewpoint_possible_caps(type, caps, ephs, count))
-    return false;
-
-  for(int i = 0; i < *count; i++)
-    cap_aliasing(&caps[i], &ephs[i]);
-
-  return true;
-}
-
-static ast_t* find_cap_set_typeparam(ast_t* type)
-{
-  switch(ast_id(type))
-  {
-    case TK_TYPEPARAMREF:
-    {
-      switch(type_start_cap(type))
-      {
-        case TK_CAP_SEND:
-        case TK_CAP_SHARE:
-        case TK_CAP_READ:
-        case TK_CAP_ALIAS:
-        case TK_CAP_ANY:
-          return type;
-
-        default:
-          return NULL;
-      }
-    }
-
-    case TK_NOMINAL:
-      // Type arguments don't change the nominal's own capability.
-      return NULL;
-
-    default:
-      break;
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-  {
-    ast_t* found = find_cap_set_typeparam(child);
-
-    if(found != NULL)
-      return found;
-  }
-
-  return NULL;
-}
-
-// Whether every capability of `a` can alias every capability of `b`, for
-// every instantiation, with each type parameter and `this` taking one
-// capability in both. `pair` is a two-element tuple type (a, b).
-static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
-{
-  ast_t* typeparam = find_cap_set_typeparam(pair);
-  ast_t* split = NULL;
-
-  if(typeparam != NULL)
-    split = viewpoint_reifytypeparam(pair, typeparam, opt);
-  else if(type_contains_thistype(pair))
-    split = viewpoint_reifythis(pair, opt);
-
-  if(split != NULL)
-  {
-    bool ok = true;
-
-    for(ast_t* inst = ast_child(split); ok && (inst != NULL);
-      inst = ast_sibling(inst))
-      ok = pair_alias_compat(inst, opt);
-
-    ast_free_unattached(split);
-    return ok;
-  }
-
-  token_id a_caps[CAP_SPLIT_MAX];
-  token_id b_caps[CAP_SPLIT_MAX];
-  int a_count;
-  int b_count;
-
-  // A capability that can't be listed is treated as incompatible.
-  if(!leaf_caps(ast_child(pair), a_caps, &a_count) ||
-    !leaf_caps(ast_childidx(pair, 1), b_caps, &b_count))
-    return false;
-
-  for(int i = 0; i < a_count; i++)
-  {
-    for(int j = 0; j < b_count; j++)
-    {
-      if(!is_cap_alias_compat_cap(a_caps[i], b_caps[j]))
-        return false;
-    }
-  }
-
-  return true;
-}
-
-static bool leaves_alias_compat(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  ast_t* pair = ast_from(a, TK_TUPLETYPE);
-  ast_append(pair, a);
-  ast_append(pair, b);
-  bool ok = pair_alias_compat(pair, opt);
-  ast_free_unattached(pair);
-  return ok;
-}
-
 static void report_conflict(access_t* exposure, leaf_t* e_leaf,
   access_t* use, leaf_t* u_leaf, pass_opt_t* opt)
 {
@@ -981,7 +868,7 @@ static bool check_pair(leaf_list_t* positions, access_t* exposure,
         if(!leaf_touches(&u_leaves.items[j], position))
           continue;
 
-        if(!leaves_alias_compat(e_leaves.items[i].type,
+        if(!is_alias_compat_type(e_leaves.items[i].type,
           u_leaves.items[j].type, opt))
         {
           report_conflict(exposure, &e_leaves.items[i], use,

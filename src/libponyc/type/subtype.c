@@ -1937,12 +1937,13 @@ static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
 
   if(is_top_type(super, true, opt))
   {
-    // The tuple's capability is checked below, so ignore each element's
-    // capability.
+    // A tuple has no capability of its own. It is a subtype of an empty
+    // interface, or satisfies an empty-interface constraint, only when every
+    // element does, with the interface's capability and ephemerality.
     for(ast_t* child = ast_child(sub); child != NULL;
       child = ast_sibling(child))
     {
-      if(!is_x_sub_x(child, super, CHECK_CAP_IGNORE, NULL, opt))
+      if(!is_x_sub_x(child, super, check_cap, NULL, opt))
       {
         if(errorf != NULL)
         {
@@ -1952,55 +1953,9 @@ static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
             ast_print_type(super, opt->strtab),
             ast_print_type(child, opt->strtab),
             ast_print_type(super, opt->strtab));
-          is_x_sub_x(child, super, CHECK_CAP_IGNORE, errorf, opt);
+          is_x_sub_x(child, super, check_cap, errorf, opt);
         }
 
-        return false;
-      }
-    }
-
-    if(check_cap != CHECK_CAP_IGNORE)
-    {
-      token_id sub_cap;
-      token_id sub_eph;
-      tuple_cap_and_eph(sub, &sub_cap, &sub_eph, opt);
-
-      token_id super_cap_id = type_cap(super);
-      token_id super_eph_id = type_eph(super);
-
-      bool cap_ok;
-      switch(check_cap)
-      {
-        case CHECK_CAP_EQ:
-          cap_ok = is_cap_sub_cap_constraint(sub_cap, sub_eph,
-            super_cap_id, super_eph_id);
-          break;
-
-        case CHECK_CAP_BOUND:
-          cap_ok = is_cap_sub_cap_bound(sub_cap, sub_eph,
-            super_cap_id, super_eph_id);
-          break;
-
-        default:
-          cap_ok = is_cap_sub_cap(sub_cap, sub_eph,
-            super_cap_id, super_eph_id);
-          break;
-      }
-
-      if(!cap_ok)
-      {
-        if(errorf != NULL)
-        {
-          ast_error_frame(errorf, sub,
-            "%s is not a subtype of %s: tuple cap %s%s is not a subcap of"
-            " %s%s",
-            ast_print_type(sub, opt->strtab),
-            ast_print_type(super, opt->strtab),
-            token_id_desc(sub_cap),
-            sub_eph == TK_EPHEMERAL ? "^" : "",
-            token_id_desc(super_cap_id),
-            super_eph_id == TK_EPHEMERAL ? "^" : "");
-        }
         return false;
       }
     }

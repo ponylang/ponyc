@@ -55,6 +55,14 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt);
 
 /**
+ * Whether two distinct references with types `a` and `b` can refer to the
+ * same object, for every capability each can have. A type parameter or `this`
+ * that appears in both types takes the same capability in each. Returns false
+ * when a capability can't be determined.
+ */
+bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
  * Same as is_matchtype() but it consumes the pattern type and then sees if a match works. Used in match.c and genmatch.c to close issue #4579.
  */
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
