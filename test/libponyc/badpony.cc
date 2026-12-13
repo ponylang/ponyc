@@ -2378,6 +2378,29 @@ TEST_F(BadPonyTest, InterfacesCantHavePrivateMethods)
     "interfaces can't have private methods, only traits can")
 }
 
+TEST_F(BadPonyTest, InterfacesCantHavePrivateConstructors)
+{
+  // From issue #7307
+  const char* src =
+    "interface Maker\n"
+    "  new _make()";
+
+  TEST_ERRORS_1(src,
+    "interfaces can't have private methods, only traits can")
+}
+
+TEST_F(BadPonyTest, InterfacesCantInheritPrivateConstructors)
+{
+  const char* src =
+    "trait T\n"
+    "  new _make()\n"
+    "\n"
+    "interface I is T";
+
+  TEST_ERRORS_1(src,
+    "interfaces can't have private methods, only traits can")
+}
+
 TEST_F(BadPonyTest, CantAssignErrorExpression)
 {
   // From issue #3823
