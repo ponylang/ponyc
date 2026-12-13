@@ -279,6 +279,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject constructing an `embed` field in a loop body or a `try` ([PR #7640](https://github.com/ponylang/ponyc/pull/7640))
 - Don't run `_final` on an object whose partial constructor failed ([PR #7643](https://github.com/ponylang/ponyc/pull/7643))
 - Fix release builds rejecting `\noalloc\` behaviours reached through a trait ([PR #7645](https://github.com/ponylang/ponyc/pull/7645))
+- Apply a type alias's capability under a viewpoint in its body ([PR #7649](https://github.com/ponylang/ponyc/pull/7649))
 
 ### Added
 
