@@ -1,21 +1,78 @@
 #include <platform.h>
 #include <gtest/gtest.h>
 
-#ifndef PLATFORM_IS_WINDOWS
-
 #include <asio/event.h>
 #include <lang/socket.h>
 
+#ifdef PLATFORM_IS_WINDOWS
+#include <afunix.h>
+#else
+#include <sys/un.h>
+#endif
+
+#include <cstring>
+
+/** An ipaddress_t with guard bytes after it. A call that writes more address
+ * bytes than ipaddress_t holds changes the guard bytes.
+ */
+struct GuardedAddress
+{
+  ipaddress_t ipaddr;
+  unsigned char guard[sizeof(struct sockaddr_un)];
+};
+
+static const unsigned char GUARD_BYTE = 0xA5;
+
+/** A fixture holding a GuardedAddress and an event for the runtime calls. */
+class GuardedAddressTest : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    ASSERT_TRUE(ponyint_os_sockets_init());
+
+    memset(&_addr, 0, sizeof(_addr));
+    memset(_addr.guard, GUARD_BYTE, sizeof(_addr.guard));
+    memset(&_ev, 0, sizeof(_ev));
+  }
+
+  // Fill the stored address with a pattern, so that an address the runtime
+  // stores only in part doesn't match the expected one.
+  void fill_address()
+  {
+    memset(&_addr.ipaddr, 0x5A, sizeof(_addr.ipaddr));
+  }
+
+  bool guard_intact()
+  {
+    for(size_t i = 0; i < sizeof(_addr.guard); i++)
+    {
+      if(_addr.guard[i] != GUARD_BYTE)
+        return false;
+    }
+
+    return true;
+  }
+
+  GuardedAddress _addr;
+  asio_event_t _ev;
+};
+
+#ifndef PLATFORM_IS_WINDOWS
+
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
 #include <chrono>
 #include <cstring>
+#include <string>
 #include <vector>
 
 static const int SOCKET_TIMEOUT_SECS = 5;
@@ -225,9 +282,9 @@ TEST_F(SocketRecvTest, RecvFromOnBlockingSocketReadsAvailableDatagram)
   ASSERT_EQ(0, memcmp(buf, "hello", 5));
 
   // The socket sent to itself, so the sender's address is its own.
-  const struct sockaddr_in* from = (const struct sockaddr_in*)&ipaddr.addr;
+  const struct sockaddr_in* from = &ipaddr.addr.in4;
   const struct sockaddr_in* self = (const struct sockaddr_in*)&_dgram_addr;
-  ASSERT_EQ(AF_INET, ipaddr.addr.ss_family);
+  ASSERT_EQ(AF_INET, ipaddr.addr.sa.sa_family);
   ASSERT_EQ(self->sin_port, from->sin_port);
   ASSERT_EQ(self->sin_addr.s_addr, from->sin_addr.s_addr);
 }
@@ -252,7 +309,7 @@ TEST_F(SocketRecvTest, RecvFromOnEmptyDatagramReturnsOk)
   ASSERT_EQ(PONY_SOCKET_OK, pony_os_recvfrom(&_ev, buf, sizeof(buf), &ipaddr,
     &count));
   ASSERT_EQ((size_t)0, count);
-  ASSERT_EQ(AF_INET, ipaddr.addr.ss_family);
+  ASSERT_EQ(AF_INET, ipaddr.addr.sa.sa_family);
 }
 
 /** A read on a stream socket whose peer has closed reports ERROR, not a
@@ -389,7 +446,7 @@ protected:
   static void loopback_address(ipaddress_t* ipaddr)
   {
     memset(ipaddr, 0, sizeof(ipaddress_t));
-    struct sockaddr_in* addr = (struct sockaddr_in*)&ipaddr->addr;
+    struct sockaddr_in* addr = &ipaddr->addr.in4;
     addr->sin_family = AF_INET;
     addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr->sin_port = htons(9);
@@ -654,4 +711,457 @@ TEST_F(SocketSendTest, WritevOnNonSocketFdWritesData)
   ASSERT_EQ(0, memcmp(buf, "hello, world", 12));
 }
 
+class SocketAddressTest : public GuardedAddressTest
+{
+protected:
+  void SetUp() override
+  {
+    GuardedAddressTest::SetUp();
+
+    if(HasFatalFailure())
+      return;
+
+    char dir[] = "/tmp/ponyaddrXXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(dir));
+    _dir = dir;
+  }
+
+  void TearDown() override
+  {
+    for(int fd : _fds)
+      close(fd);
+
+    for(const std::string& path : _paths)
+      unlink(path.c_str());
+
+    if(!_dir.empty())
+      rmdir(_dir.c_str());
+  }
+
+  // A 90-byte socket path in the test's directory. The OS returns an address
+  // for it longer than the 28 bytes in ipaddress_t's `addr`. The path fits in
+  // sun_path on Linux, macOS and the BSDs.
+  std::string long_path(char tag)
+  {
+    std::string path = _dir + "/" + tag;
+    path.append(90 - path.size(), 'x');
+    return path;
+  }
+
+  int unix_socket(int type, const std::string& path)
+  {
+    int fd = socket(AF_UNIX, type, 0);
+    EXPECT_LE(0, fd);
+
+    if(fd < 0)
+      return fd;
+
+    _fds.push_back(fd);
+
+    struct sockaddr_un addr;
+    unix_address(path, &addr);
+    EXPECT_EQ(0, bind(fd, (struct sockaddr*)&addr, sizeof(addr)));
+    _paths.push_back(path);
+    return fd;
+  }
+
+  static void unix_address(const std::string& path, struct sockaddr_un* addr)
+  {
+    memset(addr, 0, sizeof(*addr));
+    addr->sun_family = AF_UNIX;
+    memcpy(addr->sun_path, path.c_str(), path.size() + 1);
+  }
+
+  // An IPv6 socket of the given type bound to an OS-chosen port on ::1, with
+  // its address in `bound`. Returns -1 when the system has no IPv6 loopback.
+  int ipv6_socket(int type, struct sockaddr_in6* bound)
+  {
+    int fd = new_socket(AF_INET6, type);
+
+    if(fd < 0)
+      return -1;
+
+    struct sockaddr_in6 addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_loopback;
+
+    if(bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0)
+      return -1;
+
+    socklen_t len = sizeof(*bound);
+    EXPECT_EQ(0, getsockname(fd, (struct sockaddr*)bound, &len));
+    EXPECT_EQ((socklen_t)sizeof(*bound), len);
+    return fd;
+  }
+
+  int new_socket(int family, int type)
+  {
+    int fd = socket(family, type, 0);
+
+    if(fd >= 0)
+      _fds.push_back(fd);
+
+    return fd;
+  }
+
+  static int as_socket(int fd)
+  {
+    return fd;
+  }
+
+  static bool wait_readable(int fd)
+  {
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    return poll(&pfd, 1, SOCKET_TIMEOUT_SECS * 1000) == 1;
+  }
+
+  std::string _dir;
+  std::vector<int> _fds;
+  std::vector<std::string> _paths;
+};
+
+/** pony_os_sockname on a socket with a long AF_UNIX path writes no more than
+ * ipaddress_t holds.
+ */
+TEST_F(SocketAddressTest, SocknameOfUnixSocketStaysInAddress)
+{
+  int fd = unix_socket(SOCK_DGRAM, long_path('s'));
+  ASSERT_LE(0, fd);
+
+  ASSERT_TRUE(pony_os_sockname(fd, &_addr.ipaddr));
+  ASSERT_EQ(AF_UNIX, _addr.ipaddr.addr.sa.sa_family);
+  ASSERT_TRUE(guard_intact());
+}
+
+/** pony_os_getaddr given an address longer than ipaddress_t holds copies no
+ * more than ipaddress_t holds.
+ */
+TEST_F(SocketAddressTest, GetaddrOfLongAddressStaysInAddress)
+{
+  struct sockaddr_un un;
+  unix_address(long_path('g'), &un);
+
+  struct addrinfo info;
+  memset(&info, 0, sizeof(info));
+  info.ai_family = AF_UNIX;
+  info.ai_addr = (struct sockaddr*)&un;
+  info.ai_addrlen = sizeof(un);
+
+  pony_os_getaddr(&info, &_addr.ipaddr);
+  ASSERT_EQ(AF_UNIX, _addr.ipaddr.addr.sa.sa_family);
+  ASSERT_TRUE(guard_intact());
+}
+
+/** pony_os_peername on a socket whose peer has a long AF_UNIX path writes no
+ * more than ipaddress_t holds.
+ */
+TEST_F(SocketAddressTest, PeernameOfUnixSocketStaysInAddress)
+{
+  std::string path = long_path('l');
+  int listener = unix_socket(SOCK_STREAM, path);
+  ASSERT_LE(0, listener);
+  ASSERT_EQ(0, listen(listener, 1));
+
+  int client = new_socket(AF_UNIX, SOCK_STREAM);
+  ASSERT_LE(0, client);
+
+  struct sockaddr_un addr;
+  unix_address(path, &addr);
+  ASSERT_EQ(0, connect(client, (struct sockaddr*)&addr, sizeof(addr)));
+
+  ASSERT_TRUE(pony_os_peername(client, &_addr.ipaddr));
+  ASSERT_EQ(AF_UNIX, _addr.ipaddr.addr.sa.sa_family);
+  ASSERT_TRUE(guard_intact());
+}
+
+/** pony_os_recvfrom of a datagram from a long AF_UNIX path delivers the
+ * datagram and writes no more of the sender's address than ipaddress_t holds.
+ */
+TEST_F(SocketAddressTest, RecvFromUnixSenderStaysInAddress)
+{
+  std::string receiver_path = long_path('r');
+  int receiver = unix_socket(SOCK_DGRAM, receiver_path);
+  ASSERT_LE(0, receiver);
+  int sender = unix_socket(SOCK_DGRAM, long_path('t'));
+  ASSERT_LE(0, sender);
+
+  struct sockaddr_un to;
+  unix_address(receiver_path, &to);
+  ASSERT_EQ((ssize_t)5,
+    sendto(sender, "hello", 5, 0, (struct sockaddr*)&to, sizeof(to)));
+
+  ASSERT_TRUE(wait_readable(receiver));
+
+  _ev.fd = receiver;
+  char buf[64];
+  size_t count = 0;
+  ASSERT_EQ(PONY_SOCKET_OK, pony_os_recvfrom(&_ev, buf, sizeof(buf),
+    &_addr.ipaddr, &count));
+  ASSERT_EQ((size_t)5, count);
+  ASSERT_EQ(0, memcmp(buf, "hello", 5));
+  ASSERT_EQ(AF_UNIX, _addr.ipaddr.addr.sa.sa_family);
+  ASSERT_TRUE(guard_intact());
+}
+
+#else
+
+#include <string>
+#include <vector>
+
+static const int SOCKET_TIMEOUT_MS = 5000;
+
+class SocketAddressTest : public GuardedAddressTest
+{
+protected:
+  void TearDown() override
+  {
+    for(SOCKET s : _sockets)
+      closesocket(s);
+
+    for(const std::string& path : _paths)
+      DeleteFileA(path.c_str());
+  }
+
+  // An IPv6 socket of the given type bound to an OS-chosen port on ::1, with
+  // its address in `bound`. Returns -1 when the system has no IPv6 loopback.
+  int ipv6_socket(int type, struct sockaddr_in6* bound)
+  {
+    int fd = new_socket(AF_INET6, type);
+
+    if(fd < 0)
+      return -1;
+
+    struct sockaddr_in6 addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr.s6_addr[15] = 1;
+
+    if(bind((SOCKET)fd, (struct sockaddr*)&addr, sizeof(addr)) != 0)
+      return -1;
+
+    int len = sizeof(*bound);
+    EXPECT_EQ(0, getsockname((SOCKET)fd, (struct sockaddr*)bound, &len));
+    EXPECT_EQ((int)sizeof(*bound), len);
+    return fd;
+  }
+
+  int new_socket(int family, int type)
+  {
+    SOCKET s = socket(family, type, 0);
+
+    if(s == INVALID_SOCKET)
+      return -1;
+
+    _sockets.push_back(s);
+    return (int)s;
+  }
+
+  static SOCKET as_socket(int fd)
+  {
+    return (SOCKET)fd;
+  }
+
+  static bool wait_readable(int fd)
+  {
+    WSAPOLLFD pfd;
+    pfd.fd = (SOCKET)fd;
+    pfd.events = POLLRDNORM;
+    pfd.revents = 0;
+    return WSAPoll(&pfd, 1, SOCKET_TIMEOUT_MS) == 1;
+  }
+
+  // A 90-byte socket path in the temporary directory, unique to this
+  // process. Its address is longer than the 28 bytes in ipaddress_t's
+  // `addr`. Returns an empty string when the temporary directory's path is
+  // too long to leave room for the name.
+  std::string unix_path(char tag)
+  {
+    char dir[MAX_PATH + 1];
+    DWORD len = GetTempPathA(sizeof(dir), dir);
+    std::string path = std::string(dir, len) + "ponyaddr-" +
+      std::to_string(GetCurrentProcessId()) + "-" + tag;
+
+    if((len == 0) || (path.size() > 90))
+      return std::string();
+
+    path.append(90 - path.size(), 'x');
+    DeleteFileA(path.c_str());
+    return path;
+  }
+
+  // An AF_UNIX stream socket bound to `path`. Returns -1 when the system has
+  // no AF_UNIX sockets.
+  int unix_socket(const std::string& path)
+  {
+    int fd = new_socket(AF_UNIX, SOCK_STREAM);
+
+    if(fd < 0)
+      return -1;
+
+    struct sockaddr_un addr;
+    unix_address(path, &addr);
+    EXPECT_EQ(0, bind((SOCKET)fd, (struct sockaddr*)&addr, sizeof(addr)));
+    _paths.push_back(path);
+    return fd;
+  }
+
+  static void unix_address(const std::string& path, struct sockaddr_un* addr)
+  {
+    memset(addr, 0, sizeof(*addr));
+    addr->sun_family = AF_UNIX;
+    memcpy(addr->sun_path, path.c_str(), path.size() + 1);
+  }
+
+  std::vector<SOCKET> _sockets;
+  std::vector<std::string> _paths;
+};
+
+/** pony_os_sockname on an AF_UNIX socket fails without writing past
+ * ipaddress_t, because Winsock fails with WSAEFAULT instead of truncating an
+ * address longer than the buffer.
+ */
+TEST_F(SocketAddressTest, SocknameOfUnixSocketFails)
+{
+  std::string path = unix_path('s');
+
+  if(path.empty())
+    GTEST_SKIP() << "temporary directory path too long";
+
+  int fd = unix_socket(path);
+
+  if(fd < 0)
+    GTEST_SKIP() << "no AF_UNIX sockets";
+
+  ASSERT_FALSE(pony_os_sockname(fd, &_addr.ipaddr));
+  ASSERT_TRUE(guard_intact());
+}
+
+/** pony_os_peername on a socket connected to an AF_UNIX peer fails without
+ * writing past ipaddress_t.
+ */
+TEST_F(SocketAddressTest, PeernameOfUnixSocketFails)
+{
+  std::string path = unix_path('l');
+
+  if(path.empty())
+    GTEST_SKIP() << "temporary directory path too long";
+
+  int listener = unix_socket(path);
+
+  if(listener < 0)
+    GTEST_SKIP() << "no AF_UNIX sockets";
+
+  ASSERT_EQ(0, listen((SOCKET)listener, 1));
+
+  int client = new_socket(AF_UNIX, SOCK_STREAM);
+  ASSERT_LE(0, client);
+
+  struct sockaddr_un addr;
+  unix_address(path, &addr);
+  ASSERT_EQ(0, connect((SOCKET)client, (struct sockaddr*)&addr, sizeof(addr)));
+
+  ASSERT_FALSE(pony_os_peername(client, &_addr.ipaddr));
+  ASSERT_TRUE(guard_intact());
+}
+
 #endif
+
+/** pony_os_sockname on an IPv6 socket stores the whole sockaddr_in6, the
+ * largest address ipaddress_t holds.
+ */
+TEST_F(SocketAddressTest, SocknameOfIPv6SocketIsWhole)
+{
+  struct sockaddr_in6 bound;
+  int fd = ipv6_socket(SOCK_DGRAM, &bound);
+
+  if(fd < 0)
+    GTEST_SKIP() << "no IPv6 loopback";
+
+  fill_address();
+  ASSERT_TRUE(pony_os_sockname(fd, &_addr.ipaddr));
+  ASSERT_EQ(0, memcmp(&bound, &_addr.ipaddr.addr.in6, sizeof(bound)));
+  ASSERT_TRUE(guard_intact());
+}
+
+/** pony_os_peername on a socket connected to an IPv6 peer stores the peer's
+ * whole sockaddr_in6.
+ */
+TEST_F(SocketAddressTest, PeernameOfIPv6SocketIsWhole)
+{
+  struct sockaddr_in6 bound;
+  int listener = ipv6_socket(SOCK_STREAM, &bound);
+
+  if(listener < 0)
+    GTEST_SKIP() << "no IPv6 loopback";
+
+  ASSERT_EQ(0, listen(as_socket(listener), 1));
+
+  int client = new_socket(AF_INET6, SOCK_STREAM);
+  ASSERT_LE(0, client);
+  ASSERT_EQ(0, connect(as_socket(client), (struct sockaddr*)&bound,
+    sizeof(bound)));
+
+  fill_address();
+  ASSERT_TRUE(pony_os_peername(client, &_addr.ipaddr));
+  ASSERT_EQ(0, memcmp(&bound, &_addr.ipaddr.addr.in6, sizeof(bound)));
+  ASSERT_TRUE(guard_intact());
+}
+
+/** pony_os_recvfrom of a datagram from an IPv6 sender stores the sender's
+ * whole sockaddr_in6.
+ */
+TEST_F(SocketAddressTest, RecvFromIPv6SenderIsWhole)
+{
+  struct sockaddr_in6 bound;
+  int fd = ipv6_socket(SOCK_DGRAM, &bound);
+
+  if(fd < 0)
+    GTEST_SKIP() << "no IPv6 loopback";
+
+  // The socket sends to itself, so the sender's address is its own.
+  ASSERT_EQ(5, (int)sendto(as_socket(fd), "hello", 5, 0,
+    (struct sockaddr*)&bound, sizeof(bound)));
+  ASSERT_TRUE(wait_readable(fd));
+
+  _ev.fd = fd;
+  char buf[64];
+  size_t count = 0;
+  fill_address();
+  ASSERT_EQ(PONY_SOCKET_OK, pony_os_recvfrom(&_ev, buf, sizeof(buf),
+    &_addr.ipaddr, &count));
+  ASSERT_EQ((size_t)5, count);
+  ASSERT_EQ(0, memcmp(&bound, &_addr.ipaddr.addr.in6, sizeof(bound)));
+  ASSERT_TRUE(guard_intact());
+}
+
+/** pony_os_getaddr given an IPv6 address stores the whole sockaddr_in6. */
+TEST_F(SocketAddressTest, GetaddrOfIPv6AddressIsWhole)
+{
+  // A nonzero scope ID, so a copy that drops the end of the sockaddr_in6
+  // doesn't match it.
+  struct sockaddr_in6 in6;
+  memset(&in6, 0, sizeof(in6));
+  in6.sin6_family = AF_INET6;
+  in6.sin6_port = htons(7);
+  in6.sin6_addr.s6_addr[0] = 0x20;
+  in6.sin6_addr.s6_addr[1] = 0x01;
+  in6.sin6_addr.s6_addr[2] = 0x0d;
+  in6.sin6_addr.s6_addr[3] = 0xb8;
+  in6.sin6_addr.s6_addr[15] = 1;
+  in6.sin6_scope_id = 7;
+
+  struct addrinfo info;
+  memset(&info, 0, sizeof(info));
+  info.ai_family = AF_INET6;
+  info.ai_addr = (struct sockaddr*)&in6;
+  info.ai_addrlen = sizeof(in6);
+
+  fill_address();
+  pony_os_getaddr(&info, &_addr.ipaddr);
+  ASSERT_EQ(0, memcmp(&in6, &_addr.ipaddr.addr.in6, sizeof(in6)));
+  ASSERT_TRUE(guard_intact());
+}

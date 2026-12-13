@@ -205,9 +205,14 @@ PONY_EXTERN_C_BEGIN
 
 PONY_API void pony_os_socket_close(int fd);
 
+pony_static_assert(sizeof(((ipaddress_t*)0)->addr) == 28,
+  "ipaddress_t's address must be the size of NetAddress's fields");
+pony_static_assert(offsetof(ipaddress_t, addr) == sizeof(void*),
+  "ipaddress_t's address must start where NetAddress's fields do");
+
 PONY_API socklen_t ponyint_address_length(ipaddress_t* ipaddr)
 {
-  switch(ipaddr->addr.ss_family)
+  switch(ipaddr->addr.sa.sa_family)
   {
     case AF_INET:
       return sizeof(struct sockaddr_in);
@@ -757,7 +762,7 @@ PONY_API bool pony_os_nameinfo(ipaddress_t* ipaddr, char** rhost, char** rserv,
   if(!servicename)
     flags |= NI_NUMERICSERV;
 
-  int r = getnameinfo((struct sockaddr*)&ipaddr->addr, len, host, NI_MAXHOST,
+  int r = getnameinfo(&ipaddr->addr.sa, len, host, NI_MAXHOST,
     serv, NI_MAXSERV, flags);
 
   if(r != 0)
@@ -792,8 +797,14 @@ PONY_API struct addrinfo* pony_os_addrinfo(int family, const char* host,
 
 PONY_API void pony_os_getaddr(struct addrinfo* addr, ipaddress_t* ipaddr)
 {
-  memcpy(&ipaddr->addr, addr->ai_addr, addr->ai_addrlen);
-  map_any_to_loopback((struct sockaddr*)&ipaddr->addr);
+  size_t len = addr->ai_addrlen;
+
+  if(len > sizeof(ipaddr->addr))
+    len = sizeof(ipaddr->addr);
+
+  memset(&ipaddr->addr, 0, sizeof(ipaddr->addr));
+  memcpy(&ipaddr->addr, addr->ai_addr, len);
+  map_any_to_loopback(&ipaddr->addr.sa);
 }
 
 PONY_API struct addrinfo* pony_os_nextaddr(struct addrinfo* addr)
@@ -821,33 +832,33 @@ PONY_API char* pony_os_ip_string(void* src, int len)
 
 PONY_API bool pony_os_ipv4(ipaddress_t* ipaddr)
 {
-  return ipaddr->addr.ss_family == AF_INET;
+  return ipaddr->addr.sa.sa_family == AF_INET;
 }
 
 PONY_API bool pony_os_ipv6(ipaddress_t* ipaddr)
 {
-  return ipaddr->addr.ss_family == AF_INET6;
+  return ipaddr->addr.sa.sa_family == AF_INET6;
 }
 
 PONY_API bool pony_os_sockname(int fd, ipaddress_t* ipaddr)
 {
-  socklen_t len = sizeof(struct sockaddr_storage);
+  socklen_t len = sizeof(ipaddr->addr);
 
-  if(getsockname((SOCKET)fd, (struct sockaddr*)&ipaddr->addr, &len) != 0)
+  if(getsockname((SOCKET)fd, &ipaddr->addr.sa, &len) != 0)
     return false;
 
-  map_any_to_loopback((struct sockaddr*)&ipaddr->addr);
+  map_any_to_loopback(&ipaddr->addr.sa);
   return true;
 }
 
 PONY_API bool pony_os_peername(int fd, ipaddress_t* ipaddr)
 {
-  socklen_t len = sizeof(struct sockaddr_storage);
+  socklen_t len = sizeof(ipaddr->addr);
 
-  if(getpeername((SOCKET)fd, (struct sockaddr*)&ipaddr->addr, &len) != 0)
+  if(getpeername((SOCKET)fd, &ipaddr->addr.sa, &len) != 0)
     return false;
 
-  map_any_to_loopback((struct sockaddr*)&ipaddr->addr);
+  map_any_to_loopback(&ipaddr->addr.sa);
   return true;
 }
 
@@ -1094,8 +1105,7 @@ PONY_API pony_socket_result_t pony_os_sendto(int fd, const char* buf,
     return PONY_SOCKET_ERROR;
   }
 
-  int sent = sendto((SOCKET)fd, buf, (int)len, 0,
-    (struct sockaddr*)&ipaddr->addr, addrlen);
+  int sent = sendto((SOCKET)fd, buf, (int)len, 0, &ipaddr->addr.sa, addrlen);
 
   if(sent == SOCKET_ERROR)
   {
@@ -1122,8 +1132,7 @@ PONY_API pony_socket_result_t pony_os_sendto(int fd, const char* buf,
     return PONY_SOCKET_ERROR;
   }
 
-  ssize_t sent = sendto(fd, buf, len, MSG_DONTWAIT,
-    (struct sockaddr*)&ipaddr->addr, addrlen);
+  ssize_t sent = sendto(fd, buf, len, MSG_DONTWAIT, &ipaddr->addr.sa, addrlen);
 
   if(sent < 0)
   {
@@ -1197,10 +1206,10 @@ PONY_API pony_socket_result_t pony_os_recvfrom(asio_event_t* ev, char* buf,
     return PONY_SOCKET_ERROR;
   }
 
-  int addrlen = sizeof(struct sockaddr_storage);
+  int addrlen = (int)sizeof(ipaddr->addr);
 
   int recvd = recvfrom((SOCKET)ev->fd, buf, (int)len, 0,
-    (struct sockaddr*)&ipaddr->addr, &addrlen);
+    &ipaddr->addr.sa, &addrlen);
 
   if(recvd == SOCKET_ERROR)
   {
@@ -1235,10 +1244,10 @@ PONY_API pony_socket_result_t pony_os_recvfrom(asio_event_t* ev, char* buf,
   *count_out = (size_t)recvd;
   return PONY_SOCKET_OK;
 #else
-  socklen_t addrlen = sizeof(struct sockaddr_storage);
+  socklen_t addrlen = sizeof(ipaddr->addr);
 
   ssize_t recvd = recvfrom(ev->fd, (char*)buf, len, MSG_DONTWAIT,
-    (struct sockaddr*)&ipaddr->addr, &addrlen);
+    &ipaddr->addr.sa, &addrlen);
 
   if(recvd < 0)
   {

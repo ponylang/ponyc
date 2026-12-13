@@ -6,8 +6,12 @@
 
 #ifdef PLATFORM_IS_WINDOWS
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #else
+#include <sys/types.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netdb.h>
 #include <sys/uio.h>
 #endif
 
@@ -59,11 +63,21 @@ typedef uint8_t pony_socket_result_t;
 #define PONY_SOCKET_RETRY ((pony_socket_result_t)1)
 #define PONY_SOCKET_ERROR ((pony_socket_result_t)2)
 
-// This must match the pony NetAddress type in packages/net.
+// The C view of the Pony NetAddress object in packages/net/net_address.pony.
+// `addr` must have the size of NetAddress's fields `_family` through `_scope`
+// (28 bytes, the size of sockaddr_in6) and start where they start, directly
+// after `type`. Any code that writes an address into `addr` must limit the
+// write to sizeof(addr). A larger address, such as an AF_UNIX address,
+// otherwise overruns the Pony object.
 typedef struct
 {
   pony_type_t* type;
-  struct sockaddr_storage addr;
+  union
+  {
+    struct sockaddr sa;
+    struct sockaddr_in in4;
+    struct sockaddr_in6 in6;
+  } addr;
 } ipaddress_t;
 
 #ifdef PLATFORM_IS_WINDOWS
@@ -77,6 +91,12 @@ typedef struct pony_iovec_t
   size_t iov_len;
 } pony_iovec_t;
 #endif
+
+PONY_API void pony_os_getaddr(struct addrinfo* addr, ipaddress_t* ipaddr);
+
+PONY_API bool pony_os_sockname(int fd, ipaddress_t* ipaddr);
+
+PONY_API bool pony_os_peername(int fd, ipaddress_t* ipaddr);
 
 PONY_API pony_socket_result_t pony_os_recv(asio_event_t* ev, char* buf,
   size_t len, size_t* count_out);
