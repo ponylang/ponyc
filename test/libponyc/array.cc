@@ -267,7 +267,7 @@ TEST_F(ArrayTest, EmbedFieldFromLoopBreakAliasFails)
     "    let a = Array[U32]\n"
     "    _a = while b do\n"
     "      if b then break a end\n"
-    "      Array[U32]\n"
+    "      break Array[U32]\n"
     "    else\n"
     "      Array[U32]\n"
     "    end";

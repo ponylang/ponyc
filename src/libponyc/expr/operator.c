@@ -300,15 +300,28 @@ static bool lvalue_contains_embed(ast_t* ast)
 static bool mark_embed_constructor_results(pass_opt_t* opt, ast_t* target,
   ast_t* ast);
 
-static bool mark_embed_break_results(pass_opt_t* opt, ast_t* target, ast_t* ast)
+static bool embed_result_error(pass_opt_t* opt, ast_t* target, ast_t* ast,
+  const char* why);
+
+static bool mark_embed_break_results(pass_opt_t* opt, ast_t* target, ast_t* ast,
+  bool in_try)
 {
   switch(ast_id(ast))
   {
     case TK_BREAK:
     {
       ast_t* value = ast_child(ast);
-      if(ast_id(value) != TK_NONE &&
-        !mark_embed_constructor_results(opt, target, value))
+
+      if(ast_id(value) == TK_NONE)
+        break;
+
+      // The break value's constructor can raise an error inside the try, and
+      // the loop would then construct the field again.
+      if(in_try && lvalue_contains_embed(target))
+        return embed_result_error(opt, target, ast,
+          "a break value inside a try can't construct an embedded field");
+
+      if(!mark_embed_constructor_results(opt, target, value))
         return false;
       break;
     }
@@ -316,18 +329,32 @@ static bool mark_embed_break_results(pass_opt_t* opt, ast_t* target, ast_t* ast)
     case TK_REPEAT:
       // The nested loop handles breaks in its body and condition. Its else
       // clause runs outside that loop.
-      return mark_embed_break_results(opt, target, ast_childidx(ast, 2));
+      return mark_embed_break_results(opt, target, ast_childidx(ast, 2),
+        in_try);
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      in_try = true;
+      break;
     default:
       break;
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(!mark_embed_break_results(opt, target, child))
+    if(!mark_embed_break_results(opt, target, child, in_try))
       return false;
   }
 
   return true;
+}
+
+static bool embed_result_error(pass_opt_t* opt, ast_t* target, ast_t* ast,
+  const char* why)
+{
+  ast_error(opt->check.errors, target,
+    "an embedded field must be assigned using a constructor");
+  ast_error_continue(opt->check.errors, ast, "%s", why);
+  return false;
 }
 
 static bool mark_embed_constructor_results(pass_opt_t* opt, ast_t* target,
@@ -399,15 +426,29 @@ static bool mark_embed_constructor_results(pass_opt_t* opt, ast_t* target,
       ast_t* body = ast_childidx(ast, is_while ? 1 : 0);
       ast_t* cond = ast_childidx(ast, is_while ? 0 : 1);
       ast_t* else_expr = ast_childidx(ast, 2);
-      return mark_embed_constructor_results(opt, target, body) &&
-        mark_embed_constructor_results(opt, target, else_expr) &&
-        mark_embed_break_results(opt, target, body) &&
-        mark_embed_break_results(opt, target, cond);
+
+      // A body that ends with a value can run more than once, and each run
+      // would construct the field in place again. Only break values and the
+      // else clause can construct it.
+      if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY) &&
+        lvalue_contains_embed(target))
+        return embed_result_error(opt, target, unwrap_sequence_result(body),
+          "a loop body can run more than once, so it can't construct an "
+          "embedded field");
+
+      return mark_embed_constructor_results(opt, target, else_expr) &&
+        mark_embed_break_results(opt, target, body, false) &&
+        mark_embed_break_results(opt, target, cond, false);
     }
     case TK_TRY:
     case TK_TRY_NO_CHECK:
-      return mark_embed_constructor_results(opt, target, ast_child(ast)) &&
-        mark_embed_constructor_results(opt, target, ast_childidx(ast, 1));
+      // A try body can construct the field in place and then raise an error,
+      // and the else clause would construct it again. Pony rejects every try
+      // form here, including one whose body can't raise.
+      if(lvalue_contains_embed(target))
+        return embed_result_error(opt, target, ast,
+          "a try expression can't construct an embedded field");
+      return true;
 
     case TK_DISPOSING_BLOCK:
       return mark_embed_constructor_results(opt, target, ast_child(ast));
@@ -437,12 +478,9 @@ static bool mark_embed_constructor_results(pass_opt_t* opt, ast_t* target,
   if(!lvalue_contains_embed(target))
     return true;
 
-  ast_error(opt->check.errors, target,
-    "an embedded field must be assigned using a constructor");
-  ast_error_continue(opt->check.errors, ast, tuple_target ?
+  return embed_result_error(opt, target, ast, tuple_target ?
     "the assigned expression isn't a tuple literal" :
     "the assigned expression is here");
-  return false;
 }
 
 void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,

@@ -970,6 +970,236 @@ TEST_F(BadPonyTest, EmbedNestedTuple)
   TEST_ERRORS_1(src, "an embedded field must be assigned using a constructor");
 }
 
+// An embedded field is constructed in place, so it can't be constructed by a
+// loop body, which can run more than once, or a try expression, whose body
+// can construct it and then raise an error. See ponylang/ponyc#7386.
+
+static const char* const embed_item_src =
+  "class Item\n"
+  "  new create() => None\n"
+  "class PartialItem\n"
+  "  new create(saved: Array[PartialItem box], fail: Bool) ? =>\n"
+  "    saved.push(this)\n"
+  "    if fail then error end\n";
+
+TEST_F(BadPonyTest, EmbedFromWhileBody)
+{
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create() =>\n"
+    "    var i: U64 = 0\n"
+    "    item = while i < 2 do\n"
+    "      i = i + 1\n"
+    "      Item\n"
+    "    else\n"
+    "      Item\n"
+    "    end";
+
+  const char* errs[] = {
+    "an embedded field must be assigned using a constructor", NULL};
+  const char* frame0[] = {
+    "a loop body can run more than once, so it can't construct an embedded "
+    "field", NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(BadPonyTest, EmbedFromRepeatBody)
+{
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create() =>\n"
+    "    var i: U64 = 0\n"
+    "    item = repeat\n"
+    "      i = i + 1\n"
+    "      Item\n"
+    "    until i >= 2 else\n"
+    "      Item\n"
+    "    end";
+
+  const char* errs[] = {
+    "an embedded field must be assigned using a constructor", NULL};
+  const char* frame0[] = {
+    "a loop body can run more than once, so it can't construct an embedded "
+    "field", NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(BadPonyTest, EmbedFromForBody)
+{
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create(a: Array[U8] box) =>\n"
+    "    item = for x in a.values() do\n"
+    "      Item\n"
+    "    else\n"
+    "      Item\n"
+    "    end";
+
+  const char* errs[] = {
+    "an embedded field must be assigned using a constructor", NULL};
+  const char* frame0[] = {
+    "a loop body can run more than once, so it can't construct an embedded "
+    "field", NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(BadPonyTest, EmbedFromTry)
+{
+  // The try body constructs item in place, stores it and raises, and the
+  // else clause constructs item again.
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: PartialItem\n"
+    "  new create(saved: Array[PartialItem box]) ? =>\n"
+    "    item = try\n"
+    "      PartialItem(saved, true)?\n"
+    "    else\n"
+    "      PartialItem(saved, false)?\n"
+    "    end";
+
+  const char* errs[] = {
+    "an embedded field must be assigned using a constructor", NULL};
+  const char* frame0[] = {
+    "a try expression can't construct an embedded field", NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(BadPonyTest, EmbedFromBreakInTry)
+{
+  // The break value constructs item in place, stores it and raises inside
+  // the try, and the next break constructs item again.
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: PartialItem\n"
+    "  new create(saved: Array[PartialItem box]) ? =>\n"
+    "    item = while true do\n"
+    "      try break PartialItem(saved, true)? end\n"
+    "      break PartialItem(saved, false)?\n"
+    "    else\n"
+    "      PartialItem(saved, false)?\n"
+    "    end";
+
+  const char* errs[] = {
+    "an embedded field must be assigned using a constructor", NULL};
+  const char* frame0[] = {
+    "a break value inside a try can't construct an embedded field", NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(BadPonyTest, EmbedFromNestedLoopElseInTry)
+{
+  // The inner loop's else clause breaks the outer loop from inside the try.
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create(a: Bool, b: Bool) =>\n"
+    "    item = while a do\n"
+    "      try (while b do None else break Item end) end\n"
+    "      continue\n"
+    "    else\n"
+    "      Item\n"
+    "    end";
+
+  const char* errs[] = {
+    "an embedded field must be assigned using a constructor", NULL};
+  const char* frame0[] = {
+    "a break value inside a try can't construct an embedded field", NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(BadPonyTest, EmbedFromForBreak)
+{
+  // The for desugar's own try wraps only next(), not the body.
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create(a: Array[U8] box) =>\n"
+    "    item = for x in a.values() do\n"
+    "      break Item\n"
+    "    else\n"
+    "      Item\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => Holder(Array[U8])";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(BadPonyTest, EmbedInTupleFromWhileBody)
+{
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  let n: U64\n"
+    "  new create(c: Bool) =>\n"
+    "    (item, n) = while c do\n"
+    "      (Item, 0)\n"
+    "    else\n"
+    "      (Item, 1)\n"
+    "    end";
+
+  const char* errs[] = {
+    "an embedded field must be assigned using a constructor", NULL};
+  const char* frame0[] = {
+    "a loop body can run more than once, so it can't construct an embedded "
+    "field", NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src.c_str(), "expr", errs, frames));
+}
+
+TEST_F(BadPonyTest, EmbedFromLoopBodyEndingInContinue)
+{
+  // A body that ends in continue produces no value.
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create(c: Bool) =>\n"
+    "    item = while c do\n"
+    "      if c then break Item end\n"
+    "      continue\n"
+    "    else\n"
+    "      Item\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => Holder(true)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(BadPonyTest, EmbedFromLoopBreakAndElse)
+{
+  // A break value and the else clause each run at most once.
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create(c: Bool) =>\n"
+    "    item = while c do\n"
+    "      break Item\n"
+    "    else\n"
+    "      Item\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => Holder(true)";
+
+  TEST_COMPILE(src.c_str());
+}
+
 TEST_F(BadPonyTest, CircularTypeInfer)
 {
   // From issue #1334

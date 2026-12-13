@@ -11,13 +11,9 @@ class \nodoc\ _Arrays
     var remaining: U32 = if run_while then 2 else 0 end
     from_while = while remaining > 0 do
       remaining = remaining - 1
-      let value =
-        if use_break then
-          break [as U32: seed]
-        else
-          seed + remaining + 1
-        end
-      [as U32: value]
+      if use_break then break [as U32: seed] end
+      if remaining == 0 then break [as U32: seed + 1] end
+      continue
     else
       Array[U32].init(seed + 2, 1)
     end
@@ -25,7 +21,7 @@ class \nodoc\ _Arrays
     from_repeat = repeat
       if use_break then break [as U32: seed + 3] end
       if run_while then continue end
-      [as U32: seed + 5]
+      break [as U32: seed + 5]
     until true else
       [as U32: seed + 4]
     end
@@ -45,7 +41,7 @@ class \nodoc\ _NestedLoops
       else
         break (if seed == 0 then break [as U32: 1] else [as U32: seed] end)
       end
-      [as U32: seed + 2]
+      break [as U32: seed + 2]
     else
       []
     end
