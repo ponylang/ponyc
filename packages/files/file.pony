@@ -221,7 +221,16 @@ class File
     """
     Internal constructor from a file descriptor and a path.
     """
-    if not from.caps(FileRead) or (fd == -1) then
+    if fd == -1 then error end
+
+    // `_final` doesn't run after this constructor raises an error, so each
+    // error below closes `fd`.
+    if not from.caps(FileRead) then
+      ifdef windows then
+        @_close(fd)
+      else
+        @close(fd)
+      end
       error
     end
 
@@ -229,7 +238,16 @@ class File
     writeable = from.caps(FileWrite)
     _fd = fd
 
-    _FileDes.set_rights(_fd, path, writeable)?
+    try
+      _FileDes.set_rights(_fd, path, writeable)?
+    else
+      ifdef windows then
+        @_close(_fd)
+      else
+        @close(_fd)
+      end
+      error
+    end
 
   fun _os_descriptor(): I32 =>
     """

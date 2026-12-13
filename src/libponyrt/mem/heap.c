@@ -358,6 +358,34 @@ PONY_API void ponyint_gc_final_ready(pony_ctx_t* ctx, void* p)
   }
 }
 
+// Stops the runtime from running p's finaliser. After a partial class
+// constructor raises an error, _final must not run on the object or its embed
+// fields, even when the constructor set every field.
+PONY_API void ponyint_gc_final_cancel(pony_ctx_t* ctx, void* p)
+{
+  pony_actor_t* owner = NULL;
+  chunk_t* chunk = ponyint_pagemap_get(p, &owner);
+  if(chunk == NULL || owner != ctx->current)
+    return;
+
+  uintptr_t tagged = load_tagged(chunk);
+
+  if(tagged_is_small(tagged))
+  {
+    if(p == EXTERNAL_PTR(p, tagged_sizeclass(tagged)))
+    {
+      uint32_t slot = FIND_SLOT(p, tagged_m(tagged));
+      chunk->small.finalisers &= ~slot;
+      // Without its finaliser bit, a set traceable bit would mark a shared
+      // start.
+      chunk->small.traceable &= ~slot;
+    }
+  } else if(p == tagged_m(tagged)) {
+    clear_large_chunk_finaliser(chunk);
+    chunk->large.traceable = false;
+  }
+}
+
 PONY_EXTERN_C_END
 
 static size_t small_chunk_used(chunk_t* chunk, size_t size)
