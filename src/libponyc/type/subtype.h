@@ -17,6 +17,15 @@ bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
 
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
+/**
+ * Whether sub is a subtype of super. Sets *guard_stopped to true when the
+ * result is false and the recursion-divergence guard (ponylang/ponyc#1216)
+ * stopped some part of the check, and to false otherwise. When it is true,
+ * sub can still be a subtype of super.
+ */
+bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
+  pass_opt_t* opt);
+
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 

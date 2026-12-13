@@ -153,6 +153,12 @@ typedef struct reach_t
   // REACH_TYPE_DEPTH_LIMIT or REACH_TYPE_SIZE_LIMIT. Per-run and transient: a
   // run that sets it fails the build.
   bool limit_exceeded;
+
+  // The pairs of a concrete type and an abstract type whose subtype check
+  // the recursion-divergence guard stopped. reach_finish tries them again.
+  struct reach_stopped_pair_t* stopped;
+  size_t stopped_count;
+  size_t stopped_size;
 } reach_t;
 
 /// Allocate a new set of reachable types.
@@ -205,11 +211,17 @@ bool reach_method_is_partial(reach_method_t* m);
  * exceeded the maximum type depth or size.
  *
  * The reach() worklist cannot signal failure through its void return, so the
- * codegen drivers must call this after reach() and fail the build when it
- * returns true. They must do so before the painting/codegen stages, which
+ * codegen drivers must call this after reach_finish() and fail the build when
+ * it returns true. They must do so before the painting/codegen stages, which
  * would touch the partially-built (stub) types reach left behind.
  */
 bool reach_limit_exceeded(reach_t* r);
+
+/** Adds the subtype relations that reach() could not prove directly, and
+ * reaches the methods they need. Call it once, after the last call to reach()
+ * and before reach_limit_exceeded() and painting.
+ */
+void reach_finish(reach_t* r, pass_opt_t* opt);
 
 void reach_dump(reach_t* r);
 

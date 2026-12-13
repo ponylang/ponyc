@@ -14,7 +14,324 @@
 
 
 class ReachTest : public PassTest
-{};
+{
+protected:
+  // Whether reach records an instantiation of the class `name` as a subtype
+  // of the type of the local `local`, in both directions.
+  void expect_class_subtype(const char* local, const char* name)
+  {
+    ast_t* local_type = type_of(local);
+    ASSERT_NE(local_type, (void*)NULL);
+
+    reach_type_t* t = reach_type(compile->reach, local_type, &opt);
+    ASSERT_NE(t, (void*)NULL);
+
+    size_t i = HASHMAP_BEGIN;
+    reach_type_t* sub;
+
+    while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+    {
+      if((ast_id(sub->ast) == TK_NOMINAL) &&
+        (ast_name(ast_childidx(sub->ast, 1)) == stringtab(opt.strtab, name)))
+      {
+        size_t index = HASHMAP_UNKNOWN;
+        ASSERT_NE(reach_type_cache_get(&sub->subtypes, t, &index),
+          (void*)NULL);
+        return;
+      }
+    }
+
+    FAIL() << name << " is not a reached subtype of " << local;
+  }
+};
+
+// The direct check Q[P1] <: I stops at the recursion-divergence guard,
+// because Q.f's result wraps its type argument in another W at each level. A
+// Q[P1] value flows to I through A, so reach must still record Q as a subtype
+// of I.
+static const char* const growing_through_trait_src =
+  "primitive P1\n"
+  "class W[X]\n"
+
+  "interface I\n"
+  "  fun f(): I\n"
+  "  fun o(): U32\n"
+
+  "trait A\n"
+  "  fun f(): A\n"
+  "  fun o(): U32\n"
+
+  "class Q[X] is A\n"
+  "  let _n: U32\n"
+  "  new create(n: U32) => _n = n\n"
+  "  fun f(): Q[W[X]] => Q[W[X]](_n + 1)\n"
+  "  fun o(): U32 => _n\n"
+
+  "actor Main\n"
+  "  new create(env: Env) =>\n"
+  "    let a: A = Q[P1](1)\n"
+  "    let i: I = a\n"
+  "    i.o()\n";
+
+TEST_F(ReachTest, SubtypeThroughTraitPastDivergenceGuard)
+{
+  set_builtin(nullptr);
+  TEST_COMPILE(growing_through_trait_src, "reach");
+  DO(expect_class_subtype("i", "Q"));
+}
+
+TEST_F(ReachTest, SubtypeThroughInterfacePastDivergenceGuard)
+{
+  // Q[P1, P2, P3] <: J and J <: I[R1, R2] each close within the guard's
+  // limit, but the direct check rotates through six pairs of type arguments.
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "primitive R1\n"
+    "primitive R2\n"
+
+    "interface J\n"
+    "  fun f(): J\n"
+    "  fun o(): U32\n"
+
+    "interface I[X, Y]\n"
+    "  fun f(): I[Y, X]\n"
+    "  fun o(): U32\n"
+
+    "class Q[A, B, C]\n"
+    "  let _n: U32\n"
+    "  new create(n: U32) => _n = n\n"
+    "  fun f(): Q[B, C, A] => Q[B, C, A](_n + 1)\n"
+    "  fun o(): U32 => _n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let j: J = Q[P1, P2, P3](1)\n"
+    "    let i: I[R1, R2] = j\n"
+    "    i.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+  DO(expect_class_subtype("i", "Q"));
+}
+
+TEST_F(ReachTest, SubtypeThroughIntersectionPastDivergenceGuard)
+{
+  // Neither A nor B is a subtype of I on its own; (A & B) is.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+
+    "trait A\n"
+    "  fun f(): (A & B)\n"
+
+    "trait B\n"
+    "  fun o(): U32\n"
+
+    "class Q[X] is (A & B)\n"
+    "  let _n: U32\n"
+    "  new create(n: U32) => _n = n\n"
+    "  fun f(): Q[W[X]] => Q[W[X]](_n + 1)\n"
+    "  fun o(): U32 => _n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: (A & B) = Q[P1](1)\n"
+    "    let i: I = ab\n"
+    "    i.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+  DO(expect_class_subtype("i", "Q"));
+}
+
+static const char* const growing_types_src =
+  "primitive P1\n"
+  "class W[X]\n"
+
+  "interface I\n"
+  "  fun f(): I\n"
+  "  fun o(): U32\n"
+
+  "trait A\n"
+  "  fun f(): A\n"
+  "  fun o(): U32\n"
+  "  fun as_i(): I box => this\n"
+
+  "class Q[X] is A\n"
+  "  let _n: U32\n"
+  "  new create(n: U32) => _n = n\n"
+  "  fun f(): Q[W[X]] => Q[W[X]](_n + 1)\n"
+  "  fun o(): U32 => _n\n";
+
+TEST_F(ReachTest, SubtypeThroughConstraintPastDivergenceGuard)
+{
+  // The program never reaches A: the value passes to I through T's
+  // constraint.
+  std::string src = std::string(growing_types_src) +
+    "primitive G\n"
+    "  fun g[T: A](t: T): I => t\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I = G.g[Q[P1]](Q[P1](1))\n"
+    "    i.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src.c_str(), "reach");
+  DO(expect_class_subtype("i", "Q"));
+}
+
+TEST_F(ReachTest, SubtypeThroughTraitDefaultMethodPastDivergenceGuard)
+{
+  // A's as_i is checked in A, so the value passes to I through A, which the
+  // program never reaches.
+  std::string src = std::string(growing_types_src) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i = Q[P1](1).as_i()\n"
+    "    i.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src.c_str(), "reach");
+  DO(expect_class_subtype("i", "Q"));
+}
+
+TEST_F(ReachTest, SubtypeThroughIntersectionConstraintPastDivergenceGuard)
+{
+  // Neither A nor B is a subtype of I on its own, and the program reaches
+  // neither.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+
+    "trait A\n"
+    "  fun f(): (A & B)\n"
+
+    "trait B\n"
+    "  fun o(): U32\n"
+
+    "class Q[X] is (A & B)\n"
+    "  let _n: U32\n"
+    "  new create(n: U32) => _n = n\n"
+    "  fun f(): Q[W[X]] => Q[W[X]](_n + 1)\n"
+    "  fun o(): U32 => _n\n"
+
+    "primitive G\n"
+    "  fun g[T: (A & B)](t: T): I => t\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I = G.g[Q[P1]](Q[P1](1))\n"
+    "    i.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+  DO(expect_class_subtype("i", "Q"));
+}
+
+TEST_F(ReachTest, SubtypeThroughTransitiveGenericProvidesPastDivergenceGuard)
+{
+  // Q[P1] lists A2[P1], whose own check against I also stops at the guard,
+  // and A2 lists A, which the program reaches only through T's constraint.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+
+    "trait A2[X] is A\n"
+    "  fun f(): A2[W[X]]\n"
+
+    "class Q[X] is A2[X]\n"
+    "  let _n: U32\n"
+    "  new create(n: U32) => _n = n\n"
+    "  fun f(): Q[W[X]] => Q[W[X]](_n + 1)\n"
+    "  fun o(): U32 => _n\n"
+
+    "primitive G\n"
+    "  fun g[T: A](t: T): I => t\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I = G.g[Q[P1]](Q[P1](1))\n"
+    "    i.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+  DO(expect_class_subtype("i", "Q"));
+}
+
+TEST_F(ReachTest, SubtypePastDivergenceGuardFoundInALaterRound)
+{
+  // Q.o is reached only once Q is a subtype of I. Its body reaches R[P1],
+  // whose own check against I stops at the guard, so a second round must
+  // resolve it.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+
+    "class R[X] is A\n"
+    "  let _n: U32\n"
+    "  new create(n: U32) => _n = n\n"
+    "  fun f(): R[W[X]] => R[W[X]](_n + 1)\n"
+    "  fun o(): U32 => _n\n"
+
+    "class Q[X] is A\n"
+    "  let _n: U32\n"
+    "  new create(n: U32) => _n = n\n"
+    "  fun f(): Q[W[X]] => Q[W[X]](_n + 1)\n"
+    "  fun o(): U32 =>\n"
+    "    let a: A = R[P1](_n)\n"
+    "    let i2: I = a\n"
+    "    i2.o()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A = Q[P1](1)\n"
+    "    let i: I = a\n"
+    "    i.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+  DO(expect_class_subtype("i", "Q"));
+  DO(expect_class_subtype("i", "R"));
+}
+
+TEST_F(ReachTest, SubtypeThroughTraitCallingGrowingMethodHitsDepthLimit)
+{
+  // Once Q[P1] is a subtype of I, reaching I.f on it needs Q[W[P1]].f, then
+  // Q[W[W[P1]]].f, without end. The depth error is the intended result for
+  // that unbounded instantiation.
+  std::string src = std::string(growing_through_trait_src) + "    i.f()\n";
+
+  set_builtin(nullptr);
+  const char* errs[] = {"type instantiation depth", NULL};
+  DO(test_expected_errors(src.c_str(), "reach", errs));
+}
 
 
 TEST_F(ReachTest, IsectHasSubtypes)

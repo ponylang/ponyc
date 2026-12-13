@@ -4239,6 +4239,19 @@ bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   return is_x_sub_x(sub, super, CHECK_CAP_SUB, errorf, opt);
 }
 
+bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
+  pass_opt_t* opt)
+{
+  // Only the guard sets the poisoned flag, and is_x_sub_x passes it up to
+  // its caller.
+  bool saved = subtype_cache_subtree_poisoned_get();
+  subtype_cache_subtree_poisoned_set(false);
+  bool ok = is_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
+  *guard_stopped = !ok && subtype_cache_subtree_poisoned_get();
+  subtype_cache_subtree_poisoned_set(saved);
+  return ok;
+}
+
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
   bool saved = dontcare_exact;
