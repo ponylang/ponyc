@@ -21,6 +21,30 @@ class Accumulator
   fun \noalloc\ ref add(x: U64) =>
     total = total + x
 
+trait Notified
+  fun \noalloc\ notify()
+
+// A behaviour can implement a \noalloc\ function, and a call through the trait
+// from a method that isn't \noalloc\ links.
+actor Worker is Notified
+  be \noalloc\ notify() =>
+    None
+
+  be run() =>
+    _notify(this)
+
+  fun _notify(n: Notified box) =>
+    n.notify()
+
+trait tag Sink
+  be \noalloc\ put(s: String val)
+
+// Sink's and Receiver's parameter types trace differently, so a call through
+// Sink reaches a forwarding wrapper for Receiver's put.
+actor Receiver is Sink
+  be \noalloc\ put(s: String tag) =>
+    None
+
 actor Main
   var _count: U64 = 0
 
@@ -39,6 +63,9 @@ actor Main
     env.out.print(_store(slot, slot.p).string())
     env.out.print((_addr(slot.p) == slot.p.usize()).string())
     bump(n)
+    Worker.run()
+    let sink: Sink = Receiver
+    sink.put("x")
 
   be \noalloc\ bump(n: U64) =>
     _count = n
