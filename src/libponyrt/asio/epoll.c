@@ -31,6 +31,7 @@
 #define SIGNAL_ERR_SUBSCRIBER_LIMIT 1
 #define SIGNAL_ERR_REFUSED 2
 
+#define ASIO_CANCEL_TIMER 8
 #define ASIO_CANCEL_SIGNAL 10
 
 // Signal registration protocol — the same shape lives in epoll.c, kqueue.c,
@@ -177,6 +178,22 @@ static void handle_queue(asio_backend_t* b)
     switch(msg->flags)
     {
       case ASIO_DISPOSABLE:
+        pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
+        break;
+
+      case ASIO_CANCEL_TIMER:
+        // EPOLL_CTL_DEL doesn't remove an event from a batch epoll_wait already
+        // returned, and the dispatch loop reads each timer's fd in its batch.
+        // If the fd closed earlier, a new file could get its number and the
+        // loop would read from that file. handle_queue runs after the batch,
+        // and later batches can't hold an fd removed from the epoll set.
+        // Clear ev->fd before the send: the owner frees ev on ASIO_DISPOSABLE.
+        if(ev->fd != -1)
+        {
+          close(ev->fd);
+          ev->fd = -1;
+        }
+
         pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
         break;
 
@@ -848,17 +865,10 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
   // and ENOENT/EBADF is expected (FD already closed or never registered).
   epoll_ctl(b->epfd, EPOLL_CTL_DEL, ev->fd, NULL);
 
-  if(ev->flags & ASIO_TIMER)
-  {
-    if(ev->fd != -1)
-    {
-      close(ev->fd);
-      ev->fd = -1;
-    }
-  }
-
+  // The ASIO thread closes a timer's fd (see ASIO_CANCEL_TIMER).
+  bool timer = (ev->flags & ASIO_TIMER) != 0;
   ev->flags = ASIO_DISPOSABLE;
-  send_request(ev, ASIO_DISPOSABLE);
+  send_request(ev, timer ? ASIO_CANCEL_TIMER : ASIO_DISPOSABLE);
 }
 
 #endif

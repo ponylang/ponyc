@@ -1,0 +1,3 @@
+## Fix a timer cancel that could read from an unrelated file on Linux
+
+On Linux, when a program stopped a timer at the moment it expired, the runtime could read up to 8 bytes from whatever file had just taken the timer's file descriptor number. Timers stop when you dispose of a `Timers` or cancel its last timer, and when a `TCPConnection` finishes connecting or closes. The file read from could be another timer, which then stopped firing; a signal, whose delivery was lost; a socket, pipe or file, which lost up to 8 bytes of its data; or a pipe or socket in blocking mode with no data waiting, which stopped every timer, network connection and other asynchronous I/O event in the program. Stopping a timer no longer reads from other files.
