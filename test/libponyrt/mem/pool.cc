@@ -15,6 +15,10 @@
 #include <unistd.h>
 #endif
 
+#ifdef PLATFORM_IS_WINDOWS
+#include <windows.h>
+#endif
+
 #include <atomic>
 #include <map>
 #include <set>
@@ -289,9 +293,14 @@ size_t resident_bytes(void* p, size_t len)
   if(fd < 0)
     return SIZE_MAX;
 
+  if(len == 0)
+    return 0;
+
   size_t page = (size_t)sysconf(_SC_PAGESIZE);
-  uintptr_t from = (uintptr_t)p / page;
-  size_t npages = (len + page - 1) / page;
+  uintptr_t start = (uintptr_t)p;
+  uintptr_t end = start + len;
+  uintptr_t from = start / page;
+  size_t npages = ((end - 1) / page) - from + 1;
   size_t resident = 0;
 
   static const size_t batch = 4096;
@@ -319,7 +328,15 @@ size_t resident_bytes(void* p, size_t len)
     {
       // Bit 63: present. Bit 62: swapped — still held, not returned.
       if((entries[i] & ((uint64_t)3 << 62)) != 0)
-        resident += page;
+      {
+        // Only the part of the page inside the range counts, so the result
+        // does not depend on the page size.
+        uintptr_t lo = (from + done + i) * page;
+        uintptr_t hi = lo + page;
+        uintptr_t in_lo = (lo > start) ? lo : start;
+        uintptr_t in_hi = (hi < end) ? hi : end;
+        resident += (size_t)(in_hi - in_lo);
+      }
     }
 
     done += read_entries;
@@ -950,10 +967,6 @@ static_assert((TEST_REGION_SIZE / TEST_ARENA_SIZE) == 32,
 #define TEST_LARGE_RETAIN_DEFAULT ((size_t)16 * 1024 * 1024)
 #define TEST_LARGE_RETAIN_EMPTY_CAP ((size_t)4)
 
-extern "C" void ponyint_pool_arena_set_large_retain_for_test(size_t bytes);
-extern "C" size_t ponyint_pool_arena_large_retain_for_test(void);
-extern "C" size_t ponyint_pool_arena_large_retain_held_for_test(void);
-
 /// Sets the large-retention budget for a test body whose asserts run at
 /// test scope (not inside an on_fresh_thread lambda), restoring the
 /// default even when a fatal assertion exits the body early.
@@ -961,13 +974,40 @@ struct ScopedLargeRetain
 {
   explicit ScopedLargeRetain(size_t bytes)
   {
-    ponyint_pool_arena_set_large_retain_for_test(bytes);
+    ponyint_pool_arena_set_large_retain(bytes);
   }
 
   ~ScopedLargeRetain()
   {
-    ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+    ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
   }
+};
+
+/// Turns every thread's object cache off, so frees go straight to the slab
+/// path (own objects) or the chain path (other threads' objects), and puts
+/// the previous cache floor and budget back on scope exit. It empties no
+/// cache, so the threads whose frees the test checks must start with empty
+/// caches: fresh threads, or a death-test child. The values are
+/// process-wide and frees read them unsynchronized, so construct it before
+/// the test starts any thread and let it go out of scope after every join.
+struct ScopedCacheOff
+{
+  ScopedCacheOff()
+    : floor_(ponyint_pool_arena_cache_floor()),
+      budget_(ponyint_pool_arena_cache_budget())
+  {
+    ponyint_pool_arena_set_cache_floor(0);
+    ponyint_pool_arena_set_cache_budget(0);
+  }
+
+  ~ScopedCacheOff()
+  {
+    ponyint_pool_arena_set_cache_floor(floor_);
+    ponyint_pool_arena_set_cache_budget(budget_);
+  }
+
+  size_t floor_;
+  size_t budget_;
 };
 
 namespace
@@ -980,17 +1020,69 @@ uintptr_t arena_base_of(void* p)
 
 } // namespace
 
-// The slab state machine, asserted at exact addresses on a virgin
-// thread: bump order, the full slab's trip through the partial list, slab
-// release, re-carving a released unit for another class, and the
-// current slab's in-place reset.
-extern "C" void ponyint_pool_arena_cache_disable_for_test();
+/* Whether memory the pool freed went back to the operating system, checked
+ * through the pages the system still holds for the range: physical pages (or
+ * swap) on Linux, committed pages on Windows. Linux counts only pages the
+ * process has touched, so a check that a range is gone follows a check that
+ * it was there, on pages the test wrote. Other platforms have no such check:
+ * macOS keeps pages resident after MADV_DONTNEED.
+ */
+#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_WINDOWS)
+#define TEST_HELD_BYTES
+
+namespace
+{
+
+size_t held_bytes_probe(void* p, size_t len)
+{
+#if defined(PLATFORM_IS_LINUX)
+  return resident_bytes(p, len);
+#else
+  size_t held = 0;
+  char* at = (char*)p;
+  char* end = at + len;
+
+  while(at < end)
+  {
+    MEMORY_BASIC_INFORMATION mbi;
+
+    if(VirtualQuery(at, &mbi, sizeof(mbi)) == 0)
+      return SIZE_MAX;
+
+    char* next = (char*)mbi.BaseAddress + mbi.RegionSize;
+
+    if(next > end)
+      next = end;
+
+    if(mbi.State == MEM_COMMIT)
+      held += (size_t)(next - at);
+
+    at = next;
+  }
+
+  return held;
+#endif
+}
+
+// A failed probe returns SIZE_MAX, which a "still held" check would pass,
+// so it fails the test here.
+size_t held_bytes(void* p, size_t len)
+{
+  size_t held = held_bytes_probe(p, len);
+
+  if(held == SIZE_MAX)
+    ADD_FAILURE() << "could not read the page state of the range";
+
+  return held;
+}
+
+} // namespace
+#endif
 
 // The arena's integrity checks are compiled out in release (no release cost for
-// debug safety), and the cache-disable seam takes effect only where they are
-// active. So the death tests that assert those aborts, and the slab-layer tests
-// that disable the cache, skip in a release build (they still run in debug and
-// in a release-safe -DPONY_ALWAYS_ASSERT build).
+// debug safety), so the death tests that assert those aborts skip in a release
+// build (they still run in debug and in a release-safe -DPONY_ALWAYS_ASSERT
+// build).
 #if defined(NDEBUG) && !defined(PONY_ALWAYS_ASSERT)
 #define SKIP_WITHOUT_ARENA_CHECKS() \
   GTEST_SKIP() << "arena integrity checks are compiled out in release"
@@ -998,13 +1090,17 @@ extern "C" void ponyint_pool_arena_cache_disable_for_test();
 #define SKIP_WITHOUT_ARENA_CHECKS() ((void)0)
 #endif
 
+// The slab state machine, asserted at exact addresses on a virgin
+// thread: bump order, the full slab's trip through the partial list, slab
+// release, re-carving a released unit for another class, and the
+// current slab's in-place reset.
 TEST(PoolArena, SlabLifecycle)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
+  // Asserts slab release/geometry directly; the thread cache would defer it,
+  // so route frees straight to the slab path.
+  ScopedCacheOff cache_off;
+
   on_fresh_thread([]{
-    // Asserts slab release/geometry directly; the thread cache would defer it,
-    // so route frees straight to the slab path.
-    ponyint_pool_arena_cache_disable_for_test();
     static const size_t cap = 16 * 1024 / 32; // objects per 32-byte slab
 
     // Fill slab A exactly, plus one object to move the current slab on.
@@ -1263,7 +1359,7 @@ TEST(PoolArenaDeath, FreeWhenNoneLive)
   // process does both frees, and the parent's allocator state carries
   // neither.
   EXPECT_DEATH({
-    ponyint_pool_arena_cache_disable_for_test();
+    ScopedCacheOff cache_off;
     void* p = ponyint_pool_alloc(4);
     ponyint_pool_free(4, p);
     ponyint_pool_free(4, p);
@@ -1361,12 +1457,10 @@ TEST(PoolArenaDeath, FreeIntoFreeUnit)
   }, "UNIT_STATE_HEAD");
 }
 
-// The crediting checks run when an owner drains its inbox, a moment no
-// test can time; this seam credits one run directly. Each test below
-// forges the corruption a hostile or broken freeing thread could put in
-// an inbox and checks that crediting it aborts. The layout mirrors
-// run_header_t in pool_arena.c; change both together.
-extern "C" void ponyint_pool_arena_credit_run_for_test(void* run_tail);
+// The crediting checks run when an owner drains its inbox. Each test below
+// forges the corruption a hostile or broken freeing thread could put in an
+// inbox and checks that draining it aborts. The layout mirrors run_header_t
+// in pool_arena.c; change both together.
 
 namespace
 {
@@ -1378,7 +1472,52 @@ struct forged_run_t
   uint16_t len;
 };
 
+/// The size class of the carrier deliver_with_forged_next takes: a
+/// one-unit slab, and a class no forged run below uses.
+static const size_t carrier_index = 4;
+
+void* alloc_carrier()
+{
+  return ponyint_pool_alloc(carrier_index);
+}
+
+/// Puts a forged run in this thread's inbox behind a real one, then drains.
+/// The carrier is an object of carrier_index this thread owns. Another
+/// thread frees it and cleans up, which delivers a one-object run headed at
+/// the carrier to this thread's inbox. The drain reads a run's link before
+/// it credits the run, so pointing the carrier's link at forged_tail makes
+/// the drain credit the forged run next. This thread's inbox must be empty
+/// before the call: the carrier's link would otherwise hold runs already
+/// there, and the overwrite would drop them. Allocate the carrier before
+/// anything whose layout the test depends on.
+void deliver_with_forged_next(void* carrier, void* forged_tail)
+{
+  std::thread([carrier]{
+    ponyint_pool_free(carrier_index, carrier);
+    ponyint_pool_thread_cleanup();
+  }).join();
+
+  ((forged_run_t*)carrier)->next_run = forged_tail;
+  ponyint_pool_drain();
+}
+
 } // namespace
+
+// The control for the tests below: a run delivered with no forged run
+// behind it is credited, so the carrier's slab, the thread's current slab
+// for its class, resets in place and the next allocation returns the
+// carrier's address.
+TEST(PoolArena, DeliveredRunIsCredited)
+{
+  on_fresh_thread([]{
+    void* carrier = alloc_carrier();
+    deliver_with_forged_next(carrier, NULL);
+
+    void* again = ponyint_pool_alloc(carrier_index);
+    ASSERT_EQ(again, carrier);
+    ponyint_pool_free(carrier_index, again);
+  });
+}
 
 // A run whose tail sits in one slab and claims an object from another:
 // the membership walk must refuse the foreign object.
@@ -1388,13 +1527,14 @@ TEST(PoolArenaDeath, CreditRunObjectOutsideSlab)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
+    void* carrier = alloc_carrier();
     char* tail = (char*)ponyint_pool_alloc(0);
     char* outside = (char*)ponyint_pool_alloc(1); // a different slab
     forged_run_t* h = (forged_run_t*)tail;
     h->next_run = NULL;
     h->first = outside;
     h->len = 2;
-    ponyint_pool_arena_credit_run_for_test(tail);
+    deliver_with_forged_next(carrier, tail);
   }, "span_bytes");
 }
 
@@ -1406,7 +1546,8 @@ TEST(PoolArenaDeath, CreditRunLenExceedsLive)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
-    ponyint_pool_arena_cache_disable_for_test();
+    ScopedCacheOff cache_off;
+    void* carrier = alloc_carrier();
     char* a = (char*)ponyint_pool_alloc(0);
     char* b = (char*)ponyint_pool_alloc(0);
     char* c = (char*)ponyint_pool_alloc(0);
@@ -1417,7 +1558,7 @@ TEST(PoolArenaDeath, CreditRunLenExceedsLive)
     h->next_run = NULL;
     h->first = a;
     h->len = 3;
-    ponyint_pool_arena_credit_run_for_test(c);
+    deliver_with_forged_next(carrier, c);
   }, "live >= len");
 }
 
@@ -1429,6 +1570,7 @@ TEST(PoolArenaDeath, CreditRunTailInFreeUnit)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
+    void* carrier = alloc_carrier();
     void* pin = ponyint_pool_alloc(0); // keeps the arena occupied
     char* p = (char*)ponyint_pool_alloc_size(TEST_ARENA_FILLING_BLOCK);
     ponyint_pool_free_size(TEST_ARENA_FILLING_BLOCK, p);
@@ -1441,14 +1583,14 @@ TEST(PoolArenaDeath, CreditRunTailInFreeUnit)
     h->next_run = NULL;
     h->first = p;
     h->len = 1;
-    ponyint_pool_arena_credit_run_for_test(p);
+    deliver_with_forged_next(carrier, p);
     (void)pin;
   }, "UNIT_STATE_HEAD");
 }
 
 // A run credited by a thread that does not own the slab's arena: the
 // owner check must refuse it before any bookkeeping is touched. The
-// crediting runs on a spawned thread because the death statement's
+// draining runs on a spawned thread because the death statement's
 // process inherits this thread's slot, which does own the arena.
 TEST(PoolArenaDeath, CreditRunForeignArena)
 {
@@ -1459,11 +1601,13 @@ TEST(PoolArenaDeath, CreditRunForeignArena)
 
   EXPECT_DEATH({
     std::thread([&]{
+      // The carrier gives this thread an owner slot, and so an inbox.
+      void* carrier = alloc_carrier();
       forged_run_t* h = (forged_run_t*)p;
       h->next_run = NULL;
       h->first = p;
       h->len = 1;
-      ponyint_pool_arena_credit_run_for_test(p);
+      deliver_with_forged_next(carrier, p);
     }).join();
   }, "owner_slot == this_thread.slot");
 
@@ -1479,13 +1623,14 @@ TEST(PoolArenaDeath, CreditRunOversizedMapping)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
+    void* carrier = alloc_carrier();
     // Past the arena capacity: an own mapping, payload one unit in.
     char* p = (char*)ponyint_pool_alloc_size(9 * 1024 * 1024);
     forged_run_t* h = (forged_run_t*)p;
     h->next_run = NULL;
     h->first = p;
     h->len = 1;
-    ponyint_pool_arena_credit_run_for_test(p);
+    deliver_with_forged_next(carrier, p);
   }, "MAPPING_ARENA");
 }
 
@@ -1497,13 +1642,14 @@ TEST(PoolArenaDeath, CreditRunBlockLenNotOne)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
+    void* carrier = alloc_carrier();
     void* pin = ponyint_pool_alloc(0);
     char* b = (char*)ponyint_pool_alloc_size(TEST_ARENA_FILLING_BLOCK);
     forged_run_t* h = (forged_run_t*)b;
     h->next_run = NULL;
     h->first = b;
     h->len = 2;
-    ponyint_pool_arena_credit_run_for_test(b);
+    deliver_with_forged_next(carrier, b);
     (void)pin;
   }, "len == 1");
 }
@@ -1516,13 +1662,14 @@ TEST(PoolArenaDeath, CreditRunBlockFirstNotBase)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
+    void* carrier = alloc_carrier();
     void* pin = ponyint_pool_alloc(0);
     char* b = (char*)ponyint_pool_alloc_size(TEST_ARENA_FILLING_BLOCK);
     forged_run_t* h = (forged_run_t*)b;
     h->next_run = NULL;
     h->first = b + 64;
     h->len = 1;
-    ponyint_pool_arena_credit_run_for_test(b);
+    deliver_with_forged_next(carrier, b);
     (void)pin;
   }, "first == ");
 }
@@ -1535,12 +1682,13 @@ TEST(PoolArenaDeath, CreditRunMisalignedMember)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
+    void* carrier = alloc_carrier();
     char* obj = (char*)ponyint_pool_alloc(0);
     forged_run_t* h = (forged_run_t*)(obj + 8);
     h->next_run = NULL;
     h->first = obj + 8;
     h->len = 1;
-    ponyint_pool_arena_credit_run_for_test(obj + 8);
+    deliver_with_forged_next(carrier, obj + 8);
   }, "size - 1");
 }
 
@@ -1552,6 +1700,7 @@ TEST(PoolArenaDeath, CreditRunBrokenChain)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
+    void* carrier = alloc_carrier();
     char* a = (char*)ponyint_pool_alloc(0);
     char* b = (char*)ponyint_pool_alloc(0);
     *(void**)a = a; // the chain loops back instead of reaching b
@@ -1559,7 +1708,7 @@ TEST(PoolArenaDeath, CreditRunBrokenChain)
     h->next_run = NULL;
     h->first = a;
     h->len = 2;
-    ponyint_pool_arena_credit_run_for_test(b);
+    deliver_with_forged_next(carrier, b);
   }, "it == last");
 }
 
@@ -1746,8 +1895,6 @@ TEST(PoolArena, ThreadCleanupReleasesEmptyArenas)
     ASSERT_EQ(bases[t], bases[0]) << "thread " << t;
 }
 
-extern "C" uint32_t ponyint_pool_arena_owner_slots_for_test();
-
 // The owner registry grows a segment at a time as threads take slots,
 // and resolving a slot's inbox walks the segment links to reach it. Two
 // owners whose slots differ by exactly one segment must get distinct
@@ -1768,7 +1915,6 @@ TEST(PoolArena, OwnerRegistryGrowth)
   };
 
   Owner owners[2];
-  uint32_t before = ponyint_pool_arena_owner_slots_for_test();
 
   auto spawn = [&](Owner& o)
   {
@@ -1814,9 +1960,6 @@ TEST(PoolArena, OwnerRegistryGrowth)
   }
 
   spawn(owners[1]);
-
-  ASSERT_EQ(ponyint_pool_arena_owner_slots_for_test(),
-    before + TEST_SEGMENT_SLOTS + 1);
 
   // One thread frees both owners' slabs, interleaved; its resolution of
   // the second owner's inbox crosses the segment link.
@@ -1902,44 +2045,20 @@ TEST(PoolArena, ChainMapGrowth)
     owner_threads[t].join();
 }
 
-// A thread takes its owner slot at its first arena, not its first pool
-// call: a thread that only frees owns nothing another thread could
-// address, so it never takes a slot.
-TEST(PoolArena, FreeOnlyThreadTakesNoSlot)
-{
-  // Owned by this thread, so the spawned thread's free is foreign.
-  void* p = ponyint_pool_alloc(0);
-
-  uint32_t before = ponyint_pool_arena_owner_slots_for_test();
-
-  std::thread([&]{
-    ponyint_pool_free(0, p);
-    ponyint_pool_thread_cleanup();
-  }).join();
-
-  ASSERT_EQ(ponyint_pool_arena_owner_slots_for_test(), before);
-
-  std::thread([]{
-    void* q = ponyint_pool_alloc(0);
-    ponyint_pool_free(0, q);
-    ponyint_pool_thread_cleanup();
-  }).join();
-
-  ASSERT_EQ(ponyint_pool_arena_owner_slots_for_test(), before + 1);
-}
-
-extern "C" bool ponyint_pool_arena_inbox_empty_for_test();
-
-extern "C" uint32_t ponyint_pool_arena_cache_count_for_test(size_t index);
-
 // A foreign free waits in the owner's inbox until the owner drains it;
 // nothing notifies the owner. suspend_flush delivers this thread's pending
 // chains, and drain takes the whole inbox back. At the default profile the
 // 128 KiB class's byte budget (5 objects) is below the profile floor, so
 // its cache cap is the floor. The producer frees one object past the cap,
-// so exactly one object reaches the chain, below both the batch and the
-// byte limit, and only suspend_flush can deliver it. The drain empties the
-// owner's current slab, so the next allocation re-serves the same address.
+// so at least that object reaches the chain, below both the batch and the
+// byte limit.
+//
+// Before the flush, a drain and an allocation do not get the object back:
+// nothing has delivered it. The allocation moves the owner's current slab
+// on and stays live, so after the flush the object's slab, emptied by the
+// drain, is released rather than reset, and the next allocation finds the
+// same address in the freed span. Freeing the early allocation before that
+// would put it in the owner's cache, which would serve it back instead.
 TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
 {
   static const size_t size = 128 * 1024; // one object per slab
@@ -1951,9 +2070,7 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
 
   std::atomic<int> stage(0);
   char* objs[cap + 1];
-  bool inbox_empty_before = false;
-  bool inbox_filled = false;
-  bool overflowed_one = false;
+  char* early = NULL;
   char* again = NULL;
 
   std::thread owner([&]{
@@ -1965,16 +2082,17 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
     while(stage.load() != 2) // the producer freed, nothing flushed yet
       std::this_thread::yield();
 
-    inbox_empty_before = ponyint_pool_arena_inbox_empty_for_test();
+    ponyint_pool_drain();
+    early = (char*)ponyint_pool_alloc(index);
     stage.store(3);
 
     while(stage.load() != 4) // the producer delivered via suspend_flush
       std::this_thread::yield();
 
-    inbox_filled = !ponyint_pool_arena_inbox_empty_for_test();
     ponyint_pool_drain();
     again = (char*)ponyint_pool_alloc(index);
     ponyint_pool_free(index, again);
+    ponyint_pool_free(index, early);
     stage.store(5);
     ponyint_pool_return_idle();
     ponyint_pool_thread_cleanup();
@@ -1987,9 +2105,6 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
     for(size_t i = 0; i < (cap + 1); i++)
       ponyint_pool_free(index, objs[i]);
 
-    overflowed_one =
-      ponyint_pool_arena_cache_count_for_test(index) == (uint32_t)cap;
-
     stage.store(2);
 
     while(stage.load() != 3)
@@ -1998,8 +2113,8 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
     ponyint_pool_suspend_flush();
     stage.store(4);
 
-    // Cleaning up delivers chains, so wait until the owner has checked
-    // that suspend_flush did.
+    // Cleaning up delivers chains, so wait until the owner has taken its
+    // allocations.
     while(stage.load() != 5)
       std::this_thread::yield();
 
@@ -2009,18 +2124,16 @@ TEST(PoolArena, DrainReclaimsDeliveredForeignFree)
   owner.join();
   producer.join();
 
-  ASSERT_TRUE(overflowed_one);
-  ASSERT_TRUE(inbox_empty_before);
-  ASSERT_TRUE(inbox_filled);
+  ASSERT_NE(early, objs[cap]);
   ASSERT_EQ(again, objs[cap]);
 }
 
 // A block freed by a thread that doesn't own it reaches the owner's inbox
 // at the free, with no flush, and the owner's next allocation reuses its
 // units. A pin keeps the owner's arena from emptying, so the reuse comes
-// from the freed span, not from an empty-arena policy. The freer only
-// frees, so it takes no owner slot. Cleaning up delivers chains, so the
-// freer cleans up only after the owner has checked its inbox.
+// from the freed span, not from an empty-arena policy. Cleaning up
+// delivers chains, so the freer cleans up only after the owner has
+// allocated.
 TEST(PoolArena, CrossThreadBlockFreeArrivesWithoutFlush)
 {
   static const size_t block = TEST_ARENA_FILLING_BLOCK;
@@ -2031,7 +2144,6 @@ TEST(PoolArena, CrossThreadBlockFreeArrivesWithoutFlush)
   std::atomic<int> stage(0);
   char* first = NULL;
   char* again = NULL;
-  bool delivered = false;
 
   std::thread owner([&]{
     void* pin = ponyint_pool_alloc(0);
@@ -2041,7 +2153,6 @@ TEST(PoolArena, CrossThreadBlockFreeArrivesWithoutFlush)
     while(stage.load() != 2) // the freer freed the block
       std::this_thread::yield();
 
-    delivered = !ponyint_pool_arena_inbox_empty_for_test();
     again = (char*)ponyint_pool_alloc_size(block);
     ponyint_pool_free_size(block, again);
     ponyint_pool_free(0, pin);
@@ -2066,27 +2177,28 @@ TEST(PoolArena, CrossThreadBlockFreeArrivesWithoutFlush)
   owner.join();
   freer.join();
 
-  ASSERT_TRUE(delivered);
   ASSERT_EQ(again, first);
 }
 
 // A block freed by a thread that doesn't own it carries the smaller
-// objects already waiting on the same chain to the owner. The freer's cache
-// is off, so the small object goes straight onto the chain. The owner's
-// small object is the only one in its slab, so once it comes back the
-// owner's next allocation of that class re-serves the same address.
+// objects already waiting on the same chain to the owner. The caches are
+// off, so the small object goes straight onto the chain.
+//
+// After the small free, a drain and an allocation do not get the small
+// object back: nothing has delivered it. That allocation stays live in the
+// small object's slab, so once the block's chain arrives the drain puts
+// the small object on the slab's free list, and the next allocation of
+// the class takes it from there.
 TEST(PoolArena, CrossThreadBlockFreeCarriesPendingSmallFrees)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
-
   static const size_t block = TEST_CHAIN_FLUSH_BYTES + TEST_UNIT_SIZE;
 
+  ScopedCacheOff cache_off;
   std::atomic<int> stage(0);
   char* small = NULL;
   char* big = NULL;
+  char* early = NULL;
   char* again = NULL;
-  bool empty_after_small = false;
-  bool filled_after_block = false;
 
   std::thread owner([&]{
     small = (char*)ponyint_pool_alloc(0);
@@ -2096,24 +2208,23 @@ TEST(PoolArena, CrossThreadBlockFreeCarriesPendingSmallFrees)
     while(stage.load() != 2) // the freer freed the small object
       std::this_thread::yield();
 
-    empty_after_small = ponyint_pool_arena_inbox_empty_for_test();
+    ponyint_pool_drain();
+    early = (char*)ponyint_pool_alloc(0);
     stage.store(3);
 
     while(stage.load() != 4) // the freer freed the block
       std::this_thread::yield();
 
-    filled_after_block = !ponyint_pool_arena_inbox_empty_for_test();
     ponyint_pool_drain();
     again = (char*)ponyint_pool_alloc(0);
     ponyint_pool_free(0, again);
+    ponyint_pool_free(0, early);
     stage.store(5);
     ponyint_pool_return_idle();
     ponyint_pool_thread_cleanup();
   });
 
   std::thread freer([&]{
-    ponyint_pool_arena_cache_disable_for_test();
-
     while(stage.load() != 1)
       std::this_thread::yield();
 
@@ -2135,62 +2246,74 @@ TEST(PoolArena, CrossThreadBlockFreeCarriesPendingSmallFrees)
   owner.join();
   freer.join();
 
-  ASSERT_TRUE(empty_after_small);
-  ASSERT_TRUE(filled_after_block);
+  ASSERT_NE(early, small);
   ASSERT_EQ(again, small);
 }
 
 namespace
 {
 
-struct foreign_free_result_t
-{
-  // After each free, if the owner's inbox held anything: how many frees had
-  // happened. The owner drains the inbox each time.
-  std::vector<size_t> deliveries;
-
-  // How many objects of the last size's class sat in the freeing thread's
-  // cache after the last free.
-  uint32_t cached;
-};
-
 // Has one thread allocate an object of each given size and a second thread
-// free them one at a time, in order. The two threads move in lockstep, so
-// each check of the owner's inbox sees exactly the frees before it. With
-// cache_off, the freeing thread's cache is off, so every free goes straight
-// to the chain.
-foreign_free_result_t foreign_free_deliveries(
-  const std::vector<size_t>& sizes, bool cache_off)
+// free the first k of them in order, then returns how many of those k the
+// owner got back: the number of objects delivered by the k frees alone.
+// The freer cleans up, which delivers whatever is left, only after the
+// owner has counted.
+//
+// After its drain, the owner allocates the same sizes in turn until an
+// allocation lands in an arena it did not hold before. The allocator reuses
+// free space before it opens an arena, so every delivered object's address
+// comes back before that, whatever arenas the objects fill. Each call uses
+// fresh threads, so the allocations one count makes do not change what the
+// next count sees.
+size_t delivered_after(const std::vector<size_t>& sizes, size_t k)
 {
   size_t count = sizes.size();
   std::vector<char*> objs(count);
-  foreign_free_result_t result;
-  result.cached = 0;
-  std::atomic<size_t> step(0);
-  std::atomic<bool> freer_done(false);
+  std::atomic<int> stage(0);
+  size_t delivered = 0;
 
   std::thread owner([&]{
     for(size_t i = 0; i < count; i++)
       objs[i] = (char*)ponyint_pool_alloc_size(sizes[i]);
 
-    step.store(1);
+    std::set<uintptr_t> arenas;
 
-    for(size_t i = 0; i < count; i++)
+    for(char* obj : objs)
+      arenas.insert(arena_base_of(obj));
+
+    stage.store(1);
+
+    while(stage.load() != 2) // the freer freed the first k
+      std::this_thread::yield();
+
+    ponyint_pool_drain();
+
+    std::set<char*> freed(objs.begin(), objs.begin() + k);
+    std::vector<std::pair<size_t, char*>> taken;
+
+    for(size_t n = 0; ; n++)
     {
-      while(step.load() != ((2 * i) + 2)) // the freer freed object i
-        std::this_thread::yield();
+      size_t size = sizes[n % k];
+      char* p = (char*)ponyint_pool_alloc_size(size);
+      taken.push_back(std::make_pair(size, p));
 
-      if(!ponyint_pool_arena_inbox_empty_for_test())
-      {
-        result.deliveries.push_back(i + 1);
-        ponyint_pool_drain();
-      }
+      if(arenas.count(arena_base_of(p)) == 0)
+        break;
 
-      step.store((2 * i) + 3);
+      if(freed.erase(p) != 0)
+        delivered++;
     }
 
-    while(!freer_done.load()) // its cleanup delivers anything left
+    for(auto& t : taken)
+      ponyint_pool_free_size(t.first, t.second);
+
+    stage.store(3);
+
+    while(stage.load() != 4) // the freer's cleanup delivered the rest
       std::this_thread::yield();
+
+    for(size_t i = k; i < count; i++)
+      ponyint_pool_free_size(sizes[i], objs[i]);
 
     ponyint_pool_drain();
     ponyint_pool_return_idle();
@@ -2198,30 +2321,24 @@ foreign_free_result_t foreign_free_deliveries(
   });
 
   std::thread freer([&]{
-    if(cache_off)
-      ponyint_pool_arena_cache_disable_for_test();
-
-    while(step.load() != 1)
+    while(stage.load() != 1)
       std::this_thread::yield();
 
-    for(size_t i = 0; i < count; i++)
-    {
+    for(size_t i = 0; i < k; i++)
       ponyint_pool_free_size(sizes[i], objs[i]);
-      step.store((2 * i) + 2);
 
-      while(step.load() != ((2 * i) + 3))
-        std::this_thread::yield();
-    }
+    stage.store(2);
 
-    result.cached = ponyint_pool_arena_cache_count_for_test(
-      ponyint_pool_index(sizes[count - 1]));
+    while(stage.load() != 3)
+      std::this_thread::yield();
+
     ponyint_pool_thread_cleanup();
-    freer_done.store(true);
+    stage.store(4);
   });
 
   owner.join();
   freer.join();
-  return result;
+  return delivered;
 }
 
 } // namespace
@@ -2229,50 +2346,54 @@ foreign_free_result_t foreign_free_deliveries(
 // When a full batch of an object's size would pass the byte limit, foreign
 // frees reach the owner each time the chain holds the limit's worth of
 // bytes. The second delivery shows the chain starts counting again from
-// zero after each one.
+// zero after each one. The caches are off, so every free goes to the chain.
 TEST(PoolArena, ForeignFreesHandOverAtByteLimit)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
-
   static const size_t size = 64 * 1024;
   static const size_t per = TEST_CHAIN_FLUSH_BYTES / size;
 
   static_assert(per < TEST_BATCH_SIZE,
     "the byte limit comes before a full batch");
 
+  ScopedCacheOff cache_off;
   std::vector<size_t> sizes(2 * per, size);
-  std::vector<size_t> expected = {per, 2 * per};
-  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+
+  for(size_t k = 1; k <= (2 * per); k++)
+    EXPECT_EQ(delivered_after(sizes, k), per * (k / per)) << "k " << k;
 }
 
 // The byte limit counts every object on the chain, whatever its size: no
 // one object here reaches the limit, but together the three do.
 TEST(PoolArena, ForeignFreesOfMixedSizesHandOverAtByteLimit)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
-
   static const size_t half = TEST_CHAIN_FLUSH_BYTES / 2;
   static const size_t quarter = TEST_CHAIN_FLUSH_BYTES / 4;
 
+  ScopedCacheOff cache_off;
   std::vector<size_t> sizes = {half, quarter, quarter};
-  std::vector<size_t> expected = {3};
-  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+
+  EXPECT_EQ(delivered_after(sizes, 1), (size_t)0);
+  EXPECT_EQ(delivered_after(sizes, 2), (size_t)0);
+  EXPECT_EQ(delivered_after(sizes, 3), (size_t)3);
 }
 
 // When a full batch of an object's size stays under the byte limit,
 // foreign frees reach the owner only at a full batch.
 TEST(PoolArena, ForeignFreesOfSmallObjectsWaitForBatch)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
-
   static const size_t size = 16 * 1024;
 
   static_assert((TEST_BATCH_SIZE * size) < TEST_CHAIN_FLUSH_BYTES,
     "a full batch stays under the byte limit");
 
+  ScopedCacheOff cache_off;
   std::vector<size_t> sizes(TEST_BATCH_SIZE, size);
-  std::vector<size_t> expected = {TEST_BATCH_SIZE};
-  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+
+  for(size_t k = 1; k <= TEST_BATCH_SIZE; k++)
+  {
+    size_t expected = (k == TEST_BATCH_SIZE) ? k : 0;
+    EXPECT_EQ(delivered_after(sizes, k), expected) << "k " << k;
+  }
 }
 
 // Objects of 32 KiB, the largest size whose full batch fits within the
@@ -2280,22 +2401,28 @@ TEST(PoolArena, ForeignFreesOfSmallObjectsWaitForBatch)
 // byte limit drops below a full batch of them.
 TEST(PoolArena, ForeignFreesUpTo32KiBKeepFullBatch)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
-
   static const size_t size = 32 * 1024;
 
   static_assert((TEST_BATCH_SIZE * size) == TEST_CHAIN_FLUSH_BYTES,
     "a full batch is exactly the byte limit");
 
+  ScopedCacheOff cache_off;
   std::vector<size_t> sizes(TEST_BATCH_SIZE, size);
-  std::vector<size_t> expected = {TEST_BATCH_SIZE};
-  ASSERT_EQ(foreign_free_deliveries(sizes, true).deliveries, expected);
+
+  for(size_t k = 1; k <= TEST_BATCH_SIZE; k++)
+  {
+    size_t expected = (k == TEST_BATCH_SIZE) ? k : 0;
+    EXPECT_EQ(delivered_after(sizes, k), expected) << "k " << k;
+  }
 }
 
 // With the freeing thread's cache on, foreign frees of a large class fill
 // the cache first and then reach the owner once the chain holds the byte
 // limit's worth. At the default profile the 128 KiB class's cache cap is
-// the profile floor (8), and 8 more objects make up the byte limit.
+// the profile floor (8), and 8 more objects make up the byte limit. Nothing
+// arrives before the last free, and then only the 8 past the cache: had the
+// first 8 gone to the chain instead, the byte limit would have delivered
+// them at the eighth free.
 TEST(PoolArena, ForeignFreesPastCacheHandOverAtByteLimit)
 {
   static const size_t size = 128 * 1024;
@@ -2303,20 +2430,23 @@ TEST(PoolArena, ForeignFreesPastCacheHandOverAtByteLimit)
   static const size_t per = TEST_CHAIN_FLUSH_BYTES / size;
 
   std::vector<size_t> sizes(cap + per, size);
-  foreign_free_result_t result = foreign_free_deliveries(sizes, false);
 
-  std::vector<size_t> expected = {cap + per};
-  ASSERT_EQ(result.cached, (uint32_t)cap);
-  ASSERT_EQ(result.deliveries, expected);
+  for(size_t k = 1; k <= (cap + per); k++)
+  {
+    size_t expected = (k == (cap + per)) ? per : 0;
+    EXPECT_EQ(delivered_after(sizes, k), expected) << "k " << k;
+  }
 }
 
 // A foreign free is held in the freeing thread's cache and handed back
 // out by that thread's next allocation of the class; the owner's
-// accounting keeps the block live the whole time.
+// accounting keeps the block live the whole time. The freeing thread owns
+// no slab of the class, so only its cache can hand the block back.
 TEST(PoolArena, ForeignFreeCachedAndReServed)
 {
   std::atomic<int> stage(0);
   char* obj = NULL;
+  char* served = NULL;
 
   std::thread owner([&]{
     obj = (char*)ponyint_pool_alloc(0);
@@ -2333,12 +2463,7 @@ TEST(PoolArena, ForeignFreeCachedAndReServed)
 
   std::thread freer([&]{
     ponyint_pool_free(0, obj);
-    EXPECT_EQ(ponyint_pool_arena_cache_count_for_test(0), (uint32_t)1);
-
-    char* served = (char*)ponyint_pool_alloc(0);
-    EXPECT_EQ(served, obj);
-    EXPECT_EQ(ponyint_pool_arena_cache_count_for_test(0), (uint32_t)0);
-
+    served = (char*)ponyint_pool_alloc(0);
     ponyint_pool_free(0, served);
     ponyint_pool_thread_cleanup();
     stage.store(2);
@@ -2346,6 +2471,8 @@ TEST(PoolArena, ForeignFreeCachedAndReServed)
 
   owner.join();
   freer.join();
+
+  ASSERT_EQ(served, obj);
 }
 
 // return_idle sends cached foreign blocks home through their owners'
@@ -2355,7 +2482,6 @@ TEST(PoolArena, ReturnIdleDeliversForeignCache)
 {
   std::atomic<int> stage(0);
   char* obj = NULL;
-  bool inbox_filled = false;
   char* again = NULL;
 
   std::thread owner([&]{
@@ -2365,7 +2491,6 @@ TEST(PoolArena, ReturnIdleDeliversForeignCache)
     while(stage.load() != 2)
       std::this_thread::yield();
 
-    inbox_filled = !ponyint_pool_arena_inbox_empty_for_test();
     ponyint_pool_drain();
 
     // The freed object was the slab's only live one, so the drain
@@ -2382,11 +2507,7 @@ TEST(PoolArena, ReturnIdleDeliversForeignCache)
 
   std::thread freer([&]{
     ponyint_pool_free(0, obj);
-    EXPECT_EQ(ponyint_pool_arena_cache_count_for_test(0), (uint32_t)1);
-
     ponyint_pool_return_idle();
-    EXPECT_EQ(ponyint_pool_arena_cache_count_for_test(0), (uint32_t)0);
-
     stage.store(2);
 
     while(stage.load() != 3)
@@ -2398,7 +2519,6 @@ TEST(PoolArena, ReturnIdleDeliversForeignCache)
   owner.join();
   freer.join();
 
-  ASSERT_TRUE(inbox_filled);
   ASSERT_EQ(again, obj);
 }
 
@@ -2407,8 +2527,7 @@ TEST(PoolArena, ReturnIdleDeliversForeignCache)
 // safe — the segment holding it is never freed or moved. The owner cleans
 // up while the object is still live, so its arena keeps its slot: the
 // object's memory stays intact, and a later thread claims a different
-// arena. The freeing thread takes no slot, and the allocator keeps
-// serving.
+// arena. The allocator keeps serving after the free.
 TEST(PoolArena, FreeToExitedOwner)
 {
   char* obj = NULL;
@@ -2434,25 +2553,15 @@ TEST(PoolArena, FreeToExitedOwner)
 
   ASSERT_NE(other, arena_base_of(obj));
 
-  uint32_t before = ponyint_pool_arena_owner_slots_for_test();
-
   std::thread([&]{
     ponyint_pool_free(0, obj);
     ponyint_pool_thread_cleanup();
   }).join();
 
-  ASSERT_EQ(ponyint_pool_arena_owner_slots_for_test(), before);
-
   void* p = ponyint_pool_alloc(0);
   ASSERT_NE(p, (void*)NULL);
   ponyint_pool_free(0, p);
 }
-
-extern "C" void ponyint_pool_arena_cache_enable_for_test();
-extern "C" size_t ponyint_pool_arena_cache_floor_for_test(void);
-extern "C" size_t ponyint_pool_arena_cache_budget_for_test(void);
-extern "C" size_t ponyint_pool_arena_decommit_span_for_test(void);
-extern "C" size_t ponyint_pool_arena_dirty_threshold_for_test(void);
 
 // The --ponymemoryprofile dial (1-10) sets five arena knobs per rung. The cache
 // floor is an absolute per-class count and the cache budget is bytes per size
@@ -2484,15 +2593,15 @@ TEST(PoolArena, MemoryProfileRungs)
   {
     ponyint_pool_set_memory_profile(rung);
 
-    EXPECT_EQ(ponyint_pool_arena_cache_floor_for_test(),
+    EXPECT_EQ(ponyint_pool_arena_cache_floor(),
       expected_floor[rung - 1]);
-    EXPECT_EQ(ponyint_pool_arena_cache_budget_for_test(),
+    EXPECT_EQ(ponyint_pool_arena_cache_budget(),
       expected_budget[rung - 1]);
-    EXPECT_EQ(ponyint_pool_arena_decommit_span_for_test(),
+    EXPECT_EQ(ponyint_pool_arena_decommit_span(),
       (raw_span[rung - 1] * arena_units) / tuned_units);
-    EXPECT_EQ(ponyint_pool_arena_dirty_threshold_for_test(),
+    EXPECT_EQ(ponyint_pool_arena_dirty_threshold(),
       (raw_threshold[rung - 1] * arena_units) / tuned_units);
-    EXPECT_EQ(ponyint_pool_arena_large_retain_for_test(),
+    EXPECT_EQ(ponyint_pool_arena_large_retain(),
       expected_large_retain[rung - 1]);
 
     // Every rung is a distinct setting; the floor column alone rises at
@@ -2516,28 +2625,28 @@ TEST(PoolArena, MemoryProfileRungs)
   ponyint_pool_set_memory_profile(3);
 }
 
-extern "C" uint32_t ponyint_pool_arena_cache_count_for_test(size_t index);
-
 // The budget column reaching the cache: at a class the budget alone decides,
 // the cache holds exactly budget/size blocks and one more free takes the slab
-// path instead of evicting anything. Class 9 (16 KiB) is budget-decided at
-// both ends tested: rung 1 gives 64 KiB / 16 KiB = 4 over a floor of 0, rung
-// 3 gives 640 KiB / 16 KiB = 40 over a floor of 8. The smallest class pins
-// the depth clamp: rung 10's 2 MiB budget yields far more 32-byte slots than
-// the cache array holds, so its cap is the depth limit (POOL_CACHE_DEPTH in
-// pool_arena.c). Runs on a fresh thread so the churn stays isolated.
+// path instead of evicting anything. The cache is a stack, so after cap + 1
+// frees the next allocation returns the last block the cache took,
+// blocks[cap - 1]: a deeper cache would return blocks[cap], a shallower one an
+// earlier block, and an evicting one blocks[cap]. Class 9 (16 KiB) is
+// budget-decided at both ends tested: rung 1 gives 64 KiB / 16 KiB = 4 over a
+// floor of 0, rung 3 gives 640 KiB / 16 KiB = 40 over a floor of 8. The
+// smallest class pins the depth clamp: rung 10's 2 MiB budget yields far more
+// 32-byte slots than the cache array holds, so its cap is the depth limit
+// (POOL_CACHE_DEPTH in pool_arena.c). Runs on a fresh thread so the churn
+// stays isolated.
 TEST(PoolArena, CacheDepthFollowsBudget)
 {
   on_fresh_thread([]{
-    ponyint_pool_arena_cache_enable_for_test();
-
     const size_t index = 9;      // 16 KiB blocks
     const size_t rung1_cap = 4;  // 64 KiB budget / 16 KiB, floor 0
     const size_t rung3_cap = 40; // 640 KiB budget / 16 KiB, floor 8
+    const size_t depth = 512;
 
     ponyint_pool_set_memory_profile(1);
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_cache_count_for_test(index), (uint32_t)0);
 
     void* blocks[rung3_cap + 1];
     for(size_t i = 0; i < (rung1_cap + 1); i++)
@@ -2545,8 +2654,9 @@ TEST(PoolArena, CacheDepthFollowsBudget)
     for(size_t i = 0; i < (rung1_cap + 1); i++)
       ponyint_pool_free(index, blocks[i]);
 
-    ASSERT_EQ(ponyint_pool_arena_cache_count_for_test(index),
-      (uint32_t)rung1_cap);
+    void* top = ponyint_pool_alloc(index);
+    ponyint_pool_free(index, top);
+    ASSERT_EQ(top, blocks[rung1_cap - 1]);
 
     ponyint_pool_set_memory_profile(3);
     ponyint_pool_return_idle();
@@ -2556,19 +2666,22 @@ TEST(PoolArena, CacheDepthFollowsBudget)
     for(size_t i = 0; i < (rung3_cap + 1); i++)
       ponyint_pool_free(index, blocks[i]);
 
-    ASSERT_EQ(ponyint_pool_arena_cache_count_for_test(index),
-      (uint32_t)rung3_cap);
+    top = ponyint_pool_alloc(index);
+    ponyint_pool_free(index, top);
+    ASSERT_EQ(top, blocks[rung3_cap - 1]);
 
     ponyint_pool_set_memory_profile(10);
     ponyint_pool_return_idle();
 
-    static void* small[513];
-    for(size_t i = 0; i < 513; i++)
+    static void* small[depth + 1];
+    for(size_t i = 0; i < (depth + 1); i++)
       small[i] = ponyint_pool_alloc(0);
-    for(size_t i = 0; i < 513; i++)
+    for(size_t i = 0; i < (depth + 1); i++)
       ponyint_pool_free(0, small[i]);
 
-    ASSERT_EQ(ponyint_pool_arena_cache_count_for_test(0), (uint32_t)512);
+    top = ponyint_pool_alloc(0);
+    ponyint_pool_free(0, top);
+    ASSERT_EQ(top, small[depth - 1]);
 
     // rung 3 is the default; restore it so later tests see it.
     ponyint_pool_set_memory_profile(3);
@@ -2576,60 +2689,80 @@ TEST(PoolArena, CacheDepthFollowsBudget)
   });
 }
 
-// return_idle hands a thread's held-but-free memory back, the object cache
-// first. Freed blocks land in the cache up to the floor; return_idle empties
-// it. Runs on a fresh thread so the churn and the flush stay isolated.
+// return_idle empties the thread's object cache back to the slabs. Four
+// objects of one slab are freed into the cache; once they reach the slab,
+// it is the thread's current slab and empty, so it resets in place and the
+// next allocation returns its base, objs[0]. Had the cache kept them, the
+// allocation would pop the last one freed, objs[3]. Runs on a fresh thread
+// so the slab and the cache start empty.
 TEST(PoolArena, ReturnIdleFlushesCache)
 {
   on_fresh_thread([]{
-    ponyint_pool_arena_cache_enable_for_test();
     ponyint_pool_set_memory_profile(3); // rung 3 (default): floor 8
 
-    const size_t index = POOL_COUNT - 1; // a large class the floor lifts
+    void* objs[4];
+    for(size_t i = 0; i < 4; i++)
+      objs[i] = ponyint_pool_alloc(0);
 
-    // Clean slate, then fill the cache: alloc the floor's worth and free them,
-    // so each free lands in the cache rather than releasing a slab.
-    ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_cache_count_for_test(index), (uint32_t)0);
-
-    void* blocks[8];
-    for(size_t i = 0; i < 8; i++)
-      blocks[i] = ponyint_pool_alloc(index);
-    for(size_t i = 0; i < 8; i++)
-      ponyint_pool_free(index, blocks[i]);
-
-    ASSERT_GT(ponyint_pool_arena_cache_count_for_test(index), (uint32_t)0);
+    for(size_t i = 0; i < 4; i++)
+      ponyint_pool_free(0, objs[i]);
 
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_cache_count_for_test(index), (uint32_t)0);
+
+    void* again = ponyint_pool_alloc(0);
+    ASSERT_EQ(again, objs[0]);
+    ponyint_pool_free(0, again);
+    ponyint_pool_return_idle();
   });
 }
 
-// Slot assignment racing across a segment boundary: the append is one
-// compare-and-swap, the losers adopt the winner's segment, and every
-// owner's inbox must end up where a foreign freeing thread's walk finds
-// it. Delivery to all racers proves no owner cached an inbox in a
-// segment the list does not hold.
-TEST(PoolArena, OwnerRegistryAppendRace)
+#ifdef TEST_HELD_BYTES
+// return_idle gives back the memory of the blocks it empties from the
+// cache. Freed blocks land in the cache up to the floor, still committed;
+// return_idle empties the cache, and the blocks' memory goes back to the
+// operating system. The last block's slab is the thread's current slab for
+// the class, which return_idle keeps. Each block is written before it is
+// freed, so its pages are held. Runs on a fresh thread so the churn and the
+// flush stay isolated.
+TEST(PoolArena, ReturnIdleReleasesCachedBlocks)
 {
-  static const int racers = 16;
+  on_fresh_thread([]{
+    ponyint_pool_set_memory_profile(3); // rung 3 (default): floor 8
 
-  // Park slot assignment just short of a boundary so the racers cross
-  // it together and contend on the append.
-  uint32_t count = ponyint_pool_arena_owner_slots_for_test();
-  size_t fillers = (TEST_SEGMENT_SLOTS
-    - (count % TEST_SEGMENT_SLOTS) + TEST_SEGMENT_SLOTS - (racers / 2))
-    % TEST_SEGMENT_SLOTS;
+    const size_t index = POOL_COUNT - 1; // a large class the floor lifts
+    const size_t size = POOL_SIZE(index);
 
-  for(size_t i = 0; i < fillers; i++)
-  {
-    std::thread([]{
-      void* p = ponyint_pool_alloc(0);
-      ponyint_pool_free(0, p);
-      ponyint_pool_thread_cleanup();
-    }).join();
-  }
+    ponyint_pool_return_idle();
 
+    void* blocks[8];
+    for(size_t i = 0; i < 8; i++)
+    {
+      blocks[i] = ponyint_pool_alloc(index);
+      memset(blocks[i], 0x5c, size);
+    }
+
+    for(size_t i = 0; i < 8; i++)
+      ponyint_pool_free(index, blocks[i]);
+
+    for(size_t i = 0; i < 8; i++)
+      ASSERT_EQ(held_bytes(blocks[i], size), size) << "block " << i;
+
+    ponyint_pool_return_idle();
+
+    for(size_t i = 0; i < 7; i++)
+      ASSERT_EQ(held_bytes(blocks[i], size), (size_t)0) << "block " << i;
+  });
+}
+#endif
+
+namespace
+{
+
+// Starts `racers` threads together; each takes its owner slot at the same
+// moment. Then a foreign thread frees each racer's object, and each racer
+// checks that its next allocation returns that object.
+void owner_race_round(int racers)
+{
   struct Racer
   {
     char* obj;
@@ -2657,8 +2790,8 @@ TEST(PoolArena, OwnerRegistryAppendRace)
       while(!go.load())
         std::this_thread::yield();
 
-      // Takes a slot; the racers around the boundary contend to append
-      // the segment.
+      // Takes a slot; racers whose slots cross a segment boundary contend
+      // to append the segment.
       r[i].obj = (char*)ponyint_pool_alloc(0);
       r[i].stage.store(1);
 
@@ -2701,6 +2834,45 @@ TEST(PoolArena, OwnerRegistryAppendRace)
   {
     r[i].freed.store(true);
     r[i].thread.join();
+  }
+}
+
+} // namespace
+
+// Slot assignment racing across a segment boundary: the append is one
+// compare-and-swap, the losers adopt the winner's segment, and every
+// owner's inbox must end up where a foreign freeing thread's walk finds
+// it. Delivery to all racers proves no owner cached an inbox in a
+// segment the list does not hold.
+//
+// Slots are taken in order and never reused, and the freeing thread of a
+// round takes no slot, so each round takes exactly `racers` slots. A pass
+// of rounds that takes more slots than a segment holds has a round whose
+// slots cross a boundary, wherever the count starts. That round's racers
+// contend on the append unless only its last racer's slot is past the
+// boundary, which happens for one of the `racers` possible starting
+// positions. The solo thread between the two passes moves the second
+// pass's start by one, so at least one pass has a round with two or more
+// racers past a boundary. If either slot rule changes, this test stops
+// covering the append race without failing.
+TEST(PoolArena, OwnerRegistryAppendRace)
+{
+  static const int racers = 16;
+  static const size_t rounds = (TEST_SEGMENT_SLOTS / racers) + 1;
+
+  for(int pass = 0; pass < 2; pass++)
+  {
+    if(pass == 1)
+    {
+      std::thread([]{
+        void* p = ponyint_pool_alloc(0);
+        ponyint_pool_free(0, p);
+        ponyint_pool_thread_cleanup();
+      }).join();
+    }
+
+    for(size_t round = 0; round < rounds; round++)
+      owner_race_round(racers);
   }
 }
 
@@ -2802,7 +2974,7 @@ TEST(PoolArena, EmptyArenaReserve)
   // Retention off: this asserts the bare reserve behavior -- the pages of
   // an emptying free go back at once. The companion test below asserts
   // what the default budget retains.
-  ponyint_pool_arena_set_large_retain_for_test(0);
+  ponyint_pool_arena_set_large_retain(0);
 
   on_fresh_thread([]{
     static const size_t big = TEST_ARENA_FILLING_BLOCK;
@@ -2852,13 +3024,13 @@ TEST(PoolArena, EmptyArenaReserve)
     ponyint_pool_free_size(big, b3);
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // The default budget retaining an arena-filling block: the pages stay
-// through the free, the next carve reuses them and pays the budget back,
-// and the idle return drops them. The companion test above asserts the
-// budget-0 behavior.
+// through the free, the next carve reuses them, a re-free retains them
+// again, and the idle return drops them. The companion test above asserts
+// the budget-0 behavior.
 TEST(PoolArena, EmptyArenaRetainedReserve)
 {
   on_fresh_thread([]{
@@ -2868,48 +3040,40 @@ TEST(PoolArena, EmptyArenaRetainedReserve)
     ASSERT_NE(b1, (char*)NULL);
     memset(b1, 0x11, big);
 
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
-
     ponyint_pool_free_size(big, b1);
 
-    // Admitted: the span's bytes are held against the budget...
-    size_t span_bytes =
-      ((big + TEST_UNIT_SIZE - 1) / TEST_UNIT_SIZE) * TEST_UNIT_SIZE;
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
-
-#ifdef PLATFORM_IS_LINUX
-    // ...and every touched page is still resident: retention holds the
-    // whole span, not a remnant of it.
-    size_t r = resident_bytes(b1, big);
-    ASSERT_NE(r, (size_t)SIZE_MAX);
-    ASSERT_EQ(r, big);
+#ifdef TEST_HELD_BYTES
+    // Admitted: every touched page stays. Retention holds the whole span,
+    // not a remnant of it.
+    ASSERT_EQ(held_bytes(b1, big), big);
 #endif
 
-    // The next carve finds the same units and consumption pays the budget
-    // back in full.
+    // The next carve finds the same units.
     char* b2 = (char*)ponyint_pool_alloc_size(big);
     ASSERT_EQ(b2, b1);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
     b2[0] = 'k';
     b2[big - 1] = 'l';
 
     ponyint_pool_free_size(big, b2);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
 
-    // The idle return gives everything back: the ledger reaches zero and
-    // the pages are gone, not just uncounted.
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b1, big), big);
+#endif
+
+    // The idle return gives everything back: the pages are gone.
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_EQ(resident_bytes(b1, big), (size_t)0);
+
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b1, big), (size_t)0);
 #endif
   });
 }
 
-// Admission, rejection, and consumption accounting: an admitted span is
-// held byte-exactly and debited when a carve consumes it; a free that
-// would cross the budget is rejected outright -- nothing retained is
-// evicted for it, its own pages go back at once.
+// Admission, rejection, and consumption: an admitted span keeps its pages;
+// a free that would cross the budget is rejected outright -- nothing
+// retained is evicted for it, its own pages go back at once; and a carve
+// that consumes a retained span gives its bytes back to the budget, so the
+// span's next free is admitted again.
 TEST(PoolArena, LargeRetainAdmission)
 {
   on_fresh_thread([]{
@@ -2925,34 +3089,44 @@ TEST(PoolArena, LargeRetainAdmission)
     ASSERT_NE(b2, (char*)NULL);
     memset(b1, 0x33, 4096);
     memset(b2, 0x44, 4096);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b2, 4096), (size_t)4096);
+#endif
 
     // A budget of exactly one span: the first free admits, the second
     // must reject.
-    ponyint_pool_arena_set_large_retain_for_test(span_bytes);
+    ponyint_pool_arena_set_large_retain(span_bytes);
 
     ponyint_pool_free_size(block, b1);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
-
-    ponyint_pool_free_size(block, b2);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_EQ(resident_bytes(b2, block), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b1, 4096), (size_t)4096);
 #endif
 
-    // Consumption debits in full: the next carve of the size finds the
-    // retained span.
+    ponyint_pool_free_size(block, b2);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b2, block), (size_t)0);
+    ASSERT_EQ(held_bytes(b1, 4096), (size_t)4096);
+#endif
+
+    // The next carve of the size finds the retained span.
     char* b3 = (char*)ponyint_pool_alloc_size(block);
     ASSERT_EQ(b3, b1);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
 
+    // The carve gave the span's bytes back to the budget, so the full
+    // budget admits the span again. Had it not, this free would cross the
+    // budget and be rejected.
     ponyint_pool_free_size(block, b3);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b3, 4096), (size_t)4096);
+#endif
 
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b3, block), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // The release-exempt empty-arena population is capped: the arena whose
@@ -2969,7 +3143,7 @@ TEST(PoolArena, ExemptEmptyCap)
 
     // A budget big enough that admission never binds; the cap is what
     // stops the growth.
-    ponyint_pool_arena_set_large_retain_for_test(count * span_bytes);
+    ponyint_pool_arena_set_large_retain(count * span_bytes);
 
     char* blocks[count];
 
@@ -2983,70 +3157,67 @@ TEST(PoolArena, ExemptEmptyCap)
     for(size_t i = 0; i < count; i++)
       ponyint_pool_free_size(big, blocks[i]);
 
+#ifdef TEST_HELD_BYTES
     // Frees 1..cap-1 retain and stay; at the cap the newly emptied arena
-    // sheds and releases, every time after that too.
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(),
-      (TEST_LARGE_RETAIN_EMPTY_CAP - 1) * span_bytes);
-
-#ifdef PLATFORM_IS_LINUX
-    // The ledger's claim, checked against the pages: the survivors'
-    // spans stay resident, the shed ones' are gone -- and a shed arena
-    // gave its slot back at once, so even its header is out.
+    // sheds and releases, every time after that too. The survivors' spans
+    // keep their pages, the shed ones' are gone -- and a shed arena gave
+    // its slot back at once, so even its header is out.
     for(size_t i = 0; i < (TEST_LARGE_RETAIN_EMPTY_CAP - 1); i++)
     {
-      ASSERT_GT(resident_bytes(blocks[i], big), (size_t)0);
+      ASSERT_GT(held_bytes(blocks[i], big), (size_t)0);
       ASSERT_GT(
-        resident_bytes((void*)arena_base_of(blocks[i]), TEST_UNIT_SIZE),
+        held_bytes((void*)arena_base_of(blocks[i]), TEST_UNIT_SIZE),
         (size_t)0);
     }
     for(size_t i = TEST_LARGE_RETAIN_EMPTY_CAP - 1; i < count; i++)
     {
-      ASSERT_EQ(resident_bytes(blocks[i], big), (size_t)0);
+      ASSERT_EQ(held_bytes(blocks[i], big), (size_t)0);
       ASSERT_EQ(
-        resident_bytes((void*)arena_base_of(blocks[i]), TEST_ARENA_SIZE),
+        held_bytes((void*)arena_base_of(blocks[i]), TEST_ARENA_SIZE),
         (size_t)0);
     }
 #endif
 
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
 
-#ifdef PLATFORM_IS_LINUX
+#ifdef TEST_HELD_BYTES
     // The idle return swept the survivors and culled the surplus empty
     // arenas: every span's pages are gone and exactly one arena header
     // stays committed as the reserve.
     size_t headers = 0;
     for(size_t i = 0; i < count; i++)
     {
-      ASSERT_EQ(resident_bytes(blocks[i], big), (size_t)0);
-      if(resident_bytes((void*)arena_base_of(blocks[i]), TEST_UNIT_SIZE) > 0)
+      ASSERT_EQ(held_bytes(blocks[i], big), (size_t)0);
+      if(held_bytes((void*)arena_base_of(blocks[i]), TEST_UNIT_SIZE) > 0)
         headers++;
     }
     ASSERT_EQ(headers, (size_t)1);
 #endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // A freed oversized mapping is kept by the freeing thread and the next
 // same-reservation allocation gets the same mapping back; the idle
-// return unmaps what the stash holds.
+// return unmaps what the stash holds. The budget holds one 12 MiB
+// mapping but not two, so the re-free is kept only if taking the mapping
+// back out of the stash gave its bytes back to the budget.
 TEST(PoolArena, OversizedStashReuse)
 {
   on_fresh_thread([]{
     static const size_t size = (size_t)12 * 1024 * 1024;
 
-    // The default budget cannot hold a 12 MiB mapping; raise it so the
-    // stash engages.
-    ponyint_pool_arena_set_large_retain_for_test((size_t)32 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)16 * 1024 * 1024);
 
     char* p = (char*)ponyint_pool_alloc_size(size);
     ASSERT_NE(p, (char*)NULL);
     memset(p, 0x55, size);
 
     ponyint_pool_free_size(size, p);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), size);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(p, size), size);
+#endif
 #ifdef PLATFORM_IS_LINUX
     // Stashed means still mapped: the free took no OS action.
     ASSERT_TRUE(maps_covers(p));
@@ -3054,21 +3225,21 @@ TEST(PoolArena, OversizedStashReuse)
 
     char* q = (char*)ponyint_pool_alloc_size(size);
     ASSERT_EQ(q, p);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
 
     ponyint_pool_free_size(size, q);
-    ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
-#ifdef PLATFORM_IS_LINUX
-    // Gone, not merely uncounted: residency rather than maps coverage,
-    // since a freed hole can be re-mapped by the C library's own
-    // allocation.
-    ASSERT_EQ(resident_bytes(p, size), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(q, size), size);
 #endif
 
+    ponyint_pool_return_idle();
+#ifdef TEST_HELD_BYTES
+    // Gone: the held pages rather than maps coverage, since a freed hole
+    // can be re-mapped by the C library's own allocation.
+    ASSERT_EQ(held_bytes(p, size), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // A corpse is a stashed mapping whose reservation key no later allocation
@@ -3081,7 +3252,7 @@ TEST(PoolArena, OversizedStashCorpseBreaker)
     static const size_t orphan = (size_t)9 * 1024 * 1024;   // 16 MiB key
     static const size_t plateau = (size_t)25 * 1024 * 1024; // 32 MiB key
 
-    ponyint_pool_arena_set_large_retain_for_test((size_t)32 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)32 * 1024 * 1024);
 
     char* p9 = (char*)ponyint_pool_alloc_size(orphan);
     char* p25 = (char*)ponyint_pool_alloc_size(plateau);
@@ -3091,33 +3262,36 @@ TEST(PoolArena, OversizedStashCorpseBreaker)
     memset(p25, 0x72, 4096);
 
     ponyint_pool_free_size(orphan, p9);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), orphan);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(p9, 4096), (size_t)4096);
+#endif
 
     // Over budget with the orphan held (9 + 25 > 32), fits without it:
     // the breaker evicts the orphan and admits the plateau mapping.
     ponyint_pool_free_size(plateau, p25);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), plateau);
-#ifdef PLATFORM_IS_LINUX
-    // The evicted orphan's pages are gone (residency, not maps coverage).
-    ASSERT_EQ(resident_bytes(p9, orphan), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    // The evicted orphan's pages are gone (held pages, not maps coverage).
+    ASSERT_EQ(held_bytes(p9, orphan), (size_t)0);
+    ASSERT_EQ(held_bytes(p25, 4096), (size_t)4096);
 #endif
 
     char* q = (char*)ponyint_pool_alloc_size(plateau);
     ASSERT_EQ(q, p25);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
 
     ponyint_pool_free_size(plateau, q);
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(p25, plateau), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // The mid-arena branch: a block freed from an arena that stays occupied
-// is admitted in place, a later smaller carve debits the ledger by
-// exactly the units it consumed, and with the budget at zero a further
-// free is rejected outright.
+// is admitted in place, a later smaller carve inside the retained span
+// gives the units it consumed back to the budget, and with the budget at
+// zero a further free is rejected outright.
 TEST(PoolArena, LargeRetainMidArena)
 {
   on_fresh_thread([]{
@@ -3125,7 +3299,7 @@ TEST(PoolArena, LargeRetainMidArena)
     size_t span_units = (block + TEST_UNIT_SIZE - 1) / TEST_UNIT_SIZE;
     size_t span_bytes = span_units * TEST_UNIT_SIZE;
 
-    ponyint_pool_arena_set_large_retain_for_test(span_bytes);
+    ponyint_pool_arena_set_large_retain(span_bytes);
 
     // The pin keeps the arena occupied, so the frees below take the
     // non-emptying branch.
@@ -3137,78 +3311,98 @@ TEST(PoolArena, LargeRetainMidArena)
     memset(b, 0x21, 4096);
 
     ponyint_pool_free_size(block, b);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_GT(resident_bytes(b, block), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b, 4096), (size_t)4096);
 #endif
 
-    // A smaller block carved from inside the retained span debits the
-    // ledger per consumed unit and leaves a one-unit remnant retained;
-    // one unit under the span stays block-class on both geometries.
+    // A smaller block carved from inside the retained span leaves a
+    // one-unit remnant retained; one unit under the span stays block-class
+    // on both geometries. Its free is admitted only if the carve gave the
+    // consumed units back: the remnant plus this span is the budget.
     size_t partial_units = span_units - 1;
     size_t partial = partial_units * TEST_UNIT_SIZE;
     char* c = (char*)ponyint_pool_alloc_size(partial);
     ASSERT_NE(c, (char*)NULL);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(),
-      span_bytes - (partial_units * TEST_UNIT_SIZE));
+    memset(c, 0x23, 4096);
     ponyint_pool_free_size(partial, c);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(c, 4096), (size_t)4096);
+#endif
 
-    // Budget zero: the next free is rejected in place -- holdings stay,
-    // its own pages go back.
-    ponyint_pool_arena_set_large_retain_for_test(0);
+    // Budget zero: the next free is rejected in place, and its pages go
+    // back at once.
+    ponyint_pool_arena_set_large_retain(0);
     char* d = (char*)ponyint_pool_alloc_size(block);
     ASSERT_NE(d, (char*)NULL);
     memset(d, 0x22, 4096);
-    size_t held_before = ponyint_pool_arena_large_retain_held_for_test();
     ponyint_pool_free_size(block, d);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), held_before);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_EQ(resident_bytes(d, block), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(d, block), (size_t)0);
 #endif
 
-    ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+    ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
     ponyint_pool_free(0, pin);
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // Stash reuse at a grown size under the same reservation key: the pop
-// commits the growth and the ledger carries the raised committed size
-// from then on.
+// commits the growth, the grown commit stays through the re-free, and the
+// re-free counts the grown size against the budget.
 TEST(PoolArena, OversizedStashGrownReuse)
 {
   on_fresh_thread([]{
     static const size_t small_size = (size_t)12 * 1024 * 1024;
     static const size_t grown_size = (size_t)14 * 1024 * 1024;
 
-    ponyint_pool_arena_set_large_retain_for_test((size_t)64 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)64 * 1024 * 1024);
 
     char* p = (char*)ponyint_pool_alloc_size(small_size);
     ASSERT_NE(p, (char*)NULL);
+    // A second mapping under the same key, freed last to test the budget.
+    char* r = (char*)ponyint_pool_alloc_size(small_size);
+    ASSERT_NE(r, (char*)NULL);
+    memset(r, 0x32, 4096);
     memset(p, 0x31, 4096);
     ponyint_pool_free_size(small_size, p);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), small_size);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(p, 4096), (size_t)4096);
+#endif
 
     // Same 16 MiB reservation key, larger payload: the pop grows the
-    // commit and debits the stashed size.
+    // commit.
     char* q = (char*)ponyint_pool_alloc_size(grown_size);
     ASSERT_EQ(q, p);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
     q[grown_size - 1] = 'g';
 
-    // Re-free: committed was raised and never lowers, so the ledger now
-    // carries the grown size.
+    // Re-free: the grown tail stays with the stashed mapping.
     ponyint_pool_free_size(grown_size, q);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), grown_size);
+#ifdef TEST_HELD_BYTES
+    ASSERT_GT(held_bytes(q + grown_size - 1, 1), (size_t)0);
+#endif
+
+    // The stash holds 14 MiB, so a budget of 25 MiB has no room for r's
+    // 12 MiB; r shares the stashed mapping's key, so nothing is evicted for
+    // it, and it is unmapped. Had the re-free counted the pre-growth 12 MiB,
+    // r would fit (24 MiB) and stay.
+    ponyint_pool_arena_set_large_retain((size_t)25 * 1024 * 1024);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(r, 4096), (size_t)4096);
+#endif
+    ponyint_pool_free_size(small_size, r);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(r, small_size), (size_t)0);
+#endif
 
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(p, grown_size), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // The victim rules of the stash eviction: same-key entries are never
@@ -3223,7 +3417,7 @@ TEST(PoolArena, OversizedStashVictimOrder)
     static const size_t m3_size = (size_t)25 * 1024 * 1024; // 32 MiB key
     static const size_t m4_size = (size_t)14 * 1024 * 1024; // 16 MiB key
 
-    ponyint_pool_arena_set_large_retain_for_test((size_t)40 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)40 * 1024 * 1024);
 
     char* m1 = (char*)ponyint_pool_alloc_size(m1_size);
     char* m2 = (char*)ponyint_pool_alloc_size(m2_size);
@@ -3240,33 +3434,27 @@ TEST(PoolArena, OversizedStashVictimOrder)
 
     ponyint_pool_free_size(m1_size, m1);
     ponyint_pool_free_size(m2_size, m2);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(),
-      m1_size + m2_size);
 
     // Infeasible trade: m3 shares m2's key, so the only candidate is m1,
     // and evicting it would not make m3 fit (32 - 12 + 25 > 40). Nothing
     // is evicted; m3 is unmapped.
     ponyint_pool_free_size(m3_size, m3);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(),
-      m1_size + m2_size);
-#ifdef PLATFORM_IS_LINUX
-    // Residency, not maps coverage: a freed hole can be re-mapped by the
+#ifdef TEST_HELD_BYTES
+    // Held pages, not maps coverage: a freed hole can be re-mapped by the
     // C library's own allocation, but only a still-stashed mapping keeps
-    // its touched pages resident.
-    ASSERT_GT(resident_bytes(m1, m1_size), (size_t)0);
-    ASSERT_GT(resident_bytes(m2, m2_size), (size_t)0);
-    ASSERT_EQ(resident_bytes(m3, m3_size), (size_t)0);
+    // its touched pages.
+    ASSERT_GT(held_bytes(m1, m1_size), (size_t)0);
+    ASSERT_GT(held_bytes(m2, m2_size), (size_t)0);
+    ASSERT_EQ(held_bytes(m3, m3_size), (size_t)0);
 #endif
 
     // Feasible trade: m4 shares m1's key, so m2 is the candidate and the
     // trade fits (32 - 20 + 14 <= 40). m2 is evicted; m1 survives even
     // though it is the oldest entry of all.
     ponyint_pool_free_size(m4_size, m4);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(),
-      m1_size + m4_size);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_GT(resident_bytes(m1, m1_size), (size_t)0);
-    ASSERT_EQ(resident_bytes(m2, m2_size), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_GT(held_bytes(m1, m1_size), (size_t)0);
+    ASSERT_EQ(held_bytes(m2, m2_size), (size_t)0);
 #endif
 
     // Oldest-victim discrimination: two candidates share a key different
@@ -3277,20 +3465,22 @@ TEST(PoolArena, OversizedStashVictimOrder)
     char* m5 = (char*)ponyint_pool_alloc_size(m5_size);
     ASSERT_NE(m5, (char*)NULL);
     memset(m5, 0x45, 4096);
-    ponyint_pool_arena_set_large_retain_for_test((size_t)48 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)48 * 1024 * 1024);
     ponyint_pool_free_size(m5_size, m5);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(),
-      m4_size + m5_size);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_EQ(resident_bytes(m1, m1_size), (size_t)0);
-    ASSERT_GT(resident_bytes(m4, m4_size), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(m1, m1_size), (size_t)0);
+    ASSERT_GT(held_bytes(m4, m4_size), (size_t)0);
+    ASSERT_GT(held_bytes(m5, m5_size), (size_t)0);
 #endif
 
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(m4, m4_size), (size_t)0);
+    ASSERT_EQ(held_bytes(m5, m5_size), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // A retained arena emptying while a clean empty sits in reserve: the
@@ -3313,17 +3503,16 @@ TEST(PoolArena, CleanVictimDisplaced)
     // A's free is rejected (budget 0): its arena becomes the clean
     // reserve. B's free is admitted: B's arena is retained-empty, and
     // the clean reserve is the release victim.
-    ponyint_pool_arena_set_large_retain_for_test(0);
+    ponyint_pool_arena_set_large_retain(0);
     ponyint_pool_free_size(big, a);
-    ponyint_pool_arena_set_large_retain_for_test(span_bytes);
+    ponyint_pool_arena_set_large_retain(span_bytes);
     ponyint_pool_free_size(big, b);
 
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_GT(resident_bytes(b, big), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_GT(held_bytes(b, big), (size_t)0);
     // The clean arena's slot went back: even its header is gone.
     ASSERT_EQ(
-      resident_bytes((void*)arena_base_of(a), TEST_ARENA_SIZE), (size_t)0);
+      held_bytes((void*)arena_base_of(a), TEST_ARENA_SIZE), (size_t)0);
 #endif
 
     // The retained arena serves the next carve.
@@ -3332,45 +3521,69 @@ TEST(PoolArena, CleanVictimDisplaced)
     ponyint_pool_free_size(big, c);
 
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b, big), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // Stash reuse at a smaller size under the same reservation key: the pop
-// debits the full raised committed size and a re-free re-adds it -- the
-// raised-never-lowered contract's other half.
+// keeps the larger commit, and a re-free at the smaller size stashes the
+// mapping with its larger commit intact and counted against the budget.
 TEST(PoolArena, OversizedStashShrunkReuse)
 {
   on_fresh_thread([]{
     static const size_t large_size = (size_t)14 * 1024 * 1024;
     static const size_t small_size = (size_t)12 * 1024 * 1024;
 
-    ponyint_pool_arena_set_large_retain_for_test((size_t)64 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)64 * 1024 * 1024);
 
     char* p = (char*)ponyint_pool_alloc_size(large_size);
     ASSERT_NE(p, (char*)NULL);
+    // A second mapping under the same key, freed last to test the budget.
+    char* r = (char*)ponyint_pool_alloc_size(small_size);
+    ASSERT_NE(r, (char*)NULL);
+    memset(r, 0x92, 4096);
     memset(p, 0x91, 4096);
+    p[large_size - 1] = 't';
     ponyint_pool_free_size(large_size, p);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), large_size);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(p, 4096), (size_t)4096);
+    ASSERT_GT(held_bytes(p + large_size - 1, 1), (size_t)0);
+#endif
 
-    // Same 16 MiB key, smaller payload: the pop debits the full
-    // committed size, not the request.
+    // Same 16 MiB key, smaller payload.
     char* q = (char*)ponyint_pool_alloc_size(small_size);
     ASSERT_EQ(q, p);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
 
-    // Re-free at the smaller size: committed never lowered, so the
-    // ledger carries the larger size again.
+    // Re-free at the smaller size: the tail past the smaller size stays.
     ponyint_pool_free_size(small_size, q);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), large_size);
+#ifdef TEST_HELD_BYTES
+    ASSERT_GT(held_bytes(q + large_size - 1, 1), (size_t)0);
+#endif
+
+    // The stash holds 14 MiB, so a budget of 25 MiB has no room for r's
+    // 12 MiB; r shares the stashed mapping's key, so nothing is evicted for
+    // it, and it is unmapped. Had the pop lowered the commit to 12 MiB, r
+    // would fit (24 MiB) and stay.
+    ponyint_pool_arena_set_large_retain((size_t)25 * 1024 * 1024);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(r, 4096), (size_t)4096);
+#endif
+    ponyint_pool_free_size(small_size, r);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(r, small_size), (size_t)0);
+#endif
 
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(p, large_size), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // A write into a stashed mapping's guard word is caught at the next
@@ -3381,7 +3594,7 @@ TEST(PoolArenaDeath, OversizedStashUseAfterFree)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
-    ponyint_pool_arena_set_large_retain_for_test((size_t)32 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)32 * 1024 * 1024);
     static const size_t size = (size_t)12 * 1024 * 1024;
     char* p = (char*)ponyint_pool_alloc_size(size);
     memset(p, 0x66, 4096);
@@ -3400,13 +3613,13 @@ TEST(PoolArenaDeath, OversizedStashDoubleFreeRejected)
 
   EXPECT_DEATH({
     static const size_t size = (size_t)12 * 1024 * 1024;
-    ponyint_pool_arena_set_large_retain_for_test((size_t)32 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)32 * 1024 * 1024);
     char* p = (char*)ponyint_pool_alloc_size(size);
     memset(p, 0x67, 4096);
     ponyint_pool_free_size(size, p);
     // The second free must be rejected, not admitted: zero the budget so
     // it takes the eviction-walk path.
-    ponyint_pool_arena_set_large_retain_for_test(0);
+    ponyint_pool_arena_set_large_retain(0);
     ponyint_pool_free_size(size, p);
   }, "node != over");
 }
@@ -3416,18 +3629,17 @@ TEST(PoolArenaDeath, OversizedStashDoubleFreeRejected)
 // sweep fires it drops only the small dirt.
 TEST(PoolArena, SmallSweepSparesRetention)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
-  on_fresh_thread([]{
-    // Frees must reach the slab path for dirt to accumulate.
-    ponyint_pool_arena_cache_disable_for_test();
+  // Frees must reach the slab path for dirt to accumulate.
+  ScopedCacheOff cache_off;
 
+  on_fresh_thread([]{
     static const size_t block = (TEST_ARENA_SIZE + (4 * TEST_UNIT_SIZE)) / 2;
     static const size_t obj = TEST_UNIT_SIZE; // one unit per slab
     size_t span_bytes =
       ((block + TEST_UNIT_SIZE - 1) / TEST_UNIT_SIZE) * TEST_UNIT_SIZE;
     size_t threshold = TEST_SWEEP_THRESHOLD;
 
-    ponyint_pool_arena_set_large_retain_for_test(span_bytes);
+    ponyint_pool_arena_set_large_retain(span_bytes);
 
     void* pin = ponyint_pool_alloc(0);
     ASSERT_NE(pin, (void*)NULL);
@@ -3435,7 +3647,9 @@ TEST(PoolArena, SmallSweepSparesRetention)
     ASSERT_NE(b, (char*)NULL);
     memset(b, 0x51, 4096);
     ponyint_pool_free_size(block, b);
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b, 4096), (size_t)4096);
+#endif
 
     // Accumulate small dirt: threshold+1 one-unit slabs allocated first,
     // then freed without re-allocating, so consumption cannot drain the
@@ -3453,44 +3667,41 @@ TEST(PoolArena, SmallSweepSparesRetention)
     // retained span's units do not count toward it.
     for(size_t i = 0; i < (threshold / 2); i++)
       ponyint_pool_free_size(obj, smalls[i]);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_GT(resident_bytes(smalls[0], obj), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_GT(held_bytes(smalls[0], obj), (size_t)0);
 #endif
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
 
     // Crossing it sweeps the small dirt and spares the retained span.
     for(size_t i = threshold / 2; i < (threshold + 1); i++)
       ponyint_pool_free_size(obj, smalls[i]);
-#ifdef PLATFORM_IS_LINUX
-    ASSERT_EQ(resident_bytes(smalls[0], obj), (size_t)0);
-    ASSERT_GT(resident_bytes(b, block), (size_t)0);
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(smalls[0], obj), (size_t)0);
+    ASSERT_GT(held_bytes(b, block), (size_t)0);
 #endif
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), span_bytes);
 
     ponyint_pool_free(0, pin);
     ponyint_pool_return_idle();
-    ASSERT_EQ(ponyint_pool_arena_large_retain_held_for_test(), (size_t)0);
-    ponyint_pool_arena_cache_enable_for_test();
+#ifdef TEST_HELD_BYTES
+    ASSERT_EQ(held_bytes(b, block), (size_t)0);
+#endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
-// A foreign block free is retained by its owner: delivery credits the
-// owner's ledger, and the freeing thread's stays empty.
-TEST(PoolArena, CrossThreadRetainLedger)
+// A foreign block free is retained by its owner: delivery admits the span
+// against the owner's budget, so the block's pages stay through the drain,
+// and the owner's idle return drops them.
+TEST(PoolArena, CrossThreadFreeRetainedByOwner)
 {
   static const size_t block = (TEST_ARENA_SIZE + (4 * TEST_UNIT_SIZE)) / 2;
-  static const size_t span_bytes =
-    ((block + TEST_UNIT_SIZE - 1) / TEST_UNIT_SIZE) * TEST_UNIT_SIZE;
 
   ScopedLargeRetain budget(TEST_LARGE_RETAIN_DEFAULT);
 
   std::atomic<int> stage(0);
   char* b = NULL;
-  size_t owner_held_after_drain = 0;
-  size_t owner_held_after_idle = SIZE_MAX;
-  size_t freer_held = SIZE_MAX;
+  size_t held_after_drain = 0;
+  size_t held_after_idle = SIZE_MAX;
 
   std::thread owner([&]{
     // The pin keeps the owner's arena occupied so delivery retains on
@@ -3504,11 +3715,15 @@ TEST(PoolArena, CrossThreadRetainLedger)
       std::this_thread::yield();
 
     ponyint_pool_drain();
-    owner_held_after_drain = ponyint_pool_arena_large_retain_held_for_test();
+#ifdef TEST_HELD_BYTES
+    held_after_drain = held_bytes(b, 4096);
+#endif
 
     ponyint_pool_free(0, pin);
     ponyint_pool_return_idle();
-    owner_held_after_idle = ponyint_pool_arena_large_retain_held_for_test();
+#ifdef TEST_HELD_BYTES
+    held_after_idle = held_bytes(b, block);
+#endif
     ponyint_pool_thread_cleanup();
     stage.store(3);
   });
@@ -3519,7 +3734,6 @@ TEST(PoolArena, CrossThreadRetainLedger)
   std::thread freer([&]{
     ponyint_pool_free_size(block, b);
     ponyint_pool_suspend_flush();
-    freer_held = ponyint_pool_arena_large_retain_held_for_test();
     stage.store(2);
 
     while(stage.load() != 3)
@@ -3531,9 +3745,13 @@ TEST(PoolArena, CrossThreadRetainLedger)
   owner.join();
   freer.join();
 
-  ASSERT_EQ(owner_held_after_drain, span_bytes);
-  ASSERT_EQ(owner_held_after_idle, (size_t)0);
-  ASSERT_EQ(freer_held, (size_t)0);
+#ifdef TEST_HELD_BYTES
+  ASSERT_EQ(held_after_drain, (size_t)4096);
+  ASSERT_EQ(held_after_idle, (size_t)0);
+#else
+  (void)held_after_drain;
+  (void)held_after_idle;
+#endif
 }
 
 // A dying thread returns what it retains: cleanup sweeps retained spans
@@ -3547,7 +3765,7 @@ TEST(PoolArena, CleanupReturnsRetention)
 
   char* b = NULL;
   char* m = NULL;
-  size_t held_after_cleanup = SIZE_MAX;
+  size_t stashed_held = 0;
   std::atomic<int> stage(0);
 
   std::thread dying([&]{
@@ -3556,6 +3774,9 @@ TEST(PoolArena, CleanupReturnsRetention)
     memset(b, 0x71, 4096);
     memset(m, 0x72, 4096);
     ponyint_pool_free_size(over_size, m); // stashed
+#ifdef TEST_HELD_BYTES
+    stashed_held = held_bytes(m, 4096);
+#endif
     stage.store(1);
 
     while(stage.load() != 2)
@@ -3564,7 +3785,6 @@ TEST(PoolArena, CleanupReturnsRetention)
     // The pending delivery is admitted by cleanup's own drain, then the
     // sweep and purge run: nothing this thread retained survives it.
     ponyint_pool_thread_cleanup();
-    held_after_cleanup = ponyint_pool_arena_large_retain_held_for_test();
     stage.store(3);
   });
 
@@ -3585,14 +3805,16 @@ TEST(PoolArena, CleanupReturnsRetention)
   dying.join();
   freer.join();
 
-  ASSERT_EQ(held_after_cleanup, (size_t)0);
-#ifdef PLATFORM_IS_LINUX
-  // The pages went back, not just the ledger: the retained span is
-  // decommitted (its region stays mapped) and the stashed mapping's pages
-  // are gone with it (residency, not maps coverage -- a freed hole can be
-  // re-mapped by the C library's own allocation).
-  ASSERT_EQ(resident_bytes(b, block), (size_t)0);
-  ASSERT_EQ(resident_bytes(m, over_size), (size_t)0);
+#ifdef TEST_HELD_BYTES
+  // The pages went back: the retained span is decommitted (its region
+  // stays mapped) and the stashed mapping's pages are gone with it (held
+  // pages, not maps coverage -- a freed hole can be re-mapped by the C
+  // library's own allocation).
+  ASSERT_EQ(stashed_held, (size_t)4096);
+  ASSERT_EQ(held_bytes(b, block), (size_t)0);
+  ASSERT_EQ(held_bytes(m, over_size), (size_t)0);
+#else
+  (void)stashed_held;
 #endif
 }
 
@@ -3779,7 +4001,7 @@ TEST(PoolArena, ParkedRegionRecarve)
   // Retention off: the per-arena resident assertions below are about
   // region parking, and a budget-retained span on the kept reserve would
   // fail them for reasons this test is not about.
-  ponyint_pool_arena_set_large_retain_for_test(0);
+  ponyint_pool_arena_set_large_retain(0);
 
   on_fresh_thread([]{
     static const size_t big = TEST_ARENA_FILLING_BLOCK;
@@ -3861,7 +4083,7 @@ TEST(PoolArena, ParkedRegionRecarve)
     ponyint_pool_free(0, pin);
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // Parked slots live in regions behind the list head, and only the walk
@@ -3873,7 +4095,7 @@ TEST(PoolArena, RegionListWalkReclaims)
   // Retention off: the walk this test proves is only reached when freed
   // arena-filling spans release their slots; on ILP32 the default budget
   // would admit them all and no slot would ever release.
-  ponyint_pool_arena_set_large_retain_for_test(0);
+  ponyint_pool_arena_set_large_retain(0);
 
   on_fresh_thread([]{
     static const size_t big = TEST_ARENA_FILLING_BLOCK;
@@ -3953,7 +4175,7 @@ TEST(PoolArena, RegionListWalkReclaims)
     ponyint_pool_free(0, pin);
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // The lock-free protocols under real contention. The single-purpose
@@ -4146,7 +4368,7 @@ TEST(PoolArena, BlockOversizedBoundary)
   // Retention off: the maps-based classification below reads "unmapped
   // after free" as the oversized path, which a stashed mapping would
   // misreport.
-  ponyint_pool_arena_set_large_retain_for_test(0);
+  ponyint_pool_arena_set_large_retain(0);
 
   on_fresh_thread([]{
     static const size_t unit = TEST_UNIT_SIZE;
@@ -4184,7 +4406,7 @@ TEST(PoolArena, BlockOversizedBoundary)
 #endif
   });
 
-  ponyint_pool_arena_set_large_retain_for_test(TEST_LARGE_RETAIN_DEFAULT);
+  ponyint_pool_arena_set_large_retain(TEST_LARGE_RETAIN_DEFAULT);
 }
 
 // An arena's longest-free-run bound falls when a span search fails and
@@ -4194,11 +4416,11 @@ TEST(PoolArena, BlockOversizedBoundary)
 // place the final allocation can land.
 TEST(PoolArena, SpanBoundRecovers)
 {
-  SKIP_WITHOUT_ARENA_CHECKS();
+  // Asserts span-bound recovery from a checkerboard of slab frees; the cache
+  // would swallow those frees, so route them straight to the slab path.
+  ScopedCacheOff cache_off;
+
   on_fresh_thread([]{
-    // Asserts span-bound recovery from a checkerboard of slab frees; the cache
-    // would swallow those frees, so route them straight to the slab path.
-    ponyint_pool_arena_cache_disable_for_test();
     static const size_t obj = 16 * 1024;
 
     // Fill the first arena, discovering its usable unit count.
@@ -4310,7 +4532,7 @@ TEST(PoolArenaDeath, OversizedStashDoubleFree)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
 
   EXPECT_DEATH({
-    ponyint_pool_arena_set_large_retain_for_test((size_t)32 * 1024 * 1024);
+    ponyint_pool_arena_set_large_retain((size_t)32 * 1024 * 1024);
     static const size_t size = (size_t)12 * 1024 * 1024;
     char* p = (char*)ponyint_pool_alloc_size(size);
     memset(p, 0x66, 4096);

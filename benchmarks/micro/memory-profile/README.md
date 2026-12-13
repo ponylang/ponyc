@@ -60,8 +60,9 @@ done
 ### Raw-knob sweep (re-tuning)
 
 To search values beyond the ten rungs, set the four arena knobs directly (via
-the runtime's `_for_test` seams), bypassing the dial. `churn` and `actor-churn`
-take them as four more positional args, `floor span thresh budget`;
+the runtime's `ponyint_pool_arena_set_*` functions), bypassing the dial.
+`churn` and `actor-churn` take them as four more positional args,
+`floor span thresh budget`;
 `mixed-churn` takes them as named flags:
 
 ```

@@ -116,6 +116,25 @@ void ponyint_pool_return_idle();
  */
 void ponyint_pool_set_memory_profile(uint32_t rung);
 
+#if defined(POOL_USE_ARENA)
+/* The arena backend's tuning values, set directly instead of through a
+ * profile rung, so a benchmark can sweep values the dial does not offer. A
+ * later ponyint_pool_set_memory_profile call replaces them. Set them at
+ * startup, before the workload allocates: frees read them without
+ * synchronization. The getters return the active values.
+ */
+void ponyint_pool_arena_set_cache_floor(size_t floor);
+void ponyint_pool_arena_set_cache_budget(size_t budget);
+void ponyint_pool_arena_set_decommit_span(size_t span);
+void ponyint_pool_arena_set_dirty_threshold(size_t threshold);
+void ponyint_pool_arena_set_large_retain(size_t bytes);
+size_t ponyint_pool_arena_cache_floor(void);
+size_t ponyint_pool_arena_cache_budget(void);
+size_t ponyint_pool_arena_decommit_span(void);
+size_t ponyint_pool_arena_dirty_threshold(void);
+size_t ponyint_pool_arena_large_retain(void);
+#endif
+
 size_t ponyint_pool_index(size_t size);
 
 size_t ponyint_pool_used_size(size_t size);
