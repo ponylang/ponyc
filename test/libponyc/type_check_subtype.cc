@@ -4554,3 +4554,172 @@ TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRef)
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(SubTypeTest, TypeArgMustMeetArrowConstraintForEveryLeftCap)
+{
+  // With L #read, B is String ref, val or box. A String ref type argument
+  // meets only the first, so it isn't inside A's constraint.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: Any #read]\n"
+    "  fun take(h: Holder2[L->String ref, String ref]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(SubTypeTest, TypeParamTypeArgMustMeetArrowConstraintForEveryLeftCap)
+{
+  // M is String ref, which meets only one of String ref, val and box.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: Any #read, M: String ref]\n"
+    "  fun take(h: Holder2[L->String ref, M]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(SubTypeTest, TypeArgMustMeetThisArrowConstraintForEveryReceiverCap)
+{
+  // In a fun box, this->String ref is String ref, val or box.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "class D\n"
+    "  fun take(h: Holder2[this->String ref, String ref]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(SubTypeTest, ArrowConstraintMetWhenEveryCapAllowsIt)
+{
+  // L->String val is String val for every L, which String val meets.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: Any #read]\n"
+    "  fun take(h: Holder2[L->String val, String val]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, ArrowTypeArgMustMeetArrowConstraintForEveryLeftCap)
+{
+  // val->N is String val, which meets only one of String ref, val and box.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: Any #read, N: String ref]\n"
+    "  fun take(h: Holder2[L->String ref, val->N]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(SubTypeTest, ArrowConstraintMetBySameViewpointInTuple)
+{
+  // Both sides use L, so for each capability of L the tuple meets the
+  // constraint.
+  const char* src =
+    "class Holder[B: Any #read, A: B]\n"
+    "primitive Mk[L: Any #read]\n"
+    "  fun take(h: Holder[L->Any ref, (L->String ref, L->String ref)]) =>\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubTypeTest, ArrowConstraintMetByItsOwnTypeParam)
+{
+  // L->L is L for each capability of L.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: String #read]\n"
+    "  fun take(h: Holder2[L->L, L]) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubTypeTest, MethodConstraintNotMetForEveryLeftCap)
+{
+  // With L = Foo ref, C's f needs a String ref, but I's f can pass a
+  // String val, so C[L->String ref] isn't an I.
+  const char* src =
+    "interface I\n"
+    "  fun f[A: String val](a: A): None\n"
+    "class C[B: String #read]\n"
+    "  fun f[A: B](a: A): None => None\n"
+    "primitive Mk[L: Any #read]\n"
+    "  fun g(c: C[L->String ref]): I => c";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, NestedArrowConstraintMetBySameNestedArrow)
+{
+  // Both sides split L and then M the same way.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: Any #read, M: Any #read]\n"
+    "  fun take(h: Holder2[L->M->String ref, L->M->String ref]) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubTypeTest, TypeArgMustMeetNestedArrowConstraintForEveryLeftCap)
+{
+  // M->String ref ignores L, so with M = ref it is String ref, while
+  // L->M->String ref can be String val.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: Any #read, M: Any #read]\n"
+    "  fun take(h: Holder2[L->M->String ref, M->String ref]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+
+TEST_F(SubTypeTest, ThisArrowConstraintMetBySameViewpointInTuple)
+{
+  // Both sides use this, so for each receiver capability the tuple meets
+  // the constraint.
+  const char* src =
+    "class Holder[B: Any #read, A: B]\n"
+    "class D\n"
+    "  fun take(h: Holder[this->Any ref, (this->String ref, this->String ref)])\n"
+    "    => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubTypeTest, ArrowConstraintMetByArrowTypeArgWithNothingToSplit)
+{
+  // val->N is String val, which L->String val always is.
+  const char* src =
+    "class Holder2[B: String #read, A: B]\n"
+    "  var _b: (B | None) = None\n"
+    "  fun ref put(a: A) => _b = a\n"
+    "primitive Mk[L: Any #read, N: String val]\n"
+    "  fun take(h: Holder2[L->String val, val->N]) => None";
+
+  TEST_COMPILE(src);
+}

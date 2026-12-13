@@ -738,6 +738,12 @@ ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt)
   return r_a;
 }
 
+bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t** r_arrow,
+  ast_t** r_other, pass_opt_t* opt)
+{
+  return reify_arrow_impl(arrow, other, r_arrow, r_other, opt);
+}
+
 bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
   pass_opt_t* opt)
 {

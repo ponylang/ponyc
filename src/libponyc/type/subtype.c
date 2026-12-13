@@ -3029,6 +3029,49 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   return ok;
 }
 
+// Under a constraint check, a capability set in an arrow's lower bound counts
+// as met by any one of its members. But the arrow is one type for each
+// capability its type parameters or `this` can have: with L #read,
+// L->String ref is String ref, String val or String box. So the subtype must
+// meet each of those. The split replaces the same type parameter in the
+// subtype too, so a subtype that mentions it keeps its relation to the arrow.
+// Sets `split` to false, and checks nothing, when the arrow has nothing to
+// split.
+static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt, bool* split)
+{
+  ast_t* r_super = NULL;
+  ast_t* r_sub = NULL;
+  *split = viewpoint_reifyarrow_with(super, sub, &r_super, &r_sub, opt);
+
+  if(!*split)
+    return false;
+
+  bool ok = true;
+  ast_t* one_sub = ast_child(r_sub);
+
+  for(ast_t* one = ast_child(r_super); ok && (one != NULL);
+    one = ast_sibling(one))
+  {
+    ok = is_x_sub_x(one_sub, one, CHECK_CAP_EQ, NULL, opt);
+
+    if(!ok && (errorf != NULL))
+    {
+      is_x_sub_x(one_sub, one, CHECK_CAP_EQ, errorf, opt);
+      ast_error_frame(errorf, sub,
+        "%s is not in constraint %s: the viewpoint can be %s",
+        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+        ast_print_type(one, opt->strtab));
+    }
+
+    one_sub = ast_sibling(one_sub);
+  }
+
+  ast_free_unattached(r_super);
+  ast_free_unattached(r_sub);
+  return ok;
+}
+
 static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3043,6 +3086,15 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   if(!is_x_sub_x(sub, ast_childidx(super, 1), CHECK_CAP_IGNORE, errorf,
     opt))
     return false;
+
+  if(check_cap == CHECK_CAP_EQ)
+  {
+    bool split;
+    bool ok = is_x_sub_each_arrow_instance(sub, super, errorf, opt, &split);
+
+    if(split)
+      return ok;
+  }
 
   // N k <: lowerbound(T1->T2)
   // ---
@@ -3337,6 +3389,15 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
   ast_free_unattached(r_sub);
   ast_free_unattached(r_super);
 
+  if(check_cap == CHECK_CAP_EQ)
+  {
+    bool split;
+    bool ok = is_x_sub_each_arrow_instance(sub, super, errorf, opt, &split);
+
+    if(split)
+      return ok;
+  }
+
   // If there is only a single instantiation, calculate the lower bounds.
   //
   // A k <: lowerbound(T1->T2)
@@ -3590,6 +3651,15 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
     return ok;
+  }
+
+  if(check_cap == CHECK_CAP_EQ)
+  {
+    bool split;
+    bool ok = is_x_sub_each_arrow_instance(sub, super, errorf, opt, &split);
+
+    if(split)
+      return ok;
   }
 
   // No elements need reification.
