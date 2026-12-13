@@ -269,6 +269,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject `this->` viewpoints in behaviours and constructors ([PR #7623](https://github.com/ponylang/ponyc/pull/7623))
 - Fix `RuntimeBackend.sendv` sending uninitialized memory for an out-of-range `from` and `count` ([PR #7627](https://github.com/ponylang/ponyc/pull/7627))
 - Reject matching a tuple out of an `Any tag` ([PR #7630](https://github.com/ponylang/ponyc/pull/7630))
+- Fix crashes when socket calls are given `AsioEvent.none()` ([PR #7629](https://github.com/ponylang/ponyc/pull/7629))
 
 ### Added
 
