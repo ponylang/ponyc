@@ -956,6 +956,38 @@ static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
   return true;
 }
 
+static bool in_noalloc_method(pass_opt_t* opt, ast_t* ast)
+{
+  for(ast_t* p = ast; p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+        return ast_has_annotation(p, "noalloc", opt->strtab);
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
+// Calling a behaviour sends a message, even when the behaviour is 'noalloc'.
+static bool check_noalloc_behaviour_call(pass_opt_t* opt, ast_t* ast,
+  ast_t* lhs)
+{
+  if(((ast_id(lhs) != TK_BEREF) && (ast_id(lhs) != TK_BECHAIN)) ||
+    !in_noalloc_method(opt, ast))
+    return true;
+
+  ast_error(opt->check.errors, ast,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+  return false;
+}
+
 static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs, ast_t* type)
 {
@@ -970,20 +1002,7 @@ static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
   if(!is_bare(method_receiver_type(lhs), opt))
     return true;
 
-  ast_t* enclosing = ast;
-
-  while(enclosing != NULL)
-  {
-    token_id id = ast_id(enclosing);
-
-    if((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW))
-      break;
-
-    enclosing = ast_parent(enclosing);
-  }
-
-  if((enclosing != NULL) &&
-    ast_has_annotation(enclosing, "noalloc", opt->strtab))
+  if(in_noalloc_method(opt, ast))
   {
     ast_error(opt->check.errors, ast,
       "a 'noalloc' method cannot call a bare lambda");
@@ -1136,20 +1155,7 @@ static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
   if(is_known(r_type))
     return true;
 
-  ast_t* enclosing = ast;
-
-  while(enclosing != NULL)
-  {
-    token_id id = ast_id(enclosing);
-
-    if((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW))
-      break;
-
-    enclosing = ast_parent(enclosing);
-  }
-
-  if((enclosing != NULL) &&
-    ast_has_annotation(enclosing, "noalloc", opt->strtab))
+  if(in_noalloc_method(opt, ast))
   {
     ast_t* unqualified = method_ref_unqualified(lhs);
     const char* name = ast_name(ast_childidx(unqualified, 1));
@@ -1174,6 +1180,9 @@ static bool method_call(pass_opt_t* opt, ast_t* ast)
     return false;
 
   if(!check_noalloc_bare_call(opt, ast, lhs, type))
+    return false;
+
+  if(!check_noalloc_behaviour_call(opt, ast, lhs))
     return false;
 
   // Only check fun and be calls — constructors on interfaces/traits are
@@ -1753,6 +1762,9 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
   ast_t* noalloc_r_type = NULL;
   if((ast_id(lhs) == TK_FUNCHAIN) || (ast_id(lhs) == TK_BECHAIN))
     noalloc_r_type = r_type;
+
+  if(!check_noalloc_behaviour_call(opt, ast, lhs))
+    return false;
 
   if(!check_noalloc_virtual_call(opt, ast, lhs, noalloc_r_type))
     return false;
