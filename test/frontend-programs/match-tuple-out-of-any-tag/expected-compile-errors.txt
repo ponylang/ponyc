@@ -1,0 +1,1 @@
+main.pony:14:22: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone

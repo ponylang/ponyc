@@ -514,6 +514,25 @@ static matchtype_t is_tuple_match_tuple(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+// Whether the capability of `type`, after resolving `!`, can be tag.
+static bool cap_can_be_tag(ast_t* type)
+{
+  token_id cap = type_cap(type);
+  token_id eph = type_eph(type);
+  cap_aliasing(&cap, &eph);
+
+  token_id members[6];
+  int count = cap_set_members(cap, members);
+
+  for(int i = 0; i < count; i++)
+  {
+    if(members[i] == TK_TAG)
+      return true;
+  }
+
+  return false;
+}
+
 static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -565,6 +584,22 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
       deny = r;
       deny_child = child;
     }
+  }
+
+  // A tag is opaque: the garbage collector doesn't trace a tuple's elements
+  // through it, so they can't be read out of it. An element without a type
+  // descriptor can't match whatever the capability is, so it wins.
+  if((deny != MATCHTYPE_DENY_NODESC) && cap_can_be_tag(operand))
+  {
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, pattern,
+        "%s can't be matched against a tuple: its capability can be tag, and "
+        "a tuple's elements can't be read through a tag",
+        ast_print_type(operand, opt->strtab));
+    }
+
+    return MATCHTYPE_DENY_CAP;
   }
 
   if(deny == MATCHTYPE_ACCEPT)

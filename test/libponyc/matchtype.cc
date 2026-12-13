@@ -3476,3 +3476,166 @@ TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_extractable(type_of("xt"), type_of("st3"), &opt));
 }
+
+// A tag is opaque, so a tuple's elements can't be read out of an empty
+// interface whose capability can be tag. See ponylang/ponyc#7365.
+
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
+TEST_F(MatchTypeTest, CantMatchTupleOutOfAnyTag)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any tag) =>\n"
+    "    match x\n"
+    "    | (let c: C tag, let d: C tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCastTupleOutOfAnyTag)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any tag) ? =>\n"
+    "    let t = x as (C tag, C tag)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchTupleOutOfShareTypeParam)
+{
+  // Any #share can be tag.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #share](x: A) =>\n"
+    "    match x\n"
+    "    | (let m: Any tag, let n: Any tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasTypeParam)
+{
+  // Any #alias can be tag.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #alias](x: A) =>\n"
+    "    match x\n"
+    "    | (let m: Any tag, let n: Any tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanMatchTupleOutOfAnyVal)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: Any val) =>\n"
+    "    match x\n"
+    "    | (let m: U8, let n: U8) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchTupleOutOfAnyBox)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any box) =>\n"
+    "    match x\n"
+    "    | (let c: C box, let d: C box) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchTupleOutOfReadTypeParam)
+{
+  // Any #read is ref, val or box, never tag.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #read](x: A) =>\n"
+    "    match x\n"
+    "    | (let m: Any box, let n: Any box) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantMatchTupleOutOfAnyTagInTupleInUnion)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: ((Any tag, U32) | None)) =>\n"
+    "    match x\n"
+    "    | ((let a: C tag, let b: C tag), let n: U32) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchTupleOutOfTypeAliasOfAnyTag)
+{
+  const char* src =
+    "class C\n"
+    "type Opaque is Any tag\n"
+    "primitive P\n"
+    "  fun f(x: Opaque) =>\n"
+    "    match x\n"
+    "    | (let c: C tag, let d: C tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasedSendTypeParam)
+{
+  // A! is #share when A is #send, and #share can be tag.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #send](x: A!) =>\n"
+    "    match x\n"
+    "    | (let m: Any tag, let n: Any tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasedIsoTypeParam)
+{
+  // A! is tag when A is iso.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any iso](x: A!) =>\n"
+    "    match x\n"
+    "    | (let m: Any tag, let n: Any tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, StructElementOutOfAnyTagReportsMissingDescriptor)
+{
+  // A struct element can't match whatever the operand's capability is.
+  const char* src =
+    "struct S\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any tag) =>\n"
+    "    match x\n"
+    "    | (let s: S tag, let c: C tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
