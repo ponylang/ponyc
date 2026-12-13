@@ -225,6 +225,7 @@ actor \nodoc\ Main is TestList
     test(_TestSendDeliveredNotFailedOnHardClose)
     test(_TestMockReadableEventWriteRecovery)
     test(_TestRuntimeBackendSendvOffsetPastEnd)
+    test(_TestRuntimeBackendSendvRangePastEnd)
     test(_TestRuntimeBackendReceiveOffsetPastEnd)
     test(_TestTCPReceiveStaysInReadBuffer)
     test(_TestTCPFramedReceiveStaysInReadBuffer)

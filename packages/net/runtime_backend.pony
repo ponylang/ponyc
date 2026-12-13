@@ -179,17 +179,31 @@ class RuntimeBackend is TCPBackend
 
     `first_buffer_byte_offset` skips bytes in `data(from)` for partial
     write resume. Raises an error if it is greater than `data(from).size()`,
-    or if `data` has fewer than `from + count` entries.
+    if `data` has fewer than `from + count` entries, or if `count` is greater
+    than `I32.max_value()`.
 
     Returns the tri-state socket result plus the number of bytes sent on
     `SocketResultOk`. The call is synchronous and non-blocking on every
     platform.
     """
+    if (from > data.size()) or
+      (count > (data.size() - from)) or
+      (count > I32.max_value().usize())
+    then
+      error
+    end
+
     var bytes_sent: USize = 0
     let iov = Array[(Pointer[U8] tag, USize)](count)
     var i = from
     while i < (from + count) do
-      let entry = data(i)?
+      let entry =
+        try
+          data(i)?
+        else
+          _InvariantViolation()
+          error
+        end
       if (i == from) and (first_buffer_byte_offset > 0) then
         let entry_size = entry.size()
         if first_buffer_byte_offset > entry_size then error end
