@@ -394,6 +394,21 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     return false;
   }
 
+  // Calling a behaviour sends a message, so a behaviour can't stand in for a
+  // 'noalloc' function that a 'noalloc' method may call.
+  if((ast_id(sub) == TK_BE) && (ast_id(super) == TK_FUN) &&
+    ast_has_annotation(super, "noalloc", opt->strtab))
+  {
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, sub,
+        "a behaviour cannot implement a 'noalloc' function, because calling "
+        "a behaviour sends a message");
+    }
+
+    return false;
+  }
+
   return true;
 }
 

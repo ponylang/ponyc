@@ -324,6 +324,196 @@ TEST_F(NoAllocConformanceTest, NoAllocImplOfNonNoAllocInterface)
   DO(test_compile(src, "expr"));
 }
 
+// Calling a behaviour sends a message, even when the behaviour is 'noalloc'.
+// See ponylang/ponyc#7350.
+
+class NoAllocBehaviourCallTest : public PassTest
+{};
+
+TEST_F(NoAllocBehaviourCallTest, NoAllocCallsBehaviourError)
+{
+  const char* src =
+    "actor A\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ call_be(a: A) => a.notify()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+}
+
+TEST_F(NoAllocBehaviourCallTest, NoAllocCallsBehaviourThroughTraitError)
+{
+  const char* src =
+    "trait tag T\n"
+    "  be \\noalloc\\ notify()\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ call_be(t: T) => t.notify()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+}
+
+TEST_F(NoAllocBehaviourCallTest, NoAllocChainsBehaviourError)
+{
+  const char* src =
+    "actor A\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ call_be(a: A): A => a.>notify()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+}
+
+TEST_F(NoAllocBehaviourCallTest, NonNoAllocCallsBehaviour)
+{
+  const char* src =
+    "actor A\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun call_be(a: A) => a.notify()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(NoAllocBehaviourCallTest, BehaviourImplementingNoAllocFunError)
+{
+  const char* src =
+    "trait tag T\n"
+    "  fun \\noalloc\\ tag notify()\n"
+    "\n"
+    "actor A is T\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "type does not implement its provides list",
+    NULL
+  };
+
+  const char* frame0[] = {
+    "a behaviour cannot implement a 'noalloc' function, because calling a "
+    "behaviour sends a message",
+    "is not a subtype of",
+    NULL
+  };
+
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(NoAllocBehaviourCallTest, NoAllocBehaviourImplementingFunTag)
+{
+  // Only a 'noalloc' function rules out a behaviour.
+  const char* src =
+    "trait tag T\n"
+    "  fun tag notify()\n"
+    "\n"
+    "actor A is T\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(NoAllocBehaviourCallTest, NoAllocBehaviourCallsBehaviourError)
+{
+  const char* src =
+    "actor A\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "actor B\n"
+    "  be \\noalloc\\ ping(a: A) => a.notify()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+}
+
+TEST_F(NoAllocBehaviourCallTest, NoAllocCallsUnionOfNoAllocFunAndBehaviourError)
+{
+  const char* src =
+    "trait tag T\n"
+    "  fun \\noalloc\\ tag notify()\n"
+    "\n"
+    "actor A\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ f(u: (T | A)) => u.notify()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+}
+
+TEST_F(NoAllocBehaviourCallTest, NoAllocCallsUnionOfBehaviourAndNoAllocFunError)
+{
+  const char* src =
+    "trait tag T\n"
+    "  fun \\noalloc\\ tag notify()\n"
+    "\n"
+    "actor A\n"
+    "  be \\noalloc\\ notify() => None\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ f(u: (A | T)) => u.notify()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+}
+
+TEST_F(NoAllocBehaviourCallTest, BehaviourImplementingFunTag)
+{
+  // Without 'noalloc', a behaviour can still implement a fun tag.
+  const char* src =
+    "trait tag T\n"
+    "  fun tag notify()\n"
+    "\n"
+    "actor A is T\n"
+    "  be notify() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
 // --- Virtual call restriction tests ---
 
 class NoAllocVirtualCallTest : public PassTest
@@ -408,8 +598,10 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocBeInterfaceError)
     "actor Main\n"
     "  new create(env: Env) => None";
 
+  // Calling a behaviour sends a message, so it can't be made 'noalloc'.
   TEST_ERRORS_1(src,
-    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
 }
 
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocGenericInterfaceError)
@@ -492,8 +684,10 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsNonNoAllocGenericBeInterfaceError)
     "actor Main\n"
     "  new create(env: Env) => None";
 
+  // Calling a behaviour sends a message, so it can't be made 'noalloc'.
   TEST_ERRORS_1(src,
-    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
 }
 
 TEST_F(NoAllocVirtualCallTest, NoAllocChainsNonNoAllocGenericBeInterfaceError)
@@ -509,8 +703,10 @@ TEST_F(NoAllocVirtualCallTest, NoAllocChainsNonNoAllocGenericBeInterfaceError)
     "actor Main\n"
     "  new create(env: Env) => None";
 
+  // Calling a behaviour sends a message, so it can't be made 'noalloc'.
   TEST_ERRORS_1(src,
-    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
 }
 
 // iftype specializations. See ponylang/ponyc#7388.
