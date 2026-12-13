@@ -674,6 +674,9 @@ PONY_API int pony_os_connect_tcp6(pony_actor_t* owner, const char* host,
 
 PONY_API int pony_os_accept(asio_event_t* ev)
 {
+  if(ev == NULL)
+    return -1;
+
 #if defined(PLATFORM_IS_WINDOWS)
   // Plain accept on read-readiness, like POSIX. Return the new fd, 0 for
   // "would block" (don't retry), or -1 for a real failure.
@@ -878,6 +881,12 @@ PONY_API bool pony_os_host_ip6(const char* host)
 PONY_API pony_socket_result_t pony_os_sendv(asio_event_t* ev,
   const pony_iovec_t* iov, int iovcnt, size_t* count_out)
 {
+  if(ev == NULL)
+  {
+    *count_out = 0;
+    return PONY_SOCKET_ERROR;
+  }
+
   SOCKET s = (SOCKET)ev->fd;
 
   // Build a WSABUF array (different field order, u_long length) from the
@@ -939,6 +948,12 @@ PONY_API pony_socket_result_t pony_os_writev(asio_event_t* ev,
 PONY_API pony_socket_result_t pony_os_sendv(asio_event_t* ev,
   const struct iovec* iov, int iovcnt, size_t* count_out)
 {
+  if(ev == NULL)
+  {
+    *count_out = 0;
+    return PONY_SOCKET_ERROR;
+  }
+
   struct msghdr msg;
   memset(&msg, 0, sizeof(msg));
 
@@ -974,6 +989,12 @@ PONY_API pony_socket_result_t pony_os_sendv(asio_event_t* ev,
 PONY_API pony_socket_result_t pony_os_writev(asio_event_t* ev,
   const struct iovec *iov, int iovcnt, size_t* count_out)
 {
+  if(ev == NULL)
+  {
+    *count_out = 0;
+    return PONY_SOCKET_ERROR;
+  }
+
   ssize_t sent = writev(ev->fd, iov, iovcnt);
 
   if(sent < 0)
@@ -997,6 +1018,12 @@ PONY_API pony_socket_result_t pony_os_writev(asio_event_t* ev,
 PONY_API pony_socket_result_t pony_os_send(asio_event_t* ev, const char* buf,
   size_t len, size_t* count_out)
 {
+  if(ev == NULL)
+  {
+    *count_out = 0;
+    return PONY_SOCKET_ERROR;
+  }
+
 #ifdef PLATFORM_IS_WINDOWS
   int sent = send((SOCKET)ev->fd, buf, (int)len, 0);
 
@@ -1040,6 +1067,12 @@ PONY_API pony_socket_result_t pony_os_send(asio_event_t* ev, const char* buf,
 PONY_API pony_socket_result_t pony_os_recv(asio_event_t* ev, char* buf,
   size_t len, size_t* count_out)
 {
+  if(ev == NULL)
+  {
+    *count_out = 0;
+    return PONY_SOCKET_ERROR;
+  }
+
 #ifdef PLATFORM_IS_WINDOWS
   // OK paths must write a non-zero count (the stdlib read loop advances by it
   // and would spin on a 0-byte OK); received == 0 (peer closed) is surfaced as
@@ -1197,15 +1230,13 @@ PONY_API pony_socket_result_t pony_os_udp_send(int fd, const char* buf,
 PONY_API pony_socket_result_t pony_os_recvfrom(asio_event_t* ev, char* buf,
   size_t len, ipaddress_t* ipaddr, size_t* count_out)
 {
-#ifdef PLATFORM_IS_WINDOWS
-  // A failed UDP listen leaves a null event (pony_os_listen_udp* returns NULL;
-  // issue #5474). Guard against dereferencing it.
   if(ev == NULL)
   {
     *count_out = 0;
     return PONY_SOCKET_ERROR;
   }
 
+#ifdef PLATFORM_IS_WINDOWS
   int addrlen = (int)sizeof(ipaddr->addr);
 
   int recvd = recvfrom((SOCKET)ev->fd, buf, (int)len, 0,

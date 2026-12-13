@@ -67,6 +67,11 @@ class RuntimeBackend is TCPBackend
     end
 
   fun accept(event: AsioEventID): I32 =>
+    """
+    Accept one pending connection on the listening socket behind `event`.
+    Returns the fd (> 0), 0 if none is ready, or -1 on error, including when
+    `event` is `AsioEvent.none()`.
+    """
     @pony_os_accept(event)
 
   fun close(fd: U32) =>
@@ -139,7 +144,7 @@ class RuntimeBackend is TCPBackend
     returns `SocketResultError` without a system call. The call is synchronous
     and non-blocking on every platform: `SocketResultRetry` means no data was
     available (`EWOULDBLOCK`/`WSAEWOULDBLOCK`), `SocketResultError` means an
-    unrecoverable error or peer close.
+    unrecoverable error, a peer close, or an `event` of `AsioEvent.none()`.
     """
     let size = buffer.size()
     if offset >= size then
@@ -183,8 +188,9 @@ class RuntimeBackend is TCPBackend
     than `I32.max_value()`.
 
     Returns the tri-state socket result plus the number of bytes sent on
-    `SocketResultOk`. The call is synchronous and non-blocking on every
-    platform.
+    `SocketResultOk`. When the arguments are valid and `event` is
+    `AsioEvent.none()`, returns `SocketResultError` with 0 bytes. The call is
+    synchronous and non-blocking on every platform.
     """
     if (from > data.size()) or
       (count > (data.size() - from)) or

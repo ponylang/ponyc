@@ -59,7 +59,8 @@ class ConnectedUDPRuntimeBackend is ConnectedUDPBackend
   =>
     """
     Read one datagram into `buffer` and return the buffer, truncated to the
-    bytes received.
+    bytes received. Returns `SocketResultError` and an empty buffer when
+    `event` is `AsioEvent.none()`.
     """
     _OSRecvfrom(event, consume buffer)
 

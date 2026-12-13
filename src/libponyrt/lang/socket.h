@@ -20,9 +20,10 @@
 
 PONY_EXTERN_C_BEGIN
 
-// Wire-level result for the six PONY_API socket runtime functions
+// Wire-level result for the seven PONY_API socket runtime functions
 // (pony_os_writev, pony_os_sendv, pony_os_send, pony_os_recv, pony_os_sendto,
-// pony_os_recvfrom). The integer values are part of the ABI:
+// pony_os_recvfrom, pony_os_udp_send). The integer values are part of the
+// ABI:
 //
 //   PONY_SOCKET_OK    = 0  operation completed; *count_out holds the byte
 //                          count read/written for the caller to act on.
@@ -38,8 +39,9 @@ PONY_EXTERN_C_BEGIN
 //   PONY_SOCKET_RETRY = 1  transient condition (POSIX EWOULDBLOCK/EAGAIN,
 //                          Windows WSAEWOULDBLOCK). Caller should retry later.
 //                          *count_out is 0.
-//   PONY_SOCKET_ERROR = 2  unrecoverable error or peer closed (POSIX recv
-//                          returning 0). *count_out is 0.
+//   PONY_SOCKET_ERROR = 2  unrecoverable error, peer closed (POSIX recv
+//                          returning 0), or a null event (for the functions
+//                          that take one). *count_out is 0.
 //
 // The functions ALWAYS write *count_out before returning; callers MUST
 // pass a non-NULL pointer to a writable size_t. Passing NULL will
@@ -52,8 +54,8 @@ PONY_EXTERN_C_BEGIN
 // runtime creates is. On any other descriptor, whether a call waits varies by
 // platform and by direction; nothing may depend on it.
 //
-// Pony stdlib decodes these values in packages/net/_socket_result.pony.
-// Keep the integer values in sync with the _SocketResult* primitives'
+// Pony stdlib decodes these values in packages/net/socket_result.pony.
+// Keep the integer values in sync with the SocketResult* primitives'
 // apply() returns there.
 //
 // The C type is uint8_t (not a C enum) to keep the FFI return width
@@ -97,6 +99,10 @@ PONY_API void pony_os_getaddr(struct addrinfo* addr, ipaddress_t* ipaddr);
 PONY_API bool pony_os_sockname(int fd, ipaddress_t* ipaddr);
 
 PONY_API bool pony_os_peername(int fd, ipaddress_t* ipaddr);
+
+// Returns the accepted socket, 0 when no connection is ready, or -1 on an
+// error, including a null event.
+PONY_API int pony_os_accept(asio_event_t* ev);
 
 PONY_API pony_socket_result_t pony_os_recv(asio_event_t* ev, char* buf,
   size_t len, size_t* count_out);
