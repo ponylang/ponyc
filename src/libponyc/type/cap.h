@@ -316,14 +316,6 @@ token_id cap_single(ast_t* type);
 token_id cap_dispatch(ast_t* type);
 
 /**
- * Get the derived capability and ephemeral of a tuple type from its element
- * capabilities. Uses viewpoint adaptation: the tuple cap is the cap that sees
- * all element caps as themselves. A tuple is never tag.
- */
-void tuple_cap_and_eph(ast_t* type, token_id* out_cap, token_id* out_eph,
-  pass_opt_t* opt);
-
-/**
  * The receiver capability is ref for constructors and behaviours. For
  * functions, it is defined by the function signature. A field initialiser is
  * considered part of a constructor.

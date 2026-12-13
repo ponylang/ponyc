@@ -894,7 +894,8 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
             ast_error(options->check.errors, cap,
               "can't apply a capability to a tuple type alias");
             ast_error_continue(options->check.errors, ast,
-              "a tuple's capability is derived from its element capabilities");
+              "a tuple has no capability of its own; put capabilities on its "
+              "elements");
             ast_free_unattached(unfolded);
             return AST_ERROR;
           }

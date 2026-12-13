@@ -3534,6 +3534,279 @@ TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasTypeParam)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
+// Two elements of a tuple held as iso or trn can be the same object, so every
+// two references a pattern takes out of it must be able to refer to one object
+// (#7068).
+
+TEST_F(MatchTypeTest, CantSplitAnyIsoIntoIsoAndVal)
+{
+  // The elements behind an iso can be one object, and iso and val can't
+  // alias it.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: C iso, let b: C val) => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* frame0[] = {
+    "the match type allows for more than one possibility",
+    "pattern type: (C iso, C val)",
+    "Any iso^ can't be matched against (C iso^, C val^): two elements of a "
+    "tuple held as Any iso^ can be the same object, and C iso^ and C val^ "
+    "can't refer to the same object",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, CantSplitAnyIsoIntoTwoIso)
+{
+  // Two iso references can't alias one object.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: C iso, let b: C iso) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantSplitAnyTrnIntoTrnAndRef)
+{
+  // trn and ref can't alias one object.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any trn) =>\n"
+    "    match consume x\n"
+    "    | (let a: C trn, let b: C ref) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantSplitAnyIsoIntoNestedIsoAndBox)
+{
+  // iso and tag inside the nested tuple can refer to one object, and so can
+  // tag and box, but the iso inside and the box outside can't.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | ((let a: C iso, let t: C tag), let b: C box) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanSplitAnyIsoIntoNestedIsoAndTags)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | ((let a: C iso, let t: C tag), let b: C tag) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanSplitAnyIsoIntoIsoAndTag)
+{
+  // tag can alias an iso.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: C iso, let b: C tag) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanSplitAnyTrnIntoTrnAndBox)
+{
+  // box can alias a trn.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any trn) =>\n"
+    "    match consume x\n"
+    "    | (let a: C trn, let b: C box) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanTakeIsoNextToDontCareOutOfAnyIso)
+{
+  // An untyped _ takes nothing out.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: C iso, _) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchTwoRefOutOfAnyRef)
+{
+  // ref and ref can refer to one object.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any ref) =>\n"
+    "    match consume x\n"
+    "    | (let a: C ref, let b: C ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantSplitAnyIsoIntoRefAndVal)
+{
+  // Neither element is iso, but ref and val still can't refer to one object.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: C ref, let b: C val) => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* frame0[] = {
+    "the match type allows for more than one possibility",
+    "pattern type: (C ref, C val)",
+    "Any iso^ can't be matched against (C ref^, C val^): two elements of a "
+    "tuple held as Any iso^ can be the same object, and C ref^ and C val^ "
+    "can't refer to the same object",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, CanTakeAliasOfTagsNextToIsoOutOfAnyIso)
+{
+  // The alias unfolds to two tags, which can refer to the iso's object.
+  const char* src =
+    "class C\n"
+    "type TT is (C tag, C tag)\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: C iso, let t: TT) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanTakeUnionWithTupleOutOfAnyIso)
+{
+  // One value of the union holds either the tuple or None, and every val can
+  // refer to the same object as another val.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: ((C val, C val) | None), let b: C val) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionOfTupleAndAnyIsoOutOfAnyIso)
+{
+  // Any iso^ is already a subtype of the Any iso member, so the tuple member's
+  // rules don't apply: a value bound through Any iso is checked when code
+  // later takes a tuple out of it.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | let t: ((C iso, C iso) | Any iso) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanTakeUnionOfTupleAndAnyIsoNextToTagOutOfAnyIso)
+{
+  // The same exemption holds for a union in an element position.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: ((C iso, C iso) | Any iso), let b: C tag) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantTakeUnionWithIsoTupleNextToValOutOfAnyIso)
+{
+  // The union's tuple can hold an iso, which can't refer to the same object
+  // as the val.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: ((C iso, C tag) | None), let b: C val) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantTakeAliasOfValTupleNextToIsoOutOfAnyIso)
+{
+  // The alias unfolds to a tuple holding a val, which can't refer to the
+  // same object as the iso.
+  const char* src =
+    "class C\n"
+    "type TV is (C val, C tag)\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: C iso, let t: TV) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanTakeUnionOfTupleAndAnyValNextToValOutOfAnyIso)
+{
+  // Any iso^ is a subtype of the Any val member, so the tuple member is left
+  // out of the comparison with C val.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let a: ((C iso, C tag) | Any val), let b: C val) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(MatchTypeTest, CanMatchTupleOutOfAnyVal)
 {
   const char* src =

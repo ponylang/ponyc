@@ -303,16 +303,56 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+// When code takes a tuple out of an empty interface, the rules for doing so
+// apply to a tuple member of a pattern union only if the empty interface isn't
+// a subtype of a member that isn't a tuple. A value bound through that member
+// is checked again when code later takes a tuple out of it. Returns whether
+// those rules don't apply to the tuple members of `pattern`.
+static bool is_sub_non_tuple_member(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  if(!is_top_type(operand, true, opt))
+    return false;
+
+  bool has_tuple = false;
+
+  for(ast_t* child = ast_child(pattern); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_TUPLETYPE)
+      has_tuple = true;
+  }
+
+  if(!has_tuple)
+    return false;
+
+  for(ast_t* child = ast_child(pattern); child != NULL;
+    child = ast_sibling(child))
+  {
+    if((ast_id(child) != TK_TUPLETYPE) && is_subtype(operand, child, NULL, opt))
+      return true;
+  }
+
+  return false;
+}
+
 static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
   matchtype_t ok = MATCHTYPE_REJECT;
+  bool skip_tuple_denial = is_sub_non_tuple_member(operand, pattern, opt);
 
   for(ast_t* child = ast_child(pattern);
     child != NULL;
     child = ast_sibling(child))
   {
-    switch(is_x_match_x(operand, child, NULL, false, opt))
+    matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
+
+    if(skip_tuple_denial && (ast_id(child) == TK_TUPLETYPE) &&
+      (r == MATCHTYPE_DENY_CAP))
+      r = MATCHTYPE_REJECT;
+
+    switch(r)
     {
       case MATCHTYPE_ACCEPT:
         // If any type in the pattern union accepts a match, the entire pattern
@@ -533,6 +573,333 @@ static bool cap_can_be_tag(ast_t* type)
   return false;
 }
 
+// Capabilities of a fully instantiated leaf type, after resolving `!` and
+// stripping `^`. Returns false if they can't be listed.
+static bool leaf_caps(ast_t* type, token_id* caps, int* count)
+{
+  token_id ephs[CAP_SPLIT_MAX];
+  *count = 0;
+
+  if(!viewpoint_possible_caps(type, caps, ephs, count))
+    return false;
+
+  for(int i = 0; i < *count; i++)
+    cap_aliasing(&caps[i], &ephs[i]);
+
+  return true;
+}
+
+static ast_t* find_cap_set_typeparam(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      switch(type_start_cap(type))
+      {
+        case TK_CAP_SEND:
+        case TK_CAP_SHARE:
+        case TK_CAP_READ:
+        case TK_CAP_ALIAS:
+        case TK_CAP_ANY:
+          return type;
+
+        default:
+          return NULL;
+      }
+    }
+
+    case TK_NOMINAL:
+      // Type arguments don't change the nominal's own capability.
+      return NULL;
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = find_cap_set_typeparam(child);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
+// `pair` is the two-element tuple type (a, b).
+static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
+{
+  ast_t* typeparam = find_cap_set_typeparam(pair);
+  ast_t* split = NULL;
+
+  if(typeparam != NULL)
+    split = viewpoint_reifytypeparam(pair, typeparam, opt);
+  else if(type_contains_thistype(pair))
+    split = viewpoint_reifythis(pair, opt);
+
+  if(split != NULL)
+  {
+    bool ok = true;
+
+    for(ast_t* inst = ast_child(split); ok && (inst != NULL);
+      inst = ast_sibling(inst))
+      ok = pair_alias_compat(inst, opt);
+
+    ast_free_unattached(split);
+    return ok;
+  }
+
+  token_id a_caps[CAP_SPLIT_MAX];
+  token_id b_caps[CAP_SPLIT_MAX];
+  int a_count;
+  int b_count;
+
+  // A capability that can't be listed is treated as incompatible.
+  if(!leaf_caps(ast_child(pair), a_caps, &a_count) ||
+    !leaf_caps(ast_childidx(pair, 1), b_caps, &b_count))
+    return false;
+
+  for(int i = 0; i < a_count; i++)
+  {
+    for(int j = 0; j < b_count; j++)
+    {
+      if(!is_cap_alias_compat_cap(a_caps[i], b_caps[j]))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  // Copies, so that a type with no parent isn't adopted and freed here.
+  ast_t* pair = ast_from(a, TK_TUPLETYPE);
+  ast_append(pair, ast_dup(a));
+  ast_append(pair, ast_dup(b));
+  bool ok = pair_alias_compat(pair, opt);
+  ast_free_unattached(pair);
+  return ok;
+}
+
+// Set while is_extractable runs. It asks whether code can take one element
+// out: gentrace's probes leave the other elements as `_`, but the other
+// members of a union on the way stay, and the pairwise rule would deny a
+// probe for an element that a match can still take out, so the element would
+// go untraced.
+static __pony_thread_local bool extracting_one_element = false;
+
+// #send and #any contain iso or trn, but they also contain tag, so
+// cap_can_be_tag rejects them before the caller reaches this check.
+static bool cap_is_unique(ast_t* type)
+{
+  switch(type_cap(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether every reference that `a` holds can alias every reference that `b`
+// holds, when both are taken out of the empty interface `operand`. A tuple
+// holds each of its elements, and a union one of its members, so each is
+// compared part by part; a union's tuple members are left out when
+// is_sub_non_tuple_member says so. An untyped `_` holds nothing. On failure,
+// sets `bad_a` and `bad_b` to the first two parts that can't alias.
+static bool parts_alias_compat(ast_t* operand, ast_t* a, ast_t* b,
+  ast_t** bad_a, ast_t** bad_b, pass_opt_t* opt)
+{
+  switch(ast_id(a))
+  {
+    case TK_DONTCARETYPE:
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(a);
+
+      if(unfolded == NULL)
+        break;
+
+      bool ok = parts_alias_compat(operand, unfolded, b, bad_a, bad_b, opt);
+
+      // A failing part inside the unfolded copy is freed below, so report
+      // the alias instead.
+      if(!ok)
+        *bad_a = a;
+
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    {
+      bool exempt = (ast_id(a) == TK_UNIONTYPE) &&
+        is_sub_non_tuple_member(operand, a, opt);
+
+      for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
+      {
+        if(exempt && (ast_id(c) == TK_TUPLETYPE))
+          continue;
+
+        if(!parts_alias_compat(operand, c, b, bad_a, bad_b, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      break;
+  }
+
+  switch(ast_id(b))
+  {
+    case TK_DONTCARETYPE:
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(b);
+
+      if(unfolded == NULL)
+        break;
+
+      bool ok = parts_alias_compat(operand, a, unfolded, bad_a, bad_b, opt);
+
+      if(!ok)
+        *bad_b = b;
+
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    {
+      bool exempt = (ast_id(b) == TK_UNIONTYPE) &&
+        is_sub_non_tuple_member(operand, b, opt);
+
+      for(ast_t* c = ast_child(b); c != NULL; c = ast_sibling(c))
+      {
+        if(exempt && (ast_id(c) == TK_TUPLETYPE))
+          continue;
+
+        if(!parts_alias_compat(operand, a, c, bad_a, bad_b, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      break;
+  }
+
+  if(is_alias_compat_type(a, b, opt))
+    return true;
+
+  *bad_a = a;
+  *bad_b = b;
+  return false;
+}
+
+// Whether the references that one value of `type` holds at once can alias one
+// another: the elements of a tuple, at every nesting depth. A union holds one
+// member at a time, so its members aren't compared with each other.
+static bool parts_self_compat(ast_t* operand, ast_t* type, ast_t** bad_a,
+  ast_t** bad_b, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      for(ast_t* a = ast_child(type); a != NULL; a = ast_sibling(a))
+      {
+        if(!parts_self_compat(operand, a, bad_a, bad_b, opt))
+          return false;
+
+        for(ast_t* b = ast_sibling(a); b != NULL; b = ast_sibling(b))
+        {
+          if(!parts_alias_compat(operand, a, b, bad_a, bad_b, opt))
+            return false;
+        }
+      }
+
+      return true;
+
+    case TK_UNIONTYPE:
+    {
+      bool exempt = is_sub_non_tuple_member(operand, type, opt);
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(exempt && (ast_id(m) == TK_TUPLETYPE))
+          continue;
+
+        if(!parts_self_compat(operand, m, bad_a, bad_b, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool ok = parts_self_compat(operand, unfolded, bad_a, bad_b, opt);
+
+      if(!ok)
+      {
+        *bad_a = type;
+        *bad_b = type;
+      }
+
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return true;
+  }
+}
+
+// Two elements of a tuple held as iso or trn can be the same object, so every
+// two references that a pattern takes out of the tuple must be able to refer
+// to one object.
+static bool tuple_leaves_alias_compat(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  ast_t* bad_a = NULL;
+  ast_t* bad_b = NULL;
+
+  if(parts_self_compat(operand, pattern, &bad_a, &bad_b, opt))
+    return true;
+
+  if(errorf != NULL)
+  {
+    ast_error_frame(errorf, pattern,
+      "%s can't be matched against %s: two elements of a tuple held as %s can "
+      "be the same object, and %s and %s can't refer to the same object",
+      ast_print_type(operand, opt->strtab),
+      ast_print_type(pattern, opt->strtab),
+      ast_print_type(operand, opt->strtab),
+      ast_print_type(bad_a, opt->strtab), ast_print_type(bad_b, opt->strtab));
+  }
+
+  return false;
+}
+
 static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -603,7 +970,13 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   }
 
   if(deny == MATCHTYPE_ACCEPT)
+  {
+    if(!extracting_one_element && cap_is_unique(operand) &&
+      !tuple_leaves_alias_compat(operand, pattern, errorf, opt))
+      return MATCHTYPE_DENY_CAP;
+
     return MATCHTYPE_ACCEPT;
+  }
 
   if(errorf != NULL)
   {
@@ -2701,12 +3074,17 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
     case TK_UNIONTYPE:
     {
       matchtype_t ok = MATCHTYPE_REJECT;
+      bool skip_tuple_denial = is_sub_non_tuple_member(operand, pattern, opt);
 
       for(ast_t* child = ast_child(pattern);
         child != NULL;
         child = ast_sibling(child))
       {
         matchtype_t r = is_extractable(operand, child, opt);
+
+        if(skip_tuple_denial && (ast_id(child) == TK_TUPLETYPE) &&
+          (r == MATCHTYPE_DENY_CAP))
+          r = MATCHTYPE_REJECT;
 
         if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
           return r;
@@ -2833,7 +3211,11 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
     default: {}
   }
 
-  return is_x_match_x(operand, pattern, NULL, false, opt);
+  bool saved = extracting_one_element;
+  extracting_one_element = true;
+  matchtype_t r = is_x_match_x(operand, pattern, NULL, false, opt);
+  extracting_one_element = saved;
+  return r;
 }
 
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
