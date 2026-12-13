@@ -337,11 +337,6 @@ void ponyint_asio_backend_destroy(asio_backend_t* b)
   POOL_FREE(asio_backend_t, b);
 }
 
-intptr_t ponyint_asio_backend_wake_fd_for_test(asio_backend_t* b)
-{
-  return b->wakeup;
-}
-
 void ponyint_asio_backend_final(asio_backend_t* b)
 {
   atomic_store_explicit(&b->terminate, true, memory_order_relaxed);

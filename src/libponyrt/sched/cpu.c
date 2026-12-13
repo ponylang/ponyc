@@ -759,9 +759,6 @@ uint64_t ponyint_cpu_tick_diff(uint64_t supposedly_earlier,
 // so a wait that can't block never turns the idle loops into a spin.
 static PONY_ATOMIC(bool) wait_broken;
 
-static PONY_ATOMIC(bool) force_wait_error_for_test;
-static PONY_ATOMIC(bool) force_unsupported_for_test;
-
 #if defined(PLATFORM_IS_MACOSX)
 // os_sync_wait_on_address_with_timeout and os_sync_wake_by_address_all arrived
 // in macOS 14.4. Looking them up at run time keeps libponyrt free of a link
@@ -822,9 +819,6 @@ static bool platform_has_wait()
 
 bool ponyint_wake_supported()
 {
-  if(atomic_load_explicit(&force_unsupported_for_test, memory_order_relaxed))
-    return false;
-
   if(atomic_load_explicit(&wait_broken, memory_order_relaxed))
     return false;
 
@@ -868,9 +862,6 @@ static uint64_t wake_now_ns()
 static bool platform_wait(PONY_ATOMIC(uint32_t)* word, uint32_t seen,
   uint64_t ns)
 {
-  if(atomic_load_explicit(&force_wait_error_for_test, memory_order_relaxed))
-    return false;
-
 #if defined(PLATFORM_IS_LINUX)
   long r;
 
@@ -1041,11 +1032,6 @@ uint64_t ponyint_wake_wait(ponyint_wake_t* w, uint32_t seen, uint64_t ns)
 
       while(true)
       {
-        // Only the owner writes the count, so a load and a store suffice.
-        atomic_store_explicit(&w->platform_waits,
-          atomic_load_explicit(&w->platform_waits, memory_order_relaxed) + 1,
-          memory_order_relaxed);
-
         if(remaining > PLATFORM_WAIT_MAX_NS)
           remaining = PLATFORM_WAIT_MAX_NS;
 
@@ -1090,44 +1076,4 @@ void ponyint_wake(ponyint_wake_t* w)
   if(atomic_load_explicit(&w->sleeping, memory_order_seq_cst) &&
     platform_has_wait())
     platform_wake(&w->word);
-}
-
-/// Test seam: makes every platform wait report an error while `force` is
-/// true.
-void ponyint_wake_force_wait_error_for_test(bool force)
-{
-  atomic_store_explicit(&force_wait_error_for_test, force,
-    memory_order_relaxed);
-}
-
-/// Test seam: reports the platform wait as unsupported while `force` is true.
-void ponyint_wake_force_unsupported_for_test(bool force)
-{
-  atomic_store_explicit(&force_unsupported_for_test, force,
-    memory_order_relaxed);
-}
-
-/// Test seam: whether the owner of `w` is inside ponyint_wake_wait.
-bool ponyint_wake_sleeping_for_test(ponyint_wake_t* w)
-{
-  return atomic_load_explicit(&w->sleeping, memory_order_seq_cst);
-}
-
-/// Test seam: whether a failed platform wait switched waits to timed sleeps.
-bool ponyint_wake_broken_for_test()
-{
-  return atomic_load_explicit(&wait_broken, memory_order_relaxed);
-}
-
-/// Test seam: one call of the platform wait on `w`.
-bool ponyint_wake_platform_wait_for_test(ponyint_wake_t* w, uint32_t seen,
-  uint64_t ns)
-{
-  return platform_wait(&w->word, seen, ns);
-}
-
-/// Test seam: how many platform waits the owner of `w` has made.
-uint32_t ponyint_wake_platform_waits_for_test(ponyint_wake_t* w)
-{
-  return atomic_load_explicit(&w->platform_waits, memory_order_relaxed);
 }

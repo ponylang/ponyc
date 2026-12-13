@@ -155,12 +155,6 @@ void ponyint_asio_backend_final(asio_backend_t* backend);
  */
 void ponyint_asio_backend_destroy(asio_backend_t* backend);
 
-/** Returns the descriptor that ponyint_asio_backend_final writes to in order
- * to wake the ASIO thread (on Windows, the completion port handle), or -1 if
- * the backend has none. For tests only.
- */
-intptr_t ponyint_asio_backend_wake_fd_for_test(asio_backend_t* backend);
-
 /** Entry point for the ASIO thread.
  *
  * Errors are not handled within this function but are delegated to the actor

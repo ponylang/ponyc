@@ -728,7 +728,6 @@ static FILE *log_file;
 #define LOG_FILE_OPEN    2
 static PONY_ATOMIC(int) log_file_state;
 static bool tracing_thread_started;
-static PONY_ATOMIC(uint64_t) tracing_visits_for_test;
 static scheduler_t tracing_thread;
 static PONY_ATOMIC(bool) stop_tracing_thread;
 static int pid;
@@ -3341,9 +3340,6 @@ static DECLARE_THREAD_FN(run_thread)
 
   while(true)
   {
-    atomic_fetch_add_explicit(&tracing_visits_for_test, 1,
-      memory_order_relaxed);
-
     // Read before the stop-flag check below, so a stop that lands after
     // that check ends the pause at once.
     uint32_t seen = ponyint_wake_prepare(&tracing_thread.wake);
@@ -3851,46 +3847,6 @@ PONY_API int32_t pony_tracing_set_categories(uint64_t categories)
     ponyint_sched_send_tracing_to_master(SCHED_TRACING_SET, categories);
 
   return PONY_TRACING_OK;
-}
-
-/// Test seam: whether the tracing thread runs.
-bool ponyint_tracing_thread_started_for_test()
-{
-  return tracing_thread_started;
-}
-
-/// Test seam: the tracing thread's wake word.
-ponyint_wake_t* ponyint_tracing_wake_for_test()
-{
-  return &tracing_thread.wake;
-}
-
-/// Test seam: one idle pause of the tracing thread, with its tick set to
-/// `ns`. The tick applies only while tracing is on.
-void ponyint_tracing_thread_pause_for_test(uint32_t seen, uint64_t ns)
-{
-  tracing_tick_ns = ns;
-  tracing_thread_pause(seen);
-}
-
-/// Test seam: sends one categories-changed record to the tracing thread, the
-/// way any trace message is sent.
-void ponyint_tracing_send_message_for_test()
-{
-  tracing_categories_changed_t* m =
-    (tracing_categories_changed_t*)pony_alloc_msg(
-      POOL_INDEX(sizeof(tracing_categories_changed_t)),
-      TRACING_MSG_CATEGORIES_CHANGED);
-  m->ts = get_time_nanos();
-  m->old_bitmask = 0;
-  m->new_bitmask = 0;
-  send_trace_message((pony_msg_t*)m);
-}
-
-/// Test seam: how many loop passes the tracing thread has started.
-uint64_t ponyint_tracing_visits_for_test()
-{
-  return atomic_load_explicit(&tracing_visits_for_test, memory_order_relaxed);
 }
 
 PONY_EXTERN_C_END
