@@ -7,13 +7,19 @@ use @pony_os_nameinfo[Bool](addr: NetAddress tag,
   host: Pointer[Pointer[U8] iso] tag, serv: Pointer[Pointer[U8] iso] tag,
   reverse_dns: Bool, service_name: Bool)
 
+// The runtime writes socket addresses into this object through `ipaddress_t`
+// in src/libponyrt/lang/socket.h. The fields `_family` through `_scope` must
+// stay first, in this order, and total 28 bytes, the size of `sockaddr_in6`,
+// or the runtime writes past the object or into the wrong fields.
 class val NetAddress is Equatable[NetAddress]
   """
-  An IPv4 or IPv6 socket address, modelled after `sockaddr_storage`. The
-  `_family` field indicates which kind; the `_addr` field is either the IPv4
-  address or the IPv6 flow info, and `_addr1`–`_addr4` are the IPv6 address
-  (invalid for IPv4). All address and port fields are in network byte order;
-  `_scope` is in host byte order.
+  A socket address, usually IPv4 or IPv6. An address of another family, such
+  as a Unix domain socket's, holds only its family and the start of the
+  address: `ip4()` and `ip6()` return `false` for it and `name()` raises an
+  error. The `_family` field indicates which kind; the `_addr` field is
+  either the IPv4 address or the IPv6 flow info, and `_addr1`–`_addr4` are
+  the IPv6 address (invalid for IPv4). All address and port fields are in
+  network byte order; `_scope` is in host byte order.
 
   Call `name()` to get the address and port as strings.
   """
@@ -71,7 +77,8 @@ class val NetAddress is Equatable[NetAddress]
     lookup returns the hostname; when it is `None` the plain IP address is
     returned. When `servicename` is `true` the port is translated to its
     service name (e.g. port 80 becomes `"http"`). Raises an error when reverse
-    DNS is requested and no hostname is found. Uses `getnameinfo` internally.
+    DNS is requested and no hostname is found, and when the address is not
+    IPv4 or IPv6. Uses `getnameinfo` internally.
     """
     var host: Pointer[U8] iso = recover Pointer[U8] end
     var serv: Pointer[U8] iso = recover Pointer[U8] end
