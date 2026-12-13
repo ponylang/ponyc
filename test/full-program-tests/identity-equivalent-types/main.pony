@@ -4,7 +4,8 @@ use @pony_exitcode[None](code: I32)
 // value of the intersection can be the same object as a value of the concrete
 // type. G[(String val | None)] and G[(None | String val)] are the same type,
 // so their values can be the same object too. So are G[String iso!] and
-// G[String iso], which share a reach type.
+// G[String iso], which share a reach type. Capabilities don't change identity
+// either: C box and Any ref can be the same object.
 
 class C
 class G[A]
@@ -16,6 +17,9 @@ interface I1
 
 interface I2
   fun foo(): U32
+
+trait Tr
+class D is Tr
 
 type CA is (C & Any ref)
 
@@ -84,11 +88,24 @@ actor Main
       return 17
     end
 
+    let cb: C box = c
+    let any: Any ref = c
+    if not (cb is any) then return 18 end
+    if not (any is cb) then return 19 end
+
+    let ct: C tag = c
+    if not (ct is any) then return 20 end
+
+    let dr: D ref = D
+    let db: D box = dr
+    let tr: Tr ref = dr
+    if not (db is tr) then return 21 end
+
     let d: C ref = C
-    if i is d then return 18 end
-    if d is i then return 19 end
+    if i is d then return 22 end
+    if d is i then return 23 end
 
     let other: G[(None | String val)] ref = G[(None | String val)]
-    if g is other then return 20 end
+    if g is other then return 24 end
 
     0

@@ -929,8 +929,9 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
           unknown = left_type;
         }
 
-        // If the types can be the same, check the address.
-        if(right_null || is_subtype(known, unknown, NULL, c->opt))
+        // If the types can be the same, check the address. Capabilities don't
+        // matter: one object can be seen through any of them.
+        if(right_null || is_subtype_ignore_cap(known, unknown, NULL, c->opt))
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       }
 
