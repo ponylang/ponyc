@@ -277,6 +277,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a process monitor reporting another process's exit status on Linux ([PR #7637](https://github.com/ponylang/ponyc/pull/7637))
 - Reject private constructors on interfaces ([PR #7638](https://github.com/ponylang/ponyc/pull/7638))
 - Reject constructing an `embed` field in a loop body or a `try` ([PR #7640](https://github.com/ponylang/ponyc/pull/7640))
+- Don't run `_final` on an object whose partial constructor failed ([PR #7643](https://github.com/ponylang/ponyc/pull/7643))
 
 ### Added
 
