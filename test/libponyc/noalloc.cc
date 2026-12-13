@@ -149,6 +149,101 @@ TEST_F(NoAllocOpaqueCallTest, NonNoAllocWithBareLambdaCall)
   DO(test_compile(src, "expr"));
 }
 
+// A bare method called through an ordinary receiver runs known code, so it
+// isn't a bare lambda call. See ponylang/ponyc#7336.
+TEST_F(NoAllocOpaqueCallTest, NoAllocWithDirectBareMethodCall)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @add(a: U64, b: U64): U64 => a + b\n"
+    "  fun \\noalloc\\ f(): U64 => P.add(1, 2)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(NoAllocOpaqueCallTest, NoAllocWithBareMethodCallOnLocal)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @add(a: U64, b: U64): U64 => a + b\n"
+    "  fun \\noalloc\\ f(): U64 =>\n"
+    "    let p = P\n"
+    "    p.add(1, 2)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(NoAllocOpaqueCallTest, NoAllocWithAliasedBareLambdaCallError)
+{
+  const char* src =
+    "type F is @{(U32): U32}\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(f: F): U32 =>\n"
+    "    f(42)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a bare lambda");
+}
+
+TEST_F(NoAllocOpaqueCallTest, NoAllocWithBareLambdaFieldCallError)
+{
+  const char* src =
+    "class C\n"
+    "  let _f: @{(U32): U32}\n"
+    "  new create(f: @{(U32): U32}) => _f = f\n"
+    "  fun \\noalloc\\ go(): U32 =>\n"
+    "    _f(42)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot call a bare lambda");
+}
+
+TEST_F(NoAllocOpaqueCallTest, NoAllocCallsNoAllocBareTraitMethod)
+{
+  // A bare method on a trait receiver gets the virtual call check.
+  const char* src =
+    "trait T\n"
+    "  fun \\noalloc\\ @add(a: U64, b: U64): U64\n"
+    "class C is T\n"
+    "  fun \\noalloc\\ @add(a: U64, b: U64): U64 => a + b\n"
+    "primitive Q\n"
+    "  fun \\noalloc\\ f(t: T): U64 => t.add(1, 2)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(NoAllocOpaqueCallTest, NoAllocCallsNonNoAllocBareTraitMethodError)
+{
+  const char* src =
+    "trait T\n"
+    "  fun @add(a: U64, b: U64): U64\n"
+    "class C is T\n"
+    "  fun @add(a: U64, b: U64): U64 => a + b\n"
+    "primitive Q\n"
+    "  fun \\noalloc\\ f(t: T): U64 => t.add(1, 2)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
 // --- Conformance tests ---
 
 class NoAllocConformanceTest : public PassTest
@@ -762,6 +857,40 @@ TEST_F(NoAllocLTOTest, NoAllocWithAllocationFails)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    C.make()";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocCallingBareMethodPasses)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @add(a: U64, b: U64): U64 => a + b\n"
+    "  fun \\noalloc\\ f(): U64 => P.add(1, 2)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocCallingAllocatingBareMethodFails)
+{
+  // The whole-program check follows a direct bare method call into its body.
+  const char* src =
+    "primitive P\n"
+    "  fun @make(): String => String\n"
+    "  fun \\noalloc\\ f(): String => P.make()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f()";
 
   opt.release = true;
   TEST_COMPILE(src);

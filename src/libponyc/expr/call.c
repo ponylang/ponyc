@@ -957,11 +957,17 @@ static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
 }
 
 static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
-  ast_t* type)
+  ast_t* lhs, ast_t* type)
 {
   AST_GET_CHILDREN(type, cap, typeparams, params, result);
 
   if(ast_id(cap) != TK_AT)
+    return true;
+
+  // Only a receiver with a bare type is a bare lambda. A bare method called
+  // on any other receiver, such as P.add(1, 2), is checked like any other
+  // method call.
+  if(!is_bare(method_receiver_type(lhs), opt))
     return true;
 
   ast_t* enclosing = ast;
@@ -1167,7 +1173,7 @@ static bool method_call(pass_opt_t* opt, ast_t* ast)
   if(is_typecheck_error(type))
     return false;
 
-  if(!check_noalloc_bare_call(opt, ast, type))
+  if(!check_noalloc_bare_call(opt, ast, lhs, type))
     return false;
 
   // Only check fun and be calls — constructors on interfaces/traits are
