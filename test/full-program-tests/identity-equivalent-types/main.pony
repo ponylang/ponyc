@@ -5,7 +5,8 @@ use @pony_exitcode[None](code: I32)
 // type. G[(String val | None)] and G[(None | String val)] are the same type,
 // so their values can be the same object too. So are G[String iso!] and
 // G[String iso], which share a reach type. Capabilities don't change identity
-// either: C box and Any ref can be the same object.
+// either: C box and Any ref can be the same object, and U32 box and Any val
+// can be the same value.
 
 class C
 class G[A]
@@ -101,11 +102,25 @@ actor Main
     let tr: Tr ref = dr
     if not (db is tr) then return 21 end
 
+    let u: U32 = 5
+    let ub: U32 box = u
+    let ut: U32 tag = u
+    let av: Any val = u
+    let abx: Any box = u
+    if not (ub is av) then return 22 end
+    if not (av is ub) then return 23 end
+    if not (ut is abx) then return 24 end
+
+    let f: F64 = 1.5
+    let ft: F64 tag = f
+    let fv: Any val = f
+    if not (ft is fv) then return 25 end
+
     let d: C ref = C
-    if i is d then return 22 end
-    if d is i then return 23 end
+    if i is d then return 26 end
+    if d is i then return 27 end
 
     let other: G[(None | String val)] ref = G[(None | String val)]
-    if g is other then return 24 end
+    if g is other then return 28 end
 
     0
