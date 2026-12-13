@@ -4823,3 +4823,15 @@ use @memcpy[Pointer[U8]](dst: Pointer[U8] tag, src: USize, n: USize)
 
 `RuntimeBackend.sendv` now raises an error when `first_buffer_byte_offset` is greater than the size of the first buffer. Before, the length of the first buffer wrapped around. On Windows, the operating system got a length far past the end of the buffer. On other platforms, the send failed with an error.
 
+## Fix a crash when clearing a String that has no allocated memory
+
+`String.clear()` and `String.unshift(0)` crashed with a segfault on a string that has no allocated memory. Some empty strings have no allocated memory, for example one left by `trim_in_place(0, 0)` or `chop(0)`, or one built with `String.from_iso_array` from an empty array:
+
+```pony
+let s = String .> append("hello")
+s.trim_in_place(0, 0)
+s.clear()   // used to segfault
+```
+
+Both now empty the string without crashing.
+
