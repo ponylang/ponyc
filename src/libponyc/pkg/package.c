@@ -753,18 +753,38 @@ static void add_os_path(const char* path, pass_opt_t* opt)
 }
 #endif
 
-// Safely concatenate paths and add it to module search paths
-static bool add_relative_path(const char* path, const char* relpath,
-  pass_opt_t* opt)
+// Write path followed by relpath to buf, which holds FILENAME_MAX bytes.
+// False if they don't fit.
+static bool join_path(char* buf, const char* path, const char* relpath)
 {
-  char buf[FILENAME_MAX];
-
   if(strlen(path) + strlen(relpath) >= FILENAME_MAX)
     return false;
 
   strcpy(buf, path);
   strcat(buf, relpath);
-  return add_path(buf, opt);
+  return true;
+}
+
+#ifdef PLATFORM_IS_POSIX_BASED
+// Record dir followed by relpath as a directory that holds ponyc's own
+// runtime.
+static void add_own_runtime_path(const char* dir, const char* relpath,
+  pass_opt_t* opt)
+{
+  char buf[FILENAME_MAX];
+
+  if(join_path(buf, dir, relpath))
+    opt->own_runtime_paths = strlist_append(opt->own_runtime_paths,
+      stringtab(opt->strtab, buf));
+}
+#endif
+
+// Safely concatenate paths and add it to module search paths
+static bool add_relative_path(const char* path, const char* relpath,
+  pass_opt_t* opt)
+{
+  char buf[FILENAME_MAX];
+  return join_path(buf, path, relpath) && add_path(buf, opt);
 }
 
 
@@ -800,6 +820,13 @@ static bool add_pony_installation_dir(const char* path, pass_opt_t* opt)
 #else
   const char* link_arch = opt->link_arch != NULL ? opt->link_arch
                                               : PONY_ARCH;
+
+  // Record PONY_ARCH, not link_arch: a lib directory for another --link-arch
+  // holds a runtime installed for that arch.
+  add_own_runtime_path(path, "", opt);
+  add_own_runtime_path(path, "../lib/" PONY_ARCH, opt);
+  add_own_runtime_path(path, "lib/" PONY_ARCH, opt);
+
   size_t lib_len = 8 + strlen(link_arch);
   char* lib_path = (char*)ponyint_pool_alloc_size(lib_len);
   snprintf(lib_path, lib_len, "../lib/%s", link_arch);
@@ -1723,6 +1750,8 @@ void module_done(pass_opt_t* opt)
 
   strlist_free(opt->os_search_paths);
   opt->os_search_paths = NULL;
+  strlist_free(opt->own_runtime_paths);
+  opt->own_runtime_paths = NULL;
 
   strlist_free(opt->lib_search_paths);
   opt->lib_search_paths = NULL;

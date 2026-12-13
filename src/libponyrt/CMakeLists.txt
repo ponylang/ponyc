@@ -143,17 +143,7 @@ if(PONY_RUNTIME_BITCODE)
         list(APPEND _c_flags -fsanitize=${PONY_SANITIZERS_VALUE})
     endif()
 
-    # On macOS, LLVM_TARGET_TRIPLE carries the macOS version of the machine
-    # that builds ponyc. Compile the bitcode for PONY_OSX_PLATFORM, the version
-    # ponyc links programs for.
-    if(CMAKE_C_COMPILER_TARGET)
-        set(_ll_target ${CMAKE_C_COMPILER_TARGET})
-    elseif(APPLE)
-        string(REGEX REPLACE "^([^-]+)-.*$" "\\1-apple-macosx${PONY_OSX_PLATFORM}"
-            _ll_target "${LLVM_TARGET_TRIPLE}")
-    else()
-        set(_ll_target ${LLVM_TARGET_TRIPLE})
-    endif()
+    set(_ll_target ${PONY_RUNTIME_TRIPLE})
 
     # The Makefile generators rerun a custom command only when a file in its
     # DEPENDS changes, not when its command line changes. _ll_stamp records the

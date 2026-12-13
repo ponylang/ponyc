@@ -31,14 +31,48 @@ bool target_is_native128(char* triple);
 bool target_is_bigendian(char* triple);
 bool target_is_littleendian(char* triple);
 
-// True if runtime bitcode built for the runtime triple can be merged into a
-// program for the target triple: the same architecture and the same OS, and on
-// macOS a runtime built for the same or an older macOS than the target. The
-// merge keeps the newer of two macOS versions, so a newer runtime would raise
-// the program's macOS version. ARM and Thumb count as one architecture, as
-// Thumb is a mode of the same CPU. The environment isn't compared, because
-// LLVM labels a runtime built on an x86-64 or arm64 musl host as gnu.
-bool target_runtime_matches(const char* runtime, const char* target);
+// How runtime bitcode built for one triple relates to a program for another.
+// The values between RUNTIME_MISMATCH and RUNTIME_MATCH are near misses: a
+// runtime for the target's architecture and OS that the program can't use.
+typedef enum runtime_match_t
+{
+  // A runtime for another target: another architecture or OS, or a macOS
+  // runtime built for a newer macOS than the target.
+  RUNTIME_MISMATCH,
+  RUNTIME_OTHER_LIBC,
+  RUNTIME_OTHER_FLOAT_ABI,
+  RUNTIME_OTHER_X32,
+  // A runtime for a newer ARM architecture tier than the program's. An ARM
+  // architecture tier is the architecture version, with v6 and later counted
+  // as one tier.
+  RUNTIME_NEWER_ARM,
+  RUNTIME_MATCH
+} runtime_match_t;
+
+// True if other has the target's C library (on Linux), ARM float ABI (for an
+// ARM target) and x86-64 ABI (x32 or 64-bit). other is the name of a GCC
+// directory for the target's architecture and OS. When other's environment
+// gives no float ABI, other matches either float ABI; the target's float ABI
+// comes from its triple. target_is_musl gives the target's C library, because
+// LLVM's default triple names glibc on most musl hosts.
+bool target_abi_matches(const char* other, const char* target,
+  bool target_is_musl);
+
+// What a near miss differs in, as a phrase such as "another C library", or
+// NULL for RUNTIME_MISMATCH and RUNTIME_MATCH.
+const char* runtime_match_reason(runtime_match_t match);
+
+// How runtime bitcode built for the runtime triple relates to a program for
+// the target triple. ARM and Thumb count as one architecture, as Thumb is a
+// mode of the same CPU. On macOS, a runtime must be built for the same or an
+// older macOS than the target. target_is_musl is as for target_abi_matches; it
+// decides only the C library comparison.
+// A runtime triple whose environment gives no ARM float ABI is soft-float.
+// cpu is the CPU the program is compiled for, or NULL or empty for the
+// triple's default. On ARM, when LLVM knows the CPU, the CPU's architecture
+// tier is the program's; otherwise the triple's tier is.
+runtime_match_t target_runtime_match(const char* runtime, const char* target,
+  const char* cpu, bool target_is_musl);
 
 // The section the compiler puts its constant objects in for this target's
 // object format, or NULL if it has none. The runtime doesn't trace objects in

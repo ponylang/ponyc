@@ -830,6 +830,75 @@ endif()
 option(PONY_INSTALL_SYMLINKS
     "Create <prefix>/bin and <prefix>/lib links to the versioned install" ON)
 
+# The target the runtime is built for. The runtime bitcode is compiled for it,
+# and libponyc gets it as PONY_OWN_RUNTIME_TRIPLE, so ponyc doesn't link its
+# own runtime for a program built for another target. MSVC builds without
+# runtime bitcode record none.
+if(CMAKE_C_COMPILER_TARGET)
+    set(PONY_RUNTIME_TRIPLE ${CMAKE_C_COMPILER_TARGET})
+elseif(PONY_RUNTIME_BITCODE AND LLVM_TARGET_TRIPLE)
+    set(PONY_RUNTIME_TRIPLE ${LLVM_TARGET_TRIPLE})
+elseif(NOT MSVC)
+    separate_arguments(_compiler_args NATIVE_COMMAND
+        "${CMAKE_C_COMPILER_ARG1}")
+    execute_process(
+        COMMAND ${CMAKE_C_COMPILER} ${_compiler_args} -dumpmachine
+        OUTPUT_VARIABLE PONY_RUNTIME_TRIPLE
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _dumpmachine_rc)
+    if(NOT _dumpmachine_rc EQUAL 0)
+        set(PONY_RUNTIME_TRIPLE "")
+    endif()
+endif()
+
+if(NOT CMAKE_C_COMPILER_TARGET AND (PONY_RUNTIME_TRIPLE OR NOT MSVC))
+    if(APPLE)
+        # The runtime is built for PONY_OSX_PLATFORM, the macOS version ponyc
+        # links programs for, not the version of the machine that builds it.
+        string(REGEX REPLACE "^([^-]+)-.*$"
+            "\\1-apple-macosx${PONY_OSX_PLATFORM}"
+            PONY_RUNTIME_TRIPLE "${PONY_RUNTIME_TRIPLE}")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # LLVM's default triple names glibc on most musl hosts.
+        # check_symbol_exists also fails when features.h doesn't compile, so
+        # require that it compiles.
+        include(CheckIncludeFile)
+        include(CheckSymbolExists)
+        check_include_file("features.h" PONY_RUNTIME_HAS_FEATURES_H)
+        check_symbol_exists(__GLIBC__ "features.h"
+            PONY_RUNTIME_LIBC_IS_GLIBC)
+        if(PONY_RUNTIME_HAS_FEATURES_H AND NOT PONY_RUNTIME_LIBC_IS_GLIBC)
+            if(PONY_RUNTIME_TRIPLE MATCHES "-gnu")
+                string(REGEX REPLACE
+                    "-gnu((eabihf|eabi|x32|abi64|abin32|f32|sf)?)$" "-musl\\1"
+                    PONY_RUNTIME_TRIPLE "${PONY_RUNTIME_TRIPLE}")
+            elseif(NOT PONY_RUNTIME_TRIPLE MATCHES "musl")
+                # A triple with no environment, such as x86_64-redhat-linux.
+                string(APPEND PONY_RUNTIME_TRIPLE "-musl")
+            endif()
+        endif()
+        # Some hard-float ARM GCCs name a soft-float environment, such as Red
+        # Hat's armv7hl-redhat-linux-gnueabi; LLVM corrects only SUSE's.
+        if(PONY_RUNTIME_TRIPLE MATCHES "eabi$")
+            include(CheckCSourceCompiles)
+            check_c_source_compiles("
+#ifndef __ARM_PCS_VFP
+#error soft-float
+#endif
+int main(void) { return 0; }" PONY_RUNTIME_ARM_HARD_FLOAT)
+            if(PONY_RUNTIME_ARM_HARD_FLOAT)
+                string(APPEND PONY_RUNTIME_TRIPLE "hf")
+            endif()
+        endif()
+    endif()
+
+    if(PONY_RUNTIME_TRIPLE STREQUAL "")
+        message(FATAL_ERROR "can't determine the target triple of the Pony "
+            "runtime: ${CMAKE_C_COMPILER} ${CMAKE_C_COMPILER_ARG1} "
+            "-dumpmachine failed")
+    endif()
+endif()
+
 if (PONY_CROSS_LIBPONYRT)
     add_subdirectory(src/libponyrt)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

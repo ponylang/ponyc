@@ -2760,7 +2760,7 @@ A `\nosupertype\`, struct, or bare lambda member also no longer changes the resu
 
 When ponyc merged the runtime's bitcode into a program, it used the first `libponyrt.bc` on its search path, whatever target that file was built for. ponyc's own directory comes first, so a cross build used the runtime built for the machine ponyc runs on instead of the target's `libponyrt.bc` from `PONYPATH` or `--path`. On macOS, a build for the other architecture crashed during code generation.
 
-ponyc now skips a `libponyrt.bc` built for a different architecture or OS than the program's target, or on macOS for a newer macOS version than the target, and keeps looking. If it doesn't find one for the target, it links `libponyrt.a` instead.
+ponyc now skips a `libponyrt.bc` built for a different architecture or OS than the program's target, or on macOS for a newer macOS version than the target, and keeps looking. If it finds none for the target's architecture and OS, it links `libponyrt.a` instead.
 
 ## Fix macOS programs built for a darwin target triple
 

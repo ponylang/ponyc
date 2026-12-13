@@ -266,6 +266,15 @@ typedef struct compile_t
 
   bool runtime_bitcode_merged;
 
+  // The search path directory whose libponyrt.bc ponyc merged, or NULL. It is
+  // not NULL exactly when runtime_bitcode_merged is true.
+  const char* merged_runtime_dir;
+
+  // The program lib paths, in link order, which every link searches for
+  // libraries and ponyc searches for the Pony runtime and crt objects.
+  const char** lib_paths;
+  size_t lib_path_count;
+
   mutate_state_t mutate;
   LLVMValueRef mutant_selector;
   LLVMValueRef mutate_enabled;
@@ -279,6 +288,13 @@ typedef struct compile_t
 // guarantees but clang can't infer from its C source.
 void codegen_set_runtime_attrs(compile_t* c);
 
+// Merges the first libponyrt.bc on the search path that matches the target
+// and records its directory in merged_runtime_dir. Returns true with nothing
+// merged when no libponyrt.bc is for the target's architecture and OS, or
+// when each libponyrt.bc for the target's architecture and OS is a near miss
+// (see runtime_match_t) and static_runtime_serves_target is true. Returns
+// false after reporting one error when each is a near miss and
+// static_runtime_serves_target is false, or when the merge fails.
 bool codegen_merge_runtime_bitcode(compile_t* c);
 
 bool codegen_llvm_init();

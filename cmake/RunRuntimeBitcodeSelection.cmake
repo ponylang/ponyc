@@ -3,15 +3,20 @@
 # ponyc merges the first libponyrt.bc on its search path that is built for the
 # program's target, and skips any built for another target before it. Each
 # case compiles the fixture to IR (--pass=ir, so no cross linker is needed) and
-# checks for ponyc's "Skipping" and "Merging runtime" lines:
+# checks ponyc's output:
 #   - for the host target, ponyc merges the runtime next to it;
 #   - for another architecture or another OS, ponyc skips it and merges
 #     nothing;
 #   - for another architecture with a libponyrt.bc for that architecture later
 #     on the search path (--path), ponyc skips the first and merges that one;
-#   - for a runtime ponyc accepts but LLVM's triple comparison doesn't (a gnu
-#     runtime for a musl program), the merge gives no triple warning and the
-#     program keeps its own triple.
+#   - for a runtime built for the program's architecture and OS but another C
+#     library, ARM float ABI or a newer ARM architecture tier, ponyc reports an
+#     error and merges nothing, unless a runtime for the program comes later
+#     on the search path, which it merges, or a static runtime may serve the
+#     program instead;
+#   - for a runtime ponyc accepts but LLVM's triple comparison doesn't (a
+#     musl runtime with another vendor), the merge gives no triple warning and
+#     the program keeps its own triple.
 #
 # Args (passed with -D): PONYC (the ponyc driver), WORKDIR (a scratch dir the
 # fixture is generated under), HOST_TRIPLE (the target ponyc builds for by
@@ -112,24 +117,44 @@ else()
     endif()
 endif()
 
-# ponyc accepts a gnu runtime for a musl program, because LLVM labels a musl
-# host's runtime gnu. LLVM's linker calls the two triples incompatible.
-set(_gnu_triple ${_other_arch}-unknown-linux-gnu)
-set(_musl_triple ${_other_arch}-unknown-linux-musl)
-file(MAKE_DIRECTORY "${_fixture}/gnu")
-file(WRITE "${_fixture}/gnu/libponyrt.ll"
-    "target triple = \"${_gnu_triple}\"\n")
-execute_process(
-    COMMAND "${LLVM_AS}" "${_fixture}/gnu/libponyrt.ll"
-        -o "${_fixture}/gnu/libponyrt.bc"
-    RESULT_VARIABLE _as_rc
-    ERROR_VARIABLE _as_err)
+# Write a stand-in runtime for triple into <fixture>/<name>/libponyrt.bc. The
+# helpers below are macros, so the fail() calls in them reach _failures here.
+macro(stand_in _name _triple)
+    file(MAKE_DIRECTORY "${_fixture}/${_name}")
+    file(WRITE "${_fixture}/${_name}/libponyrt.ll"
+        "target triple = \"${_triple}\"\n")
+    execute_process(
+        COMMAND "${LLVM_AS}" "${_fixture}/${_name}/libponyrt.ll"
+            -o "${_fixture}/${_name}/libponyrt.bc"
+        RESULT_VARIABLE _as_rc
+        ERROR_VARIABLE _as_err)
 
-if(NOT _as_rc EQUAL 0)
-    fail(gnu-stand-in "llvm-as failed:\n${_as_err}")
-else()
-    file(REMOVE_RECURSE "${_fixture}/out")
-    compile_ir(--triple ${_musl_triple} --path "${_fixture}/gnu")
+    if(NOT _as_rc EQUAL 0)
+        fail(${_name}-stand-in "llvm-as failed:\n${_as_err}")
+    endif()
+endmacro()
+
+# Check that the last compile failed with ponyc's no-runtime error, naming
+# each pattern in ARGN.
+macro(expect_no_runtime _case)
+    if(_rc EQUAL 0)
+        fail(${_case} "expected ponyc to fail:\n${_text}")
+    elseif(NOT _text MATCHES "no Pony runtime for")
+        fail(${_case} "expected the no-runtime error:\n${_text}")
+    elseif(_text MATCHES "${_merging}")
+        fail(${_case} "expected nothing merged:\n${_text}")
+    endif()
+
+    foreach(_pattern ${ARGN})
+        if(NOT _text MATCHES "${_pattern}")
+            fail(${_case} "expected '${_pattern}' in:\n${_text}")
+        endif()
+    endforeach()
+endmacro()
+
+# Check that the last compile skipped the stand-in in _skipped, merged a
+# runtime and kept _triple in the IR.
+macro(expect_merged _case _skipped _triple)
     file(GLOB _ir_files "${_fixture}/out/*.ll")
     set(_ir "")
     if(_ir_files)
@@ -138,14 +163,61 @@ else()
     endif()
 
     if(NOT _rc EQUAL 0)
-        fail(gnu-into-musl "ponyc exited with ${_rc}:\n${_text}")
+        fail(${_case} "ponyc exited with ${_rc}:\n${_text}")
     elseif(NOT _text MATCHES "${_merging}")
-        fail(gnu-into-musl "expected the gnu runtime to be merged:\n${_text}")
+        fail(${_case} "expected a runtime to be merged:\n${_text}")
+    elseif(NOT _text MATCHES "Skipping [^\n]*/${_skipped}/libponyrt.bc")
+        fail(${_case}
+            "expected ${_skipped}/libponyrt.bc to be skipped:\n${_text}")
     elseif(_text MATCHES "different target triples")
-        fail(gnu-into-musl "triple warning from the runtime merge:\n${_text}")
-    elseif(NOT _ir MATCHES "target triple = \"${_musl_triple}\"")
-        fail(gnu-into-musl "expected the IR to keep ${_musl_triple}:\n${_ir}")
+        fail(${_case} "triple warning from the runtime merge:\n${_text}")
+    elseif(NOT _ir MATCHES "target triple = \"${_triple}\"")
+        fail(${_case} "expected the IR to keep ${_triple}:\n${_ir}")
     endif()
+endmacro()
+
+# The C library: ponyc doesn't use a glibc runtime for a musl program. Each
+# case targets the other architecture, so ponyc skips the host's own runtime.
+set(_gnu_triple ${_other_arch}-unknown-linux-gnu)
+set(_musl_triple ${_other_arch}-unknown-linux-musl)
+stand_in(gnu ${_gnu_triple})
+stand_in(musl ${_other_arch}-pc-linux-musl)
+
+file(REMOVE_RECURSE "${_fixture}/out")
+compile_ir(--triple ${_musl_triple} --path "${_fixture}/gnu")
+expect_no_runtime(gnu-for-musl "gnu/libponyrt.bc"
+    "built for ${_gnu_triple}: another C library")
+
+file(REMOVE_RECURSE "${_fixture}/out")
+compile_ir(--triple ${_musl_triple} --path "${_fixture}/gnu"
+    --path "${_fixture}/musl")
+expect_merged(musl-after-gnu gnu ${_musl_triple})
+
+# ARM: ponyc doesn't use a runtime for a newer architecture tier than the
+# program's CPU, or for the other float ABI; it uses one for the same or an
+# older tier. Runtime code is the same for v6 and later, so the cases use a v5
+# program and a v6 runtime. They use soft-float triples, so a hard-float ARM
+# host's own runtime is never a match; a soft-float ARM host's own runtime
+# could be, so these cases need another host.
+if(NOT HOST_TRIPLE MATCHES "^(arm|thumb)[^-]*-.*-gnueabi$")
+    set(_armv5_triple armv5te-unknown-linux-gnueabi)
+    stand_in(armv6 armv6-unknown-linux-gnueabi)
+    stand_in(armhf armv5te-unknown-linux-gnueabihf)
+    stand_in(armv5 armv5te-unknown-linux-gnueabi)
+
+    file(REMOVE_RECURSE "${_fixture}/out")
+    compile_ir(--triple ${_armv5_triple} --cpu arm926ej-s
+        --path "${_fixture}/armv6" --path "${_fixture}/armhf")
+    expect_no_runtime(armv6-for-armv5 "on CPU arm926ej-s"
+        "armv6/libponyrt.bc [^\n]*: a newer ARM architecture"
+        "armhf/libponyrt.bc [^\n]*: another ARM float ABI")
+
+    file(REMOVE_RECURSE "${_fixture}/out")
+    compile_ir(--triple ${_armv5_triple} --cpu arm926ej-s
+        --path "${_fixture}/armv6" --path "${_fixture}/armv5")
+    expect_merged(armv5-for-armv5 armv6 ${_armv5_triple})
+else()
+    message(STATUS "Skipping the ARM cases on a soft-float ARM host")
 endif()
 
 if(NOT _failures STREQUAL "")

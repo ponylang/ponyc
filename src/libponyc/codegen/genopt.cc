@@ -21,6 +21,7 @@
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include <llvm-c/DebugInfo.h>
+#include <llvm/TargetParser/ARMTargetParser.h>
 
 #include "llvm_config_end.h"
 
@@ -698,36 +699,171 @@ static Triple::ArchType arch_family(Triple::ArchType arch)
   }
 }
 
-bool target_runtime_matches(const char* runtime, const char* target)
+// True if the triple's environment gives an ARM float ABI.
+static bool names_arm_float_abi(const Triple& triple)
+{
+  switch(triple.getEnvironment())
+  {
+    case Triple::EABI:
+    case Triple::EABIHF:
+    case Triple::GNUEABI:
+    case Triple::GNUEABIT64:
+    case Triple::GNUEABIHF:
+    case Triple::GNUEABIHFT64:
+    case Triple::MuslEABI:
+    case Triple::MuslEABIHF:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// The first of the C library, ARM float ABI and x86-64 ABI (x32 or 64-bit) in
+// which o differs from t, as a near-miss value, or RUNTIME_MATCH when none
+// differs. A runtime names musl in its triple because the runtime build
+// (PONY_RUNTIME_TRIPLE in the top-level CMakeLists.txt) writes it there on a
+// musl host; without that, ponyc would read every runtime built on a musl host
+// as glibc.
+// When float_abi_unnamed_matches is true, an o whose environment gives no
+// float ABI matches either float ABI.
+static runtime_match_t abi_difference(const Triple& o, const Triple& t,
+  bool target_is_musl, bool float_abi_unnamed_matches)
+{
+  if(t.isOSLinux() && (o.isMusl() != target_is_musl))
+    return RUNTIME_OTHER_LIBC;
+
+  if((t.isARM() || t.isThumb()) &&
+    (names_arm_float_abi(o) || !float_abi_unnamed_matches) &&
+    (o.isHardFloatABI() != t.isHardFloatABI()))
+    return RUNTIME_OTHER_FLOAT_ABI;
+
+  if(o.isX32() != t.isX32())
+    return RUNTIME_OTHER_X32;
+
+  return RUNTIME_MATCH;
+}
+
+bool target_abi_matches(const char* other, const char* target,
+  bool target_is_musl)
+{
+  // Some toolchains name a hard-float GCC with an environment that gives no
+  // float ABI, such as OpenWrt's arm-openwrt-linux-muslgnueabi, which LLVM
+  // reads as plain musl.
+  return abi_difference(Triple(Triple::normalize(other)),
+    Triple(Triple::normalize(target)), target_is_musl, true) == RUNTIME_MATCH;
+}
+
+const char* runtime_match_reason(runtime_match_t match)
+{
+  switch(match)
+  {
+    case RUNTIME_OTHER_LIBC: return "another C library";
+    case RUNTIME_OTHER_FLOAT_ABI: return "another ARM float ABI";
+    case RUNTIME_OTHER_X32: return "the other x86-64 ABI, x32 or 64-bit";
+    case RUNTIME_NEWER_ARM: return "a newer ARM architecture version";
+    case RUNTIME_MISMATCH:
+    case RUNTIME_MATCH:
+      return NULL;
+  }
+
+  return NULL;
+}
+
+// The tier of an ARM architecture version, or 0 for no version, as for a bare
+// "arm". The runtime's C code tests the ARMV5 and ARMV6 tiers that
+// src/common/platform.h defines, so v6 and later compile the same runtime code
+// and count as one tier. If runtime code starts to test ARMV7,
+// PLATFORM_IS_ARMHF_WITHOUT_NEON or a higher tier, raise this cap to it and
+// change the runtime-bitcode paragraph in BUILD.md, or ponyc merges runtime
+// code that the program's CPU can't run.
+static unsigned arm_tier(unsigned version)
+{
+  return (version > 6) ? 6 : version;
+}
+
+// The architecture version an ARM arch name gives, or 0. A trailing "l", as in
+// uname's armv6l or armv5tel, names little-endian, which LLVM's parser only
+// knows for v7l and v8l.
+static unsigned arm_arch_version(StringRef arch)
+{
+  unsigned version = ARM::parseArchVersion(arch);
+
+  if((version == 0) && arch.ends_with("l"))
+    version = ARM::parseArchVersion(arch.drop_back());
+
+  return version;
+}
+
+// The ARM architecture tier a program for the target is compiled for: the
+// CPU's when LLVM knows the CPU, otherwise the triple's.
+static unsigned program_arm_tier(const Triple& target, const char* cpu)
+{
+  if((cpu != NULL) && (cpu[0] != '\0'))
+  {
+    ARM::ArchKind kind = ARM::parseCPUArch(cpu);
+
+    if(kind != ARM::ArchKind::INVALID)
+      return arm_tier(arm_arch_version(ARM::getArchName(kind)));
+  }
+
+  return arm_tier(arm_arch_version(target.getArchName()));
+}
+
+runtime_match_t target_runtime_match(const char* runtime, const char* target,
+  const char* cpu, bool target_is_musl)
 {
   Triple r(Triple::normalize(runtime));
   Triple t(Triple::normalize(target));
 
   if(arch_family(r.getArch()) != arch_family(t.getArch()))
-    return false;
+    return RUNTIME_MISMATCH;
 
   if(r.isMacOSX() || t.isMacOSX())
   {
     if(!r.isMacOSX() || !t.isMacOSX())
-      return false;
+      return RUNTIME_MISMATCH;
 
     // getMacOSXVersion reports 10.4 for a triple with no version, so only
     // compare versions that both triples state.
     if((r.getOSVersion().getMajor() == 0) ||
       (t.getOSVersion().getMajor() == 0))
-      return true;
+      return RUNTIME_MATCH;
 
     VersionTuple runtime_version;
     VersionTuple target_version;
 
     if(!r.getMacOSXVersion(runtime_version) ||
       !t.getMacOSXVersion(target_version))
-      return false;
+      return RUNTIME_MISMATCH;
 
-    return runtime_version <= target_version;
+    return (runtime_version <= target_version)
+      ? RUNTIME_MATCH : RUNTIME_MISMATCH;
   }
 
-  return r.getOS() == t.getOS();
+  if(r.getOS() != t.getOS())
+    return RUNTIME_MISMATCH;
+
+  // clang compiles a runtime whose triple gives no ARM float ABI for
+  // soft float, so that triple is soft-float here.
+  runtime_match_t abi = abi_difference(r, t, target_is_musl, false);
+
+  if(abi != RUNTIME_MATCH)
+    return abi;
+
+  if(r.isARM() || r.isThumb())
+  {
+    // Code for an older ARM architecture tier runs on a newer one, not the
+    // other way round. A bare "arm" names no version, and isn't checked.
+    unsigned runtime_tier = arm_tier(arm_arch_version(r.getArchName()));
+    unsigned program_tier = program_arm_tier(t, cpu);
+
+    if((runtime_tier > 0) && (program_tier > 0) &&
+      (runtime_tier > program_tier))
+      return RUNTIME_NEWER_ARM;
+  }
+
+  return RUNTIME_MATCH;
 }
 
 bool target_is_linux(char* t)

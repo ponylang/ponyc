@@ -809,14 +809,7 @@ bool gencshim(ast_t* program, pass_opt_t* opt)
   // different headers than every other clang compile on that platform.
   // Detect musl the same way the ELF linker does, so a shim's header ordering
   // and the executable's dynamic linker never disagree about the target libc.
-  // target_libc_is_musl is part of genexe's ELF-linking surface (POSIX only);
-  // on non-POSIX targets the libc is never musl, so the triple's own view is
-  // all that is needed.
-#ifdef PLATFORM_IS_POSIX_BASED
   bool builtin_include_last = target_libc_is_musl(opt);
-#else
-  bool builtin_include_last = llvm::Triple(opt->triple).isMusl();
-#endif
 
   int written = snprintf(buf, sizeof(buf), "%s%cinclude", resource_dir,
     PATH_SLASH);
@@ -1270,11 +1263,7 @@ LLVMModuleRef compile_ffi_thunk(compile_t* c, pass_opt_t* opt,
 
   const char* builtin_include = stringtab(opt->strtab, builtin_buf);
 
-#ifdef PLATFORM_IS_POSIX_BASED
   bool builtin_include_last = target_libc_is_musl(opt);
-#else
-  bool builtin_include_last = llvm::Triple(opt->triple).isMusl();
-#endif
 
   if(!builtin_include_last)
   {
