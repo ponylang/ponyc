@@ -274,6 +274,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a timer cancel that could read from an unrelated file on Linux ([PR #7635](https://github.com/ponylang/ponyc/pull/7635))
 - Fix `is` for the same object seen through different types ([PR #7633](https://github.com/ponylang/ponyc/pull/7633))
 - Reject calling a behaviour from a `\noalloc\` method ([PR #7636](https://github.com/ponylang/ponyc/pull/7636))
+- Fix a process monitor reporting another process's exit status on Linux ([PR #7637](https://github.com/ponylang/ponyc/pull/7637))
 
 ### Added
 
