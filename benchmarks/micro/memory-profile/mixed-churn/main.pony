@@ -42,7 +42,7 @@ and watch throughput against peak RSS:
 
 `--floor`, `--span`, `--thresh`, and `--budget` replace the active memory
 profile's cache floor, immediate-decommit span, dirty-sweep threshold, and
-cache byte budget through the arena allocator's test seams. Each knob is
+cache byte budget through the arena allocator's tuning functions. Each knob is
 independent, and 0 leaves that knob's profile value in place -- for the
 leanest configuration use `--ponymemoryprofile=1` rather than zero overrides.
 A class's cache depth is the larger of budget/size and floor, so `--floor`
@@ -86,8 +86,9 @@ Churn-shape flags, all off by default:
   count -- so BATCHES_PER_SEC is not comparable between pipeline and
   normal runs at the same `--total`.
 
-The seams only exist in arena builds, so a binary compiled from this source
-does not link against a runtime built with the memalign allocator.
+The tuning functions only exist in arena builds, so a binary compiled from
+this source does not link against a runtime built with the memalign
+allocator.
 
 Runs until `total` batches have been processed, then prints a header with the
 effective knob values, then:
@@ -102,16 +103,16 @@ use @ponyint_pool_alloc_size[Pointer[U8]](size: USize)
 use @ponyint_pool_free_size[None](size: USize, p: USize)
 use @ponyint_pool_realloc_size[Pointer[U8]](
   old_size: USize, new_size: USize, p: USize)
-use @ponyint_pool_arena_set_cache_floor_for_test[None](floor: USize)
-use @ponyint_pool_arena_set_decommit_span_for_test[None](span: USize)
-use @ponyint_pool_arena_set_dirty_threshold_for_test[None](threshold: USize)
-use @ponyint_pool_arena_set_cache_budget_for_test[None](budget: USize)
-use @ponyint_pool_arena_set_large_retain_for_test[None](bytes: USize)
-use @ponyint_pool_arena_cache_floor_for_test[USize]()
-use @ponyint_pool_arena_decommit_span_for_test[USize]()
-use @ponyint_pool_arena_dirty_threshold_for_test[USize]()
-use @ponyint_pool_arena_cache_budget_for_test[USize]()
-use @ponyint_pool_arena_large_retain_for_test[USize]()
+use @ponyint_pool_arena_set_cache_floor[None](floor: USize)
+use @ponyint_pool_arena_set_decommit_span[None](span: USize)
+use @ponyint_pool_arena_set_dirty_threshold[None](threshold: USize)
+use @ponyint_pool_arena_set_cache_budget[None](budget: USize)
+use @ponyint_pool_arena_set_large_retain[None](bytes: USize)
+use @ponyint_pool_arena_cache_floor[USize]()
+use @ponyint_pool_arena_decommit_span[USize]()
+use @ponyint_pool_arena_dirty_threshold[USize]()
+use @ponyint_pool_arena_cache_budget[USize]()
+use @ponyint_pool_arena_large_retain[USize]()
 use @memset[Pointer[None]](p: USize, c: I32, n: USize)
 
 primitive _Normal
@@ -279,23 +280,23 @@ actor Main
       // Before any worker exists: the knobs are process-global and read
       // unsynchronized by every freeing thread.
       if floor > 0 then
-        @ponyint_pool_arena_set_cache_floor_for_test(floor)
+        @ponyint_pool_arena_set_cache_floor(floor)
       end
       if span > 0 then
-        @ponyint_pool_arena_set_decommit_span_for_test(span)
+        @ponyint_pool_arena_set_decommit_span(span)
       end
       if thresh > 0 then
-        @ponyint_pool_arena_set_dirty_threshold_for_test(thresh)
+        @ponyint_pool_arena_set_dirty_threshold(thresh)
       end
       if budget > 0 then
-        @ponyint_pool_arena_set_cache_budget_for_test(budget)
+        @ponyint_pool_arena_set_cache_budget(budget)
       end
       if retain != U64.max_value() then
         if retain > USize.max_value().u64() then
           env.out.print("mixed-churn: --retain exceeds this platform's USize")
           error
         end
-        @ponyint_pool_arena_set_large_retain_for_test(retain.usize())
+        @ponyint_pool_arena_set_large_retain(retain.usize())
       end
 
       // The header records the effective values, read back from the
@@ -307,11 +308,11 @@ actor Main
         ", scratch " + scratch.string() +
         ", tokens " + tokens.string() +
         ", total " + total.string() +
-        ", floor " + @ponyint_pool_arena_cache_floor_for_test().string() +
-        ", span " + @ponyint_pool_arena_decommit_span_for_test().string() +
-        ", thresh " + @ponyint_pool_arena_dirty_threshold_for_test().string() +
-        ", budget " + @ponyint_pool_arena_cache_budget_for_test().string() +
-        ", retain " + @ponyint_pool_arena_large_retain_for_test().string() +
+        ", floor " + @ponyint_pool_arena_cache_floor().string() +
+        ", span " + @ponyint_pool_arena_decommit_span().string() +
+        ", thresh " + @ponyint_pool_arena_dirty_threshold().string() +
+        ", budget " + @ponyint_pool_arena_cache_budget().string() +
+        ", retain " + @ponyint_pool_arena_large_retain().string() +
         ", size2 " + size2.string() +
         ", grow " + grow.string() +
         ", grow-once " + grow_once.string() +

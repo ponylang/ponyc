@@ -275,9 +275,9 @@ struct pool_arena_thread_t;
 // startup (ponyint_pool_set_memory_profile) before any scheduler thread starts,
 // so the free path reads them without synchronization. They start at the
 // default-profile values (the #defines above -- rung 3 of the dial), so a
-// program that sets no profile gets the default. The _for_test setters below
-// also write them, for benchmarks; set those at startup too, before the workload
-// allocates -- a write racing a concurrent free is not synchronized.
+// program that sets no profile gets the default. The ponyint_pool_arena_set_*
+// functions below also write them, for benchmarks, under the same startup
+// rule (see pool.h).
 static size_t active_decommit_immediate_span = DECOMMIT_IMMEDIATE_SPAN;
 static size_t active_dirty_sweep_threshold = DIRTY_SWEEP_THRESHOLD;
 
@@ -527,15 +527,6 @@ static __pony_thread_local pool_arena_thread_t this_thread =
 static __pony_thread_local void* pool_cache[POOL_COUNT][POOL_CACHE_DEPTH];
 static __pony_thread_local uint32_t pool_cache_count[POOL_COUNT];
 
-// Test-only: lets unit tests route frees past the cache — own objects straight
-// to the slab path, foreign objects straight to the chain path — so they can
-// assert slab release/geometry or chain delivery the cache would otherwise
-// defer. cache_cap reads it only where the checks are active, so a release
-// build never consults it and pays no hot-path cost.
-#if !defined(PONY_NDEBUG) || defined(PONY_ALWAYS_ASSERT)
-static __pony_thread_local bool pool_cache_disabled = false;
-#endif
-
 // Two per-class cache terms, both set per memory profile
 // (ponyint_pool_set_memory_profile): the floor is the count cache_cap holds
 // for every class regardless of the budget, and the budget is the bytes
@@ -555,10 +546,6 @@ static size_t active_large_retain = POOL_LARGE_RETAIN;
 // to at most a few -- from paying a slab cycle on every same-thread churn.
 static size_t cache_cap(size_t index)
 {
-#if !defined(PONY_NDEBUG) || defined(PONY_ALWAYS_ASSERT)
-  if(pool_cache_disabled)
-    return 0;
-#endif
   size_t by_bytes = active_cache_budget >> (POOL_MIN_BITS + index);
   size_t cap = (by_bytes < active_cache_floor) ? active_cache_floor : by_bytes;
   return (cap < POOL_CACHE_DEPTH) ? cap : POOL_CACHE_DEPTH;
@@ -2428,137 +2415,71 @@ void ponyint_pool_thread_cleanup()
 
 PONY_EXTERN_C_BEGIN
 
-/// Test seam: the number of owner slots assigned so far.
-uint32_t ponyint_pool_arena_owner_slots_for_test()
-{
-  return atomic_load_explicit(&next_owner_slot, memory_order_relaxed);
-}
-
-/// Test seam: credits one run exactly as the inbox drain does; a real
-/// inbox delivery cannot be timed from a test.
-void ponyint_pool_arena_credit_run_for_test(void* run_tail)
-{
-  apply_run((run_header_t*)run_tail);
-}
-
-/// Test seam: whether the caller's inbox is empty.
-bool ponyint_pool_arena_inbox_empty_for_test()
-{
-  if(this_thread.slot == NO_OWNER_SLOT)
-    return true;
-
-  return atomic_load_explicit(&this_thread.inbox->head,
-    memory_order_seq_cst) == NULL;
-}
-
-/// Test seam: flush and disable the thread cache so frees bypass it — own
-/// objects to the slab path, foreign objects to the chain path — and deliver
-/// every pending chain. Lets tests assert slab release/geometry or chain
-/// delivery the cache defers. The disable takes effect only in checks-active
-/// builds (debug, or release with PONY_ALWAYS_ASSERT).
-void ponyint_pool_arena_cache_disable_for_test()
-{
-  cache_flush_routed();
-  chains_flush_all();
-#if !defined(PONY_NDEBUG) || defined(PONY_ALWAYS_ASSERT)
-  pool_cache_disabled = true;
-#endif
-}
-
-/// Test seam: re-enable the thread cache.
-void ponyint_pool_arena_cache_enable_for_test()
-{
-#if !defined(PONY_NDEBUG) || defined(PONY_ALWAYS_ASSERT)
-  pool_cache_disabled = false;
-#endif
-}
-
-/// Test seam: how many objects of a size class sit in the thread cache now.
-uint32_t ponyint_pool_arena_cache_count_for_test(size_t index)
-{
-  return pool_cache_count[index];
-}
-
-/// Test/benchmark seam: set the per-class cache floor directly, bypassing the
-/// --ponymemoryprofile dial so a benchmark can sweep arbitrary values. Applied
-/// after any profile selection, so it wins. Set it at startup, before the
-/// workload allocates; it and the setters below write process-global state a
-/// concurrent free reads unsynchronized (see active_decommit_immediate_span).
-void ponyint_pool_arena_set_cache_floor_for_test(size_t floor)
+/// Sets the per-class cache floor directly, bypassing the --ponymemoryprofile
+/// dial so a benchmark can sweep values the dial does not offer. A later call
+/// to ponyint_pool_set_memory_profile replaces it.
+void ponyint_pool_arena_set_cache_floor(size_t floor)
 {
   active_cache_floor = floor;
 }
 
-/// Test/benchmark seam: set the per-class cache byte budget directly (the
-/// bytes cache_cap divides by the class size). Bypasses the profile dial.
-void ponyint_pool_arena_set_cache_budget_for_test(size_t budget)
+/// Sets the per-class cache byte budget directly (the bytes cache_cap divides
+/// by the class size), bypassing the profile dial.
+void ponyint_pool_arena_set_cache_budget(size_t budget)
 {
   active_cache_budget = budget;
 }
 
-/// Test/benchmark seam: set the immediate-decommit span directly (how large a
-/// freed span must be, in units, to have its pages returned at once). Bypasses
-/// the profile dial.
-void ponyint_pool_arena_set_decommit_span_for_test(size_t span)
+/// Sets the immediate-decommit span directly (how large a freed span must be,
+/// in units, to have its pages returned at once), bypassing the profile dial.
+void ponyint_pool_arena_set_decommit_span(size_t span)
 {
   active_decommit_immediate_span = span;
 }
 
-/// Test/benchmark seam: set the dirty-sweep threshold directly (how many dirty
-/// units accumulate before a return pass runs). Bypasses the profile dial.
-void ponyint_pool_arena_set_dirty_threshold_for_test(size_t threshold)
+/// Sets the dirty-sweep threshold directly (how many dirty units accumulate
+/// before a return pass runs), bypassing the profile dial.
+void ponyint_pool_arena_set_dirty_threshold(size_t threshold)
 {
   active_dirty_sweep_threshold = threshold;
 }
 
-/// Test/benchmark seam: set the large-retention byte budget directly (the
-/// bytes of freed block-class and oversized memory a thread may keep
-/// committed). Bypasses the profile dial.
-void ponyint_pool_arena_set_large_retain_for_test(size_t bytes)
+/// Sets the large-retention byte budget directly (the bytes of freed
+/// block-class and oversized memory a thread may keep committed), bypassing
+/// the profile dial.
+void ponyint_pool_arena_set_large_retain(size_t bytes)
 {
   active_large_retain = bytes;
 }
 
-/// Test seam: the active per-class cache floor, so a test can assert each
-/// profile rung sets the expected floor.
-size_t ponyint_pool_arena_cache_floor_for_test(void)
+/// The active per-class cache floor.
+size_t ponyint_pool_arena_cache_floor(void)
 {
   return active_cache_floor;
 }
 
-/// Test seam: the active per-class cache byte budget.
-size_t ponyint_pool_arena_cache_budget_for_test(void)
+/// The active per-class cache byte budget.
+size_t ponyint_pool_arena_cache_budget(void)
 {
   return active_cache_budget;
 }
 
-/// Test seam: the active immediate-decommit span.
-size_t ponyint_pool_arena_decommit_span_for_test(void)
+/// The active immediate-decommit span.
+size_t ponyint_pool_arena_decommit_span(void)
 {
   return active_decommit_immediate_span;
 }
 
-/// Test seam: the active dirty-sweep threshold.
-size_t ponyint_pool_arena_dirty_threshold_for_test(void)
+/// The active dirty-sweep threshold.
+size_t ponyint_pool_arena_dirty_threshold(void)
 {
   return active_dirty_sweep_threshold;
 }
 
-/// Test seam: the active large-retention byte budget.
-size_t ponyint_pool_arena_large_retain_for_test(void)
+/// The active large-retention byte budget.
+size_t ponyint_pool_arena_large_retain(void)
 {
   return active_large_retain;
-}
-
-/// Test seam: the calling thread's bytes of retained large memory —
-/// freed-but-committed block spans in its owned arenas plus stashed
-/// oversized mappings. Thread-affine: Pony actors migrate between
-/// scheduler threads, so successive calls from Pony code may sample
-/// different threads. C unit tests calling from a fixed thread get that
-/// thread's holdings.
-size_t ponyint_pool_arena_large_retain_held_for_test(void)
-{
-  return this_thread.large_retain_held;
 }
 
 PONY_EXTERN_C_END

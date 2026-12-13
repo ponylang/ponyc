@@ -24,10 +24,10 @@ raw-knob list, is rejected rather than silently run at the default.
 """
 use "time"
 
-use @ponyint_pool_arena_set_cache_floor_for_test[None](floor: USize)
-use @ponyint_pool_arena_set_decommit_span_for_test[None](span: USize)
-use @ponyint_pool_arena_set_dirty_threshold_for_test[None](threshold: USize)
-use @ponyint_pool_arena_set_cache_budget_for_test[None](budget: USize)
+use @ponyint_pool_arena_set_cache_floor[None](floor: USize)
+use @ponyint_pool_arena_set_decommit_span[None](span: USize)
+use @ponyint_pool_arena_set_dirty_threshold[None](threshold: USize)
+use @ponyint_pool_arena_set_cache_budget[None](budget: USize)
 
 actor Worker
   let _coord: Coordinator
@@ -124,10 +124,10 @@ actor Main
       let span = env.args(7)?.usize()?
       let thresh = env.args(8)?.usize()?
       let budget = env.args(9)?.usize()?
-      @ponyint_pool_arena_set_cache_floor_for_test(floor)
-      @ponyint_pool_arena_set_decommit_span_for_test(span)
-      @ponyint_pool_arena_set_dirty_threshold_for_test(thresh)
-      @ponyint_pool_arena_set_cache_budget_for_test(budget)
+      @ponyint_pool_arena_set_cache_floor(floor)
+      @ponyint_pool_arena_set_decommit_span(span)
+      @ponyint_pool_arena_set_dirty_threshold(thresh)
+      @ponyint_pool_arena_set_cache_budget(budget)
     end
 
     let sizes = recover val
