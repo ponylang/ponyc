@@ -81,6 +81,7 @@ bool verify_interface(pass_opt_t* opt, ast_t* ast)
   {
     switch(ast_id(member))
     {
+      case TK_NEW:
       case TK_FUN:
       case TK_BE:
       {
