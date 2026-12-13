@@ -1757,13 +1757,6 @@ extern "C" uint32_t ponyint_pool_arena_owner_slots_for_test();
 // to both owners proves the walk and the append.
 TEST(PoolArena, OwnerRegistryGrowth)
 {
-#if defined(PLATFORM_IS_OPENBSD)
-  // ~258 threads each claim an arena; arenas are carved from 256 MiB
-  // regions (transiently 512 MiB on POSIX), and regions are never
-  // unmapped.  The cumulative address-space footprint exceeds OpenBSD's
-  // per-process limits.  The registry code is platform-independent.
-  GTEST_SKIP();
-#endif
   static const size_t cap = 16 * 1024 / 32;
 
   struct Owner
@@ -1852,9 +1845,6 @@ TEST(PoolArena, OwnerRegistryGrowth)
 // owner proves its object came home.
 TEST(PoolArena, ChainMapGrowth)
 {
-#if defined(PLATFORM_IS_OPENBSD)
-  GTEST_SKIP();  // see OwnerRegistryGrowth skip comment
-#endif
   // Past half the initial capacity, where the map doubles mid-stream.
   static const int owners = (TEST_CHAIN_MAP_INITIAL / 2) + 12;
 
@@ -2622,9 +2612,6 @@ TEST(PoolArena, ReturnIdleFlushesCache)
 // segment the list does not hold.
 TEST(PoolArena, OwnerRegistryAppendRace)
 {
-#if defined(PLATFORM_IS_OPENBSD)
-  GTEST_SKIP();  // see OwnerRegistryGrowth skip comment
-#endif
   static const int racers = 16;
 
   // Park slot assignment just short of a boundary so the racers cross
@@ -3671,14 +3658,6 @@ uintptr_t fill_whole_region(std::vector<char*>& blocks,
 // arena past the last slot comes from another region.
 TEST(PoolArena, CrossRegionCarve)
 {
-#if defined(PLATFORM_IS_OPENBSD)
-  // Filling a region needs 31 arena-filling blocks, and each 256 MiB
-  // region transiently maps 512 MiB on POSIX.  Combined with regions
-  // accumulated by earlier tests in the same process, this exceeds
-  // OpenBSD's per-process address-space limits.  The region code has no
-  // platform-specific branches, so Linux coverage is sufficient.
-  GTEST_SKIP();
-#endif
   on_fresh_thread([]{
     static const size_t big = TEST_ARENA_FILLING_BLOCK;
 
@@ -3706,17 +3685,8 @@ TEST(PoolArena, CrossRegionCarve)
 // slot handed out twice also shows up as a torn stamp.
 TEST(PoolArena, RegionCarveRace)
 {
-  // OpenBSD's per-process address-space limits can't absorb the transient
-  // 512 MiB mmap that each 256 MiB region reservation needs on POSIX.
-  // 8×8 arenas span three regions; the third reservation fails.  4×4
-  // arenas fit in one region, still exercising the concurrent carve race.
-#if defined(PLATFORM_IS_OPENBSD)
-  static const int threads = 4;
-  static const int per_thread = 4;
-#else
   static const int threads = 8;
   static const int per_thread = 8;
-#endif
   static const size_t big = TEST_ARENA_FILLING_BLOCK;
 
   std::vector<std::thread> carvers(threads);
@@ -3806,9 +3776,6 @@ TEST(PoolArena, RegionCarveRace)
 // mapping involved.
 TEST(PoolArena, ParkedRegionRecarve)
 {
-#if defined(PLATFORM_IS_OPENBSD)
-  GTEST_SKIP();  // see CrossRegionCarve skip comment
-#endif
   // Retention off: the per-arena resident assertions below are about
   // region parking, and a budget-retained span on the kept reserve would
   // fail them for reasons this test is not about.
@@ -3903,9 +3870,6 @@ TEST(PoolArena, ParkedRegionRecarve)
 // first must come back through the walk.
 TEST(PoolArena, RegionListWalkReclaims)
 {
-#if defined(PLATFORM_IS_OPENBSD)
-  GTEST_SKIP();  // see CrossRegionCarve skip comment
-#endif
   // Retention off: the walk this test proves is only reached when freed
   // arena-filling spans release their slots; on ILP32 the default budget
   // would admit them all and no slot would ever release.
@@ -4000,17 +3964,8 @@ TEST(PoolArena, RegionListWalkReclaims)
 // interleavings in front of the thread sanitizer.
 TEST(PoolArena, ConcurrentChurnStress)
 {
-  // OpenBSD's per-process address-space limits can't absorb the transient
-  // 512 MiB mmap that each 256 MiB region reservation needs on POSIX.
-  // Earlier tests in the suite accumulate region mappings in the same
-  // process, so the headroom left by the time this test runs is narrow.
-#if defined(PLATFORM_IS_OPENBSD)
-  static const int nthreads = 2;
-  static const int rounds = 50;
-#else
   static const int nthreads = 4;
   static const int rounds = 200;
-#endif
   static const size_t big = TEST_ARENA_FILLING_BLOCK;
 
   std::atomic<char*> mailbox[nthreads][nthreads]; // [to][from]
