@@ -119,6 +119,8 @@ actor \nodoc\ Main is TestList
     test(_TestStringTrim)
     test(_TestStringTrimInPlace)
     test(_TestStringTrimInPlaceWithAppend)
+    test(_TestStringClearWithoutAllocation)
+    test(_TestStringUnshiftZeroWithoutAllocation)
     test(_TestStringTruncate)
     test(_TestStringUTF32)
     test(_TestSubc)
@@ -673,6 +675,62 @@ class \nodoc\ iso _TestStringTrimInPlace is UnitTest
     else
       h.assert_eq[USize](pre_trim_pagemap.usize(), post_trim_pagemap.usize())
     end
+
+class \nodoc\ iso _TestStringClearWithoutAllocation is UnitTest
+  """
+  Test that `clear` empties a string that has no allocation, and that the
+  string can be appended to afterwards. A string that has an allocation keeps
+  its null terminator.
+  """
+  fun name(): String => "builtin/String.clear_without_allocation"
+
+  fun apply(h: TestHelper) =>
+    for s in _StringsWithoutAllocation().values() do
+      h.assert_eq[USize](0, s.space())
+      s.clear()
+      h.assert_eq[String box]("", s)
+      s.append("ab")
+      h.assert_eq[String box]("ab", s)
+    end
+
+    let allocated = String .> append("hello")
+    allocated.clear()
+    h.assert_eq[String box]("", allocated)
+    h.assert_true(allocated.is_null_terminated())
+
+class \nodoc\ iso _TestStringUnshiftZeroWithoutAllocation is UnitTest
+  """
+  Test that `unshift(0)` empties a string that has no allocation, and that
+  the string can be appended to afterwards. A string that has an allocation
+  keeps its null terminator.
+  """
+  fun name(): String => "builtin/String.unshift_zero_without_allocation"
+
+  fun apply(h: TestHelper) =>
+    for s in _StringsWithoutAllocation().values() do
+      h.assert_eq[USize](0, s.space())
+      s.unshift(0)
+      h.assert_eq[String box]("", s)
+      s.append("ab")
+      h.assert_eq[String box]("ab", s)
+    end
+
+    let allocated = String .> append("hello")
+    allocated.unshift(0)
+    h.assert_eq[String box]("", allocated)
+    h.assert_true(allocated.is_null_terminated())
+
+primitive \nodoc\ _StringsWithoutAllocation
+  """
+  Empty strings that have no allocation: one trimmed to nothing, the left
+  half of a `chop(0)`, and one made from an empty array.
+  """
+  fun apply(): Array[String ref] =>
+    let trimmed = String .> append("hello")
+    trimmed.trim_in_place(0, 0)
+    (let chopped, _) = (recover iso String .> append("hello") end).chop(0)
+    let from_array = String.from_iso_array(recover Array[U8] end)
+    [trimmed; consume chopped; consume from_array]
 
 class \nodoc\ iso _TestStringTrimInPlaceWithAppend is UnitTest
   """
