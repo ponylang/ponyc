@@ -18,6 +18,12 @@ ast_result_t pass_traits(ast_t** astp, pass_opt_t* options);
  */
 #define ANON_TRAIT_ANNOTATION "ponyint_anon_trait"
 
+/** The internal annotation on an anonymous type that gets no eq and ne when
+ * it is a primitive. Code that looks up eq on a primitive has to allow for
+ * one that has none.
+ */
+#define NO_COMPARABLE_ANNOTATION "ponyint_no_comparable"
+
 /** The internal annotation on a provided method: a method of a type that is
  * written in a trait or interface the type provides. That is a method whose
  * body is written there or, in a trait or interface, an abstract method. The

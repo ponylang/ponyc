@@ -89,10 +89,16 @@ bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
 
   ast_t* eq_def = ast_get(def, stringtab(opt->strtab, "eq"), NULL);
 
+  // Not every primitive has an eq function, and the lookup also searches the
+  // scopes around the primitive.
+  if(eq_def == NULL)
+    return false;
+
   if(ast_id(eq_def) == TK_METHODGROUP)
     eq_def = ast_child(eq_def);
 
-  pony_assert(ast_id(eq_def) == TK_FUN);
+  if(ast_id(eq_def) != TK_FUN)
+    return false;
 
   // A provided eq has its body where it is written until the expr pass ends.
   if(ast_id(ast_childidx(eq_def, 7)) == TK_NONE)

@@ -14,6 +14,9 @@ bool has_member(ast_t* members, const char* name, pass_opt_t* opt);
 // function.
 void fun_defaults(ast_t* ast, pass_opt_t* opt);
 
+// The internal annotation on the object literal expand_location makes.
+#define LOCATION_ANNOTATION "ponyint_location"
+
 // Create expanded location information about the given node.
 // The resulting tree must be caught up with passes and freed by the caller.
 ast_t* expand_location(ast_t* location, pass_opt_t* opt);

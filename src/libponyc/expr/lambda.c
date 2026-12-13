@@ -8,6 +8,7 @@
 #include "../pass/pass.h"
 #include "../pass/refer.h"
 #include "../pass/scope.h"
+#include "../pass/sugar.h"
 #include "../pass/syntax.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
@@ -2119,8 +2120,12 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   bool is_partial_app =
     ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab);
+  bool no_comparable = is_partial_app ||
+    ast_has_annotation(ast, LOCATION_ANNOTATION, opt->strtab) ||
+    ast_has_annotation(ast, "ponyint_bare", opt->strtab);
   ast_t* annotation = ast_consumeannotation(ast);
   strip_internal_annotation(&annotation, PARTIAL_APP_ANNOTATION, opt->strtab);
+  strip_internal_annotation(&annotation, LOCATION_ANNOTATION, opt->strtab);
 
   // The anonymous type goes in the file where the literal is written, so the
   // names in its text resolve there, and takes its name from that module.
@@ -2214,6 +2219,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   if(kind != NULL)
     ast_add_internal_annotation(def, kind, opt->strtab);
+
+  if(no_comparable)
+    ast_add_internal_annotation(def, NO_COMPARABLE_ANNOTATION, opt->strtab);
 
   ast_setflag(def, AST_FLAG_OBJECT_LITERAL);
 
@@ -2473,11 +2481,30 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   if(ast_id(def) != TK_PRIMITIVE)
     pony_assert(!ast_has_annotation(def, "ponyint_bare", opt->strtab));
 
-  // Reset constructor to pick up the correct defaults.
-  ast_setid(ast_child(create), cap_id);
-  result = ast_childidx(create, 4);
-  ast_replace(&result,
-    type_for_class(opt, def, result, cap_id, TK_EPHEMERAL, false));
+  // The sugar pass ran while the type was a class, so the type and its
+  // constructors have a class's defaults. A primitive or an actor takes the
+  // defaults a named one has. In a class, only create takes the literal's
+  // capability.
+  if(ast_id(def) != TK_CLASS)
+    ast_setid(ast_childidx(def, 2), cap_id);
+
+  for(ast_t* m = ast_child(class_members); m != NULL; m = ast_sibling(m))
+  {
+    // Constructors that share a name are in a method group.
+    bool grouped = ast_id(m) == TK_METHODGROUP;
+
+    for(ast_t* n = grouped ? ast_child(m) : m; n != NULL;
+      n = grouped ? ast_sibling(n) : NULL)
+    {
+      if((ast_id(n) != TK_NEW) || ((n != create) && (ast_id(def) == TK_CLASS)))
+        continue;
+
+      ast_setid(ast_child(n), cap_id);
+      result = ast_childidx(n, 4);
+      ast_replace(&result,
+        type_for_class(opt, def, result, cap_id, TK_EPHEMERAL, false));
+    }
+  }
 
   // Catch up provides before catching up the entire type.
   if(!catch_up_provides(opt, provides))
