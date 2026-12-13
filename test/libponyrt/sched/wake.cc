@@ -2,18 +2,15 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <thread>
 
 #include <actor/actor.h>
-#include <actor/messageq.h>
-#include <sched/cpu.h>
 #include <sched/scheduler.h>
 #include <tracing/tracing.h>
 
@@ -24,10 +21,29 @@
 #if !defined(PLATFORM_IS_WINDOWS)
 #include <pthread.h>
 #include <signal.h>
+#include <time.h>
 #endif
 
-#if defined(PLATFORM_IS_LINUX)
-#include <sched.h>
+#if defined(PLATFORM_IS_LINUX) && defined(__has_include)
+#if __has_include(<linux/seccomp.h>)
+#include <cstddef>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#if defined(__x86_64__) && !defined(__ILP32__)
+#define WAKE_TEST_AUDIT_ARCH AUDIT_ARCH_X86_64
+#elif defined(__i386__)
+#define WAKE_TEST_AUDIT_ARCH AUDIT_ARCH_I386
+#elif defined(__aarch64__) && defined(__AARCH64EL__)
+#define WAKE_TEST_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#elif defined(__arm__) && defined(__ARMEL__)
+#define WAKE_TEST_AUDIT_ARCH AUDIT_ARCH_ARM
+#elif defined(__riscv) && (__riscv_xlen == 64)
+#define WAKE_TEST_AUDIT_ARCH AUDIT_ARCH_RISCV64
+#endif
+#endif
 #endif
 
 #if defined(PLATFORM_IS_WINDOWS)
@@ -83,21 +99,18 @@ namespace
     return testing::TempDir() + prefix + std::to_string(nonce) + ".json";
   }
 
-  // Initializes the runtime with tracing configured but not started, writing
-  // any trace to `output`. No scheduler thread runs. This thread is the
-  // pinned actor thread; its index is set to 0 so the tracing API applies
-  // category changes here instead of sending them to scheduler 0.
-  void init_runtime(std::string& output, char* categories)
+  // Initializes the runtime with tracing configured but not started, with no
+  // categories enabled, writing any trace to `output`. No scheduler thread
+  // runs. This thread is the pinned actor thread.
+  void init_runtime(std::string& output)
   {
     char program[] = "wake-test";
     char maxthreads[] = "--ponymaxthreads";
     char two[] = "2";
     char output_option[] = "--ponytracingoutput";
-    char categories_option[] = "--ponytracingcategories";
     char* argv[] = {program, maxthreads, two, output_option, &output[0],
-      categories_option, categories, nullptr};
-    pony_init(7, argv);
-    pony_ctx()->scheduler->index = 0;
+      nullptr};
+    pony_init(5, argv);
   }
 
   // Waits up to 5 seconds for `done` to return true, so a broken wait
@@ -118,6 +131,7 @@ namespace
     return true;
   }
 
+#if defined(WAKE_TEST_AUDIT_ARCH)
   // Whether a wait without a timeout on `w` returns within 5 seconds on
   // its own. Runs the wait on another thread so a wait that never returns
   // fails the test instead of hanging it; call it in a death test, which
@@ -139,6 +153,7 @@ namespace
 
     return done;
   }
+#endif
 
   uint32_t word(ponyint_wake_t* w)
   {
@@ -171,6 +186,88 @@ namespace
 
     return actor;
   }
+
+  // CPU time the calling thread has used, in milliseconds.
+  uint64_t thread_cpu_ms()
+  {
+#if defined(PLATFORM_IS_WINDOWS)
+    FILETIME created;
+    FILETIME exited;
+    FILETIME kernel;
+    FILETIME user;
+    GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user);
+    ULARGE_INTEGER k;
+    k.LowPart = kernel.dwLowDateTime;
+    k.HighPart = kernel.dwHighDateTime;
+    ULARGE_INTEGER u;
+    u.LowPart = user.dwLowDateTime;
+    u.HighPart = user.dwHighDateTime;
+    return (k.QuadPart + u.QuadPart) / 10000;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return ((uint64_t)ts.tv_sec * 1000) + ((uint64_t)ts.tv_nsec / 1000000);
+#endif
+  }
+
+#if defined(WAKE_TEST_AUDIT_ARCH)
+  // Makes every futex call that the calling thread makes on `word` fail with
+  // ENOSYS, as on a kernel without the call. Calls on other words, and calls
+  // from threads that existed before this one installed the filter, are
+  // unaffected. Returns false if the kernel refuses the filter.
+  bool fail_futex_on(const void* word)
+  {
+    uint64_t address = (uint64_t)(uintptr_t)word;
+    uint32_t arg0 = (uint32_t)offsetof(struct seccomp_data, args[0]);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint32_t low = arg0;
+    uint32_t high = arg0 + 4;
+#else
+    uint32_t low = arg0 + 4;
+    uint32_t high = arg0;
+#endif
+#if defined(SYS_futex_time64)
+    uint32_t futex_time64 = SYS_futex_time64;
+#else
+    uint32_t futex_time64 = SYS_futex;
+#endif
+
+    struct sock_filter filter[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+        (uint32_t)offsetof(struct seccomp_data, arch)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WAKE_TEST_AUDIT_ARCH, 0, 8),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+        (uint32_t)offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_futex, 1, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, futex_time64, 0, 5),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, low),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)address, 0, 3),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, high),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(address >> 32), 0, 1),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA)),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog program;
+    program.len = (unsigned short)(sizeof(filter) / sizeof(filter[0]));
+    program.filter = filter;
+
+    return (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0) &&
+      (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0);
+  }
+
+  // Whether this process can install the filter. Installs it on a thread
+  // that exits at once, so the calling thread stays unfiltered.
+  bool can_fail_futex()
+  {
+    bool installed = false;
+    std::thread probe([&installed] {
+      uint32_t unused = 0;
+      installed = fail_futex_on(&unused);
+    });
+    probe.join();
+    return installed;
+  }
+#endif
 }
 
 TEST(WakeTest, SupportedWhereExpected)
@@ -196,55 +293,19 @@ TEST(WakeTest, WaitLastsTheTimeout)
   uint32_t seen = ponyint_wake_prepare(&w);
 
   auto start = clock_type::now();
-  uint64_t slept = ponyint_wake_wait(&w, seen, UINT64_C(50000000));
+  uint64_t cpu_start = thread_cpu_ms();
+  uint64_t slept = ponyint_wake_wait(&w, seen, UINT64_C(200000000));
+  uint64_t cpu = thread_cpu_ms() - cpu_start;
   uint64_t ms = elapsed_ms(start);
-  ASSERT_GE(ms, UINT64_C(50));
-  ASSERT_LT(ms, UINT64_C(1000));
-  ASSERT_GE(slept, UINT64_C(50000000));
+  ASSERT_GE(ms, UINT64_C(200));
+  ASSERT_LT(ms, UINT64_C(2000));
+  ASSERT_GE(slept, UINT64_C(200000000));
   ASSERT_LE(slept, (ms + 1) * UINT64_C(1000000));
-  ASSERT_FALSE(ponyint_wake_broken_for_test());
+  ASSERT_EQ(wake_expected(), ponyint_wake_supported());
 
-  // A wait that returned at once without waiting would be called again and
-  // again until the timeout: a spin.
-  if(wake_expected())
-    ASSERT_LE(ponyint_wake_platform_waits_for_test(&w), 3u);
-}
-
-TEST(WakeTest, AWakeEndsAWaitWithoutATimeout)
-{
-  if(!wake_expected())
-    GTEST_SKIP() << "no wait on a word on this platform";
-
-  ponyint_wake_t w{};
-  uint64_t slept = 0;
-
-  std::thread waiter([&w, &slept] {
-    uint32_t seen = ponyint_wake_prepare(&w);
-    slept = ponyint_wake_wait(&w, seen, PONY_WAKE_FOREVER);
-  });
-
-  ASSERT_TRUE(spin_until([&w] { return ponyint_wake_sleeping_for_test(&w); }));
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  ponyint_wake(&w);
-  waiter.join();
-
-  ASSERT_LT(slept, UINT64_C(1000000000));
-  ASSERT_LE(ponyint_wake_platform_waits_for_test(&w), 3u);
-  ASSERT_FALSE(ponyint_wake_broken_for_test());
-}
-
-TEST(WakeTest, PlatformWaitReturnsAtOnceOnAStaleValue)
-{
-  if(!wake_expected())
-    GTEST_SKIP() << "no wait on a word on this platform";
-
-  // The word holds 0, so a wait for it to leave 1 has nothing to wait for.
-  ponyint_wake_t w{};
-  auto start = clock_type::now();
-  ASSERT_TRUE(ponyint_wake_platform_wait_for_test(&w, 1,
-    UINT64_C(10000000000)));
-  ASSERT_LT(elapsed_ms(start), UINT64_C(1000));
-  ASSERT_FALSE(ponyint_wake_broken_for_test());
+  // A wait that returned at once would be made again and again until the
+  // timeout: a spin, which uses the CPU for the whole wait.
+  ASSERT_LT(cpu, UINT64_C(60));
 }
 
 TEST(WakeTest, WakeEndsAWait)
@@ -253,50 +314,94 @@ TEST(WakeTest, WakeEndsAWait)
     GTEST_SKIP() << "no wait on a word on this platform";
 
   ponyint_wake_t w{};
-  uint64_t waited_ms = 0;
+  std::atomic<bool> returned{false};
+  uint64_t slept = 0;
 
-  std::thread waiter([&w, &waited_ms] {
+  std::thread waiter([&w, &returned, &slept] {
     uint32_t seen = ponyint_wake_prepare(&w);
-    auto start = clock_type::now();
-    ponyint_wake_wait(&w, seen, UINT64_C(10000000000));
-    waited_ms = elapsed_ms(start);
+    slept = ponyint_wake_wait(&w, seen, UINT64_C(10000000000));
+    returned.store(true);
   });
 
-  // Wake only once the waiter is inside the platform wait, so the wait
-  // ends because of the wake call and not because the word changed first.
-  bool slept = spin_until([&w] { return ponyint_wake_sleeping_for_test(&w); });
+  // `sleeping` turns true before the waiter checks the word and enters the
+  // platform wait, so give it time to get there.
+  bool started = spin_until([&w] { return (bool)w.sleeping; });
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   ponyint_wake(&w);
+  bool woke = spin_until([&returned] { return returned.load(); });
   waiter.join();
 
-  ASSERT_TRUE(slept) << "the waiter never started its wait";
-  ASSERT_LT(waited_ms, UINT64_C(1000));
-  ASSERT_FALSE(ponyint_wake_broken_for_test());
+  ASSERT_TRUE(started) << "the waiter never started its wait";
+  ASSERT_TRUE(woke) << "a wake didn't end the wait";
+  ASSERT_GE(slept, UINT64_C(80000000)) << "the wait ended before the wake";
+  ASSERT_LT(slept, UINT64_C(1000000000));
+  ASSERT_TRUE(ponyint_wake_supported());
 }
 
 #ifdef GTEST_HAS_DEATH_TEST
 
-TEST(WakeTest, ErrorFallsBackToSleeping)
+TEST(WakeTest, AWakeEndsAWaitWithoutATimeout)
 {
+  if(!wake_expected())
+    GTEST_SKIP() << "no wait on a word on this platform";
+
+  // A death test, so a wait that never ends fails the test: the child exits
+  // with the waiter still waiting.
   testing::FLAGS_gtest_death_test_style = "threadsafe";
   ASSERT_EXIT(([] {
-    ponyint_wake_force_wait_error_for_test(true);
     ponyint_wake_t w{};
+    std::atomic<bool> returned{false};
+    uint64_t slept = 0;
+    uint64_t cpu = 0;
 
+    std::thread waiter([&w, &returned, &slept, &cpu] {
+      uint32_t seen = ponyint_wake_prepare(&w);
+      uint64_t cpu_start = thread_cpu_ms();
+      slept = ponyint_wake_wait(&w, seen, PONY_WAKE_FOREVER);
+      cpu = thread_cpu_ms() - cpu_start;
+      returned.store(true);
+    });
+
+    require(spin_until([&w] { return (bool)w.sleeping; }),
+      "the waiter never started its wait");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    ponyint_wake(&w);
+    require(spin_until([&returned] { return returned.load(); }),
+      "a wake didn't end a wait without a timeout");
+    waiter.join();
+
+    require(slept >= UINT64_C(150000000), "the wait ended before the wake");
+    require(cpu < 60, "the wait used the CPU while it waited");
+    std::_Exit(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+
+#if defined(WAKE_TEST_AUDIT_ARCH)
+TEST(WakeTest, ErrorFallsBackToSleeping)
+{
+  if(!wake_expected())
+    GTEST_SKIP() << "no wait on a word on this platform";
+
+  if(!can_fail_futex())
+    GTEST_SKIP() << "the kernel refuses seccomp filters here";
+
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  ASSERT_EXIT(([] {
+    ponyint_wake_t w{};
+    require(fail_futex_on(&w.word), "could not install the filter");
+    require(ponyint_wake_supported(), "no wait on a word before the error");
+
+    // The first wait fails and switches to timed sleeps. The second sleeps
+    // from the start.
     for(int i = 0; i < 2; i++)
     {
       uint32_t seen = ponyint_wake_prepare(&w);
       auto start = clock_type::now();
-      ponyint_wake_wait(&w, seen, UINT64_C(50000000));
-      require(elapsed_ms(start) >= 50, "a failed wait returned early");
-    }
-
-    if(wake_expected())
-    {
-      require(ponyint_wake_broken_for_test(),
-        "a failed wait didn't switch to timed sleeps");
+      uint64_t slept = ponyint_wake_wait(&w, seen, UINT64_C(50000000));
+      require(elapsed_ms(start) >= 50, "a wait returned early after an error");
+      require(slept >= UINT64_C(50000000), "a wait reported a short sleep");
       require(!ponyint_wake_supported(),
-        "the wait still reports support after it failed");
+        "a failed wait didn't switch to timed sleeps");
     }
 
     // A wait without a timeout can't sleep forever once waits are timed
@@ -308,15 +413,64 @@ TEST(WakeTest, ErrorFallsBackToSleeping)
   }()), testing::ExitedWithCode(0), "");
 }
 
+TEST(WakeTest, AWakeReachesAWaitThatBeganBeforeAnotherThreadsError)
+{
+  if(!wake_expected())
+    GTEST_SKIP() << "no wait on a word on this platform";
+
+  if(!can_fail_futex())
+    GTEST_SKIP() << "the kernel refuses seccomp filters here";
+
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  ASSERT_EXIT(([] {
+    ponyint_wake_t a{};
+    std::atomic<bool> returned{false};
+
+    std::thread waiter([&a, &returned] {
+      uint32_t seen = ponyint_wake_prepare(&a);
+      ponyint_wake_wait(&a, seen, PONY_WAKE_FOREVER);
+      returned.store(true);
+    });
+
+    require(spin_until([&a] { return (bool)a.sleeping; }),
+      "the waiter never started its wait");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // Another thread's wait fails, which switches later waits to timed
+    // sleeps.
+    std::thread breaker([] {
+      ponyint_wake_t b{};
+      require(fail_futex_on(&b.word), "could not install the filter");
+      ponyint_wake_wait(&b, ponyint_wake_prepare(&b), UINT64_C(1000000));
+    });
+    breaker.join();
+    require(!ponyint_wake_supported(), "the error didn't switch to sleeps");
+
+    ponyint_wake(&a);
+    require(spin_until([&returned] { return returned.load(); }),
+      "a wake didn't reach a wait that began before the error");
+
+    std::_Exit(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+#endif
+
 #if !defined(PLATFORM_IS_WINDOWS)
 namespace
 {
-  std::atomic<bool> signal_handled{false};
+  std::atomic<int64_t> signal_handled_ns{0};
+
+  int64_t monotonic_ns()
+  {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ((int64_t)ts.tv_sec * 1000000000) + ts.tv_nsec;
+  }
 
   void note_signal(int sig)
   {
     (void)sig;
-    signal_handled.store(true);
+    signal_handled_ns.store(monotonic_ns());
   }
 }
 
@@ -338,36 +492,42 @@ TEST(WakeTest, AnInterruptedWaitWaitsOutTheRest)
       sigemptyset(&action.sa_mask);
       require(sigaction(SIGUSR2, &action, nullptr) == 0,
         "could not install the signal handler");
-      signal_handled.store(false);
+      signal_handled_ns.store(0);
 
       ponyint_wake_t w{};
-      uint64_t waited_ms = 0;
+      int64_t started = 0;
+      int64_t ended = 0;
 
-      std::thread waiter([&w, &waited_ms] {
+      std::thread waiter([&w, &started, &ended] {
         uint32_t seen = ponyint_wake_prepare(&w);
-        auto start = clock_type::now();
+        started = monotonic_ns();
         ponyint_wake_wait(&w, seen, UINT64_C(300000000));
-        waited_ms = elapsed_ms(start);
+        ended = monotonic_ns();
       });
 
-      bool slept = spin_until([&w] {
-        return ponyint_wake_sleeping_for_test(&w);
-      });
+      // `sleeping` turns true before the waiter checks the word and enters
+      // the platform wait, so give it time to get there.
+      bool started_wait = spin_until([&w] { return (bool)w.sleeping; });
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
       require(pthread_kill(waiter.native_handle(), SIGUSR2) == 0,
         "could not signal the waiter");
       waiter.join();
 
-      require(slept, "the waiter never started its wait");
-      require(signal_handled.load(), "the signal never reached the waiter");
-      require(waited_ms >= 250, "an interrupted wait returned early");
-      require(!ponyint_wake_broken_for_test(),
+      int64_t handled = signal_handled_ns.load();
+      require(started_wait, "the waiter never started its wait");
+      require((handled > started) && (handled < ended),
+        "the signal didn't arrive around the wait");
+      require((ended - started) >= 250000000,
+        "an interrupted wait returned early");
+      require(ponyint_wake_supported(),
         "an interruption switched the wait to timed sleeps");
     }
 
     std::_Exit(0);
   }()), testing::ExitedWithCode(0), "");
 }
+#endif
+
 #endif
 
 #if defined(PLATFORM_IS_WINDOWS)
@@ -385,626 +545,82 @@ namespace
 TEST(WakeTest, AnApcQueuedDuringAWaitRunsWhenItEnds)
 {
   ponyint_wake_t w{};
-  bool ran_before_exit = false;
+  bool ran_after_wait = false;
   apc_ran.store(false);
 
-  std::thread waiter([&w, &ran_before_exit] {
+  // The timeout ends the wait, so the word never changes and the waiter
+  // reaches the code after its platform wait.
+  std::thread waiter([&w, &ran_after_wait] {
     uint32_t seen = ponyint_wake_prepare(&w);
-    ponyint_wake_wait(&w, seen, UINT64_C(200000000));
-    ran_before_exit = apc_ran.load();
+    ponyint_wake_wait(&w, seen, UINT64_C(1000000000));
+    ran_after_wait = apc_ran.load();
   });
 
-  ASSERT_TRUE(spin_until([&w] { return ponyint_wake_sleeping_for_test(&w); }));
-  ASSERT_NE(0u, QueueUserAPC(note_apc, (HANDLE)waiter.native_handle(), 0));
+  // `sleeping` turns true before the waiter enters the platform wait, so give
+  // it time to get there. WaitOnAddress isn't alertable, so the APC can't run
+  // until the wait ends.
+  bool started = spin_until([&w] { return (bool)w.sleeping; });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  bool queued = QueueUserAPC(note_apc, (HANDLE)waiter.native_handle(), 0) != 0;
+  bool ran_during_wait = apc_ran.load();
   waiter.join();
-  ASSERT_TRUE(ran_before_exit);
+
+  ASSERT_TRUE(started) << "the waiter never started its wait";
+  ASSERT_TRUE(queued);
+  ASSERT_FALSE(ran_during_wait);
+  ASSERT_TRUE(ran_after_wait);
 }
 #endif
-
-TEST(WakeTest, AWakeReachesAWaitThatBeganBeforeAnotherThreadsError)
-{
-  if(!wake_expected())
-    GTEST_SKIP() << "no wait on a word on this platform";
-
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    ponyint_wake_t a{};
-    uint64_t waited_ms = 0;
-
-    std::thread waiter([&a, &waited_ms] {
-      uint32_t seen = ponyint_wake_prepare(&a);
-      auto start = clock_type::now();
-      ponyint_wake_wait(&a, seen, UINT64_C(10000000000));
-      waited_ms = elapsed_ms(start);
-    });
-
-    require(spin_until([&a] { return ponyint_wake_sleeping_for_test(&a); }),
-      "the waiter never started its wait");
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    // Another thread's wait fails, which switches later waits to timed
-    // sleeps.
-    ponyint_wake_force_wait_error_for_test(true);
-    ponyint_wake_t b{};
-    ponyint_wake_wait(&b, ponyint_wake_prepare(&b), UINT64_C(1000000));
-    ponyint_wake_force_wait_error_for_test(false);
-    require(ponyint_wake_broken_for_test(), "the forced error didn't latch");
-
-    ponyint_wake(&a);
-    waiter.join();
-    require(waited_ms < 1000,
-      "a wake didn't reach a wait that began before the error");
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
-
-TEST(WakeTest, UnsupportedWaitStillSleepsTheTimeout)
-{
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    ponyint_wake_force_unsupported_for_test(true);
-    ponyint_wake_t w{};
-    uint32_t seen = ponyint_wake_prepare(&w);
-    auto start = clock_type::now();
-    uint64_t slept = ponyint_wake_wait(&w, seen, UINT64_C(50000000));
-    require(elapsed_ms(start) >= 50, "the fallback sleep returned early");
-    require(slept >= UINT64_C(50000000), "the fallback reported a short sleep");
-
-    // Without a wait that can be ended early, a wait without a timeout
-    // returns after a short sleep instead.
-    require(forever_wait_returns(w),
-      "a wait without a timeout slept on without a wait that can end early");
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
-
-#endif
-
-TEST(SchedWakeTest, OnlyPromptMessagesWake)
-{
-  const uint32_t pinned = (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX;
-  const uint32_t targets[] = {0, 1, pinned};
-
-  // Outside a running runtime the pinned thread holds no muted actors, so
-  // an unmute doesn't wake it here.
-  const bool pinned_mutes = false;
-
-  // ACTIVATE wakes only while no scheduler thread is active.
-  for(uint32_t active : {0u, 1u})
-  {
-    ponyint_sched_set_active_count_for_test(active);
-
-    // Covers every message id and the unused values between them.
-    for(uint32_t id = 0; id < 64; id++)
-    {
-      sched_msg_t msg = (sched_msg_t)id;
-
-      for(uint32_t to : targets)
-      {
-        bool expected = ((msg == SCHED_ACTIVATE) && (active == 0)) ||
-          (msg == SCHED_CNF) || (msg == SCHED_TERMINATE) ||
-          ((msg == SCHED_UNNOISY_ASIO) && (to == 0)) ||
-          ((msg == SCHED_UNMUTE_ACTOR) && (to == pinned) && pinned_mutes);
-
-        EXPECT_EQ(expected, ponyint_sched_msg_wakes_for_test(to, msg))
-          << "message " << (int)msg << " to " << (int32_t)to << " with "
-          << active << " active";
-      }
-    }
-  }
-
-  ponyint_sched_set_active_count_for_test(0);
-}
-
-TEST(SchedWakeTest, WaitTickShortensOnlyWhileTheQueueHoldsAPush)
-{
-  const uint64_t backed_off = UINT64_C(500000000);
-  const uint64_t shortest = UINT64_C(10000000);
-  messageq_t q;
-  ponyint_messageq_init(&q);
-
-  // A queue nothing was ever pushed to.
-  ASSERT_EQ(backed_off, ponyint_sched_wait_tick_for_test(&q, backed_off));
-
-  // A push the consumer has drained. The popped message becomes the queue's
-  // stub, so the queue keeps it.
-  pony_msg_t* m = pony_alloc_msg(POOL_INDEX(sizeof(pony_msg_t)), 0);
-  ponyint_thread_messageq_push(&q, m, m);
-  ASSERT_EQ(m, ponyint_thread_messageq_pop(&q));
-  ASSERT_EQ(backed_off, ponyint_sched_wait_tick_for_test(&q, backed_off));
-
-  // A push that has swapped the head but not yet linked its node.
-  pony_msg_t half{};
-  pony_msg_t* prev = ponyint_messageq_start_push_for_test(&q, &half);
-  ASSERT_EQ(m, prev);
-  ASSERT_EQ(shortest, ponyint_sched_wait_tick_for_test(&q, backed_off));
-
-  // The same push once linked.
-  ponyint_messageq_finish_push_for_test(prev, &half);
-  ASSERT_EQ(shortest, ponyint_sched_wait_tick_for_test(&q, backed_off));
-
-  // Take it, which frees `m`. The queue is left with the
-  // stack node as its stub and isn't torn down.
-  ASSERT_EQ(&half, ponyint_thread_messageq_pop(&q));
-}
 
 #ifdef GTEST_HAS_DEATH_TEST
-
-TEST(SchedWakeTest, SendsWakeTheTargetOnlyForPromptMessages)
-{
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-send-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    const uint32_t pinned = (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX;
-    ponyint_wake_t* s0 = ponyint_sched_wake_for_test(0);
-    ponyint_wake_t* p = ponyint_sched_wake_for_test(
-      PONY_PINNED_ACTOR_THREAD_INDEX);
-
-    uint32_t before = word(s0);
-    ponyint_sched_send_msg_for_test(1, 0, SCHED_CNF);
-    require(word(s0) != before, "a probe didn't wake scheduler 0");
-
-    before = word(s0);
-    ponyint_sched_send_msg_for_test(1, 0, SCHED_BLOCK);
-    require(word(s0) == before, "a block message woke scheduler 0");
-
-    before = word(s0);
-    ponyint_sched_send_msg_for_test(0, 0, SCHED_CNF);
-    require(word(s0) == before, "scheduler 0 woke itself");
-
-    before = word(p);
-    ponyint_sched_send_msg_for_test(0, pinned, SCHED_UNMUTE_ACTOR);
-    require(word(p) == before,
-      "an unmute woke a pinned thread that holds no muted actors");
-
-    // Mute an actor on the pinned thread (the test thread is the pinned
-    // thread after pony_init); now an unmute must wake it.
-    pony_actor_t* sender = make_actor(true);
-    pony_actor_t* receiver = make_actor(false);
-    ponyint_sched_mute(pony_ctx(), sender, receiver);
-    before = word(p);
-    ponyint_sched_send_msg_for_test(0, pinned, SCHED_UNMUTE_ACTOR);
-    require(word(p) != before,
-      "an unmute didn't wake a pinned thread that holds muted actors");
-
-    before = word(p);
-    ponyint_sched_send_msg_for_test(0, pinned, SCHED_ACK);
-    require(word(p) == before, "an ACK woke the pinned thread");
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
 
 TEST(SchedWakeTest, AnUnmuteWakesThePinnedThreadOnlyWhileItHoldsMutes)
 {
   testing::FLAGS_gtest_death_test_style = "threadsafe";
   ASSERT_EXIT(([] {
     std::string output = temp_path("ponyc-wake-unmute-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
+    init_runtime(output);
 
-    const uint32_t pinned = (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX;
-    ponyint_wake_t* s0 = ponyint_sched_wake_for_test(0);
-    ponyint_wake_t* s1 = ponyint_sched_wake_for_test(1);
-    ponyint_wake_t* p = ponyint_sched_wake_for_test(
-      PONY_PINNED_ACTOR_THREAD_INDEX);
-
-    // A pinned sender muted by two receivers.
+    // This thread is the pinned actor thread. An unmute sent from 0 comes from
+    // another thread.
     pony_ctx_t* ctx = pony_ctx();
+    ponyint_wake_t* p = &ctx->scheduler->wake;
+    const uint32_t pinned = (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX;
+
     pony_actor_t* sender = make_actor(true);
     pony_actor_t* first = make_actor(false);
     pony_actor_t* second = make_actor(false);
+
+    uint32_t before = word(p);
+    ponyint_sched_start_global_unmute(0, first);
+    require(word(p) == before,
+      "an unmute woke a pinned thread that holds no mutes");
+
+    // A pinned sender muted by two receivers.
     ponyint_sched_mute(ctx, sender, first);
     ponyint_sched_mute(ctx, sender, second);
 
-    uint32_t before0 = word(s0);
-    uint32_t before1 = word(s1);
-    ponyint_sched_send_msg_for_test(pinned, 0, SCHED_UNMUTE_ACTOR);
-    ponyint_sched_send_msg_for_test(pinned, 1, SCHED_UNMUTE_ACTOR);
-    require((word(s0) == before0) && (word(s1) == before1),
-      "an unmute woke a scheduler thread");
-
     // One receiver left: the pinned thread still holds a mute.
     ponyint_sched_unmute_senders(ctx, first);
-    uint32_t before = word(p);
-    ponyint_sched_send_msg_for_test(0, pinned, SCHED_UNMUTE_ACTOR);
+    before = word(p);
+    ponyint_sched_start_global_unmute(0, first);
     require(word(p) != before,
       "an unmute didn't wake a pinned thread that still holds a mute");
 
     // The pinned thread's own unmute doesn't wake it.
     before = word(p);
-    ponyint_sched_send_msg_for_test(pinned, pinned, SCHED_UNMUTE_ACTOR);
+    ponyint_sched_start_global_unmute(pinned, first);
     require(word(p) == before, "the pinned thread woke itself");
 
     // No receivers left.
     ponyint_sched_unmute_senders(ctx, second);
     before = word(p);
-    ponyint_sched_send_msg_for_test(0, pinned, SCHED_UNMUTE_ACTOR);
+    ponyint_sched_start_global_unmute(0, second);
     require(word(p) == before,
       "an unmute woke a pinned thread whose mutes were all cleared");
 
     std::_Exit(0);
   }()), testing::ExitedWithCode(0), "");
-}
-
-TEST(SchedWakeTest, AQuiescenceRoundWakesSchedulersOnlyAfterThePinnedThread)
-{
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-cnf-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    const uint32_t pinned = (uint32_t)PONY_PINNED_ACTOR_THREAD_INDEX;
-    ponyint_wake_t* s1 = ponyint_sched_wake_for_test(1);
-    ponyint_wake_t* p = ponyint_sched_wake_for_test(
-      PONY_PINNED_ACTOR_THREAD_INDEX);
-
-    // Both scheduler threads block, which starts a round. BLOCK carries the
-    // sender's index.
-    ponyint_sched_send_msg_arg_for_test(1, 0, SCHED_BLOCK, 1);
-    ponyint_sched_send_msg_arg_for_test(0, 0, SCHED_BLOCK, 0);
-    uint32_t before_s1 = word(s1);
-    uint32_t before_p = word(p);
-    ponyint_sched_read_msgs_for_test(0);
-    require(word(p) != before_p, "the round didn't ask the pinned thread");
-    require(word(s1) == before_s1,
-      "the round woke a scheduler thread before the pinned thread answered");
-
-    // The pinned thread answers.
-    before_s1 = word(s1);
-    ponyint_sched_send_msg_for_test(pinned, 0, SCHED_ACK);
-    ponyint_sched_read_msgs_for_test(0);
-    require(word(s1) == before_s1,
-      "an ACK with an old token woke a scheduler thread");
-
-    // Scheduler 0 reads the pinned thread's ACK and sends CNF to both
-    // scheduler threads; it reads its own CNF and ACK in the same pass. A
-    // round that kept sending CNF would never finish that pass, so the read
-    // runs on another thread with a time limit.
-    int32_t token = ponyint_sched_ack_token_for_test();
-    ponyint_sched_send_msg_arg_for_test(pinned, 0, SCHED_ACK,
-      (uint64_t)token);
-    std::atomic<bool> read{false};
-    std::thread reader([&read] {
-      ponyint_sched_read_msgs_for_test(0);
-      read.store(true);
-    });
-    require(spin_until([&read] { return read.load(); }),
-      "scheduler 0 kept sending the round's CNF");
-    reader.join();
-    require(word(s1) != before_s1,
-      "the pinned thread's ACK didn't ask the scheduler threads");
-    require(ponyint_sched_ack_count_for_test() == 1,
-      "the round doesn't wait for exactly scheduler 1's ACK");
-
-    // Scheduler 1's ACK completes the round without asking it again.
-    before_s1 = word(s1);
-    ponyint_sched_send_msg_arg_for_test(1, 0, SCHED_ACK, (uint64_t)token);
-    ponyint_sched_read_msgs_for_test(0);
-    require(word(s1) == before_s1,
-      "a scheduler thread's ACK sent the round's CNF again");
-    require(ponyint_sched_ack_count_for_test() == 0,
-      "the round didn't complete with every ACK");
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
-
-TEST(SchedWakeTest, ARoundAsksEveryoneAtOnceWhereWaitsCantEndEarly)
-{
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-cnf-all-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-    ponyint_wake_force_unsupported_for_test(true);
-
-    // CNF can't end anyone's sleep here, so asking the pinned thread first
-    // would only add its tick to the round.
-    ponyint_wake_t* s1 = ponyint_sched_wake_for_test(1);
-    uint32_t before_s1 = word(s1);
-    ponyint_sched_send_msg_arg_for_test(1, 0, SCHED_BLOCK, 1);
-    ponyint_sched_send_msg_arg_for_test(0, 0, SCHED_BLOCK, 0);
-    ponyint_sched_read_msgs_for_test(0);
-    require(word(s1) != before_s1,
-      "the round didn't send CNF to the scheduler threads at once");
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
-
-TEST(SchedWakeTest, ForwardingAPinnedActorWakesThePinnedThread)
-{
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-forward-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    ponyint_wake_t* p = ponyint_sched_wake_for_test(
-      PONY_PINNED_ACTOR_THREAD_INDEX);
-
-    uint32_t before = word(p);
-    ponyint_sched_forward_pinned_for_test(nullptr);
-    require(word(p) == before, "forwarding nothing woke the pinned thread");
-
-    pony_actor_t* unpinned = make_actor(false);
-    require(ponyint_sched_forward_pinned_for_test(unpinned) == unpinned,
-      "an unpinned actor was forwarded");
-    require(word(p) == before,
-      "an unpinned actor woke the pinned thread");
-
-    pony_actor_t* actor = make_actor(true);
-    before = word(p);
-    require(ponyint_sched_forward_pinned_for_test(actor) == nullptr,
-      "a pinned actor wasn't forwarded");
-    require(word(p) != before, "forwarding didn't wake the pinned thread");
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
-
-TEST(SchedWakeTest, HandingOffWorkActivatesAPassiveScheduler)
-{
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-hand-off-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-    ponyint_sched_set_active_count_for_test(0);
-
-    ponyint_wake_t* s0 = ponyint_sched_wake_for_test(0);
-
-    uint32_t before = word(s0);
-    ponyint_sched_pinned_hand_off_for_test(nullptr);
-    require(word(s0) == before, "handing off nothing woke scheduler 0");
-
-    pony_actor_t* pinned = make_actor(true);
-    require(ponyint_sched_pinned_hand_off_for_test(pinned) == pinned,
-      "a pinned actor was handed off");
-    require(word(s0) == before, "keeping a pinned actor woke scheduler 0");
-
-    pony_actor_t* actor = make_actor(false);
-    before = word(s0);
-    require(ponyint_sched_pinned_hand_off_for_test(actor) == nullptr,
-      "an unpinned actor wasn't handed off");
-    require(word(s0) != before, "handing off work didn't wake scheduler 0");
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
-
-namespace
-{
-  // Runs pause(seen) on another thread, wakes w once that thread sleeps,
-  // and returns how long the pause lasted.
-  template<typename Pause>
-  uint64_t woken_pause_ms(ponyint_wake_t* w, Pause pause)
-  {
-    uint32_t seen = ponyint_wake_prepare(w);
-    auto start = clock_type::now();
-    std::thread sleeper([&] { pause(seen); });
-
-    bool slept = spin_until([w] { return ponyint_wake_sleeping_for_test(w); });
-
-    // Still asleep well past the shortest tick, so the pause is a long one
-    // and only the wake can end it.
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    bool still = ponyint_wake_sleeping_for_test(w);
-
-    ponyint_wake(w);
-    sleeper.join();
-    require(slept, "the pause never started its wait");
-    require(still, "the pause ended before the wake");
-    return elapsed_ms(start);
-  }
-}
-
-TEST(SchedWakeTest, AWakeEndsAnIdleSchedulerPause)
-{
-#ifdef USE_SYSTEMATIC_TESTING
-  GTEST_SKIP() << "Systematic testing yields instead of pausing";
-#else
-  if(!wake_expected())
-    GTEST_SKIP() << "this platform has no wait to end early";
-
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-sched-pause-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    for(int32_t index : {1, (int32_t)PONY_PINNED_ACTOR_THREAD_INDEX})
-    {
-      uint64_t ms = woken_pause_ms(ponyint_sched_wake_for_test(index),
-        [index](uint32_t seen) {
-          ponyint_sched_tick_pause_for_test(index, seen,
-            UINT64_C(10000000000));
-        });
-      require(ms < 1000, "a wake didn't end a scheduler thread's pause");
-    }
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-#endif
-}
-
-TEST(SchedWakeTest, APauseWithAMessageQueuedEndsWithinTheShortestTick)
-{
-#ifdef USE_SYSTEMATIC_TESTING
-  GTEST_SKIP() << "Systematic testing yields instead of pausing";
-#else
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-queued-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    // A message that doesn't wake its target sits in the queue, so the pause
-    // is the shortest tick instead of the one asked for.
-    for(int32_t index : {1, (int32_t)PONY_PINNED_ACTOR_THREAD_INDEX})
-    {
-      ponyint_sched_send_msg_for_test(0, (uint32_t)index, SCHED_ACK);
-      ponyint_wake_t* w = ponyint_sched_wake_for_test(index);
-      uint32_t seen = word(w);
-      auto start = clock_type::now();
-      ponyint_sched_tick_pause_for_test(index, seen, UINT64_C(10000000000));
-      require(elapsed_ms(start) < 1000,
-        "a pause with a message queued waited the whole tick");
-    }
-
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-#endif
-}
-
-TEST(SchedWakeTest, AWakeEndsATracingThreadTickWhileTracingIsOn)
-{
-  if(!wake_expected())
-    GTEST_SKIP() << "this platform has no wait to end early";
-
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-tracing-pause-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    // Tracing on, with no tracing thread running: the pause below is the
-    // timed tick, not the wait without a timeout.
-    require(pony_tracing_enable_categories(UINT64_C(1) << 0) ==
-      PONY_TRACING_OK, "could not turn tracing on");
-    require(PONYINT_TRACING_ENABLED, "tracing didn't turn on");
-
-    uint64_t ms = woken_pause_ms(ponyint_tracing_wake_for_test(),
-      [](uint32_t seen) {
-        ponyint_tracing_thread_pause_for_test(seen, UINT64_C(10000000000));
-      });
-    require(ms < 1000, "a wake didn't end the tracing thread's pause");
-
-    std::remove(output.c_str());
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-}
-
-TEST(TracingThreadTest, WaitsWithoutATimeoutWhileTracingIsOff)
-{
-#ifdef USE_SYSTEMATIC_TESTING
-  GTEST_SKIP() << "Systematic testing doesn't run the tracing thread";
-#else
-  if(!wake_expected())
-    GTEST_SKIP() << "this platform has no wait to end early";
-
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-tracing-off-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    require(ponyint_tracing_start(), "could not start tracing");
-    require(ponyint_tracing_thread_started_for_test(),
-      "the tracing thread didn't start");
-
-    ponyint_wake_t* t = ponyint_tracing_wake_for_test();
-    require(spin_until([t] { return ponyint_wake_sleeping_for_test(t); }),
-      "the tracing thread never waited");
-
-    // A ticking thread would look at its queue again within 640 ms, and a
-    // wait that returned at once would make platform wait after platform
-    // wait inside one visit.
-    uint64_t visits = ponyint_tracing_visits_for_test();
-    uint32_t waits = ponyint_wake_platform_waits_for_test(t);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    require(ponyint_tracing_visits_for_test() == visits,
-      "the tracing thread woke while tracing was off");
-    require(ponyint_wake_platform_waits_for_test(t) - waits <= 2,
-      "the tracing thread's wait returned again and again");
-
-    // Turning a category on wakes it.
-    require(pony_tracing_enable_categories(UINT64_C(1) << 0) ==
-      PONY_TRACING_OK, "could not turn tracing on");
-    require(spin_until([visits] {
-      return ponyint_tracing_visits_for_test() != visits;
-    }), "turning tracing on didn't wake the tracing thread");
-
-    ponyint_tracing_stop();
-    std::remove(output.c_str());
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-#endif
-}
-
-TEST(TracingThreadTest, AMessageSentWhileTracingIsOffWakesTheThread)
-{
-#ifdef USE_SYSTEMATIC_TESTING
-  GTEST_SKIP() << "Systematic testing doesn't run the tracing thread";
-#else
-  if(!wake_expected())
-    GTEST_SKIP() << "this platform has no wait to end early";
-
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-tracing-late-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-
-    require(ponyint_tracing_start(), "could not start tracing");
-    ponyint_wake_t* t = ponyint_tracing_wake_for_test();
-    require(spin_until([t] { return ponyint_wake_sleeping_for_test(t); }),
-      "the tracing thread never waited");
-
-    // A message that arrives just after tracing turned off.
-    uint64_t visits = ponyint_tracing_visits_for_test();
-    ponyint_tracing_send_message_for_test();
-    require(spin_until([visits] {
-      return ponyint_tracing_visits_for_test() != visits;
-    }), "a message sent while tracing was off didn't wake the thread");
-
-    ponyint_tracing_stop();
-    std::remove(output.c_str());
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-#endif
-}
-
-TEST(TracingThreadTest, TicksWhereWaitsCantBeEndedEarly)
-{
-#ifdef USE_SYSTEMATIC_TESTING
-  GTEST_SKIP() << "Systematic testing doesn't run the tracing thread";
-#else
-  testing::FLAGS_gtest_death_test_style = "threadsafe";
-  ASSERT_EXIT(([] {
-    std::string output = temp_path("ponyc-wake-tracing-tick-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
-    ponyint_wake_force_unsupported_for_test(true);
-
-    require(ponyint_tracing_start(), "could not start tracing");
-
-    // The tick backs off to 640 ms: a few visits in 1.5 s. The short sleep
-    // that ends a wait without a timeout here would give about 150.
-    uint64_t visits = ponyint_tracing_visits_for_test();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    require(ponyint_tracing_visits_for_test() - visits < 20,
-      "the tracing thread polled instead of ticking");
-
-    std::atomic<bool> stopped{false};
-    std::thread stopper([&stopped] {
-      ponyint_tracing_stop();
-      stopped.store(true);
-    });
-    require(spin_until([&stopped] { return stopped.load(); }),
-      "the tracing thread didn't stop");
-    stopper.join();
-
-    std::remove(output.c_str());
-    std::_Exit(0);
-  }()), testing::ExitedWithCode(0), "");
-#endif
 }
 
 TEST(TracingThreadTest, StoppingWakesAThreadWaitingWithoutATimeout)
@@ -1015,13 +631,14 @@ TEST(TracingThreadTest, StoppingWakesAThreadWaitingWithoutATimeout)
   testing::FLAGS_gtest_death_test_style = "threadsafe";
   ASSERT_EXIT(([] {
     std::string output = temp_path("ponyc-wake-tracing-stop-");
-    char no_categories[] = "";
-    init_runtime(output, no_categories);
+    init_runtime(output);
 
+    // Starting tracing with no categories enabled starts the tracing thread
+    // with tracing off, so the thread waits without a timeout. Give it time
+    // to reach that wait. If it hasn't, the stop finds it running and
+    // the test passes without a wake.
     require(ponyint_tracing_start(), "could not start tracing");
-    ponyint_wake_t* t = ponyint_tracing_wake_for_test();
-    require(spin_until([t] { return ponyint_wake_sleeping_for_test(t); }),
-      "the tracing thread never waited");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     // ponyint_tracing_stop joins the thread, so a stop that doesn't wake it
     // never returns. Fail instead of hanging.

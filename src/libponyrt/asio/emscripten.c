@@ -57,12 +57,6 @@ void ponyint_asio_backend_destroy(asio_backend_t* b)
   POOL_FREE(asio_backend_t, b);
 }
 
-intptr_t ponyint_asio_backend_wake_fd_for_test(asio_backend_t* b)
-{
-  (void)b;
-  return -1;
-}
-
 // Single function for resubscribing to both reads and writes for an event
 PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
 {

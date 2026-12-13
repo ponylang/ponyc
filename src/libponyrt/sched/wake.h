@@ -18,8 +18,6 @@ typedef struct ponyint_wake_t
 {
   PONY_ATOMIC(uint32_t) word;
   PONY_ATOMIC(bool) sleeping;
-  /// Platform waits made by the owner, for tests.
-  PONY_ATOMIC(uint32_t) platform_waits;
 } ponyint_wake_t;
 
 /// Whether this platform's wait on a word is in use. False where waits are
@@ -44,19 +42,6 @@ uint64_t ponyint_wake_wait(ponyint_wake_t* w, uint32_t seen, uint64_t ns);
 
 /// Wake the thread that owns `w`, or make its next wait return at once.
 void ponyint_wake(ponyint_wake_t* w);
-
-void ponyint_wake_force_wait_error_for_test(bool force);
-
-void ponyint_wake_force_unsupported_for_test(bool force);
-
-bool ponyint_wake_broken_for_test();
-
-bool ponyint_wake_sleeping_for_test(ponyint_wake_t* w);
-
-bool ponyint_wake_platform_wait_for_test(ponyint_wake_t* w, uint32_t seen,
-  uint64_t ns);
-
-uint32_t ponyint_wake_platform_waits_for_test(ponyint_wake_t* w);
 
 PONY_EXTERN_C_END
 

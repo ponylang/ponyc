@@ -1,8 +1,10 @@
 #include <platform.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <vector>
 
 #if defined(PLATFORM_IS_WINDOWS)
@@ -46,17 +48,21 @@ namespace
     pony_init(3, argv);
   }
 
-  bool descriptor_open(intptr_t fd)
-  {
 #if defined(PLATFORM_IS_WINDOWS)
-    DWORD flags;
-    return GetHandleInformation((HANDLE)fd, &flags) != 0;
+  // How many handles this process has open.
+  DWORD handle_count()
+  {
+    DWORD count = 0;
+    require(GetProcessHandleCount(GetCurrentProcess(), &count) != 0,
+      "could not count the open handles");
+    return count;
+  }
 #else
-    return fcntl((int)fd, F_GETFD) != -1;
-#endif
+  bool descriptor_open(int fd)
+  {
+    return fcntl(fd, F_GETFD) != -1;
   }
 
-#if !defined(PLATFORM_IS_WINDOWS)
   // The descriptors below 1024 that are open now.
   std::vector<int> open_descriptors()
   {
@@ -112,11 +118,16 @@ TEST_F(AsioTeardownTest, TheAsioThreadLeavesTheBackendsDescriptorsOpen)
   ASSERT_EXIT(([] {
     init_runtime();
 
-    asio_backend_t* b = ponyint_asio_get_backend();
-    require(b != nullptr, "no ASIO backend");
-    intptr_t fd = ponyint_asio_backend_wake_fd_for_test(b);
-#if !defined(PLATFORM_IS_WINDOWS)
+#if defined(PLATFORM_IS_WINDOWS)
+    asio_backend_t* b = ponyint_asio_backend_init();
+    require(b != nullptr, "could not create a backend");
+    DWORD with_backend = handle_count();
+#else
     std::vector<int> before = open_descriptors();
+    asio_backend_t* b = ponyint_asio_backend_init();
+    require(b != nullptr, "could not create a backend");
+    std::vector<int> with_backend = open_descriptors();
+    require(with_backend != before, "the backend opened no descriptors");
 #endif
 
     pony_thread_id_t tid;
@@ -125,17 +136,23 @@ TEST_F(AsioTeardownTest, TheAsioThreadLeavesTheBackendsDescriptorsOpen)
 
     ponyint_asio_backend_final(b);
     require(ponyint_thread_join(tid), "could not join the ASIO thread");
-    require(descriptor_open(fd),
-      "the ASIO thread closed its wake descriptor on its way out");
-#if !defined(PLATFORM_IS_WINDOWS)
-    require(open_descriptors() == before,
+
+#if defined(PLATFORM_IS_WINDOWS)
+    // The thread's own handle opened after the count and closed at the join.
+    DWORD after_join = handle_count();
+    require(after_join >= with_backend,
+      "the ASIO thread closed a handle on its way out");
+    ponyint_asio_backend_destroy(b);
+    require(handle_count() < after_join,
+      "destroy left the backend's handles open");
+#else
+    require(open_descriptors() == with_backend,
       "the ASIO thread closed a descriptor on its way out");
+    ponyint_asio_backend_destroy(b);
+    require(open_descriptors() == before,
+      "destroy did not close exactly the backend's descriptors");
 #endif
 
-    ponyint_asio_backend_destroy(b);
-    require(!descriptor_open(fd), "destroy left the wake descriptor open");
-
-    // The runtime still points at the freed backend; exit at once.
     exit_child(0);
   }()), testing::ExitedWithCode(0), "");
 }
@@ -143,15 +160,37 @@ TEST_F(AsioTeardownTest, TheAsioThreadLeavesTheBackendsDescriptorsOpen)
 TEST_F(AsioTeardownTest, StoppingReleasesTheBackend)
 {
   ASSERT_EXIT(([] {
+#if defined(PLATFORM_IS_WINDOWS)
     init_runtime();
-
-    intptr_t fd =
-      ponyint_asio_backend_wake_fd_for_test(ponyint_asio_get_backend());
+    DWORD with_backend = handle_count();
 
     require(ponyint_asio_start(), "could not start ASIO");
     require(ponyint_asio_stop(), "could not stop ASIO");
-    require(!descriptor_open(fd),
-      "stopping left the backend's wake descriptor open");
+
+    // The ASIO thread's handle opened after the count and closed at the
+    // join, so only a released backend lowers the count.
+    require(handle_count() < with_backend,
+      "stopping left the backend's handles open");
+#else
+    std::vector<int> before = open_descriptors();
+    init_runtime();
+    std::vector<int> after_init = open_descriptors();
+
+    std::vector<int> opened;
+    std::set_difference(after_init.begin(), after_init.end(), before.begin(),
+      before.end(), std::back_inserter(opened));
+    require(!opened.empty(), "starting the runtime opened no descriptors");
+
+    require(ponyint_asio_start(), "could not start ASIO");
+    require(ponyint_asio_stop(), "could not stop ASIO");
+
+    std::vector<int> after_stop = open_descriptors();
+    std::vector<int> still_open;
+    std::set_intersection(opened.begin(), opened.end(), after_stop.begin(),
+      after_stop.end(), std::back_inserter(still_open));
+    require(still_open.empty(),
+      "stopping left a descriptor from the runtime's start open");
+#endif
 
     exit_child(0);
   }()), testing::ExitedWithCode(0), "");
