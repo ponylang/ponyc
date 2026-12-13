@@ -20,9 +20,10 @@
 
 PONY_EXTERN_C_BEGIN
 
-// Wire-level result for the six PONY_API socket runtime functions
+// Wire-level result for the seven PONY_API socket runtime functions
 // (pony_os_writev, pony_os_sendv, pony_os_send, pony_os_recv, pony_os_sendto,
-// pony_os_recvfrom). The integer values are part of the ABI:
+// pony_os_recvfrom, pony_os_udp_send). The integer values are part of the
+// ABI:
 //
 //   PONY_SOCKET_OK    = 0  operation completed; *count_out holds the byte
 //                          count read/written for the caller to act on.

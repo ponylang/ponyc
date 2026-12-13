@@ -33,9 +33,10 @@ type SocketResult is
 
 primitive SocketResultDecoder
   """
-  Decodes the `U8` returned by the six `pony_os_*` socket runtime functions
+  Decodes the `U8` returned by the seven `pony_os_*` socket runtime functions
   (`pony_os_writev`, `pony_os_sendv`, `pony_os_send`, `pony_os_recv`,
-  `pony_os_sendto`, `pony_os_recvfrom`) into a `SocketResult` union.
+  `pony_os_sendto`, `pony_os_recvfrom`, `pony_os_udp_send`) into a
+  `SocketResult` union.
 
   This is the Pony-side dual of `pony_socket_result_t` defined in
   `src/libponyrt/lang/socket.h` of ponyc. The integer values produced by
