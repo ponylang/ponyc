@@ -2594,6 +2594,8 @@ static matchtype_t is_x_match_arrow(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+// is_extractable copies the combining rules of this function and the
+// functions it calls. A change to those rules must change it too.
 static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -2646,6 +2648,157 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt)
 {
   return is_x_match_x(operand, pattern, errorf, true, opt);
+}
+
+// The combining rules below mirror is_x_match_x and the functions it calls,
+// except for an intersection operand. A change to those rules must change
+// these too.
+matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
+{
+  // As in is_matchtype, the pattern's unions, intersections and aliases are
+  // taken apart before the operand's, so that the intersection rule below
+  // applies under them.
+  switch(ast_id(pattern))
+  {
+    case TK_DONTCARETYPE:
+      return MATCHTYPE_ACCEPT;
+
+    case TK_UNIONTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      for(ast_t* child = ast_child(pattern);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = is_extractable(operand, child, opt);
+
+        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          return r;
+
+        if(r == MATCHTYPE_ACCEPT)
+          ok = MATCHTYPE_ACCEPT;
+      }
+
+      return ok;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_ACCEPT;
+
+      for(ast_t* child = ast_child(pattern);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = is_extractable(operand, child, opt);
+
+        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          return r;
+
+        if(r == MATCHTYPE_REJECT)
+          ok = MATCHTYPE_REJECT;
+      }
+
+      return ok;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(pattern);
+
+      if(unfolded == NULL)
+        return MATCHTYPE_REJECT;
+
+      matchtype_t r = is_extractable(operand, unfolded, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  switch(ast_id(operand))
+  {
+    case TK_UNIONTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      for(ast_t* child = ast_child(operand);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = is_extractable(child, pattern, opt);
+
+        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          return r;
+
+        if(r == MATCHTYPE_ACCEPT)
+          ok = MATCHTYPE_ACCEPT;
+      }
+
+      return ok;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      for(ast_t* child = ast_child(operand);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        matchtype_t r = is_extractable(child, pattern, opt);
+
+        if(r == MATCHTYPE_ACCEPT)
+          return r;
+
+        if(r != MATCHTYPE_REJECT)
+          ok = r;
+      }
+
+      return ok;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      if((ast_id(pattern) != TK_TUPLETYPE) ||
+        (ast_childcount(operand) != ast_childcount(pattern)))
+        break;
+
+      ast_t* operand_child = ast_child(operand);
+      ast_t* pattern_child = ast_child(pattern);
+
+      while(operand_child != NULL)
+      {
+        matchtype_t r = is_extractable(operand_child, pattern_child, opt);
+
+        if(r != MATCHTYPE_ACCEPT)
+          return r;
+
+        operand_child = ast_sibling(operand_child);
+        pattern_child = ast_sibling(pattern_child);
+      }
+
+      return MATCHTYPE_ACCEPT;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(operand);
+
+      if(unfolded == NULL)
+        break;
+
+      matchtype_t r = is_extractable(unfolded, pattern, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default: {}
+  }
+
+  return is_x_match_x(operand, pattern, NULL, false, opt);
 }
 
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,

@@ -211,6 +211,10 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
       return safe_field_move(cap_single(receiver_type), type, direction, opt);
     }
 
+    case TK_TUPLETYPE:
+      // A tuple has no methods.
+      return false;
+
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(receiver_type);
