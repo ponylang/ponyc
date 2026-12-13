@@ -47,15 +47,15 @@ PONY_API asio_event_t* pony_asio_event_create(pony_actor_t* owner, int fd,
   ev->owner = owner;
   ev->msg_id = msg_id;
   ev->fd = fd;
-  ev->flags = flags;
+  ponyint_asio_event_set_flags(ev, flags);
   ev->noisy = noisy;
-  ev->nsec = nsec;
-  ev->writeable = false;
-  ev->readable = false;
+  ponyint_asio_event_set_nsec(ev, nsec);
+  ponyint_asio_event_set_writeable(ev, false);
+  ponyint_asio_event_set_readable(ev, false);
 
 #ifdef PLATFORM_IS_WINDOWS
   ev->timer = NULL;
-  ev->removing = false;
+  ponyint_asio_event_set_removing(ev, false);
   ev->proc_wait = NULL;
   ev->next = NULL;
 #endif
@@ -76,7 +76,8 @@ PONY_API asio_event_t* pony_asio_event_create(pony_actor_t* owner, int fd,
 
 PONY_API void pony_asio_event_destroy(asio_event_t* ev)
 {
-  if((ev == NULL) || (ev->magic != ev) || (ev->flags != ASIO_DISPOSABLE))
+  if((ev == NULL) || (ev->magic != ev) ||
+    (ponyint_asio_event_flags(ev) != ASIO_DISPOSABLE))
   {
     pony_assert(0);
     return;
@@ -93,7 +94,7 @@ PONY_API void pony_asio_event_destroy(asio_event_t* ev)
     ev->noisy = false;
   }
 
-  ev->flags = ASIO_DESTROYED;
+  ponyint_asio_event_set_flags(ev, ASIO_DESTROYED);
 
   // When we let go of an event, we treat it as if we had received it back from
   // the asio thread.
@@ -121,7 +122,7 @@ PONY_API bool pony_asio_event_get_disposable(asio_event_t* ev)
   if(ev == NULL)
     return false;
 
-  return (ev->flags == ASIO_DISPOSABLE);
+  return (ponyint_asio_event_flags(ev) == ASIO_DISPOSABLE);
 }
 
 PONY_API bool pony_asio_event_get_writeable(asio_event_t* ev)
@@ -129,13 +130,13 @@ PONY_API bool pony_asio_event_get_writeable(asio_event_t* ev)
   if(ev == NULL)
     return false;
 
-  return ev->writeable;
+  return ponyint_asio_event_writeable(ev);
 }
 
 PONY_API void pony_asio_event_set_writeable(asio_event_t* ev, bool writeable)
 {
   if(ev != NULL)
-    ev->writeable = writeable;
+    ponyint_asio_event_set_writeable(ev, writeable);
 }
 
 PONY_API bool pony_asio_event_get_readable(asio_event_t* ev)
@@ -143,13 +144,13 @@ PONY_API bool pony_asio_event_get_readable(asio_event_t* ev)
   if(ev == NULL)
     return false;
 
-  return ev->readable;
+  return ponyint_asio_event_readable(ev);
 }
 
 PONY_API void pony_asio_event_set_readable(asio_event_t* ev, bool readable)
 {
   if(ev != NULL)
-    ev->readable = readable;
+    ponyint_asio_event_set_readable(ev, readable);
 }
 
 PONY_API uint64_t pony_asio_event_nsec(asio_event_t* ev)
@@ -157,7 +158,7 @@ PONY_API uint64_t pony_asio_event_nsec(asio_event_t* ev)
   if(ev == NULL)
     return 0;
 
-  return ev->nsec;
+  return ponyint_asio_event_nsec(ev);
 }
 
 PONY_API void pony_asio_event_send(asio_event_t* ev, uint32_t flags,
