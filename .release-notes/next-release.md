@@ -5038,3 +5038,19 @@ This now compiles. A call through a bare lambda value, such as `f(42)` with `f: 
 
 On Linux, when a program stopped a timer at the moment it expired, the runtime could read up to 8 bytes from whatever file had just taken the timer's file descriptor number. Timers stop when you dispose of a `Timers` or cancel its last timer, and when a `TCPConnection` finishes connecting or closes. The file read from could be another timer, which then stopped firing; a signal, whose delivery was lost; a socket, pipe or file, which lost up to 8 bytes of its data; or a pipe or socket in blocking mode with no data waiting, which stopped every timer, network connection and other asynchronous I/O event in the program. Stopping a timer no longer reads from other files.
 
+## Fix `is` for the same object seen through different types
+
+`is` returned `false` for the same object or value seen through two different types in these cases:
+
+- an intersection with a concrete type and that concrete type, such as `(String & Stringable)` and `String`
+- two spellings of the type arguments of a generic class, actor, or struct, such as `G[(String val | None)]` and `G[(None | String val)]`
+- a concrete type and an abstract type with a different capability, such as `C box` and `Any ref`, or `U32 box` and `Any val`
+
+```pony
+let s: String = "a"
+let t: (String & Stringable) = s
+env.out.print((t is s).string()) // printed false
+```
+
+In each of these cases, `is` now returns `true` when the two sides hold the same object or value.
+
