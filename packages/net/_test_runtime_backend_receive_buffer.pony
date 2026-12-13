@@ -5,27 +5,107 @@ class \nodoc\ iso _TestRuntimeBackendReceiveOffsetPastEnd is UnitTest
   """
   `receive` returns `SocketResultError` and the buffer unchanged when
   `offset` is at or past the end of the buffer's bytes, even when the offset
-  is still inside the buffer's allocation. It returns before any system call,
-  so no socket is needed. If `receive` makes the call with the null event,
-  the test binary can crash instead of failing.
+  is still inside the buffer's allocation, and it makes no system call. The
+  socket is a bound UDP socket holding one datagram. A `receive` that made the
+  system call would take the datagram, so the test reads it afterward.
   """
   fun name(): String => "net/RuntimeBackendReceiveOffsetPastEnd"
 
+  fun exclusion_group(): String => "net/udp"
+
   fun apply(h: TestHelper) =>
+    h.long_test(5_000_000_000)
+    h.dispose_when_done(_ReceiveOffsetPastEndSocket(h))
+
+actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
+  """
+  Binds a UDP socket on loopback and sends one datagram to itself. Once the
+  datagram is readable, calls `RuntimeBackend.receive` with offsets at and
+  past the end of a buffer, then reads the datagram and closes the socket.
+  """
+  let _h: TestHelper
+  var _udp: UDPRuntimeBackend = UDPRuntimeBackend
+  var _event: AsioEventID = AsioEvent.none()
+  var _fd: U32 = -1
+  var _checked: Bool = false
+  var _closed: Bool = false
+
+  new create(h: TestHelper) =>
+    _h = h
+    let host = ifdef linux then "127.0.0.2" else "127.0.0.1" end
+    _event = _udp.bind(this, host, "0", IP4)
+    if _event.is_null() then
+      _h.fail("bind failed")
+      _h.complete(false)
+      return
+    end
+    _fd = PonyAsio.event_fd(_event)
+
+    let addr: NetAddress ref = NetAddress
+    if not _udp.sockname(_fd, addr) then
+      _fail("sockname failed")
+      return
+    end
+    if _udp.sendto(_fd, "x", addr) isnt SocketResultOk then
+      _fail("send failed")
+    end
+
+  be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>
+    if (event is _event) and AsioEvent.readable(flags) and (not _checked) then
+      _check()
+    end
+
+    if AsioEvent.disposable(flags) then
+      PonyAsio.destroy(event)
+      if event is _event then
+        _event = AsioEvent.none()
+        _h.complete(_checked)
+      end
+    end
+
+  fun ref _check() =>
     for offset in [as USize: 3; 4].values() do
       // 3 bytes in an allocation of at least 16, so both offsets are inside
       // the allocation but not below the size.
       let start: Array[U8] iso = recover Array[U8](16) .> append([1; 2; 3]) end
-      h.assert_true(start.space() > 4)
+      _h.assert_true(start.space() > 4)
       (let result, let n, let back) =
-        RuntimeBackend.receive(AsioEvent.none(), consume start, offset)
-      h.assert_is[SocketResult](
+        RuntimeBackend.receive(_event, consume start, offset)
+      _h.assert_is[SocketResult](
         SocketResultError,
         result,
         "offset " + offset.string())
-      h.assert_eq[USize](0, n, "offset " + offset.string())
+      _h.assert_eq[USize](0, n, "offset " + offset.string())
       let got: Array[U8] = consume back
-      h.assert_array_eq[U8]([1; 2; 3], got, "offset " + offset.string())
+      _h.assert_array_eq[U8]([1; 2; 3], got, "offset " + offset.string())
+    end
+
+    (let read_result, let read_count, _) =
+      RuntimeBackend.receive(_event, recover Array[U8].init(0, 8) end, 0)
+    if read_result is SocketResultRetry then
+      // Not readable yet. The next readable notification repeats the checks.
+      // If a receive above took the datagram, none arrives and the test times
+      // out.
+      return
+    end
+    _h.assert_is[SocketResult](SocketResultOk, read_result, "datagram")
+    _h.assert_eq[USize](1, read_count, "datagram size")
+    _checked = true
+    _close()
+
+  fun ref _fail(msg: String) =>
+    _h.fail(msg)
+    _close()
+
+  be dispose() =>
+    _close()
+
+  fun ref _close() =>
+    if _closed or _event.is_null() then return end
+    _closed = true
+    PonyAsio.unsubscribe(_event)
+    ifdef not windows then
+      _udp.close(_fd)
     end
 
 primitive \nodoc\ _RecvfromBuffer

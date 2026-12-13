@@ -5,7 +5,7 @@ class \nodoc\ iso _TestRuntimeBackendSendvRangePastEnd is UnitTest
   `sendv` raises when `from` and `count` reach past the end of `data`,
   including when `from + count` is too large for a `USize`. It raises before
   any system call, so no socket is needed. If `sendv` stops raising, the test
-  binary crashes or exits instead of failing.
+  fails or the test binary exits.
   """
   fun name(): String => "net/RuntimeBackendSendvRangePastEnd"
 

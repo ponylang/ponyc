@@ -4,9 +4,7 @@ class \nodoc\ iso _TestRuntimeBackendSendvOffsetPastEnd is UnitTest
   """
   `sendv` raises when `first_buffer_byte_offset` is past the end of the
   first buffer's bytes, even when the offset is still inside the buffer's
-  allocation. It raises before any system call, so no socket is needed. If
-  `sendv` stops raising, `pony_os_sendv` reads the socket from the null
-  event, and the test binary crashes with a segfault instead of failing.
+  allocation. It raises before any system call, so no socket is needed.
   """
   fun name(): String => "net/RuntimeBackendSendvOffsetPastEnd"
 

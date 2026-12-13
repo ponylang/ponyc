@@ -21,7 +21,8 @@ primitive SocketResultError
   """
   An unrecoverable error occurred, or the peer closed the connection
   (POSIX `recv` returning 0 is mapped here so the runtime never reports OK
-  with a 0-byte read). The socket should be closed.
+  with a 0-byte read). The socket should be closed. Also returned for
+  `AsioEvent.none()`, which has no socket to close.
   """
   fun apply(): U8 => 2
 

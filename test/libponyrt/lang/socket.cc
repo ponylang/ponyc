@@ -1165,3 +1165,48 @@ TEST_F(SocketAddressTest, GetaddrOfIPv6AddressIsWhole)
   ASSERT_EQ(0, memcmp(&in6, &_addr.ipaddr.addr.in6, sizeof(in6)));
   ASSERT_TRUE(guard_intact());
 }
+
+TEST(SocketNullEventTest, AcceptFails)
+{
+  ASSERT_EQ(-1, pony_os_accept(nullptr));
+}
+
+TEST(SocketNullEventTest, RecvFails)
+{
+  char buf[8];
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR,
+    pony_os_recv(nullptr, buf, sizeof(buf), &count));
+  ASSERT_EQ((size_t)0, count);
+}
+
+TEST(SocketNullEventTest, RecvFromFails)
+{
+  char buf[8];
+  ipaddress_t ipaddr;
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR,
+    pony_os_recvfrom(nullptr, buf, sizeof(buf), &ipaddr, &count));
+  ASSERT_EQ((size_t)0, count);
+}
+
+TEST(SocketNullEventTest, SendFails)
+{
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_send(nullptr, "hello", 5, &count));
+  ASSERT_EQ((size_t)0, count);
+}
+
+TEST(SocketNullEventTest, SendvFails)
+{
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_sendv(nullptr, nullptr, 0, &count));
+  ASSERT_EQ((size_t)0, count);
+}
+
+TEST(SocketNullEventTest, WritevFails)
+{
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_writev(nullptr, nullptr, 0, &count));
+  ASSERT_EQ((size_t)0, count);
+}
