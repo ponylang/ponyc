@@ -419,13 +419,18 @@ static void make_prototype(compile_t* c, reach_type_t* t,
 
   set_inline_policy(c, m, c_m->func);
 
-  if(ast_has_annotation(m->fun->ast, "noalloc", c->opt->strtab))
+  // For a behaviour or actor constructor, \noalloc\ covers the handler, not
+  // the sender, which allocates and sends a message. A forwarding wrapper
+  // calls the type's own method, so a wrapper for a behaviour calls its
+  // sender and gets no attribute either.
+  LLVMValueRef target = handler ? c_m->func_handler : c_m->func;
+
+  if(m->forwarding && (n->id == TK_BE))
+    target = NULL;
+
+  if((target != NULL) &&
+    ast_has_annotation(m->fun->ast, "noalloc", c->opt->strtab))
   {
-    LLVMValueRef target = c_m->func;
-
-    if(c_m->func_handler != NULL)
-      target = c_m->func_handler;
-
     // A function attribute rather than metadata: MergeFunctions compares
     // attributes but ignores metadata, so a \noalloc\ function never merges
     // with an unannotated one.

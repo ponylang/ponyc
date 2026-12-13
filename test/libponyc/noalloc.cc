@@ -396,7 +396,7 @@ TEST_F(NoAllocBehaviourCallTest, NonNoAllocCallsBehaviour)
   DO(test_compile(src, "expr"));
 }
 
-TEST_F(NoAllocBehaviourCallTest, BehaviourImplementingNoAllocFunError)
+TEST_F(NoAllocBehaviourCallTest, NoAllocBehaviourImplementingNoAllocFun)
 {
   const char* src =
     "trait tag T\n"
@@ -408,26 +408,11 @@ TEST_F(NoAllocBehaviourCallTest, BehaviourImplementingNoAllocFunError)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  const char* errs[] = {
-    "type does not implement its provides list",
-    NULL
-  };
-
-  const char* frame0[] = {
-    "a behaviour cannot implement a 'noalloc' function, because calling a "
-    "behaviour sends a message",
-    "is not a subtype of",
-    NULL
-  };
-
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(NoAllocBehaviourCallTest, NoAllocBehaviourImplementingFunTag)
 {
-  // Only a 'noalloc' function rules out a behaviour.
   const char* src =
     "trait tag T\n"
     "  fun tag notify()\n"

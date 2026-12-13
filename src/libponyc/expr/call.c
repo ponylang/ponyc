@@ -974,6 +974,14 @@ static bool in_noalloc_method(pass_opt_t* opt, ast_t* ast)
   return false;
 }
 
+static bool noalloc_behaviour_call_error(pass_opt_t* opt, ast_t* ast)
+{
+  ast_error(opt->check.errors, ast,
+    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
+    "message");
+  return false;
+}
+
 // Calling a behaviour sends a message, even when the behaviour is 'noalloc'.
 static bool check_noalloc_behaviour_call(pass_opt_t* opt, ast_t* ast,
   ast_t* lhs)
@@ -982,10 +990,7 @@ static bool check_noalloc_behaviour_call(pass_opt_t* opt, ast_t* ast,
     !in_noalloc_method(opt, ast))
     return true;
 
-  ast_error(opt->check.errors, ast,
-    "a 'noalloc' method cannot call a behaviour, because calling one sends a "
-    "message");
-  return false;
+  return noalloc_behaviour_call_error(opt, ast);
 }
 
 static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
@@ -1012,9 +1017,9 @@ static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
   return true;
 }
 
-// Whether every method a call on a receiver of `type` can run is 'noalloc'.
-// Each member of a union is checked on its own. Reports an error at `ast` for
-// the first method that is not.
+// Whether every method a call on a receiver of `type` can run is a 'noalloc'
+// function. Each member of a union is checked on its own. Reports an error at
+// `ast` for the first method that is not.
 static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   ast_t* type, const char* name, ast_t* typeargs)
 {
@@ -1113,6 +1118,12 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
   {
     ast_t* method = astlist_data(p);
+
+    if(ast_id(method) == TK_BE)
+    {
+      ok = noalloc_behaviour_call_error(opt, ast);
+      break;
+    }
 
     if(!ast_has_annotation(method, "noalloc", opt->strtab))
     {
