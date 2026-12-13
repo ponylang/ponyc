@@ -492,35 +492,58 @@ TEST(WakeTest, AnInterruptedWaitWaitsOutTheRest)
       sigemptyset(&action.sa_mask);
       require(sigaction(SIGUSR2, &action, nullptr) == 0,
         "could not install the signal handler");
-      signal_handled_ns.store(0);
+      bool interrupted = false;
 
-      ponyint_wake_t w{};
-      int64_t started = 0;
-      int64_t ended = 0;
+      // A loaded machine can delay this thread past most or all of the wait.
+      // An early return at a signal that late still lasts 250 ms, so the
+      // attempt checks nothing. Try again then.
+      for(int attempt = 0; (attempt < 20) && !interrupted; attempt++)
+      {
+        signal_handled_ns.store(0);
 
-      std::thread waiter([&w, &started, &ended] {
-        uint32_t seen = ponyint_wake_prepare(&w);
-        started = monotonic_ns();
-        ponyint_wake_wait(&w, seen, UINT64_C(300000000));
-        ended = monotonic_ns();
-      });
+        ponyint_wake_t w{};
+        int64_t started = 0;
+        int64_t ended = 0;
+        std::atomic<bool> signaled{false};
 
-      // `sleeping` turns true before the waiter checks the word and enters
-      // the platform wait, so give it time to get there.
-      bool started_wait = spin_until([&w] { return (bool)w.sleeping; });
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      require(pthread_kill(waiter.native_handle(), SIGUSR2) == 0,
-        "could not signal the waiter");
-      waiter.join();
+        // The waiter stays alive until the signal handler has run, so the
+        // signal always has a thread to land on.
+        std::thread waiter([&w, &started, &ended, &signaled] {
+          uint32_t seen = ponyint_wake_prepare(&w);
+          started = monotonic_ns();
+          ponyint_wake_wait(&w, seen, UINT64_C(300000000));
+          ended = monotonic_ns();
 
-      int64_t handled = signal_handled_ns.load();
-      require(started_wait, "the waiter never started its wait");
-      require((handled > started) && (handled < ended),
-        "the signal didn't arrive around the wait");
-      require((ended - started) >= 250000000,
-        "an interrupted wait returned early");
-      require(ponyint_wake_supported(),
-        "an interruption switched the wait to timed sleeps");
+          while(!signaled.load())
+            std::this_thread::yield();
+        });
+
+        // `sleeping` turns true before the waiter checks the word and enters
+        // the platform wait, so give it time to get there.
+        require(spin_until([&w] { return (bool)w.sleeping; }),
+          "the waiter never started its wait");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        require(pthread_kill(waiter.native_handle(), SIGUSR2) == 0,
+          "could not signal the waiter");
+        require(spin_until([] { return signal_handled_ns.load() != 0; }),
+          "the signal handler never ran");
+        signaled.store(true);
+        waiter.join();
+
+        int64_t handled = signal_handled_ns.load();
+
+        if((handled - started) >= 250000000)
+          continue;
+
+        require(handled > started, "the signal arrived before the wait");
+        require((ended - started) >= 250000000,
+          "an interrupted wait returned early");
+        require(ponyint_wake_supported(),
+          "an interruption switched the wait to timed sleeps");
+        interrupted = true;
+      }
+
+      require(interrupted, "no signal arrived during a wait");
     }
 
     std::_Exit(0);
