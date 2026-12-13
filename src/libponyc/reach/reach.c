@@ -2351,6 +2351,33 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   return reach_types_get(&r->types, &k, &index);
 }
 
+bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  pony_assert((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL));
+
+  if(ast_data(a) != ast_data(b))
+    return false;
+
+  // Types with the same name share a reach type, even when is_eqtype says
+  // they differ, such as G[String iso] and G[String iso!].
+  if(genname_type(a, opt->strtab) == genname_type(b, opt->strtab))
+    return true;
+
+  ast_t* a_arg = ast_child(ast_childidx(a, 2));
+  ast_t* b_arg = ast_child(ast_childidx(b, 2));
+
+  while((a_arg != NULL) && (b_arg != NULL))
+  {
+    if(!is_eqtype(a_arg, b_arg, NULL, opt))
+      return false;
+
+    a_arg = ast_sibling(a_arg);
+    b_arg = ast_sibling(b_arg);
+  }
+
+  return (a_arg == NULL) && (b_arg == NULL);
+}
+
 reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt)
 {
   reach_type_t k;

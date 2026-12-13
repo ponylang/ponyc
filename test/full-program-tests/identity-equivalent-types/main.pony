@@ -1,0 +1,94 @@
+use @pony_exitcode[None](code: I32)
+
+// An intersection with a concrete type holds only values of that type, so a
+// value of the intersection can be the same object as a value of the concrete
+// type. G[(String val | None)] and G[(None | String val)] are the same type,
+// so their values can be the same object too. So are G[String iso!] and
+// G[String iso], which share a reach type.
+
+class C
+class G[A]
+struct S[A]
+  new create() => None
+
+interface I1
+  fun foo(): U32
+
+interface I2
+  fun foo(): U32
+
+type CA is (C & Any ref)
+
+class H[A]
+  fun make(): G[A!] ref => G[A!]
+
+class K
+  let c: C = C
+
+  fun box same_c(x: C box): Bool =>
+    (c is x) and (x is c)
+
+actor Main
+  new create(env: Env) =>
+    @pony_exitcode(check())
+
+  fun ref check(): I32 =>
+    let s: String = "a"
+    let t: (String & Stringable) = s
+    if not (t is s) then return 1 end
+    if not (s is t) then return 2 end
+
+    let c: C ref = C
+    let i: (C & Any ref) = c
+    if not (i is c) then return 3 end
+    if not (c is i) then return 4 end
+
+    let n: (None & Any val) = None
+    if not (n is None) then return 5 end
+
+    let ca: CA = c
+    if not (ca is c) then return 6 end
+    if not (c is ca) then return 7 end
+
+    let ta: (String & Any val) = s
+    if not (t is ta) then return 8 end
+
+    let nested: ((String & Stringable) & Any val) = s
+    if not (nested is s) then return 9 end
+
+    let k: K ref = K
+    if not k.same_c(k.c) then return 10 end
+
+    let g: G[(String val | None)] ref = G[(String val | None)]
+    let h: G[(None | String val)] ref = g
+    if not (g is h) then return 11 end
+    if not (h is g) then return 12 end
+
+    let gc: G[C] ref = G[C]
+    let gi: G[(C & Any ref)] ref = gc
+    if not (gc is gi) then return 13 end
+
+    let g1: G[I1] ref = G[I1]
+    let g2: G[I2] ref = g1
+    if not (g1 is g2) then return 14 end
+
+    let s1: S[(None | String val)] = S[(None | String val)]
+    let s2: S[(String val | None)] = s1
+    if not (s1 is s2) then return 15 end
+
+    let made = H[String iso].make()
+    let a: Any ref = made
+    match a
+    | let m: G[String iso] ref => if not (made is m) then return 16 end
+    else
+      return 17
+    end
+
+    let d: C ref = C
+    if i is d then return 18 end
+    if d is i then return 19 end
+
+    let other: G[(None | String val)] ref = G[(None | String val)]
+    if g is other then return 20 end
+
+    0
