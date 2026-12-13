@@ -325,6 +325,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require an exact capability for a concrete capability constraint ([PR #7571](https://github.com/ponylang/ponyc/pull/7571))
 - Require an exact capability from a viewpoint type argument ([PR #7574](https://github.com/ponylang/ponyc/pull/7574))
 - Remove unsafe `Array.unchop` and `String.unchop` ([PR #7591](https://github.com/ponylang/ponyc/pull/7591))
+- Remove unchecked pointer offsets ([PR #7594](https://github.com/ponylang/ponyc/pull/7594))
 
 ## [0.78.2] - 2026-11-12
 
