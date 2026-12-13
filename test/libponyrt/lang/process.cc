@@ -37,6 +37,14 @@ static const int filter_failed = 16;
 static const int limit_unavailable = 17;
 static const int wrong_fd_limit = 18;
 static const int closed_too_much = 19;
+static const int reaped_the_wrong_process = 20;
+static const int lost_the_new_childs_status = 21;
+static const int no_namespace = 22;
+static const int no_proc_mount = 23;
+static const int no_last_pid = 24;
+static const int no_pidfd_waitid = 25;
+static const int no_ptrace = 26;
+static const int wrong_status = 27;
 
 struct ChildSpec
 {
@@ -1043,6 +1051,421 @@ TEST(ProcessChildFork, RestoresSigpipeFromBeforeTheRuntime)
   ASSERT_TRUE(ponyint_os_sockets_init());
   EXPECT_EQ(fork_ok, child_sigpipe(SIG_DFL));
 }
+
+#ifdef PLATFORM_IS_LINUX
+#include <sched.h>
+#include <sys/mount.h>
+#include <sys/ptrace.h>
+
+namespace
+{
+  // The kernel's idtype for waitid on a pidfd.
+  const idtype_t p_pidfd = (idtype_t)3;
+
+  pid_t fork_child(int (*body)())
+  {
+    pid_t pid = fork();
+
+    if(pid == 0)
+      _exit(body());
+
+    return pid;
+  }
+
+  int exit_seven()
+  {
+    return 7;
+  }
+
+  int wait_for_a_signal()
+  {
+    pause();
+    return 0;
+  }
+
+  int stop_under_ptrace()
+  {
+    if(ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0)
+      return no_ptrace;
+
+    raise(SIGSTOP);
+    return 0;
+  }
+
+  // Calls ponyint_pidfd_wait until it returns nonzero. Returns 0 if the child
+  // never changes state.
+  int32_t reap(int32_t pidfd, pid_t pid, int32_t* wstatus)
+  {
+    for(int i = 0; i < 10000; i++)
+    {
+      int32_t r = ponyint_pidfd_wait(pidfd, pid, wstatus);
+
+      if(r != 0)
+        return r;
+
+      usleep(1000);
+    }
+
+    return 0;
+  }
+
+  // For a test that stops early.
+  void kill_and_reap(pid_t pid)
+  {
+    int status;
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+  }
+
+  // The errno from waitid on pidfd, or 0 if it succeeds. Doesn't reap.
+  int pidfd_waitid_errno(int32_t pidfd)
+  {
+    siginfo_t info;
+    memset(&info, 0, sizeof(info));
+
+    if(waitid(p_pidfd, (id_t)pidfd, &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+      return 0;
+
+    return errno;
+  }
+
+  // False if ponyint_pidfd_wait falls back to waitpid for this pidfd: on a
+  // kernel before 5.4, or under a seccomp profile that rejects the call.
+  bool waitid_takes_a_pidfd(int32_t pidfd)
+  {
+    int err = pidfd_waitid_errno(pidfd);
+    return (err != EINVAL) && (err != EPERM) && (err != ENOSYS);
+  }
+
+  bool write_file(const char* path, const char* text)
+  {
+    int fd = open(path, O_WRONLY);
+
+    if(fd == -1)
+      return false;
+
+    ssize_t len = (ssize_t)strlen(text);
+    bool ok = write(fd, text, (size_t)len) == len;
+    close(fd);
+    return ok;
+  }
+
+  // Makes the next pid the kernel gives out in this pid namespace last + 1.
+  bool set_last_pid(pid_t last)
+  {
+    char text[32];
+    snprintf(text, sizeof(text), "%d", (int)last);
+    return write_file("/proc/sys/kernel/ns_last_pid", text);
+  }
+
+  // Child A exits and a reap by pid collects it. B is another child that
+  // exits, possibly with A's old pid. A reap through A's pidfd, given B's pid,
+  // must fail with ECHILD and leave B's status for B's own reap.
+  int reap_through_a_reaped_childs_pidfd(int32_t a_fd, pid_t b)
+  {
+    int status;
+    siginfo_t info;
+    memset(&info, 0, sizeof(info));
+
+    if(waitid(P_PID, (id_t)b, &info, WEXITED | WNOWAIT) != 0)
+      return setup_failed;
+
+    int32_t wstatus = 0;
+
+    if(ponyint_pidfd_wait(a_fd, b, &wstatus) != -1 || errno != ECHILD)
+      return reaped_the_wrong_process;
+
+    if(waitpid(b, &status, WNOHANG) != b || !WIFEXITED(status) ||
+      WEXITSTATUS(status) != 7)
+      return lost_the_new_childs_status;
+
+    return ok;
+  }
+
+  // Runs as pid 1 of a new pid namespace with its own /proc. Child A exits and
+  // a reap by pid collects it, which frees A's pid. Child B then takes that
+  // pid and exits.
+  int reuse_a_reaped_pid()
+  {
+    if(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+      mount("proc", "/proc", "proc", 0, NULL) != 0)
+      return no_proc_mount;
+
+    if(!set_last_pid(99))
+      return no_last_pid;
+
+    pid_t a = fork_child(exit_seven);
+    int32_t a_fd = ponyint_pidfd_open(a);
+
+    if(a != 100 || a_fd < 0)
+      return setup_failed;
+
+    if(!waitid_takes_a_pidfd(a_fd))
+      return no_pidfd_waitid;
+
+    int status;
+
+    if(waitpid(a, &status, 0) != a || !set_last_pid(99))
+      return setup_failed;
+
+    pid_t b = fork_child(exit_seven);
+
+    if(b != a)
+      return setup_failed;
+
+    return reap_through_a_reaped_childs_pidfd(a_fd, b);
+  }
+
+  // Runs body as pid 1 of a new user and pid namespace and returns its exit
+  // code.
+  int in_new_pid_namespace(int (*body)())
+  {
+    pid_t outer = fork();
+
+    if(outer == 0)
+    {
+      char map[32];
+      uid_t uid = getuid();
+      gid_t gid = getgid();
+
+      if(unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID) != 0)
+        _exit(no_namespace);
+
+      snprintf(map, sizeof(map), "0 %d 1", (int)uid);
+
+      if(!write_file("/proc/self/setgroups", "deny") ||
+        !write_file("/proc/self/uid_map", map))
+        _exit(no_namespace);
+
+      snprintf(map, sizeof(map), "0 %d 1", (int)gid);
+
+      if(!write_file("/proc/self/gid_map", map))
+        _exit(no_namespace);
+
+      pid_t init = fork_child(body);
+      int status;
+
+      if(init == -1 || waitpid(init, &status, 0) != init || !WIFEXITED(status))
+        _exit(setup_failed);
+
+      _exit(WEXITSTATUS(status));
+    }
+
+    int status;
+
+    if(outer == -1 || waitpid(outer, &status, 0) != outer || !WIFEXITED(status))
+      return setup_failed;
+
+    return WEXITSTATUS(status);
+  }
+
+  // Makes waitid with the pidfd idtype fail with err in this process, as a
+  // kernel before 5.4 or a seccomp profile does. Returns false if the filter
+  // can't be installed.
+  bool reject_pidfd_waitid(int err)
+  {
+#if !defined(__NR_waitid) || (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)
+    (void)err;
+    return false;
+#else
+    struct sock_filter filter[] =
+    {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_waitid, 0, 3),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+        offsetof(struct seccomp_data, args[0])),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (__u32)p_pidfd, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K,
+        SECCOMP_RET_ERRNO | ((__u32)err & SECCOMP_RET_DATA)),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+
+    struct sock_fprog prog;
+    prog.len = (unsigned short)(sizeof(filter) / sizeof(filter[0]));
+    prog.filter = filter;
+
+    if(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
+      return false;
+
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) == 0;
+#endif
+  }
+
+  // With waitid rejecting the pidfd idtype with err, the reap still collects a
+  // child.
+  int reap_without_pidfd_waitid(int err)
+  {
+    if(!reject_pidfd_waitid(err))
+      return filter_failed;
+
+    pid_t pid = fork_child(exit_seven);
+    int32_t pidfd = ponyint_pidfd_open(pid);
+
+    if(pid < 0 || pidfd < 0 || pidfd_waitid_errno(pidfd) != err)
+      return setup_failed;
+
+    int32_t wstatus = 0;
+
+    if(reap(pidfd, pid, &wstatus) != pid || !WIFEXITED(wstatus) ||
+      WEXITSTATUS(wstatus) != 7)
+      return wrong_status;
+
+    return ok;
+  }
+}
+
+TEST(ProcessPidfdWait, ReapsAnExitStatus)
+{
+  pid_t pid = fork_child(exit_seven);
+  ASSERT_GT(pid, 0);
+  int32_t pidfd = ponyint_pidfd_open(pid);
+
+  if(pidfd < 0)
+  {
+    kill_and_reap(pid);
+    FAIL() << "pidfd_open failed: " << strerror(errno);
+  }
+
+  int32_t wstatus = 0;
+  EXPECT_EQ(pid, reap(pidfd, pid, &wstatus));
+  EXPECT_TRUE(WIFEXITED(wstatus));
+  EXPECT_EQ(7, WEXITSTATUS(wstatus));
+  close(pidfd);
+}
+
+TEST(ProcessPidfdWait, ReapsATerminatingSignal)
+{
+  pid_t pid = fork_child(wait_for_a_signal);
+  ASSERT_GT(pid, 0);
+  int32_t pidfd = ponyint_pidfd_open(pid);
+
+  if(pidfd < 0)
+  {
+    kill_and_reap(pid);
+    FAIL() << "pidfd_open failed: " << strerror(errno);
+  }
+
+  int32_t wstatus = 0;
+  EXPECT_EQ(0, ponyint_pidfd_wait(pidfd, pid, &wstatus));
+  kill(pid, SIGKILL);
+  EXPECT_EQ(pid, reap(pidfd, pid, &wstatus));
+  EXPECT_TRUE(WIFSIGNALED(wstatus));
+  EXPECT_EQ(SIGKILL, WTERMSIG(wstatus));
+  close(pidfd);
+}
+
+// A stop of a traced child reports as a stop, not an error.
+TEST(ProcessPidfdWait, ReportsAStopOfATracedChild)
+{
+  pid_t pid = fork_child(stop_under_ptrace);
+  ASSERT_GT(pid, 0);
+  int32_t pidfd = ponyint_pidfd_open(pid);
+
+  if(pidfd < 0)
+  {
+    kill_and_reap(pid);
+    FAIL() << "pidfd_open failed: " << strerror(errno);
+  }
+
+  int32_t wstatus = 0;
+  int32_t r = reap(pidfd, pid, &wstatus);
+
+  if(r == pid && WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == no_ptrace)
+  {
+    close(pidfd);
+    GTEST_SKIP() << "this host doesn't allow ptrace";
+  }
+
+  EXPECT_EQ(pid, r);
+  EXPECT_TRUE(WIFSTOPPED(wstatus));
+  EXPECT_EQ(SIGSTOP, WSTOPSIG(wstatus));
+  kill_and_reap(pid);
+  close(pidfd);
+}
+
+// A reap through a reaped child's pidfd leaves another child alone.
+TEST(ProcessPidfdWait, LeavesAnotherChildAlone)
+{
+  pid_t a = fork_child(exit_seven);
+  ASSERT_GT(a, 0);
+  int32_t a_fd = ponyint_pidfd_open(a);
+  int status;
+
+  if(a_fd < 0)
+  {
+    kill_and_reap(a);
+    FAIL() << "pidfd_open failed: " << strerror(errno);
+  }
+
+  if(!waitid_takes_a_pidfd(a_fd))
+  {
+    kill_and_reap(a);
+    close(a_fd);
+    GTEST_SKIP() << "this kernel's waitid doesn't take a pidfd";
+  }
+
+  ASSERT_EQ(a, waitpid(a, &status, 0));
+  pid_t b = fork_child(exit_seven);
+  ASSERT_GT(b, 0);
+  EXPECT_EQ(ok, reap_through_a_reaped_childs_pidfd(a_fd, b));
+  close(a_fd);
+}
+
+TEST(ProcessPidfdWait, LeavesAProcessThatTookTheChildsPid)
+{
+  int code = in_new_pid_namespace(reuse_a_reaped_pid);
+
+  switch(code)
+  {
+    case no_namespace:
+      GTEST_SKIP() << "this host doesn't allow a new user and pid namespace";
+    case no_proc_mount:
+      GTEST_SKIP() << "this host doesn't allow a new /proc mount";
+    case no_last_pid:
+      GTEST_SKIP() << "this host doesn't allow setting the next pid";
+    case no_pidfd_waitid:
+      GTEST_SKIP() << "this kernel's waitid doesn't take a pidfd";
+    case ok:
+      break;
+    case reaped_the_wrong_process:
+      FAIL() << "the reap through the pidfd collected the wrong process";
+    case lost_the_new_childs_status:
+      FAIL() << "the other child's status was gone";
+    default:
+      FAIL() << "unexpected result " << code;
+  }
+}
+
+TEST(ProcessPidfdWait, ReapsByPidWhenWaitidRejectsAPidfd)
+{
+  for(int err : {EINVAL, EPERM, ENOSYS})
+  {
+    pid_t pid = fork();
+
+    if(pid == 0)
+      _exit(reap_without_pidfd_waitid(err));
+
+    int status;
+    ASSERT_EQ(pid, waitpid(pid, &status, 0));
+    ASSERT_TRUE(WIFEXITED(status));
+    int code = WEXITSTATUS(status);
+
+    if(code == filter_failed)
+      GTEST_SKIP() << "this host can't install a seccomp filter";
+
+    EXPECT_EQ(ok, code) << strerror(err);
+  }
+}
+
+TEST(ProcessPidfdWait, RejectsANegativePidfd)
+{
+  int32_t wstatus = 0;
+  int32_t r = ponyint_pidfd_wait(-1, getpid(), &wstatus);
+  int err = errno;
+  EXPECT_EQ(-1, r);
+  EXPECT_EQ(EBADF, err);
+}
+#endif
 
 #endif
 

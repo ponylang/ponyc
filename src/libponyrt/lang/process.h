@@ -38,6 +38,9 @@ PONY_API int32_t ponyint_child_pidfd_open(int32_t pid);
 
 PONY_API int32_t ponyint_pidfd_send_signal(int32_t pidfd, uint32_t sig);
 
+PONY_API int32_t ponyint_pidfd_wait(int32_t pidfd, int32_t pid,
+  int32_t* wstatus);
+
 #endif
 
 #endif

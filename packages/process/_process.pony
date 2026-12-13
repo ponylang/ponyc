@@ -5,6 +5,8 @@ use @ponyint_wnohang[I32]() if posix
 use @ponyint_pidfd_open[I32](pid: I32) if linux
 use @ponyint_child_pidfd_open[I32](pid: I32) if linux
 use @ponyint_pidfd_send_signal[I32](pidfd: I32, sig: U32) if linux
+use @ponyint_pidfd_wait[I32](pidfd: I32, pid: I32, wstatus: Pointer[I32] tag)
+  if linux
 use @ponyint_child_fd_limit[I32]()
 use @ponyint_child_close_fds[I32](err_fd: U32, fd_limit: I32)
 use @ponyint_child_dup_std_fds[I32](in_fd: U32, out_fd: U32, err_out_fd: U32,
@@ -162,7 +164,7 @@ primitive _StillRunning
   """
   The result of a non-blocking reap that found no exit to collect. From the
   start-up probe this means the child is still running. After an exit signal it
-  means `waitpid` has not yet caught up to the OS's exit notification. What each
+  means the reap has not yet caught up to the OS's exit notification. What each
   caller does with it — wait, retry, or report failure — is the caller's own.
   """
 
@@ -387,15 +389,13 @@ class _ProcessPosix is _Process
 
   fun ref wait(): _WaitResult =>
     """
-    Non-blocking reap; retries waitpid on EINTR. We poll with WNOHANG and
-    without WUNTRACED, so waitpid reports an exit but not a stop.
+    Non-blocking reap; retries on EINTR. Returns `_StillRunning` for a stop,
+    which the reap reports only for a child this process traces.
     """
     if pid > 0 then
-      var wstatus: I32 = 0
-      let options: I32 = _WNOHANG()
-      var r: I32 = @waitpid(pid, addressof wstatus, options)
+      (var r: I32, var wstatus: I32) = _reap()
       while (r < 0) and (@pony_os_errno() == _EINTR()) do
-        r = @waitpid(pid, addressof wstatus, options)
+        (r, wstatus) = _reap()
       end
       match \exhaustive\ r
       | let err: I32 if err < 0 =>
@@ -406,9 +406,9 @@ class _ProcessPosix is _Process
         elseif _WaitPidStatus.signaled(wstatus) then
           Signaled(_WaitPidStatus.termsig(wstatus).u32())
         elseif _WaitPidStatus.stopped(wstatus) then
-          // A stopped (not exited) child. We do not pass WUNTRACED, so waitpid
-          // does not report a stop and this is unreached; if it ever were,
-          // treat a stop as still running, never as an exit.
+          // A stopped (not exited) child. Without WUNTRACED the reap reports a
+          // stop only for a child this process traces. Treat a stop as still
+          // running, never as an exit.
           _StillRunning
         elseif _WaitPidStatus.continued(wstatus) then
           _StillRunning
@@ -424,6 +424,23 @@ class _ProcessPosix is _Process
     else
       WaitpidError
     end
+
+  fun _reap(): (I32, I32) =>
+    """
+    One non-blocking reap attempt. Returns the child's pid and its wait status
+    when the child changed state, 0 if it hasn't, or -1 with errno set.
+    """
+    var wstatus: I32 = 0
+    // On Linux, reap through the pidfd: if other code reaps the child, another
+    // child of this program can take its pid, and a reap by pid would collect
+    // that child.
+    let r =
+      ifdef linux then
+        @ponyint_pidfd_wait(_exit_fd, pid, addressof wstatus)
+      else
+        @waitpid(pid, addressof wstatus, _WNOHANG())
+      end
+    (r, wstatus)
 
 primitive _WaitPidStatus
   """

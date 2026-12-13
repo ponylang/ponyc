@@ -230,12 +230,13 @@ actor ProcessMonitor is AsioEventNotify
   var _read_len: USize = 0
   var _expect: USize = 0
   // Backstop for the exit-signal reap retry. Once the OS signals that the child
-  // exited, the child is a zombie we own, so waitpid will collect it and the
-  // retry converges. The window between the exit notification and waitpid
-  // readiness varies by platform — on FreeBSD it can span tens of thousands of
-  // actor behavior turns. The cap is set high enough to accommodate the widest
-  // observed window with ample margin, while still bounding a genuine
-  // non-convergence (a kernel that signals exit but never lets waitpid reap).
+  // exited, the child is a zombie we own, so the reap will collect it and the
+  // retry converges. The window between the exit notification and the point
+  // where the reap can collect the child varies by platform — on FreeBSD it can
+  // span tens of thousands of actor behavior turns. The cap is set high enough
+  // to accommodate the widest observed window with ample margin, while still
+  // bounding a genuine non-convergence (a kernel that signals exit but never
+  // lets the reap collect it).
   let _reap_retry_cap: U32 = 10_000_000
   embed _pending: List[(ByteSeq, USize)] = _pending.create()
   var _done_writing: Bool = false
@@ -437,8 +438,8 @@ actor ProcessMonitor is AsioEventNotify
     """
     Reap after the OS signalled that the child exited (a real exit event, or the
     ESRCH-synthesized one on kqueue). Gated on state so it runs at most once.
-    `waitpid` can briefly still report the child as running, because the OS exit
-    notification arrives ahead of waitpid; on `_StillRunning` retry through a
+    The reap can briefly still report the child as running, because the OS exit
+    notification arrives ahead of it; on `_StillRunning` retry through a
     self-message, so the reap never blocks a scheduler thread, bounded by
     `_reap_retry_cap`.
     """
