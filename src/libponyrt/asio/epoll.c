@@ -201,7 +201,9 @@ static void handle_queue(asio_backend_t* b)
         // double-unsubscribe) must not produce a second DISPOSABLE
         // notification — the owner would destroy the event twice. This
         // thread is the only writer of ASIO_DISPOSABLE for signal events,
-        // so the check is reliable.
+        // so the check catches a second cancel that arrives before the
+        // owner destroys the event. A cancel that arrives after that reads
+        // freed memory, and nothing here can prevent it.
         if(ponyint_asio_event_flags(ev) == ASIO_DISPOSABLE)
           break;
 
