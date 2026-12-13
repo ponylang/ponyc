@@ -8,6 +8,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 - Fix a lambda being rejected for a local with the same name as a field that isn't set yet ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))
 - Fix a nested lambda capturing a field that isn't set yet or a consumed variable ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))
+- Fix `==` on object literals and lambdas that are primitives ([PR #7666](https://github.com/ponylang/ponyc/pull/7666))
 - Fix tuple matches out of `Any` that broke reference capabilities ([PR #7662](https://github.com/ponylang/ponyc/pull/7662))
 - Fix `return` at the end of a `with` block being rejected when the block isn't at the end of the method ([PR #7664](https://github.com/ponylang/ponyc/pull/7664))
 - Fix an intersection not being a subtype of a union that contains a supertype of it ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))
@@ -299,6 +300,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Change what constructors written in object literals that are actors or primitives return ([PR #7666](https://github.com/ponylang/ponyc/pull/7666))
 - Check each tuple element against an empty interface's capability ([PR #7662](https://github.com/ponylang/ponyc/pull/7662))
 - Report unreachable code after a `with` block, a `for` loop or a parenthesized sequence that always jumps away ([PR #7664](https://github.com/ponylang/ponyc/pull/7664))
 - Restrict what a class's `_final` can do with `this` ([PR #7530](https://github.com/ponylang/ponyc/pull/7530))
