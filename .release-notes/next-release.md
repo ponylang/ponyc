@@ -5776,3 +5776,25 @@ This printed `o 99`, the result of `K`'s `o`, and `same false`. A call through t
 
 On Windows on ARM64, the runtime's time thresholds were 40 to 100 times too long, depending on the machine. By default, a scheduler thread with no work stayed awake for about 80 to 200 ms before it suspended, instead of 2 ms. The cycle detector ran every 8 to 20 seconds instead of every 200 ms, so actors in a garbage cycle were collected much later. A program with no work left could take up to 200 ms longer to exit, and an idle scheduler thread that never suspends, such as the first one, kept checking for work for 40 to 100 seconds before it started to sleep between checks, instead of about one second. `--ponysuspendthreshold`, `--ponycdinterval` and `--ponyprintstatsinterval` had the same error. These times now match the other ARM64 platforms.
 
+## Fix rejection of constructors that return or raise an error on every path
+
+The compiler rejected a constructor whose body returns or raises an error on every path, even when every path that returns defines every field. It reported `field left undefined in constructor`:
+
+```pony
+class D
+  let x: U8
+
+  new create(c: Bool) =>
+    if c then
+      x = 1
+      return
+    else
+      x = 2
+      return
+    end
+```
+
+The same happened for a partial constructor whose body only raises an error, such as `new create() ? => error`. These constructors now compile. A `return` that leaves a field undefined is still an error. The compiler still reports `field left undefined in constructor` when the paths return from inside an exhaustive `match`, or from a `try` that has a `then` clause and no `else`.
+
+Two related failures are fixed too. A partial constructor of a primitive or a struct whose every path returns or raises an error failed to compile with `Terminator found in the middle of a basic block`. A partial function or constructor whose body returns on every path and can't raise an error crashed the compiler instead of reporting that its signature is marked as partial.
+
