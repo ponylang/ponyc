@@ -1518,6 +1518,31 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         break;
       }
 
+      case TRACE_NULLABLE_POINTER:
+      {
+        // The value can be another of the union's tuple members, so this
+        // element can hold another type. A struct has no descriptor in its
+        // memory, so trace it only when the field's descriptor is this
+        // NullablePointer's.
+        LLVMValueRef field_info = gendesc_fieldinfo(c, desc, index);
+        LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
+        LLVMValueRef test = is_struct_desc(c, field_desc, child);
+
+        LLVMBasicBlockRef trace_block = codegen_block(c, "");
+        LLVMBasicBlockRef skip_block = codegen_block(c, "");
+        LLVMBuildCondBr(c->builder, test, trace_block, skip_block);
+
+        LLVMMoveBasicBlockAfter(trace_block, LLVMGetInsertBlock(c->builder));
+        LLVMPositionBuilderAtEnd(c->builder, trace_block);
+        LLVMValueRef object = gendesc_fieldload(c, ptr, field_info);
+        gentrace(c, ctx, object, object, child, child);
+        LLVMBuildBr(c->builder, skip_block);
+
+        LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
+        LLVMPositionBuilderAtEnd(c->builder, skip_block);
+        break;
+      }
+
       default: {}
     }
 
