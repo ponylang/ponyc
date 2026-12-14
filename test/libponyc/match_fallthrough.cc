@@ -584,3 +584,90 @@ TEST_F(MatchFallthroughTest, NonBoolGuardSuppressesFallthroughCheck)
 
   TEST_ERRORS_1(src.c_str(), "guard must be a boolean expression");
 }
+
+TEST_F(MatchFallthroughTest, MixedIsectOperandSiblingElements)
+{
+  // Every value of the intersection is a (C iso, C iso), whose elements are
+  // two objects, so the cases use different objects.
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: ((C iso, C iso) & Any iso)) =>\n"
+    "    match consume x\n"
+    "    | (let b: C box, _) if Steal(b) => None\n"
+    "    | (_, let i: C iso) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchFallthroughTest, MixedIsectOperandSameElement)
+{
+  // Both cases use element 0.
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: ((C iso, C iso) & Any iso)) =>\n"
+    "    match consume x\n"
+    "    | (let b: C box, _) if Steal(b) => None\n"
+    "    | (let i: C iso, _) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, MixedIsectTrnOperandSiblingElements)
+{
+  // The tuple member's trn elements are two objects.
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: ((C trn, C trn) & Any trn)) =>\n"
+    "    match consume x\n"
+    "    | (let r: C ref, _) if Steal(r) => None\n"
+    "    | (_, let v: C val) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchFallthroughTest, MixedIsectOperandEmptyInterfaceElement)
+{
+  // Element 1 is an Any iso, whose own elements can be one object.
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: ((C iso, Any iso) & Any iso)) =>\n"
+    "    match consume x\n"
+    "    | (_, (let b: C box, _)) if Steal(b) => None\n"
+    "    | (_, (_, let i: C iso)) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, MixedIsectInTupleOperandSiblingElements)
+{
+  // The same holds for an intersection at a tuple element.
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: (((C iso, C iso) & Any iso), D iso)) =>\n"
+    "    match consume x\n"
+    "    | ((let b: C box, _), _) if Steal(b) => None\n"
+    "    | ((_, let i: C iso), _) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchFallthroughTest, MixedIsectOperandCaseCheckedAgainstTupleMember)
+{
+  // A case is checked against every member of an operand intersection, so a
+  // C iso can't come out of the tuple member's C tag, though Any iso allows
+  // it. The fallthrough check relies on this when it takes positions from
+  // the tuple member.
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: ((C tag, C tag) & Any iso)) =>\n"
+    "    match consume x\n"
+    "    | (_, let i: C iso) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+}
