@@ -2101,9 +2101,7 @@ static bool should_check_method_shadowing(ast_t* entity, ast_t* method,
 }
 
 // Check the methods the entity declares for parameters and locals that shadow
-// its members. Called after the entity's member table is complete (during
-// trait_entity for non-primitives, and after add_comparable for primitives so
-// synthesized eq/ne are included).
+// its members. Called after the entity's member table is complete.
 //
 // set_scope (scope.c) suppresses method-vs-local conflicts during the scope
 // pass and defers them here. Removing this check causes those conflicts to be
@@ -3406,8 +3404,9 @@ static ast_result_t add_comparable_method(ast_t* ast, ast_t* members,
 }
 
 
-// Add eq() and ne() functions to the given primitive and check member
-// shadowing now that its member table is complete.
+// Add eq() and ne() functions to the given primitive, unless it has
+// NO_COMPARABLE_ANNOTATION, and check member shadowing now that its member
+// table is complete.
 static ast_result_t add_comparable(ast_t* ast, pass_opt_t* opt)
 {
   pony_assert(ast != NULL);
@@ -3424,11 +3423,16 @@ static ast_result_t add_comparable(ast_t* ast, pass_opt_t* opt)
     ast_setid(typeargs, TK_TYPEARGS);
   }
 
-  ast_result_t eq_res = add_comparable_method(ast, members, id, typeargs,
-    "eq", TK_IS, opt);
+  bool comparable =
+    !ast_has_annotation(ast, NO_COMPARABLE_ANNOTATION, opt->strtab);
+  ast_result_t eq_res = AST_OK;
   ast_result_t ne_res = AST_OK;
 
-  if(eq_res != AST_FATAL)
+  if(comparable)
+    eq_res = add_comparable_method(ast, members, id, typeargs,
+      "eq", TK_IS, opt);
+
+  if(comparable && (eq_res != AST_FATAL))
     ne_res = add_comparable_method(ast, members, id, typeargs,
       "ne", TK_ISNT, opt);
 

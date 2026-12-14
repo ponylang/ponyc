@@ -9067,3 +9067,462 @@ TEST_F(LambdaTest, ObjectLiteralRecoverRejectsNestedRefLambdaCapturingNonSendabl
     "can't access non-sendable field of non-sendable object inside of a "
     "recover expression");
 }
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralEqAndNe)
+{
+  const char* caps[] = {"", "tag ", "box ", "val "};
+
+  for(const char* cap : caps)
+  {
+    std::string src =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let p = object " + std::string(cap) + "fun f(): U8 => 1 end\n"
+      "    let a: Bool = p == p\n"
+      "    let b: Bool = p != p\n"
+      "    let c: Bool = p.eq(p)\n"
+      "    let d: Bool = p.ne(p)";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, PrimitiveLambdaEqAndNe)
+{
+  const char* caps[] = {"", " tag", " box", " val"};
+
+  for(const char* cap : caps)
+  {
+    std::string src =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let f = {() => None}" + std::string(cap) + "\n"
+      "    let a: Bool = f == f\n"
+      "    let b: Bool = f != f";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralWithTypeParamEqAndNe)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(a: A): Bool =>\n"
+    "    let p = object fun g(x: A): A => x end\n"
+    "    (p == p) and not (p != p)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralConstructorReturnsVal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = object\n"
+    "      new make() => None\n"
+    "      fun val gv(): U8 => 1\n"
+    "    end\n"
+    "    p.make().gv()\n"
+    "    let v: Any val = p.make()\n"
+    "    let a: Bool = p.make() == p.make()\n"
+    "    let b: Bool = p == p.make()\n"
+    "    let c: Bool = p.make() == p";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralConstructorResultRejectsRefMethod)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = object\n"
+    "      new make() => None\n"
+    "      fun ref gr(): U8 => 1\n"
+    "    end\n"
+    "    p.make().gr()";
+
+  const char* errs[] = {"receiver type is not a subtype of target type", NULL};
+  DO(test_errors_at(src, errs, 7, 16));
+  DO(test_first_info_at("receiver type: object literal val^", 7, 11));
+}
+
+// A constructor written in an object literal that is a class keeps a class's
+// defaults, whatever capability the literal has.
+TEST_F(LambdaTest, ClassObjectLiteralConstructorReturnsRef)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = object\n"
+    "      var x: U8 = 0\n"
+    "      new make() => x = 1\n"
+    "      fun ref g(): U8 => x = x + 1\n"
+    "    end\n"
+    "    c.make().g()\n"
+    "    let v = object val\n"
+    "      var x: U8 = 0\n"
+    "      new make() => x = 1\n"
+    "    end\n"
+    "    let r: Any ref = v.make()";
+
+  TEST_COMPILE(src);
+}
+
+// A written constructor of an iso literal is a ref constructor, so it can
+// take a parameter that isn't sendable.
+TEST_F(LambdaTest, IsoClassObjectLiteralConstructorTakesNonSendableParam)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let sr: String ref = String\n"
+    "    let i = object iso\n"
+    "      var x: U8 = 0\n"
+    "      new make(s: String ref) => x = 1\n"
+    "    end\n"
+    "    i.make(sr)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralConstructorReturnsTag)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      var n: U64 = 0\n"
+    "      new make() => n = 0\n"
+    "      be b() => n = n + 1\n"
+    "      fun ref bump(): U64 => n = n + 1\n"
+    "    end\n"
+    "    let r = a.make()\n"
+    "    r.b()\n"
+    "    r.bump()";
+
+  const char* errs[] = {"receiver type is not a subtype of target type", NULL};
+  DO(test_errors_at(src, errs, 11, 11));
+  DO(test_first_info_at("receiver type: object literal tag", 11, 5));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralConstructorResultHidesFields)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      var n: U64 = 0\n"
+    "      new make() => n = 0\n"
+    "      be b() => n = n + 1\n"
+    "    end\n"
+    "    let x: U64 = a.make().n";
+
+  TEST_ERRORS_1(src, "can't read a field through object literal tag");
+}
+
+// As with a named actor, the constructor doesn't match an interface's ref
+// constructor.
+TEST_F(LambdaTest, ActorObjectLiteralConstructorIsNotARefConstructor)
+{
+  const char* src =
+    "interface I\n"
+    "  new make()\n"
+    "  be b()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object is I\n"
+    "      new make() => None\n"
+    "      be b() => None\n"
+    "    end";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_errors_at(src, errs, 6, 13));
+  DO(test_first_info_at("tag constructor is not a subtype of ref constructor",
+    7, 7));
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralConstructorWithTypeParam)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(): Bool =>\n"
+    "    let p = object\n"
+    "      new make() => None\n"
+    "      fun g(x: A): A => x\n"
+    "    end\n"
+    "    p.make() == p\n"
+    "  fun h(x: A) =>\n"
+    "    let a = object\n"
+    "      new make() => None\n"
+    "      be b(y: A) => None\n"
+    "    end\n"
+    "    a.make().b(x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralAsMatchPattern)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = object fun f(): U8 => 1 end\n"
+    "    let f = {() => None}\n"
+    "    let x: Any val = f\n"
+    "    let r: U8 = match x | p => 1 | f => 3 else 2 end";
+
+  TEST_COMPILE(src);
+}
+
+// As with a named primitive, the operand has to be a val.
+TEST_F(LambdaTest, PrimitiveObjectLiteralAsMatchPatternRejectsRefOperand)
+{
+  const char* src =
+    "class C\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = object fun f(): U8 => 1 end\n"
+    "    let x: Any ref = C\n"
+    "    match x | p => None end";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(LambdaTest, ObjectLiteralConstructorMatchesInterfaceConstructor)
+{
+  const char* src =
+    "interface IA\n"
+    "  new tag make()\n"
+    "  be b()\n"
+    "interface IP\n"
+    "  new val make()\n"
+    "  fun f(): U8\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object is IA\n"
+    "      new make() => None\n"
+    "      be b() => None\n"
+    "    end\n"
+    "    let p = object is IP\n"
+    "      new make() => None\n"
+    "      fun f(): U8 => 1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralConstructorIsNotARefConstructor)
+{
+  const char* src =
+    "interface I\n"
+    "  new make()\n"
+    "  fun f(): U8\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = object is I\n"
+    "      new make() => None\n"
+    "      fun f(): U8 => 1\n"
+    "    end";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_errors_at(src, errs, 6, 13));
+  DO(test_first_info_at("val constructor is not a subtype of ref constructor",
+    7, 7));
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralInTraitMethodEqAndNe)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): Bool =>\n"
+    "    let p = object fun g(): U8 => 1 end\n"
+    "    (p == p) and not (p != p)\n"
+    "class C is T";
+
+  TEST_COMPILE(src);
+}
+
+// A bare lambda, a partial application and __loc are not primitives a user
+// wrote, so they get no eq and ne.
+TEST_F(LambdaTest, BareLambdaHasNoEq)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = @{() => None}\n"
+    "    f == f";
+
+  TEST_ERRORS_1(src, "couldn't find 'eq' in anonymous type");
+}
+
+TEST_F(LambdaTest, LambdaInBareLambdaKeepsEq)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = @{(): Bool => let g = {() => None}; g == g}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, BareLambdaLocalStillClashesWithApply)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = @{(): U8 => let apply: U8 = 1; apply}";
+
+  TEST_ERRORS_1(src, "can't reuse name 'apply'");
+}
+
+TEST_F(LambdaTest, PartialApplicationOfBareMethodHasNoEq)
+{
+  const char* src =
+    "class C\n"
+    "  fun @bm(eq: U8): U8 => eq\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    let f = c~bm()\n"
+    "    f != f";
+
+  TEST_ERRORS_1(src, "couldn't find 'ne' in anonymous type");
+}
+
+TEST_F(LambdaTest, CaptureFreePartialApplicationHasNoEq)
+{
+  const char* src =
+    "class C\n"
+    "  new create(x: U8) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = C~create()\n"
+    "    f == f";
+
+  TEST_ERRORS_1(src, "couldn't find 'eq' in anonymous type");
+}
+
+TEST_F(LambdaTest, LocationHasNoEq)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    __loc == __loc";
+
+  TEST_ERRORS_1(src, "couldn't find 'eq' in anonymous type");
+}
+
+// A value pattern needs eq.
+TEST_F(LambdaTest, LocationAsMatchPatternIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Any val = None\n"
+    "    match x | __loc => None end";
+
+  TEST_ERRORS_2(src, "couldn't find 'eq' in anonymous type",
+    "this pattern element doesn't support structural equality");
+}
+
+TEST_F(LambdaTest, LocationAsMatchPatternIsRejectedBesideEqAlias)
+{
+  const char* src =
+    "use eq = \"builtin\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Any val = None\n"
+    "    match x | __loc => None end";
+
+  TEST_ERRORS_2(src, "couldn't find 'eq' in anonymous type",
+    "this pattern element doesn't support structural equality");
+}
+
+TEST_F(LambdaTest, LocationInTupleMatchPatternIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (Any val, U8) = (None, 1)\n"
+    "    match x | (__loc, let y: U8) => None end";
+
+  TEST_ERRORS_2(src, "couldn't find 'eq' in anonymous type",
+    "this pattern element doesn't support structural equality");
+}
+
+TEST_F(LambdaTest, CaptureFreePartialApplicationAsMatchPatternIsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new create(x: U8) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Any val = None\n"
+    "    let g = C~create()\n"
+    "    match x | g => None end";
+
+  TEST_ERRORS_2(src, "couldn't find 'eq' in anonymous type",
+    "this pattern element doesn't support structural equality");
+}
+
+// The bare type is rejected before the pattern needs an eq.
+TEST_F(LambdaTest, BareLambdaAsMatchPatternIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Any val = None\n"
+    "    let f = @{() => None}\n"
+    "    match x | f => None end";
+
+  TEST_ERRORS_1(src, "a match pattern cannot have a bare type");
+}
+
+TEST_F(LambdaTest, PrimitiveWithEqConstructorAsMatchPatternIsRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  new eq() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Any val = None\n"
+    "    match x | P.eq() => None end";
+
+  TEST_ERRORS_1(src, "eq is not a function on this pattern element");
+}
+
+TEST_F(LambdaTest, NeParamsDontClashWithCompilerMadePrimitives)
+{
+  const char* src =
+    "class C\n"
+    "  new create(ne: U8) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = C~create()\n"
+    "    let g = @{(ne: U32): U32 => ne}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, EqAndNeNamesDontClashWithCompilerMadePrimitives)
+{
+  const char* src =
+    "use ne = \"builtin\"\n"
+    "class C\n"
+    "  new create(eq: U8) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = C~create()\n"
+    "    let l = __loc\n"
+    "    let g = @{(eq: U32): U32 => eq}";
+
+  TEST_COMPILE(src);
+}

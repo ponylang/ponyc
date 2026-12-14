@@ -134,6 +134,56 @@ protected:
       actual_arg = ast_sibling(actual_arg);
     }
   }
+
+  // __loc makes an anonymous primitive with the methods of the object literal
+  // in expect_src, and no eq or ne. Compare those methods and Foo.bar, which
+  // holds the location.
+  void test_location_equiv(const char* actual_src, const char* expect_src)
+  {
+    struct AstGuard
+    {
+      ast_t* ast;
+      ~AstGuard() { ast_free(ast); }
+    };
+
+    DO(test_compile(expect_src, "expr"));
+    AstGuard expect_guard{program};
+    ast_t* expect_anon = ast_childlast(file);
+    ast_t* expect_bar = lookup_member("Foo", "bar");
+    ASSERT_NE((void*)NULL, expect_bar);
+    program = NULL;
+    module = NULL;
+    file = NULL;
+
+    DO(test_compile(actual_src, "expr"));
+    ast_t* actual_anon = ast_childlast(file);
+    ASSERT_EQ(TK_PRIMITIVE, ast_id(expect_anon));
+    ASSERT_EQ(TK_PRIMITIVE, ast_id(actual_anon));
+
+    const char* methods[] =
+      {"file", "type_name", "method_name", "line", "pos"};
+
+    for(const char* name : methods)
+    {
+      SCOPED_TRACE(name);
+      ast_t* expect_method = lookup_in(expect_anon, name);
+      ast_t* actual_method = lookup_in(actual_anon, name);
+      ASSERT_NE((void*)NULL, expect_method);
+      ASSERT_NE((void*)NULL, actual_method);
+      DO(check_ast_same(expect_method, actual_method));
+    }
+
+    for(const char* name : {"eq", "ne"})
+    {
+      SCOPED_TRACE(name);
+      ASSERT_NE((void*)NULL, lookup_in(expect_anon, name));
+      ASSERT_EQ((void*)NULL, lookup_in(actual_anon, name));
+    }
+
+    ast_t* actual_bar = lookup_member("Foo", "bar");
+    ASSERT_NE((void*)NULL, actual_bar);
+    DO(check_ast_same(expect_bar, actual_bar));
+  }
 };
 
 
@@ -1075,7 +1125,7 @@ TEST_F(SugarExprTest, Location)
     "      fun tag pos(): USize => 5\n"
     "    end";
 
-  TEST_EQUIV(short_form, full_form);
+  DO(test_location_equiv(short_form, full_form));
 }
 
 
@@ -1122,7 +1172,7 @@ TEST_F(SugarExprTest, LocationDefaultArg)
     "      fun tag pos(): USize => 14\n"
     "    end)";
 
-  TEST_EQUIV(short_form, full_form);
+  DO(test_location_equiv(short_form, full_form));
 }
 
 

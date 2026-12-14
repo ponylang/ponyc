@@ -1658,6 +1658,8 @@ ast_t* expand_location(ast_t* location, pass_opt_t* opt)
           NODE(TK_SEQ, INT(ast_pos(location)))
           NONE))));
 
+  ast_add_internal_annotation(ast, LOCATION_ANNOTATION, opt->strtab);
+
   return ast;
 }
 
