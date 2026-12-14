@@ -291,6 +291,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check type arguments against each capability of a viewpoint constraint ([PR #7674](https://github.com/ponylang/ponyc/pull/7674))
 - Fix `is` returning true for values of two different integer types ([PR #7677](https://github.com/ponylang/ponyc/pull/7677))
 - Reject structs and bare types as members of union and intersection types ([PR #7680](https://github.com/ponylang/ponyc/pull/7680))
+- Fix garbage collection of a NullablePointer element of a tuple in a union ([PR #7684](https://github.com/ponylang/ponyc/pull/7684))
 
 ### Added
 
