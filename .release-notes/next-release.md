@@ -5772,3 +5772,7 @@ actor Main
 
 This printed `o 99`, the result of `K`'s `o`, and `same false`. A call through the union could also run another method or crash, depending on the program. It now prints `o 7` and `same true`.
 
+## Fix scheduler timing on Windows on ARM64
+
+On Windows on ARM64, the runtime's time thresholds were 40 to 100 times too long, depending on the machine. By default, a scheduler thread with no work stayed awake for about 80 to 200 ms before it suspended, instead of 2 ms. The cycle detector ran every 8 to 20 seconds instead of every 200 ms, so actors in a garbage cycle were collected much later. A program with no work left could take up to 200 ms longer to exit, and an idle scheduler thread that never suspends, such as the first one, kept checking for work for 40 to 100 seconds before it started to sleep between checks, instead of about one second. `--ponysuspendthreshold`, `--ponycdinterval` and `--ponyprintstatsinterval` had the same error. These times now match the other ARM64 platforms.
+
