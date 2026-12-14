@@ -81,6 +81,78 @@ with r = Resource do
 end
 ```
 
+## Fix tuple matches out of `Any` that broke reference capabilities
+
+Matching a value of an empty interface such as `Any` against a tuple pattern could take an element out with a stronger capability than the element had. A program could write to a `val` string, read a `tag` reference as `val`, or hold two unique references to one object, all without FFI:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let imm: String val = recover val String .> append("immutable") end
+    let a: Any ref = (String, imm)
+    match a
+    | (_, let m: String ref) =>
+      m.append("-MUTATED")
+    end
+    env.out.print("imm=" + imm)
+```
+
+This printed `imm=immutable-MUTATED`. It's now a compile error, because `String val` isn't an `Any ref`. Splitting a tuple held as `Any iso` into two `iso` references with a `match` is also a compile error now. So is a tuple type argument whose viewpoint element, such as `K->String trn`, can give a capability that the constraint doesn't allow.
+
+Two routes to the same bugs remain, and #7657 tracks them: binding a union member such as `(U8, String tag)` as `Any val` and then taking it apart, and taking a tuple out of an `iso` or `trn` with `as`.
+
+## Check each tuple element against an empty interface's capability
+
+A tuple has no capability of its own. `ponyc` used to give it one when it compared the tuple with an empty interface such as `Any`, derived from the tuple's elements. So `(USize, Worker tag)` was an `Any val` and satisfied `Any #read`, and `(String ref, String val)` was an `Any ref`. Now a tuple is a subtype of an empty interface only when every element is, with the interface's capability and ephemerality. It satisfies an empty-interface constraint such as `Any #read` only when every element does. Both rules apply to nested tuples.
+
+Some programs that compiled before now fail. `(USize, Worker tag)` is no longer an `Any val` and doesn't satisfy `Any #read`. It is an `Any tag`, and it satisfies `Any #send`.
+
+Before:
+
+```pony
+actor Worker
+
+type Entry is (USize, Worker tag)
+
+class Queue[T: Any #read]
+  let _data: Array[T] = Array[T]
+  fun ref push(value: T) => _data.push(value)
+
+actor Main
+  new create(env: Env) =>
+    Queue[Entry].push((1, Worker))
+```
+
+After:
+
+```pony
+actor Worker
+
+type Entry is (USize, Worker tag)
+
+class Queue[T: Any #send]
+  let _data: Array[T] = Array[T]
+  fun ref push(value: T) => _data.push(consume value)
+
+actor Main
+  new create(env: Env) =>
+    Queue[Entry].push((1, Worker))
+```
+
+An `iftype` on a type argument that is a tuple can now take the other branch, with no compile error. For example, `iftype A <: Any #read` is false for `A = (USize, Worker tag)`. In the standard library, `Array.clone`, `List.clone`, `HashSet.clone` and `HashMap.clone` check their element types against `Any val`. So cloning an `Array[(USize, Worker tag)]` now returns a `ref` array instead of an `iso^` one.
+
+When a `match` takes a tuple out of an `iso` or `trn` empty interface, every two elements that it binds must be able to refer to the same object, because two elements of that tuple can be the same object. An `iso` can only refer to the same object as a `tag`. A `trn` can refer to the same object as a `box` or a `tag`. A `ref` can't refer to the same object as a `val`. A `_` binds nothing. Because `U8` is a `val`, this now fails to compile:
+
+```pony
+primitive P
+  fun f(x: Any iso) =>
+    match consume x
+    | (let s: String iso, let n: U8) => None
+    end
+```
+
+The same check runs when a generic `match` is compiled for each type argument. A case whose pattern is a type parameter bound to such a tuple, for example `(String iso, U8)`, now doesn't match, with no compile error, and the `match` takes its `else` branch.
+
 ## Restrict what a class's `_final` can do with `this`
 
 When the garbage collector runs a class instance's `_final`, the objects that instance's fields refer to may already have been freed, or another actor may still be using them. A `_final` that read such a field could read freed memory or race with that other actor. In a class's `_final`, `this` is now a `tag`, except when the code reads a field of `this` whose type is a primitive (such as `I32`, `Bool`, `None`, or your own `primitive`) or a `Pointer`. A class's `_final` can read such a field directly or through `embed` fields, as in `_inner.fd`, where `_inner` is an `embed` field. A `Pointer[A]` field reads as `Pointer[A] tag`, which you can still test with `is_null()` and pass to an FFI call that takes a `Pointer[A] tag` or a `Pointer[None]`.
