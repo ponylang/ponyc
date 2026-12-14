@@ -3880,7 +3880,6 @@ The new rules reject some programs that compiled before:
 - a use in the `else` or `then` clause of a variable consumed on a path that reaches the clause, as in the first example
 - a `then` clause that consumes a variable from outside a loop, when a `break` or `continue` runs the clause
 - a `let` or `embed` field assigned before an error point and assigned again in the `else` clause
-- a call in a `try` body or `else` clause that leaves out an argument whose default value can raise an error. Pass the argument explicitly. For a `for` loop, the message starts "a for loop calls this method without passing".
 - some valid programs with a `try` or a `return` in a `repeat` loop's condition, where the loop's body can `continue`. The compiler treats a variable from outside the loop as if the body might not have assigned it before the condition runs.
 
 This change doesn't fix a related problem with named arguments. The compiler checks them in the order they are written, but the program evaluates them in the order of the method's parameters, so a use and a consume in named arguments can still be checked in the wrong order.

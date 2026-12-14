@@ -12177,89 +12177,413 @@ TEST_F(VerifyTest, ForLoopWithBehaviourNext)
   TEST_COMPILE(src);
 }
 
+#define DEFAULT_CANT_RAISE "a default argument can't raise an error"
+
 static const char* partial_default_hdr =
   "primitive Q\n"
   "  fun v(): U8 ? => error\n"
-  "primitive P\n"
-  "  fun f(a: U8 = Q.v()?): U8 => a\n";
+  "  fun u(): (U8 | None) => None\n";
 
-TEST_F(VerifyTest, PartialDefaultArgumentInTryBody)
+TEST_F(VerifyTest, DefaultArgumentCantRaiseError)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a";
+
+  const char* errs[] = {DEFAULT_CANT_RAISE, NULL};
+  const char* frame[] = {"an error can be raised here", NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInPartialMethod)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 ? => Q.v()?";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInConstructor)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "class C\n"
+    "  new create(a: U8 = Q.v()?) => None";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInBehaviour)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "actor A\n"
+    "  be f(a: U8 = Q.v()?) => None";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInBareMethod)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun @f(a: U8 = Q.v()?): U8 => a";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInLambda)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    {(a: U8 = Q.v()?): U8 => a}";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInObjectLiteralMethod)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g(a: U8 = Q.v()?): U8 => a\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInTraitMethodWithoutBody)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "trait T\n"
+    "  fun f(a: U8 = Q.v()?): U8";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInInterfaceMethod)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "interface I\n"
+    "  fun f(a: U8 = Q.v()?): U8";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorReportedOnceForProvidedMethod)
+{
+  // The default is checked in the trait, not in each class that gets the
+  // method.
+  std::string src = std::string(partial_default_hdr) +
+    "trait T\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a\n"
+    "class C1 is T\n"
+    "class C2 is T";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorInIftypeSpecialization)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "class C[A]\n"
+    "  fun f(a: U8 = 0): U8 => a\n"
+    "  fun f(a: U8 = Q.v()?): U8 iftype A <: U8 => a";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorFromAs)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.u() as U8): U8 => a";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorFromErrorInBranch)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = if Q.u() is None then error else 1 end): U8 => a";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorFromTryElse)
+{
+  // The note is on the call in the else clause, at column 34. The try handles
+  // the error of the call in its body, at column 22.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = try Q.v()? else Q.v()? end): U8 => a";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+
+  errormsg_t* note = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE(note, (void*)NULL);
+  ASSERT_STREQ(note->msg, "an error can be raised here");
+  ASSERT_EQ(note->pos, (size_t)34);
+  ASSERT_EQ(note->frame, (void*)NULL);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorFromObjectLiteralField)
+{
+  // A field initialiser of an object literal runs where the literal is
+  // written.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: Any = object let x: U8 = Q.v()? end): U8 => 0";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorFromLambdaCapture)
+{
+  // A lambda's capture value is evaluated where the lambda is written.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: Any = {()(x: U8 = Q.v()?) => x}): U8 => 0";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWhenNoCallUsesIt)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f(1)";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithACallerInTry)
+{
+  // Regression test for https://github.com/ponylang/ponyc/issues/7242
+  // The caller's try gets no error of its own.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 =>\n"
+    "    try P.f() else 0 end";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithAPartialCaller)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 ? => P.f()";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithACallerDeclaredFirst)
 {
   std::string src = std::string(partial_default_hdr) +
     "primitive R\n"
-    "  fun g() =>\n"
-    "    try\n"
-    "      P.f()\n"
-    "      Q.v()?\n"
-    "    end";
+    "  fun g(): U8 ? => P.f()\n"
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a";
 
-  TEST_ERRORS_1(src.c_str(),
-    "the default argument for 'a' can raise an error inside this try, and "
-    "no '?' marks it; pass 'a' explicitly");
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
 }
 
-TEST_F(VerifyTest, PartialDefaultArgumentInTryElse)
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithACallerThatDoesntHandleIt)
+{
+  // The copy of the default argument in the call can raise an error, so the
+  // caller is checked as it is for any other error it doesn't handle.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f()";
+
+  TEST_ERRORS_2(src.c_str(), DEFAULT_CANT_RAISE,
+    "function signature is not marked as partial but the function body can "
+    "raise an error");
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithANamedArgumentCall)
 {
   std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = 0, b: U8 = Q.v()?, c: U8 = 0): U8 => b\n"
     "primitive R\n"
-    "  fun g() ? =>\n"
-    "    try\n"
-    "      Q.v()?\n"
-    "    else\n"
-    "      P.f()\n"
-    "    end";
+    "  fun g(): U8 ? => P.f(where c = 1)";
 
-  TEST_ERRORS_1(src.c_str(),
-    "the default argument for 'a' can raise an error inside this try, and "
-    "no '?' marks it; pass 'a' explicitly");
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
 }
 
-TEST_F(VerifyTest, PartialDefaultArgumentPassedExplicitlyInTry)
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithAnApplySugarCall)
 {
   std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun apply(a: U8 = Q.v()?): U8 => a\n"
     "primitive R\n"
-    "  fun g() =>\n"
-    "    try\n"
-    "      P.f(1)\n"
-    "      Q.v()?\n"
-    "    end";
+    "  fun g(): U8 ? => P()";
 
-  TEST_COMPILE(src.c_str());
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
 }
 
-TEST_F(VerifyTest, PartialDefaultArgumentInTryThen)
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorForForLoopHasNext)
 {
-  // An error in a then clause leaves the try without reaching either clause.
   std::string src = std::string(partial_default_hdr) +
-    "primitive R\n"
-    "  fun g() ? =>\n"
-    "    try\n"
-    "      Q.v()?\n"
-    "    then\n"
-    "      P.f()\n"
-    "    end";
-
-  TEST_COMPILE(src.c_str());
-}
-
-TEST_F(VerifyTest, PartialDefaultArgumentOfForLoopHasNextInTry)
-{
-  const char* src =
-    "primitive Q\n"
-    "  fun v(): U8 ? => error\n"
     "class It\n"
     "  fun ref has_next(n: U8 = Q.v()?): Bool => false\n"
     "  fun ref next(): U8 => 1\n"
     "primitive R\n"
-    "  fun g() =>\n"
-    "    try\n"
-    "      for x in It do None end\n"
-    "      Q.v()?\n"
-    "    end";
+    "  fun g() ? =>\n"
+    "    for x in It do None end";
 
-  TEST_ERRORS_1(src,
-    "a for loop calls this method without passing 'n', and its default "
-    "argument can raise an error inside this try, which no '?' marks");
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorReportedForEachDefault)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?, b: U8 = Q.v()?): U8 => a\n"
+    "  fun g(a: U8 = Q.v()?): U8 => a";
+
+  TEST_ERRORS_3(src.c_str(), DEFAULT_CANT_RAISE, DEFAULT_CANT_RAISE,
+    DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentThatUsesADefaultThatCanRaiseAnError)
+{
+  // f's default argument leaves out g's argument, and g's default argument
+  // can raise an error. So f's default argument can raise that error too.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun g(b: U8 = Q.v()?): U8 => b\n"
+    "  fun f(a: U8 = P.g()): U8 => a";
+
+  TEST_ERRORS_2(src.c_str(), DEFAULT_CANT_RAISE, DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, PartialArgumentPassedForAParameterWithADefault)
+{
+  // A written argument is an error point of the caller.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = 0): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f(Q.v()?)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "function signature is not marked as partial but the function body can "
+    "raise an error");
+}
+
+TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithPartialApplication)
+{
+  // Regression test for https://github.com/ponylang/ponyc/issues/7244
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = Q.v()?): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 =>\n"
+    "    let h = P~f()\n"
+    "    h()";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentHandlesItsError)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = try Q.v()? else 0 end): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f()";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, DefaultArgumentThatHandlesItsErrorIsNotAnErrorPointOfATry)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = try Q.v()? else 0 end): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 =>\n"
+    "    try P.f() else 0 end";
+
+  TEST_ERRORS_1(src.c_str(), "try expression never results in an error");
+}
+
+TEST_F(VerifyTest, DefaultArgumentThatHandlesItsErrorDoesntMakeACallerPartial)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = try Q.v()? else 0 end): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 ? => P.f()";
+
+  TEST_ERRORS_1(src.c_str(),
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
+}
+
+TEST_F(VerifyTest, DefaultArgumentIsAForLoopOverAPartialNext)
+{
+  // A for loop ends when next raises an error.
+  std::string src = std::string(partial_default_hdr) +
+    "class It\n"
+    "  fun ref has_next(): Bool => true\n"
+    "  fun ref next(): U8 ? => Q.v()?\n"
+    "primitive P\n"
+    "  fun f(a: U8 = for x in It do x else 0 end): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f()";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, DefaultArgumentIsALambdaWithADefaultThatCanRaiseAnError)
+{
+  // The error is the lambda parameter's. The outer default and the caller
+  // get none.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: Any = {(b: U8 = Q.v()?): U8 => b}): U8 => 0\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f()";
+
+  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+}
+
+TEST_F(VerifyTest, DefaultArgumentIsALambdaWithAPartialBody)
+{
+  // An error in a lambda's body is raised when the lambda is called.
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: {(): U8 ?} val = {(): U8 ? => Q.v()?}): U8 => 0\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f()";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, DefaultArgumentIsAnObjectLiteralWithAPartialMethod)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: Any = object fun m(): U8 ? => Q.v()? end): U8 => 0\n"
+    "primitive R\n"
+    "  fun g(): U8 => P.f()";
+
+  TEST_COMPILE(src.c_str());
 }
 
 // Checks that follow a call cover every iftype specialization the call can

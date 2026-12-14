@@ -3189,8 +3189,8 @@ static void free_loop_break_statuses(ast_t* loop)
 }
 
 // Whether `ast` can raise an error where it is written. Every error point is
-// marked: an FFI call can't be partial, and the verify pass rejects a default
-// argument that raises an error that a `try` would catch.
+// marked: an FFI call can't be partial, and a default argument can't raise an
+// error.
 static bool is_error_point(ast_t* ast)
 {
   switch(ast_id(ast))
