@@ -2477,33 +2477,6 @@ bool reach_method_is_partial(reach_method_t* m)
   return partial;
 }
 
-// Appends to `list` the types that the nominal type `type` lists after `is`,
-// and the types those list, reified with the type arguments and at `ref`.
-static void collect_provided(ast_t* type, ast_t* list, pass_opt_t* opt)
-{
-  if(ast_id(type) != TK_NOMINAL)
-    return;
-
-  ast_t* def = (ast_t*)ast_data(type);
-  AST_GET_CHILDREN(def, id, typeparams, defcap, provides);
-  ast_t* typeargs = ast_childidx(type, 2);
-
-  for(ast_t* child = ast_child(provides); child != NULL;
-    child = ast_sibling(child))
-  {
-    ast_t* r_child = reify(child, typeparams, typeargs, opt, true);
-    ast_t* provided = replace_cap_and_ephemeral(r_child, TK_REF, TK_NONE);
-
-    if(r_child != child)
-      ast_free_unattached(r_child);
-
-    // The flatten pass expands each provides list into nominal types.
-    pony_assert(ast_id(provided) == TK_NOMINAL);
-    ast_append(list, provided);
-    collect_provided(provided, list, opt);
-  }
-}
-
 // Whether a type that the concrete type lists after `is`, directly or through
 // another listed type, is a subtype of the abstract type, alone or together
 // with the others. The program may never reach those types: a value can pass
@@ -2513,7 +2486,14 @@ static bool has_provided_sub(reach_type_t* concrete, reach_type_t* abstract,
   pass_opt_t* opt)
 {
   ast_t* provided = ast_from(concrete->ast, TK_ISECTTYPE);
-  collect_provided(concrete->ast, provided, opt);
+  subtype_append_provided(concrete->ast, provided, opt);
+
+  for(ast_t* p = ast_child(provided); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* r_p = replace_cap_and_ephemeral(p, TK_REF, TK_NONE);
+    ast_replace(&p, r_p);
+  }
+
   bool ok = false;
 
   for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
