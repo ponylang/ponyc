@@ -1,5 +1,6 @@
 #include "expr.h"
 #include "traits.h"
+#include "../pkg/ifdef.h"
 #include "../pkg/program.h"
 #include "../expr/literal.h"
 #include "../expr/reference.h"
@@ -449,8 +450,59 @@ static ast_t* call_antecedent_param_type(ast_t* param, ast_t* t_params1,
   return ptype;
 }
 
-ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
-  ast_t** out_owner)
+// Whether the value of `ast`, a child of the control-flow expression `parent`,
+// can be the value of `parent`. A condition, a match operand, a case pattern
+// and a case guard can't.
+static bool is_branch_of(ast_t* parent, ast_t* ast)
+{
+  switch(ast_id(parent))
+  {
+    case TK_IF:
+    case TK_WHILE:
+    case TK_MATCH:
+      return ast_child(parent) != ast;
+
+    case TK_REPEAT:
+      return ast_childidx(parent, 1) != ast;
+
+    case TK_CASE:
+      return ast_childidx(parent, 2) == ast;
+
+    default:
+      return true;
+  }
+}
+
+// The declared type of the parameter that takes `arg`, one of the arguments
+// `args` of the FFI call `call`. NULL if the call has no declaration, or the
+// declaration has no parameter for the argument, as for a variadic argument.
+static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
+  ast_t* arg)
+{
+  ast_t* decl;
+
+  if(!ffi_get_decl(&opt->check, call, &decl, opt) || (decl == NULL))
+    return NULL;
+
+  ast_t* param = ast_child(ast_childidx(decl, 2));
+
+  for(ast_t* a = ast_child(args); (a != NULL) && (param != NULL);
+    a = ast_sibling(a), param = ast_sibling(param))
+  {
+    if(ast_id(param) == TK_ELLIPSIS)
+      return NULL;
+
+    if(a == arg)
+      return ast_childidx(param, 1);
+  }
+
+  return NULL;
+}
+
+// The type that the context of `ast` expects. With `value_only`, NULL unless
+// the value of `ast` is the value that the type is expected for.
+static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
+  ast_t** out_owner, bool value_only)
 {
   ast_t* parent = ast_parent(ast);
 
@@ -495,6 +547,9 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     // For an argument, find the type of the corresponding parameter.
     case TK_POSITIONALARGS:
     {
+      if(value_only && (ast_id(ast_parent(parent)) == TK_FFICALL))
+        return ffi_param_type(opt, ast_parent(parent), parent, ast);
+
       ast_t* receiver = ast_child(ast_parent(parent));
       ast_t* orig_funtype = ast_type(receiver);
       ast_t* params = NULL;
@@ -581,11 +636,13 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     case TK_SEQ:
     {
       if(ast_childlast(parent) == ast)
-        return find_antecedent_type(opt, parent, is_recovered, out_owner);
+        return antecedent_type(opt, parent, is_recovered, out_owner,
+          value_only);
 
       // If this sequence is an array literal, every child uses the LHS type.
       if(ast_id(ast_parent(parent)) == TK_ARRAY)
-        return find_antecedent_type(opt, parent, is_recovered, out_owner);
+        return antecedent_type(opt, parent, is_recovered, out_owner,
+          value_only);
 
       return NULL;
     }
@@ -595,7 +652,8 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     {
       ast_t* antecedent_owner = NULL;
       ast_t* antecedent =
-        find_antecedent_type(opt, parent, is_recovered, &antecedent_owner);
+        antecedent_type(opt, parent, is_recovered, &antecedent_owner,
+          value_only);
       if(antecedent == NULL)
         return NULL;
 
@@ -666,7 +724,7 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(body == NULL)
         return NULL;
 
-      return find_antecedent_type(opt, body, is_recovered, out_owner);
+      return antecedent_type(opt, body, is_recovered, out_owner, value_only);
     }
 
     // For a break statement, recurse to the loop condition or body that
@@ -677,7 +735,8 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(loop_part == NULL)
         return NULL;
 
-      return find_antecedent_type(opt, loop_part, is_recovered, out_owner);
+      return antecedent_type(opt, loop_part, is_recovered, out_owner,
+        value_only);
     }
 
     // For a recover block, note the recovery and move on to the parent.
@@ -686,7 +745,7 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(is_recovered != NULL)
         *is_recovered = true;
 
-      return find_antecedent_type(opt, parent, is_recovered, out_owner);
+      return antecedent_type(opt, parent, is_recovered, out_owner, value_only);
     }
 
     case TK_IF:
@@ -703,14 +762,36 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     case TK_TRY:
     case TK_TRY_NO_CHECK:
     case TK_DISPOSING_BLOCK:
+      if(value_only && !is_branch_of(parent, ast))
+        return NULL;
+
+      return antecedent_type(opt, parent, is_recovered, out_owner, value_only);
+
+    // The type is the one expected for the call's result. The child is the
+    // value that the call is made on.
     case TK_CALL:
-      return find_antecedent_type(opt, parent, is_recovered, out_owner);
+      if(value_only)
+        return NULL;
+
+      return antecedent_type(opt, parent, is_recovered, out_owner, value_only);
 
     default:
       break;
   }
 
   return NULL;
+}
+
+ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
+  ast_t** out_owner)
+{
+  return antecedent_type(opt, ast, is_recovered, out_owner, false);
+}
+
+ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
+  ast_t** out_owner)
+{
+  return antecedent_type(opt, ast, NULL, out_owner, true);
 }
 
 static void fold_union(pass_opt_t* opt, ast_t** astp)
@@ -824,16 +905,16 @@ static bool check_control_value(pass_opt_t* opt, ast_t* ast)
       return true;
   }
 
-  ast_t* type = ast_type(ast);
+  if(control_combine_bare_branches(opt, ast))
+  {
+    ast_t* type = ast_type(ast);
 
-  if((type != NULL) && (ast_id(type) == TK_LITERAL))
-    type = ast_type(type);
+    if((type != NULL) && (ast_id(type) == TK_LITERAL))
+      type = ast_type(type);
 
-  if(type == NULL)
-    return true;
-
-  if(control_type_members_ok(opt, ast, type, true))
-    return true;
+    if((type == NULL) || control_type_members_ok(opt, ast, type, true))
+      return true;
+  }
 
   // The error type stops an enclosing expression from reporting a second error
   // for this value.

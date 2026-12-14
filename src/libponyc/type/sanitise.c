@@ -201,3 +201,18 @@ ast_t* sanitise_type(ast_t* type, pass_opt_t* opt)
   sanitise(&new_type, opt);
   return new_type;
 }
+
+
+void sanitise_keep_ephemerality(ast_t* clean, ast_t* from)
+{
+  if(ast_id(clean) == TK_TYPEPARAMREF)
+  {
+    ast_t* eph = ast_childidx(clean, 2);
+    ast_replace(&eph, ast_dup(ast_childidx(from, 2)));
+    return;
+  }
+
+  for(ast_t* c = ast_child(clean), *f = ast_child(from);
+    (c != NULL) && (f != NULL); c = ast_sibling(c), f = ast_sibling(f))
+    sanitise_keep_ephemerality(c, f);
+}

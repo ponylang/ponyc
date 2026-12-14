@@ -13,11 +13,29 @@ bool expr_if(pass_opt_t* opt, ast_t* ast);
 bool expr_iftype(pass_opt_t* opt, ast_t* ast);
 
 /**
+ * Gives the control-flow expression `control` one type in place of a union of
+ * bare types alone, when the program uses the expression's value:
+ * - If the branches have one bare signature, the type is the bare lambda type
+ *   of that signature. A signature whose method name is private has no bare
+ *   lambda type, and the next rule applies to it.
+ * - Otherwise, if every branch fits the type that the expression's context
+ *   expects, such as the declared type of the local that takes the value, the
+ *   type is that type.
+ * - Otherwise the branches can't combine. Returns false with an error
+ *   reported.
+ * Also returns false, with an error reported, if the new type fails a pass.
+ * When it returns false, the type of `control` isn't valid, and the caller
+ * must replace it. Returns true, with the type unchanged, when the program
+ * doesn't use the value and for any other type, including one with a literal
+ * branch: a literal's type isn't bare, so those branches can't combine.
+ */
+bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control);
+
+/**
  * Whether `type`, the type that the control-flow expression `control` forms
  * from its branches, is a valid type for its value. A union or intersection
- * with a struct or bare member is not, except one of bare types alone.
- * Returns true when the program doesn't use the value. Reports an error at
- * `control` if `report_errors` is set.
+ * with a struct or bare member is not. Returns true when the program doesn't
+ * use the value. Reports an error at `control` if `report_errors` is set.
  */
 bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
   bool report_errors);

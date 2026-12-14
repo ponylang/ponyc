@@ -3,12 +3,17 @@
 #include "literal.h"
 #include "../ast/astbuild.h"
 #include "../ast/frame.h"
+#include "../ast/id.h"
 #include "../ast/token.h"
 #include "../pass/pass.h"
 #include "../pass/expr.h"
 #include "../pkg/ifdef.h"
 #include "../type/assemble.h"
+#include "../type/lookup.h"
+#include "../type/reify.h"
+#include "../type/sanitise.h"
 #include "../type/subtype.h"
+#include "../type/typealias.h"
 #include "../type/alias.h"
 #include "../type/typeparam.h"
 #include "ponyassert.h"
@@ -127,6 +132,367 @@ static bool resolve_ifdef(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// The bare method of the bare type `type`, with the type arguments of `type`
+// applied. NULL if `type` isn't a nominal type or an alias of one. The caller
+// frees the result with ast_free_unattached.
+static ast_t* bare_method(pass_opt_t* opt, ast_t* from, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    ast_t* method = bare_method(opt, from, unfolded);
+    ast_free_unattached(unfolded);
+    return method;
+  }
+
+  if(ast_id(type) != TK_NOMINAL)
+    return NULL;
+
+  ast_t* def = (ast_t*)ast_data(type);
+  pony_assert(def != NULL);
+
+  for(ast_t* m = ast_child(ast_childidx(def, 4)); m != NULL;
+    m = ast_sibling(m))
+  {
+    if((ast_id(m) == TK_FUN) && (ast_id(ast_child(m)) == TK_AT))
+    {
+      deferred_reification_t* found = lookup(opt, from, type,
+        ast_name(ast_childidx(m, 1)));
+      pony_assert(found != NULL);
+      ast_t* method = deferred_reify_method_def(found, found->ast, opt);
+      deferred_reify_free(found);
+      return method;
+    }
+  }
+
+  return NULL;
+}
+
+// Whether `a` and `b`, two types that are subtypes of each other, also have
+// one representation in generated code. `U32` is a machine word, and
+// `(U32 & Any val)` is a pointer to an object. The two types have to be the
+// same kind of type, which also refuses some pairs with one representation,
+// such as a type parameter and the one type that fits its constraint.
+static bool same_representation(ast_t* a, ast_t* b)
+{
+  if(ast_id(b) == TK_TYPEALIASREF)
+  {
+    ast_t* swap = a;
+    a = b;
+    b = swap;
+  }
+
+  if(ast_id(a) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(a);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool same = same_representation(unfolded, b);
+    ast_free_unattached(unfolded);
+    return same;
+  }
+
+  switch(ast_id(a))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      return (ast_id(b) == TK_UNIONTYPE) || (ast_id(b) == TK_ISECTTYPE);
+
+    case TK_TUPLETYPE:
+    {
+      if((ast_id(b) != TK_TUPLETYPE) ||
+        (ast_childcount(a) != ast_childcount(b)))
+        return false;
+
+      for(ast_t* ac = ast_child(a), *bc = ast_child(b); ac != NULL;
+        ac = ast_sibling(ac), bc = ast_sibling(bc))
+      {
+        if(!same_representation(ac, bc))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_ARROW:
+      return (ast_id(b) == TK_ARROW) &&
+        same_representation(ast_childidx(a, 1), ast_childidx(b, 1));
+
+    case TK_NOMINAL:
+    {
+      if(ast_id(b) != TK_NOMINAL)
+        return false;
+
+      // Two interfaces with the same methods are subtypes of each other, and
+      // each is a pointer to an object.
+      if(ast_data(a) != ast_data(b))
+        return true;
+
+      // `Array[U32]` holds machine words, and `Array[(U32 & Any val)]` holds
+      // pointers.
+      for(ast_t* ac = ast_child(ast_childidx(a, 2)),
+        *bc = ast_child(ast_childidx(b, 2)); (ac != NULL) && (bc != NULL);
+        ac = ast_sibling(ac), bc = ast_sibling(bc))
+      {
+        if(!same_representation(ac, bc))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return ast_id(a) == ast_id(b);
+  }
+}
+
+// Whether a bare function with a parameter or result of type `a` has the same
+// C signature as one with type `b` in that place.
+static bool same_signature_type(pass_opt_t* opt, ast_t* a, ast_t* b)
+{
+  return is_eqtype(a, b, NULL, opt) && same_representation(a, b);
+}
+
+// Whether two bare methods have the same signature: the same name, the same
+// parameter types and result type, and both partial or both not. A bare
+// lambda is called through a C function pointer, so a bare lambda type stands
+// for exactly one signature.
+static bool same_bare_signature(pass_opt_t* opt, ast_t* a, ast_t* b)
+{
+  AST_GET_CHILDREN(a, a_cap, a_id, a_typeparams, a_params, a_result, a_guard,
+    a_partial);
+  AST_GET_CHILDREN(b, b_cap, b_id, b_typeparams, b_params, b_result, b_guard,
+    b_partial);
+
+  if((ast_name(a_id) != ast_name(b_id)) ||
+    (ast_id(a_partial) != ast_id(b_partial)) ||
+    (ast_childcount(a_params) != ast_childcount(b_params)) ||
+    !same_signature_type(opt, a_result, b_result))
+    return false;
+
+  for(ast_t* ap = ast_child(a_params), *bp = ast_child(b_params);
+    ap != NULL; ap = ast_sibling(ap), bp = ast_sibling(bp))
+  {
+    if(!same_signature_type(opt, ast_childidx(ap, 1), ast_childidx(bp, 1)))
+      return false;
+  }
+
+  return true;
+}
+
+// A copy of `type`, a type in a method's signature, that the passes can run
+// on again. The copy keeps the ephemerality of each type parameter reference.
+static ast_t* signature_type(pass_opt_t* opt, ast_t* type)
+{
+  ast_t* clean = sanitise_type(type, opt);
+  sanitise_keep_ephemerality(clean, type);
+  return clean;
+}
+
+// Replaces the type of `control` with the bare lambda type that has the
+// signature of `method`, the bare method of a branch's type. The signature can
+// name type parameters of the type and the method that enclose `control`. The
+// passes resolve those names from the new type's place in the tree, so it is
+// set as the type of `control` before the passes run on it. Returns false,
+// with an error reported, if the new type fails a pass.
+static bool set_bare_lambda_type(pass_opt_t* opt, ast_t* control,
+  ast_t* method)
+{
+  AST_GET_CHILDREN(method, m_cap, m_id, m_typeparams, m_params, m_result,
+    m_guard, m_partial);
+
+  ast_t* params = ast_from(control, TK_NONE);
+
+  for(ast_t* p = ast_child(m_params); p != NULL; p = ast_sibling(p))
+  {
+    ast_setid(params, TK_PARAMS);
+    ast_append(params, signature_type(opt, ast_childidx(p, 1)));
+  }
+
+  BUILD(lambda_type, control,
+    NODE(TK_BARELAMBDATYPE,
+      NONE // receiver cap
+      ID(ast_name(m_id))
+      NONE // type parameters
+      TREE(params)
+      TREE(signature_type(opt, m_result))
+      TREE(ast_dup(m_partial))
+      NODE(TK_VAL) // object cap
+      NONE)); // object cap mod
+
+  ast_settype(control, lambda_type);
+  return ast_passes_subtree(&lambda_type, opt, PASS_EXPR);
+}
+
+// What the branches of a control-flow expression have in common.
+typedef enum bare_branches_t
+{
+  // The branches don't have one signature.
+  BARE_BRANCHES_DIFFER,
+  // The branches have one signature, and the expression now has the bare
+  // lambda type of that signature.
+  BARE_BRANCHES_COMBINED,
+  // The branches have one signature, and its method is private. An interface
+  // can't have a private method, so no bare lambda type has that signature.
+  BARE_BRANCHES_PRIVATE,
+  // The branches have one signature, and its bare lambda type failed a pass.
+  // An error is reported.
+  BARE_BRANCHES_ERROR
+} bare_branches_t;
+
+// Compares the signatures of the branches of `control`, whose types are the
+// members of `branches`. If the branches have one signature, sets the type of
+// `control` to the bare lambda type of that signature.
+static bare_branches_t combine_same_signature(pass_opt_t* opt, ast_t* control,
+  ast_t* branches)
+{
+  ast_t* first = NULL;
+  bool same = true;
+
+  for(ast_t* m = ast_child(branches); same && (m != NULL);
+    m = ast_sibling(m))
+  {
+    ast_t* method = bare_method(opt, control, m);
+
+    if(method == NULL)
+    {
+      same = false;
+      break;
+    }
+
+    if(first == NULL)
+    {
+      first = method;
+      continue;
+    }
+
+    same = same_bare_signature(opt, first, method);
+    ast_free_unattached(method);
+  }
+
+  bare_branches_t result = BARE_BRANCHES_DIFFER;
+
+  if(same && is_name_private(ast_name(ast_childidx(first, 1))))
+  {
+    result = BARE_BRANCHES_PRIVATE;
+  } else if(same) {
+    result = set_bare_lambda_type(opt, control, first) ?
+      BARE_BRANCHES_COMBINED : BARE_BRANCHES_ERROR;
+
+    // Every branch has the signature that the new type was built from.
+    pony_assert((result != BARE_BRANCHES_COMBINED) ||
+      is_subtype(branches, ast_type(control), NULL, opt));
+  }
+
+  ast_free_unattached(first);
+  return result;
+}
+
+// Whether the branches of `control`, whose types are the members of
+// `branches`, all fit the type that the context of `control` expects. If they
+// do, sets the type of `control` to that type. If the context expects a type
+// and a branch doesn't fit it, `expected_name` is that type's printed form.
+static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
+  ast_t* branches, const char** expected_name)
+{
+  *expected_name = NULL;
+
+  ast_t* owner = NULL;
+  ast_t* expected = find_value_antecedent_type(opt, control, &owner);
+  bool ok = false;
+
+  // `_` takes any value, so it expects no type.
+  if((expected != NULL) && !is_typecheck_error(expected) &&
+    (ast_id(expected) != TK_DONTCARETYPE))
+  {
+    if(is_subtype(branches, expected, NULL, opt))
+    {
+      // A bare value fits each capability of the expected type, so the value
+      // takes the ephemeral form, as the value of one bare lambda does.
+      ast_t* type = consume_type(expected, TK_NONE, true, NULL, opt);
+
+      if((type == NULL) || (type == expected))
+        type = ast_dup(expected);
+
+      ast_settype(control, type);
+      ok = true;
+    } else {
+      // The then branch of an iftype can fit only with the narrowings of the
+      // iftype's condition.
+      ok = iftype_retype_to_fit(opt, control, expected, NULL);
+    }
+
+    if(!ok)
+      *expected_name = ast_print_type(expected, opt->strtab);
+  }
+
+  ast_free_unattached(owner);
+  return ok;
+}
+
+bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
+{
+  ast_t* type = ast_type(control);
+
+  if((type == NULL) || (ast_id(type) != TK_UNIONTYPE) ||
+    !is_result_needed(control, opt))
+    return true;
+
+  union_member_t kind;
+  bool other;
+
+  if((typeexpr_forbidden_member(type, opt, &kind, &other) == NULL) ||
+    (kind != UNION_MEMBER_BARE) || other)
+    return true;
+
+  // Setting the combined type frees the union.
+  ast_t* branches = ast_dup(type);
+  bare_branches_t result = combine_same_signature(opt, control, branches);
+  bool ok = (result == BARE_BRANCHES_COMBINED);
+
+  const char* expected = NULL;
+
+  if((result == BARE_BRANCHES_DIFFER) || (result == BARE_BRANCHES_PRIVATE))
+    ok = combine_as_expected_type(opt, control, branches, &expected);
+
+  if(!ok && (result == BARE_BRANCHES_PRIVATE))
+  {
+    ast_error(opt->check.errors, control,
+      "the branches of this expression are bare lambdas with a private "
+      "method, and no bare lambda type has a private method, so the branches "
+      "can't combine into one type");
+  } else if(!ok && (result == BARE_BRANCHES_DIFFER)) {
+    ast_error(opt->check.errors, control,
+      "the branches of this expression have different bare lambda types, %s, "
+      "so they can't combine into one type",
+      ast_print_type(branches, opt->strtab));
+
+    if(ast_id(control) == TK_IFTYPE_SET)
+    {
+      ast_error_continue(opt->check.errors, control,
+        "a signature that names the type parameter of the iftype's condition "
+        "is a different signature in the then branch, where the parameter has "
+        "the condition's constraint");
+    }
+  }
+
+  if(!ok && (expected != NULL))
+  {
+    ast_error_continue(opt->check.errors, control,
+      "the branches don't all fit %s, the type that the expression's value "
+      "goes to", expected);
+  }
+
+  ast_free_unattached(branches);
+  return ok;
+}
+
 bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
   bool report_errors)
 {
@@ -135,10 +501,8 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
     return true;
 
   union_member_t kind;
-  bool other;
 
-  if((typeexpr_forbidden_member(type, opt, &kind, &other) == NULL) ||
-    ((kind == UNION_MEMBER_BARE) && !other))
+  if(typeexpr_forbidden_member(type, opt, &kind, NULL) == NULL)
     return true;
 
   if(report_errors)
@@ -782,6 +1146,11 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
         "break value cannot be an expression that jumps away with no value");
       return false;
     }
+
+    // An error is already reported for the value. Its type isn't one the
+    // loop's value can have.
+    if(is_typecheck_error(ast_type(body)))
+      return false;
 
     ast_t* loop = opt->check.frame->loop;
     ast_t* loop_type = ast_type(loop);
