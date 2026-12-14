@@ -4734,3 +4734,64 @@ TEST_F(SubTypeTest, ArrowConstraintMetByArrowTypeArgWithNothingToSplit)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(SubTypeTest, NotingGuardReportsStopInUnionMember)
+{
+  // The recursion-divergence guard stops Q[P1] <: I, because Q.f's result
+  // wraps its type argument in another W at each level. Q[P1] <: J fails for
+  // certain, because Q has no z. K <: I fails for certain, because K has no f.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+
+    "interface J\n"
+    "  fun z(): None\n"
+    "  fun o(): U32\n"
+
+    "class Q[X]\n"
+    "  let _n: U32 = 0\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => _n\n"
+
+    "class K\n"
+    "  fun o(): U32 => 0\n"
+
+    "interface Test\n"
+    "  fun z(q: Q[P1], u: (I | J), k: K, i: I)";
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("q"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+
+  stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("q"), type_of("u"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+
+  stopped = true;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("k"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+
+  stopped = false;
+  ASSERT_FALSE(is_subtype_ignore_cap_noting_guard(type_of("q"),
+    type_of("u"), &stopped, &opt));
+  ASSERT_TRUE(stopped);
+
+  stopped = true;
+  ASSERT_FALSE(is_subtype_ignore_cap_noting_guard(type_of("k"),
+    type_of("i"), &stopped, &opt));
+  ASSERT_FALSE(stopped);
+
+  pass_opt_init(&opt);
+}

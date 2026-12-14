@@ -158,6 +158,12 @@ void subtype_cache_min_match_idx_set(int v);
  * subtype refutation, so caching it could give wrong answers in
  * another stack context within the same top-level call.
  *
+ * The flag covers one frame. subtype_cache_clear resets it when a check
+ * starts at depth 0, so after a top-level check whose parts start at depth
+ * 0, such as the members of a union, it holds only the last part's value. To
+ * find out whether the guard stopped any part of a check, see guard_stops in
+ * subtype.c.
+ *
  * is_x_sub_x reads this flag after its impl returns. When it is true,
  * the frame's result is not cached, and a failure isn't recorded as a
  * refuted pair. The flag is propagated upward via

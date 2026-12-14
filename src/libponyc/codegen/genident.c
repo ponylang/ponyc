@@ -832,6 +832,19 @@ static bool known_may_be_same_object(ast_t* a, ast_t* b, pass_opt_t* opt)
   return false;
 }
 
+// Whether a value of sub can be a value of super, ignoring capabilities. True
+// when the recursion-divergence guard stopped the check, because the guard's
+// false can be wrong.
+static bool may_be_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_ignore_cap_noting_guard(sub, super, &stopped, opt))
+    return true;
+
+  return stopped;
+}
+
 static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
   ast_t* right_type, LLVMValueRef l_value, LLVMValueRef r_value)
 {
@@ -857,10 +870,9 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
         return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       }
 
-      // If left_type is a subtype of right_type, ignoring capabilities, check
-      // if r_value is a boxed numeric primitive.
-      if(right_null ||
-        is_subtype_ignore_cap(left_type, right_type, NULL, c->opt))
+      // If left_type can be a subtype of right_type, ignoring capabilities,
+      // check if r_value is a boxed numeric primitive.
+      if(right_null || may_be_subtype(left_type, right_type, c->opt))
         return raw_is_box(c, left_type, l_value, r_value);
 
       // It can't have the same identity.
@@ -875,10 +887,9 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
       if(l_type == r_type)
         return LLVMBuildFCmp(c->builder, LLVMRealOEQ, l_value, r_value, "");
 
-      // If left_type is a subtype of right_type, ignoring capabilities, check
-      // if r_value is a boxed numeric primitive.
-      if(right_null ||
-        is_subtype_ignore_cap(left_type, right_type, NULL, c->opt))
+      // If left_type can be a subtype of right_type, ignoring capabilities,
+      // check if r_value is a boxed numeric primitive.
+      if(right_null || may_be_subtype(left_type, right_type, c->opt))
         return raw_is_box(c, left_type, l_value, r_value);
 
       // It can't have the same identity.
@@ -942,7 +953,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
 
         // If the types can be the same, check the address. Capabilities don't
         // change which object a value is.
-        if(right_null || is_subtype_ignore_cap(known, unknown, NULL, c->opt))
+        if(right_null || may_be_subtype(known, unknown, c->opt))
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       }
 
