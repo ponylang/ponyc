@@ -432,7 +432,6 @@ static void init_runtime_decls(compile_t* c)
   LLVM_DECLARE_ATTRIBUTEREF(readonly_attr, readonly, 0);
   LLVM_DECLARE_ATTRIBUTEREF(argmem_read_attr, memory,
     LLVM_MEMORYEFFECTS_ARG(LLVM_MEMORYEFFECTS_READ));
-  LLVM_DECLARE_ATTRIBUTEREF(noreturn_attr, noreturn, 0);
 
   LLVMTypeRef type;
   LLVMTypeRef params[5];
@@ -629,12 +628,6 @@ static void init_runtime_decls(compile_t* c)
   params[0] = c->ptr;
   type = LLVMFunctionType(c->void_type, params, 1, false);
   value = LLVMAddFunction(c->module, "pony_coverage_write", type);
-
-  // void abort()
-  type = LLVMFunctionType(c->void_type, NULL, 0, false);
-  value = LLVMAddFunction(c->module, "abort", type);
-
-  LLVMAddAttributeAtIndex(value, LLVMAttributeFunctionIndex, noreturn_attr);
 
   // i32 memcmp(i8*, i8*, intptr)
   params[0] = c->ptr;

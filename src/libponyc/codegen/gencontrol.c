@@ -1072,8 +1072,9 @@ LLVMValueRef gen_error(compile_t* c, ast_t* ast)
     // Inside a try block: branch to the error handler.
     LLVMBuildBr(c->builder, c->frame->error_target);
   }
-  else if(c->frame->is_partial)
+  else
   {
+    pony_assert(c->frame->is_partial);
     gengc_error_exit_poll(c);
 
     // Propagate error: return error tuple. The enclosing function is partial,
@@ -1093,17 +1094,6 @@ LLVMValueRef gen_error(compile_t* c, ast_t* ast)
         LLVMConstInt(c->i1, 1, false));
       genfun_build_ret(c, ret);
     }
-  }
-  else
-  {
-    // Bare function with no error handler: abort. Bare functions have
-    // is_partial=false (they can't use error-flag returns since C callers
-    // don't understand them), so this is the only remaining path.
-    pony_assert(c->frame->bare_function);
-    LLVMValueRef func = LLVMGetNamedFunction(c->module, "abort");
-    LLVMTypeRef func_type = LLVMGlobalGetValueType(func);
-    LLVMBuildCall2(c->builder, func_type, func, NULL, 0, "");
-    LLVMBuildUnreachable(c->builder);
   }
 
   codegen_debugloc(c, NULL);

@@ -6113,6 +6113,231 @@ TEST_F(BadPonyTest, AddressOfRefMethodThroughValReceiver)
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
 }
 
+TEST_F(BadPonyTest, AddressOfPartialMethod)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "primitive P\n"
+    "  fun f() ? => error\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @foo(addressof P.f)";
+
+  TEST_ERROR_WITH_NOTE(src, "can't take the address of a partial method",
+    "the method is partial here");
+}
+
+TEST_F(BadPonyTest, AddressOfPartialMethodWithTypeArgs)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @foo(addressof fn[U32])\n"
+
+    "  fun fn[A: Any val]() ? => error";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfMethodOnUnionWithAPartialMember)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class A\n"
+    "  fun f() ? => error\n"
+
+    "class B\n"
+    "  fun f() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (A | B) = B\n"
+    "    @foo(addressof x.f)";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfPartialInterfaceMethod)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "interface I\n"
+    "  fun f() ?\n"
+
+    "class B\n"
+    "  fun f() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: I = B\n"
+    "    @foo(addressof x.f)";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfPartialMethodThroughTypeParam)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "interface I\n"
+    "  fun f() ?\n"
+
+    "primitive P\n"
+    "  fun apply[A: I ref](x: A) =>\n"
+    "    @foo(addressof x.f)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfPartialLambdaApply)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l = {() ? => error}\n"
+    "    @foo(addressof l.apply)";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfMethodOnIntersectionWithANonPartialMember)
+{
+  // A type that is both an `I` and a `J` has an `f` that isn't partial.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "interface I\n"
+    "  fun f() ?\n"
+
+    "interface J\n"
+    "  fun f()\n"
+
+    "class B\n"
+    "  fun f() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (I & J) = B\n"
+    "    @foo(addressof x.f)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfPartialDefaultWhenAnEnclosingIftypeSelects)
+{
+  // Inside the `iftype`, `addressof` uses the default method's signature, the
+  // same as a call.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C[A]\n"
+    "  fun f() ? => error\n"
+    "  fun f() iftype A <: U8 => None\n"
+    "  fun h() =>\n"
+    "    iftype A <: U8 then @foo(addressof this.f) end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfPartialDefaultWhenMethodTypeArgsSelect)
+{
+  // When the guard tests a method type parameter, `addressof` uses the default
+  // method's signature, the same as a call.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class M\n"
+    "  fun m[B: Any val]() ? => error\n"
+    "  fun m[B: Any val]() iftype B <: U8 => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let m: M box = M\n"
+    "    @foo(addressof m.m[U8])";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfPartialDefaultOfAnIftypeSpecialization)
+{
+  // `A` isn't known to be a `U8`, so the address is of the partial default.
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+
+    "class C[A]\n"
+    "  fun f() ? => error\n"
+    "  fun f() iftype A <: U8 => None\n"
+    "  fun g() => @foo(addressof this.f)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "can't take the address of a partial method");
+}
+
+TEST_F(BadPonyTest, AddressOfNonPartialIftypeSpecializationOfAPartialDefault)
+{
+  const char* src =
+    "use @foo[None](fn: @{(C[U8] box)})\n"
+
+    "class C[A]\n"
+    "  fun f() ? => error\n"
+    "  fun f() iftype A <: U8 => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[U8] box = C[U8]\n"
+    "    @foo(addressof c.f)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodTypeHasNoPartialMarkFromAnIftypeGuard)
+{
+  // The parameter type is wrong on purpose, so that the error prints the
+  // argument's type. That type must have no `?`, although the method has an
+  // `iftype` guard.
+  const char* src =
+    "use @foo[None](fn: U8)\n"
+
+    "class C[A]\n"
+    "  fun f() => None\n"
+    "  fun f() iftype A <: U8 => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[U8] box = C[U8]\n"
+    "    @foo(addressof c.f)";
+
+  const char* err = "argument not a assignable to parameter";
+  const char* frame[] = {
+    "argument type is @{(C[U8 val] box): None val} val",
+    "parameter type requires",
+    "@{(C[U8 val] box): None val} val is not a subtype of U8 val",
+    NULL};
+  const char* errs[] = {err, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
 TEST_F(BadPonyTest, AddressOfRefMethodOnThisInBoxMethod)
 {
   const char* src =

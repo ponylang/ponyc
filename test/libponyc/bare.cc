@@ -277,6 +277,131 @@ TEST_F(BareTest, BareLambda_TypeTypeParameters)
 }
 
 
+TEST_F(BareTest, BareMethod_CantBePartial)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @foo() ? => error\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR(src, "a bare method cannot be partial");
+}
+
+
+TEST_F(BareTest, BareMethod_CantBePartialInInterface)
+{
+  const char* src =
+    "interface I\n"
+    "  fun @foo() ?\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR(src, "a bare method cannot be partial");
+}
+
+
+TEST_F(BareTest, BareMethod_CantBePartialInTrait)
+{
+  const char* src =
+    "trait T\n"
+    "  fun @foo() ?\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR(src, "a bare method cannot be partial");
+}
+
+
+TEST_F(BareTest, BareMethod_CantBePartialInObjectLiteral)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    object\n"
+    "      fun @foo() ? => error\n"
+    "    end";
+
+  TEST_ERROR(src, "a bare method cannot be partial");
+}
+
+
+TEST_F(BareTest, BareMethod_HandlesErrorInBody)
+{
+  const char* src =
+    "primitive H\n"
+    "  fun apply(fail: Bool): I32 ? => if fail then error end; 1\n"
+
+    "primitive P\n"
+    "  fun @foo(fail: Bool): I32 =>\n"
+    "    try H(fail)? else -1 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.foo(true)";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BareTest, BareLambda_HandlesErrorInBody)
+{
+  const char* src =
+    "primitive H\n"
+    "  fun apply(fail: Bool): I32 ? => if fail then error end; 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = @{(fail: Bool): I32 => try H(fail)? else -1 end}\n"
+    "    x(true)";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BareTest, BareLambda_CantBePartial)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = @{() ? => error}";
+
+  TEST_ERROR(src, "a bare lambda cannot be partial");
+}
+
+
+TEST_F(BareTest, BareLambda_TypeCantBePartial)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+
+    "  fun foo(x: @{() ?}) => None";
+
+  TEST_ERROR(src, "a bare lambda type cannot be partial");
+}
+
+
+TEST_F(BareTest, BareLambda_TypeCantBePartialInFFIDeclaration)
+{
+  const char* src =
+    "use @foo[None](x: @{() ?})\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_ERROR(src, "a bare lambda type cannot be partial");
+}
+
+
 TEST_F(BareTest, BareLambda_Subtyping)
 {
   const char* src =

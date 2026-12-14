@@ -839,45 +839,6 @@ TEST_F(ReachTest, PartialAndNonPartialMangleDistinctly)
   ASSERT_FALSE(ends_with(non_partial, "_p"));
 }
 
-// Bare methods (@-functions) are excluded from the partiality split: a bare
-// partial function aborts on error rather than returning `{T, i1}`, so its
-// calling convention does not depend on partiality and it must not get the `_p`
-// marker. A bare partial method and a bare non-partial method with the same
-// signature therefore mangle identically.
-TEST_F(ReachTest, BareMethodsNotSplitByPartiality)
-{
-  const char* src =
-    "primitive P1\n"
-    "  fun @g() ? => error\n"
-
-    "primitive P2\n"
-    "  fun @g() => None\n"
-
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    try P1.g()? end\n"
-    "    P2.g()";
-
-  TEST_COMPILE(src, "reach");
-
-  reach_t* reach = compile->reach;
-
-  const char* bare_partial = any_mangled_name(reach, "P1", "g", &opt);
-  const char* bare_non_partial = any_mangled_name(reach, "P2", "g", &opt);
-
-  ASSERT_NE(bare_partial, (void*)NULL);
-  ASSERT_NE(bare_non_partial, (void*)NULL);
-
-  // Bareness, not partiality, decides the slot: neither carries the marker...
-  ASSERT_FALSE(ends_with(bare_partial, "_p"));
-  ASSERT_FALSE(ends_with(bare_non_partial, "_p"));
-
-  // ...so the two share a mangled name despite differing in partiality. (Bare
-  // methods have a single r_mangled entry with no cap prefix, so a full-string
-  // comparison is sound here.)
-  ASSERT_STREQ(bare_partial, bare_non_partial);
-}
-
 // The `_p` marker is collision-free only because no non-partial method's mangle
 // ends in 'p': a non-internal method's mangle ends in its result type's mangle,
 // and every type mangle ends in a character from a fixed set that excludes 'p'

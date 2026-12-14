@@ -639,21 +639,39 @@ TEST_F(VerifyTest, NonPartialFunctionCallPartialFunctionWithDefaultTypeArgs)
   TEST_ERRORS_1(src, "call is not partial but the method is");
 }
 
-TEST_F(VerifyTest, AddressOfPartialFunctionWithTypeArgs)
+TEST_F(VerifyTest, AddressOfFunctionWithTypeArgs)
 {
-  // Regression test for https://github.com/ponylang/ponyc/issues/5332
-  // Taking the address of a partial method with type arguments must not
-  // trigger a compiler assertion. The inner funref of the wrapped node
-  // walks up through its TK_ADDRESS grandparent and used to fail the
-  // `pony_assert(ast_id(call) == TK_CALL)` in check_partial_function_call.
+  // Regression test for https://github.com/ponylang/ponyc/issues/5332: taking
+  // the address of a method with type arguments must not trigger a compiler
+  // assertion.
   const char* src =
     "use @foo[None](fn: Pointer[None] tag)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    @foo(addressof fn[U32])\n"
-    "  fun fn[A: Any val]() ? => error";
+    "  fun fn[A: Any val]() => None";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, BareMethodMustHandleError)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun @apply() =>\n"
+    "    error";
+
+  TEST_ERRORS_1(src, "a bare method must handle any potential error");
+}
+
+TEST_F(VerifyTest, BareLambdaMustHandleError)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun apply() =>\n"
+    "    @{() => error}";
+
+  TEST_ERRORS_1(src, "a bare method must handle any potential error");
 }
 
 TEST_F(VerifyTest, NonPartialFunctionError)

@@ -1356,9 +1356,24 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       pony_assert((ast_id(def->ast) == TK_FUN) || (ast_id(def->ast) == TK_BE));
 
       ast_t* r_def = deferred_reify_method_def(def, def->ast, opt);
+      AST_GET_CHILDREN(r_def, cap, id, typeparams, params, result, guard,
+        can_error);
+
+      // The function pointer has the C calling convention, which can't carry
+      // an error.
+      if(ast_id(can_error) == TK_QUESTION)
+      {
+        ast_error(opt->check.errors, ast,
+          "can't take the address of a partial method");
+        ast_error_continue(opt->check.errors, can_error,
+          "the method is partial here");
+        ast_free_unattached(r_def);
+        deferred_reify_free(def);
+        return false;
+      }
 
       // Set the type to a bare lambda type equivalent to the function type.
-      bool bare = ast_id(ast_child(r_def)) == TK_AT;
+      bool bare = ast_id(cap) == TK_AT;
 
       // The function's first parameter has the receiver's type, so that type
       // must allow a call to the method.
@@ -1368,10 +1383,6 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         deferred_reify_free(def);
         return false;
       }
-
-      ast_t* params = ast_childidx(r_def, 3);
-      ast_t* result = ast_sibling(params);
-      ast_t* partial = ast_sibling(result);
 
       ast_t* lambdatype_params = ast_from(params, TK_NONE);
       if(ast_id(params) != TK_NONE)
@@ -1407,7 +1418,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
           NONE // type parameters
           TREE(lambdatype_params)
           TREE(result)
-          TREE(partial)
+          NONE // partial
           NODE(TK_VAL) // object cap
           NONE)); // object cap mod
 
