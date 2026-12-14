@@ -1,0 +1,2 @@
+main.pony:9:17: a default argument can't raise an error
+    main.pony:9:18: an error can be raised here

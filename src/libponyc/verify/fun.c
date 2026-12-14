@@ -661,6 +661,26 @@ bool verify_specialization_has_default(pass_opt_t* opt, ast_t* ast)
   return false;
 }
 
+bool verify_param(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_PARAM);
+  ast_inheritflags(ast);
+
+  ast_t* def_arg = ast_childidx(ast, 2);
+
+  // A call that leaves the argument out has no mark for an error the default
+  // raises.
+  if(ast_canerror(def_arg))
+  {
+    ast_error(opt->check.errors, def_arg,
+      "a default argument can't raise an error");
+    show_partiality(opt, def_arg);
+    return false;
+  }
+
+  return true;
+}
+
 bool verify_fun(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_BE) || (ast_id(ast) == TK_FUN) ||
