@@ -260,18 +260,14 @@ static bool same_signature_type(pass_opt_t* opt, ast_t* a, ast_t* b)
 }
 
 // Whether two bare methods have the same signature: the same name, the same
-// parameter types and result type, and both partial or both not. A bare
-// lambda is called through a C function pointer, so a bare lambda type stands
-// for exactly one signature.
+// parameter types and result type. A bare lambda is called through a C
+// function pointer, so a bare lambda type stands for exactly one signature.
 static bool same_bare_signature(pass_opt_t* opt, ast_t* a, ast_t* b)
 {
-  AST_GET_CHILDREN(a, a_cap, a_id, a_typeparams, a_params, a_result, a_guard,
-    a_partial);
-  AST_GET_CHILDREN(b, b_cap, b_id, b_typeparams, b_params, b_result, b_guard,
-    b_partial);
+  AST_GET_CHILDREN(a, a_cap, a_id, a_typeparams, a_params, a_result);
+  AST_GET_CHILDREN(b, b_cap, b_id, b_typeparams, b_params, b_result);
 
   if((ast_name(a_id) != ast_name(b_id)) ||
-    (ast_id(a_partial) != ast_id(b_partial)) ||
     (ast_childcount(a_params) != ast_childcount(b_params)) ||
     !same_signature_type(opt, a_result, b_result))
     return false;
@@ -304,8 +300,7 @@ static ast_t* signature_type(pass_opt_t* opt, ast_t* type)
 static bool set_bare_lambda_type(pass_opt_t* opt, ast_t* control,
   ast_t* method)
 {
-  AST_GET_CHILDREN(method, m_cap, m_id, m_typeparams, m_params, m_result,
-    m_guard, m_partial);
+  AST_GET_CHILDREN(method, m_cap, m_id, m_typeparams, m_params, m_result);
 
   ast_t* params = ast_from(control, TK_NONE);
 
@@ -322,7 +317,7 @@ static bool set_bare_lambda_type(pass_opt_t* opt, ast_t* control,
       NONE // type parameters
       TREE(params)
       TREE(signature_type(opt, m_result))
-      TREE(ast_dup(m_partial))
+      NONE // partial
       NODE(TK_VAL) // object cap
       NONE)); // object cap mod
 
