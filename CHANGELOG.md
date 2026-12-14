@@ -292,6 +292,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `is` returning true for values of two different integer types ([PR #7677](https://github.com/ponylang/ponyc/pull/7677))
 - Reject structs and bare types as members of union and intersection types ([PR #7680](https://github.com/ponylang/ponyc/pull/7680))
 - Fix garbage collection of a NullablePointer element of a tuple in a union ([PR #7684](https://github.com/ponylang/ponyc/pull/7684))
+- Fix `is` and calls through a union for a value that reached an interface through another type ([PR #7685](https://github.com/ponylang/ponyc/pull/7685))
 
 ### Added
 
