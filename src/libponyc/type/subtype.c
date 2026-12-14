@@ -3855,6 +3855,109 @@ static bool assumption_implies(ast_t* query_sub, ast_t* query_super,
       ast_childidx(stored_super, 2), true);
 }
 
+void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt)
+{
+  if(ast_id(type) != TK_NOMINAL)
+    return;
+
+  ast_t* def = (ast_t*)ast_data(type);
+  AST_GET_CHILDREN(def, id, typeparams, defcap, provides);
+  ast_t* typeargs = ast_childidx(type, 2);
+
+  for(ast_t* child = ast_child(provides); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* provided = reify(child, typeparams, typeargs, opt, true);
+
+    // The flatten pass expands each provides list into nominal types.
+    pony_assert(ast_id(provided) == TK_NOMINAL);
+    bool seen = false;
+
+    for(ast_t* p = ast_child(list); (p != NULL) && !seen; p = ast_sibling(p))
+      seen = type_assume_same(provided, p, true);
+
+    if(seen)
+    {
+      ast_free_unattached(provided);
+    } else {
+      ast_append(list, provided);
+      subtype_append_provided(provided, list, opt);
+    }
+  }
+}
+
+// Whether a check through a provides list (is_sub_through_provides) is in
+// progress. A check inside one doesn't start another: each failed attempt is
+// poisoned, so nothing caches it, and nested attempts would multiply.
+static __pony_thread_local bool in_provides_retry = false;
+
+// Whether a check of sub against super that the recursion-divergence guard
+// stopped can still hold through the types sub lists after `is`. A struct
+// isn't a subtype of the types it lists, so sub can't be a struct. An
+// interface isn't a subtype of a trait it lists, so super must be an
+// interface.
+static bool provides_retry_applies(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  if(in_provides_retry || (ast_id(sub) != TK_NOMINAL) ||
+    (ast_id(super) != TK_NOMINAL) ||
+    (ast_id((ast_t*)ast_data(super)) != TK_INTERFACE) || is_bare(sub, opt))
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(sub);
+
+  switch(ast_id(def))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      return ast_childcount(ast_childidx(def, 3)) > 0;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Whether sub is a subtype of super through the types sub lists after `is`,
+// directly or through another listed type, alone or together. expr_provides
+// (expr/reference.c) checks that sub's definition is a subtype of each listed
+// type, for any type arguments that meet its constraints, so a proof here
+// holds for every instantiation.
+static bool is_sub_through_provides(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  ast_t* provided = ast_from(sub, TK_ISECTTYPE);
+  subtype_append_provided(sub, provided, opt);
+  token_id cap = type_cap(sub);
+  token_id eph = type_eph(sub);
+  bool ok = false;
+  in_provides_retry = true;
+
+  for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
+  {
+    ast_t* r_p = set_start_cap_and_ephemeral(p, cap, eph);
+    ok = is_x_sub_x(r_p, super, check_cap, NULL, opt);
+    ast_free_unattached(r_p);
+  }
+
+  if(!ok && (ast_childcount(provided) > 1))
+  {
+    ast_t* all = ast_from(sub, TK_ISECTTYPE);
+
+    for(ast_t* p = ast_child(provided); p != NULL; p = ast_sibling(p))
+      ast_append(all, set_start_cap_and_ephemeral(p, cap, eph));
+
+    ok = is_x_sub_x(all, super, check_cap, NULL, opt);
+    ast_free_unattached(all);
+  }
+
+  in_provides_retry = false;
+  ast_free_unattached(provided);
+  return ok;
+}
+
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -4063,8 +4166,14 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // time and their C stack in bounds.
     //
     // Returning true when the type arguments differ would be unsound, so
-    // the guard's answer is `false`. It is marked as poisoned, so nothing
-    // caches it or records it as refuted, and counted in guard_stops.
+    // the guard's answer is `false`, unless the drifting type is a subtype
+    // through the types it lists after `is` (is_sub_through_provides). The
+    // values checked at the stopped pair are instances of that drifting type,
+    // which reach places the same way. The guard doesn't try that route for
+    // a check above it: there the values can be other types that reach can't
+    // place (ponylang/ponyc#7653). The guard's `false` is marked as poisoned,
+    // so nothing caches it or records it as refuted, and counted in
+    // guard_stops.
     //
     // The four call sites in is_reified_fun_sub_fun (covariant result
     // for TK_NEW and TK_FUN/TK_BE, contravariant type-parameter
@@ -4082,6 +4191,10 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
         SAME_DEF_LIMIT)
       {
         type_assume_leave(TYPE_ASSUME_SUBTYPE);
+
+        if(provides_retry_applies(sub, super, opt) &&
+          is_sub_through_provides(sub, super, check_cap, opt))
+          return true;
 
         if(errorf != NULL)
         {

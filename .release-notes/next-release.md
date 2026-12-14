@@ -1,3 +1,51 @@
+## Accept a class as an interface through the types it lists after `is`
+
+When a method of a class returns the class with its type argument wrapped in another type, such as `fun f(): Q[W[X]]`, the compiler couldn't show that the class is a subtype of an interface. It now also accepts the class as the interface when a type that the class lists after `is` is a subtype of that interface:
+
+```pony
+primitive P1
+class W[X]
+
+interface I
+  fun f(): I
+  fun o(): U32
+
+trait A
+  fun f(): A
+  fun o(): U32
+
+class Q[X] is A
+  let _n: U32
+  new create(n: U32) => _n = n
+  fun f(): Q[W[X]] => Q[W[X]](_n + 1)
+  fun o(): U32 => _n
+
+actor Main
+  new create(env: Env) =>
+    let i: I = Q[P1](7)
+    env.out.print(i.o().string())
+```
+
+Before, `let i: I = Q[P1](7)` failed with `right side must be a subtype of left side`, although `let a: A = Q[P1](7); let i: I = a` compiled. A `Q[P1]` argument for a type parameter constrained by `I` failed too, and so did a class whose own `is` list has the same shape, such as `class Q2[X] is A2` with `fun f(): Q2[W[X]]`, where `A2` is an interface with `fun f(): A2`. These compile now.
+
+Code that checks the type at compile time also took the wrong branch. `iftype T <: I` took the `else` branch for `T = Q[P1]`, a method specialization guarded by `iftype T <: I` wasn't selected, and `match t | let i: I => ...` with `t: T` skipped the case. They now treat `Q[P1]` as an `I`.
+
+## Report unneeded `else` clauses, cases and casts on classes that are an interface through the types they list after `is`
+
+Because a class like `Q[P1]` above is now an `I`, a `match` or `as` whose value can only be a `Q[P1]` or another `I` now gets the same errors as a `match` or `as` on a value of type `I`. For example, with `class R is I`:
+
+```pony
+let x: (Q[P1] | R) = Q[P1](7)
+
+match x
+| let i: I => env.out.print("i")
+else
+  env.out.print("else")
+end
+```
+
+This compiled before and now fails with `match is exhaustive, the else clause is unreachable`. A later case after `| let i: I` fails with `match contains unreachable cases`, and `x as I` fails with `Cannot cast to subtype`. Remove the `else` clause, the later cases or the cast.
+
 ## Fix `==` on object literals and lambdas that are primitives
 
 An object literal with a behaviour is an actor. Any other object literal or lambda with no fields, no captures, and either no capability or a `val`, `box` or `tag` capability is a primitive. A lambda can take its capability from the lambda type it is assigned to.
@@ -5902,4 +5950,3 @@ actor Main
 ```
 
 `addressof` checks the same method signature that a call checks. When a method has an `iftype` specialization that is not decided where `addressof` is written, that signature is the default method's. If the default method is partial, `addressof` is rejected even when the specialization is not partial.
-

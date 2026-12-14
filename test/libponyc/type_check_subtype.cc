@@ -4795,3 +4795,322 @@ TEST_F(SubTypeTest, NotingGuardReportsStopInUnionMember)
 
   pass_opt_init(&opt);
 }
+
+TEST_F(SubTypeTest, GuardStoppedSubtypeProvedThroughProvides)
+{
+  // Q.f's result wraps Q's type argument in another W at each level, so the
+  // direct check of Q[P1] <: I never repeats a query. Q lists A after `is`,
+  // and A <: I, so Q[P1] <: I. J lists the interface AI, so J[P1] <: I too.
+  // N has the same shape and lists nothing, so the check stays false.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+    "class Q[X] is A\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "class N[X]\n"
+    "  fun f(): N[W[X]] => N[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "interface AI\n"
+    "  fun f(): AI\n"
+    "  fun o(): U32\n"
+    "interface J[X] is AI\n"
+    "  fun f(): J[W[X]]\n"
+    "  fun o(): U32\n"
+    "interface Test\n"
+    "  fun z(q: Q[P1], qv: Q[P1] val, qb: Q[P1] box, n: N[P1],\n"
+    "    j: J[P1], i: I, iv: I val, ir: I ref)";
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  ASSERT_TRUE(is_subtype(type_of("q"), type_of("i"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("qv"), type_of("iv"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("qb"), type_of("ir"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(type_of("q"), type_of("i"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(type_of("qb"), type_of("ir"), NULL,
+    &opt));
+  ASSERT_TRUE(is_subtype(type_of("j"), type_of("i"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("n"), type_of("i"), NULL, &opt));
+
+  pass_opt_init(&opt);
+}
+
+TEST_F(SubTypeTest, GuardStoppedSubtypeProvedThroughProvidesTogether)
+{
+  // Neither A nor B is a subtype of I on its own; (A & B) is.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): (A & B)\n"
+    "trait B\n"
+    "  fun o(): U32\n"
+    "class Q[X] is (A & B)\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "primitive Use\n"
+    "  fun apply(q: Q[P1]): I => q";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, GuardStoppedSubtypeProvedThroughProvidesOfAnotherType)
+{
+  // Q lists nothing. The check reaches R[W[P1]] <: I, which grows the same
+  // way, and R lists A.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+    "class R[X] is A\n"
+    "  fun f(): R[W[X]] => R[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "class Q[X]\n"
+    "  fun f(): R[W[X]] => R[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "primitive Use\n"
+    "  fun apply(q: Q[P1]): I => q";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, ProvidesCheckedPastDivergenceGuard)
+{
+  // Checking that Q2 provides A2 goes through Q2[W[X]], Q2[W[W[X]]] and so
+  // on. It succeeds through Q2's own `is` list, as a recursive interface's
+  // check succeeds through the assumption being checked.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface A2\n"
+    "  fun f(): A2\n"
+    "class Q2[X] is A2\n"
+    "  fun f(): Q2[W[X]] => Q2[W[X]]\n"
+    "primitive Use\n"
+    "  fun apply(q: Q2[P1]): A2 => q";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, MatchOnGuardStoppedSubtypeIsExhaustive)
+{
+  // Q[P1] <: I, so a capture of I covers Q[P1], and the else clause can't
+  // run.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+    "class Q[X] is A\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "primitive Use\n"
+    "  fun apply(q: Q[P1]) =>\n"
+    "    match q\n"
+    "    | let i: I => None\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "match is exhaustive, the else clause is unreachable");
+}
+
+TEST_F(SubTypeTest, GuardStoppedSubtypeThroughProvidesKeepsCapability)
+{
+  // The growing results are val, so the listed type has to be tried as val
+  // too.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I val\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): A val\n"
+    "  fun o(): U32\n"
+    "class Q[X] is A\n"
+    "  fun f(): Q[W[X]] val => recover Q[W[X]] end\n"
+    "  fun o(): U32 => 0\n"
+    "interface Test\n"
+    "  fun z(q: Q[P1], i: I)";
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  ASSERT_TRUE(is_subtype(type_of("q"), type_of("i"), NULL, &opt));
+
+  pass_opt_init(&opt);
+}
+
+TEST_F(SubTypeTest, GuardStoppedSubtypeThroughUnrelatedProvides)
+{
+  // Q lists B, which isn't a subtype of I, so the check stays false and still
+  // reports that the recursion-divergence guard stopped part of it.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait B\n"
+    "  fun o(): U32\n"
+    "class Q[X] is B\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "interface Test\n"
+    "  fun z(q: Q[P1], i: I)";
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("q"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+
+  pass_opt_init(&opt);
+}
+
+TEST_F(SubTypeTest, GuardStoppedSubtypeThroughManyProvidesEnds)
+{
+  // Q lists five interfaces whose f returns Q again, and none of them has g,
+  // so every route fails.
+  const char* src =
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun g(): U32\n"
+    "interface A1[X]\n"
+    "  fun f(): Q[W[X]]\n"
+    "interface A2[X]\n"
+    "  fun f(): Q[W[X]]\n"
+    "interface A3[X]\n"
+    "  fun f(): Q[W[X]]\n"
+    "interface A4[X]\n"
+    "  fun f(): Q[W[X]]\n"
+    "interface A5[X]\n"
+    "  fun f(): Q[W[X]]\n"
+    "class Q[X] is (A1[X] & A2[X] & A3[X] & A4[X] & A5[X])\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun g(): U32 => 0\n"
+    "interface Test\n"
+    "  fun z(q: Q[None], i: I)";
+
+  TEST_COMPILE(src);
+
+  pass_opt_t opt;
+  pass_opt_init(&opt);
+
+  ASSERT_ENDS_IN_BOUNDED_TIME(
+    ASSERT_FALSE(is_subtype(type_of("q"), type_of("i"), NULL, &opt)));
+
+  pass_opt_init(&opt);
+}
+
+TEST_F(SubTypeTest, MatchOnUnionWithGuardStoppedSubtypeIsExhaustive)
+{
+  // Q[P1] <: I and R <: I, so a capture of I covers the union, and the else
+  // clause can't run.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+    "class Q[X] is A\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "class R is I\n"
+    "  fun f(): I => R\n"
+    "  fun o(): U32 => 1\n"
+    "primitive Use\n"
+    "  fun apply(x: (Q[P1] | R)) =>\n"
+    "    match x\n"
+    "    | let i: I => None\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "match is exhaustive, the else clause is unreachable");
+}
+
+TEST_F(SubTypeTest, AsOnUnionWithGuardStoppedSubtypeIsNotNeeded)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+    "class Q[X] is A\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "class R is I\n"
+    "  fun f(): I => R\n"
+    "  fun o(): U32 => 1\n"
+    "primitive Use\n"
+    "  fun apply(x: (Q[P1] | R)): I ? =>\n"
+    "    x as I";
+
+  TEST_ERRORS_1(src, "Cannot cast to subtype");
+}
+
+TEST_F(SubTypeTest, MatchOnUnionWithGuardStoppedSubtypeHasUnreachableCase)
+{
+  // A capture of I covers the union, so a later case can't run.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+    "class Q[X] is A\n"
+    "  fun f(): Q[W[X]] => Q[W[X]]\n"
+    "  fun o(): U32 => 0\n"
+    "class R is I\n"
+    "  fun f(): I => R\n"
+    "  fun o(): U32 => 1\n"
+    "primitive Use\n"
+    "  fun apply(x: (Q[P1] | R)) =>\n"
+    "    match x\n"
+    "    | let i: I => None\n"
+    "    | let r: R => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "match contains unreachable cases");
+}
+

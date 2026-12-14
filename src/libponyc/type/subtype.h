@@ -26,6 +26,15 @@ bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt);
 bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt);
 
+/**
+ * Appends to list each type that the nominal type lists after `is`, directly
+ * or through another listed type, reified with the nominal type's type
+ * arguments. Each appended type keeps the capability written in its provides
+ * list. A type the same as an entry already in list isn't appended. Does
+ * nothing when type isn't nominal.
+ */
+void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt);
+
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
