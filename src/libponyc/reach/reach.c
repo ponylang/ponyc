@@ -556,10 +556,6 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // still gets a wrapper, but via the forwarding mechanism (genfun_forward),
   // which lands the wrapper in the partial-only slot.
   //
-  // Bare methods (cap TK_AT) are excluded: a bare partial function aborts on
-  // error rather than returning `{T, i1}`, so partiality does not change its
-  // calling convention and must not split its slot.
-  //
   // The marker is collision-free by construction, decided by the FINAL
   // character of the mangle. For a non-internal method the result type's
   // mangle is appended last, and every type mangle ends in a character from
@@ -2473,12 +2469,12 @@ uint32_t reach_vtable_index(reach_type_t* t, const char* name, pass_opt_t* opt)
 
 bool reach_method_is_partial(reach_method_t* m)
 {
-  // Child index 6 of a method's AST is its error/partial token (fixed by the
-  // parser's method REORDER). Requires m->fun != NULL (internal methods have
-  // none); see the reach.h docstring for the bare-method exclusion rationale.
+  // Child 6 of a method's AST is its partial token.
   pony_assert(m->fun != NULL);
   ast_t* can_error = ast_childidx(m->fun->ast, 6);
-  return (m->cap != TK_AT) && (ast_id(can_error) == TK_QUESTION);
+  bool partial = ast_id(can_error) == TK_QUESTION;
+  pony_assert(!partial || (m->cap != TK_AT));
+  return partial;
 }
 
 // Appends to `list` the types that the nominal type `type` lists after `is`,

@@ -728,6 +728,9 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
         (ast_id(opt->check.frame->type) == TK_ACTOR)) {
         ast_error(opt->check.errors, can_error, "an actor constructor must "
           "handle any potential error");
+      } else if(ast_id(ast_child(ast)) == TK_AT) {
+        ast_error(opt->check.errors, can_error, "a bare method must handle "
+          "any potential error");
       } else {
         ast_error(opt->check.errors, can_error, "function signature is not "
           "marked as partial but the function body can raise an error");

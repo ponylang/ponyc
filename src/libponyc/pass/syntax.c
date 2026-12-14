@@ -250,6 +250,12 @@ static bool check_method(pass_opt_t* opt, ast_t* ast, int method_def_index)
   {
     if(!check_permission(opt, def, METHOD_BARE, cap, "bareness", cap))
       r = false;
+
+    if(ast_id(error) == TK_QUESTION)
+    {
+      ast_error(opt->check.errors, error, "a bare method cannot be partial");
+      r = false;
+    }
   } else if(!check_permission(opt, def, METHOD_CAP, cap, "receiver capability",
     cap))
   {
@@ -1149,6 +1155,13 @@ static ast_result_t syntax_barelambdatype(pass_opt_t* opt, ast_t* ast)
     return AST_ERROR;
   }
 
+  if(ast_id(partial) == TK_QUESTION)
+  {
+    ast_error(opt->check.errors, partial, "a bare lambda type cannot be "
+      "partial");
+    return AST_ERROR;
+  }
+
   switch(ast_id(obj_cap))
   {
     case TK_VAL:
@@ -1288,6 +1301,12 @@ static ast_result_t syntax_lambda(pass_opt_t* opt, ast_t* ast)
     {
       ast_error(opt->check.errors, captures, "a bare lambda cannot specify "
         "captures");
+      r = false;
+    }
+
+    if(ast_id(raises) == TK_QUESTION)
+    {
+      ast_error(opt->check.errors, raises, "a bare lambda cannot be partial");
       r = false;
     }
 
