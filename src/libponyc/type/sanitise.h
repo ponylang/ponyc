@@ -51,6 +51,13 @@ void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_
 */
 ast_t* sanitise_type(ast_t* type, pass_opt_t* opt);
 
+/** Puts back the ephemerality of each type parameter reference in `clean`, a
+ * type that sanitise_type made from `from`. sanitise_type clears it so that a
+ * later pass works it out from the parameter's constraint. One that is part
+ * of the type, such as the `^` of a written `A^`, has to be kept.
+ */
+void sanitise_keep_ephemerality(ast_t* clean, ast_t* from);
+
 
 PONY_EXTERN_C_END
 

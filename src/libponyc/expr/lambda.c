@@ -1826,24 +1826,6 @@ static bool write_literal_text_children(pass_opt_t* opt, ast_t* ast,
   return ok;
 }
 
-// sanitise_type clears the ephemerality of each type parameter reference, so
-// that a later pass works it out from the constraint. One written in a
-// literal's text, such as `A^`, is the user's, so it is put back from `from`,
-// the type before sanitising, which has the same shape.
-static void keep_ephemerality(ast_t* clean, ast_t* from)
-{
-  if(ast_id(clean) == TK_TYPEPARAMREF)
-  {
-    ast_t* eph = ast_childidx(clean, 2);
-    ast_replace(&eph, ast_dup(ast_childidx(from, 2)));
-    return;
-  }
-
-  for(ast_t* c = ast_child(clean), *f = ast_child(from);
-    (c != NULL) && (f != NULL); c = ast_sibling(c), f = ast_sibling(f))
-    keep_ephemerality(c, f);
-}
-
 // Gives each node in the subtree at `ast` the source position of `pos`.
 static void set_position(ast_t* ast, ast_t* pos)
 {
@@ -1904,7 +1886,7 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
       }
 
       ast_t* clean = sanitise_type(written, opt);
-      keep_ephemerality(clean, written);
+      sanitise_keep_ephemerality(clean, written);
       ast_free_unattached(written);
       set_position(clean, ast);
       ast_replace(astp, clean);

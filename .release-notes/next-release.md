@@ -5700,8 +5700,6 @@ These programs are still valid:
 - an `iftype` that narrows a type parameter to a struct or a bare type
 - a control-flow expression whose value the program discards
 
-This release doesn't change a control-flow expression whose branches are all bare lambdas.
-
 A control-flow expression whose branches have one struct type with two capabilities, neither a subtype of the other, is rejected too, even when each branch fits the declared type:
 
 ```pony

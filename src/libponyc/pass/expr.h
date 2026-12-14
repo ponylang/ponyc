@@ -33,6 +33,15 @@ bool jumps_away_no_value(pass_opt_t* opt, ast_t* ast, const char* what);
 ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t** out_owner);
 
+// The type that the context of `ast` expects for the value of `ast`. NULL if
+// the context expects none, or if the value of `ast` doesn't go to that
+// context: the value that a call is made on, a condition, a match operand,
+// and a case pattern or guard. find_antecedent_type returns the type around
+// each of those. The caller frees *out_owner as for
+// find_antecedent_type.
+ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
+  ast_t** out_owner);
+
 ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options);
 
 ast_result_t pass_expr(ast_t** astp, pass_opt_t* options);

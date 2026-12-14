@@ -1419,6 +1419,16 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   // Fetch the interface type parameters after we replace the ast, so that if
   // we are an interface type parameter, we get ourselves as the constraint.
   collect_type_params(ast, &interface_t_params, NULL, opt);
+
+  // A lambda type that the compiler builds from the types of expressions
+  // holds type parameter references that already point at the enclosing type
+  // parameters. Point those references at the interface's own parameters.
+  if(ast_id(interface_t_params) == TK_TYPEPARAMS)
+  {
+    remap_collected_typeparams(params, interface_t_params);
+    remap_collected_typeparams(ret_type, interface_t_params);
+  }
+
   own_collected_typeparams(interface_t_params);
 
   if(drop_count > 0)

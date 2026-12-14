@@ -34,6 +34,34 @@
   "and a struct can't be a member of a union type"
 #define VALUE_BARE_IN_UNION \
   "and a bare type can't be a member of a union type"
+#define BARE_LAMBDAS_DIFFER \
+  "the branches of this expression have different bare lambda types"
+
+// One error with the text `err`, and one info line under it for each text in
+// `infos`, which ends with NULL.
+#define TEST_ERROR_WITH_INFOS(src, err, ...) \
+  { const char* errs[] = {err, NULL}; \
+    const char* infos[] = {__VA_ARGS__}; \
+    const char** frames[] = {infos, NULL}; \
+    DO(test_expected_error_frames(src, "ir", errs, frames)); }
+
+#define EXPECTED_TYPE_INFO(type) \
+  "the branches don't all fit " type ", the type that the expression's value"
+
+#define IFTYPE_INFO "names the type parameter of the iftype's condition"
+
+// A bare lambda with the signature @{(Bool): U32}.
+#define LB "@{(b: Bool): U32 => 0}"
+
+// Bare lambdas with the signature @{(U32): U32}.
+#define L1 "@{(x: U32): U32 => x}"
+#define L2 "@{(y: U32): U32 => y}"
+#define L3 "@{(z: U32): U32 => z}"
+
+#define MAIN_CALLS_F \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    P.f(true)\n"
 
 
 class UnionMemberTest : public PassTest
@@ -558,8 +586,8 @@ TEST_F(UnionMemberTest, UsedIftypeValue)
 
 TEST_F(UnionMemberTest, UsedValueOfStructAndBareType)
 {
-  // A union of a struct and a bare type is rejected, not accepted as a union
-  // of bare types alone.
+  // A struct and a bare lambda don't combine. The value is reported for its
+  // struct member.
   const char* src =
     "struct S\n"
     "primitive P\n"
@@ -659,17 +687,1012 @@ TEST_F(UnionMemberTest, DiscardedControlFlowValueIsValid)
 }
 
 
-TEST_F(UnionMemberTest, ControlFlowValueOfBareTypesIsValid)
+TEST_F(UnionMemberTest, BareLambdaBranchesWithDeclaredType)
 {
-  // A union of bare types alone is accepted until control flow combines bare
-  // lambdas into a bare lambda type (#7219).
   const char* src =
     "primitive P\n"
     "  fun f(c: Bool): U32 =>\n"
     "    let g: @{(U32): U32} =\n"
     "      if c then @{(x: U32): U32 => x} else @{(y: U32): U32 => y} end\n"
     "    g(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesCalledDirectly)
+{
+  // The call is to the method of the value's bare lambda type.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    (if c then @{(x: U32): U32 => x} else @{(y: U32): U32 => y} end)(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesCombineIntoBareLambdaType)
+{
+  // The local has no declared type, so its type is the value's type.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let g = if c then @{(x: U32): U32 => x} else @{(y: U32): U32 => y} "
+    "end\n"
+    "    let h: @{(U32): U32} = g\n"
+    "    h(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesOfEachControlFlowExpression)
+{
+  // The local has no declared type, so its type is the value's type.
+  const char* exprs[] = {
+    "if c then " L1 " else " L2 " end",
+    "ifdef linux then " L1 " else " L2 " end",
+    "match c | true => " L1 " else " L2 " end",
+    "match c | true => " L1 " | false => " L2 " end",
+    "while c do " L1 " else " L2 " end",
+    "repeat " L1 " until c else " L2 " end",
+    "for i in [as U8: 1].values() do " L1 " else " L2 " end",
+    "try if c then error end; " L1 " else " L2 " end",
+    "try if c then error end; " L1 " else " L2 " then None end",
+    "while c do if d then break " L3 " end; " L1 " else " L2 " end",
+    "iftype A <: U8 then " L1 " else " L2 " end",
+    "if c then " L1 " elseif d then " L2 " else " L3 " end",
+    "if c then (match d | true => " L1 " else " L2 " end) else " L3 " end",
+    "recover if c then " L1 " else " L2 " end end",
+    NULL
+  };
+
+  for(size_t i = 0; exprs[i] != NULL; i++)
+  {
+    SCOPED_TRACE(exprs[i]);
+    char src[1024];
+    snprintf(src, sizeof(src),
+      "primitive P\n"
+      "  fun f[A: Any val](c: Bool, d: Bool): U32 =>\n"
+      "    let g = %s\n"
+      "    g(5)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[U8](true, false)\n",
+      exprs[i]);
+
+    DO(test_compile(src, "ir"));
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesHeldInLocals)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let a = " L1 "\n"
+    "    let b = " L2 "\n"
+    "    let g = if c then a else b end\n"
+    "    g(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithBareLambdaTypeBranch)
+{
+  // A bare lambda type is a supertype of the bare lambdas with its signature.
+  // The branch with that type is tried in each position.
+  const char* exprs[] = {
+    "if c then t elseif d then " L1 " else " L2 " end",
+    "if c then " L1 " elseif d then t else " L2 " end",
+    "if c then " L1 " elseif d then " L2 " else t end",
+    "if c then t else u end",
+    "if c then " L1 " elseif d then u else t end",
+    NULL
+  };
+
+  for(size_t i = 0; exprs[i] != NULL; i++)
+  {
+    SCOPED_TRACE(exprs[i]);
+    char src[1024];
+    snprintf(src, sizeof(src),
+      "type T is @{(U32): U32}\n"
+      "primitive P\n"
+      "  fun f(c: Bool, d: Bool, t: @{(U32): U32}, u: T): U32 =>\n"
+      "    let g = %s\n"
+      "    g(5)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let t = " L1 "\n"
+      "    P.f(true, false, t, t)\n",
+      exprs[i]);
+
+    DO(test_compile(src, "ir"));
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithEquivalentSignatures)
+{
+  // U is U32, so the signatures are the same.
+  const char* src =
+    "type U is U32\n"
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let g = if c then @{(x: U): U32 => x} else @{(y: U32): U => y} end\n"
+    "    g(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithTypeParametersInSignature)
+{
+  // The combined type takes the type parameters of the class and the method
+  // that the signature names, also when the control-flow expression is inside
+  // a lambda.
+  const char* src =
+    "class C[B: Any val]\n"
+    "  fun f[A: Any val](c: Bool, a: Array[A] val, b: B): USize =>\n"
+    "    let g = if c then\n"
+    "      @{(a: Array[A] val, b: B): USize => 0}\n"
+    "    else\n"
+    "      @{(a: Array[A] val, b: B): USize => 1}\n"
+    "    end\n"
+    "    let h = {(x: Array[A] val): USize =>\n"
+    "      (if c then\n"
+    "        @{(a: Array[A] val): USize => 0}\n"
+    "      else\n"
+    "        @{(a: Array[A] val): USize => 1}\n"
+    "      end)(x) }\n"
+    "    g(a, b)\n"
+    "    h(a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[U8].f[U16](true, [1], 1)\n"
+    "    C[String].f[Bool](false, [true], \"\")\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithNarrowedTypeParameterInSignature)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](c: Bool, a: A): USize =>\n"
+    "    iftype A <: U32 then\n"
+    "      let g = if c then @{(a: A): USize => 1} else "
+    "@{(a: A): USize => 0} end\n"
+    "      g(a)\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](true, 1)\n"
+    "    P.f[String](true, \"\")\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesInTraitDefaultMethod)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f(c: Bool, a: A): A =>\n"
+    "    let g = if c then @{(x: A): A => x} else @{(y: A): A => y} end\n"
+    "    g(a)\n"
+    "class C is T[U32]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f(true, 1)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesInDefaultArgument)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](c: Bool, a: A,\n"
+    "    g: @{(A): A} = ifdef linux then @{(x: A): A => x} else "
+    "@{(y: A): A => y} end): A\n"
+    "  =>\n"
+    "    g(a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](true, 1)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithBareLambdaTypeInSignature)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](c: Bool, a: A): A =>\n"
+    "    let g = if c then\n"
+    "      @{(h: @{(A): A}, x: A): A => h(x)}\n"
+    "    else\n"
+    "      @{(h: @{(A): A}, y: A): A => y}\n"
+    "    end\n"
+    "    g(@{(z: A): A => z}, a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](true, 1)\n"
+    "    P.f[Bool](true, true)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesFromPartialApplication)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @g(x: U32): U32 => x\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let h = if c then this~g() else " L1 " end\n"
+    "    h(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesCapturedByLambda)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let a = " L1 "\n"
+    "    let b = " L2 "\n"
+    "    {(): U32 =>\n"
+    "      let g = if c then a else b end\n"
+    "      g(5) }()\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesValueInExpressions)
+{
+  // The combined value as a tuple element, and as an operand of `is` and
+  // `digestof`.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let a = " L1 "\n"
+    "    let t = (if c then a else " L2 " end, c)\n"
+    "    let same = a is (if c then a else " L2 " end)\n"
+    "    let v = if c then a else " L2 " end\n"
+    "    let d = digestof v\n"
+    "    t._1(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithNamedMethod)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let g = if c then @{foo(x: U32): U32 => x} else "
+    "@{foo(y: U32): U32 => y} end\n"
+    "    g.foo(5)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+// A used control-flow value whose branches have different bare lambda types.
+#define BARE_LAMBDAS_DIFFER_TEST(name, expr) \
+  TEST_F(UnionMemberTest, BareLambdaBranchesWith##name) \
+  { \
+    const char* src = \
+      "primitive P\n" \
+      "  fun f(c: Bool, d: Bool, t: @{(U32): U32}, u: @{(Bool): U32}) =>\n" \
+      "    let g = " expr "\n" \
+      MAIN; \
+    \
+    TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER); \
+  }
+
+BARE_LAMBDAS_DIFFER_TEST(DifferentParameterType,
+  "if c then " L1 " else @{(x: Bool): U32 => 0} end")
+
+BARE_LAMBDAS_DIFFER_TEST(DifferentResultType,
+  "if c then " L1 " else @{(x: U32): None => None} end")
+
+BARE_LAMBDAS_DIFFER_TEST(DifferentParameterCount,
+  "if c then " L1 " else @{(x: U32, y: U32): U32 => x} end")
+
+// The same signature under another method name.
+BARE_LAMBDAS_DIFFER_TEST(DifferentMethodName,
+  "if c then " L1 " else @{foo(x: U32): U32 => x} end")
+
+// The first two branches have one signature, and the third differs.
+BARE_LAMBDAS_DIFFER_TEST(OneDifferentSignatureOfThree,
+  "match (c, d) | (true, true) => " L1 " | (true, false) => " L2
+  " else @{(x: Bool): U32 => 0} end")
+
+// The inner value's branches combine, and the outer branch differs.
+BARE_LAMBDAS_DIFFER_TEST(DifferentSignatureAfterNestedCombine,
+  "if c then (if d then " L1 " else " L2 " end) else "
+  "@{(x: Bool): U32 => 0} end")
+
+// Both branches have bare lambda types, and neither is a bare lambda.
+BARE_LAMBDAS_DIFFER_TEST(DifferentBareLambdaTypes,
+  "if c then t else u end")
+
+// A branch with a bare lambda type of another signature, in each position.
+BARE_LAMBDAS_DIFFER_TEST(BareLambdaTypeOfAnotherSignatureLast,
+  "if c then " L1 " else u end")
+
+BARE_LAMBDAS_DIFFER_TEST(BareLambdaTypeOfAnotherSignatureFirst,
+  "if c then u else " L1 " end")
+
+BARE_LAMBDAS_DIFFER_TEST(DifferentPartiality,
+  "if c then " L1 " else @{(x: U32): U32 ? => error} end")
+
+// Each of these signatures is a subtype of the other branch's as an ordinary
+// method. A bare lambda is called through a C function pointer, so the
+// signatures have to be the same.
+BARE_LAMBDAS_DIFFER_TEST(WiderParameterType,
+  "if c then " L1 " else @{(x: (U32 | None)): U32 => 0} end")
+
+BARE_LAMBDAS_DIFFER_TEST(WiderParameterTypeFirst,
+  "if c then @{(x: (U32 | None)): U32 => 0} else " L1 " end")
+
+BARE_LAMBDAS_DIFFER_TEST(NarrowerResultType,
+  "if c then @{(x: U32): (U32 | None) => x} else " L1 " end")
+
+BARE_LAMBDAS_DIFFER_TEST(NarrowerResultTypeFirst,
+  "if c then " L1 " else @{(x: U32): (U32 | None) => x} end")
+
+// U32 and (U32 & Any val) are subtypes of each other. The first is a machine
+// word and the second is a pointer to an object.
+BARE_LAMBDAS_DIFFER_TEST(ResultTypeOfAnotherRepresentation,
+  "if c then @{(x: U32): (U32 & Any val) => x} else " L1 " end")
+
+BARE_LAMBDAS_DIFFER_TEST(ParameterTypeOfAnotherRepresentation,
+  "if c then @{(x: (U32 & Any val)): U32 => 0} else " L1 " end")
+
+BARE_LAMBDAS_DIFFER_TEST(TupleElementOfAnotherRepresentation,
+  "if c then @{(x: (U32, (U32 & Any val))): U32 => 0} else "
+  "@{(x: (U32, U32)): U32 => 0} end")
+
+// The first array holds machine words and the second holds pointers.
+BARE_LAMBDAS_DIFFER_TEST(TypeArgumentOfAnotherRepresentation,
+  "if c then @{(x: Array[U32]): U32 => 0} else "
+  "@{(x: Array[(U32 & Any val)]): U32 => 0} end")
+
+BARE_LAMBDAS_DIFFER_TEST(DifferentParameterCapability,
+  "if c then @{(x: P ref): U32 => 0} else @{(x: P box): U32 => 0} end")
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesOfEachForm)
+{
+  const char* exprs[] = {
+    "ifdef linux then " L1 " else " LB " end",
+    "match c | true => " L1 " else " LB " end",
+    "while c do " L1 " else " LB " end",
+    "while c do if d then break " LB " end; " L1 " else " L2 " end",
+    "repeat " L1 " until c else " LB " end",
+    "for i in [as U8: 1].values() do " L1 " else " LB " end",
+    "try if c then error end; " L1 " else " LB " end",
+    "try if c then error end; " L1 " else " LB " then None end",
+    "if c then " L1 " elseif d then " L2 " else " LB " end",
+    "match c | true => " L1 " | false => " LB " end",
+    "recover if c then " L1 " else " LB " end end",
+    NULL
+  };
+
+  for(size_t i = 0; exprs[i] != NULL; i++)
+  {
+    SCOPED_TRACE(exprs[i]);
+    // The expected error count is the total for the fixture, so each
+    // iteration starts a new one.
+    TearDown();
+    SetUp();
+    char src[1024];
+    snprintf(src, sizeof(src),
+      "primitive P\n"
+      "  fun f(c: Bool, d: Bool) =>\n"
+      "    let g = %s\n"
+      MAIN,
+      exprs[i]);
+
+    const char* errs[] = {BARE_LAMBDAS_DIFFER, NULL};
+    DO(test_expected_errors(src, "ir", errs));
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredType)
+{
+  // The branches have different signatures, and each one fits the declared
+  // type, so the value has the declared type.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let g: @{(C ref): U32} =\n"
+    "      if c then @{(x: C ref): U32 => 0} else @{(x: C box): U32 => 0} end\n"
+    "    g(C)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredResultType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): @{(P ref): U32} =>\n"
+    "    if c then @{(x: P ref): U32 => 0} else @{(x: P box): U32 => 0} end\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatFitParameterType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun g(h: @{(P ref): U32}) => None\n"
+    "  fun f(c: Bool) =>\n"
+    "    g(if c then @{(x: P ref): U32 => 0} else @{(x: P box): U32 => 0} "
+    "end)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatDontFitDeclaredType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g: @{(U32): U32} = if c then " L1 " else " LB " end\n"
     MAIN;
+
+  TEST_ERROR_WITH_INFOS(src, BARE_LAMBDAS_DIFFER,
+    EXPECTED_TYPE_INFO("@{(U32): U32} val"), NULL);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesDontTakeTheTypeAroundACall)
+{
+  // Pointer[None] is the type that the call's result goes to, not the type
+  // that the called value goes to. Each branch fits Pointer[None].
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g: Pointer[None] = (if c then " L1 " else " LB " end)(5)\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+}
+
+
+// Each of these values doesn't go to the Pointer[None] that the enclosing
+// expression's value goes to, so it has no expected type. Each branch fits
+// Pointer[None].
+#define NO_EXPECTED_TYPE_TEST(name, expr) \
+  TEST_F(UnionMemberTest, BareLambdaBranchesDontTakeTheTypeAround##name) \
+  { \
+    const char* src = \
+      "primitive P\n" \
+      "  fun f(c: Bool, d: Bool, p: Pointer[None]) =>\n" \
+      "    let g: Pointer[None] = " expr "\n" \
+      MAIN; \
+    TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER); \
+  }
+
+NO_EXPECTED_TYPE_TEST(ACallOnAnEnclosingExpression,
+  "(if c then (if d then " L1 " else " LB " end) else " L1 " end)(5)")
+
+TEST_F(UnionMemberTest,
+  BareLambdaBranchesDontTakeTheTypeAroundACallOnALoopItBreaksFrom)
+{
+  // The call's result is a Pointer[None], so the call has no error of its
+  // own.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool, p: Pointer[None]) =>\n"
+    "    let t = @{(x: U32): Pointer[None] => Pointer[None]}\n"
+    "    let g: Pointer[None] = (while c do break (if d then " L1 " else " LB
+    " end) else t end)(5)\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+}
+
+
+NO_EXPECTED_TYPE_TEST(AMatchItIsTheOperandOf,
+  "match (if c then " L1 " else " LB " end) | let q: Pointer[None] => q "
+  "else p end")
+
+NO_EXPECTED_TYPE_TEST(AMatchItIsAPatternOf,
+  "match p | (if c then " L1 " else " LB " end) => p else p end")
+
+NO_EXPECTED_TYPE_TEST(AnIfItIsTheConditionOf,
+  "if (if c then " L1 " else " LB " end) then p else p end")
+
+NO_EXPECTED_TYPE_TEST(AWhileItIsTheConditionOf,
+  "while (if c then " L1 " else " LB " end) do p else p end")
+
+NO_EXPECTED_TYPE_TEST(ARepeatItIsTheConditionOf,
+  "repeat p until (if c then " L1 " else " LB " end) else p end")
+
+NO_EXPECTED_TYPE_TEST(AMatchItIsAGuardOf,
+  "match p | let q: Pointer[None] if (if c then " L1 " else " LB " end) "
+  "=> q else p end")
+
+
+TEST_F(UnionMemberTest, BreakValueThatFailsToCombineIsOneError)
+{
+  // The loop doesn't report the break value's error type as a member of its
+  // own type.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    let t = " L1 "\n"
+    "    let g = while c do break (if d then " L1 " else " LB " end) "
+    "else t end\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithPrivateMethodThatDontFit)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g: @{(U32): U32} = if c then @{_m(x: U32): U32 => x} else "
+    "@{_m(y: U32): U32 => y} end\n"
+    MAIN;
+
+  TEST_ERROR_WITH_INFOS(src, "bare lambdas with a private method",
+    EXPECTED_TYPE_INFO("@{(U32): U32} val"), NULL);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithStructuralTypesInSignature)
+{
+  // A union, a tuple and a viewpoint type in the one signature of the
+  // branches.
+  const char* src =
+    "class C[A: Any #read]\n"
+    "  fun f(c: Bool, a: box->A): (U32 | None) =>\n"
+    "    let g = if c then\n"
+    "      @{(x: (U32 | None), y: (U32, (Bool | None)), z: box->A)\n"
+    "        : (U32 | None) => x}\n"
+    "    else\n"
+    "      @{(x: (None | U32), y: (U32, (None | Bool)), z: box->A)\n"
+    "        : (None | U32) => None}\n"
+    "    end\n"
+    "    g(None, (1, true), a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[U32].f(true, 1)\n"
+    "    C[C[U32] ref].f(true, C[U32])\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest,
+  BareLambdaBranchesWithViewpointTypeOfAnotherRepresentation)
+{
+  // box->A and box->(A & Any box) are subtypes of each other.
+  const char* src =
+    "class C[A: Any #read]\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = if c then @{(x: box->A): U32 => 0} else "
+    "@{(y: box->(A & Any box)): U32 => 0} end\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesDifferMessageListsTheTypes)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = if c then " L1 " else " LB " end\n"
+    MAIN;
+
+  // No context expects a type, so the error has no info line.
+  TEST_ERROR_WITH_INFOS(src,
+    BARE_LAMBDAS_DIFFER ", (@{(U32): U32} val^ | @{(Bool): U32} val^), so",
+    NULL);
+}
+
+
+// The context of each of these values expects the type @{(C ref): U32}. The
+// branches have different signatures, and each one fits that type.
+#define FIT_VALUE \
+  "(if c then @{(x: C ref): U32 => 0} else @{(x: C box): U32 => 0} end)"
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
+{
+  const char* bodies[] = {
+    "var g: @{(C ref): U32} = _g; g = " FIT_VALUE,
+    "_g = " FIT_VALUE,
+    "take(where h = " FIT_VALUE ")",
+    "let t: (Bool, @{(C ref): U32}) = (c, " FIT_VALUE ")",
+    "let g: @{(C ref): U32} = recover " FIT_VALUE " end",
+    "let g: @{(C ref): U32} = if c then " FIT_VALUE " else _g end",
+    "result(c)",
+    "early(c)",
+    "loop(c)",
+    "default()",
+    "let k = {(): @{(C ref): U32} => " FIT_VALUE "}",
+    NULL
+  };
+
+  // Each program holds all four helper methods. A body that only calls one
+  // makes code generation reach it.
+  for(size_t i = 0; bodies[i] != NULL; i++)
+  {
+    SCOPED_TRACE(bodies[i]);
+    char src[2048];
+    snprintf(src, sizeof(src),
+      "class C\n"
+      "class D\n"
+      "  var _g: @{(C ref): U32} = @{(x: C ref): U32 => 0}\n"
+      "  fun ref take(h: @{(C ref): U32}) => None\n"
+      "  fun ref result(c: Bool): @{(C ref): U32} => " FIT_VALUE "\n"
+      "  fun ref early(c: Bool): @{(C ref): U32} =>\n"
+      "    if c then return " FIT_VALUE " end\n"
+      "    _g\n"
+      "  fun ref loop(c: Bool): @{(C ref): U32} =>\n"
+      "    while c do break " FIT_VALUE " else _g end\n"
+      "  fun ref default(\n"
+      "    h: @{(C ref): U32} = ifdef linux then @{(x: C ref): U32 => 0} "
+      "else @{(x: C box): U32 => 0} end)\n"
+      "  =>\n"
+      "    None\n"
+      "  fun ref f(c: Bool) =>\n"
+      "    %s\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    D.f(true)\n",
+      bodies[i]);
+
+    TEST_COMPILE(src);
+  }
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesAssignedToDontCare)
+{
+  // `_` expects no type, so branches with different signatures have no type
+  // to take.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    _ = if c then " L1 " else " LB " end\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesAssignedToDontCareInTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    (_, let b: Bool) = (if c then " L1 " else " LB " end, c)\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithOneSignatureAssignedToDontCare)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    _ = if c then " L1 " else " L2 " end\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatFitAnIsoDeclaredType)
+{
+  // The value has the ephemeral form of the declared type.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let p: Pointer[None] iso = if c then " L1 " else " LB " end\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithNoParameters)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let g = if c then @{(): U32 => 1} else @{(): U32 => 2} end\n"
+    "    let h: @{(): U32} = g\n"
+    "    h()\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithOneSignatureAsFFIArgument)
+{
+  const char* src =
+    "use @register[None](cb: Pointer[None] tag)\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    @register(if c then " L1 " else " L2 " end)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesAsFFIArgument)
+{
+  // An FFI parameter doesn't give its argument an expected type.
+  const char* src =
+    "use @register[None](cb: Pointer[None] tag)\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    @register(if c then " L1 " else " LB " end)\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
+}
+
+
+TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatDontFitDeclaredType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    let g: @{(A): U32} = iftype A <: U32 then\n"
+    "      @{(x: A): U32 => x}\n"
+    "    else\n"
+    "      @{(x: Bool): U32 => 7}\n"
+    "    end\n"
+    MAIN;
+
+  TEST_ERROR_WITH_INFOS(src, BARE_LAMBDAS_DIFFER, IFTYPE_INFO,
+    EXPECTED_TYPE_INFO("@{(A): U32}[A val] val"), NULL);
+}
+
+
+TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatFitDeclaredResultType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](): @{(A): U32} =>\n"
+    "    iftype A <: U32 then\n"
+    "      @{(x: A): U32 => x}\n"
+    "    else\n"
+    "      @{(x: A): U32 => 7}\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32]()\n"
+    "    P.f[Bool]()\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesAsPointer)
+{
+  // Each branch fits Pointer[None], the declared type.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let p: Pointer[None] = if c then " L1 " else " LB " end\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatFitDeclaredType)
+{
+  // The then branch's bare lambda takes the narrowed A, so the branches have
+  // different signatures. Each branch fits the declared type where it is
+  // written.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U32 =>\n"
+    "    let g: @{(A): U32} = iftype A <: U32 then\n"
+    "      @{(x: A): U32 => x}\n"
+    "    else\n"
+    "      @{(x: A): U32 => 7}\n"
+    "    end\n"
+    "    g(a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](1)\n"
+    "    P.f[Bool](true)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithPartialSignature)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    let g = if c then @{(x: U32): U32 ? => error} else "
+    "@{(y: U32): U32 ? => error} end\n"
+    "    try g(5)? else 0 end\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithEphemeralTypeParameter)
+{
+  // The combined type keeps the ^ and the ! of a type parameter in the
+  // signature.
+  const char* src =
+    "class C[A: Any #send]\n"
+    "  fun f(c: Bool, a: A): A^ =>\n"
+    "    let g = if c then @{(x: A): A^ => consume x} else "
+    "@{(y: A): A^ => consume y} end\n"
+    "    let h: @{(A): A^} = g\n"
+    "    h(consume a)\n"
+    "  fun k(c: Bool, a: A!): A! =>\n"
+    "    let g = if c then @{(x: A!): A! => x} else @{(y: A!): A! => y} end\n"
+    "    let h: @{(A!): A!} = g\n"
+    "    h(a)\n"
+    "  fun m(c: Bool, a: Array[A!]): Array[A!] =>\n"
+    "    let g = if c then @{(x: Array[A!]): Array[A!] => x} else "
+    "@{(y: Array[A!]): Array[A!] => y} end\n"
+    "    g(a)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C[U32] box = C[U32]\n"
+    "    c.f(true, 1)\n"
+    "    c.k(true, 1)\n"
+    "    c.m(true, Array[U32])\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithPrivateMethod)
+{
+  // No bare lambda type has a private method, so the value has no type of its
+  // own.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = if c then @{_m(x: U32): U32 => x} else "
+    "@{_m(y: U32): U32 => y} end\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, "bare lambdas with a private method");
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithPrivateMethodAsPointer)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let p: Pointer[None] = if c then @{_m(x: U32): U32 => x} else "
+    "@{_m(y: U32): U32 => y} end\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatLeaveIftypeWithDifferentTypes)
+{
+  // The then branch's bare lambda takes the narrowed A, and the else branch's
+  // takes any A, so the signatures differ.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](c: Bool) =>\n"
+    "    let g = iftype A <: U32 then\n"
+    "      @{(a: A): USize => 0}\n"
+    "    else\n"
+    "      @{(a: A): USize => 1}\n"
+    "    end\n"
+    MAIN;
+
+  TEST_ERROR_WITH_INFOS(src, BARE_LAMBDAS_DIFFER, IFTYPE_INFO, NULL);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithAnotherKindOfType)
+{
+  // The bare lambdas don't combine first: the union names each branch.
+  const char* src =
+    "primitive P\n"
+    "  fun f(n: U8) =>\n"
+    "    let g = match n | 0 => " L1 " | 1 => " L2 " else None end\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, VALUE_BARE_IN_UNION);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithLiteralBranch)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    let g: U32 = if c then " L1 " elseif d then " L2 " else 1 end\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, VALUE_BARE_IN_UNION);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesWithLiteralBranchOfNoType)
+{
+  // Nothing gives the literal a type. The bare lambdas are reported, as they
+  // are when the literal has a type.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    let g = if c then " L1 " elseif d then " L2 " else 1 end\n"
+    MAIN;
+
+  TEST_ERRORS_1(src, VALUE_BARE_IN_UNION);
+}
+
+
+TEST_F(UnionMemberTest, DiscardedBareLambdaBranchesWithDifferentSignatures)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    if c then " L1 " else @{(x: Bool): U32 => 0} end\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(true)\n";
 
   TEST_COMPILE(src);
 }
