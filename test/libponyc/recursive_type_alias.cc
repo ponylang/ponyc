@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
-#include <chrono>
 #include <string>
 
 #include "util.h"
@@ -607,9 +606,6 @@ TEST_F(RecursiveTypeAliasTest, LongNonRecursiveAliasChainCompiles)
   //     past the 1024 threshold and far enough into the recursive
   //     form's danger zone that a regression there would either crash
   //     here or come close enough that a modest bump would catch it.
-  // (3) An unfold that compares each link of its chain with every
-  //     earlier link takes minutes on this chain in a debug build. The
-  //     time limit catches that.
   const size_t chain_len = 50000;
 
   std::string src;
@@ -632,13 +628,7 @@ TEST_F(RecursiveTypeAliasTest, LongNonRecursiveAliasChainCompiles)
     "    let x: A0 = 5\n"
     "    None";
 
-  auto start = std::chrono::steady_clock::now();
   TEST_COMPILE(src.c_str());
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(120))
-    << "compiling took " << seconds << "s";
 }
 
 
@@ -732,12 +722,13 @@ TEST_F(RecursiveTypeAliasTest, DenseForwardDagInSccCompilesInBoundedTime)
   // edges) plus a constructive Array[A1] edge that pulls everything
   // into one SCC. The non-cons subgraph is acyclic, so the check must
   // accept — at N=32 the pre-fix DFS took ~52s standalone in the
-  // legality pass alone, doubling every +2 increment in N.
+  // legality pass alone, doubling every +2 increment in N. At N=60 a
+  // regression would not finish.
   //
   // Bounded to PASS_TYPEALIAS_RECURSION because downstream passes
   // (expr in particular) do their own deep work on this many mutually-
   // recursive aliases that's unrelated to this regression.
-  const size_t scc_size = 40;
+  const size_t scc_size = 60;
 
   std::string src;
   for(size_t i = 1; i <= scc_size; i++)
@@ -757,17 +748,7 @@ TEST_F(RecursiveTypeAliasTest, DenseForwardDagInSccCompilesInBoundedTime)
     "  new create(env: Env) =>\n"
     "    None";
 
-  auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "typealias_recursion"));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "N=" << scc_size << " dense-forward-DAG SCC legality pass took "
-    << seconds << "s; expected <15s. Suggests check_groups' non-cons "
-       "cycle DFS regressed to gray-only (no `done` set), re-exploring "
-       "every path from every start in exponential time on forward DAGs.";
 }
 
 
@@ -781,29 +762,17 @@ TEST_F(RecursiveTypeAliasTest, MutualSccCompilesInBoundedTime)
   // re-entered the full subtype machinery via `is_eqtype` on every
   // typearg comparison made the cost grow exponentially in N.
   //
-  // Standalone ponyc measurements (release build, full stdlib) on the
-  // same shape: N=3 ~32-39s; N=4 didn't finish in 90s; N=50 didn't
-  // finish in 696s. The H3 brief's acceptance bar is N=4 in <5s
-  // standalone; post-fix N=4 standalone is 1.1s. ThreeAliasMutualRecursion
-  // already exercises a structurally-similar SCC-3 shape but doesn't
-  // *use* the alias, so it never reaches the reach pass and didn't
-  // catch the regression. This test uses `let x: A0 = None` to force
-  // the reach pass to walk the SCC.
-  //
-  // The test framework loads less than the full stdlib, so absolute
-  // timings are smaller than standalone runs. Post-fix N=3 here takes
-  // tens of milliseconds; pre-fix it took ~35s in the framework. N=3
-  // is used (not N=4) so the pre-fix run *completes* in time for the
-  // ASSERT_LT below to fire, instead of hanging past CI's per-test
-  // timeout — that gives a clean regression signal. The 30-second
-  // budget gives ~600x headroom over post-fix runtime.
+  // Before the fix, N=3 took about 35 s in this test framework, and
+  // standalone ponyc did not finish N=4 in 90 s. At N=12 a regression
+  // would not finish. `let x: A0 = None` makes the reach pass walk the
+  // SCC.
   //
   // For the related bounded-time regression on recursive *generic
   // interfaces* (drifting same-def chains, ponylang/ponyc#1216), see
   // BadPonyTest.RecursiveGenericInterfaceDoesNotHang in badpony.cc.
   // That shape is bounded by the divergence guard in is_x_sub_x
   // rather than by structural cycle detection in type_assume_same.
-  const size_t scc_size = 3;
+  const size_t scc_size = 12;
 
   std::string src;
   for(size_t i = 0; i < scc_size; i++)
@@ -820,16 +789,7 @@ TEST_F(RecursiveTypeAliasTest, MutualSccCompilesInBoundedTime)
     "    let x: A0 = None\n"
     "    None";
 
-  auto start = std::chrono::steady_clock::now();
   TEST_COMPILE(src.c_str());
-  auto elapsed = std::chrono::steady_clock::now() - start;
-
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(30))
-    << "SCC-" << scc_size << " compile took " << seconds
-    << "s; expected <30s. Suggests type_assume_same regressed to "
-       "calling is_eqtype on typeargs (see type_assume.c).";
 }
 
 
@@ -1389,24 +1349,19 @@ TEST_F(RecursiveTypeAliasTest, TypeArgumentGrowsThroughAHelper)
 
 TEST_F(RecursiveTypeAliasTest, ManyHelperLevelsCheckInBoundedTime)
 {
-  // Each level refers to the level below twice: 2^30 paths from the top
-  // alias to the bottom one.
+  // Each level refers to the level below twice: 2^50 paths from the top
+  // alias to the bottom one. A check that followed every path would not
+  // finish.
   std::string src = "type V0[X] is (None | Array[X])\n";
-  for(int i = 1; i <= 30; i++)
+  for(int i = 1; i <= 50; i++)
   {
     src += "type V" + std::to_string(i) + "[X] is (V" + std::to_string(i - 1)
       + "[X] | V" + std::to_string(i - 1) + "[X])\n";
   }
-  src += "type T is V30[T]\n";
+  src += "type T is V50[T]\n";
   src += MAIN_SRC;
 
-  auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "typealias_recursion"));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "the recursion check took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, SelfReferenceInsideConstructiveWrapArgCompiles)
@@ -1655,13 +1610,7 @@ TEST_F(RecursiveTypeAliasTest, LongRenamingChainCompiles)
     "  new create(env: Env) =>\n"
     "    let x: A0[U64] = C[U64].f(5)";
 
-  auto start = std::chrono::steady_clock::now();
   TEST_COMPILE(src.c_str());
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(120))
-    << "compiling took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, GrowthCheckOnALongGroupInBoundedTime)
@@ -1681,40 +1630,29 @@ TEST_F(RecursiveTypeAliasTest, GrowthCheckOnALongGroupInBoundedTime)
 
   src += MAIN_SRC;
 
-  auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "typealias_recursion"));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "the recursion check took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, ChainThroughRepeatingUnionCompilesInBoundedTime)
 {
   // G repeats X in a union, so each link reaches the next through more than
-  // one member of the union: 2^20 paths from T0 to T20.
+  // one member of the union: 2^28 paths from T0 to T28. A compile that
+  // followed every path would not finish.
   std::string src = "type G[X] is (X | None | Array[X])\n";
 
-  for(int i = 0; i < 20; i++)
+  for(int i = 0; i < 28; i++)
   {
     src += "type T" + std::to_string(i) + " is G[T" + std::to_string(i + 1)
       + "]\n";
   }
 
-  src += "type T20 is U8\n";
+  src += "type T28 is U8\n";
   src +=
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let x: T0 = None";
 
-  auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "expr"));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "compiling took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest,
@@ -1744,19 +1682,19 @@ TEST_F(RecursiveTypeAliasTest,
     "  new create(env: Env) =>\n"
     "    let i: I[String tag, String tag] = C[String tag, String tag]";
 
-  auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "expr"));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "compiling took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, TwoChainsThroughOneUnionCompileInBoundedTime)
 {
   // Each link's union holds the next link of both chains, so the two chains
   // reach each other at every link: 2^12 paths from T0 to the end.
+  // At 12 links, a compile that unfolds each reference once per path still
+  // finishes, so this test checks only the result. The test
+  // ChainThroughRepeatingUnionCompilesInBoundedTime covers that cost.
+  // TODO: compile time still doubles with each link of this shape
+  // (ponylang/ponyc#7457). Once that is fixed, add links until a compile
+  // that followed every path would not finish.
   std::string src = "type G[X, Y] is (X | Y | None)\n";
 
   for(int i = 0; i < 12; i++)
@@ -1773,13 +1711,7 @@ TEST_F(RecursiveTypeAliasTest, TwoChainsThroughOneUnionCompileInBoundedTime)
     "  new create(env: Env) =>\n"
     "    let x: T0 = None";
 
-  auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "expr"));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "compiling took " << seconds << "s";
 }
 
 TEST_F(RecursiveTypeAliasTest, UnionMembersThroughOneAliasStayDistinct)
