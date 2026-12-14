@@ -4713,6 +4713,101 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
   return false;
 }
 
+union_member_t type_union_member(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+        return UNION_MEMBER_OK;
+
+      if(ast_id(def) == TK_STRUCT)
+        return UNION_MEMBER_STRUCT;
+
+      if(is_bare(type, opt))
+        return UNION_MEMBER_BARE;
+
+      return UNION_MEMBER_OK;
+    }
+
+    case TK_ARROW:
+      return type_union_member(ast_childidx(type, 1), opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return UNION_MEMBER_OK;
+
+      union_member_t kind = type_union_member(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return kind;
+    }
+
+    default: {}
+  }
+
+  return UNION_MEMBER_OK;
+}
+
+ast_t* typeexpr_forbidden_member(ast_t* type, pass_opt_t* opt,
+  union_member_t* kind, bool* other)
+{
+  pony_assert((ast_id(type) == TK_UNIONTYPE) ||
+    (ast_id(type) == TK_ISECTTYPE));
+  ast_t* found = NULL;
+  *kind = UNION_MEMBER_OK;
+
+  if(other != NULL)
+    *other = false;
+
+  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+  {
+    ast_t* m_found;
+    union_member_t m_kind;
+    bool m_other = false;
+
+    if((ast_id(m) == TK_UNIONTYPE) || (ast_id(m) == TK_ISECTTYPE))
+    {
+      m_found = typeexpr_forbidden_member(m, opt, &m_kind, &m_other);
+    } else {
+      m_kind = type_union_member(m, opt);
+      m_found = (m_kind != UNION_MEMBER_OK) ? m : NULL;
+      m_other = (m_found == NULL);
+    }
+
+    if((m_found != NULL) && ((found == NULL) ||
+      ((*kind != UNION_MEMBER_STRUCT) && (m_kind == UNION_MEMBER_STRUCT))))
+    {
+      found = m_found;
+      *kind = m_kind;
+    }
+
+    if((other != NULL) && m_other)
+      *other = true;
+  }
+
+  return found;
+}
+
+const char* union_member_desc(union_member_t kind)
+{
+  pony_assert(kind != UNION_MEMBER_OK);
+  return (kind == UNION_MEMBER_STRUCT) ? "a struct" : "a bare type";
+}
+
+const char* typeexpr_desc(ast_t* type)
+{
+  pony_assert((ast_id(type) == TK_UNIONTYPE) ||
+    (ast_id(type) == TK_ISECTTYPE));
+  return (ast_id(type) == TK_UNIONTYPE) ? "a union type" :
+    "an intersection type";
+}
+
 bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
 {
   if(type == NULL)

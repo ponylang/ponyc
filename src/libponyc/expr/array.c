@@ -755,6 +755,21 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
     }
   }
 
+  if(!told_type && (ast_id(type) == TK_UNIONTYPE))
+  {
+    union_member_t kind;
+
+    if(typeexpr_forbidden_member(type, opt, &kind, NULL) != NULL)
+    {
+      ast_error(opt->check.errors, ast,
+        "the elements of this array literal would have the type %s, and %s "
+        "can't be a member of a union type", ast_print_type(type, opt->strtab),
+        union_member_desc(kind));
+      ast_free_unattached(type);
+      return false;
+    }
+  }
+
   if(!told_type)
   {
     ast_t* aliasable_type = type;

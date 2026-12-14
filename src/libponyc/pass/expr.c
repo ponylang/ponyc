@@ -806,6 +806,41 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
   return AST_OK;
 }
 
+static bool check_control_value(pass_opt_t* opt, ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_IF:
+    case TK_IFDEF:
+    case TK_IFTYPE_SET:
+    case TK_WHILE:
+    case TK_REPEAT:
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    case TK_MATCH:
+      break;
+
+    default:
+      return true;
+  }
+
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && (ast_id(type) == TK_LITERAL))
+    type = ast_type(type);
+
+  if(type == NULL)
+    return true;
+
+  if(control_type_members_ok(opt, ast, type, true))
+    return true;
+
+  // The error type stops an enclosing expression from reporting a second error
+  // for this value.
+  ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+  return false;
+}
+
 static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
@@ -950,6 +985,9 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
     pony_assert(errors_get_count(options->check.errors) > 0);
     return AST_ERROR;
   }
+
+  if(!check_control_value(options, *astp))
+    return AST_ERROR;
 
   // If the ast's type is a union type, we may need to fold it here.
   ast_t* type = ast_type(*astp);

@@ -12,6 +12,16 @@
   { const char* errs[] = {err, NULL}; \
     DO(test_expected_errors(src, "ir", errs)); }
 
+#define TEST_ERRORS_2(src, err1, err2) \
+  { const char* errs[] = {err1, err2, NULL}; \
+    DO(test_expected_errors(src, "ir", errs)); }
+
+#define BARE_IN_UNION \
+  "@{(U32): U32} val is a bare type, so it can't be a member of a union type"
+#define BARE_IN_ISECT \
+  "@{(U32): U32} val is a bare type, so it can't be a member of an " \
+  "intersection type"
+
 
 class BareTest : public PassTest
 {};
@@ -293,7 +303,8 @@ TEST_F(BareTest, BareType_Union)
     "  new create(env: Env) =>\n"
     "    let a: (U8 | @{()}) = @{() => None}";
 
-  TEST_ERROR(src, "right side must be a subtype of left side");
+  TEST_ERROR(src,
+    "@{()} val is a bare type, so it can't be a member of a union type");
 }
 
 
@@ -302,9 +313,9 @@ TEST_F(BareTest, BareType_Match)
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: (U8 | @{()}) = 42\n"
+    "    let a: (U8, @{()}) = (42, @{() => None})\n"
     "    match a\n"
-    "    | let _: U8 => None\n"
+    "    | (let _: U8, _) => None\n"
     "    end";
 
   TEST_ERROR(src, "a match operand cannot have a bare type");
@@ -328,30 +339,28 @@ TEST_F(BareTest, BareType_SubUnion)
 {
   const char* src =
     "type BareFn is @{(U32): U32}\n"
-    "type BareUnion is (BareFn | None)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let bare = @{(x: U32): U32 => x}\n"
     "    let bare_alias: BareFn = bare\n"
-    "    let union_val: (@{(U32): U32} | None) = None\n"
-    "    let alias_union_val: BareUnion = None\n"
+    "    let none: None = None\n"
     "    let nonbare = {(x: U32): U32 => x}\n"
     "    let nonbare_union: ({(U32): U32} val | None) = None";
 
   TEST_COMPILE(src);
 
+  // A program can't write a union with a bare member, but a method guard
+  // with `or` can narrow a type parameter's bound to one.
   ast_t* bare = type_of("bare");
   ast_t* bare_alias = type_of("bare_alias");
-  ast_t* union_val = type_of("union_val");
-  ast_t* alias_union_val = type_of("alias_union_val");
+  ast_t* union_val = typeexpr_of(TK_UNIONTYPE, {"bare", "none"});
+  ast_t* alias_union_val = typeexpr_of(TK_UNIONTYPE, {"bare_alias", "none"});
   ast_t* nonbare = type_of("nonbare");
   ast_t* nonbare_union = type_of("nonbare_union");
 
   ASSERT_ID(TK_NOMINAL, bare);
   ASSERT_ID(TK_TYPEALIASREF, bare_alias);
-  ASSERT_ID(TK_UNIONTYPE, union_val);
-  ASSERT_ID(TK_TYPEALIASREF, alias_union_val);
   ASSERT_ID(TK_NOMINAL, nonbare);
   ASSERT_ID(TK_UNIONTYPE, nonbare_union);
 
@@ -378,33 +387,28 @@ TEST_F(BareTest, BareType_SubIsect)
 {
   const char* src =
     "type BareFn is @{(U32): U32}\n"
-    "type BareIsect is (BareFn & BareFn)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let bare = @{(x: U32): U32 => x}\n"
     "    let bare_alias: BareFn = bare\n"
     "    let nonbare = {(x: U32): U32 => x}\n"
-    "    let nonbare_isect: ({(U32): U32} val & {(U32): U32} val) = nonbare\n"
-
-    "  fun f(isect_param: (@{(U32): U32} & @{(U32): U32}),\n"
-    "    alias_isect_param: BareIsect)\n"
-    "  =>\n"
-    "    None";
+    "    let nonbare_isect: ({(U32): U32} val & {(U32): U32} val) = nonbare";
 
   TEST_COMPILE(src);
 
+  // A program can't write an intersection with a bare member, but an iftype
+  // condition can narrow a type parameter's bound to one.
   ast_t* bare = type_of("bare");
   ast_t* bare_alias = type_of("bare_alias");
-  ast_t* isect_param = type_of("isect_param");
-  ast_t* alias_isect_param = type_of("alias_isect_param");
+  ast_t* isect_param = typeexpr_of(TK_ISECTTYPE, {"bare", "bare"});
+  ast_t* alias_isect_param =
+    typeexpr_of(TK_ISECTTYPE, {"bare_alias", "bare_alias"});
   ast_t* nonbare = type_of("nonbare");
   ast_t* nonbare_isect = type_of("nonbare_isect");
 
   ASSERT_ID(TK_NOMINAL, bare);
   ASSERT_ID(TK_TYPEALIASREF, bare_alias);
-  ASSERT_ID(TK_ISECTTYPE, isect_param);
-  ASSERT_ID(TK_TYPEALIASREF, alias_isect_param);
   ASSERT_ID(TK_NOMINAL, nonbare);
   ASSERT_ID(TK_ISECTTYPE, nonbare_isect);
 
@@ -445,7 +449,7 @@ TEST_F(BareTest, BareType_IftypeReturnUnion)
     "    P.g[U32](1)\n"
     "    P.g[String](\"hi\")";
 
-  TEST_ERROR(src, "function body isn't the result type");
+  TEST_ERROR(src, BARE_IN_UNION);
 }
 
 
@@ -465,7 +469,7 @@ TEST_F(BareTest, BareType_IftypeExplicitReturnUnion)
     "    P.g[U32](1)\n"
     "    P.g[String](\"hi\")";
 
-  TEST_ERROR(src, "returned value isn't the return type");
+  TEST_ERROR(src, BARE_IN_UNION);
 }
 
 
@@ -484,7 +488,7 @@ TEST_F(BareTest, BareType_IftypeReturnIsect)
     "  new create(env: Env) =>\n"
     "    try P.g[U32]()? end";
 
-  TEST_ERROR(src, "function body isn't the result type");
+  TEST_ERRORS_2(src, BARE_IN_ISECT, BARE_IN_ISECT);
 }
 
 
@@ -503,7 +507,7 @@ TEST_F(BareTest, BareType_IftypeExplicitReturnIsect)
     "  new create(env: Env) =>\n"
     "    try P.g[U32]()? end";
 
-  TEST_ERROR(src, "returned value isn't the return type");
+  TEST_ERRORS_2(src, BARE_IN_ISECT, BARE_IN_ISECT);
 }
 
 
@@ -522,7 +526,7 @@ TEST_F(BareTest, BareType_IftypeReturnIsectElseBranch)
     "  new create(env: Env) =>\n"
     "    try P.g[U32]()? end";
 
-  TEST_ERROR(src, "function body isn't the result type");
+  TEST_ERRORS_2(src, BARE_IN_ISECT, BARE_IN_ISECT);
 }
 
 
@@ -534,7 +538,7 @@ TEST_F(BareTest, BareType_TupleInUnionWithBareUnion)
     "    let a: (((@{(U32): U32} | U32), U32) | String) =\n"
     "      (@{(x: U32): U32 => x}, U32(1))";
 
-  TEST_ERROR(src, "right side must be a subtype of left side");
+  TEST_ERROR(src, BARE_IN_UNION);
 }
 
 
@@ -546,7 +550,7 @@ TEST_F(BareTest, BareType_TupleInUnionWithBareIsect)
     "    let a: (((@{(U32): U32} & @{(U32): U32}), U32) | String) =\n"
     "      (@{(x: U32): U32 => x}, U32(1))";
 
-  TEST_ERROR(src, "right side must be a subtype of left side");
+  TEST_ERRORS_2(src, BARE_IN_ISECT, BARE_IN_ISECT);
 }
 
 

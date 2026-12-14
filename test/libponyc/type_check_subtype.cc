@@ -858,36 +858,42 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNoEligibleMember)
 
     "interface Test\n"
     "  fun z[X: Any #any](x: X,\n"
-    "    nn: (N1 & N1), n1n2: (N1 & N2), ss: (S1 & S2), s1n1: (S1 & N1),\n"
-    "    nsn: (N1 & S1 & N2), bb: (@{(U32): U32} & @{(U64): U64}),\n"
-    "    n1: N1, s1: S1, b1: @{(U32): U32},\n"
+    "    nn: (N1 & N1), n1n2: (N1 & N2),\n"
+    "    n1: N1, n2: N2, s1: S1, s2: S2, b1: @{(U32): U32},\n"
+    "    b2: @{(U64): U64},\n"
     "    any: Any, empty: Empty, empty_tag: Empty tag, empty_val: Empty val)";
 
   TEST_COMPILE(src);
 
-  const char* isects[] = {"nn", "n1n2", "ss", "s1n1", "nsn", "bb"};
+  // A program can't write an intersection with a struct or bare member, but
+  // an iftype condition can narrow a type parameter's bound to one.
+  ast_t* isects[] = {type_of("nn"), type_of("n1n2"),
+    typeexpr_of(TK_ISECTTYPE, {"s1", "s2"}),
+    typeexpr_of(TK_ISECTTYPE, {"s1", "n1"}),
+    typeexpr_of(TK_ISECTTYPE, {"n1", "s1", "n2"}),
+    typeexpr_of(TK_ISECTTYPE, {"b1", "b2"})};
   const char* supers[] = {"any", "empty", "empty_tag", "empty_val"};
 
-  for(const char* sub : isects)
+  for(ast_t* sub : isects)
   {
     for(const char* super : supers)
     {
-      SCOPED_TRACE(std::string(sub) + " <: " + super);
-      ASSERT_FALSE(is_subtype(type_of(sub), type_of(super), NULL, &opt));
-      ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of(super), NULL,
-        &opt));
-      ASSERT_FALSE(is_subtype_ignore_cap(type_of(sub), type_of(super), NULL,
-        &opt));
+      SCOPED_TRACE(std::string(ast_print_type(sub, opt.strtab)) + " <: " +
+        super);
+      ASSERT_FALSE(is_subtype(sub, type_of(super), NULL, &opt));
+      ASSERT_FALSE(is_subtype_constraint(sub, type_of(super), NULL, &opt));
+      ASSERT_FALSE(is_subtype_ignore_cap(sub, type_of(super), NULL, &opt));
     }
   }
 
   // `iftype` checks against a constraint such as `Any #any`.
   ast_t* any_any = ast_childidx((ast_t*)ast_data(type_of("x")), 1);
 
-  for(const char* sub : isects)
+  for(ast_t* sub : isects)
   {
-    SCOPED_TRACE(std::string(sub) + " <: Any #any");
-    ASSERT_FALSE(is_subtype_constraint(type_of(sub), any_any, NULL, &opt));
+    SCOPED_TRACE(std::string(ast_print_type(sub, opt.strtab)) +
+      " <: Any #any");
+    ASSERT_FALSE(is_subtype_constraint(sub, any_any, NULL, &opt));
   }
 
   // The members on their own aren't subtypes either.
@@ -949,35 +955,34 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberCapNotCounted)
     "  fun box m(): U32\n"
 
     "interface Test\n"
-    "  fun z(s_t: (SM ref & T box), t_s: (T box & SM ref),\n"
-    "    n_t: (NM ref & T box), t_n: (T box & NM ref),\n"
-    "    b_t: (@{(U32): U32} & T box), t_b: (T box & @{(U32): U32}),\n"
+    "  fun z(s: SM ref, t: T box, n_t: (NM ref & T box),\n"
+    "    t_n: (T box & NM ref), b: @{(U32): U32},\n"
     "    ir: IR ref, ir_box: IR box, iv: IV val, iv_box: IV box)";
 
   TEST_COMPILE(src);
 
+  // A program can't write an intersection with a struct or bare member, but
+  // an iftype condition can narrow a type parameter's bound to one.
   // The struct or nosupertype member's `ref` doesn't make T's `box` a `ref`.
-  for(const char* sub : {"s_t", "t_s", "n_t", "t_n"})
+  for(ast_t* sub : {typeexpr_of(TK_ISECTTYPE, {"s", "t"}),
+    typeexpr_of(TK_ISECTTYPE, {"t", "s"}), type_of("n_t"), type_of("t_n")})
   {
-    SCOPED_TRACE(sub);
-    ASSERT_FALSE(is_subtype(type_of(sub), type_of("ir"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of("ir"), NULL,
-      &opt));
-    ASSERT_TRUE(is_subtype(type_of(sub), type_of("ir_box"), NULL, &opt));
-    ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of("ir"), NULL,
-      &opt));
+    SCOPED_TRACE(ast_print_type(sub, opt.strtab));
+    ASSERT_FALSE(is_subtype(sub, type_of("ir"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_constraint(sub, type_of("ir"), NULL, &opt));
+    ASSERT_TRUE(is_subtype(sub, type_of("ir_box"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_ignore_cap(sub, type_of("ir"), NULL, &opt));
   }
 
   // The bare lambda's `val` doesn't make T's `box` a `val`.
-  for(const char* sub : {"b_t", "t_b"})
+  for(ast_t* sub : {typeexpr_of(TK_ISECTTYPE, {"b", "t"}),
+    typeexpr_of(TK_ISECTTYPE, {"t", "b"})})
   {
-    SCOPED_TRACE(sub);
-    ASSERT_FALSE(is_subtype(type_of(sub), type_of("iv"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of("iv"), NULL,
-      &opt));
-    ASSERT_TRUE(is_subtype(type_of(sub), type_of("iv_box"), NULL, &opt));
-    ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of("iv"), NULL,
-      &opt));
+    SCOPED_TRACE(ast_print_type(sub, opt.strtab));
+    ASSERT_FALSE(is_subtype(sub, type_of("iv"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_constraint(sub, type_of("iv"), NULL, &opt));
+    ASSERT_TRUE(is_subtype(sub, type_of("iv_box"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_ignore_cap(sub, type_of("iv"), NULL, &opt));
   }
 }
 
@@ -1025,18 +1030,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberIsNeutral)
     "    ir_box: IR box, iv: IV val, i2: I2 ref, i2_box: I2 box";
 
   for(size_t e = 0; e < eligible_count; e++)
-  {
     src += ",\n    e" + std::to_string(e) + ": " + eligible[e];
 
-    for(size_t x = 0; x < ineligible_count; x++)
-    {
-      std::string suffix = std::to_string(x) + "_" + std::to_string(e);
-      src += ",\n    xe" + suffix + ": (" + ineligible[x] + " & " +
-        eligible[e] + ")";
-      src += ",\n    ex" + suffix + ": (" + eligible[e] + " & " +
-        ineligible[x] + ")";
-    }
-  }
+  for(size_t x = 0; x < ineligible_count; x++)
+    src += ",\n    x" + std::to_string(x) + ": " + ineligible[x];
 
   src += ")";
 
@@ -1069,13 +1066,17 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberIsNeutral)
 
         for(size_t x = 0; x < ineligible_count; x++)
         {
-          std::string suffix = std::to_string(x) + "_" + std::to_string(e);
+          std::string xname = "x" + std::to_string(x);
 
           for(const char* order : {"xe", "ex"})
           {
-            std::string sub = order + suffix;
-            bool actual = checks[c](type_of(sub.c_str()), type_of(super),
-              NULL, &opt);
+            // A program can't write an intersection with a struct or bare
+            // member, but an iftype condition can narrow a type parameter's
+            // bound to one.
+            ast_t* sub = (order[0] == 'x') ?
+              typeexpr_of(TK_ISECTTYPE, {xname.c_str(), base.c_str()}) :
+              typeexpr_of(TK_ISECTTYPE, {base.c_str(), xname.c_str()});
+            bool actual = checks[c](sub, type_of(super), NULL, &opt);
 
             EXPECT_EQ(expected, actual) << check_names[c] << ": (" <<
               (order[0] == 'x' ? ineligible[x] : eligible[e]) << " & " <<
@@ -1104,18 +1105,18 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberProvidesNoMethod)
     "  fun ref m(): U32\n"
 
     "interface Test\n"
-    "  fun z(n_c: (NM ref & C ref), s_c: (SM ref & C ref), ir: IR ref)";
+    "  fun z(n_c: (NM ref & C ref), s: SM ref, c: C ref, ir: IR ref)";
 
   TEST_COMPILE(src);
 
-  for(const char* sub : {"n_c", "s_c"})
+  // A program can't write an intersection with a struct member, but an iftype
+  // condition can narrow a type parameter's bound to one.
+  for(ast_t* sub : {type_of("n_c"), typeexpr_of(TK_ISECTTYPE, {"s", "c"})})
   {
-    SCOPED_TRACE(sub);
-    ASSERT_FALSE(is_subtype(type_of(sub), type_of("ir"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of("ir"), NULL,
-      &opt));
-    ASSERT_FALSE(is_subtype_ignore_cap(type_of(sub), type_of("ir"), NULL,
-      &opt));
+    SCOPED_TRACE(ast_print_type(sub, opt.strtab));
+    ASSERT_FALSE(is_subtype(sub, type_of("ir"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_constraint(sub, type_of("ir"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_ignore_cap(sub, type_of("ir"), NULL, &opt));
   }
 }
 
@@ -1140,10 +1141,15 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
 
     "interface Test\n"
     "  fun z(n_fb: (N1 & HasFoo & HasBar), fb_n: (HasFoo & HasBar & N1),\n"
-    "    s_fb: (SM ref & HasFoo box & HasBar box), nsc: (N1 & S1 & C),\n"
+    "    sm: SM ref, f: HasFoo box, b: HasBar box, n1: N1, s1: S1, c: C,\n"
     "    i: I, i_box: I box, empty: Empty)";
 
   TEST_COMPILE(src);
+
+  // A program can't write an intersection with a struct member, but an iftype
+  // condition can narrow a type parameter's bound to one.
+  ast_t* s_fb = typeexpr_of(TK_ISECTTYPE, {"sm", "f", "b"});
+  ast_t* nsc = typeexpr_of(TK_ISECTTYPE, {"n1", "s1", "c"});
 
   for(const char* sub : {"n_fb", "fb_n"})
   {
@@ -1156,19 +1162,15 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
   }
 
   // SM's `ref` doesn't make the `box` members a `ref`.
-  ASSERT_TRUE(is_subtype(type_of("s_fb"), type_of("i_box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype_constraint(type_of("s_fb"), type_of("i_box"), NULL,
-    &opt));
-  ASSERT_FALSE(is_subtype(type_of("s_fb"), type_of("i"), NULL, &opt));
-  ASSERT_FALSE(is_subtype_constraint(type_of("s_fb"), type_of("i"), NULL,
-    &opt));
+  ASSERT_TRUE(is_subtype(s_fb, type_of("i_box"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(s_fb, type_of("i_box"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(s_fb, type_of("i"), NULL, &opt));
+  ASSERT_FALSE(is_subtype_constraint(s_fb, type_of("i"), NULL, &opt));
 
   // C alone is a subtype of Empty.
-  ASSERT_TRUE(is_subtype(type_of("nsc"), type_of("empty"), NULL, &opt));
-  ASSERT_TRUE(is_subtype_constraint(type_of("nsc"), type_of("empty"), NULL,
-    &opt));
-  ASSERT_TRUE(is_subtype_ignore_cap(type_of("nsc"), type_of("empty"), NULL,
-    &opt));
+  ASSERT_TRUE(is_subtype(nsc, type_of("empty"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(nsc, type_of("empty"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(nsc, type_of("empty"), NULL, &opt));
 }
 
 
@@ -1772,21 +1774,29 @@ TEST_F(SubTypeTest, IsSubTypeTypeparamConstrainedByIneligibleIntersect)
     "interface Empty\n"
 
     "interface Test\n"
-    "  fun z[A: (N1 & N1), B: (S1 & C)](a: A, b: B, any: Any,\n"
-    "    empty: Empty)";
+    "  fun z[A: (N1 & N1), B: C](a: A, b: B, any: Any, empty: Empty) =>\n"
+    "    iftype B <: S1 then\n"
+    "      let b2: B = b\n"
+    "    end";
 
   TEST_COMPILE(src);
+
+  // A program can't write a constraint that is an intersection with a struct
+  // member, but the iftype
+  // narrows B's bound to (C & S1) in its then branch.
+  ast_t* b2 = type_of("b2");
+  ASSERT_ID(TK_TYPEPARAMREF, b2);
+  ast_t* b2_constraint = ast_childidx((ast_t*)ast_data(b2), 1);
+  ASSERT_ID(TK_ISECTTYPE, b2_constraint);
 
   ASSERT_FALSE(is_subtype(type_of("a"), type_of("any"), NULL, &opt));
   ASSERT_FALSE(is_subtype_constraint(type_of("a"), type_of("any"), NULL,
     &opt));
   ASSERT_FALSE(is_subtype_ignore_cap(type_of("a"), type_of("any"), NULL,
     &opt));
-  ASSERT_TRUE(is_subtype(type_of("b"), type_of("empty"), NULL, &opt));
-  ASSERT_TRUE(is_subtype_constraint(type_of("b"), type_of("empty"), NULL,
-    &opt));
-  ASSERT_TRUE(is_subtype_ignore_cap(type_of("b"), type_of("empty"), NULL,
-    &opt));
+  ASSERT_TRUE(is_subtype(b2, type_of("empty"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(b2, type_of("empty"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(b2, type_of("empty"), NULL, &opt));
 }
 
 
@@ -1798,10 +1808,13 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNonBareMemberBareInterface)
     "primitive D\n"
 
     "interface Test\n"
-    "  fun z(pd: (P & D), bd: (@{(U32): U32} & D),\n"
-    "    bare: @{(U32): U32})";
+    "  fun z(pd: (P & D), d: D, bare: @{(U32): U32})";
 
   TEST_COMPILE(src);
+
+  // A program can't write an intersection with a bare member, but an iftype
+  // condition can narrow a type parameter's bound to one.
+  ast_t* bd = typeexpr_of(TK_ISECTTYPE, {"bare", "d"});
 
   // P and D aren't bare, so neither can be a subtype of a bare interface,
   // even though P has a bare `apply`.
@@ -1811,11 +1824,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNonBareMemberBareInterface)
   ASSERT_FALSE(is_subtype_ignore_cap(type_of("pd"), type_of("bare"), NULL,
     &opt));
 
-  ASSERT_TRUE(is_subtype(type_of("bd"), type_of("bare"), NULL, &opt));
-  ASSERT_TRUE(is_subtype_constraint(type_of("bd"), type_of("bare"), NULL,
-    &opt));
-  ASSERT_TRUE(is_subtype_ignore_cap(type_of("bd"), type_of("bare"), NULL,
-    &opt));
+  ASSERT_TRUE(is_subtype(bd, type_of("bare"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_constraint(bd, type_of("bare"), NULL, &opt));
+  ASSERT_TRUE(is_subtype_ignore_cap(bd, type_of("bare"), NULL, &opt));
 }
 
 

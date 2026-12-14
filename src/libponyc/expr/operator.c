@@ -237,6 +237,27 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
         return INFER_ERROR;
       }
 
+      // Destructuring a union or intersection of tuples forms one from the
+      // elements at this local's position. A local that isn't destructured
+      // gets the right side's type, which is checked where it is formed.
+      if((path->root->next != NULL) &&
+        ((ast_id(infer_type) == TK_UNIONTYPE) ||
+        (ast_id(infer_type) == TK_ISECTTYPE)))
+      {
+        union_member_t kind;
+
+        if(typeexpr_forbidden_member(infer_type, opt, &kind, NULL) != NULL)
+        {
+          ast_error(opt->check.errors, left,
+            "this local's type would be %s, and %s can't be a member of %s",
+            ast_print_type(infer_type, opt->strtab), union_member_desc(kind),
+            typeexpr_desc(infer_type));
+          ast_free_unattached(infer_type);
+          ast_settype(left, ast_from(left, TK_ERRORTYPE));
+          return INFER_ERROR;
+        }
+      }
+
       // Variable type is the alias of the inferred type
       ast_t* a_type = alias(infer_type, opt);
       ast_settype(left, a_type);

@@ -91,9 +91,44 @@ static void flatten_typeexpr_element(ast_t* type, ast_t* elem, token_id id)
   ast_free_unattached(elem);
 }
 
+// A struct or a bare type can't be a member of a union or intersection type.
+// Checks `left` and `right`, the two sides of a written union or intersection
+// `ast`, before they are flattened into it. A side that is itself a union or
+// intersection was checked when it was visited. A type that the compiler
+// wrote (AST_FLAG_SYNTHESIZED) is skipped, because it comes from types that
+// are checked where the program wrote them.
+static ast_result_t check_forbidden_members(pass_opt_t* opt, ast_t* ast,
+  ast_t* left, ast_t* right)
+{
+  if(ast_checkflag(ast, AST_FLAG_SYNTHESIZED))
+    return AST_OK;
+
+  ast_result_t r = AST_OK;
+  ast_t* sides[2] = {left, right};
+
+  for(int i = 0; i < 2; i++)
+  {
+    ast_t* m = sides[i];
+
+    if(ast_checkflag(m, AST_FLAG_SYNTHESIZED))
+      continue;
+
+    union_member_t kind = type_union_member(m, opt);
+
+    if(kind == UNION_MEMBER_OK)
+      continue;
+
+    ast_error(opt->check.errors, m, "%s is %s, so it can't be a member of %s",
+      ast_print_type(m, opt->strtab), union_member_desc(kind),
+      typeexpr_desc(ast));
+    r = AST_ERROR;
+  }
+
+  return r;
+}
+
 static ast_result_t flatten_union(pass_opt_t* opt, ast_t* ast)
 {
-  (void)opt;
   // Flatten unions without testing subtyping. This will be tested after the
   // traits pass, when we have full subtyping information.
   // If there are more than 2 children, this has already been flattened.
@@ -101,16 +136,16 @@ static ast_result_t flatten_union(pass_opt_t* opt, ast_t* ast)
     return AST_OK;
 
   AST_EXTRACT_CHILDREN(ast, left, right);
+  ast_result_t r = check_forbidden_members(opt, ast, left, right);
 
   flatten_typeexpr_element(ast, left, TK_UNIONTYPE);
   flatten_typeexpr_element(ast, right, TK_UNIONTYPE);
 
-  return AST_OK;
+  return r;
 }
 
 static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
 {
-  (void)opt;
   // Flatten intersections without testing subtyping. This is to preserve any
   // type guarantees that an element in the intersection might make.
   // If there are more than 2 children, this has already been flattened.
@@ -118,10 +153,12 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
     return AST_OK;
 
   AST_EXTRACT_CHILDREN(ast, left, right);
+  ast_result_t r = check_forbidden_members(opt, ast, left, right);
+
   flatten_typeexpr_element(ast, left, TK_ISECTTYPE);
   flatten_typeexpr_element(ast, right, TK_ISECTTYPE);
 
-  return AST_OK;
+  return r;
 }
 
 // Whether a constraint holds a type of kind `id` (a tuple or an arrow) as
@@ -683,6 +720,10 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
         return AST_OK;
 
       ast_t* r_ast = viewpoint_type(left, right, opt);
+
+      if(ast_checkflag(*astp, AST_FLAG_SYNTHESIZED))
+        ast_setflag_tree(r_ast, AST_FLAG_SYNTHESIZED);
+
       defer_adapted(opt, right);
       ast_replace(astp, r_ast);
       return AST_OK;

@@ -1429,7 +1429,9 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       ast_t* written = top ?
         narrowing_written_type(ast, ctx->owner, ctx->opt) : NULL;
 
-      if(written == NULL)
+      if(written != NULL)
+        ast_setflag_tree(written, AST_FLAG_SYNTHESIZED);
+      else
         written = parent_ref(ast);
 
       ast_replace(astp, written);
@@ -1448,6 +1450,12 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       ast_t* right = ast_sibling(left);
       write_outside(&left, ctx, false);
       write_outside(&right, ctx, top);
+
+      // The arrow is written from the program's types, the same as its right
+      // side.
+      if(ast_checkflag(right, AST_FLAG_SYNTHESIZED))
+        ast_setflag(ast, AST_FLAG_SYNTHESIZED);
+
       return;
     }
 

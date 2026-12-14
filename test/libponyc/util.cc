@@ -350,6 +350,10 @@ void PassTest::TearDown()
     POOL_FREE(compile_t, compile);
     compile = NULL;
   }
+  for(ast_t* typeexpr : _typeexprs)
+    ast_free(typeexpr);
+
+  _typeexprs.clear();
   ast_free(program);
   program = NULL;
   module = NULL;
@@ -536,6 +540,30 @@ ast_t* PassTest::type_of(const char* name)
   pony_assert(name != NULL);
   pony_assert(program != NULL);
   return type_of_within(program, name);
+}
+
+
+ast_t* PassTest::typeexpr_of(token_id id,
+  std::initializer_list<const char*> names)
+{
+  pony_assert((id == TK_UNIONTYPE) || (id == TK_ISECTTYPE));
+  ast_t* typeexpr = NULL;
+
+  for(const char* name : names)
+  {
+    ast_t* type = type_of(name);
+    pony_assert(type != NULL);
+
+    if(typeexpr == NULL)
+    {
+      typeexpr = ast_from(type, id);
+      _typeexprs.push_back(typeexpr);
+    }
+
+    ast_append(typeexpr, type);
+  }
+
+  return typeexpr;
 }
 
 
