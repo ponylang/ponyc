@@ -3783,6 +3783,13 @@ static __pony_thread_local bool dontcare_exact = false;
 // How many checks is_x_sub_x has pushed onto the subtype assumption stack.
 static __pony_thread_local size_t subtype_pushes = 0;
 
+// How many times the recursion-divergence guard has stopped a check. It only
+// grows, so a change across a check shows that the guard stopped some part of
+// it. The subtree_poisoned flag can't show that: subtype_cache_clear resets
+// it when a part of a top-level check, such as a member of a union, starts at
+// depth 0.
+static __pony_thread_local size_t guard_stops = 0;
+
 // The recursion-divergence guard stops a check when the assumption stack
 // holds this many checks with its definitions that differ from it, in either
 // order, in more than capabilities; see is_x_sub_x.
@@ -4057,7 +4064,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     //
     // Returning true when the type arguments differ would be unsound, so
     // the guard's answer is `false`. It is marked as poisoned, so nothing
-    // caches it or records it as refuted.
+    // caches it or records it as refuted, and counted in guard_stops.
     //
     // The four call sites in is_reified_fun_sub_fun (covariant result
     // for TK_NEW and TK_FUN/TK_BE, contravariant type-parameter
@@ -4088,6 +4095,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
         }
 
         subtype_cache_subtree_poisoned_set(true);
+        guard_stops++;
         return false;
       }
     }
@@ -4264,17 +4272,27 @@ bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
   return is_x_sub_x(sub, super, CHECK_CAP_SUB, errorf, opt);
 }
 
+static bool is_x_sub_x_noting_guard(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* guard_stopped, pass_opt_t* opt)
+{
+  size_t stops = guard_stops;
+  bool ok = is_x_sub_x(sub, super, check_cap, NULL, opt);
+  *guard_stopped = !ok && (guard_stops != stops);
+  return ok;
+}
+
 bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt)
 {
-  // Only the guard sets the poisoned flag, and is_x_sub_x passes it up to
-  // its caller.
-  bool saved = subtype_cache_subtree_poisoned_get();
-  subtype_cache_subtree_poisoned_set(false);
-  bool ok = is_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
-  *guard_stopped = !ok && subtype_cache_subtree_poisoned_get();
-  subtype_cache_subtree_poisoned_set(saved);
-  return ok;
+  return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_SUB, guard_stopped,
+    opt);
+}
+
+bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
+  bool* guard_stopped, pass_opt_t* opt)
+{
+  return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_IGNORE, guard_stopped,
+    opt);
 }
 
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)

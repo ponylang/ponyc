@@ -80,6 +80,43 @@ TEST_F(ReachTest, SubtypeThroughTraitPastDivergenceGuard)
   DO(expect_class_subtype("i", "Q"));
 }
 
+TEST_F(ReachTest, SubtypeThroughTraitPastDivergenceGuardInUnion)
+{
+  // The guard stops Q[P1] <: I, and Q[P1] <: J fails because Q has no z.
+  // Reach must still try Q[P1] against (I | J) again through A.
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun o(): U32\n"
+
+    "interface J\n"
+    "  fun z(): None\n"
+    "  fun o(): U32\n"
+
+    "trait A\n"
+    "  fun f(): A\n"
+    "  fun o(): U32\n"
+
+    "class Q[X] is A\n"
+    "  let _n: U32\n"
+    "  new create(n: U32) => _n = n\n"
+    "  fun f(): Q[W[X]] => Q[W[X]](_n + 1)\n"
+    "  fun o(): U32 => _n\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A = Q[P1](1)\n"
+    "    let x: (I | J) = a\n"
+    "    x.o()\n";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+  DO(expect_class_subtype("x", "Q"));
+}
+
 TEST_F(ReachTest, SubtypeThroughInterfacePastDivergenceGuard)
 {
   // Q[P1, P2, P3] <: J and J <: I[R1, R2] each close within the guard's

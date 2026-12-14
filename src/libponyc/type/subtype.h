@@ -32,6 +32,12 @@ bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
 bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
+/**
+ * Like is_subtype_noting_guard, ignoring capabilities.
+ */
+bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
+  bool* guard_stopped, pass_opt_t* opt);
+
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
