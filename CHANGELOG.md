@@ -364,6 +364,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Remove unsafe `Array.unchop` and `String.unchop` ([PR #7591](https://github.com/ponylang/ponyc/pull/7591))
 - Remove unchecked pointer offsets ([PR #7594](https://github.com/ponylang/ponyc/pull/7594))
 - Pass the read buffer to net backend receive methods ([PR #7618](https://github.com/ponylang/ponyc/pull/7618))
+- Reject partial bare functions, bare lambdas, bare lambda types, and `addressof` of a partial method ([PR #7693](https://github.com/ponylang/ponyc/pull/7693))
 
 ## [0.78.2] - 2026-11-12
 
