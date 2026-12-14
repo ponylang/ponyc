@@ -585,6 +585,13 @@ bool verify_fields_are_defined_in_constructor(pass_opt_t* opt, ast_t* ast)
   if(ast_id(ast) != TK_NEW)
     return result;
 
+  // When no path reaches the end of the body, refer_return and
+  // jump_reaches_target (pass/refer.c) have checked the fields at each return.
+  ast_t* body = ast_childidx(ast, 7);
+
+  if(ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
+    return result;
+
   ast_t* members = ast_parent(ast);
 
   if(ast_id(members) == TK_METHODGROUP)
@@ -697,7 +704,8 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
 
     if(!is_trait &&
       !ast_canerror(body) &&
-      (ast_id(ast_type(body)) != TK_COMPILE_INTRINSIC))
+      ((ast_type(body) == NULL) ||
+        (ast_id(ast_type(body)) != TK_COMPILE_INTRINSIC)))
     {
       ast_error(opt->check.errors, can_error, "function signature is marked as "
         "partial but the function body cannot raise an error");
