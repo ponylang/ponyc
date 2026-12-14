@@ -293,6 +293,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject structs and bare types as members of union and intersection types ([PR #7680](https://github.com/ponylang/ponyc/pull/7680))
 - Fix garbage collection of a NullablePointer element of a tuple in a union ([PR #7684](https://github.com/ponylang/ponyc/pull/7684))
 - Fix `is` and calls through a union for a value that reached an interface through another type ([PR #7685](https://github.com/ponylang/ponyc/pull/7685))
+- Fix scheduler timing on Windows on ARM64 ([PR #7641](https://github.com/ponylang/ponyc/pull/7641))
 
 ### Added
 
