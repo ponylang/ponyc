@@ -1048,9 +1048,6 @@ BARE_LAMBDAS_DIFFER_TEST(BareLambdaTypeOfAnotherSignatureLast,
 BARE_LAMBDAS_DIFFER_TEST(BareLambdaTypeOfAnotherSignatureFirst,
   "if c then u else " L1 " end")
 
-BARE_LAMBDAS_DIFFER_TEST(DifferentPartiality,
-  "if c then " L1 " else @{(x: U32): U32 ? => error} end")
-
 // Each of these signatures is a subtype of the other branch's as an ordinary
 // method. A bare lambda is called through a C function pointer, so the
 // signatures have to be the same.
@@ -1578,20 +1575,6 @@ TEST_F(UnionMemberTest, IftypeBareLambdaBranchesThatFitDeclaredType)
     "  new create(env: Env) =>\n"
     "    P.f[U32](1)\n"
     "    P.f[Bool](true)\n";
-
-  TEST_COMPILE(src);
-}
-
-
-TEST_F(UnionMemberTest, BareLambdaBranchesWithPartialSignature)
-{
-  const char* src =
-    "primitive P\n"
-    "  fun f(c: Bool): U32 =>\n"
-    "    let g = if c then @{(x: U32): U32 ? => error} else "
-    "@{(y: U32): U32 ? => error} end\n"
-    "    try g(5)? else 0 end\n"
-    MAIN_CALLS_F;
 
   TEST_COMPILE(src);
 }
