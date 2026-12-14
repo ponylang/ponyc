@@ -367,6 +367,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Remove unchecked pointer offsets ([PR #7594](https://github.com/ponylang/ponyc/pull/7594))
 - Pass the read buffer to net backend receive methods ([PR #7618](https://github.com/ponylang/ponyc/pull/7618))
 - Reject partial bare functions, bare lambdas, bare lambda types, and `addressof` of a partial method ([PR #7693](https://github.com/ponylang/ponyc/pull/7693))
+- Reject a default argument that can raise an error ([PR #7700](https://github.com/ponylang/ponyc/pull/7700))
 
 ## [0.78.2] - 2026-11-12
 
