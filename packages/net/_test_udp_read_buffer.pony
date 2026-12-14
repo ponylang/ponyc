@@ -1,4 +1,5 @@
 use "pony_test"
+use "time"
 use "constrained_types"
 
 primitive \nodoc\ _AscendingBytes
@@ -29,6 +30,7 @@ actor \nodoc\ _TestUDPReadBufferReceiver
   let _expected: Array[U8] val
   let _payload: Array[U8] val
   var _sender: (_TestUDPReadBufferSender | None) = None
+  var _received: Bool = false
 
   new create(auth: UDPAuth,
     host: String,
@@ -65,6 +67,7 @@ actor \nodoc\ _TestUDPReadBufferReceiver
   fun ref _on_received(data: Array[U8] iso, from: NetAddress val)
     : ReadAction
   =>
+    _received = true
     let got: Array[U8] = consume data
     _h.assert_eq[USize](got.size(), _expected.size())
     _h.assert_array_eq[U8](_expected, got)
@@ -77,19 +80,27 @@ actor \nodoc\ _TestUDPReadBufferReceiver
     match _sender
     | let s: _TestUDPReadBufferSender => s.dispose()
     end
-    _h.complete(true)
+    if not _received then
+      _h.fail("receiver closed before a datagram arrived")
+    end
+    _h.complete(_received)
 
 actor \nodoc\ _TestUDPReadBufferSender
   is (UDPSocketActor & UDPLifecycleEventReceiver)
   """
-  Sends `_payload` to `_dest` on bind, then retransmits via self-behavior
-  until the socket closes.
+  Sends `_payload` to `_dest` on bind and then every 10 ms until it is
+  disposed, so a datagram that's lost only delays the test. Logs the first
+  `send_to` failure of each kind, so the output of a test that times out
+  includes them.
   """
   var _udp: UDPSocket = UDPSocket.none()
   let _h: TestHelper
   let _dest: NetAddress val
   let _payload: Array[U8] val
-  var _attempts: U32 = 0
+  let _timers: Timers = Timers
+  var _would_block: Bool = false
+  var _error: Bool = false
+  var _not_open: Bool = false
 
   new create(auth: UDPAuth,
     host: String,
@@ -105,23 +116,49 @@ actor \nodoc\ _TestUDPReadBufferSender
   fun ref _socket(): UDPSocket => _udp
 
   fun ref _on_bound() =>
-    _udp.send_to(_payload, _dest)
-    _retransmit()
+    _send()
+    let sender: _TestUDPReadBufferSender tag = this
+    _timers(
+      Timer(
+        object iso is TimerNotify
+          let _s: _TestUDPReadBufferSender tag = sender
+          fun ref apply(timer: Timer, count: U64): Bool =>
+            _s._resend()
+            true
+        end,
+        10_000_000,
+        10_000_000))
 
   fun ref _on_bind_failure() =>
     _h.fail("sender bind failed")
     _h.complete(false)
 
-  be _retransmit() =>
-    if _udp.is_open() then
-      _attempts = _attempts + 1
-      if _attempts > 100 then
-        _udp.close()
-      else
-        _udp.send_to(_payload, _dest)
-        _retransmit()
+  be _resend() =>
+    _send()
+
+  fun ref _send() =>
+    match \exhaustive\ _udp.send_to(_payload, _dest)
+    | SendToOk => None
+    | SendToWouldBlock =>
+      if not _would_block then
+        _would_block = true
+        _h.log("sender: send_to returned SendToWouldBlock")
+      end
+    | SendToError =>
+      if not _error then
+        _error = true
+        _h.log("sender: send_to returned SendToError")
+      end
+    | SendToNotOpen =>
+      if not _not_open then
+        _not_open = true
+        _h.log("sender: send_to returned SendToNotOpen")
       end
     end
+
+  be dispose() =>
+    _timers.dispose()
+    _udp.close()
 
 class \nodoc\ iso _TestUDPOversizedDatagramTruncated is UnitTest
   """
