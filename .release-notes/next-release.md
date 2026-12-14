@@ -1,3 +1,57 @@
+## Fix a lambda being rejected for a local with the same name as a field that isn't set yet
+
+In a constructor, before a field was set, ponyc rejected a lambda that declared and used a local with the same name as that field. The lambda uses its own local, not the field, so the program is valid. This didn't compile:
+
+```pony
+class K
+  let x: U8
+  let g: {(): U8} val
+
+  new create() =>
+    g = {(): U8 => let x: U8 = 1; x}
+    x = 3
+```
+
+```
+Error:
+main.pony:6:35: can't use an undefined variable in an expression
+    g = {(): U8 => let x: U8 = 1; x}
+                                  ^
+```
+
+The same happened for a `var`, a match capture, a `for` or `with` name, and a local in a field initialiser or a method of an object literal inside the lambda. ponyc now accepts all of them. A lambda that reads the field itself before the field is set is still an error.
+
+## Fix a nested lambda capturing a field that isn't set yet or a consumed variable
+
+A lambda can capture a variable by name, as in `{()(x) => ...}`. When that lambda was inside another lambda or inside a method of an object literal, ponyc checked the capture against the end of the enclosing method, not against the place where the outer literal is written. Two kinds of invalid program compiled.
+
+In a constructor, a lambda inside a method of an object literal could capture a field before the constructor set it:
+
+```pony
+class Foo
+  let x: U8
+
+  new create() =>
+    let o = object
+      fun f() => let g = {()(x): None => None}
+    end
+    x = 1
+```
+
+A lambda inside another lambda or inside a method of an object literal could capture a variable that was already consumed, when a later line assigned the variable again:
+
+```pony
+var s: String val = "abc"
+let t = consume s
+let f = {(): None =>
+  let g = {()(s): None => None}
+  None
+}
+s = "x"
+```
+
+Both are now compile errors. The first reports `can't capture field "x" before it's initialized`. The second reports `can't use a consumed local or field in an expression`. To fix either one, write the literal after the field is set or the variable is assigned.
+
 ## Fix `return` at the end of a `with` block being rejected when the block isn't at the end of the method
 
 ponyc rejected a `return` that was the last expression of a `with` block, wherever the `with` block was. That is right when the `with` block ends the method, because the `return` then exits nothing early. It was wrong when the `with` block doesn't end the method, for example when the block is inside an `if` or a loop and the method has more code after that. This program didn't compile:

@@ -8356,6 +8356,454 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodShadowsUninitializedFieldAllowed)
   DO(test_compile(src, "ir"));
 }
 
+TEST_F(LambdaTest, LambdaBodyLetShadowsUninitializedFieldAllowed)
+{
+  // From issue #7034.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 => let x: U8 = 1; x}\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyVarShadowsUninitializedFieldAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 => var x: U8 = 1; x = 2; x}\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyMatchCaptureShadowsUninitializedFieldAllowed)
+{
+  // From issue #7034.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(y: U8): U8 => match y | let x: U8 => x end}\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyTupleLocalsShadowUninitializedFieldAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 => (let x: U8, var y: U8) = (1, 2); x}\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyForNameShadowsUninitializedFieldAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(xs: Array[U8] box): U8 =>\n"
+    "      for x in xs.values() do return x end\n"
+    "      0\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyWithNameShadowsUninitializedFieldAllowed)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "  fun ok(): Bool => true\n"
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): Bool => with x = D do x.ok() end}\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectFieldInitLocalShadowsUninitializedFieldAllowed)
+{
+  // From issue #7397.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      let o = object\n"
+    "        let y: U8 = (let x: U8 = 1; x)\n"
+    "      end\n"
+    "      o.y\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectMethodLocalShadowsUninitializedFieldAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      object\n"
+    "        fun get(): U8 => let x: U8 = 1; x\n"
+    "      end.get()\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyFieldReadBeforeLocalOfSameNameRejected)
+{
+  // The scan adds a local when it reaches the declaration, so it still checks
+  // the earlier x as the field.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 => let y: U8 = x; let x: U8 = 1; y}\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(LambdaTest, LambdaBodyFieldReadAfterLocalScopeEndsRejected)
+{
+  // The local's scope ends with the if branch, so the last x is the field.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    let f = {(): U8 => if c then let x: U8 = 1; x else 0 end; x}\n"
+    "    x = 1";
+
+  const char* errs[] =
+    {"can't capture field \"x\" before it's initialized", NULL};
+  DO(test_errors_at(src, errs, 4, 63));
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedCaptureAfterLocalScopeEndsRejected)
+{
+  // The nested lambda captures the field: the local's scope ended with the if
+  // branch. No body reads the field, so the only error is at the capture.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    let f = {(): None =>\n"
+    "      if c then let x: U8 = 1; x end\n"
+    "      let g = {()(x): None => None}\n"
+    "      None\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedCaptureAfterLocalInEarlierCaptureValueRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): None =>\n"
+    "      let g = {()(a: U8 = (let x: U8 = 1; 2),\n"
+    "        b: {(): None} = {()(x): None => None}): None => None}\n"
+    "      None\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedCaptureOfDefinedFieldAfterLocalAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    x = 1\n"
+    "    let f = {(): None =>\n"
+    "      let g = {()(a: U8 = (let x: U8 = 1; 2),\n"
+    "        b: {(): None} = {()(x): None => None}): None => None}\n"
+    "      None\n"
+    "    }";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyForIteratorReadsFieldNamedLikeForNameRejected)
+{
+  // The iterator expression is outside the scope of the for name.
+  const char* src =
+    "class Foo\n"
+    "  let x: Array[U8]\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      for x in x.values() do return x end\n"
+    "      0\n"
+    "    }\n"
+    "    x = Array[U8]";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadsFieldNamedLikeFieldInitLocalRejected)
+{
+  // The local belongs to the field initialiser, so get does not use it. A
+  // method of a nested object cannot read a field of the enclosing class.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      object\n"
+    "        let y: U8 = (let x: U8 = 1; x)\n"
+    "        fun get(): U8 => x\n"
+    "      end.get()\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "cannot capture \"x\", variable not defined");
+}
+
+TEST_F(LambdaTest, LambdaBodyFieldReadAfterMatchCaptureScopeEndsRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create(y: (U8 | None)) =>\n"
+    "    let f = {(): U8 =>\n"
+    "      match y | let x: U8 => x end\n"
+    "      x\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, LambdaBodyFieldReadInForElseNamedLikeForNameRejected)
+{
+  // The else clause is outside the scope of the for name.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create(a: Array[U8]) =>\n"
+    "    let f = {(): U8 => for x in a.values() do x else x end}\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, LambdaBodyWithInitialiserReadsFieldNamedLikeWithNameRejected)
+{
+  // The initialiser is outside the scope of the with name.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 => with x = x do 1 end}\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, LambdaBodyFieldAssignedAfterLocalScopeEndsRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    let f = {(): None =>\n"
+    "      if c then let x: U8 = 1; x end\n"
+    "      x = 5\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedLambdaBodyReadAfterLocalScopeEndsRejected)
+{
+  // The body of a nested lambda cannot read a field of the enclosing class.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    let f = {(): U8 =>\n"
+    "      if c then let x: U8 = 1; x end\n"
+    "      let g = {(): U8 => x}\n"
+    "      g()\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "cannot capture \"x\", variable not defined");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadAfterLocalScopeEndsRejected)
+{
+  // A method of a nested object cannot read a field of the enclosing class.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    let f = {(): U8 =>\n"
+    "      if c then let x: U8 = 1; x end\n"
+    "      object fun get(): U8 => x end.get()\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "cannot capture \"x\", variable not defined");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedObjectLaterFieldInitReadsFieldNamedLikeLocalRejected)
+{
+  // The local belongs to the initialiser of y, so the initialiser of z does not
+  // use it.
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      object\n"
+    "        let y: U8 = (let x: U8 = 1; x)\n"
+    "        let z: U8 = x\n"
+    "        fun get(): U8 => z\n"
+    "      end.get()\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't find declaration of 'x'");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedCaptureOfOwnLocalAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 =>\n"
+    "      let x: U8 = 3\n"
+    "      let g = {()(x): U8 => x}\n"
+    "      g()\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedCaptureOfOwnParamAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(x: U8): U8 =>\n"
+    "      let g = {()(x): U8 => x}\n"
+    "      g()\n"
+    "    }\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfUnsetFieldRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      fun f() => let g = {()(x): None => None}\n"
+    "    end\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+}
+
+TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfSetFieldAllowed)
+{
+  const char* src =
+    "class Foo\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    x = 1\n"
+    "    let o = object\n"
+    "      fun f() => let g = {()(x): None => None}\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedCaptureOfConsumedLocalRejected)
+{
+  // s is consumed where the lambda is written. The later assignment does not
+  // make the capture valid.
+  const char* src =
+    "class C\n"
+    "class Foo\n"
+    "  new create() =>\n"
+    "    var s: C val = C\n"
+    "    let t = consume s\n"
+    "    let f = {(): None =>\n"
+    "      let g = {()(s): None => None}\n"
+    "      None\n"
+    "    }\n"
+    "    s = C";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfConsumedLocalRejected)
+{
+  const char* src =
+    "class C\n"
+    "class Foo\n"
+    "  new create() =>\n"
+    "    var s: C val = C\n"
+    "    let t = consume s\n"
+    "    let o = object\n"
+    "      fun f() => let g = {()(s): None => None}\n"
+    "    end\n"
+    "    s = C";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(LambdaTest, LambdaBodyNestedCaptureOfLocalConsumedLaterAllowed)
+{
+  const char* src =
+    "class C\n"
+    "class Foo\n"
+    "  new create() =>\n"
+    "    var s: C val = C\n"
+    "    let f = {(): None =>\n"
+    "      let g = {()(s): None => None}\n"
+    "      None\n"
+    "    }\n"
+    "    let t = consume s";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(LambdaTest, LambdaBodyNestedLambdaBareCaptureUninitializedFieldRejected)
 {
   const char* src =

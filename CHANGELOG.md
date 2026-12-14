@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix a lambda being rejected for a local with the same name as a field that isn't set yet ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))
+- Fix a nested lambda capturing a field that isn't set yet or a consumed variable ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))
 - Fix tuple matches out of `Any` that broke reference capabilities ([PR #7662](https://github.com/ponylang/ponyc/pull/7662))
 - Fix `return` at the end of a `with` block being rejected when the block isn't at the end of the method ([PR #7664](https://github.com/ponylang/ponyc/pull/7664))
 - Fix an intersection not being a subtype of a union that contains a supertype of it ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))

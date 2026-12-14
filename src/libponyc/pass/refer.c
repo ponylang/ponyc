@@ -4554,10 +4554,17 @@ static void record_status(pass_opt_t* opt, ast_t* scope, const char* name)
   }
 }
 
-// Record on `scope` the status of each name that `ast` refers to.
+// Record on `scope` the status of each name that `ast` refers to. A capture
+// with no value in a nested lambda refers to the name it captures.
+// refer_lambda_check_captures does not report a name that a local of the
+// literal shadows, even outside the scope of the local. Without a status for
+// that name, the expr pass accepts a capture of an unset field.
 static void record_statuses(pass_opt_t* opt, ast_t* scope, ast_t* ast)
 {
   if(ast_id(ast) == TK_REFERENCE)
+    record_status(opt, scope, ast_name(ast_child(ast)));
+  else if((ast_id(ast) == TK_LAMBDACAPTURE) &&
+    (ast_id(ast_childidx(ast, 2)) == TK_NONE))
     record_status(opt, scope, ast_name(ast_child(ast)));
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
@@ -4722,10 +4729,11 @@ static void add_object_method_names_to_frame(symtab_t* names, ast_t* members)
 
 // Scan an AST subtree for references to undefined fields.
 // The 'lambda' parameter is the lambda AST, used for scope lookups. Names in
-// `shadowed` belong to the lambda's captures/method/params or a nested
-// literal's fields/methods/captures/params rather than the enclosing scope.
+// `shadowed` belong to the lambda's captures/method/params/locals or a nested
+// literal's fields/methods/captures/params/locals rather than the enclosing
+// scope.
 static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
-  ast_t* ast, const shadow_frame_t* shadowed)
+  ast_t* ast, shadow_frame_t* shadowed)
 {
   if(ast == NULL)
     return true;
@@ -4735,6 +4743,22 @@ static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
     case TK_REFERENCE:
       return check_enclosing_field_defined(opt, lambda, ast,
         ast_name(ast_child(ast)), shadowed);
+
+    case TK_LET:
+    case TK_VAR:
+    {
+      // The scope pass has not run on the body, so the name stays in the
+      // innermost frame, which can be wider than the local's scope. This scan
+      // then does not report a read of an unset field outside that scope. The
+      // expr pass must reject that read. It checks each capture against the
+      // status that record_statuses records.
+      const char* name = ast_name(ast_child(ast));
+
+      if(!is_name_dontcare(name))
+        symtab_set_status(shadowed->names, name, SYM_DEFINED);
+
+      return true;
+    }
 
     case TK_OBJECT:
     {
