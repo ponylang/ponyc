@@ -29,7 +29,8 @@ const char* dynamic_linker_path(pass_opt_t* opt);
  * target's architecture and OS, found under the build machine's GCC
  * directories or relative to sysroot; or else the library directory holding
  * libgcc.a of a Nix toolchain that builds for the target; or NULL. arch_prefix
- * is the GNU architecture followed by '-'.
+ * is the target's architecture followed by '-'; for 32-bit x86, any
+ * i[3-6]86- matches.
  */
 const char* find_gcc_lib_dir(const char* sysroot, const char* arch_prefix,
   pass_opt_t* opt);

@@ -425,36 +425,12 @@ const char* dynamic_linker_path(pass_opt_t* opt)
   return target_dynamic_linker(opt, target_libc_is_musl(opt));
 }
 
-// The GNU/Debian-family multiarch architecture component for a target.
-// LLVM spells 32-bit little-endian ARM as the raw triple arch — "armv7l",
-// "armv6", "armv7", etc. — but Debian/Ubuntu/Raspbian multiarch directories
-// (/usr/lib/<tuple>, /usr/lib/gcc/<tuple>/) and GNU cross-toolchain triples
-// normalize all of them to "arm"; the EABI float variant is carried in the
-// environment (gnueabihf vs gnueabi), not the arch. The remaining
-// architectures (x86_64, aarch64, riscv64, riscv32, x86) fall back to
-// getArchName(). For x86, getArchName() returns "i686" or "i386" while
-// GCC install directories may use a different i*86 variant;
-// arch_prefix_matches() resolves this at the directory-scan call sites.
-// system_triple (genopt) carries a twin of this for the multiarch tuple it
-// builds; keep the two in sync.
-static std::string gnu_multiarch_arch(const llvm::Triple& triple)
-{
-  switch(triple.getArch())
-  {
-    case llvm::Triple::arm:
-    case llvm::Triple::thumb:
-      return "arm";
-    default:
-      return std::string(triple.getArchName());
-  }
-}
-
-// Match a directory name's architecture prefix against arch_prefix. For most
-// architectures a plain strncmp suffices (x86_64- matches x86_64-linux-gnu,
-// arm- matches arm-linux-gnueabihf, etc.). 32-bit x86 is the exception: the
-// compiler triple may say i686 while the GCC install directory uses i586 or
-// i386 — all are the same architecture. This function treats any i[3-6]86-
-// prefix as matching any other.
+// Match a directory name's architecture prefix against arch_prefix. A plain
+// strncmp suffices for most architectures (x86_64- matches x86_64-linux-gnu,
+// arm- matches arm-linux-gnueabihf, etc.). 32-bit x86 is the exception: i386,
+// i486, i586 and i686 name the same architecture, and the triple and the GCC
+// install directory may use different ones, so any i[3-6]86- prefix matches
+// any other.
 static bool arch_prefix_matches(const char* dirname, const char* arch_prefix,
   size_t prefix_len)
 {
@@ -1012,22 +988,25 @@ const char* find_gcc_lib_dir(const char* sysroot,
 // error when none of the candidates holds a matching libc.
 const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors)
 {
+  // The toolchain directory is named by the GNU triple; a multiarch libc
+  // directory inside it by the multiarch tuple.
   const char* sys_triple = system_triple(opt);
+  const char* toolchain_triple = cross_toolchain_triple(opt);
   uint16_t target_machine = expected_elf_machine(opt->triple);
 
   const char* candidates[4];
   char buf[PATH_MAX];
 
-  snprintf(buf, sizeof(buf), "/usr/%s", sys_triple);
+  snprintf(buf, sizeof(buf), "/usr/%s", toolchain_triple);
   candidates[0] = stringtab(opt->strtab, buf);
 
-  snprintf(buf, sizeof(buf), "/usr/local/%s", sys_triple);
+  snprintf(buf, sizeof(buf), "/usr/local/%s", toolchain_triple);
   candidates[1] = stringtab(opt->strtab, buf);
 
-  snprintf(buf, sizeof(buf), "/usr/%s/libc", sys_triple);
+  snprintf(buf, sizeof(buf), "/usr/%s/libc", toolchain_triple);
   candidates[2] = stringtab(opt->strtab, buf);
 
-  snprintf(buf, sizeof(buf), "/usr/local/%s/libc", sys_triple);
+  snprintf(buf, sizeof(buf), "/usr/local/%s/libc", toolchain_triple);
   candidates[3] = stringtab(opt->strtab, buf);
 
   for(int i = 0; i < 4; i++)
@@ -1054,11 +1033,12 @@ const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors)
 
   errorf(errors, NULL,
     "cross-compiling for %s requires --sysroot=<path>\n"
-    "  Searched: /usr/%s/, /usr/local/%s/,\n"
-    "           /usr/%s/libc/, /usr/local/%s/libc/\n"
+    "  Searched: %s/, %s/,\n"
+    "           %s/, %s/\n"
     "  Install a cross-toolchain or specify --sysroot explicitly.%s",
     opt->triple,
-    sys_triple, sys_triple, sys_triple, sys_triple, nix_note.c_str());
+    candidates[0], candidates[1], candidates[2], candidates[3],
+    nix_note.c_str());
 
   return NULL;
 }
@@ -1374,7 +1354,9 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   // — source from libc_crt_dir. ponyc_crt_dir stays NULL on the BSDs; the
   // libponyrt block below handles that.
   llvm::Triple target_triple(c->opt->triple);
-  std::string arch_prefix = gnu_multiarch_arch(target_triple) + "-";
+  const char* toolchain_triple = cross_toolchain_triple(c->opt);
+  std::string arch_prefix(toolchain_triple);
+  arch_prefix.resize(arch_prefix.find('-') + 1);
 
   const char* ponyc_crt_dir = NULL;
   const char* compiler_crt_dir;
@@ -1640,7 +1622,7 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
       // from the latter.
       char gcc_target_lib[PATH_MAX];
       snprintf(gcc_target_lib, sizeof(gcc_target_lib),
-        "%s/../../../../%s/lib", gcc_lib_dir, sys_triple);
+        "%s/../../../../%s/lib", gcc_lib_dir, toolchain_triple);
 
       struct stat gcc_target_stat;
       if(stat(gcc_target_lib, &gcc_target_stat) == 0

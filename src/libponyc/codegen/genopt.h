@@ -61,8 +61,15 @@ const char* target_descriptor_section(char* triple);
 bool is_cross_compiling(pass_opt_t* opt);
 
 // The arch-os-environment form distros use for multiarch directories
-// (e.g. x86_64-linux-gnu), interned in opt->strtab.
+// (e.g. x86_64-linux-gnu), interned in opt->strtab. 32-bit x86 is always
+// i386 here (i386-linux-gnu), whichever i*86 opt->triple names.
 const char* system_triple(pass_opt_t* opt);
+
+// The arch-os-environment form a cross toolchain installs under, as in
+// /usr/<triple> (e.g. aarch64-linux-gnu), interned in opt->strtab. It differs
+// from system_triple for 32-bit x86 only: it keeps the triple's i*86, because
+// Debian's i386 cross toolchain installs under /usr/i686-linux-gnu.
+const char* cross_toolchain_triple(pass_opt_t* opt);
 
 // The path of the dynamic linker a binary for opt->triple names in PT_INTERP,
 // or NULL for a target ponyc knows no loader for (any OS other than Linux,

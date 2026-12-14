@@ -937,15 +937,13 @@ bool is_cross_compiling(pass_opt_t* opt)
     || target.getEnvironment() != host.getEnvironment();
 }
 
-// Twin of genexe.cc's gnu_multiarch_arch (keep the two in sync): LLVM reports
-// 32-bit little-endian ARM as the raw triple arch ("armv7l", "armv6", etc.),
-// but Debian/Ubuntu/Raspbian multiarch directories normalize all of them to
-// "arm" (the EABI float variant rides in the environment, not the arch). The
-// remaining architectures (x86_64, aarch64, riscv64, riscv32, x86) fall back
-// to getArchName(). For x86, getArchName() returns "i686" or "i386" while
-// GCC install directories may use a different i*86 variant;
-// arch_prefix_matches() in genexe.cc resolves this at the directory-scan call
-// sites. See the fuller explanation on the genexe.cc twin.
+// The architecture component of a Debian multiarch tuple. LLVM reports 32-bit
+// little-endian ARM as the raw triple arch ("armv7l", "armv6", etc.), but
+// Debian/Ubuntu/Raspbian multiarch directories (/usr/lib/<tuple>) and GNU
+// cross-toolchain triples normalize all of them to "arm"; the EABI float
+// variant is in the environment (gnueabihf vs gnueabi), not the arch.
+// 32-bit x86 is "i386" in a multiarch tuple whichever i*86 the triple names:
+// Debian i386 has /usr/lib/i386-linux-gnu and no /usr/lib/i686-linux-gnu.
 static std::string gnu_multiarch_arch(const Triple& triple)
 {
   switch(triple.getArch())
@@ -953,9 +951,22 @@ static std::string gnu_multiarch_arch(const Triple& triple)
     case Triple::arm:
     case Triple::thumb:
       return "arm";
+    case Triple::x86:
+      return "i386";
     default:
       return std::string(triple.getArchName());
   }
+}
+
+// The architecture component of the directory name a cross toolchain
+// installs under. For 32-bit x86 it is the i*86 the triple names; otherwise
+// it is the multiarch one.
+static std::string gnu_toolchain_arch(const Triple& triple)
+{
+  if(triple.getArch() == Triple::x86)
+    return std::string(triple.getArchName());
+
+  return gnu_multiarch_arch(triple);
 }
 
 const char* target_dynamic_linker(pass_opt_t* opt, bool is_musl)
@@ -1043,11 +1054,23 @@ bool nixenv_probe_target(pass_opt_t* opt, nixenv_t* nix)
   return false;
 }
 
-const char* system_triple(pass_opt_t* opt)
+static const char* arch_os_environment(pass_opt_t* opt, const Triple& triple,
+  const std::string& arch)
 {
-  Triple triple(opt->triple);
-  std::string result = gnu_multiarch_arch(triple) + "-"
+  std::string result = arch + "-"
     + std::string(triple.getOSName()) + "-"
     + std::string(triple.getEnvironmentName());
   return stringtab(opt->strtab, result.c_str());
+}
+
+const char* system_triple(pass_opt_t* opt)
+{
+  Triple triple(opt->triple);
+  return arch_os_environment(opt, triple, gnu_multiarch_arch(triple));
+}
+
+const char* cross_toolchain_triple(pass_opt_t* opt)
+{
+  Triple triple(opt->triple);
+  return arch_os_environment(opt, triple, gnu_toolchain_arch(triple));
 }
