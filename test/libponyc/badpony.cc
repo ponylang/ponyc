@@ -881,6 +881,21 @@ TEST_F(BadPonyTest, ParenthesisedReturn)
   TEST_ERRORS_1(src, "use return only to exit early from a method");
 }
 
+TEST_F(BadPonyTest, ParenthesisedReturnInFunction)
+{
+  // The sugar pass appends a None to the body of a function that returns
+  // None. The return still ends the function.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    foo()\n"
+
+    "  fun foo() =>\n"
+    "    (return)";
+
+  TEST_ERRORS_1(src, "use return only to exit early from a method");
+}
+
 TEST_F(BadPonyTest, ReturnError)
 {
   // From issue #4934
@@ -3732,6 +3747,87 @@ TEST_F(BadPonyTest, IfAllBranchesJumpAwayWithRealUnreachable)
     "    try a()? end";
 
   TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(BadPonyTest, ParenthesisedSequenceJumpsAwayWithRealUnreachable)
+{
+  // Real user code after a parenthesized sequence that always jumps away is
+  // an error, as it is after the same if without the parentheses.
+  const char* src =
+    "actor Main\n"
+    "  fun a(c: Bool) ? =>\n"
+    "    (c; if c then return else error end)\n"
+    "    let x: U32 = 42\n"
+
+    "  new create(env: Env) =>\n"
+    "    try a(true)? end";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(BadPonyTest, ParenthesisedIfJumpsAwayWithRealUnreachable)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun a(c: Bool) ? =>\n"
+    "    (if c then return else error end)\n"
+    "    let x: U32 = 42\n"
+
+    "  new create(env: Env) =>\n"
+    "    try a(true)? end";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(BadPonyTest, ForBodyAndElseJumpAwayWithRealUnreachable)
+{
+  // The sugar pass puts a for loop in a sequence of its own, so the code
+  // after the loop is not the next sibling of the loop.
+  const char* src =
+    "actor Main\n"
+    "  fun a(xs: Array[U8] box) ? =>\n"
+    "    for x in xs.values() do\n"
+    "      return\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    let x: U32 = 42\n"
+
+    "  new create(env: Env) =>\n"
+    "    try a([])? end";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(BadPonyTest, ForBodyAndElseJumpAwayAtMethodEnd)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun a(xs: Array[U8] box) ? =>\n"
+    "    for x in xs.values() do\n"
+    "      return\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+
+    "  new create(env: Env) =>\n"
+    "    try a([])? end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, ParenthesisedSequenceJumpsAwayAtMethodEnd)
+{
+  // The only sibling is the implicit None the sugar pass appends.
+  const char* src =
+    "actor Main\n"
+    "  fun a(c: Bool) ? =>\n"
+    "    (c; if c then return else error end)\n"
+
+    "  new create(env: Env) =>\n"
+    "    try a(true)? end";
+
+  TEST_COMPILE(src);
 }
 
 // A control expression that jumps away with no value (`error`, `return`,

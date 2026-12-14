@@ -7,6 +7,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Fixed
 
 - Fix tuple matches out of `Any` that broke reference capabilities ([PR #7662](https://github.com/ponylang/ponyc/pull/7662))
+- Fix `return` at the end of a `with` block being rejected when the block isn't at the end of the method ([PR #7664](https://github.com/ponylang/ponyc/pull/7664))
 - Fix an intersection not being a subtype of a union that contains a supertype of it ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))
 - Fix unsound types after an `iftype` ([PR #7329](https://github.com/ponylang/ponyc/pull/7329))
 - Speed up scheduling actors ([PR #7225](https://github.com/ponylang/ponyc/pull/7225))
@@ -297,6 +298,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Changed
 
 - Check each tuple element against an empty interface's capability ([PR #7662](https://github.com/ponylang/ponyc/pull/7662))
+- Report unreachable code after a `with` block, a `for` loop or a parenthesized sequence that always jumps away ([PR #7664](https://github.com/ponylang/ponyc/pull/7664))
 - Restrict what a class's `_final` can do with `this` ([PR #7530](https://github.com/ponylang/ponyc/pull/7530))
 - `File` no longer writes queued data or syncs when it is garbage collected ([PR #7530](https://github.com/ponylang/ponyc/pull/7530))
 - A match on an intersection-typed value can now be exhaustive ([PR #7356](https://github.com/ponylang/ponyc/pull/7356))
