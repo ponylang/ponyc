@@ -1,5 +1,6 @@
 #include "expr.h"
 #include "traits.h"
+#include "../pkg/ifdef.h"
 #include "../pkg/program.h"
 #include "../expr/literal.h"
 #include "../expr/reference.h"
@@ -472,6 +473,32 @@ static bool is_branch_of(ast_t* parent, ast_t* ast)
   }
 }
 
+// The declared type of the parameter that takes `arg`, one of the arguments
+// `args` of the FFI call `call`. NULL if the call has no declaration, or the
+// declaration has no parameter for the argument, as for a variadic argument.
+static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
+  ast_t* arg)
+{
+  ast_t* decl;
+
+  if(!ffi_get_decl(&opt->check, call, &decl, opt) || (decl == NULL))
+    return NULL;
+
+  ast_t* param = ast_child(ast_childidx(decl, 2));
+
+  for(ast_t* a = ast_child(args); (a != NULL) && (param != NULL);
+    a = ast_sibling(a), param = ast_sibling(param))
+  {
+    if(ast_id(param) == TK_ELLIPSIS)
+      return NULL;
+
+    if(a == arg)
+      return ast_childidx(param, 1);
+  }
+
+  return NULL;
+}
+
 // The type that the context of `ast` expects. With `value_only`, NULL unless
 // the value of `ast` is the value that the type is expected for.
 static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
@@ -520,6 +547,9 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     // For an argument, find the type of the corresponding parameter.
     case TK_POSITIONALARGS:
     {
+      if(value_only && (ast_id(ast_parent(parent)) == TK_FFICALL))
+        return ffi_param_type(opt, ast_parent(parent), parent, ast);
+
       ast_t* receiver = ast_child(ast_parent(parent));
       ast_t* orig_funtype = ast_type(receiver);
       ast_t* params = NULL;

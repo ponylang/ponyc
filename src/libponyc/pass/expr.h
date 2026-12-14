@@ -37,8 +37,9 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
 // the context expects none, or if the value of `ast` doesn't go to that
 // context: the value that a call is made on, a condition, a match operand,
 // and a case pattern or guard. find_antecedent_type returns the type around
-// each of those. The caller frees *out_owner as for
-// find_antecedent_type.
+// each of those. For an argument of an FFI call, the type is the declared
+// type of the parameter, which find_antecedent_type doesn't give. The caller
+// frees *out_owner as for find_antecedent_type.
 ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner);
 

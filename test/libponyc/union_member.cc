@@ -1468,14 +1468,43 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithOneSignatureAsFFIArgument)
 }
 
 
-TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesAsFFIArgument)
+TEST_F(UnionMemberTest, BareLambdaBranchesThatFitAnFFIParameterType)
 {
-  // An FFI parameter doesn't give its argument an expected type.
+  // The branches have different signatures, and each one fits the declared
+  // type of the FFI parameter.
   const char* src =
     "use @register[None](cb: Pointer[None] tag)\n"
     "primitive P\n"
     "  fun f(c: Bool) =>\n"
     "    @register(if c then " L1 " else " LB " end)\n"
+    MAIN_CALLS_F;
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesThatDontFitAnFFIParameterType)
+{
+  const char* src =
+    "use @register[None](cb: @{(U32): U32})\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    @register(if c then " L1 " else " LB " end)\n"
+    MAIN;
+
+  TEST_ERROR_WITH_INFOS(src, BARE_LAMBDAS_DIFFER,
+    EXPECTED_TYPE_INFO("@{(U32): U32} val"), NULL);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchesAsVariadicFFIArgument)
+{
+  // A variadic argument has no parameter, so it has no expected type.
+  const char* src =
+    "use @register[None](n: U32, ...)\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    @register(1, if c then " L1 " else " LB " end)\n"
     MAIN;
 
   TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);
