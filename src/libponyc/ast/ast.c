@@ -951,6 +951,14 @@ void ast_setflag(ast_t* ast, uint32_t flag)
   ast->flags |= flag;
 }
 
+void ast_setflag_tree(ast_t* ast, uint32_t flag)
+{
+  ast_setflag(ast, flag);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    ast_setflag_tree(child, flag);
+}
+
 void ast_clearflag(ast_t* ast, uint32_t flag)
 {
   pony_assert(ast != NULL);

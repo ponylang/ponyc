@@ -914,69 +914,29 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    switch(ast_id(typearg))
+    // A type parameter can be a member of a union or intersection type, so a
+    // type argument can't be a struct.
+    if(type_union_member(typearg, opt) == UNION_MEMBER_STRUCT)
     {
-      case TK_NOMINAL:
+      if(report_errors)
       {
-        ast_t* def = (ast_t*)ast_data(typearg);
-
-        if((def != NULL) && (ast_id(def) == TK_STRUCT))
-        {
-          if(report_errors)
-          {
-            ast_error(opt->check.errors, typearg,
-              "a struct cannot be used as a type argument");
-          }
-
-          return false;
-        }
-        break;
+        ast_error(opt->check.errors, typearg,
+          "a struct cannot be used as a type argument");
       }
 
-      case TK_TYPEPARAMREF:
+      return false;
+    }
+
+    if(ast_id(typearg) == TK_TYPEPARAMREF)
+    {
+      ast_t* def = (ast_t*)ast_data(typearg);
+
+      if(def == typeparam)
       {
-        ast_t* def = (ast_t*)ast_data(typearg);
-
-        if(def == typeparam)
-        {
-          typeparam = ast_sibling(typeparam);
-          typearg = ast_sibling(typearg);
-          continue;
-        }
-        break;
+        typeparam = ast_sibling(typeparam);
+        typearg = ast_sibling(typearg);
+        continue;
       }
-
-      case TK_TYPEALIASREF:
-      {
-        // Unfold to check if the underlying type is a struct.
-        ast_t* unfolded = typealias_unfold(typearg);
-
-        if(unfolded != NULL)
-        {
-          if(ast_id(unfolded) == TK_NOMINAL)
-          {
-            ast_t* def = (ast_t*)ast_data(unfolded);
-
-            if((def != NULL) && (ast_id(def) == TK_STRUCT))
-            {
-              ast_free_unattached(unfolded);
-
-              if(report_errors)
-              {
-                ast_error(opt->check.errors, typearg,
-                  "a struct cannot be used as a type argument");
-              }
-
-              return false;
-            }
-          }
-
-          ast_free_unattached(unfolded);
-        }
-        break;
-      }
-
-      default: {}
     }
 
     ast_t* constraint = ast_childidx(typeparam, 1);

@@ -7372,8 +7372,6 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleElementIsInvalid)
 
 TEST_F(BadPonyTest, TupleIntersectionWithStructIsInvalid)
 {
-  // No value is both a tuple and a struct, though each element is
-  // compatible with val.
   const char* src =
     "struct S\n"
     "actor Main\n"
@@ -7381,7 +7379,8 @@ TEST_F(BadPonyTest, TupleIntersectionWithStructIsInvalid)
     "    let t: (U8, U8) = (1, 2)\n"
     "    let x: ((U8, U8) & S val) = t";
 
-  TEST_ERRORS_1(src, "Invalid type for field of assignment");
+  TEST_ERRORS_1(src,
+    "S val is a struct, so it can't be a member of an intersection type");
 }
 
 

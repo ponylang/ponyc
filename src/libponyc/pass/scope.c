@@ -530,6 +530,8 @@ static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
     new_constraint = isect;
   }
 
+  ast_setflag_tree(new_constraint, AST_FLAG_SYNTHESIZED);
+
   BUILD(typeparam, def,
     NODE(TK_TYPEPARAM,
       ID(name)

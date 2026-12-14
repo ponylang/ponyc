@@ -65,13 +65,16 @@ TEST_F(MatchTypeTest, Structs)
     "struct S1\n"
 
     "interface Test\n"
-    "  fun z(s1: S1, s1reforNone: (S1 ref | None))\n";
+    "  fun z(s1: S1, none: None)\n";
 
   TEST_COMPILE(src);
 
+  // A program can't write a union with a struct member, but a method guard
+  // with `or` can narrow a type parameter's bound to one.
   ASSERT_EQ(
     MATCHTYPE_DENY_NODESC,
-    is_matchtype(type_of("s1reforNone"), type_of("s1"), NULL, &opt)
+    is_matchtype(typeexpr_of(TK_UNIONTYPE, {"s1", "none"}), type_of("s1"),
+      NULL, &opt)
   );
 }
 

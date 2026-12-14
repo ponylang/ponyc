@@ -68,6 +68,46 @@ bool is_known(ast_t* type);
 
 bool is_bare(ast_t* type, pass_opt_t* opt);
 
+/**
+ * What a type is as a member of a union or intersection type: allowed, a
+ * struct, or a bare type. A struct and a bare type are not allowed, because
+ * their values have no object header that identifies their type at runtime.
+ */
+typedef enum union_member_t
+{
+  UNION_MEMBER_OK,
+  UNION_MEMBER_STRUCT,
+  UNION_MEMBER_BARE
+} union_member_t;
+
+/**
+ * What `type` is as a member of a union or intersection type. A struct or a
+ * bare type is found directly, through a type alias, or on the right side of
+ * `->`. Returns UNION_MEMBER_OK for a union, an intersection, or an alias to
+ * one: that type is checked where it is written.
+ */
+union_member_t type_union_member(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Returns a struct member of the union or intersection `type`, searching
+ * nested unions and intersections; if there is none, a bare member; if there
+ * is none, NULL. Sets `kind` to what the returned member is, and `other`, if
+ * not NULL, to whether some member is neither a struct nor a bare type.
+ */
+ast_t* typeexpr_forbidden_member(ast_t* type, pass_opt_t* opt,
+  union_member_t* kind, bool* other);
+
+/**
+ * "a struct" or "a bare type", for an error about a member of that kind.
+ */
+const char* union_member_desc(union_member_t kind);
+
+/**
+ * "a union type" or "an intersection type", for an error about the union or
+ * intersection `type`.
+ */
+const char* typeexpr_desc(ast_t* type);
+
 bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt);
 
 bool is_entity(ast_t* type, token_id entity);

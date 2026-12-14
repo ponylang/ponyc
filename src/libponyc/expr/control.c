@@ -127,6 +127,31 @@ static bool resolve_ifdef(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
+  bool report_errors)
+{
+  if(((ast_id(type) != TK_UNIONTYPE) && (ast_id(type) != TK_ISECTTYPE)) ||
+    !is_result_needed(control, opt))
+    return true;
+
+  union_member_t kind;
+  bool other;
+
+  if((typeexpr_forbidden_member(type, opt, &kind, &other) == NULL) ||
+    ((kind == UNION_MEMBER_BARE) && !other))
+    return true;
+
+  if(report_errors)
+  {
+    ast_error(opt->check.errors, control,
+      "this expression's value would have the type %s, and %s can't be a "
+      "member of %s", ast_print_type(type, opt->strtab),
+      union_member_desc(kind), typeexpr_desc(type));
+  }
+
+  return false;
+}
+
 bool expr_if(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_IF) || (ast_id(ast) == TK_IFDEF));

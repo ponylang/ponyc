@@ -5,6 +5,8 @@
 #include <platform.h>
 
 #include <chrono>
+#include <initializer_list>
+#include <vector>
 
 #include <ast/ast.h>
 #include <pass/pass.h>
@@ -138,6 +140,13 @@ protected:
   // Returns: type of specified name, NULL if none found.
   ast_t* type_of(const char* name);
 
+  // A union or intersection type (`id`) of the types of the named parameters,
+  // fields or local variables in the previously built program. The compiler's
+  // passes never see this type, so its members can include types that a
+  // program can't write in a union or intersection, such as a struct.
+  // TearDown frees the type.
+  ast_t* typeexpr_of(token_id id, std::initializer_list<const char*> names);
+
   // Lookup the specified name in the symbol table of the given AST node,
   // without checking any symbol tables of outer scopes.
   // Returns: the AST found in the symbol table, NULL if not found.
@@ -159,6 +168,7 @@ protected:
 private:
   const char* _builtin_src;
   const char* _first_pkg_path;
+  std::vector<ast_t*> _typeexprs;
 
   // Attempt to compile the module with the specified name into a program.
   // Errors are checked with ASSERTs, call in ASSERT_NO_FATAL_FAILURE.

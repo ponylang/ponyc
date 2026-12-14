@@ -714,6 +714,14 @@ static bool coerce_control_block(ast_t** astp, ast_t* target_type,
   if(is_typecheck_error(block_type))
     return false;
 
+  // Coercion adds the literal branches' types after expr_node checked the
+  // control expression's type, so the new type is checked here.
+  if(!control_type_members_ok(opt, literal_expr, block_type, report_errors))
+  {
+    ast_free_unattached(block_type);
+    return false;
+  }
+
   // block_type may be a sub-tree of the current type of literal_expr.
   // This means we must copy it before setting it as the type since ast_settype
   // will first free the existing type of literal_expr, which may include

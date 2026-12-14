@@ -50,7 +50,9 @@ enum
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000, // This loop has seen a break with a value in it.
   AST_FLAG_MAY_CONTINUE = 0x8000000, // This loop has seen a continue statement in it.
   AST_FLAG_CONST_ARRAY  = 0x10000000, // Eligible for constant array codegen.
-  AST_FLAG_SYNTHESIZED  = 0x20000000, // Compiler-generated method (add_comparable eq/ne).
+  // Compiler-generated: an add_comparable eq/ne method, or a type that the
+  // compiler writes from types the program wrote.
+  AST_FLAG_SYNTHESIZED  = 0x20000000,
   AST_FLAG_OBJECT_LITERAL = 0x80000000u, // Literal's type, constructor call or member.
 };
 
@@ -120,6 +122,11 @@ void ast_inheritflags(ast_t* ast);
 int ast_checkflag(ast_t* ast, uint32_t flag);
 void ast_setflag(ast_t* ast, uint32_t flag);
 void ast_clearflag(ast_t* ast, uint32_t flag);
+
+/**
+ * Sets `flag` on `ast` and on every node below it.
+ */
+void ast_setflag_tree(ast_t* ast, uint32_t flag);
 void ast_resetpass(ast_t *ast, uint32_t flag);
 
 const char* ast_get_print(ast_t* ast);
