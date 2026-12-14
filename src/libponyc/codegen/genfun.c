@@ -842,6 +842,14 @@ static bool genfun_new(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(value == NULL)
     return false;
 
+  // When every path through the body jumps away, each path has returned
+  // already.
+  if(value == GEN_NOVALUE)
+  {
+    codegen_finishfun(c);
+    return true;
+  }
+
   // Return 'this'.
   if(c_t->primitive == NULL)
     value = LLVMGetParam(c_m->func, 0);

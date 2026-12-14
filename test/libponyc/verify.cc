@@ -6753,8 +6753,7 @@ TEST_F(VerifyTest, RepeatFieldInitInBodyWithBreakValue)
 
 TEST_F(VerifyTest, RepeatFieldInitBodyUnconditionalError)
 {
-  // Body unconditionally errors — no path through the loop defines the
-  // field, and the loop jumps away entirely.
+  // The body always errors, so no path reaches the end of the constructor.
   const char* src =
     "actor Main\n"
     "  var _s: (String | None)\n"
@@ -6765,9 +6764,155 @@ TEST_F(VerifyTest, RepeatFieldInitBodyUnconditionalError)
     "      _s = None\n"
     "    end";
 
+  TEST_ERRORS_1(src,
+    "an actor constructor must handle any potential error");
+}
+
+TEST_F(VerifyTest, ConstructorBodyAlwaysErrors)
+{
+  // No path reaches the end of the body, so no field needs a value there.
+  const char* src =
+    "class A\n"
+    "  let x: U8\n"
+    "  new create() ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorEveryPathReturnsOrErrors)
+{
+  const char* src =
+    "class B\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) ? =>\n"
+    "    if c then\n"
+    "      x = 1\n"
+    "      return\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorEveryPathReturns)
+{
+  const char* src =
+    "class D\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then\n"
+    "      x = 1\n"
+    "      return\n"
+    "    else\n"
+    "      x = 2\n"
+    "      return\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ActorConstructorEveryPathReturns)
+{
+  const char* src =
+    "actor E\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then\n"
+    "      x = 1\n"
+    "      return\n"
+    "    else\n"
+    "      x = 2\n"
+    "      return\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorEveryPathReturnsOneWithoutField)
+{
+  const char* src =
+    "class D\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then\n"
+    "      x = 1\n"
+    "      return\n"
+    "    else\n"
+    "      return\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "all fields must be defined before constructor returns");
+}
+
+TEST_F(VerifyTest, ConstructorEveryPathReturnsThroughThen)
+{
+  // Each return runs the then clause, which defines x.
+  const char* src =
+    "class T\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      return\n"
+    "    else\n"
+    "      return\n"
+    "    then\n"
+    "      x = 1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorEveryPathReturnsThroughThenWithoutField)
+{
+  const char* src =
+    "class T\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      return\n"
+    "    else\n"
+    "      return\n"
+    "    then\n"
+    "      if c then x = 1 end\n"
+    "    end";
+
   TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+    "all fields must be defined before constructor returns",
+    "all fields must be defined before constructor returns");
+}
+
+TEST_F(VerifyTest, PartialConstructorEveryPathReturns)
+{
+  const char* src =
+    "class D\n"
+    "  let x: U8\n"
+    "  new create(c: Bool) ? =>\n"
+    "    if c then\n"
+    "      x = 1\n"
+    "      return\n"
+    "    else\n"
+    "      x = 2\n"
+    "      return\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
+}
+
+TEST_F(VerifyTest, PartialFunEveryPathReturns)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U8 ? =>\n"
+    "    if c then return 1 else return 2 end";
+
+  TEST_ERRORS_1(src,
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
 }
 
 // The compile-time disjoint-concrete check from #1977 must not flag these
