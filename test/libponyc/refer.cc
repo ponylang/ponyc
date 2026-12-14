@@ -4545,3 +4545,45 @@ TEST_F(ReferTest, BreakThroughTwoThensConsumingSameName)
   TEST_ERRORS_1(src,
     "a then clause that this break passes through consumes 'y'");
 }
+
+TEST_F(ReferTest, RepeatWithoutElseValueBreakDefinesAfterLoop)
+{
+  // From issue #7410
+  // Nothing runs the else None written for the missing else clause, so the
+  // body's end and the break both define x.
+  const char* src =
+    "actor Main\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      if c then x = 1; break U32(1) end\n"
+    "      x = 2\n"
+    "      U32(2)\n"
+    "    until true end\n"
+    "    x\n"
+    "  new create(env: Env) =>\n"
+    "    f(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatWithoutElseValuelessBreakLeavesUndefined)
+{
+  // A break without a value runs the else None, and that path doesn't define
+  // x.
+  const char* src =
+    "actor Main\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      if c then break end\n"
+    "      x = 2\n"
+    "      U32(2)\n"
+    "    until true end\n"
+    "    x\n"
+    "  new create(env: Env) =>\n"
+    "    f(true)";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+

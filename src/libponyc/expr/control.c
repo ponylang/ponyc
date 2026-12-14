@@ -909,6 +909,12 @@ bool expr_while(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+bool repeat_else_reached(ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_REPEAT);
+  return !ast_checkflag(ast_childidx(ast, 2), AST_FLAG_UNREACHED_ELSE);
+}
+
 bool expr_repeat(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_REPEAT);
@@ -962,7 +968,8 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
       ast_free_unattached(prev_type);
   }
 
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
+  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) &&
+    repeat_else_reached(ast))
   {
     if(is_typecheck_error(ast_type(else_clause)))
     {

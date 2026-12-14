@@ -77,6 +77,14 @@ ast_t* iftype_write_leaving(pass_opt_t* opt, ast_t* type, ast_t* from,
   ast_t* stop, ast_t* value, ast_t* result, bool report);
 bool expr_while(pass_opt_t* opt, ast_t* ast);
 bool expr_repeat(pass_opt_t* opt, ast_t* ast);
+
+/**
+ * Whether the else clause of the repeat loop `ast` can run. An else clause the
+ * program writes counts as able to run. The else None that the sugar pass
+ * writes for a missing else clause can run only when a continue, or a break
+ * without a value, targets the loop. The answer is final after the refer pass.
+ */
+bool repeat_else_reached(ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);
 bool expr_disposing_block(pass_opt_t* opt, ast_t* ast);
 bool expr_recover(pass_opt_t* opt, ast_t* ast);

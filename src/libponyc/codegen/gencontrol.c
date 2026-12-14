@@ -453,7 +453,8 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
   codegen_poploop(c);
 
   // else
-  // Only happens for a continue in the last iteration.
+  // Reached from a continue whose condition ends the loop, or from a break
+  // without a value.
   LLVMMoveBasicBlockAfter(else_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, else_block);
   LLVMValueRef else_value = gen_expr(c, else_clause);
@@ -466,21 +467,31 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
     if(else_value == NULL)
       return NULL;
 
-    // A jumps-away loop produces no value: phi_type was never built and the
-    // post block returns GEN_NOVALUE below, discarding whatever the else clause
-    // evaluated to. So skip the cast rather than dereferencing a NULL phi_type.
-    // (refer_repeat can flag the loop jumps-away while still leaving a
-    // value-producing else, because it omits the else from its branch count
-    // when the body has no break.)
-    if(needed && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-    {
-      ast_t* else_type = deferred_reify(reify, ast_type(else_clause), c->opt);
-      else_value = gen_assign_cast(c, phi_type->use_type, else_value, else_type);
-      ast_free_unattached(else_type);
-    }
+    bool has_phi = needed && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY);
 
-    else_from = LLVMGetInsertBlock(c->builder);
-    LLVMBuildBr(c->builder, post_block);
+    if(has_phi && !repeat_else_reached(ast))
+    {
+      // No continue, and no break without a value, targets this loop, so
+      // nothing reaches this block.
+      LLVMBuildUnreachable(c->builder);
+      else_value = GEN_NOVALUE;
+    } else {
+      // A jumps-away loop produces no value: phi_type was never built and the
+      // post block returns GEN_NOVALUE below, discarding whatever the else
+      // clause evaluated to. So skip the cast rather than dereferencing a NULL
+      // phi_type.
+      if(has_phi)
+      {
+        ast_t* else_type = deferred_reify(reify, ast_type(else_clause),
+          c->opt);
+        else_value = gen_assign_cast(c, phi_type->use_type, else_value,
+          else_type);
+        ast_free_unattached(else_type);
+      }
+
+      else_from = LLVMGetInsertBlock(c->builder);
+      LLVMBuildBr(c->builder, post_block);
+    }
   }
 
   // post

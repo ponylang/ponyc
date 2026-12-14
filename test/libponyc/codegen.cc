@@ -426,6 +426,81 @@ TEST_F(CodegenTest, RepeatLoopElseClauseJumpsAway)
   TEST_COMPILE(src);
 }
 
+TEST_F(CodegenTest, RepeatLoopWithoutElseHasBodyType)
+{
+  // From issue #7410
+  // No continue, and no break without a value, targets either loop, so None
+  // isn't part of either loop's type.
+  const char* src =
+    "actor Main\n"
+      "fun f(): U32 =>\n"
+        "repeat U32(1) until true end\n"
+      "fun g(c: Bool): U32 =>\n"
+        "repeat\n"
+          "if c then break U32(2) end\n"
+          "U32(1)\n"
+        "until true end\n"
+      "new create(env: Env) =>\n"
+        "f(); g(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, RepeatLoopWithoutElseInTraitAndGenericMethod)
+{
+  // The else clause's mark has to survive the copy of a trait's method and
+  // the reification of a generic one.
+  const char* src =
+    "trait T\n"
+      "fun f(): U32 =>\n"
+        "repeat U32(1) until true end\n"
+    "class C is T\n"
+    "primitive G\n"
+      "fun g[A: Any val](a: A): A =>\n"
+        "repeat a until true end\n"
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "C.f(); G.g[U32](1)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, RepeatLoopWithoutElseInnerLoopJumps)
+{
+  // A break or continue that targets an inner loop doesn't reach the outer
+  // repeat loop's else clause.
+  const char* src =
+    "actor Main\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    repeat\n"
+    "      while c do break end\n"
+    "      repeat if c then continue end; None until true end\n"
+    "      U32(1)\n"
+    "    until true end\n"
+    "  new create(env: Env) =>\n"
+    "    f(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, RepeatLoopWithoutElseLiteralAndStructBody)
+{
+  const char* src =
+    "struct S\n"
+    "  var x: U32 = 0\n"
+    "actor Main\n"
+    "  fun f(): U8 =>\n"
+    "    repeat 1 until true end\n"
+    "  fun g(): S =>\n"
+    "    repeat S until true end\n"
+    "  fun h(): U32 =>\n"
+    "    repeat break U32(2) until false end\n"
+    "  new create(env: Env) =>\n"
+    "    f(); g(); h()";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(CodegenTest, LifetimeIntrinsicsHaveSinglePointerArgument)
 {
   // LLVM 22 dropped the leading size argument from llvm.lifetime.start and

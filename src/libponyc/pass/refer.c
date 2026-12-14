@@ -3739,10 +3739,17 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
     // definition branch when those paths exist. When the body has early
     // conditional breaks (body_break_clean is false), the body-end status
     // is unsafe, so the else serves as a conservative proxy.
-    if(ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
+    // An else None the sugar pass wrote that nothing reaches isn't a path.
+    // It is left out only when the body's end is counted: with no branch,
+    // ast_consolidate_branches would treat every name as defined.
+    bool unreached = ast_checkflag(else_clause, AST_FLAG_UNREACHED_ELSE) &&
+      body_falls_through;
+
+    if(!unreached &&
+      (ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
       ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) ||
       cond_breaks_without_value(ast) ||
-      (!body_break_clean && ast_checkflag(body, AST_FLAG_MAY_BREAK)))
+      (!body_break_clean && ast_checkflag(body, AST_FLAG_MAY_BREAK))))
     {
       branch_count++;
       refer_inherit_branch(opt, ast, else_clause);
@@ -4397,6 +4404,16 @@ static bool refer_recover(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// A continue, or a break without a value, runs the else clause of the repeat
+// loop it targets (gen_repeat).
+static void mark_repeat_else_reached(typecheck_t* t)
+{
+  ast_t* loop = t->frame->loop;
+
+  if((loop != NULL) && (ast_id(loop) == TK_REPEAT))
+    ast_clearflag(ast_childidx(loop, 2), AST_FLAG_UNREACHED_ELSE);
+}
+
 static bool refer_break(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_BREAK);
@@ -4419,6 +4436,8 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
   // when a value break is present.
   if(ast_id(ast_child(ast)) != TK_NONE)
     ast_setflag(loop_part, AST_FLAG_MAY_BREAK_VALUE);
+  else
+    mark_repeat_else_reached(&opt->check);
 
   errorframe_t errorf = NULL;
   if(!all_consumes_in_scope(opt, loop_part_scope(loop_part), ast, &errorf))
@@ -4465,6 +4484,7 @@ static bool refer_continue(pass_opt_t* opt, ast_t* ast)
   // loop does not jump away. Record the continue so refer_repeat can account for
   // that value path (refer_while already counts its else unconditionally).
   ast_setflag(loop_part, AST_FLAG_MAY_CONTINUE);
+  mark_repeat_else_reached(&opt->check);
 
   errorframe_t errorf = NULL;
   if(!all_consumes_in_scope(opt, loop_part_scope(loop_part), ast, &errorf))

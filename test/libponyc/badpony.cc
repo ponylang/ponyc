@@ -1215,6 +1215,25 @@ TEST_F(BadPonyTest, EmbedFromLoopBreakAndElse)
   TEST_COMPILE(src.c_str());
 }
 
+TEST_F(BadPonyTest, EmbedFromRepeatBreaksWithoutElse)
+{
+  // From issue #7410
+  // Nothing runs the else None written for the missing else clause, so only
+  // the break values construct the field.
+  std::string src = std::string(embed_item_src) +
+    "class Holder\n"
+    "  embed item: Item\n"
+    "  new create(c: Bool) =>\n"
+    "    item = repeat\n"
+    "      if c then break Item end\n"
+    "      break Item\n"
+    "    until true end\n"
+    "actor Main\n"
+    "  new create(env: Env) => Holder(true)";
+
+  TEST_COMPILE(src.c_str());
+}
+
 TEST_F(BadPonyTest, CircularTypeInfer)
 {
   // From issue #1334
@@ -3134,6 +3153,81 @@ TEST_F(BadPonyTest, RepeatLiteralBodyWithTypecheckErrorElse)
     "    else Foo.bar(true) end";
 
   TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(BadPonyTest, RepeatWithoutElseContinueKeepsNone)
+{
+  // From issue #7410
+  // A continue runs the else None, so None is part of the loop's type.
+  const char* src =
+    "actor Main\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      U32(1)\n"
+    "    until true end\n"
+    "  new create(env: Env) =>\n"
+    "    f(true)";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(BadPonyTest, RepeatWithoutElseBreakKeepsNone)
+{
+  // A break without a value runs the else None.
+  const char* src =
+    "actor Main\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    repeat\n"
+    "      if c then break end\n"
+    "      U32(1)\n"
+    "    until true end\n"
+    "  new create(env: Env) =>\n"
+    "    f(true)";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(BadPonyTest, RepeatWithWrittenElseNoneKeepsNone)
+{
+  // This fix leaves an else clause the program writes in the loop's type.
+  const char* src =
+    "actor Main\n"
+    "  fun f(): U32 =>\n"
+    "    repeat U32(1) until true else None end\n"
+    "  new create(env: Env) =>\n"
+    "    f()";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(BadPonyTest, RepeatWithoutElseNoneCaseCanNeverMatch)
+{
+  // The loop can't give None, so a None case can't match.
+  const char* src =
+    "actor Main\n"
+    "  fun f(): U32 =>\n"
+    "    match repeat U32(1) until true end\n"
+    "    | let v: U32 => v\n"
+    "    | None => 0\n"
+    "    end\n"
+    "  new create(env: Env) =>\n"
+    "    f()";
+
+  TEST_ERRORS_2(src, "this pattern can never match",
+    "match contains unreachable cases");
+}
+
+TEST_F(BadPonyTest, RepeatWithoutElseCastToSameType)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun f(): U32 ? =>\n"
+    "    (repeat U32(1) until true end) as U32\n"
+    "  new create(env: Env) =>\n"
+    "    try f()? end";
+
+  TEST_ERRORS_1(src, "Cannot cast to same type");
 }
 
 TEST_F(BadPonyTest, MatchLiteralCaseWithTypecheckErrorElse)
