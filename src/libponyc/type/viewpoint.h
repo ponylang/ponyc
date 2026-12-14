@@ -70,6 +70,16 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref,
 ast_t* viewpoint_reifyarrow(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Like viewpoint_reifyarrow on `arrow`, and reifies `other`, which can be any
+ * type, with the same split, so that each element of `r_other` goes with the
+ * element of `r_arrow` at the same position. Returns false if `arrow` has
+ * nothing to reify. The caller is responsible for freeing *r_arrow and
+ * *r_other.
+ */
+bool viewpoint_reifyarrow_with(ast_t* arrow, ast_t* other, ast_t** r_arrow,
+  ast_t** r_other, pass_opt_t* opt);
+
+/**
  * Reifies a pair of arrow types into tuples by scanning `a` for the first
  * `this` or generic type parameter and applying that expansion to both `a` and
  * `b`. Returns true if r_a and r_b are set to new reified tuples, or false if
