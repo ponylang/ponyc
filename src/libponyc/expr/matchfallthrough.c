@@ -473,8 +473,34 @@ static bool has_ephemeral_iso_or_trn(ast_t* type)
 }
 
 // Positions in an operand alternative that are ephemeral iso or trn.
+//
+// An intersection with a tuple member, such as ((C iso, C iso) & Any iso),
+// takes its positions from its tuple members. Every value of the intersection
+// is a value of each tuple member. is_isect_match_x in type/matchtype.c
+// accepts a case only when every member of an operand intersection accepts
+// it, so no case binds an element beyond what the tuple member's element type
+// allows. If it accepted a case that only another member accepts, a later
+// case could bind as iso an element that an earlier case exposed.
 static void ephemeral_positions(ast_t* type, path_t* path, leaf_list_t* out)
 {
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    bool has_tuple = false;
+
+    for(ast_t* member = ast_child(type); member != NULL;
+      member = ast_sibling(member))
+    {
+      if(ast_id(member) == TK_TUPLETYPE)
+      {
+        ephemeral_positions(member, path, out);
+        has_tuple = true;
+      }
+    }
+
+    if(has_tuple)
+      return;
+  }
+
   if(ast_id(type) == TK_TUPLETYPE)
   {
     size_t i = 0;
