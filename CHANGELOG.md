@@ -288,6 +288,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject an interface that inherits a `\noalloc\` method ([PR #7634](https://github.com/ponylang/ponyc/pull/7634))
 - Fix ponyc looking for glibc in the wrong directory on Debian i386 ([PR #7660](https://github.com/ponylang/ponyc/pull/7660))
 - Check type arguments against each capability of a viewpoint constraint ([PR #7674](https://github.com/ponylang/ponyc/pull/7674))
+- Fix `is` returning true for values of two different integer types ([PR #7677](https://github.com/ponylang/ponyc/pull/7677))
 
 ### Added
 
