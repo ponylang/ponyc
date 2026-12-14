@@ -631,15 +631,43 @@ void ponyint_cpu_relax()
 #endif
 }
 
+#if defined(PLATFORM_IS_WINDOWS)
+// QueryPerformanceCounter in nanoseconds. The counter frequency is fixed at
+// boot, so racing first calls store the same value.
+static uint64_t qpc_now_ns()
+{
+  static PONY_ATOMIC(uint64_t) frequency;
+  uint64_t f = atomic_load_explicit(&frequency, memory_order_relaxed);
+
+  if(f == 0)
+  {
+    LARGE_INTEGER li;
+    QueryPerformanceFrequency(&li);
+    f = (uint64_t)li.QuadPart;
+    atomic_store_explicit(&frequency, f, memory_order_relaxed);
+  }
+
+  LARGE_INTEGER counter;
+  QueryPerformanceCounter(&counter);
+  uint64_t c = (uint64_t)counter.QuadPart;
+
+  // Split the conversion so c * 1e9 can't overflow.
+  return ((c / f) * 1000000000) + (((c % f) * 1000000000) / f);
+}
+#endif
+
 uint64_t ponyint_cpu_tick()
 {
 #if defined PLATFORM_IS_ARM
 # if defined(__APPLE__)
   return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 # elif defined(PLATFORM_IS_WINDOWS)
-  LARGE_INTEGER PerformanceCount;
-  QueryPerformanceCounter(&PerformanceCount);
-  return PerformanceCount.QuadPart;
+  // The scheduler's tick thresholds (suspend, block and stats in scheduler.c,
+  // the cycle detector interval in cycle.c, ponyint_cpu_core_pause) are scaled
+  // for about 2 ticks per ns. A nanosecond tick keeps them within a factor of
+  // two, as on the other ARM platforms. The raw counter runs at about 10 to
+  // 24 MHz.
+  return qpc_now_ns();
 # else
 #   if defined ARMV6
   // V6 is the earliest arch that has a standard cyclecount
@@ -702,10 +730,10 @@ uint64_t ponyint_cpu_tick()
 
 // Width, in bits, of the value ponyint_cpu_tick() returns. Every path is an
 // effectively non-wrapping 64-bit value (rdtsc, clock_gettime nanoseconds,
-// QueryPerformanceCounter, rdcycle, emscripten) except the AArch32 hardware
-// PMU path, which returns a 32-bit PMCCNTR scaled to 38 bits and wraps every
-// 2^38 cycles (a couple of minutes at GHz clocks). This condition must stay
-// byte-identical to the one guarding the `pmccntr` return in
+// QueryPerformanceCounter nanoseconds, rdcycle, emscripten) except the AArch32
+// hardware PMU path, which returns a 32-bit PMCCNTR scaled to 38 bits and wraps
+// every 2^38 cycles (a couple of minutes at GHz clocks). This condition must
+// stay byte-identical to the one guarding the `pmccntr` return in
 // ponyint_cpu_tick(): if it drifts, diffs are masked at the wrong width.
 #if defined PLATFORM_IS_ARM && !defined(__APPLE__) && \
   !defined(PLATFORM_IS_WINDOWS) && defined ARMV6
@@ -829,25 +857,8 @@ static uint64_t wake_now_ns()
 {
 #if defined(PLATFORM_IS_WINDOWS)
   // GetTickCount64 moves in 10 to 16 ms steps, too coarse for the 10 ms
-  // tick. The counter frequency is fixed at boot, so racing first calls
-  // store the same value.
-  static PONY_ATOMIC(uint64_t) frequency;
-  uint64_t f = atomic_load_explicit(&frequency, memory_order_relaxed);
-
-  if(f == 0)
-  {
-    LARGE_INTEGER li;
-    QueryPerformanceFrequency(&li);
-    f = (uint64_t)li.QuadPart;
-    atomic_store_explicit(&frequency, f, memory_order_relaxed);
-  }
-
-  LARGE_INTEGER counter;
-  QueryPerformanceCounter(&counter);
-  uint64_t c = (uint64_t)counter.QuadPart;
-
-  // Split the conversion so c * 1e9 can't overflow.
-  return ((c / f) * 1000000000) + (((c % f) * 1000000000) / f);
+  // tick.
+  return qpc_now_ns();
 #else
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
