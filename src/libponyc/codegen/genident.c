@@ -788,8 +788,9 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
   return phi;
 }
 
-// Whether values of the known types a and b can be the same object. A known
-// intersection holds only values of its known members.
+// Whether values of the known types a and b can be the same object or the same
+// machine-word value. A known intersection holds only values of its known
+// members.
 static bool known_may_be_same_object(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   switch(ast_id(a))
@@ -845,9 +846,16 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
   {
     case LLVMIntegerTypeKind:
     {
-      // If it's the same type, compare.
       if(l_type == r_type)
+      {
+        // Different types can have the same machine type, such as I64 and
+        // U64. Their values never have the same identity.
+        if(!right_null &&
+          !known_may_be_same_object(left_type, right_type, c->opt))
+          return LLVMConstInt(c->i1, 0, false);
+
         return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
+      }
 
       // If left_type is a subtype of right_type, ignoring capabilities, check
       // if r_value is a boxed numeric primitive.
@@ -862,7 +870,8 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
     case LLVMFloatTypeKind:
     case LLVMDoubleTypeKind:
     {
-      // If it's the same type, just compare.
+      // F32 and F64 have different machine types, so the same machine type
+      // means the same type.
       if(l_type == r_type)
         return LLVMBuildFCmp(c->builder, LLVMRealOEQ, l_value, r_value, "");
 
