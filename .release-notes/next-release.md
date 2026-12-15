@@ -6107,7 +6107,7 @@ can't reuse name 'FOO'
     previous use of 'FOO' differs only by case
 ```
 
-A type parameter's default can name the type parameters before it, so a lambda type in the default can't reuse their names. `class C[A, B = {[A](): None}]` is now rejected.
+Every type parameter in a list counts as an enclosing type parameter for each default in that list, including the parameter being defaulted and the ones after it. So a lambda type in a default can't reuse any of their names. `class C[A = {[FOO](FOO): FOO}, Foo = U8]` is now rejected.
 
 ## Reject two package aliases for the same package that match or differ only by case
 
