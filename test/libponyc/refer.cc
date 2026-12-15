@@ -3607,6 +3607,155 @@ TEST_F(ReferTest, ErrorPointInObjectFieldInitialiser)
     "can't use a consumed local or field in an expression");
 }
 
+TEST_F(ReferTest, PartialCallInObjectLiteralMethodIsNotAnErrorPoint)
+{
+  // An object literal's method runs when something calls it, so an error from
+  // a partial call in it can't reach else. Only the first `Q()?` can, and `x`
+  // isn't consumed there.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      let o = object fun g() ? => Q()? end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, AsInObjectLiteralMethodIsNotAnErrorPoint)
+{
+  // An error from an `as` in an object literal's method can't reach else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      let o = object fun g(a: Any val): Q ? => a as Q end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, PartialCallInLambdaBodyIsNotAnErrorPoint)
+{
+  // A lambda's body runs when something calls the lambda, so an error from a
+  // partial call in it can't reach else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      let l = {() ? => Q()?}\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, AsInLambdaBodyIsNotAnErrorPoint)
+{
+  // An error from an `as` in a lambda's body can't reach else.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      let l = {(a: Any val): Q ? => a as Q}\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, LambdaBodyInObjectFieldInitialiserIsNotAnErrorPoint)
+{
+  // A field initialiser runs where the object literal is written, but the body
+  // of a lambda in it doesn't.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      let o = object let h: {() ?} val = {() ? => Q()?} end\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, LambdaBodyInLambdaCaptureValueIsNotAnErrorPoint)
+{
+  // A capture value runs where the lambda is written, but the body of a lambda
+  // in it doesn't.
+  const char* src =
+    "class iso C\n"
+    "  fun ref touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(c: C) => None\n"
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class H\n"
+    "  fun f() =>\n"
+    "    let x = C\n"
+    "    try\n"
+    "      Q()?\n"
+    "      Sink(consume x)\n"
+    "      let l = {()(h: {() ?} val = {() ? => Q()?}) => None}\n"
+    "    else\n"
+    "      x.touch()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(ReferTest, PartialCallConsumingArgumentReachesElse)
 {
   // A partial call raises its error after its arguments consume.
