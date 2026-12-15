@@ -194,8 +194,8 @@ class ref BaseProtocol
         let id: RequestId =
           try
             match json("id")?
-            | let id: String => id
-            | let id: I64 => id
+            | let id': String => id'
+            | let id': I64 => id'
             else
               return InvalidMessage("Invalid id. Expected string or integer")
             end
@@ -216,8 +216,8 @@ class ref BaseProtocol
       let id: (RequestId | None) =
         try
           match json("id")?
-          | let id: String => id
-          | let id: I64 => id
+          | let id': String => id'
+          | let id': I64 => id'
           else
             return InvalidMessage("Invalid id. Expected string or integer")
           end

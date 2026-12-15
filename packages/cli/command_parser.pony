@@ -203,7 +203,7 @@ class CommandParser
             end
           let v: _Value =
             match \exhaustive\ _ValueParser.parse(os._typ_p(), vs)
-            | let v: _Value => v
+            | let v': _Value => v'
             | let se: SyntaxError => return se
             end
           options.update(os.name(), Option(os, v))
