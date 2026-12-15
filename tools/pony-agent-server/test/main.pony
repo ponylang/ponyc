@@ -33,6 +33,7 @@ actor \nodoc\ Main is TestList
     test(_MethodEnumeratorOwnTest)
     test(_MethodEnumeratorInheritedTest)
     test(_MethodEnumeratorParamsTest)
+    test(_MethodEnumeratorSynthesizedParamsTest)
     test(_MethodEnumeratorCallableAtTest)
     test(_TypeApiFromTypeTest)
     test(_TypeApiFromPositionTest)
@@ -1847,6 +1848,54 @@ class \nodoc\ iso _MethodEnumeratorParamsTest is UnitTest
         h.fail("error accessing mutate param")
       end
     | None => h.fail("expected 'mutate' in methods")
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _MethodEnumeratorSynthesizedParamsTest is UnitTest
+  """
+  The parameters of methods the compiler adds are listed with the names a
+  user sees: `that` for a primitive's `eq` and `ne`, and `rto` for `Main`'s
+  `runtime_override_defaults`.
+  """
+  fun name(): String => "method_enumerator/synthesized_params"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    match _FixtureHelper.find_type_def(prog, "Helpers")
+    | let t: AST box =>
+      let methods = MethodEnumerator.methods(t, "Helpers")
+      for method in ["eq"; "ne"].values() do
+        match _FixtureHelper.find_method(methods, method)
+        | let m: MethodInfo val =>
+          try
+            h.assert_eq[String val]("that", m.params(0)?.name)
+          else
+            h.fail("expected a parameter on " + method)
+          end
+        | None => h.fail("expected '" + method + "' in Helpers methods")
+        end
+      end
+    | None => h.fail("Helpers not found")
+    end
+
+    match _FixtureHelper.find_type_def(prog, "Main")
+    | let t: AST box =>
+      let methods = MethodEnumerator.methods(t, "Main")
+      match _FixtureHelper.find_method(methods, "runtime_override_defaults")
+      | let m: MethodInfo val =>
+        try
+          h.assert_eq[String val]("rto", m.params(0)?.name)
+        else
+          h.fail("expected a parameter on runtime_override_defaults")
+        end
+      | None => h.fail("expected 'runtime_override_defaults' in Main methods")
+      end
+    | None => h.fail("Main not found")
     end
 
     session.dispose()

@@ -202,9 +202,10 @@ primitive MethodEnumerator
             try
               let name_node = param(0)?
               let name =
-                match name_node.token_value()
-                | let s: String val => s
-                else ""
+                if name_node.id() == TokenIds.tk_id() then
+                  name_node.nice_name()
+                else
+                  ""
                 end
               let param_type =
                 try

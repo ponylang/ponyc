@@ -51,6 +51,9 @@ actor \nodoc\ Main is TestList
     // Inherited method tests
     test(_TestInheritedMethodTypeParamNames)
 
+    // Synthesized parameter tests
+    test(_TestSynthesizedParamName)
+
     // TypeRenderer tests
     test(_TestRenderNominalNoLink)
     test(_TestRenderNominalWithLink)

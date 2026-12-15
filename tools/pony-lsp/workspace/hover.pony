@@ -494,7 +494,7 @@ primitive HoverFormatter
     try
       let id = ast(0)?
       if id.id() == TokenIds.tk_id() then
-        let name = id.token_value() as String
+        let name = id.nice_name()
 
         let type_str =
           try
@@ -602,7 +602,7 @@ primitive HoverFormatter
         try
           let param_id = param(0)?
           if param_id.id() == TokenIds.tk_id() then
-            let param_name = param_id.token_value() as String
+            let param_name = param_id.nice_name()
             let param_type =
               try
                 let ptype = param(1)?

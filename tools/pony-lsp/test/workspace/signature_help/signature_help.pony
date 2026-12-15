@@ -153,3 +153,34 @@ class _InheritedGenericSigUser
   """
   fun apply() =>
     _SigInheritedHolder[None].picked[U32](7)
+
+primitive _SigSynthesizedEq
+
+class _SynthesizedEqSigUser
+  """
+  Exercises signature help on a primitive's `eq`, which the compiler
+  synthesizes with a hygienic parameter name.
+
+  To test: place the cursor on `_s` inside `_SigSynthesizedEq.eq(_s)` and
+  trigger signature help.
+
+  Expected: `fun box eq(that: _SigSynthesizedEq val): Bool val`.
+  """
+  let _s: _SigSynthesizedEq = _SigSynthesizedEq
+
+  fun apply() =>
+    _SigSynthesizedEq.eq(_s)
+
+class _LambdaTypeSigUser
+  """
+  Exercises signature help on a call through a lambda type, whose `apply`
+  the compiler adds with hygienic parameter names.
+
+  To test: place the cursor on `2` inside `cb(1, 2)` and trigger signature
+  help.
+
+  Expected: `fun box apply(p1: U32 val, p2: U16 val): Bool val`, with
+  `p2: U16 val` highlighted.
+  """
+  fun apply(cb: {(U32, U16): Bool}): Bool =>
+    cb(1, 2)

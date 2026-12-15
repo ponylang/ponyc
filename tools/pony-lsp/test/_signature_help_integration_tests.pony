@@ -33,6 +33,8 @@ primitive \nodoc\ _SignatureHelpIntegrationTests is TestList
     test(_SigHelpGenericTest.create(server))
     test(_SigHelpNamedArgTest.create(server))
     test(_SigHelpInheritedGenericTest.create(server))
+    test(_SigHelpSynthesizedEqTest.create(server))
+    test(_SigHelpLambdaTypeTest.create(server))
 
 class \nodoc\ iso _SigHelpSimpleParam0Test is UnitTest
   """
@@ -788,3 +790,57 @@ class \nodoc\ iso _SigHelpInheritedGenericTest is UnitTest
           0
           where expected_full_label' =
             "fun box picked[R: Any val](x: R): R")])
+
+class \nodoc\ iso _SigHelpSynthesizedEqTest is UnitTest
+  """
+  Cursor on `_s` (line 171, col 25) inside `_SigSynthesizedEq.eq(_s)`. The
+  compiler synthesizes `eq` with a hygienic parameter name. The label shows
+  the parameter as `that`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/synthesized_eq"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [ _SigHelpChecker(
+          171,
+          25,
+          "eq",
+          0
+          where expected_full_label' =
+            "fun box eq(that: _SigSynthesizedEq val): Bool val")])
+
+class \nodoc\ iso _SigHelpLambdaTypeTest is UnitTest
+  """
+  Cursor on `2` (line 185, col 10) inside `cb(1, 2)`, where `cb` has a lambda
+  type. The compiler adds the lambda type's `apply` with hygienic parameter
+  names. The label shows them as `p1` and `p2`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/lambda_type"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [ _SigHelpChecker(
+          185,
+          10,
+          "apply",
+          1
+          where expected_full_label' =
+            "fun box apply(p1: U32 val, p2: U16 val): Bool val")])

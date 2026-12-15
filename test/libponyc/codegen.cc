@@ -2034,6 +2034,44 @@ TEST_F(CodegenTest, MacosSdkRootChecksSysroot)
   }
 }
 
+// The export header names a parameter of a method the compiler adds by the
+// name a user sees.
+TEST_F(CodegenTest, ExportHeaderUsesNiceNameOfSynthesizedParam)
+{
+  char tmpl[] = "/tmp/ponyc_export_header_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string dir = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{dir};
+  opt.output = dir.c_str();
+  opt.bin_name = "header";
+
+  const char* src =
+    "primitive \\c_api\\ Math\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+
+  FILE* fp = fopen((dir + "/header_export.h").c_str(), "r");
+  ASSERT_NE(fp, nullptr);
+  std::string text;
+  char buf[256];
+  size_t n;
+  while((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+    text.append(buf, n);
+  fclose(fp);
+
+  EXPECT_NE(text.find("extern bool Math_eq(void* that);"), std::string::npos)
+    << text;
+  EXPECT_NE(text.find("extern bool Math_ne(void* that);"), std::string::npos)
+    << text;
+}
+
 #endif
 
 #ifdef PLATFORM_IS_LINUX

@@ -1835,7 +1835,7 @@ TEST_F(SugarTest, LambdaTypeParamsAndReturn)
     "  fun box f(x: $T): None\n"
 
     "interface ref $T\n"
-    "  fun box apply(p1: U32, p2: U16): Bool";
+    "  fun box apply($p1: U32, $p2: U16): Bool";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -1853,7 +1853,7 @@ TEST_F(SugarTest, LambdaTypeFunTypeParams)
     "  fun box f(x: $T): None\n"
 
     "interface ref $T\n"
-    "  fun box apply[A: F64, B: F32](p1: A, p2: U16): B";
+    "  fun box apply[A: F64, B: F32]($p1: A, $p2: U16): B";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -1871,7 +1871,7 @@ TEST_F(SugarTest, LambdaTypeCapAndError)
     "  fun box f(x: $T): None\n"
 
     "interface ref $T\n"
-    "  fun ref apply(p1: U32, p2: U16): Bool ?";
+    "  fun ref apply($p1: U32, $p2: U16): Bool ?";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -1889,7 +1889,7 @@ TEST_F(SugarTest, LambdaTypeScopeTypeParams)
     "  fun box f(x: $T[A, B]): None\n"
 
     "interface ref $T[A: F64, B: F32]\n"
-    "  fun box apply(p1: A, p2: U16): B";
+    "  fun box apply($p1: A, $p2: U16): B";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -1909,7 +1909,7 @@ TEST_F(SugarTest, LambdaTypeScopeTypeParamsInFlet)
     "    true\n"
 
     "interface ref $T[A: F64, B: F32]\n"
-    "  fun box apply(p1: A, p2: U16): B";
+    "  fun box apply($p1: A, $p2: U16): B";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -1943,7 +1943,7 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpoint)
     "  fun box f(x: $T[A, this->Foo[A]]): None\n"
 
     "interface ref $T[A: Any #read, $This: Foo[A] #read]\n"
-    "  fun box apply(p1: $This->A): None";
+    "  fun box apply($p1: $This->A): None";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -1979,7 +1979,7 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointNoEntityTypeParams)
     "  fun box f[A: Any #read](x: $T[A, this->Foo]): None\n"
 
     "interface ref $T[A: Any #read, $This: Foo #read]\n"
-    "  fun box apply(p1: $This->A): None";
+    "  fun box apply($p1: $This->A): None";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -1997,7 +1997,7 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointInParamAndReturnType)
     "  fun box f(x: $T[A, this->Foo[A]]): None\n"
 
     "interface ref $T[A: Any #read, $This: Foo[A] #read]\n"
-    "  fun box apply(p1: $This->A): $This->A";
+    "  fun box apply($p1: $This->A): $This->A";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -2015,7 +2015,7 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointEntityAndMethodTypeParams)
     "  fun box f[B: Any #read](x: $T[A, B, this->Foo[A]]): None\n"
 
     "interface ref $T[A: Any #read, B: Any #read, $This: Foo[A] #read]\n"
-    "  fun box apply(p1: $This->A, p2: B): None";
+    "  fun box apply($p1: $This->A, $p2: B): None";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -2582,4 +2582,73 @@ TEST_F(SugarTest, StringConcatTrailingNull)
     "    \"ab\\x00cd\"";
 
   TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, RuntimeOverrideDefaultsParamDoesNotClashWithMember)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun rTo(): U8 => 1";
+
+  DO(test_compile(src, "expr"));
+}
+
+
+TEST_F(SugarTest, RuntimeOverrideDefaultsParamDoesNotClashWithUseAlias)
+{
+  add_module("other", "primitive Q");
+
+  const char* src =
+    "use rto = \"other\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+
+TEST_F(SugarTest, RuntimeOverrideDefaultsParamHasNiceName)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "scope"));
+
+  ast_t* params =
+    ast_childidx(lookup_member("Main", "runtime_override_defaults"), 3);
+  ASSERT_EQ(1U, ast_childcount(params));
+  ast_t* id = ast_child(ast_child(params));
+  ASSERT_EQ('$', ast_name(id)[0]);
+  ASSERT_STREQ("rto", ast_nice_name(id));
+}
+
+
+TEST_F(SugarTest, LambdaTypeParamDoesNotClashWithUseAlias)
+{
+  add_module("other", "primitive Q");
+
+  const char* src =
+    "use p1 = \"other\"\n"
+
+    "class C\n"
+    "  fun f(cb: {(U8): None}) => cb(1)";
+
+  DO(test_compile(src, "expr"));
+}
+
+
+TEST_F(SugarTest, LambdaTypeParamCantBeNamed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cb: {(U8): None}) => cb(where p1 = 1)";
+
+  const char* errs[] = {
+    "'p1' is a parameter of a method the compiler adds, so it can't be "
+    "passed by name; pass it by position", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }

@@ -27,6 +27,7 @@ primitive \nodoc\ _HoverIntegrationTests is TestList
     test(_HoverIntegrationFieldDocstringTest.create(server))
     test(_HoverIntegrationLambdaTest.create(server))
     test(_HoverIntegrationInheritedLiteralTest.create(server))
+    test(_HoverIntegrationSynthesizedEqTest.create(server))
 
 class \nodoc\ iso _HoverIntegrationLiteralsTest is UnitTest
   let _server: _LspTestServer
@@ -670,7 +671,10 @@ class \nodoc\ iso _HoverIntegrationLambdaTest is UnitTest
         // method parameter with lambda type — declaration site
         _HoverChecker(15, 24, ["callback: {(U32 val): String val} val"])
         // method parameter with lambda type — usage site follows to declaration
-        _HoverChecker(16, 4, ["callback: {(U32 val): String val} val"])])
+        _HoverChecker(16, 4, ["callback: {(U32 val): String val} val"])
+        // hover on a parameter type in a lambda type shows the parameter of
+        // the compiler-added `apply` by its nice name
+        _HoverChecker(5, 19, ["p1: String val"], ["$"])])
 
 class val _HoverChecker
   let _line: I64
@@ -764,3 +768,22 @@ class \nodoc\ iso _HoverIntegrationInheritedLiteralTest is UnitTest
       _server,
       "hover/_inherited_literal_hosts_first.pony",
       [_HoverChecker(15, 29, ["let x: (U8 val | String val)"])])
+
+class \nodoc\ iso _HoverIntegrationSynthesizedEqTest is UnitTest
+  """
+  Hover on a primitive's `eq`, which the compiler synthesizes with a
+  hygienic parameter name, shows the parameter as `that`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/synthesized-eq"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_synthesized_eq.pony",
+      [_HoverChecker(6, 19, ["eq(that: _SynthesizedEq"])])
