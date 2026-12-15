@@ -12,9 +12,6 @@ primitive _SignedArithmetic
     // stupid special case for division edge cases
     if (y == T.from[U8](0)) or ((x == T.min_value()) and (y == T.from[I8](-1))) then
       T.from[U8](0)
-    elseif (y == T.min_value()) and (x > T.from[U8](0)) then
-      // mod_unsafe overflows: fld(x, MIN) is -1 for positive x, and -1 *~ MIN is UB.
-      x + y
     else
       _SignedUnsafeArithmetic.mod_unsafe[T, U](x, y)
     end
@@ -29,7 +26,17 @@ primitive _SignedUnsafeArithmetic
     end
 
   fun mod_unsafe[T: (SignedInteger[T, U] val & Signed), U: UnsignedInteger[U] val](x: T, y: T): T =>
-    x -~ (fld_unsafe[T, U](x, y) *~ y)
+    // A nonzero remainder whose sign differs from the sign of y is short of the
+    // floored result by y. The remainder and y have opposite signs there, so
+    // `+~` can't overflow. Don't use `x -~ (fld_unsafe(x, y) *~ y)`: for
+    // operands of opposite sign the product can be outside the type when the
+    // modulo is inside it, as for a positive x and y == min_value.
+    let rem_res = x %~ y
+    if (rem_res != T.from[U8](0)) and ((rem_res xor y) < T.from[U8](0)) then
+      rem_res +~ y
+    else
+      rem_res
+    end
 
 
 primitive _UnsignedCheckedArithmetic
