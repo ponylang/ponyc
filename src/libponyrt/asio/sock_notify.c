@@ -284,7 +284,7 @@ static void managed_add(asio_backend_t* b, asio_event_t* ev)
   ev->next = b->managed;
   b->managed = ev;
 
-  if(ev->flags & ASIO_PIPE)
+  if(ponyint_asio_event_flags(ev) & ASIO_PIPE)
     b->pipe_count++;
 }
 
@@ -302,7 +302,7 @@ static bool managed_remove(asio_backend_t* b, asio_event_t* ev)
       *link = ev->next;
       ev->next = NULL;
 
-      if(ev->flags & ASIO_PIPE)
+      if(ponyint_asio_event_flags(ev) & ASIO_PIPE)
         b->pipe_count--;
 
       return true;
@@ -399,11 +399,12 @@ void ponyint_asio_backend_final(asio_backend_t* b)
 static UINT16 sock_notify_filter(asio_event_t* ev)
 {
   UINT16 filter = SOCK_NOTIFY_REGISTER_EVENT_NONE;
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
 
-  if(ev->flags & ASIO_READ)
+  if(ev_flags & ASIO_READ)
     filter |= SOCK_NOTIFY_REGISTER_EVENT_IN | SOCK_NOTIFY_REGISTER_EVENT_HANGUP;
 
-  if(ev->flags & ASIO_WRITE)
+  if(ev_flags & ASIO_WRITE)
     filter |= SOCK_NOTIFY_REGISTER_EVENT_OUT;
 
   return filter;
@@ -417,7 +418,7 @@ static UINT16 sock_notify_filter(asio_event_t* ev)
 // only on new arrivals instead of busy-spinning.
 static UINT8 sock_notify_trigger(asio_event_t* ev)
 {
-  if(ev->flags & ASIO_ONESHOT)
+  if(ponyint_asio_event_flags(ev) & ASIO_ONESHOT)
     return SOCK_NOTIFY_TRIGGER_LEVEL | SOCK_NOTIFY_TRIGGER_ONESHOT;
 
   return SOCK_NOTIFY_TRIGGER_EDGE | SOCK_NOTIFY_TRIGGER_PERSISTENT;
@@ -668,40 +669,41 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
       // event is being torn down and must not be dispatched. Safe even when the
       // REMOVE packet is in this same batch: disposal is deferred to after the
       // loop, so ev is not freed yet.
-      if(ev->removing)
+      if(ponyint_asio_event_removing(ev))
         continue;
 
       uint32_t flags = 0;
+      uint32_t ev_flags = ponyint_asio_event_flags(ev);
       bool err_like =
         (mask & (SOCK_NOTIFY_EVENT_HANGUP | SOCK_NOTIFY_EVENT_ERR)) != 0;
 
-      if(ev->flags & ASIO_READ)
+      if(ev_flags & ASIO_READ)
       {
         // IN, or a hangup/error condition, surfaces as a read so the
         // synchronous recv can report the close/error (mirrors epoll's
         // EPOLLIN|RDHUP|HUP|ERR read arm). One-shot gating as in epoll.c.
         if((mask & SOCK_NOTIFY_EVENT_IN) || err_like)
         {
-          if(((ev->flags & ASIO_ONESHOT) && !ev->readable) ||
-            !(ev->flags & ASIO_ONESHOT))
+          if(((ev_flags & ASIO_ONESHOT) && !ponyint_asio_event_readable(ev)) ||
+            !(ev_flags & ASIO_ONESHOT))
           {
-            ev->readable = true;
+            ponyint_asio_event_set_readable(ev, true);
             flags |= ASIO_READ;
           }
         }
       }
 
-      if(ev->flags & ASIO_WRITE)
+      if(ev_flags & ASIO_WRITE)
       {
         // OUT, or ERR, surfaces as a write. ERR is what PSN delivers on a
         // failed connect (no OUT), and the stdlib's connect-completion arm
         // keys on the writeable flag to check SO_ERROR -- so ERR must reach it.
         if((mask & SOCK_NOTIFY_EVENT_OUT) || (mask & SOCK_NOTIFY_EVENT_ERR))
         {
-          if(((ev->flags & ASIO_ONESHOT) && !ev->writeable) ||
-            !(ev->flags & ASIO_ONESHOT))
+          if(((ev_flags & ASIO_ONESHOT) && !ponyint_asio_event_writeable(ev)) ||
+            !(ev_flags & ASIO_ONESHOT))
           {
-            ev->writeable = true;
+            ponyint_asio_event_set_writeable(ev, true);
             flags |= ASIO_WRITE;
           }
         }
@@ -723,7 +725,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
       if(ev->fd != -1)
         closesocket((SOCKET)ev->fd);
 
-      ev->flags = ASIO_DISPOSABLE;
+      ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
       pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
     }
 
@@ -771,18 +773,20 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
           stdin_reading = false;
           disarm_stdin(&stdin_wait);
 
-          ev->flags = ASIO_DISPOSABLE;
+          ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
           pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
           break;
 
         case ASIO_PROC_SUBSCRIBE:
         {
           // Register a one-shot wait on the child's process handle (carried in
-          // ev->nsec). Add ev to the list first, so an unsubscribe that arrives
-          // with or before this subscribe still finds it and closes the handle.
+          // the event's nsec). Add ev to the list first, so an unsubscribe that
+          // arrives with or before this subscribe still finds it and closes the
+          // handle.
           managed_add(b, ev);
 
-          if(!RegisterWaitForSingleObject(&ev->proc_wait, (HANDLE)ev->nsec,
+          HANDLE process = (HANDLE)ponyint_asio_event_nsec(ev);
+          if(!RegisterWaitForSingleObject(&ev->proc_wait, process,
             proc_notify_cb, ev, INFINITE, WT_EXECUTEONLYONCE))
           {
             // Could not register. Leave ev on the list so the matching
@@ -818,9 +822,9 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
           // The exit event owns the process handle's close (see
           // ponyint_win_process_wait and the process module's exit-source
           // teardown): close it once, now that no wait is registered on it.
-          CloseHandle((HANDLE)ev->nsec);
+          CloseHandle((HANDLE)ponyint_asio_event_nsec(ev));
 
-          ev->flags = ASIO_DISPOSABLE;
+          ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
           pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
           break;
         }
@@ -836,7 +840,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
           if(managed_remove(b, ev))
           {
             _close(ev->fd);
-            ev->flags = ASIO_DISPOSABLE;
+            ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
             pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
           }
           break;
@@ -857,7 +861,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
         case ASIO_SET_TIMER:
         {
           // Windows timer resolution is 100ns, adjust given time.
-          int64_t dueTime = -(int64_t)ev->nsec / 100;
+          int64_t dueTime = -(int64_t)ponyint_asio_event_nsec(ev) / 100;
           LARGE_INTEGER liDueTime;
           liDueTime.LowPart = (DWORD)(dueTime & 0xFFFFFFFF);
           liDueTime.HighPart = (LONG)(dueTime >> 32);
@@ -871,7 +875,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
         {
           // Same double-unsubscribe protection as ASIO_CANCEL_SIGNAL: a
           // second queued cancel must not dispose the event twice.
-          if(ev->flags == ASIO_DISPOSABLE)
+          if(ponyint_asio_event_flags(ev) == ASIO_DISPOSABLE)
             break;
 
           CancelWaitableTimer(ev->timer);
@@ -880,7 +884,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
 
           // Now that we've cancelled, no more fire APCs can happen for this
           // timer, so it's safe to dispose now.
-          ev->flags = ASIO_DISPOSABLE;
+          ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
           pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
           break;
         }
@@ -891,18 +895,21 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
           // double-unsubscribe) must not produce a second DISPOSABLE
           // notification — the owner would destroy the event twice. This
           // thread is the only writer of ASIO_DISPOSABLE for signal events,
-          // so the check is reliable.
-          if(ev->flags == ASIO_DISPOSABLE)
+          // so the check catches a second cancel that arrives before the
+          // owner destroys the event. A cancel that arrives after that reads
+          // freed memory, and nothing here can prevent it.
+          if(ponyint_asio_event_flags(ev) == ASIO_DISPOSABLE)
             break;
 
-          if(ev->nsec >= MAX_SIGNAL)
+          uint64_t nsec = ponyint_asio_event_nsec(ev);
+          if(nsec >= MAX_SIGNAL)
           {
-            ev->flags = ASIO_DISPOSABLE;
+            ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
             pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
             break;
           }
 
-          int sig = (int)ev->nsec;
+          int sig = (int)nsec;
           signal_subscribers_t* subs = &b->sighandlers[sig];
 
           // Remove ev's slot from the subscriber array.
@@ -976,7 +983,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
           // handler no longer affects delivery — for the signal's last
           // subscriber that means the saved disposition is already restored.
           // Hoisting this send above the teardown would break that contract.
-          ev->flags = ASIO_DISPOSABLE;
+          ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
           pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
           break;
         }
@@ -1004,15 +1011,17 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
     // pony_asio_event_send does not touch the list, so iterating it is safe.
     for(asio_event_t* ev = b->managed; ev != NULL; ev = ev->next)
     {
-      if((ev->flags & ASIO_PIPE) == 0)
+      uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+      if((ev_flags & ASIO_PIPE) == 0)
         continue;
 
-      if(ev->flags & ASIO_READ)
+      if(ev_flags & ASIO_READ)
       {
         if(pipe_read_ready(ev))
           pony_asio_event_send(ev, ASIO_READ, 0);
       }
-      else if(ev->flags & ASIO_WRITE)
+      else if(ev_flags & ASIO_WRITE)
       {
         pony_asio_event_send(ev, ASIO_WRITE, 0);
       }
@@ -1057,9 +1066,15 @@ void ponyint_sock_notify_resume_stdin()
 
 PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
 {
-  if((ev == NULL) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if(ev == NULL)
+  {
+    pony_assert(0);
+    return;
+  }
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
   {
     pony_assert(0);
     return;
@@ -1080,14 +1095,15 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
       ponyint_sched_noisy_asio(pony_scheduler_index());
   }
 
-  if((ev->flags & ASIO_TIMER) != 0)
+  if((ev_flags & ASIO_TIMER) != 0)
   {
     // Need to start a timer. We create it here but start it on the background
     // thread, because that's where we want the fire APC to be delivered.
     ev->timer = CreateWaitableTimer(NULL, FALSE, NULL);
     send_request(ev, ASIO_SET_TIMER);
-  } else if((ev->flags & ASIO_SIGNAL) != 0) {
-    if(ev->nsec >= MAX_SIGNAL)
+  } else if((ev_flags & ASIO_SIGNAL) != 0) {
+    uint64_t nsec = ponyint_asio_event_nsec(ev);
+    if(nsec >= MAX_SIGNAL)
     {
       // Out of range (only reachable through raw FFI — HandleableSignal caps
       // well below MAX_SIGNAL). Report it so the handler auto-disposes
@@ -1096,7 +1112,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
       return;
     }
 
-    int sig = (int)ev->nsec;
+    int sig = (int)nsec;
     signal_subscribers_t* subs = &b->sighandlers[sig];
 
     // Register synchronously so both the CRT handler and the subscriber slot
@@ -1175,12 +1191,12 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
       atomic_store_explicit(&subs->subscribers[slot], NULL,
         memory_order_release);
     }
-  } else if((ev->flags & ASIO_PROC) != 0) {
+  } else if((ev_flags & ASIO_PROC) != 0) {
     // A process-exit event. Register the wait on the asio thread so the managed
     // list stays single-threaded. Checked before the fd == 0 branch: a proc
     // event carries fd == 0, and ASIO_PROC is what tells it from stdin.
     send_request(ev, ASIO_PROC_SUBSCRIBE);
-  } else if((ev->flags & ASIO_PIPE) != 0) {
+  } else if((ev_flags & ASIO_PIPE) != 0) {
     // A peeked pipe event.
     send_request(ev, ASIO_PIPE_SUBSCRIBE);
   } else if(ev->fd == 0) {
@@ -1202,10 +1218,16 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
 PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
 {
   // needs to be a valid event that is one shot enabled
-  if((ev == NULL) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED) ||
-    !(ev->flags & ASIO_ONESHOT))
+  if(ev == NULL)
+  {
+    pony_assert(0);
+    return;
+  }
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED) ||
+    !(ev_flags & ASIO_ONESHOT))
   {
     pony_assert(0);
     return;
@@ -1215,12 +1237,12 @@ PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
 
   // if the event is supposed to be listening for write notifications
   // and it is currently not writeable
-  if((ev->flags & ASIO_WRITE) && !ev->writeable)
+  if((ev_flags & ASIO_WRITE) && !ponyint_asio_event_writeable(ev))
     filter |= SOCK_NOTIFY_REGISTER_EVENT_OUT;
 
   // if the event is supposed to be listening for read notifications
   // and it is currently not readable
-  if((ev->flags & ASIO_READ) && !ev->readable)
+  if((ev_flags & ASIO_READ) && !ponyint_asio_event_readable(ev))
     filter |= SOCK_NOTIFY_REGISTER_EVENT_IN | SOCK_NOTIFY_REGISTER_EVENT_HANGUP;
 
   // only resubscribe if there is something to resubscribe to
@@ -1250,19 +1272,25 @@ PONY_API void pony_asio_event_resubscribe_read(asio_event_t* ev)
 
 PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
 {
-  if((ev == NULL) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if(ev == NULL)
   {
     pony_assert(0);
     return;
   }
 
-  if((ev->flags & ASIO_TIMER) != 0)
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
+  {
+    pony_assert(0);
+    return;
+  }
+
+  if((ev_flags & ASIO_TIMER) != 0)
   {
     // Need to restart a timer. That must be done on the background thread,
     // because that's where we want the fire APC to be delivered.
-    ev->nsec = nsec;
+    ponyint_asio_event_set_nsec(ev, nsec);
     send_request(ev, ASIO_SET_TIMER);
   }
 }
@@ -1270,9 +1298,12 @@ PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
 
 PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
 {
-  if((ev == NULL) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if(ev == NULL)
+    return;
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
     return;
 
   asio_backend_t* b = ponyint_asio_get_backend();
@@ -1281,22 +1312,22 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
   if(b == NULL)
     return;
 
-  if((ev->flags & ASIO_TIMER) != 0)
+  if((ev_flags & ASIO_TIMER) != 0)
   {
     // Need to cancel a timer. Route the cancel through the queue too, so it
     // can't overtake a pending set.
     send_request(ev, ASIO_CANCEL_TIMER);
-  } else if((ev->flags & ASIO_SIGNAL) != 0) {
-    if(ev->nsec < MAX_SIGNAL)
+  } else if((ev_flags & ASIO_SIGNAL) != 0) {
+    if(ponyint_asio_event_nsec(ev) < MAX_SIGNAL)
     {
       send_request(ev, ASIO_CANCEL_SIGNAL);
     } else {
-      ev->flags = ASIO_DISPOSABLE;
+      ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
       pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
     }
-  } else if((ev->flags & ASIO_PROC) != 0) {
+  } else if((ev_flags & ASIO_PROC) != 0) {
     send_request(ev, ASIO_PROC_UNSUBSCRIBE);
-  } else if((ev->flags & ASIO_PIPE) != 0) {
+  } else if((ev_flags & ASIO_PIPE) != 0) {
     send_request(ev, ASIO_PIPE_UNSUBSCRIBE);
   } else if(ev->fd == 0) {
     // Unsubscribe from stdin. Route disposal through the request queue, like
@@ -1312,9 +1343,9 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
     // REMOVE-seen -- hence the backend owns it. Until then ev->fd and the event
     // must stay alive. Issue REMOVE at most once per event; a second
     // unsubscribe (e.g. the losing connect-event path) is then a no-op.
-    if(!ev->removing)
+    if(!ponyint_asio_event_removing(ev))
     {
-      ev->removing = true;
+      ponyint_asio_event_set_removing(ev, true);
 
       sock_notify_result_t result;
       int attempts = 0;
@@ -1339,7 +1370,7 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
           // timer/signal branches do.
           closesocket((SOCKET)ev->fd);
           ev->fd = -1;
-          ev->flags = ASIO_DISPOSABLE;
+          ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
           pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
         }
         else
@@ -1350,7 +1381,8 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
           // it, preventing new notifications. Clear the noisy flag so the
           // runtime can quiesce. The event stays allocated so any
           // already-queued notifications can safely dereference it
-          // (ev->removing drops them).
+          // (the dispatch loop drops them while the event's removing
+          // marker is set).
           closesocket((SOCKET)ev->fd);
           ev->fd = -1;
 

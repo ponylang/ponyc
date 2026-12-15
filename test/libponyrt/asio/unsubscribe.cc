@@ -92,6 +92,40 @@ namespace
     require(false, "timed out waiting for ASIO_DISPOSABLE");
   }
 
+  // Fails the child on any other message, or after 10 seconds.
+  void await_read(pony_actor_t* owner, asio_event_t* ev)
+  {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+
+    while(std::chrono::steady_clock::now() < deadline)
+    {
+      pony_msg_t* msg = ponyint_actor_messageq_pop(&owner->q);
+
+      if(msg == nullptr)
+        continue;
+
+      asio_msg_t* notification = reinterpret_cast<asio_msg_t*>(msg);
+      require(msg->id == NOTIFY_ID, "unexpected message id");
+      require(notification->event == ev, "unexpected event");
+      require(notification->flags == ASIO_READ, "expected ASIO_READ");
+      return;
+    }
+
+    require(false, "timed out waiting for ASIO_READ");
+  }
+
+  void write_byte(int fd)
+  {
+    char byte = 'x';
+    require(write(fd, &byte, 1) == 1, "could not write to the pipe");
+  }
+
+  void read_byte(int fd)
+  {
+    char byte;
+    require(read(fd, &byte, 1) == 1, "could not read from the pipe");
+  }
+
   class AsioUnsubscribeTest : public testing::Test
   {
   protected:
@@ -158,6 +192,44 @@ TEST_F(AsioUnsubscribeTest, TheAsioThreadLeavesAReadEventsDescriptorOpen)
       "the read event's descriptor changed");
 
     pony_asio_event_destroy(ev);
+    require(ponyint_asio_stop(), "could not stop ASIO");
+    exit_child(0);
+  }()), testing::ExitedWithCode(0), "");
+}
+
+
+// For a read event that is not one-shot, the ASIO thread sets the event's
+// readable flag on each new edge, and the owner can clear the flag at any
+// time. Nothing else orders those two writes.
+TEST_F(AsioUnsubscribeTest, TheOwnerAndTheAsioThreadBothWriteReadable)
+{
+  ASSERT_EXIT(([] {
+    pony_actor_t* owner = init_owner();
+
+    int fds[2];
+    require(pipe(fds) == 0, "could not create a pipe");
+
+    asio_event_t* ev = pony_asio_event_create(owner, fds[0], ASIO_READ, 0,
+      false);
+    require(ev != nullptr, "could not create a read event");
+    require(ponyint_asio_start(), "could not start ASIO");
+
+    write_byte(fds[1]);
+    await_read(owner, ev);
+    read_byte(fds[0]);
+
+    pony_asio_event_set_readable(ev, false);
+    write_byte(fds[1]);
+    await_read(owner, ev);
+    require(pony_asio_event_get_readable(ev),
+      "the ASIO thread did not set readable for the second edge");
+    read_byte(fds[0]);
+
+    pony_asio_event_unsubscribe(ev);
+    await_disposable(owner, ev);
+    pony_asio_event_destroy(ev);
+    close(fds[0]);
+    close(fds[1]);
     require(ponyint_asio_stop(), "could not stop ASIO");
     exit_child(0);
   }()), testing::ExitedWithCode(0), "");

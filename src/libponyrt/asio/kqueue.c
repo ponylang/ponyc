@@ -252,18 +252,21 @@ static void handle_queue(asio_backend_t* b)
         // double-unsubscribe) must not produce a second DISPOSABLE
         // notification — the owner would destroy the event twice. This
         // thread is the only writer of ASIO_DISPOSABLE for signal events,
-        // so the check is reliable.
-        if(ev->flags == ASIO_DISPOSABLE)
+        // so the check catches a second cancel that arrives before the
+        // owner destroys the event. A cancel that arrives after that reads
+        // freed memory, and nothing here can prevent it.
+        if(ponyint_asio_event_flags(ev) == ASIO_DISPOSABLE)
           break;
 
-        if(ev->nsec >= MAX_SIGNAL)
+        uint64_t nsec = ponyint_asio_event_nsec(ev);
+        if(nsec >= MAX_SIGNAL)
         {
-          ev->flags = ASIO_DISPOSABLE;
+          ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
           pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
           break;
         }
 
-        int sig = (int)ev->nsec;
+        int sig = (int)nsec;
         signal_subscribers_t* subs = &b->sighandlers[sig];
 
         // Remove ev's slot from the subscriber array.
@@ -345,7 +348,7 @@ static void handle_queue(asio_backend_t* b)
         // no longer affects delivery — for the signal's last subscriber that
         // means the saved disposition is already restored. Hoisting this send
         // above the teardown would break that contract.
-        ev->flags = ASIO_DISPOSABLE;
+        ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
         pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
         break;
       }
@@ -393,9 +396,15 @@ static void send_request(asio_event_t* ev, int req)
 
 PONY_API void pony_asio_event_resubscribe_read(asio_event_t* ev)
 {
-  if((ev == NULL) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if(ev == NULL)
+  {
+    pony_assert(0);
+    return;
+  }
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
   {
     pony_assert(0);
     return;
@@ -410,8 +419,8 @@ PONY_API void pony_asio_event_resubscribe_read(asio_event_t* ev)
   struct kevent event[1];
   int i = 0;
 
-  kevent_flag_t kqueue_flags = ev->flags & ASIO_ONESHOT ? EV_ONESHOT : EV_CLEAR;
-  if((ev->flags & ASIO_READ) && !ev->readable)
+  kevent_flag_t kqueue_flags = ev_flags & ASIO_ONESHOT ? EV_ONESHOT : EV_CLEAR;
+  if((ev_flags & ASIO_READ) && !ponyint_asio_event_readable(ev))
   {
     EV_SET(&event[i], ev->fd, EVFILT_READ,
       EV_ADD | EV_RECEIPT | kqueue_flags, 0, 0, ev);
@@ -437,9 +446,15 @@ PONY_API void pony_asio_event_resubscribe_read(asio_event_t* ev)
 
 PONY_API void pony_asio_event_resubscribe_write(asio_event_t* ev)
 {
-  if((ev == NULL) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if(ev == NULL)
+  {
+    pony_assert(0);
+    return;
+  }
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
   {
     pony_assert(0);
     return;
@@ -454,8 +469,8 @@ PONY_API void pony_asio_event_resubscribe_write(asio_event_t* ev)
   struct kevent event[2];
   int i = 0;
 
-  kevent_flag_t kqueue_flags = ev->flags & ASIO_ONESHOT ? EV_ONESHOT : EV_CLEAR;
-  if((ev->flags & ASIO_WRITE) && !ev->writeable)
+  kevent_flag_t kqueue_flags = ev_flags & ASIO_ONESHOT ? EV_ONESHOT : EV_CLEAR;
+  if((ev_flags & ASIO_WRITE) && !ponyint_asio_event_writeable(ev))
   {
     EV_SET(&event[i], ev->fd, EVFILT_WRITE,
       EV_ADD | EV_RECEIPT | kqueue_flags, 0, 0, ev);
@@ -601,13 +616,14 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
         }
 
         asio_event_t* ev = ep->udata;
+        uint32_t ev_flags = ponyint_asio_event_flags(ev);
 
         switch(ep->filter)
         {
           case EVFILT_READ:
-            if(ev->flags & ASIO_READ)
+            if(ev_flags & ASIO_READ)
             {
-              ev->readable = true;
+              ponyint_asio_event_set_readable(ev, true);
               pony_asio_event_send(ev, ASIO_READ, 0);
             }
             break;
@@ -615,34 +631,34 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
           case EVFILT_WRITE:
             if(ep->flags & EV_EOF)
             {
-              if(ev->flags & (ASIO_READ | ASIO_WRITE))
+              if(ev_flags & (ASIO_READ | ASIO_WRITE))
               {
-                ev->readable = true;
-                ev->writeable = true;
+                ponyint_asio_event_set_readable(ev, true);
+                ponyint_asio_event_set_writeable(ev, true);
                 pony_asio_event_send(ev, ASIO_READ | ASIO_WRITE, 0);
               }
             } else {
-              if(ev->flags & ASIO_WRITE)
+              if(ev_flags & ASIO_WRITE)
               {
-                ev->writeable = true;
+                ponyint_asio_event_set_writeable(ev, true);
                 pony_asio_event_send(ev, ASIO_WRITE, 0);
               }
             }
             break;
 
           case EVFILT_TIMER:
-            if(ev->flags & ASIO_TIMER)
+            if(ev_flags & ASIO_TIMER)
             {
               pony_asio_event_send(ev, ASIO_TIMER, 0);
             }
             break;
 
           case EVFILT_PROC:
-            if(ev->flags & ASIO_PROC)
+            if(ev_flags & ASIO_PROC)
             {
               // The watched process exited. Deliver it as a read so the owner
               // reaps, matching the shape of the Linux pidfd exit event.
-              ev->readable = true;
+              ponyint_asio_event_set_readable(ev, true);
               pony_asio_event_send(ev, ASIO_READ, 0);
             }
             break;
@@ -679,9 +695,15 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
 
 PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
 {
-  if((ev == NULL) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if(ev == NULL)
+  {
+    pony_assert(0);
+    return;
+  }
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
   {
     pony_assert(0);
     return;
@@ -702,9 +724,10 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
       ponyint_sched_noisy_asio(pony_scheduler_index());
   }
 
-  if(ev->flags & ASIO_SIGNAL)
+  if(ev_flags & ASIO_SIGNAL)
   {
-    if(ev->nsec >= MAX_SIGNAL)
+    uint64_t nsec = ponyint_asio_event_nsec(ev);
+    if(nsec >= MAX_SIGNAL)
     {
       // Out of range (only reachable through raw FFI — HandleableSignal caps
       // well below MAX_SIGNAL). Report it so the handler auto-disposes
@@ -713,7 +736,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
       return;
     }
 
-    int sig = (int)ev->nsec;
+    int sig = (int)nsec;
     signal_subscribers_t* subs = &b->sighandlers[sig];
 
     // Register synchronously so both the OS registration and the subscriber
@@ -826,34 +849,35 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
   int i = 0;
   int proc_index = -1;
 
-  kevent_flag_t flags = ev->flags & ASIO_ONESHOT ? EV_ONESHOT : EV_CLEAR;
-  if(ev->flags & ASIO_READ)
+  kevent_flag_t flags = ev_flags & ASIO_ONESHOT ? EV_ONESHOT : EV_CLEAR;
+  if(ev_flags & ASIO_READ)
   {
     EV_SET(&event[i], ev->fd, EVFILT_READ,
       EV_ADD | EV_RECEIPT | flags, 0, 0, ev);
     i++;
   }
 
-  if(ev->flags & ASIO_WRITE)
+  if(ev_flags & ASIO_WRITE)
   {
     EV_SET(&event[i], ev->fd, EVFILT_WRITE,
       EV_ADD | EV_RECEIPT | flags, 0, 0, ev);
     i++;
   }
 
-  if(ev->flags & ASIO_TIMER)
+  if(ev_flags & ASIO_TIMER)
   {
+    uint64_t nsec = ponyint_asio_event_nsec(ev);
 #ifdef PLATFORM_IS_BSD
     EV_SET(&event[i], (uintptr_t)ev, EVFILT_TIMER,
-      EV_ADD | EV_RECEIPT | EV_ONESHOT, 0, ev->nsec / 1000000, ev);
+      EV_ADD | EV_RECEIPT | EV_ONESHOT, 0, nsec / 1000000, ev);
 #else
     EV_SET(&event[i], (uintptr_t)ev, EVFILT_TIMER,
-      EV_ADD | EV_RECEIPT | EV_ONESHOT, NOTE_NSECONDS, ev->nsec, ev);
+      EV_ADD | EV_RECEIPT | EV_ONESHOT, NOTE_NSECONDS, nsec, ev);
 #endif
     i++;
   }
 
-  if(ev->flags & ASIO_PROC)
+  if(ev_flags & ASIO_PROC)
   {
     // Watch for the process whose pid is ev->fd to exit. One-shot: a process
     // exits once. This is how the process module detects a child's exit on
@@ -879,7 +903,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
     // wherever the PROC change sits in the list. (rc == -1 is a failure of the
     // kevent call itself and leaves results[] unwritten; rc > proc_index
     // excludes it, and it still routes to ASIO_ERROR below.)
-    ev->readable = true;
+    ponyint_asio_event_set_readable(ev, true);
     pony_asio_event_send(ev, ASIO_READ, 0);
   }
   else if((rc == -1) || kevent_receipt_has_error(results, i))
@@ -895,10 +919,15 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
 
 PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
 {
-  if((ev == NULL) ||
-    (ev->magic != ev) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if((ev == NULL) || (ev->magic != ev))
+  {
+    pony_assert(0);
+    return;
+  }
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
   {
     pony_assert(0);
     return;
@@ -913,16 +942,16 @@ PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
   struct kevent event[1];
   int i = 0;
 
-  if(ev->flags & ASIO_TIMER)
+  if(ev_flags & ASIO_TIMER)
   {
-    ev->nsec = nsec;
+    ponyint_asio_event_set_nsec(ev, nsec);
 
 #ifdef PLATFORM_IS_BSD
     EV_SET(&event[i], (uintptr_t)ev, EVFILT_TIMER,
-      EV_ADD | EV_RECEIPT | EV_ONESHOT, 0, ev->nsec / 1000000, ev);
+      EV_ADD | EV_RECEIPT | EV_ONESHOT, 0, nsec / 1000000, ev);
 #else
     EV_SET(&event[i], (uintptr_t)ev, EVFILT_TIMER,
-      EV_ADD | EV_RECEIPT | EV_ONESHOT, NOTE_NSECONDS, ev->nsec, ev);
+      EV_ADD | EV_RECEIPT | EV_ONESHOT, NOTE_NSECONDS, nsec, ev);
 #endif
     i++;
   }
@@ -937,10 +966,15 @@ PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
 
 PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
 {
-  if((ev == NULL) ||
-    (ev->magic != ev) ||
-    (ev->flags == ASIO_DISPOSABLE) ||
-    (ev->flags == ASIO_DESTROYED))
+  if((ev == NULL) || (ev->magic != ev))
+  {
+    pony_assert(0);
+    return;
+  }
+
+  uint32_t ev_flags = ponyint_asio_event_flags(ev);
+
+  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
   {
     pony_assert(0);
     return;
@@ -952,7 +986,7 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
   if(b == NULL)
     return;
 
-  if(ev->flags & ASIO_SIGNAL)
+  if(ev_flags & ASIO_SIGNAL)
   {
     // Signal unregistration is serialized through the ASIO thread.
     // The kevent cleanup and sigaction restore are handled in
@@ -964,26 +998,26 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
   struct kevent event[4];
   int i = 0;
 
-  if(ev->flags & ASIO_READ)
+  if(ev_flags & ASIO_READ)
   {
     EV_SET(&event[i], ev->fd, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, ev);
     i++;
   }
 
-  if(ev->flags & ASIO_WRITE)
+  if(ev_flags & ASIO_WRITE)
   {
     EV_SET(&event[i], ev->fd, EVFILT_WRITE, EV_DELETE | EV_RECEIPT, 0, 0, ev);
     i++;
   }
 
-  if(ev->flags & ASIO_TIMER)
+  if(ev_flags & ASIO_TIMER)
   {
     EV_SET(&event[i], (uintptr_t)ev, EVFILT_TIMER,
       EV_DELETE | EV_RECEIPT, 0, 0, ev);
     i++;
   }
 
-  if(ev->flags & ASIO_PROC)
+  if(ev_flags & ASIO_PROC)
   {
     // A one-shot EVFILT_PROC is auto-removed once it fires; the EV_DELETE then
     // returns ENOENT, which EV_RECEIPT captures and we ignore, same as the
@@ -998,7 +1032,7 @@ PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
   struct kevent results[4];
   kevent(b->kq, event, i, results, i, NULL);
 
-  ev->flags = ASIO_DISPOSABLE;
+  ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
 
   asio_msg_t* msg = (asio_msg_t*)pony_alloc_msg(
     POOL_INDEX(sizeof(asio_msg_t)), ASIO_MSG_EVENT);

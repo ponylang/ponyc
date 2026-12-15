@@ -18,11 +18,14 @@ typedef struct asio_event_t
   pony_actor_t* owner;  /* owning actor */
   uint32_t msg_id;      /* I/O handler (actor message) */
   int fd;               /* file descriptor */
-  uint32_t flags;       /* event filter flags */
-  bool noisy;           /* prevents termination? */
-  bool readable;        /* is fd readable? */
-  bool writeable;       /* is fd writeable? */
-  uint64_t nsec;        /* nanoseconds for timers */
+
+  /* The owning actor's thread and the asio thread both access the atomic_*
+   * fields. Use only the ponyint_asio_event_* accessors below. */
+  PONY_ATOMIC(uint32_t) atomic_flags;   /* event filter flags */
+  bool noisy;                           /* prevents termination? */
+  PONY_ATOMIC(bool) atomic_readable;    /* is fd readable? */
+  PONY_ATOMIC(bool) atomic_writeable;   /* is fd writeable? */
+  PONY_ATOMIC(uint64_t) atomic_nsec;    /* nanoseconds for timers */
 
 #ifdef PLATFORM_IS_WINDOWS
   HANDLE timer;         /* timer handle */
@@ -36,7 +39,7 @@ typedef struct asio_event_t
    * mutually ordered by the actor model -- a re-arm can never race the
    * REMOVE-issuing unsubscribe. A future change that moved re-arm off the actor
    * thread would break that and must revisit this marker. */
-  bool removing;
+  PONY_ATOMIC(bool) atomic_removing;
 
   /* A process-exit event (ASIO_PROC) waits on the child's process handle via
    * RegisterWaitForSingleObject; proc_wait is that registration, kept so the
@@ -49,6 +52,72 @@ typedef struct asio_event_t
   asio_event_t* next;
 #endif
 } asio_event_t;
+
+#ifdef PONY_WANT_ATOMIC_DEFS
+/* Relaxed ordering is enough for these fields. When the owning actor changes
+ * one of them for the asio thread to act on, it makes the change before the
+ * system call or asio request that makes the asio thread act, and that call
+ * or request orders the change. The ASIO_DISPOSABLE message orders every
+ * access before the owning actor frees the event. The other accesses decide
+ * only whether one notification is sent. */
+static inline uint32_t ponyint_asio_event_flags(asio_event_t* ev)
+{
+  return atomic_load_explicit(&ev->atomic_flags, memory_order_relaxed);
+}
+
+static inline void ponyint_asio_event_set_flags(asio_event_t* ev,
+  uint32_t flags)
+{
+  atomic_store_explicit(&ev->atomic_flags, flags, memory_order_relaxed);
+}
+
+static inline bool ponyint_asio_event_readable(asio_event_t* ev)
+{
+  return atomic_load_explicit(&ev->atomic_readable, memory_order_relaxed);
+}
+
+static inline void ponyint_asio_event_set_readable(asio_event_t* ev,
+  bool readable)
+{
+  atomic_store_explicit(&ev->atomic_readable, readable, memory_order_relaxed);
+}
+
+static inline bool ponyint_asio_event_writeable(asio_event_t* ev)
+{
+  return atomic_load_explicit(&ev->atomic_writeable, memory_order_relaxed);
+}
+
+static inline void ponyint_asio_event_set_writeable(asio_event_t* ev,
+  bool writeable)
+{
+  atomic_store_explicit(&ev->atomic_writeable, writeable,
+    memory_order_relaxed);
+}
+
+static inline uint64_t ponyint_asio_event_nsec(asio_event_t* ev)
+{
+  return atomic_load_explicit(&ev->atomic_nsec, memory_order_relaxed);
+}
+
+static inline void ponyint_asio_event_set_nsec(asio_event_t* ev,
+  uint64_t nsec)
+{
+  atomic_store_explicit(&ev->atomic_nsec, nsec, memory_order_relaxed);
+}
+
+#ifdef PLATFORM_IS_WINDOWS
+static inline bool ponyint_asio_event_removing(asio_event_t* ev)
+{
+  return atomic_load_explicit(&ev->atomic_removing, memory_order_relaxed);
+}
+
+static inline void ponyint_asio_event_set_removing(asio_event_t* ev,
+  bool removing)
+{
+  atomic_store_explicit(&ev->atomic_removing, removing, memory_order_relaxed);
+}
+#endif
+#endif
 
 /// Message that carries an event and event flags.
 typedef struct asio_msg_t
