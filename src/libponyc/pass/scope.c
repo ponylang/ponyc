@@ -74,6 +74,62 @@ static bool is_method_def(ast_t* def)
   return false;
 }
 
+// Whether `name` is in the value of the declaration `prev`: on the right of
+// an assignment whose left side is `prev`, or a tuple that holds `prev`.
+static bool in_value_of(ast_t* name, ast_t* prev)
+{
+  if((ast_id(prev) != TK_LET) && (ast_id(prev) != TK_VAR))
+    return false;
+
+  // The assignment that `prev` is on the left of, if there is one.
+  ast_t* left = prev;
+  ast_t* assign = ast_parent(prev);
+
+  while((assign != NULL) &&
+    ((ast_id(assign) == TK_TUPLE) || (ast_id(assign) == TK_SEQ)))
+  {
+    left = assign;
+    assign = ast_parent(assign);
+  }
+
+  if((assign == NULL) || (ast_id(assign) != TK_ASSIGN) ||
+    (ast_child(assign) != left))
+    return false;
+
+  ast_t* right = ast_childidx(assign, 1);
+
+  for(ast_t* p = name; p != NULL; p = ast_parent(p))
+  {
+    if(p == right)
+      return true;
+
+    if(p == assign)
+      break;
+  }
+
+  return false;
+}
+
+// Report that `name` can't be declared, because `prev` has that name or one
+// that differs only by case. `shown` is the name that the "previous use" line
+// prints.
+static void reuse_error(pass_opt_t* opt, ast_t* name, const char* s,
+  ast_t* prev, const char* shown, bool only_case)
+{
+  ast_error(opt->check.errors, name, "can't reuse name '%s'", s);
+
+  if(in_value_of(name, prev))
+  {
+    ast_error_continue(opt->check.errors, prev,
+      "'%s' is declared here%s, and the new name is in the value of this "
+      "declaration", ast_name(ast_child(prev)),
+      only_case ? " and differs only by case" : "");
+  } else {
+    ast_error_continue(opt->check.errors, prev, "previous use of '%s'%s",
+      shown, only_case ? " differs only by case" : "");
+  }
+}
+
 // Declare a local of a field initialiser. The name is checked against the
 // scopes from the local's scope out to the initialiser `field_init`, and then
 // from `resume` outwards. The scopes between the two aren't checked: an
@@ -135,10 +191,7 @@ static bool set_scope_in_field_init(pass_opt_t* opt, ast_t* scope,
   {
     const char* prev_name = (prev == NULL) ?
       name_for_def(prev_nocase, prev_nocase_scope, s, opt->strtab) : s;
-    ast_error(opt->check.errors, name, "can't reuse name '%s'", s);
-    ast_error_continue(opt->check.errors, prev_nocase,
-      "previous use of '%s'%s",
-      prev_name, (prev == NULL) ? " differs only by case" : "");
+    reuse_error(opt, name, s, prev_nocase, prev_name, prev == NULL);
     return false;
   }
 
@@ -149,7 +202,10 @@ static bool set_scope_in_field_init(pass_opt_t* opt, ast_t* scope,
 }
 
 /**
- * Insert a name->AST mapping into the specified scope.
+ * Insert a name->AST mapping into the specified scope. The name is checked
+ * against the scope and the scopes around it, not against scopes nested in
+ * it, so the pass must declare a name before it visits a scope nested in that
+ * name's scope.
  */
 static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
   bool allow_shadowing)
@@ -248,11 +304,7 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
 
     ast_t* prev_nocase = ast_get_case(scope, s, NULL, opt->strtab);
 
-    ast_error(opt->check.errors, name, "can't reuse name '%s'", s);
-    ast_error_continue(opt->check.errors, prev_nocase,
-      "previous use of '%s'%s",
-      s, (prev == NULL) ? " differs only by case" : "");
-
+    reuse_error(opt, name, s, prev_nocase, s, prev == NULL);
     return false;
   }
 
@@ -748,33 +800,6 @@ static ast_result_t scope_iftype(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(typeparam_store) == TK_NONE);
   ast_replace(&typeparam_store, typeparams);
   return AST_OK;
-}
-
-static bool scope_call(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_CALL);
-  AST_GET_CHILDREN(ast, lhs, positional, named, question);
-
-  // Run the args before the receiver, so that symbol status tracking
-  // will have their scope names defined in the args first.
-  if(!ast_passes_subtree(&positional, opt, PASS_SCOPE) ||
-    !ast_passes_subtree(&named, opt, PASS_SCOPE))
-    return false;
-
-  return true;
-}
-
-static bool scope_assign(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_ASSIGN);
-  AST_GET_CHILDREN(ast, left, right);
-
-  // Run the right side before the left side, so that symbol status tracking
-  // will have their scope names defined in the right side first.
-  if(!ast_passes_subtree(&right, opt, PASS_SCOPE))
-    return false;
-
-  return true;
 }
 
 static bool set_scope_guard(pass_opt_t* opt, ast_t* method, ast_t* typeparam)
@@ -1536,16 +1561,6 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
 
     case TK_IFTYPEGUARD_OR:
       return scope_iftype_guard_or(options, ast);
-
-    case TK_CALL:
-      if(!scope_call(options, ast))
-        return AST_ERROR;
-      break;
-
-    case TK_ASSIGN:
-      if(!scope_assign(options, ast))
-        return AST_ERROR;
-      break;
 
     default: {}
   }
