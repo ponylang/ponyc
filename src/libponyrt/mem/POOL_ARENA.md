@@ -113,7 +113,7 @@ Drain runs on the allocation slow path (both `ponyint_pool_alloc` and `pool_bloc
 
 ## Memory return
 
-Three mechanisms return physical pages to the operating system.
+Three mechanisms return physical pages to the operating system. On Linux, transparent huge pages can make returned pages resident again (see "Transparent huge pages").
 
 ### Decommit immediate
 
@@ -135,6 +135,14 @@ Each time a parked scheduler thread has paused for a total of `SCHED_TICK_MAX_NS
 After idle return, the thread holds no committed freed allocation memory. The chain map — an allocator-internal hash table sized to the peak number of distinct owners this thread has freed to — stays allocated until thread exit.
 
 On a saturated thread — one that never idles — idle return never runs and retained memory stays committed.
+
+### Transparent huge pages
+
+On Linux, decommit is `madvise(MADV_DONTNEED)`. When the host's transparent huge page setting (`/sys/kernel/mm/transparent_hugepage/enabled`) is `always`, the kernel's `khugepaged` thread can collapse a huge-page-sized range that still holds resident pages into one huge page. Every decommitted span in that range is then resident again. `khugepaged` leaves alone a range in which no page is resident. With the setting at `never`, the kernel makes no huge pages. With the setting at `madvise`, the kernel makes them only in ranges marked `MADV_HUGEPAGE`, and the allocator marks none.
+
+The allocator does not set `MADV_NOHUGEPAGE` on its regions or on each decommitted span. Setting it on a region removes huge pages from that region on a host that has them enabled, and a random-read benchmark over small objects ran slower without them. Setting it on each decommitted span splits the region's kernel mapping at every span, and a process has a limit on mappings (`vm.max_map_count`).
+
+The transparent huge page setting is system-wide, and the runtime does not change it. To keep huge pages and stop `khugepaged` from undoing a decommit, set `/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none` to 0. `khugepaged` then collapses only ranges where every page is resident. That setting does not cover a page fault: with `always`, the kernel can back a whole huge-page-sized range when the program next writes to any part of it.
 
 ## Thread cache
 
