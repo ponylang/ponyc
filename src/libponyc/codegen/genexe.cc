@@ -3063,8 +3063,6 @@ const char* runtime_target_label(compile_t* c)
   return label;
 }
 
-// One error frame carries the heading and every line, so --immerr, which
-// prints an error when it's reported, prints all of them.
 void runtime_dirs_error(errors_t* errors, const char* heading,
   strlist_t* lines)
 {

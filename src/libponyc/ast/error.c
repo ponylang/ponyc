@@ -40,6 +40,10 @@ typedef struct errors_t
   errormsg_t* tail;
   size_t count;
   bool immediate_report;
+  // In immediate mode: whether the "Info:" header of the last error has been
+  // printed. Not the same as "the last error has a frame":
+  // errors_add_provided_note adds a frame and doesn't print it.
+  bool info_printed;
   FILE* output_stream;
 } errors_t;
 
@@ -126,9 +130,17 @@ static void error_print_msg(errormsg_t* e, FILE* fp, const char* indent)
   if(e->source != NULL)
   {
     fprintf(fp, "%s%s\n", indent, e->source);
+
+    // The stored source line can end before the position: make_errorv keeps
+    // only the start of a long line, and a NUL byte ends the stored line. A
+    // caret can point at the column after the last stored byte, where a line
+    // ends, but no further: the text there isn't shown.
+    if(e->pos > (strlen(e->source) + 1))
+      return;
+
     fprintf(fp, "%s", indent);
 
-    for(size_t i = 0; i < (e->pos - 1); i++)
+    for(size_t i = 0; (i + 1) < e->pos; i++)
     {
       if(e->source[i] == '\t')
         fprintf(fp, "\t");
@@ -140,24 +152,31 @@ static void error_print_msg(errormsg_t* e, FILE* fp, const char* indent)
   }
 }
 
+// Print a frame that continues an error, after the "Info:" header if `header`.
+static void error_print_frame(errormsg_t* ef, bool header, FILE* fp)
+{
+  if(header)
+    fprintf(fp, "    Info:\n");
+
+  error_print_msg(ef, fp, "    ");
+}
+
 static void error_print(errormsg_t* e, FILE* fp)
 {
   fprintf(fp, "Error:\n");
   error_print_msg(e, fp, "");
 
-  if(e->frame != NULL)
-  {
-    fprintf(fp, "    Info:\n");
-
-    for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
-      error_print_msg(ef, fp, "    ");
-  }
+  for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
+    error_print_frame(ef, ef == e->frame, fp);
 }
 
 static void errors_push(errors_t* errors, errormsg_t* e)
 {
   if(errors->immediate_report)
+  {
     error_print(e, errors->output_stream);
+    errors->info_printed = (e->frame != NULL);
+  }
 
   if(errors->head == NULL)
   {
@@ -191,6 +210,26 @@ static void append_to_frame(errorframe_t* frame, errormsg_t* e)
       p = p->frame;
 
     p->frame = e;
+  }
+}
+
+// Add `e` to the last error as a frame that continues it. With no error to
+// continue, `e` is an error itself. In immediate mode the last error is
+// already printed, so print the frame now.
+static void errors_continue(errors_t* errors, errormsg_t* e)
+{
+  if(errors->tail == NULL)
+  {
+    errors_push(errors, e);
+    return;
+  }
+
+  append_to_frame(&errors->tail, e);
+
+  if(errors->immediate_report)
+  {
+    error_print_frame(e, !errors->info_printed, errors->output_stream);
+    errors->info_printed = true;
   }
 }
 
@@ -263,14 +302,7 @@ void errorv(errors_t* errors, source_t* source, size_t line, size_t pos,
 void errorv_continue(errors_t* errors, source_t* source, size_t line,
   size_t pos, const char* fmt, va_list ap)
 {
-  if(errors->tail == NULL)
-    return errorv(errors, source, line, pos, fmt, ap);
-
-  errormsg_t* p = errors->tail;
-  while(p->frame != NULL)
-    p = p->frame;
-
-  p->frame = make_errorv(source, line, pos, fmt, ap);
+  errors_continue(errors, make_errorv(source, line, pos, fmt, ap));
 }
 
 void error(errors_t* errors, source_t* source, size_t line, size_t pos,
@@ -346,19 +378,7 @@ void errorf_at_continue(errors_t* errors, const char* file, size_t line,
 {
   va_list ap;
   va_start(ap, fmt);
-
-  if(errors->tail == NULL)
-  {
-    errors_push(errors, make_errorfv_at(file, line, pos, fmt, ap));
-    va_end(ap);
-    return;
-  }
-
-  errormsg_t* p = errors->tail;
-  while(p->frame != NULL)
-    p = p->frame;
-
-  p->frame = make_errorfv_at(file, line, pos, fmt, ap);
+  errors_continue(errors, make_errorfv_at(file, line, pos, fmt, ap));
   va_end(ap);
 }
 
@@ -371,14 +391,7 @@ void errorfv(errors_t* errors, const char* file, const char* fmt, va_list ap)
 void errorfv_continue(errors_t* errors, const char* file, const char* fmt,
   va_list ap)
 {
-  if(errors->tail == NULL)
-    return errorfv(errors, file, fmt, ap);
-
-  errormsg_t* p = errors->tail;
-  while(p->frame != NULL)
-    p = p->frame;
-
-  p->frame = make_errorfv(file, fmt, ap);
+  errors_continue(errors, make_errorfv(file, fmt, ap));
 }
 
 void errorf(errors_t* errors, const char* file, const char* fmt, ...)
