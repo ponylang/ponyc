@@ -2,9 +2,9 @@
 // struct with no size, and drops the holder. While the Keeper holds the field,
 // the Donor's GC must keep the holder alive: C code reads the holder's last
 // three U32 fields back through the field's address after the Donor has
-// allocated many more holders. A class's descriptor and six U32 fields fill a
-// 32-byte heap slot on a 64-bit target, and a descriptor and seven do on a
-// 32-bit target, so the holder comes in both sizes.
+// allocated many more holders. A class's object header and six U32 fields fill
+// a 32-byte heap slot on a 64-bit target, and an object header and seven do on
+// a 32-bit target, so the holder comes in both sizes.
 use @peek_u32_before_z[U32](p: Z tag, back: USize)
 
 struct Z

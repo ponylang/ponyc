@@ -1,9 +1,10 @@
 // _struct and _pointer hold tuples whose first element is a struct, an S and
-// a Pointer[U8], which have no descriptor in their memory. The Main actor's GC
+// a Pointer[U8], which have no object header. The Main actor's GC
 // traces them as each tuple member of their unions, including
-// (Any val, U32), whose first element is an object. It must not read a
-// struct as if it were an object. If it does, it loads a descriptor from the
-// struct's first field, and the program crashes.
+// (Any val, U32), whose first element is an object. The GC must not read a
+// struct as if it were an object. If the GC does, it loads a descriptor
+// pointer from the struct's first field or pointed-to memory, and the program
+// crashes.
 
 struct S
   var a: USize = 0x41414141

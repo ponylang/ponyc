@@ -10,8 +10,9 @@ gcc -shared -o libffi-struct.so struct.o
 
 // Unlike classes, Pony structs have the same binary layout as C structs and
 // can be transparently used in C functions.
-// Structs do not have a type descriptor, which means they cannot be used in
-// algebraic types or implement traits/interfaces.
+// Struct values have no object header and carry no per-value runtime type
+// information. Therefore, a struct cannot be a member of a union or
+// intersection type, or a subtype of any trait or interface.
 struct Inner
   """
   A simple struct with a single integer field.
