@@ -1479,7 +1479,7 @@ const char* find_gcc_lib_dir(const char* sysroot,
   int best_version = -1;
   const char* other_abi_dir = NULL;
   int other_abi_version = -1;
-  llvm::Triple target(llvm::Triple::normalize(opt->triple));
+  llvm::Triple target(opt->triple);
   bool target_is_musl = target_libc_is_musl(opt);
 
   for(int p = 0; p < pattern_count; p++)
@@ -3097,9 +3097,7 @@ bool static_runtime_serves_target(compile_t* c, strlist_t** refused)
 
 bool target_libc_is_musl(pass_opt_t* opt)
 {
-  // A triple such as x86_64-linux-musl names its OS second, so normalize it
-  // first.
-  llvm::Triple triple(llvm::Triple::normalize(opt->triple));
+  llvm::Triple triple(opt->triple);
 
   // Musl exists only on Linux.
   if(!triple.isOSLinux())

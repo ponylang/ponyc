@@ -1196,6 +1196,43 @@ TEST(CodegenPassInitTest, DefaultTripleLeavesUserTripleClear)
   pass_opt_done(&opt);
 }
 
+// codegen_pass_init normalizes an explicitly provided triple, so a triple
+// without a vendor means the same as the full triple.
+TEST(CodegenPassInitTest, ExplicitTripleIsNormalized)
+{
+  struct TripleCase
+  {
+    const char* given;
+    const char* normalized;
+    bool is_linux;
+    bool is_musl;
+  };
+
+  const TripleCase cases[] = {
+    {"x86_64-linux-musl", "x86_64-unknown-linux-musl", true, true},
+    {"x86_64-linux-gnu", "x86_64-unknown-linux-gnu", true, false},
+    {"aarch64-linux-gnu", "aarch64-unknown-linux-gnu", true, false},
+    {"armv7-linux-musleabihf", "armv7-unknown-linux-musleabihf", true, true},
+    {"x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", true, false},
+    {"x86_64-pc-linux-gnu", "x86_64-pc-linux-gnu", true, false},
+    {"x86_64-unknown-freebsd", "x86_64-unknown-freebsd", false, false},
+  };
+
+  for(const TripleCase& c : cases)
+  {
+    pass_opt_t opt;
+    pass_opt_init(&opt);
+    opt.argv0 = test_argv0;
+    opt.triple = const_cast<char*>(c.given);
+    ASSERT_TRUE(codegen_pass_init(&opt)) << c.given;
+    EXPECT_STREQ(opt.triple, c.normalized) << c.given;
+    EXPECT_EQ(c.is_linux, target_is_linux(opt.triple)) << c.given;
+    EXPECT_EQ(c.is_musl, target_libc_is_musl(&opt)) << c.given;
+    codegen_pass_cleanup(&opt);
+    pass_opt_done(&opt);
+  }
+}
+
 TEST(CodegenPassInitTest, I686TripleGetsSse2)
 {
   pass_opt_t opt;
@@ -4166,7 +4203,6 @@ TEST_F(CodegenTest, TargetLibcMuslFollowsExplicitTriple)
 
   const LibcCase cases[] = {
     {"x86_64-unknown-linux-musl", true},
-    {"x86_64-linux-musl", true},
     {"armv7-unknown-linux-musleabihf", true},
     {"x86_64-unknown-linux-gnu", false},
     {"x86_64-unknown-freebsd", false},
