@@ -2,6 +2,7 @@
 
 #include "llvm_config_begin.h"
 #include <gc_calls.h>
+#include <lto_metadata.h>
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Instructions.h>
@@ -46,7 +47,8 @@ protected:
     const std::string& pairs = "ptr @work, ptr @collect")
   {
     std::string table = pairs.empty() ? "" :
-      "\n@entries = constant [2 x ptr] [" + pairs + "], !pony.gc.pairs !0\n"
+      "\n@entries = constant [2 x ptr] [" + pairs + "], !" PONY_MD_GC_PAIRS
+      " !0\n"
       "!0 = !{}\n";
     llvm::SMDiagnostic diagnostic;
     module = llvm::parseAssemblyString(body + table, diagnostic, ctx);
@@ -614,7 +616,7 @@ TEST_F(GcCalls, CallRewriteAllowsAPonyStoreOnlyEarly)
   {
     SCOPED_TRACE(early ? "early" : "late");
     ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
-      "define ptr @work(ptr %a, ptr %b) !pony.abi !0 {\n"
+      "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n"
       "  store ptr %a, ptr %b\n  ret ptr %a\n}",
       "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
       "ptr %x, ptr %y", early));
@@ -678,7 +680,8 @@ TEST_F(GcCalls, PurePrefixCannotClearInheritedCollectionDebt)
 TEST_F(GcCalls, FinalLinkReleasesThePrivateEntryTable)
 {
   ASSERT_NO_FATAL_FAILURE(parse(R"(
-    @entries = private constant [2 x ptr] [ptr @work, ptr @collect], !pony.gc.pairs !0
+    @entries = private constant [2 x ptr] [ptr @work, ptr @collect], !)"
+      PONY_MD_GC_PAIRS R"( !0
     @keep = internal global i8 0
     @llvm.compiler.used = appending global [2 x ptr] [ptr @entries, ptr @keep], section "llvm.metadata"
     declare void @work()
@@ -699,18 +702,19 @@ TEST_F(GcCalls, BorrowCleanupKeepsUntaggedInlineAssembly)
 {
   ASSERT_NO_FATAL_FAILURE(optimize_module(R"(
     define ptr @work(ptr %p) {
-      %root = call ptr asm sideeffect "", "=r,0"(ptr %p), !pony.gc.borrow !0
+      %root = call ptr asm sideeffect "", "=r,0"(ptr %p), !)"
+        PONY_MD_GC_BORROW R"( !0
       %frame = call ptr asm sideeffect "", "=r,0"(ptr %root)
       ret ptr %frame
     }
     !0 = !{}
     !llvm.module.flags = !{!1}
-    !1 = !{i32 7, !"pony.midbehavior.gc", i32 1}
+    !1 = !{i32 7, !")" PONY_MODULE_FLAG_MIDBEHAVIOR_GC R"(", i32 1}
   )", false, ""));
   auto* work = module->getFunction("work");
   auto* call = llvm::dyn_cast<llvm::CallInst>(&work->getEntryBlock().front());
   ASSERT_NE(nullptr, call);
-  EXPECT_FALSE(call->hasMetadata("pony.gc.borrow"));
+  EXPECT_FALSE(call->hasMetadata(PONY_MD_GC_BORROW));
   EXPECT_EQ(work->getArg(0), call->getArgOperand(0));
   EXPECT_EQ(work->getEntryBlock().getTerminator(), call->getNextNode());
 }
@@ -760,7 +764,7 @@ TEST_F(GcCalls, NativeMapRequiresTheActualTracerAndAnUnaliasedRecord)
       "%id = call ptr asm \"\", \"=r,0\"(ptr %frame)\n"
       "%x = call " + type + " @collect(ptr %root" + extra_args + ", ptr " +
       (mode == "poison parent" ? "poison" : "%id") + "), "
-      "!pony.gc.frame !1\n" + ret + "\n}", "ptr @plain, ptr @collect"));
+      "!" PONY_MD_GC_FRAME " !1\n" + ret + "\n}", "ptr @plain, ptr @collect"));
     Analyses analyses;
     pony::LowerGcMaps().run(*module, analyses.modules);
     ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));

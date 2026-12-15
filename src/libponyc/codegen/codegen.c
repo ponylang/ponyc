@@ -9,6 +9,7 @@
 #include "gencall.h"
 #include "genopt.h"
 #include "../ast/printbuf.h"
+#include "../../common/lto_metadata.h"
 #include "gentype.h"
 #include "../pass/scope.h"
 #include "../pass/timing.h"
@@ -1907,7 +1908,7 @@ LLVMValueRef codegen_addfun(compile_t* c, const char* name, LLVMTypeRef type,
       LLVMAddAttributeAtIndex(fun, LLVMAttributeReturnIndex, ret);
 
     LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
-    LLVMSetMetadataStr(fun, "pony.abi", md);
+    LLVMSetMetadataStr(fun, PONY_MD_ABI, md);
   }
 
   return fun;
@@ -1947,7 +1948,7 @@ LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
   LLVMValueRef wrapper = LLVMAddFunction(module, name, type);
   LLVMSetVisibility(wrapper, LLVMHiddenVisibility);
   LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
-  LLVMSetMetadataStr(wrapper, "pony.abi", md);
+  LLVMSetMetadataStr(wrapper, PONY_MD_ABI, md);
 
   // Keep the active Pony function's insertion point and frame intact.
   LLVMBuilderRef builder = LLVMCreateBuilderInContext(c->context);

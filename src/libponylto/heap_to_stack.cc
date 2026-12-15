@@ -1,6 +1,7 @@
 #include "heap_to_stack.h"
 #include "copy_stack_roots.h"
 #include "gc_calls.h"
+#include "../common/lto_metadata.h"
 
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
@@ -426,7 +427,7 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
           }
         }
 
-        if(inst->getMetadata("pony.newcall") != NULL)
+        if(inst->getMetadata(PONY_MD_NEWCALL) != NULL)
           new_calls.push_back(inst);
 
         auto first = call.arg_begin();

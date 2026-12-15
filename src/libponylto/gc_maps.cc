@@ -1,5 +1,6 @@
 #include "gc_calls.h"
 #include "../libponyrt/gc/map_format.h"
+#include "../common/lto_metadata.h"
 
 #include <llvm/BinaryFormat/ELF.h>
 #include <llvm/CodeGen/AsmPrinter.h>
@@ -177,7 +178,7 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
         if(cb != nullptr && cb->getOperandBundle("deopt"))
           return false;
         if(auto* call = dyn_cast<CallInst>(&inst))
-          if(call->getMetadata("pony.gc.frame") != nullptr)
+          if(call->getMetadata(PONY_MD_GC_FRAME) != nullptr)
             sites.push_back(call);
       }
   }
@@ -195,7 +196,7 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
       call->hasStructRetAttr() ||
       call->hasOperandBundles() || call->isMustTailCall() || call->arg_empty())
       continue;
-    MDNode* layout = call->getMetadata("pony.gc.frame");
+    MDNode* layout = call->getMetadata(PONY_MD_GC_FRAME);
     auto* trace = mdconst::dyn_extract_or_null<Function>(layout->getOperand(0));
     if(trace == nullptr)
       continue;
@@ -258,7 +259,7 @@ static bool lower_gc_maps(Module& module, ModuleAnalysisManager& mam,
     mapped->setArgOperand(last, token);
     // The token denotes the physical frame containing this return address.
     mapped->setTailCallKind(CallInst::TCK_NoTail);
-    mapped->setMetadata("pony.gc.frame", nullptr);
+    mapped->setMetadata(PONY_MD_GC_FRAME, nullptr);
     auto* layouts = module.getOrInsertNamedMetadata(layouts_name);
     layouts->addOperand(layout);
     mapped->addFnAttr(Attribute::get(module.getContext(), "statepoint-id",
@@ -299,7 +300,7 @@ PreservedAnalyses LowerGcMaps::run(Module& module, ModuleAnalysisManager& mam)
   SmallPtrSet<GlobalVariable*, 8> tables;
   for(GlobalVariable& global : module.globals())
   {
-    if(!global.hasInitializer() || !global.getMetadata("pony.gc.pairs"))
+    if(!global.hasInitializer() || !global.getMetadata(PONY_MD_GC_PAIRS))
       continue;
     auto* pairs = dyn_cast<ConstantArray>(global.getInitializer());
     if(pairs == nullptr)

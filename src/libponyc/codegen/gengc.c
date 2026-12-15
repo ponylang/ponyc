@@ -8,6 +8,7 @@
 #include "genopt.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../common/lto_attributes.h"
+#include "../../common/lto_metadata.h"
 #include <string.h>
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -640,7 +641,7 @@ static LLVMValueRef borrow_root(compile_t* c, LLVMValueRef value)
     true, false, LLVMInlineAsmDialectATT, false);
   LLVMValueRef borrow = LLVMBuildCall2(c->builder, fn, identity, &value, 1,
     "gc_root");
-  LLVMSetMetadataStr(borrow, "pony.gc.borrow",
+  LLVMSetMetadataStr(borrow, PONY_MD_GC_BORROW,
     LLVMMDNodeInContext(c->context, NULL, 0));
   return borrow;
 }
@@ -1311,7 +1312,8 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
     gencall_lifetime_end(c, storage);
   if(layout != NULL && LLVMIsACallInst(result) != NULL)
     LLVMSetMetadata(result, LLVMGetMDKindIDInContext(c->context,
-      "pony.gc.frame", 13), LLVMMetadataAsValue(c->context, layout));
+      PONY_MD_GC_FRAME, sizeof(PONY_MD_GC_FRAME) - 1),
+      LLVMMetadataAsValue(c->context, layout));
   ponyint_pool_free_size(bytes, values);
   return result;
 }

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <lto_attributes.h>
+#include <lto_metadata.h>
 
 #include "polled_loops.h"
 
@@ -34,6 +35,7 @@ namespace
 
 #define FINISH_ROOTS "\"" PONY_ATTR_GC_FINISH_ROOTS "\""
 #define NOALLOC "\"" PONY_ATTR_NOALLOC "\""
+#define GC_BORROW "!" PONY_MD_GC_BORROW
 
 // The declarations that the functions below call. @gc_finish_roots is declared
 // as codegen defines it, with the finishing-call attribute. @left, @right and
@@ -789,7 +791,7 @@ TEST_F(UnswitchPolledLoopsTest, GivesACopyToALoopWhosePollBorrowsARoot)
   // The poll's ending call takes its root through a borrow, an inline asm call.
   ASSERT_NO_FATAL_FAILURE(unswitch(hash_loop(R"(
       %borrowed = call ptr asm sideeffect "", "=r,0"(ptr %root),
-        !pony.gc.borrow !0
+        )" GC_BORROW R"( !0
       call void @gc_finish_roots(ptr %marking, ptr %borrowed)
     )", "", "", "!0 = !{}\n")));
   expect_copy_without_poll();
