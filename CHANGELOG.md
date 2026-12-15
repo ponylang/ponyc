@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix the type of a `repeat` loop without an `else` clause ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
 - Accept a class as an interface through the types it lists after `is` ([PR #7696](https://github.com/ponylang/ponyc/pull/7696))
 - Fix a lambda being rejected for a local with the same name as a field that isn't set yet ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))
 - Fix a nested lambda capturing a field that isn't set yet or a consumed variable ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))
@@ -311,6 +312,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Report code that handles the `None` a `repeat` loop without `else` can't produce ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
 - Report unneeded `else` clauses, cases and casts on classes that are an interface through the types they list after `is` ([PR #7696](https://github.com/ponylang/ponyc/pull/7696))
 - Change what constructors written in object literals that are actors or primitives return ([PR #7666](https://github.com/ponylang/ponyc/pull/7666))
 - Check each tuple element against an empty interface's capability ([PR #7662](https://github.com/ponylang/ponyc/pull/7662))

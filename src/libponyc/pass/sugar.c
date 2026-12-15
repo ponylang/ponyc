@@ -502,6 +502,21 @@ static ast_result_t sugar_else(ast_t* ast, size_t index, pass_opt_t* opt)
 }
 
 
+static ast_result_t sugar_repeat(ast_t* ast, pass_opt_t* opt)
+{
+  pony_assert(ast_id(ast) == TK_REPEAT);
+  ast_t* else_clause = ast_childidx(ast, 2);
+
+  if(ast_id(else_clause) == TK_NONE)
+  {
+    expand_none(else_clause, true, opt);
+    ast_setflag(else_clause, AST_FLAG_UNREACHED_ELSE);
+  }
+
+  return AST_OK;
+}
+
+
 static ast_result_t sugar_try(ast_t* ast, pass_opt_t* opt)
 {
   AST_GET_CHILDREN(ast, ignore, else_clause, then_clause);
@@ -1814,8 +1829,8 @@ ast_result_t pass_sugar(ast_t** astp, pass_opt_t* options)
     case TK_FUN:                 return sugar_fun(options, ast);
     case TK_RETURN:              return sugar_return(options, ast);
     case TK_IF:
-    case TK_WHILE:
-    case TK_REPEAT:              return sugar_else(ast, 2, options);
+    case TK_WHILE:               return sugar_else(ast, 2, options);
+    case TK_REPEAT:              return sugar_repeat(ast, options);
     case TK_IFTYPE_SET:          return sugar_else(ast, 1, options);
     case TK_TRY:                 return sugar_try(ast, options);
     case TK_FOR:                 return sugar_for(options, astp);

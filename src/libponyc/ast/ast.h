@@ -51,8 +51,14 @@ enum
   AST_FLAG_MAY_CONTINUE = 0x8000000, // This loop has seen a continue statement in it.
   AST_FLAG_CONST_ARRAY  = 0x10000000, // Eligible for constant array codegen.
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
-  // compiler writes from types the program wrote.
+  // compiler writes from types the program wrote. Read it only on methods
+  // and types: on a repeat loop's else clause the bit is
+  // AST_FLAG_UNREACHED_ELSE.
   AST_FLAG_SYNTHESIZED  = 0x20000000,
+  // On the else None that the sugar pass writes for a repeat loop without an
+  // else clause: no continue, and no break without a value, targets the loop
+  // yet. Read it only on that else clause.
+  AST_FLAG_UNREACHED_ELSE = AST_FLAG_SYNTHESIZED,
   AST_FLAG_OBJECT_LITERAL = 0x80000000u, // Literal's type, constructor call or member.
 };
 

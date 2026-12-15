@@ -1,3 +1,41 @@
+## Fix the type of a `repeat` loop without an `else` clause
+
+A `repeat` loop without an `else` clause got `None` in its type, even when no `continue` and no `break` without a value targets the loop. So this didn't compile:
+
+```pony
+actor Main
+  fun f(): U32 =>
+    repeat U32(1) until true end
+
+  new create(env: Env) =>
+    f()
+```
+
+It failed with `function body isn't the result type`, because the loop's type was `(U32 | None)`. The loop's type is now `U32`. When a `continue` or a `break` without a value targets the loop, `None` is still part of its type.
+
+When the loop's body can end without a jump, a variable that the body and every `break` with a value define is now defined after the loop too. Before, the missing `else` counted as a path that didn't define it.
+
+## Report code that handles the `None` a `repeat` loop without `else` can't produce
+
+Because such a loop's type no longer includes `None`, code that handled a `None` from it now fails to compile:
+
+```pony
+match repeat U32(1) until true end
+| let v: U32 => v
+| None => 0
+end
+```
+
+This fails with `this pattern can never match`. Remove the `None` case:
+
+```pony
+match repeat U32(1) until true end
+| let v: U32 => v
+end
+```
+
+A cast such as `(repeat U32(1) until true end) as U32` now fails with `Cannot cast to same type`; remove the cast. An inferred local such as `var x = repeat U32(1) until true end` now has the type `U32`, so assigning `None` to it later fails with `right side must be a subtype of left side`; declare the type you need, such as `var x: (U32 | None) = ...`.
+
 ## Accept a class as an interface through the types it lists after `is`
 
 When a method of a class returns the class with its type argument wrapped in another type, such as `fun f(): Q[W[X]]`, the compiler couldn't show that the class is a subtype of an interface. It now also accepts the class as the interface when a type that the class lists after `is` is a subtype of that interface:
