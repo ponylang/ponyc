@@ -303,6 +303,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Pick a Pony runtime built for the target's C library and ABI ([PR #7603](https://github.com/ponylang/ponyc/pull/7603))
 - Reject type parameters that shadow an unused enclosing type parameter ([PR #7721](https://github.com/ponylang/ponyc/pull/7721))
 - Reject two package aliases for the same package that match or differ only by case ([PR #7723](https://github.com/ponylang/ponyc/pull/7723))
+- Fix wrong results from `%%` and `%%~` on signed integers ([PR #7716](https://github.com/ponylang/ponyc/pull/7716))
 
 ### Added
 
