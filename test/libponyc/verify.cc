@@ -503,6 +503,273 @@ TEST_F(VerifyTest, PartialFunctionSelfRecursiveViaTypeAliasWithError)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, PartialDefaultCallsItsOwnSpecialization)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => f[U8]()?\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialSpecializationCallsTheDefault)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => f[U16]()?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialDefaultCallsOnlyItself)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => f[U16]()?\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => error";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialSpecializationCallsOnlyItself)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => f[U8]()?";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialDefaultPassesItsOwnTypeParameter)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => f[T]()?\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => error";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialSpecializationPassesItsOwnTypeParameter)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => f[T]()?";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialDefaultPassesItsNarrowedTypeParameter)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? =>\n"
+    "    iftype T <: U16 then f[T]()? else f[T]()? end\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => error";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialDefaultPassesItsOwnTypeParametersInAnotherOrder)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[A: Any val, B: Any val](): U8 ? => f[B, A]()?\n"
+    "  fun f[A: Any val, B: Any val](): U8 iftype A <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialSpecializationCallsWithAnUndecidedGuard)
+{
+  // The guard is undecided for [B, A], so the call can run the default.
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[A: Any val, B: Any val](): U8 ? => error\n"
+    "  fun f[A: Any val, B: Any val](): U8 iftype A <: U8 ? => f[B, A]()?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialDefaultAndSpecializationCallEachOther)
+{
+  // Two methods that call each other are accepted outside a method group too.
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => f[U8]()?\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => f[U16]()?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialDefaultPassesAnAliasOfItsOwnTypeParameter)
+{
+  // An alias of a type parameter can have another capability, so the call
+  // isn't taken as a call that runs the default again.
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => f[T!]()?\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialDefaultCallsItselfUnderATypeParameterGuard)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 ? => f()?\n"
+    "  fun f(): U8 iftype A <: U8 ? => error";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialSpecializationCallsItselfUnderATypeParameterGuard)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 ? => error\n"
+    "  fun f(): U8 iftype A <: U8 ? => f()?";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialDefaultCallsItselfOnAReceiverWithItsOwnTypeArguments)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(x: Foo[A] box): U8 ? => x.f(x)?\n"
+    "  fun f(x: Foo[A] box): U8 iftype A <: U8 ? => error";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialDefaultCallsAReceiverWithOtherTypeArguments)
+{
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(): U8 ? => Foo[U8].f()?\n"
+    "  fun f(): U8 iftype A <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialDefaultPassesItsTypeParameterToTheReceiverType)
+{
+  // The guard takes the receiver's type argument, which is T here and not A.
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[T: Any val](x: Foo[T] box): U8 ? => x.f[T](x)?\n"
+    "  fun f[T: Any val](x: Foo[T] box): U8 iftype A <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialSpecializationPassesItsTypeParameterToTheReceiverType)
+{
+  // Foo[U8].f[U16] runs the specialization, which calls Foo[U16].f[U16]: the
+  // default.
+  const char* src =
+    "class Foo[A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f[T: Any val](): U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype A <: U8 ? => Foo[T].f[T]()?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialDefaultConstructorCallsItsOwnSpecialization)
+{
+  const char* src =
+    "class Foo\n"
+    "  new create[T: Any val]() ? => Foo.create[U8]()?\n"
+    "  new create[T: Any val]() iftype T <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialSpecializationConstructorCallsOnlyItself)
+{
+  const char* src =
+    "class Foo\n"
+    "  new create[T: Any val]() ? => error\n"
+    "  new create[T: Any val]() iftype T <: U8 ? => Foo.create[U8]()?";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialDefaultChainsToItsOwnSpecialization)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f[T: Any val](): U8 ? => this.>f[U8]()?; 0\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialSpecializationChainsOnlyToItself)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f[T: Any val](): U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => this.>f[U8]()?; 0";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialDefaultInfersItsOwnSpecialization)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](x: T): U8 ? => f(U8(1))?\n"
+    "  fun f[T: Any val](x: T): U8 iftype T <: U8 ? => error";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialDefaultInfersItsOwnTypeParameter)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](x: T): U8 ? => f(x)?\n"
+    "  fun f[T: Any val](x: T): U8 iftype T <: U8 ? => error";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
+TEST_F(VerifyTest, PartialLaterSpecializationCallsOnlyItself)
+{
+  const char* src =
+    "primitive Foo\n"
+    "  fun f[T: Any val](): U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype T <: U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype T <: U16 ? => f[U16]()?";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
 TEST_F(VerifyTest, PartialFunctionError)
 {
   const char* src =
