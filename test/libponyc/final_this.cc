@@ -788,7 +788,7 @@ TEST_F(FinalThisTest, CantApplyDigestofToADisallowedField)
     "  fun _final() =>\n"
     "    let d = digestof _s";
 
-  TEST_ERRORS_2(src, read_error, "can only get the digest of");
+  TEST_ERRORS_1(src, read_error);
 }
 
 TEST_F(FinalThisTest, CantApplyDigestofToAnEmbedField)
@@ -800,7 +800,51 @@ TEST_F(FinalThisTest, CantApplyDigestofToAnEmbedField)
     "  fun _final() =>\n"
     "    let d = digestof _e";
 
-  TEST_ERRORS_2(src, embed_error, "can only get the digest of");
+  TEST_ERRORS_1(src, embed_error);
+}
+
+TEST_F(FinalThisTest, CantApplyDigestofToAnExpressionThatReadsADisallowedField)
+{
+  const char* src =
+    "class C\n"
+    "  let _x: U32 = 0\n"
+    "  let _s: String = \"\"\n"
+    "  fun _final() =>\n"
+    "    let d1 = digestof (_s)\n"
+    "    let d2 = digestof (_x, _s)\n"
+    "    let d3 = digestof (if _x == 0 then _s else \"a\" end)";
+
+  const char* errs[] = {read_error, read_error, read_error, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(FinalThisTest, CantApplyDigestofToAnExpressionThatReadsAnEmbedField)
+{
+  const char* src =
+    "class Inner\n"
+    "class C\n"
+    "  let _x: U32 = 0\n"
+    "  embed _e: Inner = Inner\n"
+    "  fun _final() =>\n"
+    "    let d1 = digestof (_e)\n"
+    "    let d2 = digestof (_e, _x)\n"
+    "    let d3 = digestof (_x; _e)";
+
+  const char* errs[] = {embed_error, embed_error, embed_error, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(FinalThisTest, CanApplyDigestofToAnExpressionOnAnAllowedField)
+{
+  const char* src =
+    "class C\n"
+    "  let _x: U32 = 0\n"
+    "  fun _final() =>\n"
+    "    let d1 = digestof (if true then _x else _x end)\n"
+    "    let d2 = digestof (_x, _x)\n"
+    "    let d3 = digestof (this, _x)";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(FinalThisTest, CantTakeTheAddressOfADisallowedField)

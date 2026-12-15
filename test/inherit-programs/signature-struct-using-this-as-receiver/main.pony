@@ -2,7 +2,7 @@
 // call, in a chain whose value is unused, or with `is`, `isnt` or
 // `digestof`, in parentheses or not: call_name() runs S's name(), quiet()
 // chains on `this` and discards the result, and the rest compare S with
-// itself. Expects "s", "s", "true", "false", "true" and "true".
+// itself. Expects "s", "s", "true", "false", "true", "true", "true" and "true".
 trait T
   fun name(): String => "t"
   fun touch() => None
@@ -14,6 +14,8 @@ trait T
   fun differs(): Bool => this isnt this
   fun hashed(): Bool => (digestof this) == (digestof this)
   fun same_in_parens(): Bool => (this) is this
+  fun hashed_in_parens(): Bool => (digestof (this)) == (digestof this)
+  fun hashed_chain(): Bool => (digestof this.>touch()) == (digestof this)
 
 struct S is T
   new create() => None
@@ -28,3 +30,5 @@ actor Main
     env.out.print(s.differs().string())
     env.out.print(s.hashed().string())
     env.out.print(s.same_in_parens().string())
+    env.out.print(s.hashed_in_parens().string())
+    env.out.print(s.hashed_chain().string())

@@ -515,6 +515,10 @@ LLVMValueRef gen_digestof(compile_t* c, ast_t* ast)
 {
   ast_t* expr = ast_child(ast);
   LLVMValueRef value = gen_expr(c, expr);
+
+  if(value == NULL)
+    return NULL;
+
   ast_t* type = deferred_reify(c->frame->reify, ast_type(expr), c->opt);
   LLVMValueRef ret = gen_digestof_value(c, type, value);
   ast_free_unattached(type);
