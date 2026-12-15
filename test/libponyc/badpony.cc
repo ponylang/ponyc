@@ -2318,6 +2318,77 @@ TEST_F(BadPonyTest, IsComparingNamedConstructor)
   }
 }
 
+TEST_F(BadPonyTest, IsComparingPointerConstructor)
+{
+  // A Pointer constructor returns an address, and identity on pointers
+  // compares addresses, so the comparison can be true.
+  const char* src =
+    "type PA is Pointer[U8]\n"
+    "type PG[A] is Pointer[A]\n"
+
+    "class Gen[T]\n"
+    "  fun f(x: Pointer[T] tag): Bool => x is Pointer[T]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = Pointer[U8]\n"
+    "    p is Pointer[U8]\n"
+    "    p isnt Pointer[U8].create()\n"
+    "    Pointer[U8] is p\n"
+    "    p is PA\n"
+    "    p is PA.create()\n"
+    "    p.create() is p\n"
+    "    p is PG[U8]\n"
+    "    p is (None; Pointer[U8])\n"
+    "    (p, U8(1)) is (Pointer[U8], U8(1))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, IsComparingNullablePointerConstructor)
+{
+  // `none` returns a null address and `create` returns the address of its
+  // argument. Neither creates an object.
+  const char* src =
+    "struct S\n"
+    "  new ref create() => None\n"
+
+    "type NA is NullablePointer[S]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = S\n"
+    "    let n = NullablePointer[S].none()\n"
+    "    n is NullablePointer[S].none()\n"
+    "    n isnt NullablePointer[S](s)\n"
+    "    NullablePointer[S].create(s) is n\n"
+    "    n is NA.none()\n"
+    "    n isnt NA(s)\n"
+    "    n.none() is n\n"
+    "    (n, U8(1)) is (NullablePointer[S].none(), U8(1))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, IsComparingStructConstructor)
+{
+  // A constructor call on a struct other than Pointer and NullablePointer
+  // creates a new object.
+  const char* src =
+    "struct S\n"
+    "  new ref create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = S\n"
+    "    s is S\n"
+    "    S.create() isnt s";
+
+  const char* err = "identity comparison with a new object will always be false";
+  const char* errs[] = {err, err, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
 TEST_F(BadPonyTest, TypeErrorDuringArrayLiteralInference)
 {
   // From issue 2602

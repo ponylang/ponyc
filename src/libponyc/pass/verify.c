@@ -900,6 +900,9 @@ static ast_t* concrete_nominal_def(ast_t* type, ast_t** to_free);
 
 // Whether the call constructs a new object or actor. A primitive's
 // constructor returns the one instance, so it is not creating anything.
+// A Pointer or NullablePointer constructor returns an address and creates no
+// object, and identity on those types compares addresses, so the comparison
+// can be true.
 // The entity comes from the call's type through concrete_nominal_def,
 // not from the callee's receiver, which may be a value, a wrapper
 // carrying type arguments, or a type reference to an alias or a type
@@ -920,7 +923,17 @@ static bool is_creating_object(ast_t* ast)
   // When the type does not resolve to a single entity (e.g. a type
   // parameter), treat it as creating an object: the constraint does not
   // determine whether the argument is a primitive.
-  bool creating = (def == NULL) || (ast_id(def) != TK_PRIMITIVE);
+  bool creating = true;
+
+  if(def != NULL)
+  {
+    // A type outside builtin can't have either of these names, so the name
+    // alone identifies the two types.
+    const char* name = ast_name(ast_child(def));
+    creating = (ast_id(def) != TK_PRIMITIVE) &&
+      (strcmp(name, "Pointer") != 0) &&
+      (strcmp(name, "NullablePointer") != 0);
+  }
 
   if(to_free != NULL)
     ast_free_unattached(to_free);
