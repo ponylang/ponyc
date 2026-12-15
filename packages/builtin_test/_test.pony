@@ -3052,6 +3052,26 @@ class \nodoc\ iso _TestMod is UnitTest
     h.assert_eq[T](3, T(-13) %%~ 8, "[" + type_name + "] -13 %%~ 8")
     h.assert_eq[T](-3, T(13) %%~ -8, "[" + type_name + "] 13 %%~ -8")
     h.assert_eq[T](-5, T(-13) %%~ -8, "[" + type_name + "] -13 %%~ -8")
+    h.assert_eq[T](0, T(16) %%~ 8, "[" + type_name + "] 16 %%~ 8")
+    h.assert_eq[T](0, T(-16) %%~ 8, "[" + type_name + "] -16 %%~ 8")
+    h.assert_eq[T](0, T(16) %%~ -8, "[" + type_name + "] 16 %%~ -8")
+    h.assert_eq[T](0, T(0) %%~ -8, "[" + type_name + "] 0 %%~ -8")
+    h.assert_eq[T](T.min_value() + 1, one.mod_unsafe(min_val),
+      "[" + type_name + "] 1 mod_unsafe MIN")
+    h.assert_eq[T](T.min_value() + 2, two.mod_unsafe(min_val),
+      "[" + type_name + "] 2 mod_unsafe MIN")
+    h.assert_eq[T](-1, T.max_value().mod_unsafe(min_val),
+      "[" + type_name + "] MAX mod_unsafe MIN")
+    h.assert_eq[T](0, min_val.mod_unsafe(min_val),
+      "[" + type_name + "] MIN mod_unsafe MIN")
+    h.assert_eq[T](neg_one, neg_one.mod_unsafe(min_val),
+      "[" + type_name + "] -1 mod_unsafe MIN")
+    h.assert_eq[T](0, T(0).mod_unsafe(min_val),
+      "[" + type_name + "] 0 mod_unsafe MIN")
+    h.assert_eq[T](T.max_value() - 1, neg_one.mod_unsafe(T.max_value()),
+      "[" + type_name + "] -1 mod_unsafe MAX")
+    h.assert_eq[T](T.max_value() - 1, min_val.mod_unsafe(T.max_value()),
+      "[" + type_name + "] MIN mod_unsafe MAX")
 
   fun test_mod_unsigned[T: (Integer[T] val & Unsigned)](h: TestHelper, type_name: String) =>
     h.assert_eq[T](0, T(13) %% T(0), "[" + type_name + "] 13 %% 0")
