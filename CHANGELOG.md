@@ -297,6 +297,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix scheduler timing on Windows on ARM64 ([PR #7641](https://github.com/ponylang/ponyc/pull/7641))
 - Fix rejection of constructors that return or raise an error on every path ([PR #7689](https://github.com/ponylang/ponyc/pull/7689))
 - Fix control-flow expressions that choose between bare lambdas ([PR #7686](https://github.com/ponylang/ponyc/pull/7686))
+- Fix CompileSession leaking its compilation state when it is never disposed ([PR #7704](https://github.com/ponylang/ponyc/pull/7704))
 
 ### Added
 
