@@ -478,15 +478,77 @@ static bool is_receiver_enclosing_type(pass_opt_t* opt, ast_t* type)
   }
 }
 
+// Whether `typeargs` passes each type parameter in `typeparams` to the type
+// parameter in the same position. Either can be NULL or TK_NONE, for none.
+static bool passes_own_typeparams(ast_t* typeparams, ast_t* typeargs)
+{
+  ast_t* typeparam = (typeparams != NULL) ? ast_child(typeparams) : NULL;
+  ast_t* typearg = (typeargs != NULL) ? ast_child(typeargs) : NULL;
+  int index = 0;
+
+  while((typeparam != NULL) && (typearg != NULL))
+  {
+    // A guard or an iftype narrows a type parameter, so compare roots.
+    if((ast_id(typearg) != TK_TYPEPARAMREF) ||
+      (typeparam_root_index(typeparams,
+        typeparam_root((ast_t*)ast_data(typearg))) != index) ||
+      (type_eph(typearg) != TK_NONE))
+      return false;
+
+    typeparam = ast_sibling(typeparam);
+    typearg = ast_sibling(typearg);
+    index++;
+  }
+
+  return (typeparam == NULL) && (typearg == NULL);
+}
+
+// Whether the receiver type `type` passes each type parameter of the enclosing
+// type to the type parameter in the same position.
+static bool receiver_passes_own_typeparams(pass_opt_t* opt, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return passes_own_typeparams(ast_childidx(opt->check.frame->type, 1),
+        ast_childidx(type, 2));
+
+    case TK_ARROW:
+      return receiver_passes_own_typeparams(opt, ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool result = receiver_passes_own_typeparams(opt, unfolded);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether the call `ast` can run only `method`. A call to a method group can
+// run a specialization or the default method, so it is a call to `method` only
+// when `method` is the one method it can run.
 static bool is_call_to_method(pass_opt_t* opt, ast_t* ast, ast_t* method)
 {
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
     (ast_id(ast) == TK_NEWREF));
 
   AST_GET_CHILDREN(ast, receiver, method_name);
+  ast_t* typeargs = NULL;
 
   if(ast_id(receiver) == ast_id(ast))
+  {
+    typeargs = method_name;
     AST_GET_CHILDREN_NO_DECL(receiver, receiver, method_name);
+  }
 
   ast_t* receiver_type = ast_type(receiver);
 
@@ -499,10 +561,29 @@ static bool is_call_to_method(pass_opt_t* opt, ast_t* ast, ast_t* method)
   if(method_def == NULL)
     return false;
 
-  ast_t* method_ast = method_def->ast;
+  astlist_t* methods = lookup_reachable_methods(opt, method_def, typeargs);
   deferred_reify_free(method_def);
+  bool only_method;
 
-  return method_ast == method;
+  if(receiver_passes_own_typeparams(opt, receiver_type) &&
+    passes_own_typeparams(ast_childidx(method, 2), typeargs))
+  {
+    // The guards take the receiver's type arguments and the method's type
+    // arguments. Both are those of the running method, so the guards give
+    // the same results and the call runs the method that is running.
+    only_method = astlist_find(methods, method) != NULL;
+  }
+  else
+  {
+    only_method = true;
+
+    for(astlist_t* p = methods; only_method && (p != NULL);
+      p = astlist_next(p))
+      only_method = astlist_data(p) == method;
+  }
+
+  astlist_free(methods);
+  return only_method;
 }
 
 static bool has_independent_error(pass_opt_t* opt, ast_t* ast, ast_t* method)

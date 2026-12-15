@@ -1,0 +1,2 @@
+main.pony:6:42: function signature is marked as partial but the function body cannot raise an error
+    main.pony:6:42: only source of partiality is a recursive call to this method
