@@ -26,6 +26,17 @@ actor \nodoc\ Main is TestList
     test(_ASTInheritedKinds)
     test(_CompileSessionAttachesProvidedBodies)
     test(_CompileSessionKeepsAttachFailure)
+    test(_CompileSessionFinalKeepsProgram)
+    test(_CompileSessionFinalWithProgram)
+    test(_CompileSessionFinalAfterContinue)
+    test(_CompileSessionFinalAfterContinueWithProgram)
+    test(_CompileSessionFinalAfterMissingDirectory)
+    test(_CompileSessionFinalAfterCompileError)
+    test(_CompileSessionFinalAfterDispose)
+    test(_CompileSessionFinalBeforeExprKeepsProgram)
+    test(_CompileSessionFinalBeforeExprWithProgram)
+    // Reads /proc/self/statm.
+    ifdef linux then test(_CompileSessionFinalFreesState) end
     test(_TokenIdsMatchCompiler)
     test(_SymbolTableIterSkipsNocase)
     test(_ASTVisitSkipsLiteralFieldWrappers)
