@@ -5,6 +5,7 @@
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
 #include "../pass/expr.h"
+#include "../pass/names.h"
 #include "../pass/pass.h"
 #include "../pass/refer.h"
 #include "../pass/scope.h"
@@ -30,6 +31,11 @@
 // The internal annotation on the object literal a lambda becomes when all the
 // lambda's types are written.
 #define TYPED_LAMBDA_ANNOTATION "ponyint_typed_lambda"
+
+// The internal annotations on a literal when a bare eq or ne, written where
+// the literal is, names a variable the literal could capture.
+#define SITE_EQ_VARIABLE_ANNOTATION "ponyint_site_eq_variable"
+#define SITE_NE_VARIABLE_ANNOTATION "ponyint_site_ne_variable"
 
 
 bool is_literal_field_def(ast_t* def)
@@ -265,21 +271,80 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
 }
 
 
-// Reports capture-rule errors at `err_ast`. Checks declaration order and
-// reports forward-reference errors at `use_ast`.
-static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
-  ast_t* use_ast, ast_t* def, const char* name, sym_status_t status)
+// Whether a binding is a variable a literal can capture.
+static bool is_capturable_def(ast_t* def)
+{
+  switch(ast_id(def))
+  {
+    case TK_PARAM:
+    case TK_VAR:
+    case TK_LET:
+    case TK_MATCH_CAPTURE:
+    case TK_LAMBDACAPTURE:
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      return true;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Why code in the current frame can't read the variable `def`, or NULL.
+static const char* capture_def_unreachable(pass_opt_t* opt, ast_t* def)
 {
   switch(ast_id(def))
   {
     case TK_PARAM:
       if(opt->check.frame->def_arg != NULL)
-      {
-        ast_error(opt->check.errors, err_ast,
-          "can't reference a parameter in a default argument");
-        return false;
-      }
+        return "can't reference a parameter in a default argument";
+      break;
 
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      if(is_literal_field_def(def))
+        break;
+
+      if(opt->check.frame->def_arg != NULL)
+        return "can't reference 'this' in a default argument";
+
+      if((opt->check.frame->method != NULL) &&
+        (ast_id(ast_child(opt->check.frame->method)) == TK_AT))
+        return "can't reference 'this' in a bare method";
+      break;
+
+    default: {}
+  }
+
+  return NULL;
+}
+
+// Reports capture-rule errors at `err_ast`. Checks declaration order and
+// reports forward-reference errors at `use_ast`.
+static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
+  ast_t* use_ast, ast_t* def, const char* name, sym_status_t status)
+{
+  if(!is_capturable_def(def))
+  {
+    ast_error(opt->check.errors, err_ast, "cannot capture \"%s\", can only "
+      "capture fields, parameters and local variables", name);
+    return false;
+  }
+
+  const char* unreachable = capture_def_unreachable(opt, def);
+
+  if(unreachable != NULL)
+  {
+    ast_error(opt->check.errors, err_ast, "%s", unreachable);
+    return false;
+  }
+
+  switch(ast_id(def))
+  {
+    case TK_PARAM:
       // After trait body adoption, the parameter definition and the body
       // reference can originate from different traits, so their line numbers
       // are not comparable.
@@ -291,39 +356,16 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
       }
       return true;
 
-    case TK_VAR:
-    case TK_LET:
-    case TK_MATCH_CAPTURE:
-      return def_before_use(opt, def, use_ast, name);
-
     case TK_LAMBDACAPTURE:
       return true;
 
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:
-      if(is_literal_field_def(def))
-        return def_before_use(opt, def, use_ast, name);
-
-      if(opt->check.frame->def_arg != NULL)
-      {
-        ast_error(opt->check.errors, err_ast,
-          "can't reference 'this' in a default argument");
-        return false;
-      }
-
-      if((opt->check.frame->method != NULL) &&
-        (ast_id(ast_child(opt->check.frame->method)) == TK_AT))
-      {
-        ast_error(opt->check.errors, err_ast,
-          "can't reference 'this' in a bare method");
-        return false;
-      }
-
       if(!def_before_use(opt, def, use_ast, name))
         return false;
 
-      if(status == SYM_UNDEFINED)
+      if(!is_literal_field_def(def) && (status == SYM_UNDEFINED))
       {
         ast_error(opt->check.errors, err_ast,
           "can't capture field \"%s\" before it's initialized", name);
@@ -332,9 +374,7 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
       return true;
 
     default:
-      ast_error(opt->check.errors, err_ast, "cannot capture \"%s\", can only "
-        "capture fields, parameters and local variables", name);
-      return false;
+      return def_before_use(opt, def, use_ast, name);
   }
 }
 
@@ -1058,10 +1098,259 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 }
 
 
-// inits holds the literal's field initialisers, which have already moved into
-// the lowered field-binding sequence or the arguments of its constructor call.
-static bool capture_by_name(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
-  ast_t* ast, const char* name, ast_t* captures, ast_t** last_capture)
+void literal_add_method_names(symtab_t* names, ast_t* members)
+{
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    switch(ast_id(m))
+    {
+      case TK_FUN:
+      case TK_BE:
+      case TK_NEW:
+      {
+        const char* mname = ast_name(ast_childidx(m, 1));
+        if(!is_name_dontcare(mname))
+          symtab_set_status(names, mname, SYM_DEFINED);
+        break;
+      }
+
+      case TK_METHODGROUP:
+      {
+        for(ast_t* gm = ast_child(m); gm != NULL; gm = ast_sibling(gm))
+        {
+          const char* mname = ast_name(ast_childidx(gm, 1));
+          if(!is_name_dontcare(mname))
+            symtab_set_status(names, mname, SYM_DEFINED);
+        }
+        break;
+      }
+
+      default: {}
+    }
+  }
+}
+
+// The type arguments of the type aliases a walk through a provides list is
+// inside, innermost first.
+typedef struct alias_args_t
+{
+  ast_t* typeparams;
+  ast_t* typeargs;
+  struct alias_args_t* outer;
+} alias_args_t;
+
+// Far above any real nesting of intersections and aliases in a provides list.
+// The type alias recursion pass has already rejected an alias that reaches
+// itself this way, so the limit only bounds the walk.
+#define PROVIDED_TYPE_DEPTH_LIMIT 64
+
+static void add_provided_type_method_names(symtab_t* names, ast_t* type,
+  alias_args_t* args, size_t depth)
+{
+  if(depth > PROVIDED_TYPE_DEPTH_LIMIT)
+    return;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        add_provided_type_method_names(names, child, args, depth + 1);
+      break;
+
+    // An alias's own type parameter stands for the type argument the alias
+    // was given.
+    case TK_TYPEPARAMREF:
+    {
+      if(args == NULL)
+        break;
+
+      size_t index = typealias_typeparam_index(args->typeparams, type);
+
+      if(index == SIZE_MAX)
+        break;
+
+      ast_t* arg = ast_childidx(args->typeargs, index);
+
+      if(arg != NULL)
+      {
+        add_provided_type_method_names(names, arg, args->outer, depth + 1);
+        break;
+      }
+
+      // An argument left out takes the parameter's default, which is written
+      // in the alias.
+      ast_t* default_type = ast_childidx(
+        ast_childidx(args->typeparams, index), 2);
+
+      if(ast_id(default_type) != TK_NONE)
+        add_provided_type_method_names(names, default_type, args,
+          depth + 1);
+      break;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    {
+      bool nominal = ast_id(type) == TK_NOMINAL;
+      ast_t* def = nominal ? names_def(type) : (ast_t*)ast_data(type);
+
+      if(def == NULL)
+        break;
+
+      switch(ast_id(def))
+      {
+        case TK_TYPE:
+        {
+          ast_t* body = typealias_body(def);
+          alias_args_t alias_args = {ast_childidx(def, 1),
+            ast_childidx(type, nominal ? 2 : 1), args};
+
+          if(body != NULL)
+            add_provided_type_method_names(names, body, &alias_args,
+              depth + 1);
+          break;
+        }
+
+        // Every named trait and interface has finished the traits pass, so
+        // its members include the methods it inherits.
+        case TK_TRAIT:
+        case TK_INTERFACE:
+          literal_add_method_names(names, ast_childidx(def, 4));
+          break;
+
+        default: {}
+      }
+      break;
+    }
+
+    default: {}
+  }
+}
+
+void literal_add_provided_method_names(symtab_t* names, ast_t* provides)
+{
+  for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
+    add_provided_type_method_names(names, p, NULL, 0);
+}
+
+// The literal and the state of the capture scan of its methods.
+typedef struct capture_scan_t
+{
+  // The literal where it is written, and its lowered field initialisers.
+  ast_t* ctx;
+  ast_t* inits;
+
+  // The names of the methods the literal inherits. The traits pass adds them
+  // to the literal after the scan, so the literal's own scope lacks them.
+  symtab_t* inherited;
+
+  // Whether the literal becomes a primitive with synthesized eq and ne if
+  // the scan captures nothing.
+  bool may_synthesize_comparable;
+
+  // Set when the scan didn't capture a bare eq or ne, because the literal's
+  // synthesized method may define it.
+  bool deferred_comparable;
+
+  // Set for the second scan, which reports an error for each bare eq or ne
+  // the first scan deferred.
+  bool reporting_comparable;
+} capture_scan_t;
+
+static bool is_comparable_name(pass_opt_t* opt, const char* name)
+{
+  return (name == stringtab(opt->strtab, "eq")) ||
+    (name == stringtab(opt->strtab, "ne"));
+}
+
+// The annotation on a literal whose site has a variable it could capture for
+// a bare `name`, eq or ne.
+static const char* site_variable_annotation(pass_opt_t* opt, const char* name)
+{
+  return (name == stringtab(opt->strtab, "eq")) ?
+    SITE_EQ_VARIABLE_ANNOTATION : SITE_NE_VARIABLE_ANNOTATION;
+}
+
+// The object literal whose method holds `ast`, or NULL.
+static ast_t* enclosing_literal(ast_t* ast)
+{
+  for(ast_t* p = ast_parent(ast); p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_CLASS:
+      case TK_ACTOR:
+      case TK_PRIMITIVE:
+        return ast_checkflag(p, AST_FLAG_OBJECT_LITERAL) ? p : NULL;
+
+      case TK_STRUCT:
+      case TK_TRAIT:
+      case TK_INTERFACE:
+      case TK_TYPE:
+      case TK_MODULE:
+        return NULL;
+
+      default: {}
+    }
+  }
+
+  return NULL;
+}
+
+static bool is_inside(ast_t* ast, ast_t* outer)
+{
+  for(ast_t* p = ast; p != NULL; p = ast_parent(p))
+  {
+    if(p == outer)
+      return true;
+  }
+
+  return false;
+}
+
+// Whether a bare eq or ne written at `site` names a variable a literal there
+// could capture. `refdef` is what the name means at `site`. A lookup from an
+// enclosing literal's method reaches the enclosing literal's members and then
+// the file it is added to, never where the enclosing literal is written. So
+// when the name is not a member or local of that enclosing literal, or is the
+// eq or ne it synthesizes, the answer is false in code that doesn't capture,
+// and otherwise the one recorded where the enclosing literal is written.
+static bool is_comparable_variable(pass_opt_t* opt, ast_t* site,
+  ast_t* refdef, const char* name)
+{
+  ast_t* literal = enclosing_literal(site);
+
+  if((literal != NULL) &&
+    ((refdef == NULL) || !is_inside(refdef, literal) ||
+      ((ast_id(refdef) == TK_FUN) &&
+        ast_checkflag(refdef, AST_FLAG_SYNTHESIZED))))
+  {
+    // A default argument, a bare method and a constructor don't capture, so
+    // a name in them never reaches where the enclosing literal is written.
+    ast_t* method = opt->check.frame->method;
+
+    if((opt->check.frame->def_arg != NULL) || ((method != NULL) &&
+      ((ast_id(method) == TK_NEW) || (ast_id(ast_child(method)) == TK_AT))))
+      return false;
+
+    return ast_has_annotation(literal, site_variable_annotation(opt, name),
+      opt->strtab);
+  }
+
+  if(refdef == NULL)
+    return false;
+
+  return is_capturable_def(refdef) &&
+    (capture_def_unreachable(opt, refdef) == NULL);
+}
+
+// Capture the variable `name` from where the literal is written, if the
+// literal doesn't define it. `ast` is a bare reference (`reference` true) or
+// a nested lambda's explicit capture without a value.
+static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
+  ast_t* ast, const char* name, bool reference, ast_t* captures,
+  ast_t** last_capture)
 {
   if(is_name_dontcare(name))
     return true;
@@ -1071,8 +1360,37 @@ static bool capture_by_name(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
   if(refdef != NULL)
     return true;
 
+  // An inherited method blocks capturing, as a declared one does.
+  sym_status_t inherited;
+  symtab_find(scan->inherited, name, &inherited);
+
+  if(inherited != SYM_NONE)
+    return true;
+
+  bool comparable = reference && is_comparable_name(opt, name);
+
+  if(scan->reporting_comparable && !comparable)
+    return true;
+
+  ast_t* ctx = scan->ctx;
+  ast_t* inits = scan->inits;
   sym_status_t status;
   refdef = ast_get(ctx, name, &status);
+
+  // With no outer variable to capture, a bare eq or ne calls the literal's
+  // own synthesized method, if the literal becomes a primitive.
+  bool deferred = comparable && scan->may_synthesize_comparable &&
+    !is_comparable_variable(opt, ctx, refdef, name);
+
+  if(scan->reporting_comparable)
+  {
+    // The first scan checked every other name.
+    if(!deferred)
+      return true;
+  } else if(deferred) {
+    scan->deferred_comparable = true;
+    return true;
+  }
 
   if(refdef == NULL)
   {
@@ -1116,7 +1434,7 @@ static bool capture_by_name(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
 }
 
 
-static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+static bool capture_from_reference(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* ast, ast_t* captures, ast_t** last_capture)
 {
   // A pre-bound definition may not be in local scope.
@@ -1124,12 +1442,12 @@ static bool capture_from_reference(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
   if((bound != NULL) && is_written_binding(bound))
     return true;
 
-  return capture_by_name(opt, ctx, inits, ast, ast_name(ast_child(ast)),
+  return capture_by_name(opt, scan, ast, ast_name(ast_child(ast)), true,
     captures, last_capture);
 }
 
 
-static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* ast, ast_t* capture, ast_t** last_capture)
 {
   // Skip preserved ASTs.
@@ -1141,7 +1459,7 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
   if(ast_id(ast) == TK_REFERENCE)
   {
     // Try to capture references.
-    if(!capture_from_reference(opt, ctx, inits, ast, capture, last_capture))
+    if(!capture_from_reference(opt, scan, ast, capture, last_capture))
       ok = false;
   }
   else if(ast_id(ast) == TK_LAMBDA)
@@ -1169,11 +1487,11 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
 
           if(ast_id(val) == TK_NONE)
           {
-            if(!capture_by_name(opt, ctx, inits, c, cname, capture,
+            if(!capture_by_name(opt, scan, c, cname, false, capture,
               last_capture))
               ok = false;
           }
-          else if(!capture_from_expr(opt, ctx, inits, val, capture,
+          else if(!capture_from_expr(opt, scan, val, capture,
             last_capture))
           {
             ok = false;
@@ -1188,7 +1506,7 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
           }
         }
       }
-      else if(!capture_from_expr(opt, ctx, inits, p, capture, last_capture))
+      else if(!capture_from_expr(opt, scan, p, capture, last_capture))
       {
         ok = false;
       }
@@ -1202,7 +1520,7 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
     // Proceed down through all child ASTs.
     for(ast_t* p = ast_child(ast); p != NULL; p = ast_sibling(p))
     {
-      if(!capture_from_expr(opt, ctx, inits, p, capture, last_capture))
+      if(!capture_from_expr(opt, scan, p, capture, last_capture))
         ok = false;
     }
   }
@@ -1211,15 +1529,10 @@ static bool capture_from_expr(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
 }
 
 
-static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
-  ast_t** def, ast_t* capture, ast_t** last_capture)
+static bool capture_from_methods(pass_opt_t* opt, capture_scan_t* scan,
+  ast_t* members, ast_t* capture, ast_t** last_capture)
 {
-  // Turn any free variables into fields.
-  if(!ast_passes_type(def, opt, PASS_SCOPE))
-    return false;
-
   bool ok = true;
-  ast_t* members = ast_childidx(*def, 4);
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
   {
@@ -1232,8 +1545,7 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
         {
           ast_t* body = ast_childidx(p, 7);
 
-          if(!capture_from_expr(opt, ctx, inits, body, capture,
-            last_capture))
+          if(!capture_from_expr(opt, scan, body, capture, last_capture))
             ok = false;
         }
 
@@ -1249,8 +1561,7 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
           {
             ast_t* body = ast_childidx(mg_child, 7);
 
-            if(!capture_from_expr(opt, ctx, inits, body, capture,
-              last_capture))
+            if(!capture_from_expr(opt, scan, body, capture, last_capture))
               ok = false;
           }
           mg_child = ast_sibling(mg_child);
@@ -1261,6 +1572,37 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
       default: {}
     }
   }
+
+  return ok;
+}
+
+
+static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
+  ast_t** def, bool may_synthesize_comparable, ast_t* capture,
+  ast_t** last_capture)
+{
+  // Turn any free variables into fields.
+  if(!ast_passes_type(def, opt, PASS_SCOPE))
+    return false;
+
+  capture_scan_t scan = {ctx, inits, symtab_new(), may_synthesize_comparable,
+    false, false};
+  literal_add_provided_method_names(scan.inherited, ast_childidx(*def, 3));
+
+  ast_t* members = ast_childidx(*def, 4);
+  bool ok = capture_from_methods(opt, &scan, members, capture, last_capture);
+
+  // A capture gives the literal a field, so it is not a primitive and has no
+  // synthesized eq or ne. Check the bare eq and ne names again as captures.
+  if(scan.deferred_comparable && (ast_child(capture) != NULL))
+  {
+    scan.reporting_comparable = true;
+
+    if(!capture_from_methods(opt, &scan, members, capture, last_capture))
+      ok = false;
+  }
+
+  symtab_free(scan.inherited);
 
   // Reset the scope. This empties every symtab in the subtree, so the scope
   // pass re-runs over it during the catch up. Passes that establish scope
@@ -2085,6 +2427,16 @@ static ast_t* lower_literal_fields(pass_opt_t* opt, ast_t* ast,
   return root_seq;
 }
 
+// Whether a literal is an anonymous primitive: one with no fields, no
+// behaviours and no mutating capability.
+static bool literal_becomes_primitive(bool has_fields, bool has_behaviours,
+  token_id cap_id)
+{
+  return !has_fields && !has_behaviours &&
+    ((cap_id == TK_NONE) || (cap_id == TK_TAG) || (cap_id == TK_BOX) ||
+      (cap_id == TK_VAL));
+}
+
 bool expr_object(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -2392,9 +2744,29 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   token_id cap_id;
   ast_t* result;
   bool defer;
+  bool may_synthesize_comparable;
 
-  if(!capture_from_type(opt, *astp, inits_root, &def, captures,
-    &last_capture))
+  may_synthesize_comparable = !no_comparable &&
+    literal_becomes_primitive(has_fields, has_behaviours, ast_id(cap));
+
+  // A literal written in this one's methods can't look up a bare eq or ne
+  // here, so record whether it names a variable a literal here could
+  // capture.
+  {
+    const char* names[] = {stringtab(opt->strtab, "eq"),
+      stringtab(opt->strtab, "ne")};
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      if(is_comparable_variable(opt, *astp, ast_get(*astp, names[i], NULL),
+        names[i]))
+        ast_add_internal_annotation(def,
+          site_variable_annotation(opt, names[i]), opt->strtab);
+    }
+  }
+
+  if(!capture_from_type(opt, *astp, inits_root, &def,
+    may_synthesize_comparable, captures, &last_capture))
   {
     ast_free_unattached(captures);
     ast_free_unattached(replacement);
@@ -2452,8 +2824,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
     cap_id = TK_TAG;
   }
-  else if(!has_fields && (cap_id == TK_NONE || cap_id == TK_TAG ||
-    cap_id == TK_BOX || cap_id == TK_VAL))
+  else if(literal_becomes_primitive(has_fields, has_behaviours, cap_id))
   {
     // Change the type from a class to a primitive.
     ast_setid(def, TK_PRIMITIVE);

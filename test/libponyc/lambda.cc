@@ -9106,6 +9106,503 @@ TEST_F(LambdaTest, PrimitiveLambdaEqAndNe)
   }
 }
 
+TEST_F(LambdaTest, PrimitiveObjectLiteralBareEqAndNe)
+{
+  const char* caps[] = {"", "tag ", "box ", "val "};
+
+  for(const char* cap : caps)
+  {
+    std::string src =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let p = object " + std::string(cap) + "\n"
+      "      fun f(): Bool => eq(this) and not ne(this)\n"
+      "    end\n"
+      "    p.f()";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralBareEqWithDeclaredNe)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = object val\n"
+    "      fun f(): Bool => eq(this)\n"
+    "      fun ne(that: box->Any): Bool => true\n"
+    "    end\n"
+    "    p.f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralBareEqSkipsOuterMethod)
+{
+  const char* outers[] = {
+    "primitive Outer\n",
+    "class Outer\n"
+    "  fun eq(that: Outer box): Bool => false\n"
+  };
+
+  for(const char* outer : outers)
+  {
+    std::string src = std::string(outer) +
+      "  fun make(): Bool =>\n"
+      "    let p = object val\n"
+      "      fun f(): Bool => eq(this)\n"
+      "    end\n"
+      "    p.f()";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, PrimitiveLambdaBareEq)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let l = {(): Bool => eq(this)}\n"
+    "    l()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralInPrimitiveLiteralBareEq)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object val\n"
+    "      fun g(): Bool =>\n"
+    "        let i = object val\n"
+    "          fun f(): Bool => eq(this)\n"
+    "        end\n"
+    "        i.f() and eq(this)\n"
+    "    end\n"
+    "    o.g()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralWithCaptureBareEqIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let e: U64 = 3\n"
+    "    let o = object val\n"
+    "      fun f(): U64 => e\n"
+    "      fun g(): Bool => eq(this)\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, ObjectLiteralBareEqNextToUndefinedNameReportsBoth)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = 1\n"
+    "    let o = object val\n"
+    "      fun f(): Bool => eq(this) and (x == 1) and nope\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_ERRORS_2(src,
+    "cannot capture \"nope\", variable not defined",
+    "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, RefObjectLiteralBareEqIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object ref\n"
+    "      fun f(): Bool => eq(this)\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralBareEqIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      be b() => None\n"
+    "      fun tag f(): Bool => eq(this)\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, ObjectLiteralWithFieldInPrimitiveLiteralBareEqIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object val\n"
+    "      fun g(): Bool =>\n"
+    "        let i = object\n"
+    "          let x: U8 = 1\n"
+    "          fun f(): Bool => eq(this)\n"
+    "        end\n"
+    "        i.f()\n"
+    "    end\n"
+    "    o.g()";
+
+  TEST_ERRORS_1(src,
+    "cannot capture \"eq\", can only capture fields, parameters and "
+    "local variables");
+}
+
+TEST_F(LambdaTest, LambdaExplicitEqCaptureInPrimitiveLiteralIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object val\n"
+    "      fun g(): Bool =>\n"
+    "        let l = {()(eq): Bool => true}\n"
+    "        l()\n"
+    "    end\n"
+    "    o.g()";
+
+  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralBareEqClashesWithUseAlias)
+{
+  add_module("lib", "primitive P");
+
+  const char* src =
+    "use eq = \"lib\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object val\n"
+    "      fun f(): Bool => eq(this)\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_ERRORS_1(src, "can't reuse name 'eq'");
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralBareEqInDefaultArgument)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(eq: U8, b: Bool =\n"
+    "    (object val fun g(): Bool => eq(this) end).g()): Bool => b";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralCapturingNeBareEqIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ne: U8 = 1\n"
+    "    let o = object val\n"
+    "      fun f(): Bool => (ne == 1) and eq(this)\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, CapturingObjectLiteralBareEqNamingOuterMethodIsRejected)
+{
+  const char* src =
+    "primitive Outer\n"
+    "  fun make(x: U8): Bool =>\n"
+    "    let p = object val\n"
+    "      fun f(): Bool => eq(this) and (x == 1)\n"
+    "    end\n"
+    "    p.f()";
+
+  TEST_ERRORS_1(src,
+    "cannot capture \"eq\", can only capture fields, parameters and "
+    "local variables");
+}
+
+TEST_F(LambdaTest, ObjectLiteralBareEqErrorsReportedOnce)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = 1\n"
+    "    let o = object val\n"
+    "      fun f(): Bool => eq(this) and ne(this) and (x == 1)\n"
+    "    end\n"
+    "    let eq = {(a: Any box): Bool => false} val\n"
+    "    o.f()";
+
+  TEST_ERRORS_2(src,
+    "declaration of 'eq' appears after use",
+    "cannot capture \"ne\", variable not defined");
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralInPrimitiveLiteralOuterEqIsRejected)
+{
+  // The outer variable is two literals away. A literal doesn't capture
+  // through another literal's method body yet (#1708), so this is rejected.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let eq = {(a: Any box): Bool => false} val\n"
+    "    let o = object val\n"
+    "      fun g(): Bool =>\n"
+    "        (object val fun f(): Bool => eq(this) end).f()\n"
+    "    end\n"
+    "    o.g()";
+
+  TEST_ERRORS_1(src,
+    "cannot capture \"eq\", can only capture fields, parameters and "
+    "local variables");
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralInClassLiteralOuterEqIsRejected)
+{
+  // As above, for an enclosing literal that doesn't synthesize eq (#1708).
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let eq = {(a: Any box): Bool => false} val\n"
+    "    let o = object ref\n"
+    "      fun g(): Bool =>\n"
+    "        (object val fun f(): Bool => eq(this) end).f()\n"
+    "    end\n"
+    "    o.g()";
+
+  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralInCapturingLambdaOuterEqIsRejected)
+{
+  // As above, for an enclosing lambda that captures (#1708).
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let eq = {(a: Any box): Bool => false} val\n"
+    "    let x: U8 = 1\n"
+    "    let l = {(): Bool =>\n"
+    "      (x == 1) and (object val fun f(): Bool => eq(this) end).f()}\n"
+    "    l()";
+
+  TEST_ERRORS_1(src, "cannot capture \"eq\", variable not defined");
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralInClassLiteralBareEq)
+{
+  const char* enclosing[] = {
+    "    let o = object ref\n"
+    "      fun g(): Bool =>\n"
+    "        (object val fun f(): Bool => eq(this) end).f()\n"
+    "    end\n",
+    "    let x: U8 = 1\n"
+    "    let l = {(): Bool =>\n"
+    "      (x == 1) and (object val fun f(): Bool => eq(this) end).f()}\n"
+  };
+
+  for(const char* e : enclosing)
+  {
+    std::string src =
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + std::string(e) +
+      "    None";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, ObjectLiteralInClassLiteralOuterNeIsRejected)
+{
+  // As above, for ne (#1708).
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ne = {(a: Any box): Bool => false} val\n"
+    "    let o = object ref\n"
+    "      fun g(): Bool =>\n"
+    "        (object val fun f(): Bool => ne(this) end).f()\n"
+    "    end\n"
+    "    o.g()";
+
+  TEST_ERRORS_1(src, "cannot capture \"ne\", variable not defined");
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralInNonCapturingCodeSkipsOuterEq)
+{
+  // A default argument, a bare method, a constructor and a bare lambda don't
+  // capture, so the outer variable is out of reach and the inner literal
+  // calls its own eq.
+  const char* inner = "(object val fun f(): Bool => eq(this) end).f()";
+  std::string enclosing[] = {
+    "    let o = object ref\n"
+    "      fun g(b: Bool = " + std::string(inner) + "): Bool => b\n"
+    "    end\n",
+    "    let o = object val\n"
+    "      fun @g(): Bool => " + std::string(inner) + "\n"
+    "    end\n",
+    "    let o = object ref\n"
+    "      var x: Bool = false\n"
+    "      new make() => x = " + std::string(inner) + "\n"
+    "    end\n",
+    "    let l = @{(): Bool => " + std::string(inner) + "}\n"
+  };
+
+  for(const std::string& e : enclosing)
+  {
+    std::string src =
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let eq = {(a: Any box): Bool => false} val\n" + e +
+      "    None";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, RefObjectLiteralBareEqCallsInheritedEq)
+{
+  const char* src =
+    "trait E\n"
+    "  fun eq(that: Any box): Bool => false\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object ref is E\n"
+    "      fun f(): Bool => eq(this)\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralBareEqCallsInheritedEq)
+{
+  const char* src =
+    "trait E\n"
+    "  fun eq(that: Any box): Bool => false\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object val is E\n"
+    "      fun f(): Bool => eq(this)\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralBareCallToInheritedMethod)
+{
+  const char* provides[] = {"T", "T2", "I", "TA", "TA2", "(T & U)", "TU",
+    "TAnd[U]", "Id[T]", "Id2[T]", "TD"};
+
+  for(const char* p : provides)
+  {
+    std::string src =
+      "trait T\n"
+      "  fun t_method(): U64 => 7\n"
+      "trait T2 is T\n"
+      "interface I\n"
+      "  fun t_method(): U64 => 7\n"
+      "trait U\n"
+      "type TA is T\n"
+      "type TA2 is TA\n"
+      "type TU is (T & U)\n"
+      "type TAnd[A] is (T & A)\n"
+      "type Id[X] is X\n"
+      "type Id2[X] is Id[X]\n"
+      "type TD[A = T] is A\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let o = object is " + std::string(p) + "\n"
+      "      fun f(): U64 => t_method()\n"
+      "    end\n"
+      "    o.f()";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(LambdaTest, ObjectLiteralBareCallToMethodInheritedFromOtherPackage)
+{
+  add_module("lib",
+    "trait T\n"
+    "  fun t_method(): U64 => 7");
+
+  const char* src =
+    "use l = \"lib\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object is l.T\n"
+    "      fun f(): U64 => t_method()\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralProvidingUnknownPackageReportsCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object is nope.T\n"
+    "      fun f(): U64 => t_method()\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_ERRORS_1(src, "cannot capture \"t_method\", variable not defined");
+}
+
+TEST_F(LambdaTest, ObjectLiteralInheritedMethodBlocksCapture)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t_method(): U64 => 7\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t_method: U64 = 3\n"
+    "    let o = object is T\n"
+    "      fun f(): U64 => t_method()\n"
+    "    end\n"
+    "    o.f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralInLambdaInheritedMethodIsNotUnsetField)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t_method(): U64 => 7\n"
+    "class C\n"
+    "  let t_method: U64\n"
+    "  let g: {(): U64} val\n"
+    "  new create() =>\n"
+    "    g = {(): U64 =>\n"
+    "      (object is T fun get(): U64 => t_method() end).get()}\n"
+    "    t_method = 3";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(LambdaTest, PrimitiveObjectLiteralWithTypeParamEqAndNe)
 {
   const char* src =
