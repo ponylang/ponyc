@@ -300,6 +300,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix control-flow expressions that choose between bare lambdas ([PR #7686](https://github.com/ponylang/ponyc/pull/7686))
 - Fix CompileSession leaking its compilation state when it is never disposed ([PR #7704](https://github.com/ponylang/ponyc/pull/7704))
 - Fix bare calls to an object literal's inherited methods and synthesized `eq` and `ne` ([PR #7717](https://github.com/ponylang/ponyc/pull/7717))
+- Pick a Pony runtime built for the target's C library and ABI ([PR #7603](https://github.com/ponylang/ponyc/pull/7603))
 
 ### Added
 
