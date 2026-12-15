@@ -65,10 +65,11 @@ errormsg_t* errors_get_first(errors_t* errors);
 /// Get the current number of stored errors.
 size_t errors_get_count(errors_t* errors);
 
-/// Configure whether errors should be printed immediately as well as deferred.
+/// Configure whether errors are printed when they are reported, instead of by
+/// errors_print. Set it before the first error is reported.
 void errors_set_immediate(errors_t* errors, bool immediate);
 
-/// Configure the stream to which errors will be printed (stdout by default).
+/// Configure the stream to which errors will be printed (stderr by default).
 void errors_set_output_stream(errors_t* errors, FILE* fp);
 
 /// Print the collected errors (unless they were set to print immediately).

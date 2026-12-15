@@ -256,7 +256,7 @@ TEST_F(CShimTest, CIncludeAbsolutePathStoredVerbatim)
 
 TEST_F(CShimTest, ErrorfAtContinueWithNoPriorErrorBecomesPrimary)
 {
-  // errorf_at_continue's empty-collection branch promotes the would-be
+  // With an empty collection, errorf_at_continue promotes the would-be
   // continuation to a primary error instead of dropping it; unreachable
   // through clang fixtures, so pin it directly.
   errorf_at_continue(opt.check.errors, "orphan.c", 4, 7, "lone note");
