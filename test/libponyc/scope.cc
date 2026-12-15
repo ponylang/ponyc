@@ -13,6 +13,11 @@
 
 #define TEST_COMPILE(src) DO(test_compile(src, "scope"))
 #define TEST_ERROR(src) DO(test_error(src, "scope"))
+#define TEST_ERROR_WITH_NOTE(src, primary, note) \
+  { const char* errs[] = {primary, NULL}; \
+    const char* frame_strs[] = {note, NULL}; \
+    const char** frames[] = {frame_strs, NULL}; \
+    DO(test_expected_error_frames(src, "scope", errs, frames)); }
 
 
 class ScopeTest : public PassTest
@@ -568,6 +573,81 @@ TEST_F(ScopeTest, MethodWithSameNameAsPackageAlias)
 
   const char* errs[] = {"can't reuse name 'other'", NULL};
   DO(test_expected_errors(src, "scope", errs));
+}
+
+
+TEST_F(ScopeTest, PackageAliasesToSamePackageDifferOnlyByCase)
+{
+  add_module("other", "primitive P");
+
+  const char* src =
+    "use foo = \"other\"\n"
+    "use \"other\"\n"
+    "use fOo = \"other\"\n"
+    "class C";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'fOo'",
+    "previous use of 'fOo' differs only by case");
+
+  // The note points at the earlier alias.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)1, e->frame->line);
+  EXPECT_EQ((size_t)5, e->frame->pos);
+}
+
+
+TEST_F(ScopeTest, PackageAliasesToSamePackageWithSameName)
+{
+  add_module("other", "primitive P");
+
+  const char* src =
+    "use foo = \"other\"\n"
+    "use foo = \"other\"\n"
+    "class C";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'foo'",
+    "previous use of 'foo'");
+}
+
+
+TEST_F(ScopeTest, PackageAliasesToDifferentPackagesDifferOnlyByCase)
+{
+  add_module("other", "primitive P");
+  add_module("another", "primitive Q");
+
+  const char* src =
+    "use foo = \"other\"\n"
+    "use fOo = \"another\"\n"
+    "class C";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'fOo'",
+    "previous use of 'fOo' differs only by case");
+
+  // The note points at the earlier alias.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)1, e->frame->line);
+  EXPECT_EQ((size_t)5, e->frame->pos);
+}
+
+
+TEST_F(ScopeTest, PackageAliasesToSamePackageWithDifferentNames)
+{
+  add_module("other", "primitive P");
+
+  const char* src =
+    "use foo = \"other\"\n"
+    "use bar = \"other\"\n"
+    "class C\n"
+    "  fun f(): (foo.P, bar.P) => (foo.P, bar.P)";
+
+  TEST_COMPILE(src);
 }
 
 

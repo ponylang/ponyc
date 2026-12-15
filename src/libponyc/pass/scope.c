@@ -235,6 +235,35 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
   return true;
 }
 
+// Two package aliases in a file can't match or differ only by case. Two
+// aliases of one package bind the same module, and ast_set accepts a second
+// binding of a name to the value it already has, so set_scope can't detect
+// the clash.
+static bool check_alias_unused(pass_opt_t* opt, ast_t* use, ast_t* name)
+{
+  const char* s = ast_name(name);
+  const char* no_case = symtab_name_without_case(s, opt->strtab);
+
+  for(ast_t* p = ast_child(ast_parent(use)); p != use; p = ast_sibling(p))
+  {
+    if(ast_id(p) != TK_USE)
+      continue;
+
+    ast_t* prev = ast_child(p);
+
+    if((ast_id(prev) != TK_ID) ||
+      (symtab_name_without_case(ast_name(prev), opt->strtab) != no_case))
+      continue;
+
+    ast_error(opt->check.errors, name, "can't reuse name '%s'", s);
+    ast_error_continue(opt->check.errors, prev, "previous use of '%s'%s", s,
+      (ast_name(prev) == s) ? "" : " differs only by case");
+    return false;
+  }
+
+  return true;
+}
+
 bool use_module(ast_t* ast, const char* path, ast_t* name,
   pass_opt_t* options)
 {
@@ -258,7 +287,8 @@ bool use_module(ast_t* ast, const char* path, ast_t* name,
   module_add_dependency(curr_module, module);
 
   if(name != NULL && ast_id(name) == TK_ID) // We have an alias
-    return set_scope(options, ast, name, module, false);
+    return check_alias_unused(options, ast, name) &&
+      set_scope(options, ast, name, module, false);
 
   ast_setflag(ast, AST_FLAG_IMPORT);
 
