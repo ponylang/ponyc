@@ -30,7 +30,7 @@ static ast_t* make_runtime_override_defaults(ast_t* ast, pass_opt_t* opt)
       NODE(cap)
       ID("runtime_override_defaults")  // name
       NONE          // typeparams
-      NODE(TK_PARAMS, NODE(TK_PARAM, ID("rto") NODE(TK_NOMINAL, ID("$0") ID("RuntimeOptions") NONE NONE NONE) NONE))          // params
+      NODE(TK_PARAMS, NODE(TK_PARAM, NICE_ID("$rto", "rto") NODE(TK_NOMINAL, ID("$0") ID("RuntimeOptions") NONE NONE NONE) NONE))          // params
       NONE          // return type
       NONE          // guard
       NONE          // error
@@ -1554,12 +1554,14 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
     printbuf(buf, "%s", ast_print_type(p, opt->strtab));
 
-    char name[12];
-    snprintf(name, sizeof(name), "p%d", p_no);
+    char name[13];
+    snprintf(name, sizeof(name), "$p%d", p_no);
+    char nice[12];
+    snprintf(nice, sizeof(nice), "p%d", p_no);
 
     REPLACE(&p,
       NODE(TK_PARAM,
-        ID(name)
+        NICE_ID(name, nice)
         TREE(p)
         NONE));
 

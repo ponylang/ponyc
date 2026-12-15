@@ -242,7 +242,7 @@ primitive SignatureHelp
         try
           let pid = param(0)?
           if pid.id() == TokenIds.tk_id() then
-            let name = pid.token_value() as String
+            let name = pid.nice_name()
             let type_str =
               try
                 let ptype = param(1)?

@@ -236,6 +236,23 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
         return false;
       }
 
+      // Only a parameter the compiler adds has a nice name that differs from
+      // its name. Tools show the nice name, but a call can't use it as a
+      // named argument.
+      for(param = ast_child(params); param != NULL; param = ast_sibling(param))
+      {
+        ast_t* p_id = ast_child(param);
+
+        if((ast_nice_name(p_id) == ast_name(arg_id)) &&
+          (ast_nice_name(p_id) != ast_name(p_id)))
+        {
+          ast_error(opt->check.errors, arg_id,
+            "'%s' is a parameter of a method the compiler adds, so it can't "
+            "be passed by name; pass it by position", ast_name(arg_id));
+          return false;
+        }
+      }
+
       ast_error(opt->check.errors, arg_id, "not a parameter name");
       return false;
     }

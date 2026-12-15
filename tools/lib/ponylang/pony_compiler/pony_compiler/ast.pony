@@ -261,7 +261,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     Returns a human-readable name for a TK_ID node. Use this rather than
     `token_value()` to show a name to a user: the compiler gives some IDs
     generated names, such as the names of the types it makes for object
-    literals and lambdas, and of some of those types' type parameters.
+    literals and lambdas, some of those types' type parameters, and the
+    parameters of methods it adds, such as a primitive's `eq`.
     """
     recover val String.copy_cstring(@ast_nice_name(raw)) end
 

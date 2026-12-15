@@ -3374,7 +3374,7 @@ static ast_result_t add_comparable_method(ast_t* ast, ast_t* members,
       NONE
       NODE(TK_PARAMS,
         NODE(TK_PARAM,
-          ID("that")
+          NICE_ID("$that", "that")
           NODE(TK_NOMINAL, NONE TREE(id) TREE(typeargs) NONE NONE)
           NONE))
       NODE(TK_NOMINAL, NONE ID("Bool") NONE NONE NONE)
@@ -3383,7 +3383,7 @@ static ast_result_t add_comparable_method(ast_t* ast, ast_t* members,
       NODE(TK_SEQ,
         NODE(cmp_op,
           NODE(TK_THIS)
-          NODE(TK_REFERENCE, ID("that"))))
+          NODE(TK_REFERENCE, ID("$that"))))
       NONE));
 
   // Need to set function data field to point to originating type, ie ast.

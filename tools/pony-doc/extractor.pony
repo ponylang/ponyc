@@ -643,7 +643,9 @@ primitive Extractor
     for param in params_node.children() do
       if param.id() == ast.TokenIds.tk_none() then continue end
       try
-        let name = (param(0)?.token_value() as String)
+        let id = param(0)?
+        if id.id() != ast.TokenIds.tk_id() then continue end
+        let name = id.nice_name()
         let param_type = _TypeExtractor(param(1)?, module_map)
         let default_value = _TypeExtractor.get_default_value(param(2)?)
         result.push(DocParam(name, param_type, default_value))

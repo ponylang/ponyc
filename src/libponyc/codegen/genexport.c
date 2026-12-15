@@ -323,7 +323,7 @@ static void print_method_signature(printbuf_t* buf, const char* type_name,
         printbuf(buf, ", ");
 
       char sanitized_param[256];
-      strncpy(sanitized_param, ast_name(param_id),
+      strncpy(sanitized_param, ast_nice_name(param_id),
         sizeof(sanitized_param) - 1);
       sanitized_param[sizeof(sanitized_param) - 1] = '\0';
       sanitize_c_name(sanitized_param);
