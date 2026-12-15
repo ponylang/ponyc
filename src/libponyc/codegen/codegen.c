@@ -1123,11 +1123,14 @@ bool codegen_pass_init(pass_opt_t* opt)
 #else
     triple = LLVMGetDefaultTargetTriple();
 #endif
-
-    char* normalized = LLVMNormalizeTargetTriple(triple);
-    free(triple);
-    triple = normalized;
   }
+
+  // llvm::Triple reads the parts of a triple string by position. A short
+  // form such as x86_64-linux-musl has its OS where the vendor goes, so
+  // normalize the triple before anything reads its parts.
+  char* normalized = LLVMNormalizeTargetTriple(triple);
+  LLVMDisposeMessage(triple);
+  triple = normalized;
 
   bool user_features = opt->features != NULL;
   bool user_cpu = opt->cpu != NULL;

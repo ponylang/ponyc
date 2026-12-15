@@ -1234,6 +1234,16 @@ else()
             -P ${CMAKE_SOURCE_DIR}/cmake/RunOutputFileLinks.cmake)
     set_tests_properties(output-file-links PROPERTIES LABELS ci-core)
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PONY_RUNTIME_TRIPLE)
+        add_test(NAME short-triple-links
+            COMMAND ${CMAKE_COMMAND}
+                -DPONYC=$<TARGET_FILE:ponyc>
+                -DWORKDIR=${PONY_OUTPUT_DIR}
+                -DRUNTIME_TRIPLE=${PONY_RUNTIME_TRIPLE}
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunShortTripleLinks.cmake)
+        set_tests_properties(short-triple-links PROPERTIES LABELS ci-core)
+    endif()
+
     if(APPLE)
         add_test(NAME macos-link-warnings
             COMMAND ${CMAKE_COMMAND}
