@@ -1445,22 +1445,16 @@ bool expr_digestof(pass_opt_t* opt, ast_t* ast)
 {
   ast_t* expr = ast_child(ast);
 
-  switch(ast_id(expr))
-  {
-    case TK_FVARREF:
-    case TK_FLETREF:
-    case TK_EMBEDREF:
-    case TK_TUPLEELEMREF:
-    case TK_VARREF:
-    case TK_LETREF:
-    case TK_PARAMREF:
-    case TK_THIS:
-      break;
+  if(jumps_away_no_value(opt, expr, "the operand of digestof"))
+    return false;
 
-    default:
-      ast_error(opt->check.errors, ast,
-        "can only get the digest of a field, local, parameter or this");
-      return false;
+  // A literal gets its type from the type its position expects, and digestof
+  // expects no type.
+  if(is_type_literal(ast_type(expr)))
+  {
+    ast_error(opt->check.errors, expr,
+      "can't infer the type of a literal in the operand of digestof");
+    return false;
   }
 
   // Set the type to USize.

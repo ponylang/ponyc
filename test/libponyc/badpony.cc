@@ -2389,6 +2389,105 @@ TEST_F(BadPonyTest, IsComparingStructConstructor)
   DO(test_expected_errors(src, "verify", errs));
 }
 
+TEST_F(BadPonyTest, DigestofAnyExpression)
+{
+  const char* src =
+    "use @getpid[I32]()\n"
+
+    "class C\n"
+    "  new ref create() => None\n"
+    "  fun get(): C box => this\n"
+    "  fun part(): C box ? => error\n"
+
+    "struct S\n"
+    "  new ref create() => None\n"
+
+    "primitive P\n"
+    "  fun id[A](a: A): A => consume a\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    let k = C\n"
+    "    digestof (consume k)\n"
+    "    digestof S\n"
+    "    digestof @getpid()\n"
+    "    digestof P.id[(U64 | None)](None)\n"
+    "    digestof (match c | let c': C => c' end)\n"
+    "    digestof (if true then c else return end)\n"
+    "    digestof (if true then 1 else U8(2) end)\n"
+    "    digestof (1 + U8(2))\n"
+    "    digestof true\n"
+    "    try digestof c.part()? end\n"
+    "    digestof c.get()\n"
+    "    digestof (U64(1), c)\n"
+    "    digestof (c; \"s\")\n"
+    "    digestof U64(1)\n"
+    "    digestof (U64(1) + 2)\n"
+    "    digestof \"s\"\n"
+    "    digestof P\n"
+    "    digestof C\n"
+    "    digestof [as U8: 1]\n"
+    "    digestof {(): U8 => 1}\n"
+    "    digestof @{(): U8 => 1}\n"
+    "    digestof (this)\n"
+    "    digestof if true then c else C end\n"
+    "    digestof (try c.part()? else c end)\n"
+    "    digestof (recover val C end)\n"
+    "    digestof digestof c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, DigestofUntypedLiteral)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    digestof 1\n"
+    "    digestof 1.5\n"
+    "    digestof (1, U8(2))\n"
+    "    digestof (U8(1), (2, U8(3)))\n"
+    "    digestof [1; 2]\n"
+    "    digestof (if true then 1 else 2 end)";
+
+  const char* err =
+    "can't infer the type of a literal in the operand of digestof";
+  const char* errs[] = {err, err, err, err, err, err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(BadPonyTest, DigestofOperandFailsInCodegen)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    digestof (ifdef not \"no_such_flag\" then\n"
+    "      compile_error \"stop\"\n"
+    "    else\n"
+    "      U8(1)\n"
+    "    end)";
+
+  const char* errs[] = {"compile error: stop", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+TEST_F(BadPonyTest, DigestofJumpsAway)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    digestof (error)\n"
+    "    digestof (if true then return else error end)\n"
+    "    digestof (return)";
+
+  const char* err =
+    "the operand of digestof can't be an expression that jumps away with no "
+    "value";
+  const char* errs[] = {err, err, err, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
 TEST_F(BadPonyTest, TypeErrorDuringArrayLiteralInference)
 {
   // From issue 2602
