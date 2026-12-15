@@ -1876,3 +1876,451 @@ TEST_F(RecoverTest, CanAccess_SendableFieldOfOuterTupleElement)
 
   TEST_COMPILE(src.c_str());
 }
+
+// Parentheses around the receiver of a field read don't change what a recover
+// expression allows. See ponylang/ponyc#7532.
+
+#define PAREN_CLASSES \
+  "class Inner\n" \
+  "  var n: I32 = 1\n" \
+  "class C\n" \
+  "  let i: I32 = 0\n" \
+  "  var s: String = \"s\"\n" \
+  "  var r: Inner ref = Inner\n" \
+  "  embed e: Inner = Inner\n" \
+  "  new create() => None\n" \
+  "  fun box get(): I32 => i\n" \
+  "  fun ref m() => None\n" \
+  "  fun ref rr(): Inner ref => r\n"
+
+#define PAREN_ACCEPT_TEST(name, method) \
+  TEST_F(RecoverTest, CanAccess_FieldThroughParenthesised##name) \
+  { \
+    const char* src = PAREN_CLASSES method; \
+    TEST_COMPILE(src); \
+  }
+
+PAREN_ACCEPT_TEST(This,
+  "  fun box f(): I32 => recover val (this).i end")
+
+PAREN_ACCEPT_TEST(Parameter,
+  "  fun box f(x: C box): I32 => recover val (x).i end")
+
+PAREN_ACCEPT_TEST(Local,
+  "  fun box f(): I32 =>\n"
+  "    let l: C box = this\n"
+  "    recover val (l).i end")
+
+PAREN_ACCEPT_TEST(NestedParentheses,
+  "  fun box f(x: C box): I32 => recover val ((x)).i end")
+
+PAREN_ACCEPT_TEST(RefParameter,
+  "  fun box f(x: C ref): String => recover val (x).s end")
+
+PAREN_ACCEPT_TEST(LocalOfTheRecover,
+  "  fun box f(): Inner iso^ =>\n"
+  "    recover let l: C ref = C; let k: Inner ref = (l).r; Inner end")
+
+PAREN_ACCEPT_TEST(ViewpointParameter,
+  "  fun box f(x: this->C ref): String => recover val (x).s end")
+
+PAREN_ACCEPT_TEST(ChainResult,
+  "  fun box f(x: C ref): String => recover val (x.>m()).s end")
+
+PAREN_ACCEPT_TEST(TupleElement,
+  "  fun box f(t: (C ref, I32)): String => recover val (t._1).s end")
+
+PAREN_ACCEPT_TEST(Tuple,
+  "  fun box f(t: (C ref, I32)): String => recover val (t)._1.s end")
+
+PAREN_ACCEPT_TEST(NestedTuple,
+  "  fun box f(t: ((C ref, I32), I32)): String =>\n"
+  "    recover val ((t)._1)._1.s end")
+
+PAREN_ACCEPT_TEST(TupleElementOfAParenthesisedTuple,
+  "  fun box f(t: (C ref, I32)): I32 => recover val (t)._2 end")
+
+PAREN_ACCEPT_TEST(TupleAlias,
+  "  fun box f(t: Pair): String => recover val (t)._1.s end\n"
+  "type Pair is (C ref, I32)")
+
+PAREN_ACCEPT_TEST(ClassAlias,
+  "  fun box f(x: Alias ref): String => recover val (x).s end\n"
+  "type Alias is C")
+
+PAREN_ACCEPT_TEST(TypeParameter,
+  "  fun box f[A: C ref](x: A): String => recover val (x).s end")
+
+PAREN_ACCEPT_TEST(TypeParameterWithACapabilitySet,
+  "  fun box f[A: C #read](x: A): String => recover val (x).s end")
+
+PAREN_ACCEPT_TEST(TypeParameterConstrainedByATypeParameter,
+  "  fun box f[A: C ref, B: A](x: B): String => recover val (x).s end")
+
+PAREN_ACCEPT_TEST(AliasOfATypeParameter,
+  "  fun box f[A: C ref](x: Id[A]): String => recover val (x).s end\n"
+  "type Id[X] is X")
+
+PAREN_ACCEPT_TEST(AliasOfAViewpoint,
+  "  fun box f[A: C #read](x: View[A]): String => recover val (x).s end\n"
+  "type View[X: C #read] is X->C ref")
+
+PAREN_ACCEPT_TEST(UnionOfTwoCapabilities,
+  "  fun box f(x: (C ref | C box)): String => recover val (x).s end")
+
+PAREN_ACCEPT_TEST(GenericClass,
+  "  fun box f(x: Box[String] box): String => recover val (x).a end\n"
+  "class Box[A: Any val]\n"
+  "  let a: A\n"
+  "  new create(a': A) => a = a'")
+
+// The same as without parentheses: the call is allowed because its result is
+// sendable.
+TEST_F(RecoverTest, CanCall_MethodOnAnElementOfAParenthesisedTuple)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(t: (C ref, I32)): I32 => recover val (t)._1.get() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CantCall_UnsafeMethodOnAnElementOfAParenthesisedTuple)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(t: (C ref, I32)): Inner val => recover val (t)._1.rr() end";
+
+  TEST_ERRORS_1(src,
+    "can't call method on non-sendable object inside of a recover expression");
+}
+
+// Deciding whether a parenthesised receiver reads a field mustn't check the
+// default arguments of a method that the call supplies.
+TEST_F(RecoverTest, CanCall_TagMethodThroughParenthesisedLocalInItsOwnDefault)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun tag t(a: I32 = (let l: C ref = C; recover val (l).t(1) end))\n"
+    "    : I32\n"
+    "  =>\n"
+    "    a";
+
+  // The default arguments are checked after the expr pass.
+  DO(test_compile(src, "verify"));
+}
+
+// A local of the recover expression isn't restricted, so its fields can be
+// assigned too.
+PAREN_ACCEPT_TEST(LocalOfTheRecoverToAssign,
+  "  fun box f(): C iso^ =>\n"
+  "    recover\n"
+  "      let l: C ref = C\n"
+  "      (l).r = Inner\n"
+  "      ((l).r).n = 2\n"
+  "      (l.e).n = 2\n"
+  "      l\n"
+  "    end")
+
+#define PAREN_SAME_ERROR_TEST(name, bare, parenthesised, error) \
+  TEST_F(RecoverTest, CantAccess_##name##_Bare) \
+  { \
+    const char* src = PAREN_CLASSES bare; \
+    TEST_ERRORS_1(src, error); \
+  } \
+  TEST_F(RecoverTest, CantAccess_##name##_Parenthesised) \
+  { \
+    const char* src = PAREN_CLASSES parenthesised; \
+    TEST_ERRORS_1(src, error); \
+  }
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterReceiver,
+  "  fun box f(x: C box): Inner val => recover val x.r end",
+  "  fun box f(x: C box): Inner val => recover val (x).r end",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableEmbedFieldOfOuterReceiver,
+  "  fun box f(x: C box): I32 => recover val x.e.n end",
+  "  fun box f(x: C box): I32 => recover val (x).e.n end",
+  "can't access non-sendable field of non-sendable object")
+
+// A tag is sendable, so it is never restricted: both spellings fail in the
+// field read itself.
+PAREN_SAME_ERROR_TEST(FieldOfATagReceiver,
+  "  fun box f(x: C tag): I32 => recover val x.i end",
+  "  fun box f(x: C tag): I32 => recover val (x).i end",
+  "can't read a field through C tag")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterViewpointReceiver,
+  "  fun box f(x: this->C ref): Inner val => recover val x.r end",
+  "  fun box f(x: this->C ref): Inner val => recover val (x).r end",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterThis,
+  "  fun box f(): Inner val => recover val this.r end",
+  "  fun box f(): Inner val => recover val (this).r end",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterVarLocal,
+  "  fun ref f(): Inner val =>\n"
+  "    var l: C ref = this\n"
+  "    recover val l.r end",
+  "  fun ref f(): Inner val =>\n"
+  "    var l: C ref = this\n"
+  "    recover val (l).r end",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterChainResult,
+  "  fun box f(x: C ref): Inner val => recover val x.>m().r end",
+  "  fun box f(x: C ref): Inner val => recover val (x.>m()).r end",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterTupleElement,
+  "  fun box f(t: (C ref, I32)): Inner val => recover val t._1.r end",
+  "  fun box f(t: (C ref, I32)): Inner val => recover val (t._1).r end",
+  "can't access non-sendable field of non-sendable object")
+
+TEST_F(RecoverTest, CantAccess_NonSendableFieldOfOuterTuple_Parenthesised)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(t: (C ref, I32)): Inner val => recover val (t)._1.r end";
+
+  TEST_ERRORS_1(src, "can't access non-sendable field of non-sendable object");
+}
+
+PAREN_SAME_ERROR_TEST(NonSendableElementOfOuterTupleAlias,
+  "  fun box f(t: Pair): C val => recover val t._1 end\n"
+  "type Pair is (C ref, I32)",
+  "  fun box f(t: Pair): C val => recover val (t)._1 end\n"
+  "type Pair is (C ref, I32)",
+  "can't recover to this capability")
+
+PAREN_SAME_ERROR_TEST(NonSendableElementOfOuterNestedTuple,
+  "  fun box f(t: ((C ref, I32), I32)): C val =>\n"
+  "    recover val t._1._1 end",
+  "  fun box f(t: ((C ref, I32), I32)): C val =>\n"
+  "    recover val ((t)._1)._1 end",
+  "can't recover to this capability")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterClassAlias,
+  "  fun box f(x: Alias ref): Inner val => recover val x.r end\n"
+  "type Alias is C",
+  "  fun box f(x: Alias ref): Inner val => recover val (x).r end\n"
+  "type Alias is C",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterChainedTypeParameter,
+  "  fun box f[A: C ref, B: A](x: B): Inner val => recover val x.r end",
+  "  fun box f[A: C ref, B: A](x: B): Inner val => recover val (x).r end",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterAliasOfATypeParameter,
+  "  fun box f[A: C ref](x: Id[A]): Inner val => recover val x.r end\n"
+  "type Id[X] is X",
+  "  fun box f[A: C ref](x: Id[A]): Inner val => recover val (x).r end\n"
+  "type Id[X] is X",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldOfOuterTypeParameter,
+  "  fun box f[A: C ref](x: A): Inner val => recover val x.r end",
+  "  fun box f[A: C ref](x: A): Inner val => recover val (x).r end",
+  "can't access non-sendable field of non-sendable object")
+
+PAREN_SAME_ERROR_TEST(NonSendableFieldThroughALocalOfAnOuterRecover,
+  "  fun box f(): Inner iso^ =>\n"
+  "    recover let l: C ref = C; recover l.r end end",
+  "  fun box f(): Inner iso^ =>\n"
+  "    recover let l: C ref = C; recover (l).r end end",
+  "can't access non-sendable field of non-sendable object")
+
+TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedThis)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(): None => recover (this).s = \"t\"; None end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedTuple)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(t: (C ref, I32)): None =>\n"
+    "    recover (t)._1.s = \"t\"; None end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedThis)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(): Inner val => recover val (this).rr() end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedLocal)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(): I32 =>\n"
+    "    let l: C ref = this\n"
+    "    recover val (l).get() end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedClassAlias)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(x: Alias ref): I32 => recover val (x).get() end\n"
+    "type Alias is C";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedChainedTypeParameter)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f[A: C ref, B: A](x: B): I32 => recover val (x).get() end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedAliasOfATypeParameter)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f[A: C ref](x: Id[A]): I32 => recover val (x).get() end\n"
+    "type Id[X] is X";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedLocal)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(): None =>\n"
+    "    let l: C ref = this\n"
+    "    recover (l).s = \"t\"; None end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedChainResult)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(x: C ref): None => recover (x.>m()).s = \"t\"; None end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedTupleElement)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(t: (C ref, I32)): None =>\n"
+    "    recover (t._1).s = \"t\"; None end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedTypeParameter)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f[A: C ref](x: A): I32 => recover val (x).get() end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedChainResult)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(x: C ref): Inner val => recover val (x.>m()).rr() end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantChain_MethodThroughParenthesisedTupleElement)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(t: (C ref, I32)): None =>\n"
+    "    recover (t._1).>m(); None end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantRecover_ChainResultOfAnElementOfAParenthesisedTuple)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(t: (C ref, I32)): C iso^ =>\n"
+    "    recover iso (t)._1.>m() end";
+
+  TEST_ERRORS_1(src, "can't recover to this capability");
+}
+
+TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedParameter)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(x: C ref): None => recover (x).s = \"t\"; None end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(RecoverTest, CantAccess_FieldThroughASequenceOfTwo)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(x: C box): I32 => recover val (x; x).i end";
+
+  TEST_ERRORS_1(src, "can't read a field through C tag");
+}
+
+TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedParameter)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun box f(x: C ref): I32 => recover val (x).get() end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(RecoverTest, CantChain_MethodThroughParenthesisedThis)
+{
+  const char* src =
+    PAREN_CLASSES
+    "  fun ref f(): C iso^ => recover iso (this).>m() end";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
