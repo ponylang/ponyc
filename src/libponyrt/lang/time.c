@@ -275,8 +275,6 @@ PONY_API int32_t ponyint_futimes(int32_t fd, int64_t atime_sec,
   return futimes(fd, tv);
 }
 
-#if defined(PLATFORM_IS_LINUX) || defined(PLATFORM_IS_BSD)
-
 PONY_API int32_t ponyint_utimensat(int32_t fd, const char* path,
   int64_t atime_sec, int64_t atime_usec, int64_t mtime_sec,
   int64_t mtime_usec)
@@ -288,8 +286,6 @@ PONY_API int32_t ponyint_utimensat(int32_t fd, const char* path,
   ts[1].tv_nsec = (long)(mtime_usec * 1000);
   return utimensat(fd, path, ts, 0);
 }
-
-#endif
 
 #endif
 

@@ -7,6 +7,7 @@ use "time"
 
 use @getuid[U32]() if not windows
 use @fcntl[I32](fd: U32, cmd: I32, ...) if posix
+use @mkfifo[I32](path: Pointer[U8] tag, mode: U32) if posix
 use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
   if windows
 
@@ -80,9 +81,25 @@ actor \nodoc\ Main is TestList
 
     // Tests below exclude windows and are listed alphabetically
     ifdef not windows then
+      test(_TestDirectoryChmodatUsesDescriptor)
+      test(_TestDirectoryChownatUsesDescriptor)
+      test(_TestDirectoryCreateFileUsesDescriptor)
+      test(_TestDirectoryEntriesUsesDescriptor)
+      test(_TestDirectoryFileOpenErrors)
+      test(_TestDirectoryInfoatUsesDescriptor)
+      test(_TestDirectoryMkdirUsesDescriptor)
+      test(_TestDirectoryOpenFileRefusesDirectoryAndPipe)
+      test(_TestDirectoryOpenFileUsesDescriptor)
+      test(_TestDirectoryOpenMissing)
+      test(_TestDirectoryOpenUsesDescriptor)
       test(_TestDirectoryRemoveNested)
       test(_TestDirectoryRemoveSelf)
       test(_TestDirectoryRemoveTrailingSlashLink)
+      test(_TestDirectoryRenameUsesDescriptor)
+      test(_TestDirectorySetTimeAtNeedsFileTime)
+      test(_TestDirectorySetTimeAtUsesDescriptor)
+      test(_TestDirectorySymlinkUsesDescriptor)
+      test(_TestDirectoryTouchatUsesDescriptor)
       test(_TestFileCreateDirNotWriteable)
       test(_TestFileOpenInDirNotWriteable)
       test(_TestFileOpenPermissionDenied)
@@ -1989,8 +2006,29 @@ primitive \nodoc\ _RemoveHelper
     end
     fp
 
-  fun caps_without(flag: (FileLookup | FileRead | FileStat)): FileCaps val =>
+  fun caps_without(
+    flag: (FileLookup | FileRead | FileStat | FileTime))
+    : FileCaps val
+  =>
     recover val FileCaps .> all() .> unset(flag) end
+
+  fun held_pipe(path: FilePath): I32 =>
+    """
+    Make a pipe at `path` and return a descriptor that is open on it for
+    reading and writing, or -1. While the descriptor is open, an open of the
+    pipe for reading returns and doesn't wait for a writer.
+    """
+    ifdef posix then
+      if @mkfifo(path.path.cstring(), 0x180) != 0 then
+        return -1
+      end
+
+      @open(
+        path.path.cstring(),
+        @ponyint_o_rdwr() or @ponyint_o_nonblock() or @ponyint_o_cloexec())
+    else
+      -1
+    end
 
   fun chain(top: FilePath, levels: USize): FilePath ? =>
     """
@@ -2118,6 +2156,300 @@ class \nodoc\ iso _TestDirectoryRemoveSelf is UnitTest
       h.assert_true(kept.exists())
     then
       top.remove()
+    end
+
+class \nodoc\ _MovedDirectory
+  """
+  A `Directory` whose path names a different directory from the one it holds
+  open. `dir` was opened at `top/dir`, and that directory was then moved to
+  `held`. `decoy` is a new directory at `top/dir`. A `Directory` method that
+  resolves a name through its descriptor acts in `held`. One that builds a
+  path acts in `decoy`.
+  """
+  let top: FilePath
+  let held: FilePath
+  let decoy: FilePath
+  let dir: Directory
+
+  new create(h: TestHelper, prefix: String) ? =>
+    top = FilePath.mkdtemp(FileAuth(h.env.root), prefix)?
+    try
+      decoy = top.join("dir")?
+      held = top.join("held")?
+      if not decoy.mkdir() then error end
+      dir = Directory(decoy)?
+      if not (decoy.rename(held) and decoy.mkdir()) then
+        dir.dispose()
+        error
+      end
+    else
+      top.remove()
+      error
+    end
+
+  fun ref dispose() =>
+    dir.dispose()
+    top.remove()
+
+class \nodoc\ iso _TestDirectoryCreateFileUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.create_file-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-create-file")? do
+      m.dir.create_file("file")?.dispose()
+      let mode = FileInfo(m.held.join("file")?)?.mode
+      h.assert_true(mode.owner_read)
+      h.assert_true(mode.owner_write)
+      h.assert_false(mode.owner_exec)
+      h.assert_false(m.decoy.join("file")?.exists())
+    end
+
+class \nodoc\ iso _TestDirectoryFileOpenErrors is UnitTest
+  """
+  `open_file` and `create_file` raise an error when the file can't be opened.
+  The names are present in the decoy, so a call that builds a path succeeds.
+  """
+  fun name(): String => "files/Directory.file-open-errors"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-file-errors")? do
+      _RemoveHelper.write(m.decoy, "file")?
+      h.assert_true(m.decoy.join("sub")?.mkdir())
+      let dir = m.dir
+      h.assert_error({()(dir) ? => dir.open_file("file")? })
+      h.assert_error({()(dir) ? => dir.create_file("sub/file")? })
+      h.assert_false(m.decoy.join("sub/file")?.exists())
+    end
+
+class \nodoc\ iso _TestDirectoryOpenFileRefusesDirectoryAndPipe is UnitTest
+  """
+  macOS only: on Linux and the BSDs, `open_file` opens both.
+  """
+  fun name(): String => "files/Directory.open_file-refuses-directory-and-pipe"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-dir-open-file-kind")?
+    try
+      let dir = Directory(top)?
+      try
+        ifdef osx then
+          h.assert_true(top.join("sub")?.mkdir())
+          h.assert_error({()(dir) ? => dir.open_file("sub")? })
+          let fd = _RemoveHelper.held_pipe(top.join("pipe")?)
+          h.assert_ne[I32](-1, fd)
+          h.assert_error({()(dir) ? => dir.open_file("pipe")? })
+          @close(fd)
+        end
+      then
+        dir.dispose()
+      end
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestDirectoryOpenFileUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.open_file-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-open-file")? do
+      _RemoveHelper.write(m.held, "file")?
+      let file: File = m.dir.open_file("file")?
+      h.assert_eq[String]("keep", file.read_string(4))
+      file.dispose()
+    end
+
+class \nodoc\ iso _TestDirectoryMkdirUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.mkdir-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-mkdir")? do
+      h.assert_true(m.dir.mkdir("a/b"))
+      h.assert_true(FileInfo(m.held.join("a/b")?)?.directory)
+      h.assert_false(m.decoy.join("a")?.exists())
+      h.assert_true(m.dir.mkdir(""))
+    end
+
+class \nodoc\ iso _TestDirectoryOpenUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.open-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-open")? do
+      let sub = m.held.join("sub")?
+      h.assert_true(sub.mkdir())
+      _RemoveHelper.write(sub, "file")?
+      let decoy_sub = m.decoy.join("sub")?
+      h.assert_true(decoy_sub.mkdir())
+      _RemoveHelper.write(decoy_sub, "in-decoy")?
+      let opened: Directory = m.dir.open("sub")?
+      try
+        h.assert_array_eq[String](["file"], opened.entries()?)
+      then
+        opened.dispose()
+      end
+    end
+
+class \nodoc\ iso _TestDirectoryOpenMissing is UnitTest
+  """
+  `open` raises an error for a name that is missing or that isn't a
+  directory.
+  """
+  fun name(): String => "files/Directory.open-missing"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-dir-open-missing")?
+    try
+      let dir = Directory(top)?
+      try
+        h.assert_error({()(dir) ? => dir.open("missing")? })
+        _RemoveHelper.write(top, "file")?
+        h.assert_error({()(dir) ? => dir.open("file")? })
+        ifdef not windows then
+          let fd = _RemoveHelper.held_pipe(top.join("pipe")?)
+          h.assert_ne[I32](-1, fd)
+          h.assert_error({()(dir) ? => dir.open("pipe")? })
+          @close(fd)
+        end
+      then
+        dir.dispose()
+      end
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestDirectoryEntriesUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.entries-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-entries")? do
+      _RemoveHelper.write(m.held, "in-held")?
+      _RemoveHelper.write(m.decoy, "in-decoy")?
+      h.assert_array_eq[String](["in-held"], m.dir.entries()?)
+    end
+
+class \nodoc\ iso _TestDirectoryInfoatUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.infoat-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-infoat")? do
+      _RemoveHelper.write(m.held, "name")?
+      h.assert_true(m.decoy.join("name")?.mkdir())
+      let info = m.dir.infoat("name")?
+      h.assert_true(info.file)
+      h.assert_false(info.directory)
+    end
+
+class \nodoc\ iso _TestDirectoryChmodatUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.chmodat-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-chmodat")? do
+      let held_file = _RemoveHelper.write(m.held, "file")?
+      let decoy_file = _RemoveHelper.write(m.decoy, "file")?
+      let mode: FileMode ref = FileMode
+      mode.owner_exec = true
+      h.assert_false(FileInfo(held_file)?.mode.owner_exec)
+      h.assert_true(m.dir.chmodat("file", mode))
+      h.assert_true(FileInfo(held_file)?.mode.owner_exec)
+      h.assert_false(FileInfo(decoy_file)?.mode.owner_exec)
+    end
+
+class \nodoc\ iso _TestDirectoryChownatUsesDescriptor is UnitTest
+  """
+  The file is only in the directory that the `Directory` holds open, so a
+  `chownat` that builds a path finds no file and returns false. The call gives
+  the file the owner it already has, which needs no privilege.
+  """
+  fun name(): String => "files/Directory.chownat-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-chownat")? do
+      let info = FileInfo(_RemoveHelper.write(m.held, "file")?)?
+      h.assert_true(m.dir.chownat("file", info.uid, info.gid))
+    end
+
+class \nodoc\ iso _TestDirectorySetTimeAtUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.set_time_at-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-set-time-at")? do
+      let held_file = _RemoveHelper.write(m.held, "file")?
+      let decoy_file = _RemoveHelper.write(m.decoy, "file")?
+      h.assert_true(
+        m.dir.set_time_at("file", (2_000_000, 0), (1_000_000, 0)))
+      let info = FileInfo(held_file)?
+      h.assert_eq[I64](2_000_000, info.access_time._1)
+      h.assert_eq[I64](1_000_000, info.modified_time._1)
+      h.assert_ne[I64](1_000_000, FileInfo(decoy_file)?.modified_time._1)
+    end
+
+class \nodoc\ iso _TestDirectorySetTimeAtNeedsFileTime is UnitTest
+  """
+  macOS only: on Linux and the BSDs, `set_time_at` doesn't check `FileTime`.
+  """
+  fun name(): String => "files/Directory.set_time_at-needs-FileTime"
+
+  fun apply(h: TestHelper) ? =>
+    let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-dir-time-cap")?
+    try
+      let file = _RemoveHelper.write(top, "file")?
+      h.assert_true(file.set_time((1_000_000, 0), (1_000_000, 0)))
+      let caps = _RemoveHelper.caps_without(FileTime)
+      let dir = Directory(FilePath(FileAuth(h.env.root), top.path, caps))?
+      try
+        ifdef osx then
+          h.assert_false(
+            dir.set_time_at("file", (2_000_000, 0), (2_000_000, 0)))
+          h.assert_false(dir.touchat("file"))
+          h.assert_eq[I64](1_000_000, FileInfo(file)?.modified_time._1)
+        end
+      then
+        dir.dispose()
+      end
+    then
+      top.remove()
+    end
+
+class \nodoc\ iso _TestDirectoryTouchatUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.touchat-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-touchat")? do
+      let held_file = _RemoveHelper.write(m.held, "file")?
+      let decoy_file = _RemoveHelper.write(m.decoy, "file")?
+      let old: (I64, I64) = (1_000_000, 0)
+      h.assert_true(held_file.set_time(old, old))
+      h.assert_true(decoy_file.set_time(old, old))
+      h.assert_true(m.dir.touchat("file"))
+      h.assert_true(FileInfo(held_file)?.modified_time._1 > 1_000_000)
+      h.assert_eq[I64](1_000_000, FileInfo(decoy_file)?.modified_time._1)
+    end
+
+class \nodoc\ iso _TestDirectorySymlinkUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.symlink-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-symlink")? do
+      let source = _RemoveHelper.write(m.top, "source")?
+      h.assert_true(m.dir.symlink(source, "link"))
+      h.assert_true(_RemoveHelper.present(m.held.join("link")?))
+      h.assert_false(_RemoveHelper.present(m.decoy.join("link")?))
+    end
+
+class \nodoc\ iso _TestDirectoryRenameUsesDescriptor is UnitTest
+  fun name(): String => "files/Directory.rename-uses-descriptor"
+
+  fun apply(h: TestHelper) ? =>
+    with m = _MovedDirectory(h, "tmp-dir-rename")? do
+      with n = _MovedDirectory(h, "tmp-dir-rename-to")? do
+        _RemoveHelper.write(m.held, "from")?
+        let decoy_file = _RemoveHelper.write(m.decoy, "from")?
+        h.assert_true(m.dir.rename("from", n.dir, "to"))
+        h.assert_false(m.held.join("from")?.exists())
+        h.assert_true(n.held.join("to")?.exists())
+        h.assert_true(decoy_file.exists())
+        h.assert_false(n.decoy.join("to")?.exists())
+        h.assert_false(m.held.join("to")?.exists())
+      end
     end
 
 class \nodoc\ iso _TestRemoveNeedsFileStat is UnitTest

@@ -16,26 +16,24 @@ use @unlinkat[I32](fd: I32, target: Pointer[U8] tag, flags: I32)
 use @ponyint_futimes[I32](fd: I32, atime_sec: I64, atime_usec: I64,
   mtime_sec: I64, mtime_usec: I64) if not windows
 use @renameat[I32](fd: I32, from: Pointer[U8] tag, tofd: I32,
-  to_path: Pointer[U8] tag) if linux or bsd
+  to_path: Pointer[U8] tag) if posix
 use @symlinkat[I32](source: Pointer[U8] tag, fd: I32,
-  dst: Pointer[U8] tag) if linux or bsd
+  dst: Pointer[U8] tag) if posix
 use @ponyint_utimensat[I32](fd: I32, path: Pointer[U8] tag,
   atime_sec: I64, atime_usec: I64, mtime_sec: I64, mtime_usec: I64)
-  if linux or bsd
+  if posix
 use @fchownat[I32](fd: I32, path: Pointer[U8] tag, uid: U32, gid: U32,
-  flags: I32) if linux or bsd
+  flags: I32) if posix
 use @fchmodat[I32](fd: I32, path: Pointer[U8] tag, mode: U32,
-  flag: I32) if linux or bsd
+  flag: I32) if posix
 use @mkdirat[I32](fd: I32, path: Pointer[U8] tag, mode: U32)
 // Call DIR functions other than closedir only through the runtime:
-// ponyint_unix_opendir, ponyint_unix_fdopendir and ponyint_unix_readdir in
+// ponyint_unix_fdopendir and ponyint_unix_readdir in
 // src/libponyrt/lang/directory.c. On x86-64 macOS a direct FFI call binds a
 // different version of these functions than the runtime's readdir uses. For a
 // directory that a direct fdopendir call opened, ponyint_unix_readdir returns
 // each entry name one byte short.
 use @ponyint_unix_fdopendir[Pointer[_DirectoryHandle]](fd: I32) if posix
-use @ponyint_unix_opendir[Pointer[_DirectoryHandle]](name: Pointer[U8] tag)
-  if posix
 use @closedir[I32](dir: Pointer[_DirectoryHandle] tag) if posix
 use @ponyint_unix_readdir[Pointer[U8] iso^](dir: Pointer[None] tag)
 use @ponyint_windows_find_data[Pointer[_DirectoryEntry]]()
@@ -59,9 +57,10 @@ class Directory
   """
   Operations on a directory.
 
-  The directory-relative functions (open, etc) use the *at interface on Linux
-  and the BSDs, and `remove` uses it on every POSIX platform. On FreeBSD, this
-  allows the directory-relative functions to take advantage of Capsicum.
+  On POSIX, the directory-relative functions (open, etc) use the *at interface:
+  they resolve a name through the directory's open descriptor, not through its
+  path. On FreeBSD, this allows the directory-relative functions to take
+  advantage of Capsicum.
   """
   let path: FilePath
     """
@@ -146,23 +145,16 @@ class Directory
           error
         end
 
-        let h =
-          ifdef linux or bsd then
-            let fd =
-              @openat(
-                fd',
-                ".".cstring(),
-                @ponyint_o_rdonly() or
-                  @ponyint_o_directory() or
-                  @ponyint_o_cloexec())
-            let dir = @ponyint_unix_fdopendir(fd)
-            if dir.is_null() then @close(fd) end
-            dir
-          else
-            @ponyint_unix_opendir(path'.cstring())
-          end
-
+        let fd =
+          @openat(
+            fd',
+            ".".cstring(),
+            @ponyint_o_rdonly() or
+              @ponyint_o_directory() or
+              @ponyint_o_cloexec())
+        let h = @ponyint_unix_fdopendir(fd)
         if h.is_null() then
+          @close(fd)
           error
         end
 
@@ -202,7 +194,7 @@ class Directory
   fun open(target: String): Directory iso^ ? =>
     """
     Open a directory relative to this one. Raises an error if the path is not
-    within this directory hierarchy.
+    within this directory hierarchy, or if it can't be opened as a directory.
     """
     if _fd == -1 then
       error
@@ -210,14 +202,21 @@ class Directory
 
     let path' = FilePath.from(path, target, path.caps)?
 
-    ifdef linux or bsd then
+    ifdef posix then
       let fd' =
         @openat(
           _fd,
           target.cstring(),
+          // O_NONBLOCK: an open of a pipe that has no writer blocks.
           @ponyint_o_rdonly() or
             @ponyint_o_directory() or
+            @ponyint_o_nonblock() or
             @ponyint_o_cloexec())
+
+      if fd' == -1 then
+        error
+      end
+
       _relative(path', fd')
     else
       recover create(path')? end
@@ -239,7 +238,7 @@ class Directory
     try
       let path' = FilePath.from(path, target, path.caps)?
 
-      ifdef linux or bsd then
+      ifdef posix then
         var offset: ISize = 0
 
         repeat
@@ -255,7 +254,9 @@ class Directory
           @mkdirat(_fd, element.cstring(), U32(0x1FF))
         until offset < 0 end
 
-        FileInfo(path')?.directory
+        // An empty target is this directory.
+        let made = if target.size() == 0 then "." else target end
+        FileInfo._relative(_fd, path', made)?.directory
       else
         path'.mkdir()
       end
@@ -279,7 +280,7 @@ class Directory
 
     let path' = FilePath.from(path, target, path.caps)?
 
-    ifdef linux or bsd then
+    ifdef posix then
       let fd' =
         @openat(
           _fd,
@@ -295,7 +296,8 @@ class Directory
 
   fun open_file(target: String): File iso^ ? =>
     """
-    Open for read only, failing if it doesn't exist.
+    Open for read only, failing if it doesn't exist. On macOS and Windows,
+    also failing if it's a directory or a pipe.
     """
     if
       not path.caps(FileRead) or
@@ -306,13 +308,22 @@ class Directory
 
     let path' = FilePath.from(path, target, path.caps - FileWrite)?
 
-    ifdef linux or bsd then
+    ifdef posix then
+      ifdef osx then
+        // The same refusal as `File.open`. An open of a pipe that has no
+        // writer blocks. On Linux and the BSDs, `open_file` refuses neither.
+        let info' = FileInfo._relative(_fd, path', target)?
+
+        if info'.directory or info'.pipe then
+          error
+        end
+      end
+
       let fd' =
         @openat(
           _fd,
           target.cstring(),
-          @ponyint_o_rdonly() or @ponyint_o_cloexec(),
-          I32(0x1B6))
+          @ponyint_o_rdonly() or @ponyint_o_cloexec())
       recover File._descriptor(fd', path')? end
     else
       recover File.open(path') end
@@ -364,7 +375,7 @@ class Directory
 
     let path' = FilePath.from(path, target, path.caps)?
 
-    ifdef linux or bsd then
+    ifdef posix then
       FileInfo._relative(_fd, path', target)?
     else
       FileInfo(path')?
@@ -385,7 +396,7 @@ class Directory
     try
       let path' = FilePath.from(path, target, path.caps)?
 
-      ifdef linux or bsd then
+      ifdef posix then
         0 == @fchmodat(_fd, target.cstring(), mode.u32(), I32(0))
       else
         path'.chmod(mode)
@@ -409,7 +420,7 @@ class Directory
     try
       let path' = FilePath.from(path, target, path.caps)?
 
-      ifdef linux or bsd then
+      ifdef posix then
         0 == @fchownat(_fd, target.cstring(), uid, gid, I32(0))
       else
         path'.chown(uid, gid)
@@ -435,6 +446,14 @@ class Directory
     Set the last access and modification times of a path relative to this
     directory to the given values.
     """
+    ifdef osx then
+      // The same check as `FilePath.set_time`. On Linux and the BSDs,
+      // `set_time_at` doesn't check `FileTime`.
+      if not path.caps(FileTime) then
+        return false
+      end
+    end
+
     if
       not path.caps(FileChown) or
         not path.caps(FileLookup) or
@@ -446,7 +465,7 @@ class Directory
     try
       let path' = FilePath.from(path, target, path.caps)?
 
-      ifdef linux or bsd then
+      ifdef posix then
         0 == @ponyint_utimensat(
           _fd,
           target.cstring(),
@@ -479,7 +498,7 @@ class Directory
     try
       let path' = FilePath.from(path, link_name, path.caps)?
 
-      ifdef linux or bsd then
+      ifdef posix then
         0 == @symlinkat(source.path.cstring(), _fd, link_name.cstring())
       else
         source.symlink(path')
@@ -551,7 +570,7 @@ class Directory
       let path' = FilePath.from(path, source, path.caps)?
       let path'' = FilePath.from(to.path, target, to.path.caps)?
 
-      ifdef linux or bsd then
+      ifdef posix then
         0 == @renameat(_fd, source.cstring(), to._fd, target.cstring())
       else
         path'.rename(path'')

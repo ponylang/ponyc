@@ -173,7 +173,7 @@ static void unix_symlink(int r, pony_stat_t* p, struct stat* st)
 
 PONY_API bool pony_os_fstatat(int fd, const char* path, pony_stat_t* p)
 {
-#if defined(PLATFORM_IS_WINDOWS) || defined(PLATFORM_IS_MACOSX)
+#if defined(PLATFORM_IS_WINDOWS)
   (void)fd;
   (void)path;
   (void)p;
