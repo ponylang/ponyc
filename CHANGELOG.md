@@ -306,6 +306,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong results from `%%` and `%%~` on signed integers ([PR #7716](https://github.com/ponylang/ponyc/pull/7716))
 - Fix false "identity comparison with a new object" error on `Pointer` and `NullablePointer` constructors ([PR #7724](https://github.com/ponylang/ponyc/pull/7724))
 - Fix `--triple` builds failing for short target triples such as `x86_64-linux-musl` ([PR #7729](https://github.com/ponylang/ponyc/pull/7729))
+- Fix names in a program clashing with parameters of methods the compiler adds ([PR #7734](https://github.com/ponylang/ponyc/pull/7734))
 
 ### Added
 
