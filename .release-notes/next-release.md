@@ -6087,3 +6087,25 @@ A `libponyrt.bc` that an earlier ponyc release built on a musl host, such as Alp
 
 With no `--triple`, ponyc finds the target's C library by looking at the C library files in the standard library directories. ponyc used to treat the target as musl whenever it found no `libc.so.6`. Now ponyc treats the target as musl only when it finds musl's dynamic loader, such as `/lib/ld-musl-x86_64.so.1`, and no glibc `libc.so.6`. ponyc uses the result to choose the program's dynamic linker, the runtime it merges or links, the GCC it takes `libgcc` from, and the order of the C headers for C shims. ponyc now gets a different result on three kinds of host. On Alpine with `gcompat` installed, `libc.so.6` links to gcompat's glibc shim, and on older Alpine releases it links to musl itself. ponyc used to treat those hosts as glibc, and now treats them as musl, so programs use musl's dynamic linker. On a host where ponyc finds neither C library, such as NixOS outside a Nix shell, ponyc used to treat the host as musl, and now treats it as glibc, the C library that LLVM's default triple names.
 
+## Reject type parameters that shadow an unused enclosing type parameter
+
+A type parameter can't have the same name as an enclosing type parameter, or a name that differs from one only by case. The compiler didn't report this when the lambda type or literal that declares the inner type parameter didn't also use the enclosing one. This affected lambda types, including lambda types in a type parameter's constraint or default and in a type alias. It also affected lambda and object literals nested inside another literal. Programs like these used to compile:
+
+```pony
+class C[Foo]
+  fun f(cb: {[FOO](FOO): FOO}) => None
+
+class D[Foo]
+  fun f() =>
+    {() => {[FOO]() => None}}
+```
+
+Now they're rejected with the same error the compiler reports for any other type parameter that shadows an enclosing one:
+
+```text
+can't reuse name 'FOO'
+    previous use of 'FOO' differs only by case
+```
+
+A type parameter's default can name the type parameters before it, so a lambda type in the default can't reuse their names. `class C[A, B = {[A](): None}]` is now rejected.
+
