@@ -1,6 +1,7 @@
 #include "sanitise.h"
 #include "typeparam.h"
 #include "../ast/astbuild.h"
+#include "../ast/symtab.h"
 #include "../pass/pass.h"
 #include "ponyassert.h"
 #include "cap.h"
@@ -88,6 +89,44 @@ void own_collected_typeparams(ast_t* params)
 
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
     ast_setdata(p, p);
+}
+
+
+static bool declares_typeparam_without_case(ast_t* ast, const char* no_case,
+  pass_opt_t* opt)
+{
+  if((ast_id(ast) == TK_TYPEPARAM) &&
+    (symtab_name_without_case(ast_name(ast_child(ast)), opt->strtab) ==
+      no_case))
+    return true;
+
+  // An iftype keeps the narrowed type parameters it rebinds in its last
+  // child, and a guard in its third. A narrowing declares no new name.
+  ast_t* store = NULL;
+
+  if(ast_id(ast) == TK_IFTYPE)
+    store = ast_childidx(ast, 3);
+  else if(ast_id(ast) == TK_IFTYPEGUARD)
+    store = ast_childidx(ast, 2);
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if((child != store) &&
+      declares_typeparam_without_case(child, no_case, opt))
+      return true;
+  }
+
+  return false;
+}
+
+
+bool declares_typeparam_named(ast_t* ast, const char* name, pass_opt_t* opt)
+{
+  if(ast == NULL)
+    return false;
+
+  return declares_typeparam_without_case(ast,
+    symtab_name_without_case(name, opt->strtab), opt);
 }
 
 

@@ -1204,6 +1204,352 @@ TEST_F(TypeParamsTest, ShadowingBuiltinObjectLiteralMethodDiffersOnlyByCase)
     "previous use of 'StrinG' differs only by case");
 }
 
+TEST_F(TypeParamsTest, UnreferencedLambdaTypeShadowsEnclosingDiffersOnlyByCase)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f(cb: {[FOO](FOO): FOO}) => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, UnreferencedLambdaTypeShadowsEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f(cb: {[Foo](): None}) => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'Foo'",
+    "previous use of 'Foo'");
+}
+
+TEST_F(TypeParamsTest, NestedLambdaShadowsUnreferencedEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    {() => {[FOO]() => None}}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, DoublyNestedLambdaShadowsUnreferencedEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    {() => {() => {[FOO]() => None}}}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInNestedLambdaShadowsUnreferencedEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    {() => {(cb: {[FOO](): None}) => None}}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, NestedObjectLiteralMethodShadowsUnreferencedEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    {() => object fun g[Foo]() => None end}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'Foo'",
+    "previous use of 'Foo'");
+}
+
+TEST_F(TypeParamsTest, NestedLambdaShadowsUnreferencedMethodTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[Foo]() =>\n"
+    "    {() => {[FOO]() => None}}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInDefaultShadowsEarlierTypeParam)
+{
+  const char* src =
+    "class C[A, B = {[A](): None}]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'A'",
+    "previous use of 'A'");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInMethodDefaultShadowsEarlierTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[A, B = {[A](): None}]() => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'A'",
+    "previous use of 'A'");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInMethodDefaultShadowsEntityTypeParam)
+{
+  const char* src =
+    "class C[A]\n"
+    "  fun f[B = {[A](): None}]() => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'A'",
+    "previous use of 'A'");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInDefaultReusesDefaultedOrLaterTypeParam)
+{
+  // A default may refer to the type parameters before it; these reuse the
+  // defaulted or a later parameter's name.
+  const char* srcs[] = {
+    "class C[A = {[A](): None}]",
+    "class C[A = {[B](): None}, B]",
+    "class C\n"
+    "  fun f[A = {[B](): None}, B]() => None"
+  };
+
+  for(const char* src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src);
+  }
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInLambdaTypeResultShadowsEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f(cb: {(): {[FOO](): None}}) => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInLambdaTypeParamShadowsEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f(cb: {({[Foo](): None}): None}) => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'Foo'",
+    "previous use of 'Foo'");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInConstraintShadowsEnclosing)
+{
+  const char* src =
+    "class C[Foo, B: {[FOO](): None} val]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInTypeAliasShadowsAliasTypeParam)
+{
+  const char* src =
+    "type T[Foo] is {[FOO](): None}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowedTypeParamKeepsItsConstraintInLambdaType)
+{
+  // Foo's constraint names A, which nothing else uses.
+  const char* src =
+    "class C[A, Foo: Array[A]]\n"
+    "  fun f(cb: {[FOO](): None}) => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, ShadowedTypeParamKeepsItsConstraintInNestedLambda)
+{
+  const char* src =
+    "class C[A, Foo: Array[A]]\n"
+    "  fun f() =>\n"
+    "    {() => {[FOO]() => None}}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaShadowsUnreferencedEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    {[FOO]() => None}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, ObjectLiteralMethodShadowsUnreferencedEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    object fun g[Foo]() => None end";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'Foo'",
+    "previous use of 'Foo'");
+}
+
+TEST_F(TypeParamsTest, ObjectLiteralInObjectLiteralShadowsUnreferencedEnclosing)
+{
+  const char* src =
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    object fun g() => object fun h[FOO]() => None end end";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, NestedLambdaShadowsEnclosingLambdaTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    {[Foo]() => {[FOO]() => None}}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInLambdaShadowsEnclosingLambdaTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    {[Foo](cb: {[FOO](): None}) => None}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInConstructorSignatureShadowsTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  new create[Bar](cb: {[BAR](): None}) => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'BAR'",
+    "previous use of 'BAR' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInConstructorDefaultShadowsTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  new create[A, B = {[A](): None}]() => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'A'",
+    "previous use of 'A'");
+}
+
+TEST_F(TypeParamsTest, LiteralInConstructorDefaultArgumentShadowsTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  new create[Bar](x: Any = {() => {[BAR]() => None}}) => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'BAR'",
+    "previous use of 'BAR' differs only by case");
+}
+
+TEST_F(TypeParamsTest, NestedLambdaInConstructorShadowsMentionedTypeParam)
+{
+  // The outer lambda mentions Bar, so its anonymous class takes Bar.
+  const char* src =
+    "class C\n"
+    "  new create[Bar]() =>\n"
+    "    {(b: Bar) => {[BAR]() => None}}";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'BAR'",
+    "previous use of 'BAR' differs only by case");
+}
+
+TEST_F(TypeParamsTest, FieldInitialiserReusesConstructorTypeParam)
+{
+  // A field initialiser can't see a constructor's type parameters.
+  const char* srcs[] = {
+    "class C\n"
+    "  let x: Any = Array[{[BAR](): None} val]\n"
+    "  new create[Bar]() => None",
+    "class C\n"
+    "  let x: Any = {() => {[Bar]() => None}}\n"
+    "  new create[Bar]() => None"
+  };
+
+  for(const char* src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src);
+  }
+}
+
+TEST_F(TypeParamsTest, NestedLiteralTypeParamWithOtherName)
+{
+  const char* srcs[] = {
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    {() => {[Bar]() => None}}",
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    {() => let x: {[Bar](Bar): Bar} = {[Bar](b: Bar): Bar => b}}",
+    "class C[Foo]\n"
+    "  fun f() =>\n"
+    "    object fun g[Bar]() => None end",
+    "class C[Foo]\n"
+    "  fun h(cb: {[Bar](Bar): Bar}) => None"
+  };
+
+  for(const char* src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src);
+  }
+}
+
 TEST_F(TypeParamsTest, ShadowingLaterPackageTypeDiffersOnlyByCase)
 {
   const char* src =

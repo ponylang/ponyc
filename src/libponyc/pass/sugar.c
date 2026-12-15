@@ -1205,6 +1205,20 @@ static void filter_list(ast_t* list, bool* drop, size_t count)
     ast_setid(list, TK_NONE);
 }
 
+// The type parameter whose default contains `ast`, or NULL.
+static ast_t* enclosing_default_typeparam(ast_t* ast)
+{
+  for(ast_t* p = ast; ast_parent(p) != NULL; p = ast_parent(p))
+  {
+    ast_t* parent = ast_parent(p);
+
+    if((ast_id(parent) == TK_TYPEPARAM) && (ast_childidx(parent, 2) == p))
+      return parent;
+  }
+
+  return NULL;
+}
+
 static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 {
   pony_assert(astp != NULL);
@@ -1262,9 +1276,11 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     replace_thistype(ret_type, opt);
   }
 
-  // Build a positional drop mask so the generated interface captures only
-  // enclosing type parameters referenced by the lambda type, by $This's
-  // entity constraint, or transitively by a retained parameter's constraint.
+  // Build a positional drop mask so the generated interface captures only the
+  // enclosing type parameters that the lambda type references or that a type
+  // parameter declared in it shadows, plus those that $This's entity
+  // constraint or a retained parameter's constraint references. A shadowed
+  // parameter stays so that the scope pass reports the shadowing.
   size_t entity_tp_count = 0;
   size_t method_tp_count = 0;
 
@@ -1325,7 +1341,28 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
       }
     }
 
-    // Retain candidates named in the lambda type's body.
+    // Every constructor's body holds the field initialisers, and an
+    // initialiser can't see the constructor's type parameters, so in a
+    // constructor's body those aren't checked for shadowing. A type
+    // parameter's default may refer to the type parameters before it, so
+    // only those are checked there.
+    size_t shadow_end = drop_count;
+
+    if((method != NULL) && (ast_id(method) == TK_NEW) &&
+      ast_is_within(ast, ast_childidx(method, 7)))
+      shadow_end = entity_tp_count;
+
+    ast_t* defaulted = enclosing_default_typeparam(ast);
+
+    for(size_t i = 0; i < shadow_end; i++)
+    {
+      if(all_params[i] == defaulted)
+      {
+        shadow_end = i;
+        break;
+      }
+    }
+
     for(size_t i = 0; i < drop_count; i++)
     {
       if(drop_mask[i])
@@ -1334,7 +1371,11 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
         if(subtree_names_param(apply_t_params, name) ||
           subtree_names_param(params, name) ||
-          subtree_names_param(ret_type, name))
+          subtree_names_param(ret_type, name) ||
+          ((i < shadow_end) &&
+            (declares_typeparam_named(apply_t_params, name, opt) ||
+            declares_typeparam_named(params, name, opt) ||
+            declares_typeparam_named(ret_type, name, opt))))
         {
           drop_mask[i] = false;
         }
