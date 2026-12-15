@@ -555,6 +555,199 @@ TEST_F(CodegenTest, LifetimeIntrinsicsHaveSinglePointerArgument)
 
 namespace
 {
+  // In the one function that calls `memcpy`: the alloca that the first call
+  // receives has no `lifetime.end` before the last call. A test program
+  // passes the address of a local to the first call and uses the pointer in
+  // the last.
+  void expect_local_storage_until_last_memcpy(llvm::Module* module)
+  {
+    size_t functions = 0;
+
+    for(auto& function : *module)
+    {
+      llvm::Value* local = nullptr;
+      size_t calls = 0;
+      size_t ends = 0;
+      size_t ends_before_last_call = 0;
+
+      for(auto& block : function)
+      {
+        for(auto& inst : block)
+        {
+          auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&inst);
+
+          if((intrinsic != nullptr) &&
+            (intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_end))
+          {
+            if((local != nullptr) &&
+              (intrinsic->getArgOperand(0)->stripPointerCasts() == local))
+              ends++;
+
+            continue;
+          }
+
+          auto call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+          if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+            (call->getCalledFunction()->getName() != "memcpy"))
+            continue;
+
+          if(local == nullptr)
+          {
+            local = call->getArgOperand(0)->stripPointerCasts();
+            ASSERT_TRUE(llvm::isa<llvm::AllocaInst>(local));
+          }
+
+          calls++;
+          ends_before_last_call = ends;
+        }
+      }
+
+      if(calls == 0)
+        continue;
+
+      functions++;
+      ASSERT_EQ(calls, 2u);
+      ASSERT_EQ(ends_before_last_call, 0u);
+    }
+
+    ASSERT_EQ(functions, 1u);
+  }
+}
+
+TEST_F(CodegenTest, SubExpressionLocalStorageLastsUntilTheCall)
+{
+  // The argument declares `e` and passes its address. The argument's scope
+  // ends before the call, and the call writes `e`, so the storage of `e` must
+  // not end before the call.
+  const char* src =
+    "use @frexp[F64](value: F64, exponent: Pointer[U32])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @frexp(8.0, var e: U32 = 0; addressof e)";
+
+  TEST_COMPILE(src);
+
+  auto module = llvm::unwrap(compile->module);
+  size_t calls = 0;
+
+  for(auto& function : *module)
+  {
+    for(auto& block : function)
+    {
+      llvm::SmallPtrSet<llvm::Value*, 4> ended;
+
+      for(auto& inst : block)
+      {
+        auto intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(&inst);
+
+        if((intrinsic != nullptr) &&
+          (intrinsic->getIntrinsicID() == llvm::Intrinsic::lifetime_end))
+        {
+          ended.insert(intrinsic->getArgOperand(0)->stripPointerCasts());
+          continue;
+        }
+
+        auto call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+          (call->getCalledFunction()->getName() != "frexp"))
+          continue;
+
+        calls++;
+        auto exponent = call->getArgOperand(1)->stripPointerCasts();
+        ASSERT_TRUE(llvm::isa<llvm::AllocaInst>(exponent));
+        ASSERT_EQ(ended.count(exponent), 0u);
+      }
+    }
+  }
+
+  ASSERT_EQ(calls, 1u);
+}
+
+TEST_F(CodegenTest, FieldInitialiserLocalStorageLastsUntilTheConstructorBody)
+{
+  // The initialiser declares `e` and gives the field a pointer to it. The
+  // constructor body uses the pointer, so the storage of `e` must not end
+  // before the body's call.
+  const char* src =
+    "use @memcpy[Pointer[U32]](dst: Pointer[U32], src: Pointer[U32],\n"
+    "  n: USize)\n"
+    "class Foo\n"
+    "  let p: Pointer[U32] =\n"
+    "    (var e: U32 = 7; @memcpy(addressof e, addressof e, USize(0)))\n"
+    "  new create() =>\n"
+    "    @memcpy(p, p, USize(0))\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Foo";
+
+  TEST_COMPILE(src);
+
+  DO(expect_local_storage_until_last_memcpy(llvm::unwrap(compile->module)));
+}
+
+TEST_F(CodegenTest, LiteralFieldInitialiserLocalStorageLastsUntilALaterCall)
+{
+  const char* src =
+    "use @memcpy[Pointer[U32]](dst: Pointer[U32], src: Pointer[U32],\n"
+    "  n: USize)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      let p: Pointer[U32] =\n"
+    "        (var e: U32 = 7; @memcpy(addressof e, addressof e, USize(0)))\n"
+    "    end\n"
+    "    @memcpy(o.p, o.p, USize(0))";
+
+  TEST_COMPILE(src);
+  DO(expect_local_storage_until_last_memcpy(llvm::unwrap(compile->module)));
+}
+
+TEST_F(CodegenTest, SubExpressionLocalStorageLastsAfterAContinue)
+{
+  const char* src =
+    "use @memcpy[Pointer[U32]](dst: Pointer[U32], src: Pointer[U32],\n"
+    "  n: USize)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var p = Pointer[U32]\n"
+    "    var again = true\n"
+    "    while again do\n"
+    "      again = false\n"
+    "      (var e: U32 = 7\n"
+    "      p = @memcpy(addressof e, addressof e, USize(0))\n"
+    "      continue)\n"
+    "    end\n"
+    "    @memcpy(p, p, USize(0))";
+
+  TEST_COMPILE(src);
+  DO(expect_local_storage_until_last_memcpy(llvm::unwrap(compile->module)));
+}
+
+TEST_F(CodegenTest, SubExpressionLocalStorageLastsAfterABreak)
+{
+  // The `break` leaves the sub-expression's scope. The call after the loop
+  // uses the pointer to `e`.
+  const char* src =
+    "use @memcpy[Pointer[U32]](dst: Pointer[U32], src: Pointer[U32],\n"
+    "  n: USize)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var p = Pointer[U32]\n"
+    "    while true do\n"
+    "      (var e: U32 = 7\n"
+    "      p = @memcpy(addressof e, addressof e, USize(0))\n"
+    "      break)\n"
+    "    end\n"
+    "    @memcpy(p, p, USize(0))";
+
+  TEST_COMPILE(src);
+  DO(expect_local_storage_until_last_memcpy(llvm::unwrap(compile->module)));
+}
+
+namespace
+{
   llvm::Function* find_defined_function_with_prefix(llvm::Module& module,
     llvm::StringRef prefix)
   {

@@ -39,8 +39,8 @@ actor Main
     end
 
     match t
-    | (let y: U32 = 7; U32(1), U32(2)) =>
-      env.out.print("let: " + y.string())
+    | (let y: U32 = 7; env.out.print("let: " + y.string()); U32(1), U32(2)) =>
+      None
     else
       env.out.print("let: no match")
     end
@@ -57,8 +57,9 @@ actor Main
     end
 
     match b
-    | (let z: USize = env.args.size() + 40; U32(1), U32(2)) =>
-      env.out.print("boxed let: " + z.string())
+    | (let z: USize = env.args.size() + 40
+      env.out.print("boxed let: " + z.string()); U32(1), U32(2)) =>
+      None
     else
       env.out.print("boxed let: no match")
     end

@@ -54,9 +54,33 @@ static const char* name_for_def(ast_t* def, ast_t* found_scope,
   return fallback;
 }
 
+// Whether `def` is a method. check_member_shadowing (traits.c) reports a
+// clash between a method and a local after the type's member table is
+// complete, so the scope pass reports none. Without that check, these clashes
+// are accepted.
+static bool is_method_def(ast_t* def)
+{
+  switch(ast_id(def))
+  {
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    case TK_METHODGROUP:
+      return true;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Declare a local of a field initialiser. The name is checked against the
+// scopes from the local's scope out to the initialiser `field_init`, and then
+// from `resume` outwards. The scopes between the two aren't checked: an
+// initialiser isn't nested in the code that it runs in.
 static bool set_scope_in_field_init(pass_opt_t* opt, ast_t* scope,
-  ast_t* nearest, ast_t* field_init, ast_t* name, const char* s,
-  ast_t* value, sym_status_t status)
+  ast_t* nearest, ast_t* field_init, ast_t* resume, ast_t* name,
+  const char* s, ast_t* value, sym_status_t status)
 {
   ast_t* prev = NULL;
   ast_t* prev_nocase = NULL;
@@ -84,22 +108,27 @@ static bool set_scope_in_field_init(pass_opt_t* opt, ast_t* scope,
       break;
   }
 
-  if((prev == NULL) && (prev_nocase == NULL))
+  if((prev == NULL) && (prev_nocase == NULL) && (resume != NULL))
   {
-    ast_t* file = ast_nearest(field_init, TK_FILE);
+    prev = ast_get(resume, s, NULL);
+    prev_nocase = ast_get_case(resume, s, NULL, opt->strtab);
 
-    if(file != NULL)
+    for(ast_t* p = resume; (prev_nocase != NULL) && (p != NULL);
+      p = ast_scope_parent(p))
     {
-      prev = ast_get(file, s, NULL);
-      prev_nocase = ast_get_case(file, s, NULL, opt->strtab);
-
-      if(prev_nocase != NULL)
+      if(ast_has_scope(p) && (symtab_find_case(ast_get_symtab(p), s, NULL,
+        opt->strtab) == prev_nocase))
       {
-        prev_nocase_scope =
-          (symtab_find_case(ast_get_symtab(file), s, NULL, opt->strtab) ==
-            prev_nocase) ? file : ast_parent(file);
+        prev_nocase_scope = p;
+        break;
       }
     }
+  }
+
+  if((prev != NULL) && (prev != value) && is_method_def(prev))
+  {
+    prev = NULL;
+    prev_nocase = NULL;
   }
 
   if((prev_nocase != NULL) && (prev_nocase != value))
@@ -186,40 +215,35 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
 
   if(!allow_shadowing && (nearest != NULL))
   {
-    ast_t* field_init = NULL;
-
     for(ast_t* p = nearest; (p != NULL) && (ast_id(p) != TK_FILE);
       p = ast_scope_parent(p))
     {
+      // A literal's field initialiser or a capture value: the names of the
+      // code around the literal aren't checked.
       if(ast_has_annotation(p, FIELD_INIT_ANNOTATION, opt->strtab))
+        return set_scope_in_field_init(opt, scope, nearest, p,
+          ast_nearest(p, TK_FILE), name, s, value, status);
+
+      // A named type's field initialiser: the names of the constructor it
+      // was moved into aren't checked.
+      if(ast_has_annotation(p, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
       {
-        field_init = p;
-        break;
+        ast_t* method = ast_nearest(p, TK_NEW);
+        pony_assert(method != NULL);
+        return set_scope_in_field_init(opt, scope, nearest, p,
+          ast_scope_parent(method), name, s, value, status);
       }
     }
-
-    if(field_init != NULL)
-      return set_scope_in_field_init(opt, scope, nearest, field_init, name, s,
-        value, status);
   }
 
   if(!ast_set(scope, s, value, status, allow_shadowing, opt->strtab))
   {
     ast_t* prev = ast_get(scope, s, NULL);
 
-    // If the conflict is with a method, suppress the error and force-add the
-    // local. check_member_shadowing (traits.c) reports method-vs-local
-    // conflicts after the entity's member table is complete. Removing that
-    // check causes these conflicts to be silently accepted.
-    if(prev != NULL)
+    if((prev != NULL) && is_method_def(prev))
     {
-      token_id prev_id = ast_id(prev);
-      if(prev_id == TK_FUN || prev_id == TK_BE || prev_id == TK_NEW ||
-        prev_id == TK_METHODGROUP)
-      {
-        ast_set(scope, s, value, status, true, opt->strtab);
-        return true;
-      }
+      ast_set(scope, s, value, status, true, opt->strtab);
+      return true;
     }
 
     ast_t* prev_nocase = ast_get_case(scope, s, NULL, opt->strtab);
@@ -1335,6 +1359,111 @@ static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
+// Whether `seq` is the left side of an assignment, or part of one through
+// tuples and sequences.
+static bool is_assign_left(ast_t* seq)
+{
+  ast_t* child = seq;
+  ast_t* p = ast_parent(seq);
+
+  while((p != NULL) && ((ast_id(p) == TK_TUPLE) || (ast_id(p) == TK_SEQ)))
+  {
+    child = p;
+    p = ast_parent(p);
+  }
+
+  return (p != NULL) && (ast_id(p) == TK_ASSIGN) && (ast_child(p) == child);
+}
+
+// Whether `seq` is a sub-expression sequence: a local declared in `seq` ends
+// where `seq` ends ("A local declared in a sub-expression is visible only in
+// that sub-expression", design/PONY_LANGUAGE_DESIGN.md). A branch or a body is
+// a block, and the parser gives it a scope.
+static bool is_subexpr_seq(pass_opt_t* opt, ast_t* seq)
+{
+  pony_assert(ast_id(seq) == TK_SEQ);
+  ast_t* parent = ast_parent(seq);
+
+  if(parent == NULL)
+    return false;
+
+  if(ast_has_annotation(seq, MOVED_SUBEXPR_ANNOTATION, opt->strtab))
+    return true;
+
+  switch(ast_id(parent))
+  {
+    case TK_POSITIONALARGS:
+    case TK_NAMEDARG:
+    case TK_UPDATEARG:
+    case TK_TUPLE:
+      return true;
+
+    case TK_IF:
+    case TK_WHILE:
+    case TK_MATCH:
+      // The condition or the operand.
+      if(ast_child(parent) == seq)
+        return true;
+      break;
+
+    case TK_CASE:
+      // The guard.
+      if(ast_childidx(parent, 1) == seq)
+        return true;
+      break;
+
+    default: {}
+  }
+
+  return ast_checkflag(seq, AST_FLAG_IN_PARENS) != 0;
+}
+
+// Give the sub-expression that declares the local `decl` its own scope, if it
+// has none. Most sub-expressions declare nothing and need no scope.
+static void scope_subexpr(pass_opt_t* opt, ast_t* decl)
+{
+  for(ast_t* p = ast_parent(decl); (p != NULL) && !ast_has_scope(p);
+    p = ast_parent(p))
+  {
+    if(ast_id(p) != TK_SEQ)
+      continue;
+
+    if(ast_has_annotation(p, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+    {
+      ast_scope(p);
+      return;
+    }
+
+    if(!is_subexpr_seq(opt, p) || is_assign_left(p))
+      continue;
+
+    // A field initialiser's own sequence needs no scope: the sequence around
+    // it is the scope.
+    ast_t* parent = ast_parent(p);
+
+    if(ast_has_annotation(parent, FIELD_INIT_ANNOTATION, opt->strtab) ||
+      ast_has_annotation(parent, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+      continue;
+
+    ast_scope(p);
+    ast_add_internal_annotation(p, SUBEXPR_SCOPE_ANNOTATION, opt->strtab);
+    return;
+  }
+}
+
+bool scope_ends_names_only(pass_opt_t* opt, ast_t* ast)
+{
+  return ast_has_scope(ast) &&
+    (ast_has_annotation(ast, SUBEXPR_SCOPE_ANNOTATION, opt->strtab) ||
+      ast_has_annotation(ast, TYPE_FIELD_INIT_ANNOTATION, opt->strtab));
+}
+
+bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast)
+{
+  return scope_ends_names_only(opt, ast) || (ast_has_scope(ast) &&
+    ast_has_annotation(ast, FIELD_INIT_ANNOTATION, opt->strtab));
+}
+
 ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
@@ -1355,6 +1484,9 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)
 
     case TK_VAR:
     case TK_LET:
+      scope_subexpr(options, ast);
+      // fallthrough
+
     case TK_PARAM:
     case TK_MATCH_CAPTURE:
       if(!set_scope(options, ast, ast_child(ast), ast, false))

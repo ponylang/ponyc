@@ -410,7 +410,7 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
       {
         ast_error(opt->check.errors, id_node,
           "cannot capture \"%s\", variable not defined", name);
-        refer_field_init_local_info(opt, captures, ast, name);
+        refer_ended_local_info(opt, captures, ast, name);
         ok = false;
       }
       else if(!validate_capture_def(opt, id_node, ast, def, name, status))
@@ -1398,8 +1398,8 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
       "cannot capture \"%s\", variable not defined", name);
     // Look in the method that uses the name, then in the literal's own field
     // initialisers and the code before the literal.
-    if(!refer_field_init_local_info(opt, NULL, ast, name))
-      refer_field_init_local_info(opt, inits, ctx, name);
+    if(!refer_ended_local_info(opt, NULL, ast, name))
+      refer_ended_local_info(opt, inits, ctx, name);
     return false;
   }
 
@@ -2676,7 +2676,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         ast_take(init);
 
         // Drop an empty FIELD_INIT_ANNOTATION wrapper after refer has run;
-        // non-empty wrappers remain for completeness_field_init and error info.
+        // non-empty wrappers remain for completeness_ended_scope and error
+        // info.
         if(ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab) &&
           (symtab_size(ast_get_symtab(init)) == 0))
         {

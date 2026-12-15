@@ -84,9 +84,13 @@ commands are fully handled immediately. For use commands without aliases, the
 used module is loaded but the resulting definitions are not merged into the
 using module until the import pass.
 
-Other than use commands, method groups, iftype type parameters, and the seq
-that gives a field initialiser or a lambda capture value its own scope, does
-not change the AST itself, only its symbol table entries.
+Gives a sub-expression that declares a local its own scope: the seq keeps its
+place in the AST and gets a symbol table.
+
+Other than use commands, method groups, iftype type parameters, the seq that
+gives a field initialiser or a lambda capture value its own scope, and the
+annotation on a sub-expression seq that becomes a scope, does not change the
+AST itself, only its symbol table entries.
 
 
 * Import pass (AST)

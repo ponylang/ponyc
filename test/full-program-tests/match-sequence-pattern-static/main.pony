@@ -44,15 +44,17 @@ actor Main
     end
 
     match (U32(1), U32(2))
-    | (let y: U32 = 42; U32(1), U32(2)) =>
-      env.out.print("let: " + y.string())
+    | (let y: U32 = 42; env.out.print("let: " + y.string()); U32(1), U32(2)) =>
+      None
     else
       env.out.print("let: no match")
     end
 
     match (U32(1), U32(2))
-    | (let k: U32 = 5; U32(1), U32(2)) if k == 5 =>
-      env.out.print("guard: " + k.string())
+    | (let k: U32 = 5; env.out.print("guard: " + k.string()); U32(1), U32(2))
+      if env.args.size() > 0
+    =>
+      None
     else
       env.out.print("guard: no match")
     end

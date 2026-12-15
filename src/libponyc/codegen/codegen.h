@@ -134,6 +134,8 @@ typedef struct compile_frame_t
   ast_t* try_ast;
 
   compile_locals_t locals;
+  // When this frame's scope ends, the lifetimes of its locals do not end.
+  bool keeps_local_storage;
   LLVMMetadataRef di_file;
   LLVMMetadataRef di_scope;
   struct compile_frame_t* function;

@@ -1,0 +1,1035 @@
+#include <gtest/gtest.h>
+#include <platform.h>
+
+#include "util.h"
+
+// A local declared in a sub-expression is visible only in that sub-expression
+// (design/PONY_LANGUAGE_DESIGN.md).
+
+// The verify pass: a status that an exhaustive match sets is complete only
+// after the completeness pass, which runs after the expr pass.
+#define TEST_COMPILE(src) DO(test_compile(src, "verify"))
+
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
+#define TEST_ERRORS_2(src, err1, err2) \
+  { const char* errs[] = {err1, err2, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
+#define NO_DECL(name) "can't find declaration of '" name "'"
+
+#define PRELUDE \
+  "class D\n" \
+  "  fun dispose() => None\n" \
+  "  fun ref update(i: U8, value: U8) => None\n" \
+  "  fun pairs(): D => D\n" \
+  "  fun has_next(): Bool => false\n" \
+  "  fun next(): (U8, U8) => (0, 0)\n" \
+  "class K\n" \
+  "primitive P\n" \
+  "  fun f(a: U8, b: U8 = 0): U8 => a + b\n" \
+  "  fun k(a: K iso): U8 => 0\n"
+
+#define IN_METHOD(body) \
+  PRELUDE \
+  "class T\n" \
+  "  fun t(c: Bool, n: U8, arr: Array[U8]): U8 =>\n" \
+  body
+
+
+class SubExprScopeTest : public PassTest
+{};
+
+
+// Each form: `x` is declared in the sub-expression and used after it.
+#define LEAK_TEST(name, body) \
+  TEST_F(SubExprScopeTest, LocalEndsWith##name) \
+  { \
+    const char* src = IN_METHOD(body); \
+    TEST_ERRORS_1(src, NO_DECL("x")); \
+  }
+
+LEAK_TEST(ParenthesizedSequence,
+  "    let y: U8 = (let x: U8 = 1; x)\n"
+  "    x")
+
+LEAK_TEST(ParenthesizedStatement,
+  "    (let x: U8 = 1; x)\n"
+  "    x")
+
+LEAK_TEST(CallArgument,
+  "    P.f((let x: U8 = 1; x))\n"
+  "    x")
+
+LEAK_TEST(UnparenthesizedCallArgument,
+  "    P.f(let x: U8 = 1; x)\n"
+  "    x")
+
+LEAK_TEST(NamedArgument,
+  "    P.f(1 where b = (let x: U8 = 1; x))\n"
+  "    x")
+
+LEAK_TEST(UnparenthesizedNamedArgument,
+  "    P.f(1 where b = let x: U8 = 1; x)\n"
+  "    x")
+
+LEAK_TEST(TupleElement,
+  "    let p = ((let x: U8 = 1; x), U8(2))\n"
+  "    x")
+
+LEAK_TEST(Operand,
+  "    let y = U8(1) + (let x: U8 = 1; x)\n"
+  "    x")
+
+LEAK_TEST(Receiver,
+  "    let y = (let x: U8 = 1; x).u16()\n"
+  "    x")
+
+LEAK_TEST(PartialApplicationArgument,
+  "    let g = P~f((let x: U8 = 1; x))\n"
+  "    x")
+
+LEAK_TEST(ArrayElement,
+  "    let a = [(let x: U8 = 1; x); U8(2)]\n"
+  "    x")
+
+LEAK_TEST(IfCondition,
+  "    if (let x: U8 = 1; c) then x else 2 end")
+
+LEAK_TEST(ElseIfCondition,
+  "    if c then 1 elseif (let x: U8 = 1; c) then x else 2 end")
+
+LEAK_TEST(WhileConditionInBody,
+  "    while (let x: U8 = 1; c) do x else 0 end")
+
+LEAK_TEST(WhileConditionInElse,
+  "    while (let x: U8 = 1; c) do 0 else x end")
+
+LEAK_TEST(UnparenthesizedIfCondition,
+  "    if let x: U8 = 1; c then x else 2 end")
+
+LEAK_TEST(UnparenthesizedElseIfCondition,
+  "    if c then 1 elseif let x: U8 = 1; c then x else 2 end")
+
+LEAK_TEST(UnparenthesizedWhileCondition,
+  "    while let x: U8 = 1; c do 0 else x end")
+
+LEAK_TEST(RepeatCondition,
+  "    repeat None until (let x: U8 = 1; c) end\n"
+  "    x")
+
+LEAK_TEST(UnparenthesizedMatchOperand,
+  "    match let x: U8 = 1; n\n"
+  "    | 1 => x\n"
+  "    else 0 end")
+
+LEAK_TEST(UnparenthesizedMatchGuard,
+  "    match n\n"
+  "    | let v: U8 if let x: U8 = 1; v > x => x\n"
+  "    else 0 end")
+
+LEAK_TEST(UpdateArgument,
+  "    D(0) = (let x: U8 = 1; x)\n"
+  "    x")
+
+LEAK_TEST(DestructuringInASequence,
+  "    let y: U8 = ((let x: U8, let z: U8) = (1, 2); x + z)\n"
+  "    x")
+
+LEAK_TEST(MatchOperand,
+  "    match (let x: U8 = 1; n)\n"
+  "    | 1 => x\n"
+  "    else 0 end")
+
+LEAK_TEST(MatchGuard,
+  "    match n\n"
+  "    | let v: U8 if (let x: U8 = 1; v > x) => x\n"
+  "    else 0 end")
+
+LEAK_TEST(ValuePattern,
+  "    match n\n"
+  "    | (let x: U8 = 1; x) => x\n"
+  "    else 0 end")
+
+LEAK_TEST(ValuePatternInGuard,
+  "    match n\n"
+  "    | (let x: U8 = 1; x) if x == 1 => 1\n"
+  "    else 0 end")
+
+LEAK_TEST(ForIterator,
+  "    for v in (let x: U8 = 1; D.pairs()) do x end\n"
+  "    0")
+
+LEAK_TEST(UnparenthesizedForIterator,
+  "    for v in let x: U8 = 1; D.pairs() do x end\n"
+  "    0")
+
+LEAK_TEST(FirstOfTwoForIterators,
+  "    for (v, w) in (let x: U8 = 1; D.pairs(), D.pairs()) do x end")
+
+LEAK_TEST(SecondOfTwoForIteratorsInBody,
+  "    for (v, w) in (D.pairs(), let x: U8 = 1; D.pairs()) do x end")
+
+LEAK_TEST(SecondOfTwoForIteratorsAfterLoop,
+  "    for (v, w) in (D.pairs(), let x: U8 = 1; D.pairs()) do 0 end\n"
+  "    x")
+
+LEAK_TEST(SecondWithInitialiser,
+  "    with d = D, e = let x: D = D; x do x.dispose() end")
+
+LEAK_TEST(PartialApplicationReceiver,
+  "    let g = (let x: P = P; x)~f(1)\n"
+  "    x.f(1)")
+
+LEAK_TEST(WithInitialiser,
+  "    with d = (let x: U8 = 1; D) do x end")
+
+LEAK_TEST(UnparenthesizedWithInitialiser,
+  "    with d = let x: U8 = 1; D do x end")
+
+LEAK_TEST(NestedSequence,
+  "    let y: U8 = (let z: U8 = (let x: U8 = 1; x); x)\n"
+  "    y")
+
+
+TEST_F(SubExprScopeTest, LocalEndsWithUnparenthesizedUpdateArgument)
+{
+  // The value of the declaration is the local's old value, so the first line
+  // is an error too.
+  const char* src = IN_METHOD(
+    "    D(0) = let x: U8 = 1\n"
+    "    x");
+
+  TEST_ERRORS_2(src, "the left side is undefined but its value is used",
+    NO_DECL("x"));
+}
+
+TEST_F(SubExprScopeTest, SiblingSequencesReuseAName)
+{
+  const char* src = IN_METHOD(
+    "    let y: U8 = (let x: U8 = 1; x)\n"
+    "    let z: U8 = (let x: U8 = 2; x)\n"
+    "    y + z");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, SiblingArgumentsReuseAName)
+{
+  const char* src = IN_METHOD(
+    "    P.f((let x: U8 = 1; x), (let x: U8 = 2; x))");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, SiblingTupleElementsReuseAName)
+{
+  const char* src = IN_METHOD(
+    "    let p = ((let x: U8 = 1; x), (let x: U8 = 2; x))\n"
+    "    p._1");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, NameIsFreeAfterTheSubExpression)
+{
+  const char* src = IN_METHOD(
+    "    let y: U8 = (let x: U8 = 1; x)\n"
+    "    let x: U8 = 2\n"
+    "    x + y");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, ConditionAndBodyReuseAName)
+{
+  const char* src = IN_METHOD(
+    "    if (let x: U8 = 1; c) then (let x: U8 = 2; x) else 0 end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, CantShadowAnEnclosingLocal)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = 0\n"
+    "    let y: U8 = (let x: U8 = 1; x)\n"
+    "    y");
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+TEST_F(SubExprScopeTest, CantShadowAParameter)
+{
+  const char* src = IN_METHOD(
+    "    (let n: U8 = 1; n)");
+
+  TEST_ERRORS_1(src, "can't reuse name 'n'");
+}
+
+TEST_F(SubExprScopeTest, CantShadowALocalOfAnEnclosingSubExpression)
+{
+  const char* src = IN_METHOD(
+    "    (let x: U8 = 1; (let x: U8 = 2; x))");
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+
+TEST_F(SubExprScopeTest, ConsumeInASequenceIsSeenAfterIt)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    let y: U8 = (let x: U8 = 1; P.k(consume a); x)\n"
+    "    P.k(consume a)");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, ConsumeInAnArgumentIsSeenAfterIt)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    P.f((let x: U8 = 1; P.k(consume a); x))\n"
+    "    P.k(consume a)");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, ConsumeInAnIfConditionIsSeenInTheBody)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    if (let x: U8 = 1; P.k(consume a); c) then P.k(consume a) else 0 end");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, ReassignmentInAWhileConditionIsSeenAfterTheLoop)
+{
+  const char* src = IN_METHOD(
+    "    var a: K iso = K\n"
+    "    while (let x: U8 = P.k(consume a); a = K; c) do None end\n"
+    "    P.k(consume a)");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, ConsumeInAMatchOperandIsSeenInACase)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    match (let x: U8 = 1; P.k(consume a); n)\n"
+    "    | 1 => P.k(consume a)\n"
+    "    else 0 end");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, AssignmentInASequenceDefinesTheVariableAfterIt)
+{
+  const char* src = IN_METHOD(
+    "    var a: U8\n"
+    "    let y: U8 = (let x: U8 = 1; a = x; 2)\n"
+    "    a + y");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, AssignmentInAnArgumentDefinesTheVariableAfterIt)
+{
+  const char* src = IN_METHOD(
+    "    var a: U8\n"
+    "    P.f((let x: U8 = 1; a = x; 2))\n"
+    "    a");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, AssignmentInAnIfConditionDefinesTheVariableInTheBody)
+{
+  const char* src = IN_METHOD(
+    "    var a: U8\n"
+    "    if (let x: U8 = 1; a = x; c) then a else a end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, ExhaustiveMatchInASequenceDefinesAField)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "class T\n"
+    "  var a: U8\n"
+    "  new create(p: (P1 | P2)) =>\n"
+    "    let y: U8 =\n"
+    "      (let x: U8 = 1; match p | P1 => a = x | P2 => a = 2 end; 3)";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubExprScopeTest, TupleDestructuringBindsInTheEnclosingBlock)
+{
+  const char* src = IN_METHOD(
+    "    (let a, let b) = (U8(1), U8(2))\n"
+    "    a + b");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, NestedTupleDestructuringBindsInTheEnclosingBlock)
+{
+  const char* src = IN_METHOD(
+    "    (let a, (let b, _)) = (U8(1), (U8(2), U8(3)))\n"
+    "    a + b");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, SubExpressionOnTheRightOfADestructuringAssignment)
+{
+  const char* src = IN_METHOD(
+    "    var a: U8 = 0\n"
+    "    var b: U8 = 0\n"
+    "    (a, b) = ((let x: U8 = b; x), a)\n"
+    "    a + b");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, PatternCaptureBindsInTheCase)
+{
+  const char* src = IN_METHOD(
+    "    match (n, c)\n"
+    "    | (let a: U8, let b: Bool) if b => a\n"
+    "    | (let a: U8, _) => a\n"
+    "    end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, ForVariablesBindInTheBody)
+{
+  const char* src = IN_METHOD(
+    "    var s: U8 = 0\n"
+    "    for (i, v) in D.pairs() do s = s + v end\n"
+    "    s");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, WithVariableBindsInTheBody)
+{
+  const char* src = IN_METHOD(
+    "    with d = D do d.dispose() end\n"
+    "    0");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, TupleOfDeclarationsWithNoAssignmentEndsThere)
+{
+  const char* src = IN_METHOD(
+    "    (var a: U8, var b: U8)\n"
+    "    a");
+
+  TEST_ERRORS_1(src, NO_DECL("a"));
+}
+
+TEST_F(SubExprScopeTest, ParenthesizedDeclarationWithNoValueEndsThere)
+{
+  const char* src = IN_METHOD(
+    "    (var a: U8)\n"
+    "    a");
+
+  TEST_ERRORS_1(src, NO_DECL("a"));
+}
+
+TEST_F(SubExprScopeTest, TupleDestructuringWithTypesBindsInTheEnclosingBlock)
+{
+  const char* src = IN_METHOD(
+    "    (var a: U8, var b: U8) = (1, 2)\n"
+    "    a + b");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, SubExpressionOnTheRightOfADestructuringIntoFields)
+{
+  const char* src =
+    "class T\n"
+    "  var a: U8\n"
+    "  var b: U8\n"
+    "  new create(t: (U8, U8)) =>\n"
+    "    (this.a, this.b) = ((let x: U8 = t._1; x), t._2)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, TuplePatternWithACaptureAndAValue)
+{
+  const char* src = IN_METHOD(
+    "    match (n, n)\n"
+    "    | (let a: U8, 3) => a\n"
+    "    | (let a: U8, n) => a\n"
+    "    else 0 end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, RightSideEndsBeforeTheLeftSideDeclaresTheName)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = (let x: U8 = 1; x)\n"
+    "    x");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, ExhaustiveMatchAsAMatchOperandDefinesAField)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "class T\n"
+    "  var a: U8\n"
+    "  new create(p: (P1 | P2)) =>\n"
+    "    match (let v: U8 = 0; match p | P1 => a = 1 | P2 => a = 2 end; v)\n"
+    "    | 0 => None\n"
+    "    else None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, ExhaustiveMatchAsAnArgumentDefinesAField)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive Q\n"
+    "  fun f(a: U8): U8 => a\n"
+    "class T\n"
+    "  var a: U8\n"
+    "  new create(p: (P1 | P2)) =>\n"
+    "    Q.f((let v: U8 = 0; match p | P1 => a = 1 | P2 => a = 2 end; v))";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SubExprScopeTest, LocalEndsWithArgumentInADefaultArgument)
+{
+  const char* src =
+    PRELUDE
+    "class T\n"
+    "  fun t(a: U8 = P.f((let x: U8 = 1; x), x)): U8 => a";
+
+  TEST_ERRORS_1(src, NO_DECL("x"));
+}
+
+TEST_F(SubExprScopeTest, LocalEndsWithArgumentInACaptureValue)
+{
+  const char* src = IN_METHOD(
+    "    let l = {()(v: U8 = P.f((let x: U8 = 1; x), x)): U8 => v}\n"
+    "    l()");
+
+  TEST_ERRORS_1(src, NO_DECL("x"));
+}
+
+TEST_F(SubExprScopeTest, LocalEndsWithArgumentInALiteralFieldInitialiser)
+{
+  const char* src = IN_METHOD(
+    "    let o = object\n"
+    "      let a: U8 = P.f((let x: U8 = 1; x), x)\n"
+    "    end\n"
+    "    o.a");
+
+  TEST_ERRORS_1(src, NO_DECL("x"));
+}
+
+TEST_F(SubExprScopeTest, SiblingSequencesInALiteralFieldInitialiserReuseAName)
+{
+  const char* src = IN_METHOD(
+    "    let o = object\n"
+    "      let a: U8 = (let x: U8 = 1; x) + (let x: U8 = 2; x)\n"
+    "    end\n"
+    "    o.a");
+
+  TEST_COMPILE(src);
+}
+
+
+// ponylang/ponyc#7033
+#define ARRAY_TEST(name, type, element) \
+  TEST_F(SubExprScopeTest, LocalEndsWithArrayElement##name) \
+  { \
+    const char* src = IN_METHOD( \
+      "    let a: " type " = [" element "]\n" \
+      "    x"); \
+    TEST_ERRORS_1(src, NO_DECL("x")); \
+  }
+
+ARRAY_TEST(RefParenthesized, "Array[U8] ref", "(let x: U8 = 1; x)")
+ARRAY_TEST(IsoParenthesized, "Array[U8] iso", "(let x: U8 = 1; x)")
+ARRAY_TEST(ValParenthesized, "Array[U8] val", "(let x: U8 = 1; x)")
+ARRAY_TEST(IsoArgument, "Array[U8] iso", "P.f(let x: U8 = 1; x)")
+ARRAY_TEST(IsoTupleElement, "Array[(U8, U8)] iso",
+  "(let x: U8 = 1; x, U8(2))")
+
+
+// ponylang/ponyc#7052
+#define FIELD_INIT_TEST(name, kind, rest, err) \
+  TEST_F(SubExprScopeTest, FieldInitialiser##name) \
+  { \
+    const char* src = \
+      kind " T\n" \
+      "  let y: U64 = (let x: U64 = 1; x)\n" \
+      rest; \
+    err; \
+  }
+
+FIELD_INIT_TEST(LocalEndsBeforeALaterInitialiser, "class",
+  "  let z: U64 = x\n"
+  "  new create() => None",
+  TEST_ERRORS_1(src, NO_DECL("x")))
+
+FIELD_INIT_TEST(LocalEndsBeforeTheConstructor, "class",
+  "  var z: U64 = 0\n"
+  "  new create() => z = x + 1",
+  TEST_ERRORS_1(src, NO_DECL("x")))
+
+FIELD_INIT_TEST(LocalEndsBeforeTheConstructorOfAnActor, "actor",
+  "  var z: U64 = 0\n"
+  "  new create() => z = x + 1",
+  TEST_ERRORS_1(src, NO_DECL("x")))
+
+FIELD_INIT_TEST(LocalEndsBeforeTheConstructorOfAStruct, "struct",
+  "  var z: U64 = 0\n"
+  "  new create() => z = x + 1",
+  TEST_ERRORS_1(src, NO_DECL("x")))
+
+FIELD_INIT_TEST(ConstructorParameterReusesTheName, "class",
+  "  new create(x: U64) => None",
+  TEST_COMPILE(src))
+
+FIELD_INIT_TEST(ConstructorLocalReusesTheName, "class",
+  "  new create() => let x: U64 = 2",
+  TEST_COMPILE(src))
+
+FIELD_INIT_TEST(EveryConstructorReusesTheName, "class",
+  "  new create(x: U64) => None\n"
+  "  new other() => let x: U64 = 2",
+  TEST_COMPILE(src))
+
+FIELD_INIT_TEST(LaterInitialiserReusesTheName, "class",
+  "  let z: U64 = (let x: U64 = 2; x)\n"
+  "  new create() => None",
+  TEST_COMPILE(src))
+
+FIELD_INIT_TEST(DefaultConstructor, "class",
+  "  let z: U64 = (let x: U64 = 2; x)",
+  TEST_COMPILE(src))
+
+FIELD_INIT_TEST(LocalCantReuseAFieldName, "class",
+  "  let x: U64 = 0\n"
+  "  new create() => None",
+  TEST_ERRORS_1(src, "can't reuse name 'x'"))
+
+TEST_F(SubExprScopeTest, FieldInitialiserReadsAnEarlierField)
+{
+  const char* src =
+    "class T\n"
+    "  let a: U64 = 1\n"
+    "  let b: U64 = (let x: U64 = a; x + a)\n"
+    "  new create() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, FieldInitialiserWithALocalDefinesAnotherField)
+{
+  const char* src =
+    "class T\n"
+    "  var a: U64\n"
+    "  let z: U64 = (let w: U64 = 1; a = w; w)\n"
+    "  new create() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest,
+  FieldInitialiserWithALocalDefinesAnotherFieldInAnExhaustiveMatch)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "class T\n"
+    "  var a: U64\n"
+    "  let p: (P1 | P2) = P1\n"
+    "  let b: U64 =\n"
+    "    (let q: U64 = 1; match p | P1 => a = q; 2 | P2 => a = 2; 3 end)\n"
+    "  new create() => None";
+
+  TEST_COMPILE(src);
+}
+
+#define FIELD_INIT_CLASH_TEST(name, local, rest) \
+  TEST_F(SubExprScopeTest, FieldInitialiserLocalCantReuse##name) \
+  { \
+    const char* src = \
+      "trait Tr\n" \
+      "  fun inherited(): U8 => 0\n" \
+      "class T is Tr\n" \
+      "  let y: U64 = (let " local ": U64 = 1; " local ")\n" \
+      rest; \
+    TEST_ERRORS_1(src, "can't reuse name '" local "'"); \
+  }
+
+FIELD_INIT_CLASH_TEST(TheNameOfAMethodAfterTheConstructor, "m",
+  "  new create() => None\n"
+  "  fun m() => None")
+
+FIELD_INIT_CLASH_TEST(TheNameOfAMethodBeforeTheConstructor, "m",
+  "  fun m() => None\n"
+  "  new create() => None")
+
+FIELD_INIT_CLASH_TEST(TheNameOfAnInheritedMethod, "inherited",
+  "  new create() => None")
+
+
+TEST_F(SubExprScopeTest, FieldInitialiserLocalCantReuseTheNameOfAConstructor)
+{
+  // Each constructor gets a copy of the initialiser, and each copy is an
+  // error.
+  const char* src =
+    "class T\n"
+    "  let y: U64 = (let other: U64 = 1; other)\n"
+    "  new create() => None\n"
+    "  new other() => None";
+
+  TEST_ERRORS_2(src, "can't reuse name 'other'", "can't reuse name 'other'");
+}
+
+TEST_F(SubExprScopeTest, FieldInitialiserLocalAndParameterDifferOnlyByCase)
+{
+  const char* src =
+    "class T\n"
+    "  let y: U64 = (let xX: U64 = 1; xX)\n"
+    "  new create(xx: U64) => None\n"
+    "  new other() => let xx: U64 = 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnusedDeclarationWithNoValueIsNeverAssigned)
+{
+  const char* src = IN_METHOD(
+    "    (var a: U8)\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "Local variable a is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest, ConsumeBeforeABreakInAnArgumentIsSeenAtTheLoopExit)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    while c do\n"
+    "      P.f((let x: U8 = P.k(consume a); if c then break end; x))\n"
+    "    end\n"
+    "    0");
+
+  // One error for the `break`, and one for the end of the loop body.
+  TEST_ERRORS_2(src, "identifier 'a' is consumed when the loop exits",
+    "identifier 'a' is consumed when the loop exits");
+}
+
+TEST_F(SubExprScopeTest, ConsumeBeforeABreakInAWhileConditionIsSeen)
+{
+  const char* src = IN_METHOD(
+    "    var a: K iso = K\n"
+    "    while\n"
+    "      (let x: U8 = P.k(consume a); if c then break end; a = K; x == 0)\n"
+    "    do None end\n"
+    "    0");
+
+  TEST_ERRORS_1(src, "identifier 'a' is consumed when the loop exits");
+}
+
+TEST_F(SubExprScopeTest, ConsumeBeforeAnErrorInAnArgumentIsSeenInTheElse)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    try\n"
+    "      P.f((let x: U8 = P.k(consume a); if c then error end; x))\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, ConsumeInANestedSubExpressionIsSeenAfterBoth)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    P.f((let x: U8 = 1; P.f((let y: U8 = P.k(consume a); y), x)))\n"
+    "    P.k(consume a)");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, FieldInitialiserBlockLocalAndParameterShareAName)
+{
+  const char* src =
+    "class T\n"
+    "  let y: U64 = if true then let x: U64 = 1; x else 2 end\n"
+    "  let z: U64 = U64(1) + (let x: U64 = 2; x)\n"
+    "  new create(x: U64) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, FieldInitialiserNestedLocalCantReuseAFieldName)
+{
+  const char* src =
+    "class T\n"
+    "  let x: U64 = 0\n"
+    "  let y: U64 = U64(1) + (let x: U64 = 2; x)\n"
+    "  new create() => None";
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+#define INFO_TEST(name, src, error, ...) \
+  TEST_F(SubExprScopeTest, name) \
+  { \
+    const char* errs[] = {error, NULL}; \
+    const char* frame1[] = {__VA_ARGS__ NULL}; \
+    const char** frames[] = {frame1, NULL}; \
+    DO(test_expected_error_frames(src, "verify", errs, frames)); \
+  }
+
+#define ONLY_IN(what) \
+  "'x' is declared here, and it is visible only in this " what,
+
+INFO_TEST(FieldInitialiserLocalCantDifferFromAMethodOnlyByCase,
+  "class T\n"
+  "  let y: U64 = (let mM: U64 = 1; mM)\n"
+  "  new create() => None\n"
+  "  fun mm() => None",
+  "can't reuse name 'mM'", "previous use of 'mm' differs only by case",)
+
+INFO_TEST(FieldInitialiserLocalCantDifferFromAFieldOnlyByCase,
+  "class T\n"
+  "  let xy: U64 = 0\n"
+  "  let y: U64 = (let xY: U64 = 2; xY)\n"
+  "  new create() => None",
+  "can't reuse name 'xY'", "previous use of 'xy' differs only by case",)
+
+INFO_TEST(ErrorPointsAtALiteralInitialiserWrittenAfterASubExpression,
+  IN_METHOD(
+    "    P.f(let x: U8 = 3; x)\n"
+    "    let o = object let a: U8 = (let x: U8 = 1; x) end\n"
+    "    x"),
+  NO_DECL("x"), ONLY_IN("field initialiser"))
+
+INFO_TEST(ErrorPointsAtALiteralInitialiserInsideASubExpression,
+  IN_METHOD(
+    "    P.f((let y: U8 = 1\n"
+    "      object let a: U8 = (let x: U8 = 1; x) end; y))\n"
+    "    x"),
+  NO_DECL("x"), ONLY_IN("field initialiser"))
+
+INFO_TEST(LiteralMethodErrorPointsAtASubExpressionOfItsOwnInitialiser,
+  IN_METHOD(
+    "    let o = object\n"
+    "      let a: U8 = P.f((let x: U8 = 1; x))\n"
+    "      fun m(): U8 => x\n"
+    "    end\n"
+    "    0"),
+  "cannot capture \"x\", variable not defined", ONLY_IN("sub-expression"))
+
+INFO_TEST(ErrorPointsAtASubExpressionInACaptureValue,
+  IN_METHOD(
+    "    let l = {()(v: U8 = P.f((let x: U8 = 1; x))): U8 => v}\n"
+    "    x"),
+  NO_DECL("x"), ONLY_IN("sub-expression"))
+
+INFO_TEST(ExplicitCaptureErrorPointsAtTheDeclarationInTheSubExpression,
+  IN_METHOD(
+    "    let y: U8 = (let x: U8 = 1; x)\n"
+    "    let l = {()(x): U8 => x}\n"
+    "    l()"),
+  "cannot capture \"x\", variable not defined", ONLY_IN("sub-expression"))
+
+INFO_TEST(ErrorPointsAtACaptureValueWrittenAfterASubExpression,
+  IN_METHOD(
+    "    P.f(let x: U8 = 3; x)\n"
+    "    let l = {()(v: U8 = (let x: U8 = 1; x)): U8 => v}\n"
+    "    x"),
+  NO_DECL("x"), ONLY_IN("capture value"))
+
+INFO_TEST(ErrorPointsAtTheDeclarationAtTheInnermostLevel,
+  IN_METHOD(
+    "    let o = object let a: U8 = (let x: U8 = 1; x) end\n"
+    "    if c then P.f(let x: U8 = 4; x); x else 0 end"),
+  NO_DECL("x"), ONLY_IN("sub-expression"))
+
+INFO_TEST(LiteralMethodErrorPointsAtItsOwnInitialiserBeforeEarlierCode,
+  IN_METHOD(
+    "    P.f(let x: U8 = 3; x)\n"
+    "    let o = object\n"
+    "      let a: U8 = (let x: U8 = 1; x)\n"
+    "      fun m(): U8 => x\n"
+    "    end\n"
+    "    0"),
+  "cannot capture \"x\", variable not defined", ONLY_IN("field initialiser"))
+
+INFO_TEST(ErrorPointsAtTheScopeAndNotAtAScopeNestedInIt,
+  "primitive P\n"
+  "  fun f(a: U64): U64 => a\n"
+  "class T\n"
+  "  let y: U64 = (P.f((let x: U64 = 1; x)); let x: U64 = 2; x)\n"
+  "  new create() => x",
+  NO_DECL("x"), ONLY_IN("field initialiser"))
+
+INFO_TEST(ErrorDoesNotPointAtADeclarationInAnEarlierBlock,
+  IN_METHOD(
+    "    if c then P.f((let x: U8 = 1; x)) else 0 end\n"
+    "    x"),
+  NO_DECL("x"))
+
+INFO_TEST(CaptureErrorDoesNotPointAtADefaultArgumentOfACalledMethod,
+  PRELUDE
+  "primitive Q\n"
+  "  fun q(a: U8 = (let x: U8 = 1; x)): U8 => a\n"
+  "class T\n"
+  "  fun t(): U8 =>\n"
+  "    Q.q()\n"
+  "    let l = {(): U8 => x}\n"
+  "    l()",
+  "cannot capture \"x\", variable not defined")
+
+INFO_TEST(ErrorDoesNotPointAtADeclarationInALiteralMethod,
+  IN_METHOD(
+    "    let o = object fun m(): U8 => (let x: U8 = 1; x) end\n"
+    "    x"),
+  NO_DECL("x"))
+
+INFO_TEST(ErrorDoesNotPointAtADeclarationInABareLambda,
+  IN_METHOD(
+    "    let l = @{(): U8 => (let x: U8 = 1; x)}\n"
+    "    x"),
+  NO_DECL("x"))
+
+INFO_TEST(NestedLambdaCaptureErrorHasNoDeclarationLine,
+  IN_METHOD(
+    "    let y: U8 = (let x: U8 = 1; x)\n"
+    "    let l = {(): U8 => {(): U8 => x}()}\n"
+    "    l()"),
+  "cannot capture \"x\", variable not defined")
+
+INFO_TEST(ErrorPointsAtTheLastOfTwoDeclarations,
+  IN_METHOD(
+    "    let o = object let a: U8 = (let x: U8 = 1; x) end\n"
+    "    P.f(let x: U8 = 3; x)\n"
+    "    x"),
+  NO_DECL("x"), ONLY_IN("sub-expression"))
+
+INFO_TEST(ErrorPointsAtADeclarationInALiteralFieldInitialiserArgument,
+  IN_METHOD(
+    "    let o = object let a: U8 = P.f((let x: U8 = 1; x)) end\n"
+    "    x"),
+  NO_DECL("x"), ONLY_IN("sub-expression"))
+
+INFO_TEST(CaptureErrorPointsAtTheDeclarationInTheSubExpression,
+  IN_METHOD(
+    "    let y: U8 = (let x: U8 = 1; x)\n"
+    "    let l = {(): U8 => x}\n"
+    "    l()"),
+  "cannot capture \"x\", variable not defined", ONLY_IN("sub-expression"))
+
+INFO_TEST(ErrorDoesNotPointAtADeclarationInALambda,
+  IN_METHOD(
+    "    let l = {(): U8 => (let x: U8 = 1; x)}\n"
+    "    x"),
+  NO_DECL("x"))
+
+INFO_TEST(ErrorDoesNotPointAtADeclarationInAnotherMethod,
+  PRELUDE
+  "class T\n"
+  "  fun a(): U8 => (let x: U8 = 1; x)\n"
+  "  fun b(): U8 => x",
+  NO_DECL("x"))
+
+TEST_F(SubExprScopeTest, ParenthesizedDeclarationOnTheLeftOfAnAssignmentBinds)
+{
+  const char* src = IN_METHOD(
+    "    (let a: U8) = 1\n"
+    "    ((let b: U8, let d: U8)) = (2, 3)\n"
+    "    a + b + d");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, ErrorPointsAtTheDeclarationInTheSubExpression)
+{
+  const char* src = IN_METHOD(
+    "    if (let x: U8 = 1; c) then x else 2 end");
+
+  const char* errs[] = {"can't find declaration of 'x'", NULL};
+  const char* frame1[] = {
+    "'x' is declared here, and it is visible only in this sub-expression",
+    NULL};
+  const char** frames[] = {frame1, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+TEST_F(SubExprScopeTest, ErrorPointsAtTheDeclarationInTheFieldInitialiser)
+{
+  const char* src =
+    "class T\n"
+    "  let y: U64 = (let x: U64 = 1; x)\n"
+    "  new create() => x";
+
+  const char* errs[] = {"can't find declaration of 'x'", NULL};
+  const char* frame1[] = {
+    "'x' is declared here, and it is visible only in this field initialiser",
+    NULL};
+  const char** frames[] = {frame1, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+TEST_F(SubExprScopeTest, ArrayLiteralInEachKindOfSubExpression)
+{
+  // When the compiler lowers an array literal, it declares a local in the
+  // sub-expression that holds the literal, after the scope pass ran for the
+  // method. The program must still reach IR.
+  const char* src =
+    "primitive Q\n"
+    "  fun f(a: Array[U8], b: Array[U8] = []): Bool => true\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Q.f([1; 2] where b = [3])\n"
+    "    let t = ([as U8: 1], [as U8: 2; 3])\n"
+    "    if Q.f([1]) then None end\n"
+    "    while not Q.f([1]) do None end\n"
+    "    match Q.f([1])\n"
+    "    | let m: Bool if Q.f([1]) => None\n"
+    "    end\n"
+    "    let p = (let x: Bool = true; Q.f([1]) and x)";
+
+  DO(test_compile(src, "ir"));
+}
