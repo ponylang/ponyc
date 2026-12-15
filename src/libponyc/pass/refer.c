@@ -4715,38 +4715,6 @@ static void add_lambda_method_name_to_frame(pass_opt_t* opt, symtab_t* names,
   symtab_set_status(names, fn_name, SYM_DEFINED);
 }
 
-static void add_object_method_names_to_frame(symtab_t* names, ast_t* members)
-{
-  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-  {
-    switch(ast_id(m))
-    {
-      case TK_FUN:
-      case TK_BE:
-      case TK_NEW:
-      {
-        const char* mname = ast_name(ast_childidx(m, 1));
-        if(!is_name_dontcare(mname))
-          symtab_set_status(names, mname, SYM_DEFINED);
-        break;
-      }
-
-      case TK_METHODGROUP:
-      {
-        for(ast_t* gm = ast_child(m); gm != NULL; gm = ast_sibling(gm))
-        {
-          const char* mname = ast_name(ast_childidx(gm, 1));
-          if(!is_name_dontcare(mname))
-            symtab_set_status(names, mname, SYM_DEFINED);
-        }
-        break;
-      }
-
-      default: {}
-    }
-  }
-}
-
 // Scan an AST subtree for references to undefined fields.
 // The 'lambda' parameter is the lambda AST, used for scope lookups. Names in
 // `shadowed` belong to the lambda's captures/method/params/locals or a nested
@@ -4808,7 +4776,8 @@ static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
 
       if(ok)
       {
-        add_object_method_names_to_frame(obj_members, members);
+        literal_add_method_names(obj_members, members);
+        literal_add_provided_method_names(obj_members, ast_childidx(ast, 1));
 
         for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
         {

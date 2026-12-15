@@ -66,6 +66,15 @@ void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast);
  */
 bool drain_deferred_classes(pass_opt_t* opt, ast_t* ast);
 
+/** Add the name of each method in `members` to `names`. */
+void literal_add_method_names(symtab_t* names, ast_t* members);
+
+/** Add to `names` the name of each method an object literal inherits from the
+ * traits and interfaces its `provides` list names. It works before the
+ * literal's types are resolved, and skips a name it can't resolve.
+ */
+void literal_add_provided_method_names(symtab_t* names, ast_t* provides);
+
 PONY_EXTERN_C_END
 
 #endif

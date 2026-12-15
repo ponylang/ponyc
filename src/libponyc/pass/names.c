@@ -180,7 +180,9 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def)
   return true;
 }
 
-static ast_t* get_module_scope(pass_opt_t* opt, ast_t* scope, ast_t* ast)
+// The scope a nominal type's name is looked up in, or NULL when it names a
+// package that isn't visible.
+static ast_t* find_module_scope(ast_t* scope, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_NOMINAL);
   ast_t* mod_id = ast_child(ast);
@@ -196,16 +198,27 @@ static ast_t* get_module_scope(pass_opt_t* opt, ast_t* scope, ast_t* ast)
       scope = ast_get(scope, name, NULL);
 
     if((scope == NULL) || (ast_id(scope) != TK_MODULE))
-    {
-      ast_error(opt->check.errors, mod_id, "can't find module '%s'", name);
       return NULL;
-    }
   }
 
   return scope;
 }
 
-ast_t* names_def(pass_opt_t* opt, ast_t* ast)
+static ast_t* get_module_scope(pass_opt_t* opt, ast_t* scope, ast_t* ast)
+{
+  ast_t* r_scope = find_module_scope(scope, ast);
+
+  if(r_scope == NULL)
+  {
+    ast_t* mod_id = ast_child(ast);
+    ast_error(opt->check.errors, mod_id, "can't find module '%s'",
+      ast_name(mod_id));
+  }
+
+  return r_scope;
+}
+
+ast_t* names_def(ast_t* ast)
 {
   ast_t* def = (ast_t*)ast_data(ast);
 
@@ -213,7 +226,10 @@ ast_t* names_def(pass_opt_t* opt, ast_t* ast)
     return def;
 
   AST_GET_CHILDREN(ast, mod_id, type_id, typeparams, cap, eph);
-  ast_t* scope = get_module_scope(opt, ast, ast);
+  ast_t* scope = find_module_scope(ast, ast);
+
+  if(scope == NULL)
+    return NULL;
 
   return ast_get(scope, ast_name(type_id), NULL);
 }

@@ -7,7 +7,11 @@
 
 PONY_EXTERN_C_BEGIN
 
-ast_t* names_def(pass_opt_t* opt, ast_t* ast);
+/** The definition a nominal type names, whether or not the names pass has
+ * resolved it. Reports no error, and returns NULL when no visible definition
+ * has that name.
+ */
+ast_t* names_def(ast_t* ast);
 
 bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr);
 
