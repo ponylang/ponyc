@@ -1978,10 +1978,12 @@ static void drop_self_typearg(ast_t* ast, ast_t* def, size_t index)
   drop_self_typearg(ast_type(ast), def, index);
 }
 
-// Keep only the collected type parameters the anonymous type's text mentions,
-// with any parameter their constraints mention, and drop the matching type
-// arguments of the call that makes it.
-static void drop_unused_typeparams(ast_t* def, ast_t* t_params, ast_t* call)
+// Keep only the collected type parameters the anonymous type's text mentions
+// or a type parameter declared in it shadows, with any parameter their
+// constraints mention, and drop the matching type arguments of the call that
+// makes it.
+static void drop_unused_typeparams(pass_opt_t* opt, ast_t* literal,
+  ast_t* def, ast_t* t_params, ast_t* call)
 {
   size_t count = ast_childcount(t_params);
   bool* used = (bool*)ponyint_pool_alloc_size(count * sizeof(bool));
@@ -1989,6 +1991,27 @@ static void drop_unused_typeparams(ast_t* def, ast_t* t_params, ast_t* call)
 
   mark_used_typeparams(ast_childidx(def, 3), t_params, used, def);
   mark_used_typeparams(ast_childidx(def, 4), t_params, used, def);
+
+  // The scope pass checks a nested literal's text only inside this anonymous
+  // type. Keep each collected type parameter that a type parameter declared
+  // in the members shadows, so the scope pass can report the shadowing. Every
+  // constructor's body holds the field initialisers, and an initialiser can't
+  // see the constructor's type parameters, so in a body those aren't kept.
+  size_t k = 0;
+
+  for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p), k++)
+  {
+    ast_t* orig = (ast_t*)ast_data(p);
+    ast_t* method = (orig != NULL) ? ast_parent(ast_parent(orig)) : NULL;
+    bool in_constructor_body = (method != NULL) &&
+      (ast_id(method) == TK_NEW) &&
+      ast_is_within(literal, ast_childidx(method, 7));
+
+    if(!used[k] && !in_constructor_body &&
+      declares_typeparam_named(ast_childidx(def, 4), ast_name(ast_child(p)),
+        opt))
+      used[k] = true;
+  }
 
   bool changed = true;
   while(changed)
@@ -2797,8 +2820,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p))
       remap_literal_typeparams(ast_childidx(p, 1), def, t_params);
 
-    // A literal takes only the type parameters it mentions.
-    drop_unused_typeparams(def, t_params, call);
+    // A literal takes only the type parameters it mentions, and those a type
+    // parameter declared in it shadows.
+    drop_unused_typeparams(opt, ast, def, t_params, call);
   }
 
   if(ast_id(t_params) == TK_TYPEPARAMS)

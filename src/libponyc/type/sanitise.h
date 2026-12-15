@@ -30,7 +30,8 @@ void own_collected_typeparams(ast_t* params);
  *
  * To fix this we automatically add type parameters to the anonymous type
  * corresponding to all type parameters in scope at the object literal
- * definition. The literal's class later drops the ones it doesn't mention.
+ * definition. The literal's class later drops the ones it doesn't mention
+ * and that no type parameter declared in it shadows.
  *
  * In this process we produce both the type parameters to add to the anonymous
  * type and the type arguments to use on the create() call. The parameters are
@@ -41,6 +42,12 @@ void own_collected_typeparams(ast_t* params);
  * called on them.
  */
 void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_opt_t* opt);
+
+/** Whether `ast` or any node inside it declares a type parameter whose name
+ * is `name` or differs from it only by case. The narrowed type parameters an
+ * iftype keeps don't count. Returns false if `ast` is NULL.
+ */
+bool declares_typeparam_named(ast_t* ast, const char* name, pass_opt_t* opt);
 
 /** Produce a copy of the given type that is safe to use in an internally
 * created AST that will be run through passes again: the copy is recorded as
