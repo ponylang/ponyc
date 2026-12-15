@@ -1318,22 +1318,68 @@ TEST_F(TypeParamsTest, LambdaTypeInMethodDefaultShadowsEntityTypeParam)
     "previous use of 'A'");
 }
 
-TEST_F(TypeParamsTest, LambdaTypeInDefaultReusesDefaultedOrLaterTypeParam)
+TEST_F(TypeParamsTest, LambdaTypeInDefaultShadowsDefaultedTypeParam)
 {
-  // A default may refer to the type parameters before it; these reuse the
-  // defaulted or a later parameter's name.
-  const char* srcs[] = {
-    "class C[A = {[A](): None}]",
-    "class C[A = {[B](): None}, B]",
-    "class C\n"
-    "  fun f[A = {[B](): None}, B]() => None"
-  };
+  // Every type parameter in a list counts as an enclosing type parameter
+  // for each default in that list.
+  const char* src =
+    "class C[Foo = {[FOO](FOO): FOO}]";
 
-  for(const char* src : srcs)
-  {
-    SCOPED_TRACE(src);
-    TEST_COMPILE(src);
-  }
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInDefaultShadowsLaterTypeParamDifferingByCase)
+{
+  const char* src =
+    "class C[A = {[FOO](FOO): FOO}, Foo = U8]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInDefaultShadowsLaterTypeParamSameName)
+{
+  const char* src =
+    "class C[A = {[B](): None}, B]";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'B'",
+    "previous use of 'B'");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInMethodDefaultShadowsLaterTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[A = {[FOO](FOO): FOO}, Foo]() => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInMethodDefaultShadowsDefaultedTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[Foo = {[FOO](FOO): FOO}]() => None";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'FOO'",
+    "previous use of 'FOO' differs only by case");
+}
+
+TEST_F(TypeParamsTest, LambdaTypeInTypeAliasDefaultShadowsLaterTypeParam)
+{
+  const char* src =
+    "type T[A = {[B](): None}, B] is A";
+
+  TEST_ERROR_WITH_NOTE(src,
+    "can't reuse name 'B'",
+    "previous use of 'B'");
 }
 
 TEST_F(TypeParamsTest, LambdaTypeInLambdaTypeResultShadowsEnclosing)

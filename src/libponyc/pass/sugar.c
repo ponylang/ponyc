@@ -1205,20 +1205,6 @@ static void filter_list(ast_t* list, bool* drop, size_t count)
     ast_setid(list, TK_NONE);
 }
 
-// The type parameter whose default contains `ast`, or NULL.
-static ast_t* enclosing_default_typeparam(ast_t* ast)
-{
-  for(ast_t* p = ast; ast_parent(p) != NULL; p = ast_parent(p))
-  {
-    ast_t* parent = ast_parent(p);
-
-    if((ast_id(parent) == TK_TYPEPARAM) && (ast_childidx(parent, 2) == p))
-      return parent;
-  }
-
-  return NULL;
-}
-
 static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 {
   pony_assert(astp != NULL);
@@ -1343,25 +1329,12 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
     // Every constructor's body holds the field initialisers, and an
     // initialiser can't see the constructor's type parameters, so in a
-    // constructor's body those aren't checked for shadowing. A type
-    // parameter's default may refer to the type parameters before it, so
-    // only those are checked there.
+    // constructor's body those aren't checked for shadowing.
     size_t shadow_end = drop_count;
 
     if((method != NULL) && (ast_id(method) == TK_NEW) &&
       ast_is_within(ast, ast_childidx(method, 7)))
       shadow_end = entity_tp_count;
-
-    ast_t* defaulted = enclosing_default_typeparam(ast);
-
-    for(size_t i = 0; i < shadow_end; i++)
-    {
-      if(all_params[i] == defaulted)
-      {
-        shadow_end = i;
-        break;
-      }
-    }
 
     for(size_t i = 0; i < drop_count; i++)
     {
