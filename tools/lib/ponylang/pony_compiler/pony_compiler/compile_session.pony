@@ -14,13 +14,18 @@ class CompileSession
   (freed in `Program._final()`). The session holds a reference to the
   `Program val` to prevent it from being GC'd while the session exists.
 
-  Callers must call `dispose()` when done to free the compilation state. After
+  Call `dispose()` to free the compilation state as soon as the session is no
+  longer needed. A session that is never disposed frees its compilation state
+  when the session is garbage collected. The compilation state is memory the
+  garbage collector doesn't track. Its size doesn't make a collection run
+  sooner, so the session can be collected long after its last use. After
   `dispose()`, `errors()` returns a single error that says the session was
   disposed, `continue_to()` returns `false`, and `is_sendable()` and
   `is_subtype()` return `false`.
   """
   var _pass_opt: Pointer[_PassOpt] tag
   var _program: (Program val | None)
+  // Not null exactly when _program is a Program.
   let _raw: Pointer[_AST] val
   var _disposed: Bool
 
@@ -127,19 +132,31 @@ class CompileSession
 
   fun ref dispose() =>
     """
-    Free the session's compilation state. Must be called when the session is
-    no longer needed. Safe to call multiple times.
+    Free the session's compilation state now. Safe to call multiple times.
     """
     if not _disposed then
       _disposed = true
-      @module_done(_pass_opt)
-      @codegen_pass_cleanup(_pass_opt)
-      // A Program frees the string table in its _final, so take the table only
-      // when a Program exists. Take it here, not at creation, because
-      // continue_to still uses it. Without a Program, pass_opt_free frees it.
-      match _program
-      | let _: Program val => @pass_opt_take_strtab(_pass_opt)
-      end
-      @pass_opt_free(_pass_opt)
+      _CompilationState.free(_pass_opt, not _raw.is_null())
       _pass_opt = Pointer[_PassOpt]
     end
+
+  fun _final() =>
+    if not _disposed then
+      _CompilationState.free(_pass_opt, not _raw.is_null())
+    end
+
+primitive _CompilationState
+  fun free(pass_opt: Pointer[_PassOpt] tag, has_program: Bool) =>
+    """
+    Free the compilation state that `pass_opt` points to. When `has_program`
+    is true, a `Program` owns the string table, and `free` leaves the table for
+    that `Program` to free. Otherwise `free` frees the table too.
+    """
+    @module_done(pass_opt)
+    @codegen_pass_cleanup(pass_opt)
+    // Take the table here, not when the session is created:
+    // CompileSession.continue_to still uses it.
+    if has_program then
+      @pass_opt_take_strtab(pass_opt)
+    end
+    @pass_opt_free(pass_opt)
