@@ -38,6 +38,11 @@
 #endif
 
 #include <llvm-c/Linker.h>
+#include "llvm_config_begin.h"
+#include <llvm/Bitcode/BitcodeReader.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/TargetParser/Triple.h>
+#include "llvm_config_end.h"
 #include <vector>
 #include <string>
 #include <errno.h>
@@ -51,7 +56,6 @@
 #  include <spawn.h>
 #  include <clang/Basic/DarwinSDKInfo.h>
 #  include <llvm/Support/VirtualFileSystem.h>
-#  include <llvm/TargetParser/Triple.h>
 #endif
 
 #if defined(PONY_SANITIZER)
@@ -329,12 +333,6 @@ static bool has_line_break(const char* s)
 }
 
 #ifdef PLATFORM_IS_POSIX_BASED
-// is_cross_compiling and system_triple are shared with gencshim and live in
-// genopt (declared in genopt.h); both take pass_opt_t.
-// target_libc_is_musl (defined below, declared in genexe.h) is likewise shared
-// with gencshim: the interpreter choice and the shim header ordering both call
-// it so they can never disagree about the target libc.
-
 static const char* elf_emulation(compile_t* c)
 {
   llvm::Triple triple(c->opt->triple);
@@ -465,47 +463,48 @@ static uint16_t expected_elf_machine(char* target_triple)
   }
 }
 
-static bool elf_matches_target(const char* path, uint16_t target_machine)
+// The e_machine of the ELF object at path, or -1 when path isn't a readable
+// ELF object.
+static int elf_machine(const char* path)
 {
-  // Read the ELF header and check e_machine matches the target.
-  // If we can't determine the architecture, accept the file.
-  if(target_machine == 0)
-    return true;
-
   FILE* f = fopen(path, "rb");
   if(f == NULL)
-    return false;
+    return -1;
 
   unsigned char hdr[20];
   if(fread(hdr, 1, 20, f) < 20)
   {
     fclose(f);
-    return false;
+    return -1;
   }
   fclose(f);
 
   // Verify ELF magic.
   if(hdr[0] != 0x7f || hdr[1] != 'E' || hdr[2] != 'L' || hdr[3] != 'F')
-    return false;
+    return -1;
 
   // e_machine is at offset 18, 2 bytes, in the ELF header's native
   // byte order. hdr[5] == 1 means little-endian, 2 means big-endian.
-  uint16_t machine;
   if(hdr[5] == 1)
-    machine = (uint16_t)hdr[18] | ((uint16_t)hdr[19] << 8);
-  else
-    machine = ((uint16_t)hdr[18] << 8) | (uint16_t)hdr[19];
+    return (int)hdr[18] | ((int)hdr[19] << 8);
 
-  return machine == target_machine;
+  return ((int)hdr[18] << 8) | (int)hdr[19];
+}
+
+static bool elf_matches_target(const char* path, uint16_t target_machine)
+{
+  // If we can't determine the architecture, accept the file.
+  if(target_machine == 0)
+    return true;
+
+  return elf_machine(path) == (int)target_machine;
 }
 
 // The standard sysroot library directories, in search order, where a target's
-// libc startup objects and shared libraries live. Shared by find_libc_crt_dir
-// (which looks for crt1.o/crt0.o) and target_libc_is_musl (which looks for
-// libc.so.6) so both search the same set -- including non-usr-merged layouts
-// where /lib/<triple> and /usr/lib/<triple> are distinct directories. The lib64
-// entries cover Fedora/RHEL and other distros that place 64-bit objects in
-// /usr/lib64 rather than /usr/lib/<triple> or /usr/lib.
+// libc startup objects and shared libraries live, including non-usr-merged
+// layouts where /lib/<triple> and /usr/lib/<triple> are distinct directories.
+// The lib64 entries cover Fedora/RHEL and other distros that place 64-bit
+// objects in /usr/lib64 rather than /usr/lib/<triple> or /usr/lib.
 static void libc_lib_dirs(const char* sysroot, const char* sys_triple,
   strtable_t* strtab, const char* candidates[6])
 {
@@ -577,33 +576,73 @@ static const char* find_libc_crt_dir(const char* sysroot,
   return NULL;
 }
 
-bool target_libc_is_musl(pass_opt_t* opt)
+// True if path is glibc's libc.so.6. Alpine's gcompat installs a libc.so.6
+// that links to libgcompat.so.0, a glibc shim over musl, and older Alpine
+// releases link it to musl's loader, so the name alone doesn't say the C
+// library is glibc.
+static bool is_glibc_libc_so(const char* path)
 {
-  // Musl is a Linux-only libc. On the BSDs, macOS, and Windows the target is
-  // never musl -- and their libc has no libc.so.6, so the glibc fingerprint
-  // below must not run there or it would misread every non-glibc libc as musl.
-  if(!target_is_linux(opt->triple))
+  if(!file_exists(path))
     return false;
 
-  llvm::Triple triple(opt->triple);
-
-  // An explicit --triple is the user's declaration of the target libc. Honor
-  // it exactly; a host probe must never override what the user asked for.
-  if(opt->user_triple)
-    return triple.isMusl();
-
-  // A default triple can occasionally name musl correctly; trust that. When it
-  // claims gnu we cannot -- the vendored LLVM reports "gnu" even on musl hosts
-  // -- so identify the libc we will actually link instead of trusting it.
-  if(triple.isMusl())
+  // file_exists follows links, so a dangling link never gets here. When
+  // realpath fails for another reason, treat the file as glibc's.
+  char resolved[PATH_MAX];
+  if(realpath(path, resolved) == NULL)
     return true;
 
-  // Fingerprint the libc we are about to link. glibc always ships libc.so.6 in
-  // one of the standard lib directories; musl never does (its libc is the
-  // dynamic loader itself). Probe the same directories find_libc_crt_dir
-  // searches -- not just the one holding the crt objects -- so a non-usr-merged
-  // layout that splits libc.so.6 (/lib/<triple>) from crt1.o (/usr/lib/<triple>)
-  // still reads as glibc. Found anywhere -> glibc; absent everywhere -> musl.
+  const char* name = strrchr(resolved, '/');
+  name = (name != NULL) ? name + 1 : resolved;
+
+  static const char gcompat[] = "libgcompat";
+  return (strncmp(name, gcompat, sizeof(gcompat) - 1) != 0) &&
+    (strstr(name, "musl") == NULL);
+}
+
+typedef enum libc_found_t
+{
+  LIBC_NONE_FOUND,
+  LIBC_GLIBC_FOUND,
+  LIBC_MUSL_FOUND
+} libc_found_t;
+
+// The C library that dirs hold. A glibc libc.so.6 in any of them makes the
+// result glibc, whatever musl loader they hold. musl_loader is the file name
+// of musl's loader for the target, or NULL when ponyc knows none.
+static libc_found_t libc_in_dirs(const char* const* dirs, size_t count,
+  const char* musl_loader)
+{
+  char buf[PATH_MAX];
+
+  for(size_t i = 0; i < count; i++)
+  {
+    snprintf(buf, sizeof(buf), "%s/libc.so.6", dirs[i]);
+    if(is_glibc_libc_so(buf))
+      return LIBC_GLIBC_FOUND;
+  }
+
+  if(musl_loader == NULL)
+    return LIBC_NONE_FOUND;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    snprintf(buf, sizeof(buf), "%s/%s", dirs[i], musl_loader);
+    if(file_exists(buf))
+      return LIBC_MUSL_FOUND;
+  }
+
+  return LIBC_NONE_FOUND;
+}
+
+// True if the C library a default-triple build links is musl. A host can have
+// both C libraries: a distribution's musl package installs musl's loader next
+// to glibc. The result is glibc then, and also when neither is found, as
+// LLVM's default triple names glibc.
+static bool linked_libc_is_musl(pass_opt_t* opt)
+{
+  // Probe every standard library directory, not just the one holding the crt
+  // objects, so a layout that keeps libc.so.6 in /lib/<triple> and crt1.o in
+  // /usr/lib/<triple> reads as glibc.
   const char* sys_triple = system_triple(opt);
   const char* sysroot =
     (opt->sysroot != NULL && opt->sysroot[0] != '\0') ? opt->sysroot : "";
@@ -611,46 +650,591 @@ bool target_libc_is_musl(pass_opt_t* opt)
   const char* candidates[6];
   libc_lib_dirs(sysroot, sys_triple, opt->strtab, candidates);
 
-  char buf[PATH_MAX];
-  for(size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++)
+  const char* loader = target_dynamic_linker(opt, true);
+  const char* musl_loader = NULL;
+  if(loader != NULL)
   {
-    snprintf(buf, sizeof(buf), "%s/libc.so.6", candidates[i]);
-    if(file_exists(buf))
-      return false;
+    musl_loader = strrchr(loader, '/');
+    musl_loader = (musl_loader != NULL) ? musl_loader + 1 : loader;
   }
 
-  // Nix fallback: on NixOS, libc.so.6 is absent from FHS paths but
-  // present under /nix/store. This branch runs only when no --triple was
-  // given, so the build is native and nixenv_probe needs no target check.
+  libc_found_t found = libc_in_dirs(candidates,
+    sizeof(candidates) / sizeof(candidates[0]), musl_loader);
+
+  // On NixOS the C library is under /nix/store, not in the standard
+  // directories. This runs only when no --triple was given, so the build is
+  // native and nixenv_probe needs no target check. The Nix environment
+  // describes the build machine, so it doesn't override a C library found in
+  // a --sysroot.
+  bool sysroot_decides = (sysroot[0] != '\0') && (found != LIBC_NONE_FOUND);
   nixenv_t nix;
-  if(nixenv_probe(&nix, opt->strtab))
+  if((found != LIBC_GLIBC_FOUND) && !sysroot_decides &&
+    nixenv_probe(&nix, opt->strtab))
   {
-    for(size_t i = 0; i < nix.lib_dir_count; i++)
-    {
-      snprintf(buf, sizeof(buf), "%s/libc.so.6", nix.lib_dirs[i]);
-      if(file_exists(buf))
-        return false;
-    }
+    libc_found_t nix_found = libc_in_dirs(nix.lib_dirs, nix.lib_dir_count,
+      musl_loader);
+
+    if(nix_found != LIBC_NONE_FOUND)
+      found = nix_found;
   }
 
-  return true;
+  return found == LIBC_MUSL_FOUND;
 }
 
-static const char* find_ponyc_crt_dir(ast_t* program, compile_t* c)
+// True if dir is one of the directories that hold ponyc's own runtime.
+// Directories are compared by identity, so "." or a symlinked spelling of the
+// compiler's directory still counts.
+static bool is_own_runtime_dir(pass_opt_t* opt, const char* dir)
 {
-  uint16_t target_machine = expected_elf_machine(c->opt->triple);
-  size_t count = program_lib_path_count(program);
-  char buf[PATH_MAX];
+  struct stat d;
 
-  for(size_t i = 0; i < count; i++)
+  if(stat(dir, &d) != 0)
+    return false;
+
+  for(strlist_t* p = opt->own_runtime_paths; p != NULL; p = strlist_next(p))
   {
-    const char* path = program_lib_path_at(program, i);
-    snprintf(buf, sizeof(buf), "%s/crtbeginS.o", path);
-    if(file_exists(buf) && elf_matches_target(buf, target_machine))
-      return path;
+    struct stat o;
+
+    if((stat(strlist_data(p), &o) == 0) && (o.st_dev == d.st_dev) &&
+      (o.st_ino == d.st_ino))
+      return true;
+  }
+
+  return false;
+}
+
+// The triple the libponyrt.bc in dir is built for, or NULL when dir has none
+// or it isn't readable bitcode.
+static const char* bitcode_triple(pass_opt_t* opt, const char* dir)
+{
+  char path[PATH_MAX];
+  snprintf(path, sizeof(path), "%s/libponyrt.bc", dir);
+
+  llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> buf =
+    llvm::MemoryBuffer::getFile(path);
+
+  if(!buf)
+    return NULL;
+
+  llvm::Expected<std::string> triple =
+    llvm::getBitcodeTargetTriple((*buf)->getMemBufferRef());
+
+  if(!triple)
+  {
+    llvm::consumeError(triple.takeError());
+    return NULL;
+  }
+
+  return stringtab(opt->strtab, triple->c_str());
+}
+
+typedef enum runtime_dir_kind_t
+{
+  // Nothing records what the runtime in the directory is built for.
+  RUNTIME_DIR_UNKNOWN,
+  RUNTIME_DIR_SERVES,
+  RUNTIME_DIR_OTHER_TARGET
+} runtime_dir_kind_t;
+
+typedef struct runtime_dir_t
+{
+  runtime_dir_kind_t kind;
+  runtime_match_t match;
+  const char* triple;
+} runtime_dir_t;
+
+// What ponyc knows about the static runtime in a directory: in one of ponyc's
+// own directories, the triple the build recorded for ponyc's own runtime;
+// elsewhere, or when the build recorded none, the triple of the directory's
+// libponyrt.bc. Without either, nothing records the runtime's target.
+static runtime_dir_t check_runtime_dir(pass_opt_t* opt, const char* dir,
+  bool target_is_musl)
+{
+  runtime_dir_t r = {RUNTIME_DIR_UNKNOWN, RUNTIME_MATCH, NULL};
+  const char* triple = is_own_runtime_dir(opt, dir)
+    ? ponyc_own_runtime_triple() : NULL;
+
+  if(triple == NULL)
+    triple = bitcode_triple(opt, dir);
+
+  if(triple == NULL)
+    return r;
+
+  r.triple = triple;
+  r.match = target_runtime_match(triple, opt->triple, opt->cpu, target_is_musl);
+  r.kind = (r.match == RUNTIME_MATCH)
+    ? RUNTIME_DIR_SERVES : RUNTIME_DIR_OTHER_TARGET;
+  return r;
+}
+
+// A directory ponyc doesn't take the runtime or crt objects from: the triple
+// its runtime is built for, or NULL when it records none, and the reason.
+typedef struct refused_dir_t
+{
+  const char* dir;
+  const char* triple;
+  const char* reason;
+} refused_dir_t;
+
+// The ELF link never has a macOS target, so a mismatch here is another
+// architecture or OS.
+static const char* other_target_reason(runtime_match_t match)
+{
+  const char* reason = runtime_match_reason(match);
+  return (reason != NULL) ? reason : "another architecture or OS";
+}
+
+static void add_refused(std::vector<refused_dir_t>* refused, const char* dir,
+  const char* triple, const char* reason)
+{
+  for(const refused_dir_t& r : *refused)
+  {
+    if(strcmp(r.dir, dir) == 0)
+      return;
+  }
+
+  refused->push_back({dir, triple, reason});
+}
+
+// The crtbegin object ponyc links for this link mode.
+static const char* crt_object_name(pass_opt_t* opt)
+{
+  return opt->staticbin ? "crtbeginT.o" : "crtbeginS.o";
+}
+
+// True if dir holds the link mode's crt object for the target's ELF machine.
+static bool has_target_crt(pass_opt_t* opt, const char* dir)
+{
+  char buf[PATH_MAX];
+  snprintf(buf, sizeof(buf), "%s/%s", dir, crt_object_name(opt));
+  return file_exists(buf) &&
+    elf_matches_target(buf, expected_elf_machine(opt->triple));
+}
+
+// True if dir holds the link mode's crt object as an ELF object for another
+// ELF machine.
+static bool has_other_crt(pass_opt_t* opt, const char* dir)
+{
+  char buf[PATH_MAX];
+  snprintf(buf, sizeof(buf), "%s/%s", dir, crt_object_name(opt));
+  int machine = elf_machine(buf);
+  int target = expected_elf_machine(opt->triple);
+  return (machine >= 0) && (target != 0) && (machine != target);
+}
+
+// The first program lib path that may supply crt objects for the target, or
+// NULL: one whose runtime serves the target or records no target, or one
+// built for another C library only. compiler-rt's crtbegin and crtend
+// reference only weak symbols (__cxa_finalize and the frame registration
+// functions), so they don't depend on the C library. Each directory refused
+// for another ABI, OS or architecture, or a newer ARM architecture version,
+// is added to refused.
+static const char* find_crt_dir(compile_t* c, bool target_is_musl,
+  std::vector<refused_dir_t>* refused)
+{
+  pass_opt_t* opt = c->opt;
+
+  for(size_t i = 0; i < c->lib_path_count; i++)
+  {
+    const char* dir = c->lib_paths[i];
+
+    if(!has_target_crt(opt, dir))
+      continue;
+
+    runtime_dir_t r = check_runtime_dir(opt, dir, target_is_musl);
+
+    if(r.kind != RUNTIME_DIR_OTHER_TARGET)
+      return dir;
+
+    // target_runtime_match returns only the first difference. Compare again
+    // as if the target used this directory's C library, so a directory is
+    // refused only for a difference other than the C library.
+    runtime_match_t match = r.match;
+
+    if(match == RUNTIME_OTHER_LIBC)
+    {
+      match = target_runtime_match(r.triple, opt->triple, opt->cpu,
+        !target_is_musl);
+
+      if(match == RUNTIME_MATCH)
+        return dir;
+    }
+
+    add_refused(refused, dir, r.triple, other_target_reason(match));
   }
 
   return NULL;
+}
+
+// The BSDs ship one PIC-enabled libponyrt.a.
+static bool runtime_archive_is_pic(pass_opt_t* opt, bool bsd)
+{
+  return !bsd && !opt->staticbin && opt->pic;
+}
+
+static const char* runtime_archive_name(pass_opt_t* opt, bool bsd)
+{
+  return runtime_archive_is_pic(opt, bsd) ? "libponyrt-pic.a" : "libponyrt.a";
+}
+
+static const char* runtime_link_name(pass_opt_t* opt, bool bsd)
+{
+  return runtime_archive_is_pic(opt, bsd) ? "-lponyrt-pic" : "-lponyrt";
+}
+
+// The directories on the link's -L list that may hold a Pony runtime, in the
+// order link_exe_lld_elf adds them: the --lib-path directories, then
+// system_dirs (the sysroot and GCC directories), then the program lib paths.
+// The standard fallback and Nix directories after them are left out.
+static std::vector<const char*> runtime_link_order(compile_t* c,
+  const char* const* system_dirs, size_t system_dir_count)
+{
+  std::vector<const char*> dirs;
+
+  for(strlist_t* p = c->opt->lib_search_paths; p != NULL; p = strlist_next(p))
+    dirs.push_back(strlist_data(p));
+
+  dirs.insert(dirs.end(), system_dirs, system_dirs + system_dir_count);
+  dirs.insert(dirs.end(), c->lib_paths,
+    c->lib_paths + c->lib_path_count);
+  return dirs;
+}
+
+// True if the static runtime in dir is known to be built for another target,
+// with why set to the refusal: when its triple (see check_runtime_dir) is for
+// another target, or, on Linux, when it has no triple and dir holds the link
+// mode's crt object for another ELF machine. *checked, if not NULL, is set to
+// check_runtime_dir's result.
+static bool known_other_target(pass_opt_t* opt, const char* dir, bool bsd,
+  bool target_is_musl, refused_dir_t* why, runtime_dir_t* checked)
+{
+  runtime_dir_t r = check_runtime_dir(opt, dir, target_is_musl);
+
+  if(checked != NULL)
+    *checked = r;
+
+  if(r.kind == RUNTIME_DIR_OTHER_TARGET)
+  {
+    *why = {dir, r.triple, other_target_reason(r.match)};
+    return true;
+  }
+
+  if((r.kind == RUNTIME_DIR_UNKNOWN) && !bsd && has_other_crt(opt, dir))
+  {
+    *why = {dir, NULL, "crt objects for another architecture"};
+    return true;
+  }
+
+  return false;
+}
+
+typedef enum runtime_inputs_result_t
+{
+  RUNTIME_INPUTS_OK,
+  RUNTIME_INPUTS_NO_RUNTIME,
+  RUNTIME_INPUTS_NO_CRT
+} runtime_inputs_result_t;
+
+typedef struct runtime_inputs_t
+{
+  // The directory the static runtime comes from, or NULL when the runtime is
+  // merged or the link finds it by name in no directory ponyc looked in.
+  const char* runtime_dir;
+  // The runtime's archive when ponyc links it by full path, or NULL.
+  const char* archive;
+  // NULL on the BSDs.
+  const char* crt_dir;
+  // Directories passed over for the runtime and for crt objects.
+  std::vector<refused_dir_t> refused;
+  std::vector<refused_dir_t> crt_refused;
+} runtime_inputs_t;
+
+// The first directory in dirs that holds the runtime archive, or NULL.
+static const char* first_holder(pass_opt_t* opt, bool bsd,
+  const std::vector<const char*>& dirs)
+{
+  const char* name = runtime_archive_name(opt, bsd);
+
+  for(const char* dir : dirs)
+  {
+    char archive[PATH_MAX];
+    snprintf(archive, sizeof(archive), "%s/%s", dir, name);
+
+    if(file_exists(archive))
+      return dir;
+  }
+
+  return NULL;
+}
+
+// Sets in->runtime_dir and in->archive to the first directory in dirs that
+// holds the archive and isn't known to be built for another target, and
+// returns true; false if there is none. On Linux the directory also needs crt
+// objects for the target's ELF machine, unless its runtime is known to be
+// built for the target. Each directory passed over that holds the archive, or
+// a libponyrt.bc for another target, is added to in->refused.
+static bool find_other_runtime(compile_t* c, bool bsd, bool target_is_musl,
+  const std::vector<const char*>& dirs, runtime_inputs_t* in)
+{
+  pass_opt_t* opt = c->opt;
+  const char* name = runtime_archive_name(opt, bsd);
+
+  for(const char* dir : dirs)
+  {
+    char archive[PATH_MAX];
+    char bc[PATH_MAX];
+    snprintf(archive, sizeof(archive), "%s/%s", dir, name);
+    snprintf(bc, sizeof(bc), "%s/libponyrt.bc", dir);
+    bool has_archive = file_exists(archive);
+    refused_dir_t why;
+
+    runtime_dir_t r;
+
+    if(known_other_target(opt, dir, bsd, target_is_musl, &why, &r))
+    {
+      if(has_archive || file_exists(bc))
+        add_refused(&in->refused, why.dir, why.triple, why.reason);
+
+      continue;
+    }
+
+    if(!has_archive)
+      continue;
+
+    if(!bsd && !has_target_crt(opt, dir) && (r.kind != RUNTIME_DIR_SERVES))
+    {
+      printbuf_t* b = printbuf_new();
+      printbuf(b, "no %s for the target's architecture",
+        crt_object_name(opt));
+      add_refused(&in->refused, dir, NULL, stringtab(opt->strtab, b->m));
+      printbuf_free(b);
+      continue;
+    }
+
+    in->runtime_dir = dir;
+    in->archive = stringtab(opt->strtab, archive);
+    return true;
+  }
+
+  return false;
+}
+
+// See select_runtime_link_inputs. merged_dir is the merged bitcode's
+// directory, or NULL.
+static runtime_inputs_result_t choose_runtime_inputs(compile_t* c,
+  const char* merged_dir, const char* const* system_dirs,
+  size_t system_dir_count, runtime_inputs_t* in)
+{
+  pass_opt_t* opt = c->opt;
+  bool bsd = target_is_bsd(opt->triple);
+  bool target_is_musl = target_libc_is_musl(opt);
+  std::vector<const char*> link_order = runtime_link_order(c, system_dirs,
+    system_dir_count);
+
+  in->runtime_dir = NULL;
+  in->archive = NULL;
+  in->crt_dir = NULL;
+
+  if(merged_dir == NULL)
+  {
+    const char* by_path = NULL;
+
+    for(size_t i = 0; !bsd && (i < c->lib_path_count); i++)
+    {
+      if(has_target_crt(opt, c->lib_paths[i]))
+      {
+        by_path = c->lib_paths[i];
+        break;
+      }
+    }
+
+    char archive[PATH_MAX];
+
+    if(by_path != NULL)
+    {
+      snprintf(archive, sizeof(archive), "%s/%s", by_path,
+        runtime_archive_name(opt, bsd));
+
+      if(!file_exists(archive))
+        by_path = NULL;
+    }
+
+    const char* dir = (by_path != NULL) ? by_path
+      : first_holder(opt, bsd, link_order);
+    refused_dir_t why;
+
+    if((dir == NULL) ||
+      !known_other_target(opt, dir, bsd, target_is_musl, &why, NULL))
+    {
+      in->runtime_dir = dir;
+
+      if(by_path != NULL)
+        in->archive = stringtab(opt->strtab, archive);
+    } else {
+      add_refused(&in->refused, why.dir, why.triple, why.reason);
+      std::vector<const char*> others = bsd ? link_order
+        : std::vector<const char*>(c->lib_paths,
+          c->lib_paths + c->lib_path_count);
+
+      if(!find_other_runtime(c, bsd, target_is_musl, others, in))
+        return RUNTIME_INPUTS_NO_RUNTIME;
+    }
+  }
+
+  if(bsd)
+    return RUNTIME_INPUTS_OK;
+
+  const char* crt_from = merged_dir;
+
+  if((crt_from == NULL) && (in->archive != NULL))
+    crt_from = in->runtime_dir;
+
+  if((crt_from != NULL) && has_target_crt(opt, crt_from))
+    in->crt_dir = crt_from;
+  else
+    in->crt_dir = find_crt_dir(c, target_is_musl, &in->crt_refused);
+
+  return (in->crt_dir != NULL) ? RUNTIME_INPUTS_OK : RUNTIME_INPUTS_NO_CRT;
+}
+
+static strlist_t* refused_lines(pass_opt_t* opt,
+  const std::vector<refused_dir_t>& refused, const char* what);
+
+bool static_runtime_serves_target(compile_t* c, strlist_t** refused)
+{
+  if(!target_is_linux(c->opt->triple) && !target_is_bsd(c->opt->triple))
+    return false;
+
+  runtime_inputs_t in;
+  bool serves =
+    (choose_runtime_inputs(c, NULL, NULL, 0, &in) == RUNTIME_INPUTS_OK) &&
+    (in.runtime_dir != NULL);
+
+  if(!serves && (refused != NULL))
+  {
+    std::vector<refused_dir_t> crt_only;
+
+    for(const refused_dir_t& r : in.crt_refused)
+    {
+      bool listed = false;
+
+      for(const refused_dir_t& listed_dir : in.refused)
+        listed |= strcmp(listed_dir.dir, r.dir) == 0;
+
+      if(!listed)
+        crt_only.push_back(r);
+    }
+
+    *refused = refused_lines(c->opt, in.refused, "");
+    strlist_t* crt_lines = refused_lines(c->opt, crt_only, "crt objects ");
+
+    for(strlist_t* p = crt_lines; p != NULL; p = strlist_next(p))
+      *refused = strlist_append(*refused, strlist_data(p));
+
+    strlist_free(crt_lines);
+  }
+
+  return serves;
+}
+
+// One line for each refused directory, for an error. what names what was
+// refused when it isn't the runtime, such as "crt objects ".
+static strlist_t* refused_lines(pass_opt_t* opt,
+  const std::vector<refused_dir_t>& refused, const char* what)
+{
+  strlist_t* lines = NULL;
+
+  for(const refused_dir_t& r : refused)
+  {
+    printbuf_t* line = printbuf_new();
+
+    if(r.triple != NULL)
+      printbuf(line, "%s (%sbuilt for %s: %s)", r.dir, what, r.triple,
+        r.reason);
+    else
+      printbuf(line, "%s (%s%s)", r.dir, what, r.reason);
+
+    lines = strlist_append(lines, stringtab(opt->strtab, line->m));
+    printbuf_free(line);
+  }
+
+  return lines;
+}
+
+static void print_refused(const std::vector<refused_dir_t>& refused,
+  const std::vector<refused_dir_t>* printed)
+{
+  for(const refused_dir_t& r : refused)
+  {
+    bool seen = false;
+
+    for(size_t i = 0; (printed != NULL) && (i < printed->size()); i++)
+      seen |= strcmp((*printed)[i].dir, r.dir) == 0;
+
+    if(seen)
+      continue;
+
+    if(r.triple != NULL)
+      fprintf(stderr, "Skipping %s: built for %s (%s)\n", r.dir, r.triple,
+        r.reason);
+    else
+      fprintf(stderr, "Skipping %s: %s\n", r.dir, r.reason);
+  }
+}
+
+bool select_runtime_link_inputs(compile_t* c, const char* const* system_dirs,
+  size_t system_dir_count, const char** crt_dir, const char** archive)
+{
+  runtime_inputs_t in;
+  const char* merged_dir =
+    c->runtime_bitcode_merged ? c->merged_runtime_dir : NULL;
+  runtime_inputs_result_t result = choose_runtime_inputs(c, merged_dir,
+    system_dirs, system_dir_count, &in);
+
+  if(c->opt->verbosity >= VERBOSITY_INFO)
+  {
+    print_refused(in.refused, NULL);
+    print_refused(in.crt_refused, &in.refused);
+
+    if((result == RUNTIME_INPUTS_OK) && (in.runtime_dir != NULL))
+      fprintf(stderr, "Using the Pony runtime in %s\n", in.runtime_dir);
+  }
+
+  printbuf_t* heading = printbuf_new();
+  strlist_t* lines = NULL;
+
+  switch(result)
+  {
+    case RUNTIME_INPUTS_OK:
+      break;
+
+    case RUNTIME_INPUTS_NO_RUNTIME:
+      printbuf(heading, "could not find a Pony runtime for %s that ponyc can "
+        "link. Build a Pony runtime for this target%s, and add its directory "
+        "with --path or PONYPATH.", runtime_target_label(c),
+        target_is_bsd(c->opt->triple) ? "" : ", with its crt objects");
+      lines = refused_lines(c->opt, in.refused, "");
+      runtime_dirs_error(c->opt->check.errors, heading->m, lines);
+      break;
+
+    case RUNTIME_INPUTS_NO_CRT:
+      printbuf(heading, "could not find crt objects (%s) for %s. Put crt "
+        "objects built for this target in a directory, and add that directory "
+        "with --path or PONYPATH.", crt_object_name(c->opt),
+        runtime_target_label(c));
+      lines = refused_lines(c->opt, in.crt_refused, "");
+      runtime_dirs_error(c->opt->check.errors, heading->m, lines);
+      break;
+  }
+
+  strlist_free(lines);
+  printbuf_free(heading);
+  *archive = in.archive;
+
+  if(crt_dir != NULL)
+    *crt_dir = in.crt_dir;
+
+  return result == RUNTIME_INPUTS_OK;
 }
 
 // DragonFly-specific GCC runtime directory finder. Two layouts coexist:
@@ -837,8 +1421,9 @@ const char* find_gcc_lib_dir(const char* sysroot,
   // (x86_64-alpine-linux-musl on Alpine), or something else entirely
   // (x86_64-pc-linux-gnu on Arch). Rather than guessing which vendor
   // string GCC uses, enumerate all subdirectories under each base path
-  // and check each for versioned libgcc.a. Filter by arch_prefix and by OS
-  // to skip GCCs that build for another platform.
+  // and check each for versioned libgcc.a. Filter by arch_prefix and OS to
+  // skip GCCs that build for another platform, and prefer a GCC for the
+  // target's C library and ABI.
   //
   // Debian/Ubuntu cross-compiler packages install to /usr/lib/gcc-cross/
   // rather than /usr/lib/gcc/. Custom GCC cross-compiler builds (e.g. the
@@ -886,9 +1471,16 @@ const char* find_gcc_lib_dir(const char* sysroot,
     sysroot);
   base_patterns[pattern_count++] = sysroot_usr_lib64;
 
+  // The newest GCC for the target's C library and ABI, and the newest for
+  // another C library or ABI. The second is used only when no GCC or Nix
+  // toolchain matches, as a sysroot without a GCC of its own still needs
+  // libgcc.a from somewhere.
   const char* best_dir = NULL;
   int best_version = -1;
-  llvm::Triple::OSType target_os = llvm::Triple(opt->triple).getOS();
+  const char* other_abi_dir = NULL;
+  int other_abi_version = -1;
+  llvm::Triple target(llvm::Triple::normalize(opt->triple));
+  bool target_is_musl = target_libc_is_musl(opt);
 
   for(int p = 0; p < pattern_count; p++)
   {
@@ -912,10 +1504,18 @@ const char* find_gcc_lib_dir(const char* sysroot,
       // Skip a GCC that builds for another OS or for no OS, such as the
       // build machine's Linux GCC when the target is FreeBSD, a mingw-w64
       // GCC, or a bare-metal arm-none-eabi GCC. A hosted GCC names its OS.
-      llvm::Triple::OSType dir_os = llvm::Triple(
-        llvm::Triple::normalize(triple_entry->d_name)).getOS();
-      if(dir_os != target_os)
+      llvm::Triple dir_triple(llvm::Triple::normalize(triple_entry->d_name));
+      if(dir_triple.getOS() != target.getOS())
         continue;
+
+      // Rank a GCC for another C library, ARM float ABI or x32 ABI, such as
+      // the build machine's glibc GCC when the target is musl, below every
+      // GCC for the target's. A Linux GCC whose name has no environment, such
+      // as x86_64-redhat-linux, is glibc.
+      bool abi_matches = target_abi_matches(triple_entry->d_name,
+        opt->triple, target_is_musl);
+      const char** dir = abi_matches ? &best_dir : &other_abi_dir;
+      int* dir_version = abi_matches ? &best_version : &other_abi_version;
 
       char triple_dir[PATH_MAX];
       snprintf(triple_dir, sizeof(triple_dir), "%s/%s",
@@ -941,13 +1541,13 @@ const char* find_gcc_lib_dir(const char* sysroot,
         snprintf(candidate, sizeof(candidate), "%s/%s/libgcc.a",
           triple_dir, ver_entry->d_name);
 
-        if(file_exists(candidate) && version > best_version)
+        if(file_exists(candidate) && version > *dir_version)
         {
-          best_version = version;
+          *dir_version = version;
           char result[PATH_MAX];
           snprintf(result, sizeof(result), "%s/%s",
             triple_dir, ver_entry->d_name);
-          best_dir = stringtab(opt->strtab, result);
+          *dir = stringtab(opt->strtab, result);
         }
       }
 
@@ -975,7 +1575,7 @@ const char* find_gcc_lib_dir(const char* sysroot,
     }
   }
 
-  return best_dir;
+  return (best_dir != NULL) ? best_dir : other_abi_dir;
 }
 
 // The cross-toolchain sysroot to use when cross-compiling without an
@@ -1274,8 +1874,6 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Linking %s\n", file_exe);
 
-  program_lib_build_args_embedded(program, c->opt);
-
   const char* sys_triple = system_triple(c->opt);
   bool is_freebsd = target_is_freebsd(c->opt->triple);
   bool is_dragonfly = target_is_dragonfly(c->opt->triple);
@@ -1351,15 +1949,15 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   // under base /usr/lib/gccNN/; the DragonFly-specific resolver finds
   // either layout. On OpenBSD they live in /usr/lib alongside crt0.o
   // (base toolchain is clang + compiler-rt), so the FreeBSD shape applies
-  // — source from libc_crt_dir. ponyc_crt_dir stays NULL on the BSDs; the
-  // libponyrt block below handles that.
+  // — source from libc_crt_dir.
   llvm::Triple target_triple(c->opt->triple);
   const char* toolchain_triple = cross_toolchain_triple(c->opt);
   std::string arch_prefix(toolchain_triple);
   arch_prefix.resize(arch_prefix.find('-') + 1);
 
-  const char* ponyc_crt_dir = NULL;
+  const char* runtime_crt_dir = NULL;
   const char* compiler_crt_dir;
+  const char* runtime_archive = NULL;
   if(is_freebsd || is_openbsd)
   {
     compiler_crt_dir = libc_crt_dir;
@@ -1380,14 +1978,7 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   }
   else
   {
-    ponyc_crt_dir = find_ponyc_crt_dir(program, c);
-    if(ponyc_crt_dir == NULL)
-    {
-      errorf(errors, NULL,
-        "could not find compiler-rt CRT objects (crtbeginS.o) in lib paths");
-      return false;
-    }
-    compiler_crt_dir = ponyc_crt_dir;
+    compiler_crt_dir = NULL;
   }
 
   // GCC lib dir is optional. On DragonFly the GCC dir is the same as
@@ -1403,6 +1994,69 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   {
     gcc_lib_dir = find_gcc_lib_dir(sysroot, arch_prefix.c_str(), c->opt);
   }
+
+  // The system library directories, in -L order between the --lib-path
+  // directories and the program lib paths, and the one that gets an -rpath.
+  std::vector<const char*> system_dirs;
+  const char* system_rpath = NULL;
+  system_dirs.push_back(libc_crt_dir);
+
+  if(gcc_lib_dir != NULL)
+  {
+    system_dirs.push_back(gcc_lib_dir);
+
+    if(is_dragonfly)
+    {
+      // Pkg gcc layout: libgcc.a and crtbegin/end live at
+      // /usr/local/lib/gccNN/gcc/<triple>/<ver>/, but the shared runtime
+      // (libgcc_s.so, libatomic) lives 3 dirs up at /usr/local/lib/gccNN/.
+      // Add the root as a -L and as -rpath so libgcc_s.so resolves at
+      // runtime (gcc13 doesn't auto-rpath the way base cc does). The flat
+      // base layout has no shared libgcc_s anyway — skip both.
+      //
+      // realpath() the derivation before stamping it into DT_RUNPATH so
+      // the binary doesn't carry literal "../../.." segments (visible
+      // under readelf -d, and brittle if the binary later moves between
+      // sysroots).
+      char gcc_root_buf[PATH_MAX];
+      snprintf(gcc_root_buf, sizeof(gcc_root_buf), "%s/../../..",
+        gcc_lib_dir);
+      char gcc_root_canonical[PATH_MAX];
+      const char* gcc_root_dir = realpath(gcc_root_buf, gcc_root_canonical)
+        != NULL ? gcc_root_canonical : gcc_root_buf;
+      char check[PATH_MAX];
+      snprintf(check, sizeof(check), "%s/libgcc_s.so", gcc_root_dir);
+      if(file_exists(check))
+      {
+        system_rpath = stringtab(c->opt->strtab, gcc_root_dir);
+        system_dirs.push_back(system_rpath);
+      }
+    }
+    else
+    {
+      // GCC installs shared runtime libraries (libatomic, libgcc_s) in
+      // <prefix>/<triple>/lib/ while static libraries (libgcc.a) go in
+      // <prefix>/lib/gcc[-cross]/<triple>/<version>/. Derive the former
+      // from the latter.
+      char gcc_target_lib[PATH_MAX];
+      snprintf(gcc_target_lib, sizeof(gcc_target_lib),
+        "%s/../../../../%s/lib", gcc_lib_dir, toolchain_triple);
+
+      struct stat gcc_target_stat;
+      if(stat(gcc_target_lib, &gcc_target_stat) == 0
+        && S_ISDIR(gcc_target_stat.st_mode))
+        system_dirs.push_back(stringtab(c->opt->strtab, gcc_target_lib));
+    }
+  }
+
+  bool bsd = is_freebsd || is_openbsd || is_dragonfly;
+
+  if(!select_runtime_link_inputs(c, system_dirs.data(), system_dirs.size(),
+    bsd ? NULL : &runtime_crt_dir, &runtime_archive))
+    return false;
+
+  if(!bsd)
+    compiler_crt_dir = runtime_crt_dir;
 
   // Build argument vector.
   std::vector<const char*> args;
@@ -1545,14 +2199,16 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
     snprintf(buf, sizeof(buf), "%s/crtbegin.o", compiler_crt_dir);
     args.push_back(stringtab(c->opt->strtab, buf));
   }
+  else if(!bsd)
+  {
+    // The crtbegin object runtime selection checks for.
+    snprintf(buf, sizeof(buf), "%s/%s", compiler_crt_dir,
+      crt_object_name(c->opt));
+    args.push_back(stringtab(c->opt->strtab, buf));
+  }
   else if(c->opt->staticbin && !is_dragonfly)
   {
     snprintf(buf, sizeof(buf), "%s/crtbeginT.o", compiler_crt_dir);
-    args.push_back(stringtab(c->opt->strtab, buf));
-  }
-  else if(pie)
-  {
-    snprintf(buf, sizeof(buf), "%s/crtbeginS.o", compiler_crt_dir);
     args.push_back(stringtab(c->opt->strtab, buf));
   }
   else
@@ -1564,6 +2220,8 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   }
 
   // Library search paths: --lib-path first, then sysroot, GCC, ponyc/user.
+  // runtime_link_order must list these in the same order, or ponyc checks a
+  // different runtime than -lponyrt links.
   for(strlist_t* p = c->opt->lib_search_paths; p != NULL; p = strlist_next(p))
   {
     const char* path = strlist_data(p);
@@ -1577,68 +2235,22 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
     }
   }
 
-  snprintf(buf, sizeof(buf), "-L%s", libc_crt_dir);
-  args.push_back(stringtab(c->opt->strtab, buf));
-
-  if(gcc_lib_dir != NULL)
+  for(const char* dir : system_dirs)
   {
-    snprintf(buf, sizeof(buf), "-L%s", gcc_lib_dir);
+    snprintf(buf, sizeof(buf), "-L%s", dir);
     args.push_back(stringtab(c->opt->strtab, buf));
 
-    if(is_dragonfly)
+    if(dir == system_rpath)
     {
-      // Pkg gcc layout: libgcc.a and crtbegin/end live at
-      // /usr/local/lib/gccNN/gcc/<triple>/<ver>/, but the shared runtime
-      // (libgcc_s.so, libatomic) lives 3 dirs up at /usr/local/lib/gccNN/.
-      // Add the root as a -L and as -rpath so libgcc_s.so resolves at
-      // runtime (gcc13 doesn't auto-rpath the way base cc does). The flat
-      // base layout has no shared libgcc_s anyway — skip both.
-      //
-      // realpath() the derivation before stamping it into DT_RUNPATH so
-      // the binary doesn't carry literal "../../.." segments (visible
-      // under readelf -d, and brittle if the binary later moves between
-      // sysroots).
-      char gcc_root_buf[PATH_MAX];
-      snprintf(gcc_root_buf, sizeof(gcc_root_buf), "%s/../../..",
-        gcc_lib_dir);
-      char gcc_root_canonical[PATH_MAX];
-      const char* gcc_root_dir = realpath(gcc_root_buf, gcc_root_canonical)
-        != NULL ? gcc_root_canonical : gcc_root_buf;
-      char check[PATH_MAX];
-      snprintf(check, sizeof(check), "%s/libgcc_s.so", gcc_root_dir);
-      if(file_exists(check))
-      {
-        snprintf(buf, sizeof(buf), "-L%s", gcc_root_dir);
-        args.push_back(stringtab(c->opt->strtab, buf));
-        args.push_back("-rpath");
-        args.push_back(stringtab(c->opt->strtab, gcc_root_dir));
-      }
-    }
-    else
-    {
-      // GCC installs shared runtime libraries (libatomic, libgcc_s) in
-      // <prefix>/<triple>/lib/ while static libraries (libgcc.a) go in
-      // <prefix>/lib/gcc[-cross]/<triple>/<version>/. Derive the former
-      // from the latter.
-      char gcc_target_lib[PATH_MAX];
-      snprintf(gcc_target_lib, sizeof(gcc_target_lib),
-        "%s/../../../../%s/lib", gcc_lib_dir, toolchain_triple);
-
-      struct stat gcc_target_stat;
-      if(stat(gcc_target_lib, &gcc_target_stat) == 0
-        && S_ISDIR(gcc_target_stat.st_mode))
-      {
-        snprintf(buf, sizeof(buf), "-L%s", gcc_target_lib);
-        args.push_back(stringtab(c->opt->strtab, buf));
-      }
+      args.push_back("-rpath");
+      args.push_back(dir);
     }
   }
 
   // Add ponyc lib paths and user lib paths.
-  size_t path_count = program_lib_path_count(program);
-  for(size_t i = 0; i < path_count; i++)
+  for(size_t i = 0; i < c->lib_path_count; i++)
   {
-    const char* path = program_lib_path_at(program, i);
+    const char* path = c->lib_paths[i];
     snprintf(buf, sizeof(buf), "-L%s", path);
     args.push_back(stringtab(c->opt->strtab, buf));
 
@@ -1832,34 +2444,10 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   // Pony runtime.
   if(!c->runtime_bitcode_merged)
   {
-    // FreeBSD and DragonFly ship a single libponyrt.a (PIC-enabled) and no
-    // compiler-rt CRT, so ponyc_crt_dir is NULL on those targets; resolve
-    // -lponyrt via the -L lib paths, with no -pic variant (matching the
-    // external BSD path).
-    if(ponyc_crt_dir == NULL)
-    {
-      args.push_back("-lponyrt");
-    }
+    if(runtime_archive != NULL)
+      args.push_back(runtime_archive);
     else
-    {
-      // Use the full path from ponyc_crt_dir to pick the target-architecture
-      // library, not a native-arch copy that might appear earlier in -L.
-      const char* rt_name = c->opt->staticbin ? "libponyrt.a"
-        : (c->opt->pic ? "libponyrt-pic.a" : "libponyrt.a");
-
-      snprintf(buf, sizeof(buf), "%s/%s", ponyc_crt_dir, rt_name);
-      if(file_exists(buf))
-      {
-        args.push_back(stringtab(c->opt->strtab, buf));
-      }
-      else
-      {
-        if(c->opt->staticbin)
-          args.push_back("-lponyrt");
-        else
-          args.push_back(c->opt->pic ? "-lponyrt-pic" : "-lponyrt");
-      }
-    }
+      args.push_back(runtime_link_name(c->opt, bsd));
   }
 
   args.push_back("-lpthread");
@@ -2256,8 +2844,6 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Linking %s\n", file_exe);
 
-  program_lib_build_args_embedded(program, c->opt);
-
   const char* macho_arch = macho_arch_name(c);
   if(macho_arch == NULL)
   {
@@ -2314,10 +2900,9 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
   args.push_back(stringtab(c->opt->strtab, buf));
 
   // Ponyc lib paths and user lib paths.
-  size_t path_count = program_lib_path_count(program);
-  for(size_t i = 0; i < path_count; i++)
+  for(size_t i = 0; i < c->lib_path_count; i++)
   {
-    const char* path = program_lib_path_at(program, i);
+    const char* path = c->lib_paths[i];
     snprintf(buf, sizeof(buf), "-L%s", path);
     args.push_back(stringtab(c->opt->strtab, buf));
   }
@@ -2460,6 +3045,83 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
 }
 #endif
 
+const char* runtime_target_label(compile_t* c)
+{
+  // Name the C library and the CPU when the triple doesn't: a default triple
+  // names glibc on a musl host, and on ARM the CPU sets the architecture
+  // version a runtime must not exceed.
+  bool show_libc = target_libc_is_musl(c->opt) &&
+    (strstr(c->opt->triple, "musl") == NULL);
+  bool show_cpu = target_is_arm32(c->opt->triple) &&
+    (c->opt->cpu != NULL) && (c->opt->cpu[0] != '\0');
+  printbuf_t* buf = printbuf_new();
+  printbuf(buf, "%s%s%s%s", c->opt->triple,
+    show_libc ? " (musl C library)" : "", show_cpu ? " on CPU " : "",
+    show_cpu ? c->opt->cpu : "");
+  const char* label = stringtab(c->opt->strtab, buf->m);
+  printbuf_free(buf);
+  return label;
+}
+
+// One error frame carries the heading and every line, so --immerr, which
+// prints an error when it's reported, prints all of them.
+void runtime_dirs_error(errors_t* errors, const char* heading,
+  strlist_t* lines)
+{
+  errorframe_t frame = NULL;
+  errorframe(&frame, NULL, 0, 0, "%s", heading);
+
+  for(strlist_t* p = lines; p != NULL; p = strlist_next(p))
+    errorframe(&frame, NULL, 0, 0, "    %s", strlist_data(p));
+
+  errorframe_report(&frame, errors);
+}
+
+const char* ponyc_own_runtime_triple()
+{
+#ifdef PONY_OWN_RUNTIME_TRIPLE
+  return PONY_OWN_RUNTIME_TRIPLE;
+#else
+  return NULL;
+#endif
+}
+
+#ifndef PLATFORM_IS_POSIX_BASED
+bool static_runtime_serves_target(compile_t* c, strlist_t** refused)
+{
+  (void)c;
+  (void)refused;
+  return false;
+}
+#endif
+
+bool target_libc_is_musl(pass_opt_t* opt)
+{
+  // A triple such as x86_64-linux-musl names its OS second, so normalize it
+  // first.
+  llvm::Triple triple(llvm::Triple::normalize(opt->triple));
+
+  // Musl exists only on Linux.
+  if(!triple.isOSLinux())
+    return false;
+
+  // An explicit --triple names the target's C library.
+  if(opt->user_triple)
+    return triple.isMusl();
+
+  // A default triple that names musl is correct. The vendored LLVM names gnu
+  // on most musl hosts too, so for a gnu triple, look for the C library that
+  // the link uses.
+  if(triple.isMusl())
+    return true;
+
+#ifdef PLATFORM_IS_POSIX_BASED
+  return linked_libc_is_musl(opt);
+#else
+  return false;
+#endif
+}
+
 #ifdef PLATFORM_IS_WINDOWS
 static bool spawn_ponylink(compile_t* c, const char* file_exe,
   std::vector<const char*>& args)
@@ -2584,8 +3246,6 @@ static bool link_exe_lld_coff(compile_t* c, ast_t* program,
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Linking %s\n", file_exe);
 
-  program_lib_build_args_embedded(program, c->opt);
-
 #ifdef _M_ARM64
   const char* arch = "ARM64";
 #elif defined(_M_X64)
@@ -2648,10 +3308,9 @@ static bool link_exe_lld_coff(compile_t* c, ast_t* program,
   args.push_back(stringtab(c->opt->strtab, buf));
 
   // User library search paths.
-  size_t path_count = program_lib_path_count(program);
-  for(size_t i = 0; i < path_count; i++)
+  for(size_t i = 0; i < c->lib_path_count; i++)
   {
-    const char* path = program_lib_path_at(program, i);
+    const char* path = c->lib_paths[i];
     snprintf(buf, sizeof(buf), "/LIBPATH:%s", path);
     args.push_back(stringtab(c->opt->strtab, buf));
   }
@@ -3334,6 +3993,27 @@ static bool generate_by_value_thunks(compile_t* c, ast_t* program)
 }
 
 
+// Build the program lib paths once and keep them in c->lib_paths.
+static void build_link_paths(compile_t* c, ast_t* program)
+{
+  program_lib_build_args_embedded(program, c->opt);
+
+  size_t count = program_lib_path_count(program);
+  c->lib_path_count = count;
+  c->lib_paths = NULL;
+
+  if(count == 0)
+    return;
+
+  const char** dirs = (const char**)ponyint_pool_alloc_size(
+    count * sizeof(const char*));
+
+  for(size_t i = 0; i < count; i++)
+    dirs[i] = program_lib_path_at(program, i);
+
+  c->lib_paths = dirs;
+}
+
 bool genexe(compile_t* c, ast_t* program)
 {
   errors_t* errors = c->opt->check.errors;
@@ -3464,6 +4144,10 @@ bool genexe(compile_t* c, ast_t* program)
 
   if(!pony_specific_opt(c))
     return false;
+
+  // codegen_merge_runtime_bitcode reads c->lib_paths, so build them
+  // first.
+  build_link_paths(c, program);
 
   if(!codegen_merge_runtime_bitcode(c))
     return false;

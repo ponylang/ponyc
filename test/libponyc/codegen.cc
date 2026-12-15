@@ -8,6 +8,7 @@
 #include <codegen/genexe.h>
 #include <codegen/gencshim.h>
 #include <codegen/genopt.h>
+#include <pkg/package.h>
 #include <ast/error.h>
 
 #ifdef PLATFORM_IS_POSIX_BASED
@@ -21,6 +22,11 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <cstdlib>
+#endif
+
+#ifdef PLATFORM_IS_LINUX
+#include <elf.h>
+#include <llvm-c/BitWriter.h>
 #endif
 
 #include "llvm_config_begin.h"
@@ -1817,6 +1823,38 @@ namespace
     return true;
   }
 
+  // Write a 20-byte ELF header for machine to path, enough for ponyc's ELF
+  // machine check.
+  bool put_elf_header(const std::string& path, uint16_t machine)
+  {
+    unsigned char header[20] = {0x7f, 'E', 'L', 'F', 2, 1};
+    header[18] = (unsigned char)(machine & 0xff);
+    header[19] = (unsigned char)(machine >> 8);
+    FILE* f = fopen(path.c_str(), "wb");
+    if(f == NULL)
+      return false;
+    size_t written = fwrite(header, 1, sizeof(header), f);
+    return (fclose(f) == 0) && (written == sizeof(header));
+  }
+
+  // Create an empty file at path.
+  bool put_empty_file(const std::string& path)
+  {
+    int fd = open(path.c_str(), O_CREAT | O_WRONLY, 0644);
+    if(fd < 0)
+      return false;
+    close(fd);
+    return true;
+  }
+
+  // Create musl's loader for arch, as musl installs it, in base/lib.
+  bool put_musl_loader(const std::string& base, const char* arch = "x86_64")
+  {
+    std::string dir = base + "/lib";
+    mkdir_p(dir);
+    return put_empty_file(dir + "/ld-musl-" + arch + ".so.1");
+  }
+
   // Replace opt->triple, keeping it an LLVM-owned string so TearDown's codegen
   // cleanup frees it exactly once however the test exits.
   void set_triple(pass_opt_t* opt, const char* triple)
@@ -1844,10 +1882,12 @@ TEST_F(CodegenTest, MacosSdkRootEmptySysrootFindsNoSdkOnLinux)
     << msg;
 }
 
-// target_libc_is_musl decides the target C library. With no explicit triple it
-// fingerprints the sysroot -- glibc ships libc.so.6 in a standard lib
-// directory, musl never does. An explicit triple, a musl-named default triple,
-// and a non-Linux target each short-circuit that probe.
+// target_libc_is_musl returns the target C library. With no explicit triple it
+// looks in the sysroot's standard lib directories: glibc ships libc.so.6 there,
+// musl ships its loader, ld-musl-<arch>.so.1. A glibc libc.so.6 wins over a
+// musl loader, and the result is glibc when neither is there. An explicit
+// triple, a musl-named default triple, and a non-Linux target each
+// short-circuit that probe.
 TEST_F(CodegenTest, TargetLibcMuslDetection)
 {
   struct NixEnvironment
@@ -1892,24 +1932,39 @@ TEST_F(CodegenTest, TargetLibcMuslDetection)
   char glibc_tmpl[] = "/tmp/ponyc_libc_glibc_XXXXXX";
   char musl_tmpl[] = "/tmp/ponyc_libc_musl_XXXXXX";
   char split_tmpl[] = "/tmp/ponyc_libc_split_XXXXXX";
+  char both_tmpl[] = "/tmp/ponyc_libc_both_XXXXXX";
+  char empty_tmpl[] = "/tmp/ponyc_libc_empty_XXXXXX";
   ASSERT_NE(mkdtemp(glibc_tmpl), nullptr);
   ASSERT_NE(mkdtemp(musl_tmpl), nullptr);
   ASSERT_NE(mkdtemp(split_tmpl), nullptr);
+  ASSERT_NE(mkdtemp(both_tmpl), nullptr);
+  ASSERT_NE(mkdtemp(empty_tmpl), nullptr);
   std::string glibc_root = glibc_tmpl;
   std::string musl_root = musl_tmpl;
   std::string split_root = split_tmpl;
+  std::string both_root = both_tmpl;
+  std::string empty_root = empty_tmpl;
   roots.push_back(glibc_root);
   roots.push_back(musl_root);
   roots.push_back(split_root);
+  roots.push_back(both_root);
+  roots.push_back(empty_root);
 
-  // usr-merged glibc: libc.so.6 in /usr/lib. musl: none anywhere. Non-usr-
-  // merged glibc: libc.so.6 in /lib, where crt1.o would sit in /usr/lib.
+  // usr-merged glibc: libc.so.6 in /usr/lib. musl: its loader in /lib. Non-
+  // usr-merged glibc: libc.so.6 in /lib, where crt1.o would sit in /usr/lib.
+  // Both, as with a musl package on Fedora: glibc's libc.so.6 in /usr/lib64,
+  // later in the directory order than musl's loader in /lib.
   ASSERT_TRUE(put_libc_so_6(glibc_root, "/usr/lib"));
+  ASSERT_TRUE(put_musl_loader(musl_root));
   ASSERT_TRUE(put_libc_so_6(split_root, "/lib"));
+  ASSERT_TRUE(put_libc_so_6(both_root, "/usr/lib64"));
+  ASSERT_TRUE(put_musl_loader(both_root));
 
   // A gnu, non-musl Linux triple so the fingerprint runs. It tests for
-  // libc.so.6 by path with no ELF/arch validation, so a fixed triple keeps the
-  // test host-independent. opt.triple stays LLVM-owned (see set_triple).
+  // libc.so.6 by path with no ELF/arch validation, and the musl loader's file
+  // name follows the triple's architecture, so a fixed x86-64 triple and
+  // put_musl_loader's x86-64 loader keep the test host-independent.
+  // opt.triple stays LLVM-owned (see set_triple).
   set_triple(&opt, "x86_64-unknown-linux-gnu");
   opt.user_triple = false;
 
@@ -1917,13 +1972,30 @@ TEST_F(CodegenTest, TargetLibcMuslDetection)
   opt.sysroot = const_cast<char*>(glibc_root.c_str());
   ASSERT_FALSE(target_libc_is_musl(&opt));
 
-  // libc.so.6 absent everywhere -> musl.
+  // musl's loader and no libc.so.6 -> musl.
   opt.sysroot = const_cast<char*>(musl_root.c_str());
   ASSERT_TRUE(target_libc_is_musl(&opt));
 
   // Non-usr-merged split (libc.so.6 in /lib, not beside the crt dir) -> glibc.
   opt.sysroot = const_cast<char*>(split_root.c_str());
   ASSERT_FALSE(target_libc_is_musl(&opt));
+
+  // glibc's libc.so.6 and musl's loader -> glibc.
+  opt.sysroot = const_cast<char*>(both_root.c_str());
+  ASSERT_FALSE(target_libc_is_musl(&opt));
+
+  // Neither -> glibc, as the default triple says.
+  opt.sysroot = const_cast<char*>(empty_root.c_str());
+  ASSERT_FALSE(target_libc_is_musl(&opt));
+
+  // Only the loader for the target's architecture counts: an aarch64 target
+  // with only musl's x86-64 loader -> glibc; with its own loader -> musl.
+  set_triple(&opt, "aarch64-unknown-linux-gnu");
+  opt.sysroot = const_cast<char*>(musl_root.c_str());
+  ASSERT_FALSE(target_libc_is_musl(&opt));
+  ASSERT_TRUE(put_musl_loader(musl_root, "aarch64"));
+  ASSERT_TRUE(target_libc_is_musl(&opt));
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
 
   // An explicit --triple wins over the fingerprint: musl-looking sysroot, gnu
   // triple -> glibc.
@@ -1943,12 +2015,14 @@ TEST_F(CodegenTest, TargetLibcMuslDetection)
   ASSERT_TRUE(target_libc_is_musl(&opt));
 
   // Debian i386 keeps glibc in /usr/lib/i386-linux-gnu, whichever i*86 the
-  // default triple names.
+  // default triple names. The root also holds a musl loader, so the result is
+  // glibc only if ponyc finds that libc.so.6.
   char i386_tmpl[] = "/tmp/ponyc_libc_i386_XXXXXX";
   ASSERT_NE(mkdtemp(i386_tmpl), nullptr);
   std::string i386_root = i386_tmpl;
   roots.push_back(i386_root);
   ASSERT_TRUE(put_libc_so_6(i386_root, "/usr/lib/i386-linux-gnu"));
+  ASSERT_TRUE(put_musl_loader(i386_root, "i386"));
   set_triple(&opt, "i686-pc-linux-gnu");
   opt.sysroot = const_cast<char*>(i386_root.c_str());
   ASSERT_FALSE(target_libc_is_musl(&opt));
@@ -1964,9 +2038,20 @@ TEST_F(CodegenTest, TargetLibcMuslDetection)
   ASSERT_GT(written, 0);
   ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
   set_triple(&opt, "x86_64-unknown-linux-gnu");
-  opt.sysroot = const_cast<char*>(musl_root.c_str());
+
+  // The standard directories hold neither: the result comes from the Nix C
+  // library.
+  opt.sysroot = const_cast<char*>(empty_root.c_str());
   ASSERT_FALSE(target_libc_is_musl(&opt));
   ASSERT_EQ(unlink((nix_libc + "/lib/libc.so.6").c_str()), 0);
+  ASSERT_FALSE(target_libc_is_musl(&opt));
+  ASSERT_TRUE(put_musl_loader(nix_libc));
+  ASSERT_TRUE(target_libc_is_musl(&opt));
+
+  // A C library in the --sysroot sets the result, whatever the Nix C library
+  // is.
+  ASSERT_TRUE(put_libc_so_6(nix_libc, "/lib"));
+  opt.sysroot = const_cast<char*>(musl_root.c_str());
   ASSERT_TRUE(target_libc_is_musl(&opt));
 }
 
@@ -2355,9 +2440,11 @@ TEST_F(CodegenTest, DynamicLinkerPathUsesNixOnlyForItsTarget)
   EXPECT_STREQ(dynamic_linker_path(&opt), other_arch_glibc_loader(gnu));
 }
 
-// find_gcc_lib_dir takes the newest GCC built for the target's architecture
-// and OS. It skips a GCC built for another OS or for no OS, even a newer one.
-TEST_F(CodegenTest, FindGccLibDirTakesOnlyGccForTargetOs)
+// find_gcc_lib_dir takes the newest GCC built for the target's architecture,
+// OS, C library and ABI. It skips a GCC built for another OS or for no OS,
+// even a newer one. It takes a GCC for another C library or ABI only when no
+// GCC or Nix toolchain matches.
+TEST_F(CodegenTest, FindGccLibDirPrefersGccForTarget)
 {
   NixVariables variables;
 
@@ -2366,32 +2453,44 @@ TEST_F(CodegenTest, FindGccLibDirTakesOnlyGccForTargetOs)
   std::string root = tmpl;
   struct Cleanup
   {
+    pass_opt_t* opt;
     std::string dir;
-    ~Cleanup() { remove_tree(dir); }
-  } cleanup{root};
+    ~Cleanup()
+    {
+      opt->sysroot = NULL;
+      remove_tree(dir);
+    }
+  } cleanup{&opt, root};
 
-  // <sysroot>/../lib/gcc holds x86-64 GCCs for several OSes. Their versions
-  // are higher than any real GCC's, so a GCC on the host never wins.
-  std::string sysroot = root + "/sysroot";
+  auto put_libgcc = [](const std::string& dir)
+  {
+    mkdir_p(dir);
+    int fd = open((dir + "/libgcc.a").c_str(), O_CREAT | O_WRONLY, 0644);
+    if(fd >= 0)
+      close(fd);
+    return fd >= 0;
+  };
+
+  // <sysroot>/../lib/gcc holds x86-64 GCCs for several OSes, C libraries and
+  // ABIs. Their versions are higher than any real GCC's, so a GCC on the host
+  // never wins. They sit in their own directory, out of reach of the other
+  // cases' <sysroot>/../../lib/gcc.
+  std::string shared = root + "/shared";
+  std::string sysroot = shared + "/sysroot";
   std::string gcc = sysroot + "/../lib/gcc/";
   const char* dirs[] = {
     "x86_64-unknown-freebsd14.1/10000",
     "x86_64-linux-gnu/10001",
-    "x86_64-alpine-linux-musl/10002",
-    "x86_64-pc-linux-gnu/10003",
-    "x86_64-redhat-linux/10004",
+    "x86_64-pc-linux-gnu/10002",
+    "x86_64-redhat-linux/10003",
+    "x86_64-alpine-linux-musl/10004",
     "x86_64-none-elf/10005",
     "x86_64-w64-mingw32/10006",
+    "x86_64-linux-gnux32/10007",
   };
   mkdir_p(sysroot);
   for(const char* dir : dirs)
-  {
-    mkdir_p(root + "/lib/gcc/" + dir);
-    int fd = open((root + "/lib/gcc/" + dir + "/libgcc.a").c_str(),
-      O_CREAT | O_WRONLY, 0644);
-    ASSERT_GE(fd, 0);
-    close(fd);
-  }
+    ASSERT_TRUE(put_libgcc(shared + "/lib/gcc/" + dir));
 
   opt.user_triple = true;
 
@@ -2401,36 +2500,101 @@ TEST_F(CodegenTest, FindGccLibDirTakesOnlyGccForTargetOs)
   ASSERT_NE(found, nullptr);
   EXPECT_EQ(std::string(found), gcc + dirs[0]);
 
-  // Linux: the newest Linux GCC, whatever the vendor and C library in its
-  // name, and not the newer bare-metal or mingw-w64 GCC.
+  // glibc: the newest glibc GCC, whatever the vendor in its name, and not the
+  // newer musl, bare-metal, mingw-w64 or x32 GCC.
   set_triple(&opt, "x86_64-unknown-linux-gnu");
   found = find_gcc_lib_dir(sysroot.c_str(), "x86_64-", &opt);
   ASSERT_NE(found, nullptr);
-  EXPECT_EQ(std::string(found), gcc + dirs[4]);
+  EXPECT_EQ(std::string(found), gcc + dirs[3]);
 
-  // A GCC in the target's root filesystem, <sysroot>/usr/lib/gcc.
+  // A GCC in the target's root filesystem, under <sysroot>/usr/lib/gcc or
+  // <sysroot>/usr/lib64/gcc.
   std::string rootfs = root + "/rootfs";
-  std::string rootfs_gcc =
-    rootfs + "/usr/lib/gcc/x86_64-alpine-linux-musl/10007";
-  mkdir_p(rootfs_gcc);
-  int fd = open((rootfs_gcc + "/libgcc.a").c_str(), O_CREAT | O_WRONLY, 0644);
-  ASSERT_GE(fd, 0);
-  close(fd);
+  std::string rootfs_gcc = rootfs + "/usr/lib/gcc/x86_64-linux-gnu/10008";
+  ASSERT_TRUE(put_libgcc(rootfs_gcc));
   found = find_gcc_lib_dir(rootfs.c_str(), "x86_64-", &opt);
   ASSERT_NE(found, nullptr);
   EXPECT_EQ(std::string(found), rootfs_gcc);
 
-  // A GCC in the target's root filesystem, <sysroot>/usr/lib64/gcc.
   std::string rootfs64 = root + "/rootfs64";
   std::string rootfs64_gcc =
-    rootfs64 + "/usr/lib64/gcc/x86_64-suse-linux/10008";
-  mkdir_p(rootfs64_gcc);
-  fd = open((rootfs64_gcc + "/libgcc.a").c_str(), O_CREAT | O_WRONLY, 0644);
-  ASSERT_GE(fd, 0);
-  close(fd);
+    rootfs64 + "/usr/lib64/gcc/x86_64-suse-linux/10009";
+  ASSERT_TRUE(put_libgcc(rootfs64_gcc));
   found = find_gcc_lib_dir(rootfs64.c_str(), "x86_64-", &opt);
   ASSERT_NE(found, nullptr);
   EXPECT_EQ(std::string(found), rootfs64_gcc);
+
+  // Each case takes the GCC for the target's C library, ARM float ABI or x32
+  // ABI, even when the other GCC is newer.
+  struct AbiCase
+  {
+    const char* triple;
+    const char* arch_prefix;
+    const char* right;
+    const char* wrong;
+  };
+  const AbiCase abi_cases[] = {
+    {"x86_64-unknown-linux-musl", "x86_64-", "x86_64-alpine-linux-musl",
+      "x86_64-linux-gnu"},
+    {"x86_64-unknown-linux-gnu", "x86_64-", "x86_64-redhat-linux",
+      "x86_64-alpine-linux-musl"},
+    {"x86_64-unknown-linux-gnux32", "x86_64-", "x86_64-linux-gnux32",
+      "x86_64-linux-gnu"},
+    {"x86_64-unknown-linux-gnu", "x86_64-", "x86_64-linux-gnu",
+      "x86_64-linux-gnux32"},
+    {"armv7-unknown-linux-gnueabihf", "arm-", "arm-linux-gnueabihf",
+      "arm-linux-gnueabi"},
+    {"armv5te-unknown-linux-gnueabi", "arm-", "arm-linux-gnueabi",
+      "arm-linux-gnueabihf"},
+    // OpenWrt names a hard-float musl GCC arm-openwrt-linux-muslgnueabi, an
+    // environment that gives no float ABI.
+    {"armv7-unknown-linux-musleabihf", "arm-", "arm-openwrt-linux-muslgnueabi",
+      "arm-linux-gnueabihf"},
+  };
+  for(const AbiCase& a : abi_cases)
+  {
+    std::string case_root = root + "/abi-" + a.triple + "-" + a.right;
+    std::string case_sysroot = case_root + "/sysroot";
+    mkdir_p(case_sysroot);
+    ASSERT_TRUE(put_libgcc(case_root + "/lib/gcc/" + a.right + "/10000"));
+    ASSERT_TRUE(put_libgcc(case_root + "/lib/gcc/" + a.wrong + "/10001"));
+    set_triple(&opt, a.triple);
+    found = find_gcc_lib_dir(case_sysroot.c_str(), a.arch_prefix, &opt);
+    ASSERT_NE(found, nullptr) << a.triple;
+    EXPECT_EQ(std::string(found),
+      case_sysroot + "/../lib/gcc/" + a.right + "/10000") << a.triple;
+  }
+
+  // With no --triple, the C library comes from the sysroot, not from the
+  // default triple, which names glibc on a musl host.
+  std::string probe_root = root + "/probe";
+  std::string probe_sysroot = probe_root + "/sysroot";
+  ASSERT_TRUE(put_musl_loader(probe_sysroot));
+  std::string probe_gcc = probe_root + "/lib/gcc/";
+  ASSERT_TRUE(put_libgcc(probe_gcc + "x86_64-alpine-linux-musl/10000"));
+  ASSERT_TRUE(put_libgcc(probe_gcc + "x86_64-linux-gnu/10001"));
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
+  opt.user_triple = false;
+  opt.sysroot = const_cast<char*>(probe_sysroot.c_str());
+  found = find_gcc_lib_dir(probe_sysroot.c_str(), "x86_64-", &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(std::string(found),
+    probe_sysroot + "/../lib/gcc/x86_64-alpine-linux-musl/10000");
+
+  // With no GCC for the target's ABI, the newest GCC for another one, as a
+  // sysroot without a GCC of its own still needs libgcc.a. The case assumes
+  // the host has no x32 GCC: a host x32 GCC matches the target's ABI and comes
+  // before this fallback.
+  std::string fallback_root = root + "/fallback";
+  std::string fallback_sysroot = fallback_root + "/sysroot";
+  mkdir_p(fallback_sysroot);
+  ASSERT_TRUE(put_libgcc(fallback_root + "/lib/gcc/x86_64-linux-gnu/10000"));
+  set_triple(&opt, "x86_64-unknown-linux-gnux32");
+  opt.user_triple = true;
+  found = find_gcc_lib_dir(fallback_sysroot.c_str(), "x86_64-", &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(std::string(found),
+    fallback_sysroot + "/../lib/gcc/x86_64-linux-gnu/10000");
 }
 
 // For 32-bit x86, the GCC directory can use another i*86 than the prefix.
@@ -2448,7 +2612,8 @@ TEST_F(CodegenTest, FindGccLibDirMatchesAnyX86VariantFor32BitX86)
   } cleanup{root};
 
   // The versions are higher than any real GCC's, so a GCC on the host never
-  // wins. The x86-64 GCC is the newest, and it isn't for the target.
+  // wins. The x86-64 GCC is the newest, and it isn't for the target. Among the
+  // 32-bit x86 GCCs, ponyc takes the newest for the target's C library.
   std::string sysroot = root + "/sysroot";
   std::string gcc = sysroot + "/../lib/gcc/";
   const char* dirs[] = {
@@ -2468,11 +2633,16 @@ TEST_F(CodegenTest, FindGccLibDirMatchesAnyX86VariantFor32BitX86)
   }
 
   opt.user_triple = true;
-  set_triple(&opt, "i686-pc-linux-gnu");
 
   for(const char* prefix : {"i386-", "i486-", "i586-", "i686-"})
   {
+    set_triple(&opt, "i686-pc-linux-gnu");
     const char* found = find_gcc_lib_dir(sysroot.c_str(), prefix, &opt);
+    ASSERT_NE(found, nullptr) << prefix;
+    EXPECT_EQ(std::string(found), gcc + dirs[1]) << prefix;
+
+    set_triple(&opt, "i686-pc-linux-musl");
+    found = find_gcc_lib_dir(sysroot.c_str(), prefix, &opt);
     ASSERT_NE(found, nullptr) << prefix;
     EXPECT_EQ(std::string(found), gcc + dirs[2]) << prefix;
   }
@@ -2526,6 +2696,15 @@ TEST_F(CodegenTest, FindGccLibDirUsesNixOnlyForItsTarget)
   ASSERT_NE(found, nullptr);
   if(libdir != found)
     GTEST_SKIP() << "this host has a GCC for the target: " << found;
+
+  // A Nix toolchain for the target comes before a newer GCC for another C
+  // library.
+  std::string musl_gcc = root + "/lib/gcc/" + arch_prefix + "linux-musl/10000";
+  mkdir_p(musl_gcc);
+  ASSERT_TRUE(put_empty_file(musl_gcc + "/libgcc.a"));
+  found = find_gcc_lib_dir(sysroot.c_str(), arch_prefix.c_str(), &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(libdir, found);
 }
 
 // For a target with a known dynamic linker, a Nix environment that builds for
@@ -2563,16 +2742,8 @@ TEST_F(CodegenTest, CrossSysrootUsesNixEnvironmentOnlyForItsTarget)
   mkdir_p(wrapper + "/nix-support");
   mkdir_p(libdir);
 
-  // An ELF header whose e_machine (offset 18, little-endian) is the target's.
-  unsigned char header[20] = {0x7f, 'E', 'L', 'F', 2, 1};
-  uint16_t machine = (arch == "aarch64") ? 183 : 62;
-  header[18] = (unsigned char)(machine & 0xff);
-  header[19] = (unsigned char)(machine >> 8);
-  FILE* crt = fopen((libdir + "/crt1.o").c_str(), "wb");
-  ASSERT_NE(crt, nullptr);
-  size_t written = fwrite(header, 1, sizeof(header), crt);
-  ASSERT_EQ(fclose(crt), 0);
-  ASSERT_EQ(written, sizeof(header));
+  ASSERT_TRUE(put_elf_header(libdir + "/crt1.o",
+    (arch == "aarch64") ? EM_AARCH64 : EM_X86_64));
 
   ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
   ASSERT_EQ(setenv("NIX_LDFLAGS", ("-L" + libdir).c_str(), 1), 0);
@@ -2611,63 +2782,1401 @@ TEST_F(CodegenTest, CrossSysrootUsesNixEnvironmentOnlyForItsTarget)
   EXPECT_EQ(msg.find("Nix environment"), std::string::npos) << msg;
 }
 
+
+namespace
+{
+  // Write a libponyrt.bc stand-in, an empty module built for triple with the
+  // program's data layout, to dir.
+  bool put_runtime_stand_in(const std::string& dir, const std::string& triple,
+    compile_t* c)
+  {
+    mkdir_p(dir);
+    LLVMContextRef context = LLVMContextCreate();
+    LLVMModuleRef module = LLVMModuleCreateWithNameInContext("rt", context);
+    LLVMSetTarget(module, triple.c_str());
+    LLVMSetDataLayout(module, LLVMGetDataLayoutStr(c->module));
+    bool written =
+      LLVMWriteBitcodeToFile(module, (dir + "/libponyrt.bc").c_str()) == 0;
+    LLVMDisposeModule(module);
+    LLVMContextDispose(context);
+    return written;
+  }
+
+  // Saves opt's search paths, triple, sysroot and user_triple, clears the
+  // search paths, and restores all four on every exit path.
+  struct MergeOptions
+  {
+    pass_opt_t* opt;
+    strlist_t* paths;
+    char* sysroot;
+    bool user_triple;
+    std::string triple;
+
+    explicit MergeOptions(pass_opt_t* o)
+      : opt(o), paths(o->module_search_paths), sysroot(o->sysroot),
+        user_triple(o->user_triple), triple(o->triple)
+    {
+      opt->module_search_paths = NULL;
+    }
+
+    void add_path(const std::string& dir)
+    {
+      opt->module_search_paths = strlist_append(opt->module_search_paths,
+        stringtab(opt->strtab, dir.c_str()));
+    }
+
+    ~MergeOptions()
+    {
+      strlist_free(opt->module_search_paths);
+      opt->module_search_paths = paths;
+      opt->sysroot = sysroot;
+      opt->user_triple = user_triple;
+      LLVMDisposeMessage(opt->triple);
+      opt->triple = LLVMCreateMessage(triple.c_str());
+    }
+  };
+}
+
+namespace
+{
+  // Sets c's program lib paths and opt's own runtime directories for a test.
+  // On every exit path it clears c's lib paths and merge state and restores
+  // opt's. The arrays stay owned here, so codegen_cleanup never frees them.
+  struct RuntimeDirs
+  {
+    compile_t* c;
+    pass_opt_t* opt;
+    std::vector<std::string> dirs;
+    std::vector<const char*> ptrs;
+    strlist_t* own;
+
+    RuntimeDirs(compile_t* comp, pass_opt_t* o)
+      : c(comp), opt(o), own(o->own_runtime_paths)
+    {
+      opt->own_runtime_paths = NULL;
+    }
+
+    void set(const std::vector<std::string>& d)
+    {
+      dirs = d;
+      ptrs.clear();
+      for(const std::string& dir : dirs)
+        ptrs.push_back(stringtab(opt->strtab, dir.c_str()));
+      c->lib_paths = ptrs.data();
+      c->lib_path_count = ptrs.size();
+    }
+
+    void set_own(const std::string& dir)
+    {
+      opt->own_runtime_paths = strlist_append(opt->own_runtime_paths,
+        stringtab(opt->strtab, dir.c_str()));
+    }
+
+    ~RuntimeDirs()
+    {
+      c->lib_paths = NULL;
+      c->lib_path_count = 0;
+      c->runtime_bitcode_merged = false;
+      c->merged_runtime_dir = NULL;
+      strlist_free(opt->own_runtime_paths);
+      opt->own_runtime_paths = own;
+    }
+  };
+
+  // Restores opt->lib_search_paths, which a test replaces, on every exit.
+  struct RestoreLibPaths
+  {
+    pass_opt_t* opt;
+    strlist_t* saved;
+
+    explicit RestoreLibPaths(pass_opt_t* o)
+      : opt(o), saved(o->lib_search_paths)
+    {}
+
+    void set(const std::string& dir)
+    {
+      if(opt->lib_search_paths != saved)
+        strlist_free(opt->lib_search_paths);
+
+      opt->lib_search_paths = strlist_append(NULL,
+        stringtab(opt->strtab, dir.c_str()));
+    }
+
+    ~RestoreLibPaths()
+    {
+      if(opt->lib_search_paths != saved)
+        strlist_free(opt->lib_search_paths);
+
+      opt->lib_search_paths = saved;
+    }
+  };
+
+  // A runtime directory: dir with the archive name (if not empty), crt objects
+  // for machine (if not 0), and a libponyrt.bc for bc_triple (if not empty).
+  bool put_runtime_dir(compile_t* c, const std::string& dir,
+    const char* archive, uint16_t machine, const std::string& bc_triple)
+  {
+    mkdir_p(dir);
+    if((archive[0] != '\0') && !put_empty_file(dir + "/" + archive))
+      return false;
+    if((machine != 0) && (!put_elf_header(dir + "/crtbeginS.o", machine) ||
+      !put_elf_header(dir + "/crtbeginT.o", machine)))
+      return false;
+    if(!bc_triple.empty() && !put_runtime_stand_in(dir, bc_triple, c))
+      return false;
+    return true;
+  }
+
+  // triple with its C library swapped between glibc and musl, keeping its
+  // ARM float ABI and x86-64 ABI.
+  std::string other_libc(const std::string& triple)
+  {
+    llvm::Triple t(llvm::Triple::normalize(triple));
+    llvm::Triple::EnvironmentType env;
+
+    switch(t.getEnvironment())
+    {
+      case llvm::Triple::Musl: env = llvm::Triple::GNU; break;
+      case llvm::Triple::MuslEABI: env = llvm::Triple::GNUEABI; break;
+      case llvm::Triple::MuslEABIHF: env = llvm::Triple::GNUEABIHF; break;
+      case llvm::Triple::MuslX32: env = llvm::Triple::GNUX32; break;
+      case llvm::Triple::GNUEABI: env = llvm::Triple::MuslEABI; break;
+      case llvm::Triple::GNUEABIHF: env = llvm::Triple::MuslEABIHF; break;
+      case llvm::Triple::GNUX32: env = llvm::Triple::MuslX32; break;
+      default: env = llvm::Triple::Musl; break;
+    }
+
+    t.setEnvironment(env);
+    return t.str();
+  }
+
+  // The ELF machine for a triple's architecture, or 0 for one the tests don't
+  // cover.
+  uint16_t machine_of(const std::string& triple)
+  {
+    std::string arch = triple.substr(0, triple.find('-'));
+    if(arch == "x86_64") return EM_X86_64;
+    if(arch == "aarch64") return EM_AARCH64;
+    if((arch.size() == 4) && (arch[0] == 'i') && (arch.substr(2) == "86"))
+      return EM_386;
+    if(arch.compare(0, 3, "arm") == 0) return EM_ARM;
+    if(arch == "riscv64") return EM_RISCV;
+    return 0;
+  }
+
+  // The last error's message and the messages of its frames, one per line.
+  std::string last_error(pass_opt_t* opt)
+  {
+    errormsg_t* e = errors_get_first(opt->check.errors);
+    if(e == NULL)
+      return "";
+    while(e->next != NULL)
+      e = e->next;
+    std::string text = e->msg;
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      text += std::string("\n") + f->msg;
+    return text;
+  }
+}
+
+
+// ponyc's own directory and its lib/<PONY_ARCH> directories hold its own
+// runtime whatever --link-arch says. A lib directory for another link arch
+// doesn't.
+TEST_F(CodegenTest, InstalledLibDirsHoldTheOwnRuntime)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  std::string own_triple = ponyc_own_runtime_triple() == NULL ? ""
+    : ponyc_own_runtime_triple();
+  uint16_t machine = machine_of(own_triple);
+  if((machine == 0) || (own_triple.find("-linux") == std::string::npos))
+    GTEST_SKIP() << "own runtime triple '" << own_triple << "' not covered";
+
+  std::string other = other_libc(own_triple);
+
+  char tmpl[] = "/tmp/ponyc_own_lib_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+  struct RestoreLinkArch
+  {
+    pass_opt_t* opt;
+    char* saved;
+    ~RestoreLinkArch() { opt->link_arch = saved; }
+  } restore{&opt, opt.link_arch};
+
+  std::string bin = root + "/bin";
+  std::string own_lib = root + "/lib/" PONY_ARCH;
+  std::string bin_lib = bin + "/lib/" PONY_ARCH;
+  std::string other_lib = root + "/lib/other";
+  ASSERT_TRUE(put_runtime_dir(compile, bin, "libponyrt-pic.a", machine, ""));
+  ASSERT_TRUE(put_runtime_dir(compile, bin_lib, "libponyrt-pic.a", machine,
+    ""));
+  ASSERT_TRUE(put_runtime_dir(compile, own_lib, "libponyrt-pic.a", machine,
+    ""));
+  ASSERT_TRUE(put_runtime_dir(compile, other_lib, "libponyrt-pic.a",
+    machine, ""));
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+  set_triple(&opt, other.c_str());
+
+  // With another --link-arch, bin and lib/<PONY_ARCH> are still ponyc's own,
+  // so ponyc takes the runtime from lib/other.
+  char other_arch[] = "other";
+  opt.link_arch = other_arch;
+  ASSERT_TRUE(module_init_lib(&opt, (bin + "/").c_str()));
+  dirs.set({bin, own_lib, bin_lib, other_lib});
+  const char* crt = NULL;
+  const char* archive = NULL;
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), other_lib + "/libponyrt-pic.a");
+
+  // Without lib/other, ponyc reports an error naming its own directories.
+  dirs.set({bin, own_lib, bin_lib});
+  size_t before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  EXPECT_NE(msg.find(bin + " (built for " + own_triple + ": another C "
+    "library)"), std::string::npos) << msg;
+  EXPECT_NE(msg.find(own_lib + " (built for " + own_triple + ": another C "
+    "library)"), std::string::npos) << msg;
+  EXPECT_NE(msg.find(bin_lib + " (built for " + own_triple + ": another C "
+    "library)"), std::string::npos) << msg;
+}
+
+// For a target ponyc's own runtime isn't built for, ponyc skips its own
+// directory and takes the runtime and crt objects from the next one; for its
+// own target it keeps its own directory.
+TEST_F(CodegenTest, StaticRuntimeSkipsOwnRuntimeForAnotherTarget)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  std::string own_triple = ponyc_own_runtime_triple() == NULL ? ""
+    : ponyc_own_runtime_triple();
+  uint16_t machine = machine_of(own_triple);
+  if((machine == 0) || (own_triple.find("-linux") == std::string::npos))
+    GTEST_SKIP() << "own runtime triple '" << own_triple << "' not covered";
+
+  std::string other = other_libc(own_triple);
+
+  char tmpl[] = "/tmp/ponyc_static_own_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string own = root + "/own";
+  std::string user = root + "/user";
+  ASSERT_TRUE(put_runtime_dir(compile, own, "libponyrt-pic.a", machine, ""));
+  ASSERT_TRUE(put_runtime_dir(compile, user, "libponyrt-pic.a", machine, ""));
+  dirs.set({own, user});
+  // A symlinked spelling of ponyc's own directory still counts as its own.
+  ASSERT_EQ(symlink(own.c_str(), (root + "/own-link").c_str()), 0);
+  dirs.set_own(root + "/own-link");
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+
+  const char* crt = NULL;
+  const char* archive = NULL;
+  set_triple(&opt, other.c_str());
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(crt, nullptr);
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(crt), user);
+  EXPECT_EQ(std::string(archive), user + "/libponyrt-pic.a");
+
+  set_triple(&opt, own_triple.c_str());
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(crt, nullptr);
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(crt), own);
+  EXPECT_EQ(std::string(archive), own + "/libponyrt-pic.a");
+
+  // In ponyc's own directory, the triple the build recorded describes the
+  // static runtime, not a libponyrt.bc left from another build.
+  std::string own_stale = root + "/own-stale";
+  ASSERT_TRUE(put_runtime_dir(compile, own_stale, "libponyrt-pic.a", machine,
+    other));
+  dirs.set_own(own_stale);
+  dirs.set({own_stale, user});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), own_stale + "/libponyrt-pic.a");
+
+  // ponyc's own runtime for its own target, without crt objects of its own:
+  // the link finds it by name and takes crt objects from a later directory.
+  std::string crt_only = root + "/crt-only";
+  std::string own_bare = root + "/own-bare";
+  ASSERT_TRUE(put_runtime_dir(compile, own_bare, "libponyrt-pic.a", 0, ""));
+  ASSERT_TRUE(put_runtime_dir(compile, crt_only, "", machine, ""));
+  dirs.set_own(own_bare);
+  dirs.set({own_bare, crt_only});
+  archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), crt_only);
+  EXPECT_EQ(archive, nullptr);
+
+  // For another target, past ponyc's own runtime: ponyc links a runtime built
+  // for that target that has no crt objects of its own, and takes crt objects
+  // from ponyc's own directory, which differs from the target in its C
+  // library only.
+  std::string served = root + "/served";
+  ASSERT_TRUE(put_runtime_dir(compile, served, "libponyrt-pic.a", 0,
+    other));
+  dirs.set({own, served});
+  set_triple(&opt, other.c_str());
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), served + "/libponyrt-pic.a");
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), own);
+  set_triple(&opt, own_triple.c_str());
+
+  // Only ponyc's own runtime, for another target: an error naming it, but
+  // not a directory with crt objects alone.
+  std::string arm_crt = root + "/arm-crt";
+  ASSERT_TRUE(put_runtime_dir(compile, arm_crt, "", EM_AARCH64, ""));
+  dirs.set({own, arm_crt});
+  set_triple(&opt, other.c_str());
+  size_t before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  EXPECT_NE(msg.find("could not find a Pony runtime for " + other),
+    std::string::npos) << msg;
+  EXPECT_NE(msg.find(", with its crt objects, and add its directory"),
+    std::string::npos) << msg;
+  EXPECT_EQ(msg.find(arm_crt), std::string::npos) << msg;
+  EXPECT_NE(msg.find(own + " (built for " + own_triple + ": another C "
+    "library)"), std::string::npos) << msg;
+}
+
+// A directory whose libponyrt.bc is for another target never supplies the
+// static runtime, even with an archive and crt objects for the target's ELF
+// machine; neither does a directory nothing is known about whose crt objects
+// are for another ELF machine.
+TEST_F(CodegenTest, StaticRuntimeSkipsDirectoriesForAnotherTarget)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_static_bc_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string glibc = root + "/glibc";
+  std::string aarch64 = root + "/aarch64";
+  std::string good = root + "/good";
+  ASSERT_TRUE(put_runtime_dir(compile, glibc, "libponyrt-pic.a", EM_X86_64,
+    "x86_64-unknown-linux-gnu"));
+  ASSERT_TRUE(put_runtime_dir(compile, aarch64, "libponyrt-pic.a",
+    EM_AARCH64, ""));
+  ASSERT_TRUE(put_runtime_dir(compile, good, "libponyrt-pic.a", EM_X86_64, ""));
+  dirs.set({glibc, aarch64, good});
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+  set_triple(&opt, "x86_64-unknown-linux-musl");
+
+  const char* crt = NULL;
+  const char* archive = NULL;
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), good + "/libponyrt-pic.a");
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), good);
+
+  // Without the good directory, ponyc's default is the glibc runtime and no
+  // other directory can replace it: an error.
+  dirs.set({glibc, aarch64});
+  size_t before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  EXPECT_NE(msg.find(glibc + " (built for x86_64-unknown-linux-gnu: another "
+    "C library)"), std::string::npos) << msg;
+
+  // Past the glibc runtime, a directory with the runtime but no crt objects
+  // isn't taken by path; a later one with crt objects is.
+  std::string bare = root + "/bare";
+  ASSERT_TRUE(put_runtime_dir(compile, bare, "libponyrt-pic.a", 0, ""));
+  dirs.set({glibc, bare, good});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), good + "/libponyrt-pic.a");
+  dirs.set({glibc, bare});
+  before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  msg = last_error(&opt);
+  EXPECT_NE(msg.find(bare + " (no crtbeginS.o for the target's architecture)"),
+    std::string::npos) << msg;
+
+  // The same two in the other order: the aarch64 directory comes first, and
+  // its crt objects are for another ELF machine.
+  dirs.set({aarch64, glibc});
+  before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  msg = last_error(&opt);
+  EXPECT_NE(msg.find(aarch64 + " (crt objects for another architecture)"),
+    std::string::npos) << msg;
+
+  // A libponyrt.bc for another architecture, and one that isn't bitcode,
+  // which records no target.
+  std::string arm_bc = root + "/arm-bc";
+  std::string garbage = root + "/garbage";
+  ASSERT_TRUE(put_runtime_dir(compile, arm_bc, "libponyrt-pic.a", EM_X86_64,
+    "aarch64-unknown-linux-musl"));
+  ASSERT_TRUE(put_runtime_dir(compile, garbage, "libponyrt-pic.a",
+    EM_X86_64, ""));
+  FILE* f = fopen((garbage + "/libponyrt.bc").c_str(), "w");
+  ASSERT_NE(f, nullptr);
+  fputs("not bitcode", f);
+  fclose(f);
+  dirs.set({arm_bc});
+  before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  msg = last_error(&opt);
+  EXPECT_NE(msg.find(arm_bc + " (built for aarch64-unknown-linux-musl: "
+    "another architecture or OS)"), std::string::npos) << msg;
+  dirs.set({arm_bc, garbage});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), garbage + "/libponyrt-pic.a");
+
+  // A crt object that isn't ELF records no architecture: ponyc
+  // doesn't take that directory's runtime by path, but may link it by name.
+  std::string junk = root + "/junk";
+  ASSERT_TRUE(put_runtime_dir(compile, junk, "libponyrt-pic.a", 0, ""));
+  f = fopen((junk + "/crtbeginS.o").c_str(), "w");
+  ASSERT_NE(f, nullptr);
+  fputs("not ELF", f);
+  fclose(f);
+  dirs.set({junk, good});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), good + "/libponyrt-pic.a");
+  std::string crt_only = root + "/crt-only";
+  ASSERT_TRUE(put_runtime_dir(compile, crt_only, "", EM_X86_64, ""));
+  dirs.set({junk, crt_only});
+  archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  EXPECT_EQ(archive, nullptr);
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), crt_only);
+}
+
+// On Linux ponyc takes the runtime by full path from the first program lib
+// path with crt objects for the target, when that path holds the runtime.
+// Otherwise it links the runtime by name, unless the first directory on -L
+// that holds it is known to be built for another target.
+TEST_F(CodegenTest, StaticRuntimeByPathOrByName)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_static_name_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  // A directory with only a libponyrt.bc for another target holds no archive
+  // that -l could find.
+  std::string crt_only = root + "/crt";
+  std::string bc_only = root + "/bc-only";
+  ASSERT_TRUE(put_runtime_dir(compile, crt_only, "", EM_X86_64, ""));
+  ASSERT_TRUE(put_runtime_dir(compile, bc_only, "", 0,
+    "x86_64-unknown-linux-musl"));
+  dirs.set({bc_only, crt_only});
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = true;
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
+
+  const char* crt = NULL;
+  const char* archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  EXPECT_EQ(archive, nullptr);
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), crt_only);
+
+  // A --lib-path directory, first on -L, whose archive is for another
+  // target: -l would link it, so ponyc reports an error. If that directory
+  // holds only libponyrt.a, which a PIC link doesn't use, -l is safe.
+  std::string lib_path = root + "/lib-path";
+  ASSERT_TRUE(put_runtime_dir(compile, lib_path, "libponyrt.a", 0,
+    "x86_64-unknown-linux-musl"));
+  RestoreLibPaths lib_paths(&opt);
+  lib_paths.set(lib_path);
+
+  size_t before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  EXPECT_NE(msg.find(lib_path + " (built for x86_64-unknown-linux-musl: "
+    "another C library)"), std::string::npos) << msg;
+  EXPECT_NE(msg.find(bc_only + " (built for x86_64-unknown-linux-musl: "
+    "another C library)"), std::string::npos) << msg;
+
+  opt.staticbin = false;
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  EXPECT_EQ(archive, nullptr);
+
+  // A --lib-path directory whose runtime records no target comes first on
+  // -L, ahead of a program lib path built for another target: the link finds
+  // the first by name.
+  std::string unknown = root + "/unknown";
+  std::string musl = root + "/musl";
+  ASSERT_TRUE(put_runtime_dir(compile, unknown, "libponyrt-pic.a", 0, ""));
+  ASSERT_TRUE(put_runtime_dir(compile, musl, "libponyrt-pic.a", 0,
+    "x86_64-unknown-linux-musl"));
+  lib_paths.set(unknown);
+  dirs.set({crt_only, musl});
+  archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  EXPECT_EQ(archive, nullptr);
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), crt_only);
+
+  // A program lib path with the runtime and crt objects for the target wins
+  // over an earlier one with the runtime alone, and over --lib-path.
+  std::string complete = root + "/complete";
+  ASSERT_TRUE(put_runtime_dir(compile, complete, "libponyrt-pic.a",
+    EM_X86_64, ""));
+  dirs.set({unknown, complete});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), complete + "/libponyrt-pic.a");
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), complete);
+
+  // The first program lib path with crt objects has no archive: the link
+  // finds the archive by name, in the earlier directory.
+  std::string archive_only = root + "/archive-only";
+  ASSERT_TRUE(put_runtime_dir(compile, archive_only, "libponyrt-pic.a", 0,
+    ""));
+  lib_paths.set(root + "/none");
+  dirs.set({archive_only, crt_only, complete});
+  archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  EXPECT_EQ(archive, nullptr);
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), crt_only);
+
+  // A sysroot directory on -L holds the runtime ahead of a program lib path
+  // built for another target: the link finds the sysroot's by name.
+  std::string sysroot_lib = root + "/sysroot-lib";
+  ASSERT_TRUE(put_runtime_dir(compile, sysroot_lib, "libponyrt-pic.a", 0,
+    ""));
+  const char* system_dirs[] = {stringtab(opt.strtab, sysroot_lib.c_str())};
+  dirs.set({musl, crt_only});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, system_dirs, 1, &crt,
+    &archive));
+  EXPECT_EQ(archive, nullptr);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+
+  // Past a program lib path built for another target, ponyc looks at the
+  // program lib paths, not --lib-path, for one it can link by path.
+  std::string bad_full = root + "/bad-full";
+  std::string lib_full = root + "/lib-full";
+  ASSERT_TRUE(put_runtime_dir(compile, bad_full, "libponyrt-pic.a", EM_X86_64,
+    "x86_64-unknown-linux-musl"));
+  ASSERT_TRUE(put_runtime_dir(compile, lib_full, "libponyrt-pic.a", EM_X86_64,
+    ""));
+  lib_paths.set(lib_full);
+  dirs.set({bad_full, complete});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), complete + "/libponyrt-pic.a");
+
+  // Even a complete runtime on --lib-path comes after the program lib paths.
+  std::string lib_complete = root + "/lib-complete";
+  ASSERT_TRUE(put_runtime_dir(compile, lib_complete, "libponyrt-pic.a",
+    EM_X86_64, ""));
+  lib_paths.set(lib_complete);
+  dirs.set({complete});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), complete + "/libponyrt-pic.a");
+}
+
+// A --static link needs crtbeginT.o; a directory with only crtbeginS.o doesn't
+// supply it.
+TEST_F(CodegenTest, StaticLinkNeedsCrtbeginT)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_static_t_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string s_only = root + "/s-only";
+  ASSERT_TRUE(put_runtime_dir(compile, s_only, "libponyrt.a", EM_X86_64, ""));
+  ASSERT_EQ(unlink((s_only + "/crtbeginT.o").c_str()), 0);
+  dirs.set({s_only});
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = true;
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
+
+  const char* crt = NULL;
+  const char* archive = NULL;
+  size_t before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  EXPECT_NE(msg.find("could not find crt objects (crtbeginT.o) for "
+    "x86_64-unknown-linux-gnu"), std::string::npos) << msg;
+}
+
+// At the default verbosity, ponyc prints each directory it skips once and the
+// one it takes the runtime from.
+TEST_F(CodegenTest, StaticRuntimeVerboseOutput)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_static_v_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  // The x32 runtime is skipped, and so are its crt objects, which ponyc looks
+  // at because the good directory has none of its own.
+  std::string x32 = root + "/x32";
+  std::string good = root + "/good";
+  std::string crt_only = root + "/crt-only";
+  ASSERT_TRUE(put_runtime_dir(compile, x32, "libponyrt-pic.a", EM_X86_64,
+    "x86_64-unknown-linux-gnux32"));
+  ASSERT_TRUE(put_runtime_dir(compile, good, "libponyrt-pic.a", 0,
+    "x86_64-unknown-linux-gnu"));
+  ASSERT_TRUE(put_runtime_dir(compile, crt_only, "", EM_X86_64, ""));
+  dirs.set({x32, good, crt_only});
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+  opt.verbosity = VERBOSITY_INFO;
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
+
+  const char* crt = NULL;
+  const char* archive = NULL;
+  testing::internal::CaptureStderr();
+  bool ok = select_runtime_link_inputs(compile, NULL, 0, &crt, &archive);
+  std::string out = testing::internal::GetCapturedStderr();
+  ASSERT_TRUE(ok);
+
+  std::string skip = "Skipping " + x32 + ": built for "
+    "x86_64-unknown-linux-gnux32 (the other x86-64 ABI, x32 or 64-bit)\n";
+  size_t first = out.find(skip);
+  EXPECT_NE(first, std::string::npos) << out;
+  EXPECT_EQ(out.rfind(skip), first) << out;
+  EXPECT_NE(out.find("Using the Pony runtime in " + good + "\n"),
+    std::string::npos) << out;
+
+  // The link would find a runtime with crt objects for another architecture
+  // by name; ponyc skips it and takes a complete one by path.
+  std::string arm = root + "/arm";
+  std::string complete = root + "/complete";
+  ASSERT_TRUE(put_runtime_dir(compile, arm, "libponyrt-pic.a", EM_AARCH64,
+    ""));
+  ASSERT_TRUE(put_runtime_dir(compile, complete, "libponyrt-pic.a",
+    EM_X86_64, ""));
+  dirs.set({arm, crt_only, complete});
+  testing::internal::CaptureStderr();
+  ok = select_runtime_link_inputs(compile, NULL, 0, &crt, &archive);
+  out = testing::internal::GetCapturedStderr();
+  ASSERT_TRUE(ok) << out;
+  EXPECT_NE(out.find("Skipping " + arm +
+    ": crt objects for another architecture\n"), std::string::npos) << out;
+  EXPECT_NE(out.find("Using the Pony runtime in " + complete + "\n"),
+    std::string::npos) << out;
+
+  // A runtime that records no target, which the link finds by name.
+  std::string bare = root + "/bare";
+  ASSERT_TRUE(put_runtime_dir(compile, bare, "libponyrt-pic.a", 0, ""));
+  dirs.set({bare, crt_only});
+  archive = "unset";
+  testing::internal::CaptureStderr();
+  ok = select_runtime_link_inputs(compile, NULL, 0, &crt, &archive);
+  out = testing::internal::GetCapturedStderr();
+  ASSERT_TRUE(ok) << out;
+  EXPECT_EQ(archive, nullptr);
+  EXPECT_NE(out.find("Using the Pony runtime in " + bare + "\n"),
+    std::string::npos) << out;
+
+  // A runtime with no crt objects anywhere: an error, and no line saying
+  // ponyc uses that runtime.
+  dirs.set({good});
+  testing::internal::CaptureStderr();
+  ok = select_runtime_link_inputs(compile, NULL, 0, &crt, &archive);
+  out = testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(ok);
+  EXPECT_EQ(out.find("Using the Pony runtime"), std::string::npos) << out;
+  dirs.set({bare, crt_only});
+
+  // Below the default verbosity, ponyc prints nothing.
+  opt.verbosity = VERBOSITY_MINIMAL;
+  testing::internal::CaptureStderr();
+  ok = select_runtime_link_inputs(compile, NULL, 0, &crt, &archive);
+  out = testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(ok);
+  EXPECT_EQ(out, "");
+}
+
+// For a merged runtime, ponyc takes crt objects from the runtime's directory,
+// else from one built for the target or for another C library only; never
+// from one built for another ABI.
+TEST_F(CodegenTest, MergedRuntimeCrtObjects)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_merged_crt_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string bc_only = root + "/bc-only";
+  std::string x32 = root + "/x32";
+  std::string glibc = root + "/glibc";
+  ASSERT_TRUE(put_runtime_dir(compile, bc_only, "", 0,
+    "x86_64-unknown-linux-musl"));
+  ASSERT_TRUE(put_runtime_dir(compile, x32, "libponyrt-pic.a", EM_X86_64,
+    "x86_64-unknown-linux-gnux32"));
+  ASSERT_TRUE(put_runtime_dir(compile, glibc, "libponyrt-pic.a", EM_X86_64,
+    "x86_64-unknown-linux-gnu"));
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+  set_triple(&opt, "x86_64-unknown-linux-musl");
+  compile->runtime_bitcode_merged = true;
+  compile->merged_runtime_dir = stringtab(opt.strtab, bc_only.c_str());
+
+  const char* crt = NULL;
+  const char* archive = "unset";
+  dirs.set({bc_only, x32, glibc});
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), glibc);
+  EXPECT_EQ(archive, nullptr);
+
+  // The merged runtime's directory comes first when it has crt objects for
+  // the target, and not when they're for another ELF machine.
+  std::string merged_crt = root + "/merged-crt";
+  std::string merged_arm = root + "/merged-arm";
+  ASSERT_TRUE(put_runtime_dir(compile, merged_crt, "", EM_X86_64,
+    "x86_64-unknown-linux-musl"));
+  ASSERT_TRUE(put_runtime_dir(compile, merged_arm, "", EM_AARCH64,
+    "x86_64-unknown-linux-musl"));
+  dirs.set({glibc, merged_crt});
+  compile->merged_runtime_dir = stringtab(opt.strtab, merged_crt.c_str());
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), merged_crt);
+  dirs.set({glibc, merged_arm});
+  compile->merged_runtime_dir = stringtab(opt.strtab, merged_arm.c_str());
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_NE(crt, nullptr);
+  EXPECT_EQ(std::string(crt), glibc);
+  compile->merged_runtime_dir = stringtab(opt.strtab, bc_only.c_str());
+
+  dirs.set({bc_only, x32});
+  size_t before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  EXPECT_NE(msg.find("could not find crt objects (crtbeginS.o) for "
+    "x86_64-unknown-linux-musl"), std::string::npos) << msg;
+  EXPECT_NE(msg.find(x32 + " (built for x86_64-unknown-linux-gnux32: the "
+    "other x86-64 ABI, x32 or 64-bit)"), std::string::npos) << msg;
+}
+
+// On the BSDs the link finds libponyrt.a by name, unless the first directory
+// that holds it is known to be built for another target; then ponyc links the
+// first one that isn't by full path.
+TEST_F(CodegenTest, BsdStaticRuntime)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_static_bsd_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string linux_rt = root + "/linux";
+  std::string freebsd_rt = root + "/freebsd";
+  ASSERT_TRUE(put_runtime_dir(compile, linux_rt, "libponyrt.a", 0,
+    "x86_64-unknown-linux-gnu"));
+  ASSERT_TRUE(put_runtime_dir(compile, freebsd_rt, "libponyrt.a", 0, ""));
+  dirs.set({linux_rt, freebsd_rt});
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+  set_triple(&opt, "x86_64-unknown-freebsd15.0");
+
+  const char* archive = NULL;
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, NULL, &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), freebsd_rt + "/libponyrt.a");
+
+  // A runtime in a --lib-path directory comes first, and the link finds it
+  // by name.
+  std::string lib_path = root + "/lib-path";
+  ASSERT_TRUE(put_runtime_dir(compile, lib_path, "libponyrt.a", 0, ""));
+  RestoreLibPaths lib_paths(&opt);
+  lib_paths.set(lib_path);
+  archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, NULL, &archive));
+  EXPECT_EQ(archive, nullptr);
+
+  // On the BSDs ponyc ignores crt objects in a runtime directory, because the
+  // link takes them from the system: the link finds that runtime by name.
+  std::string arm_crt = root + "/arm-crt";
+  ASSERT_TRUE(put_runtime_dir(compile, arm_crt, "libponyrt.a", EM_AARCH64,
+    ""));
+  lib_paths.set(arm_crt);
+  archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, NULL, &archive));
+  EXPECT_EQ(archive, nullptr);
+
+  // Only the Linux runtime, on --lib-path and as a program lib path:
+  // -lponyrt would link it, so an error that names it once.
+  lib_paths.set(linux_rt);
+  dirs.set({linux_rt});
+  size_t before = errors_get_count(opt.check.errors);
+  EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, NULL, &archive));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  std::string line = linux_rt + " (built for x86_64-unknown-linux-gnu: "
+    "another architecture or OS)";
+  size_t first = msg.find(line);
+  EXPECT_NE(first, std::string::npos) << msg;
+  EXPECT_EQ(msg.rfind(line), first) << msg;
+  EXPECT_NE(msg.find("for this target, and add its directory"),
+    std::string::npos) << msg;
+
+  // No runtime anywhere: link it by name.
+  std::string empty = root + "/empty";
+  mkdir_p(empty);
+  lib_paths.set(empty);
+  dirs.set({empty});
+  archive = "unset";
+  ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, NULL, &archive));
+  EXPECT_EQ(archive, nullptr);
+
+  // The first holder on -L is built for another target; a later system
+  // directory holds the FreeBSD runtime, which ponyc links by full path.
+  lib_paths.set(linux_rt);
+  const char* system_dirs[] = {stringtab(opt.strtab, freebsd_rt.c_str())};
+  ASSERT_TRUE(select_runtime_link_inputs(compile, system_dirs, 1, NULL,
+    &archive));
+  ASSERT_NE(archive, nullptr);
+  EXPECT_EQ(std::string(archive), freebsd_rt + "/libponyrt.a");
+}
+
+// A near-miss libponyrt.bc doesn't stop the build when a program lib path
+// holds a static runtime ponyc can link for the target.
+TEST_F(CodegenTest, MergeFallsBackToAStaticRuntime)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_merge_static_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string gnu = root + "/gnu";
+  std::string musl = root + "/musl";
+  ASSERT_TRUE(put_runtime_dir(compile, gnu, "libponyrt-pic.a", EM_X86_64,
+    "x86_64-unknown-linux-gnu"));
+  ASSERT_TRUE(put_runtime_dir(compile, musl, "libponyrt-pic.a", EM_X86_64, ""));
+  options.add_path(gnu);
+  options.add_path(musl);
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+  set_triple(&opt, "x86_64-unknown-linux-musl");
+
+  size_t before = errors_get_count(opt.check.errors);
+
+  dirs.set({gnu, musl});
+  EXPECT_TRUE(codegen_merge_runtime_bitcode(compile));
+  EXPECT_FALSE(compile->runtime_bitcode_merged);
+  EXPECT_EQ(errors_get_count(opt.check.errors), before);
+
+  dirs.set({gnu});
+  EXPECT_FALSE(codegen_merge_runtime_bitcode(compile));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  std::string msg = last_error(&opt);
+  EXPECT_NE(msg.find("no Pony runtime for x86_64-unknown-linux-musl: ponyc "
+    "can't use any libponyrt.bc it found for this architecture and OS, or any "
+    "static runtime."), std::string::npos) << msg;
+  EXPECT_NE(msg.find(gnu + "/libponyrt.bc (built for "
+    "x86_64-unknown-linux-gnu: another C library)"), std::string::npos)
+    << msg;
+
+  // A static runtime that records no target, which the link would find by
+  // name: the merge falls back to it.
+  std::string bare = root + "/bare";
+  std::string crt_only = root + "/crt-only";
+  ASSERT_TRUE(put_runtime_dir(compile, bare, "libponyrt-pic.a", 0, ""));
+  ASSERT_TRUE(put_runtime_dir(compile, crt_only, "", EM_X86_64, ""));
+  dirs.set({bare, crt_only});
+  before = errors_get_count(opt.check.errors);
+  EXPECT_TRUE(codegen_merge_runtime_bitcode(compile));
+  EXPECT_EQ(errors_get_count(opt.check.errors), before);
+
+  // No archive in any directory ponyc knows of: the link would look for one
+  // in the linker's other directories, which ponyc can't check, so the
+  // near-miss error stands.
+  dirs.set({crt_only});
+  EXPECT_FALSE(codegen_merge_runtime_bitcode(compile));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  before = errors_get_count(opt.check.errors);
+
+  // A static runtime whose only crt objects are for another x86-64 ABI: the
+  // error lists the directory refused for crt objects.
+  std::string x32 = root + "/x32";
+  ASSERT_TRUE(put_runtime_dir(compile, x32, "", EM_X86_64,
+    "x86_64-unknown-linux-gnux32"));
+  dirs.set({bare, x32});
+  EXPECT_FALSE(codegen_merge_runtime_bitcode(compile));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  msg = last_error(&opt);
+  EXPECT_NE(msg.find(x32 + " (crt objects built for "
+    "x86_64-unknown-linux-gnux32: the other x86-64 ABI, x32 or 64-bit)"),
+    std::string::npos) << msg;
+  before = errors_get_count(opt.check.errors);
+
+  // Only an archive with crt objects for another architecture: the error
+  // lists that directory too.
+  std::string arm = root + "/arm";
+  ASSERT_TRUE(put_runtime_dir(compile, arm, "libponyrt-pic.a", EM_AARCH64,
+    ""));
+  dirs.set({arm});
+  EXPECT_FALSE(codegen_merge_runtime_bitcode(compile));
+  ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+  msg = last_error(&opt);
+  EXPECT_NE(msg.find(arm + " (crt objects for another architecture)"),
+    std::string::npos) << msg;
+}
+
+// ponyc merges the first runtime on the search path that matches the target,
+// skipping near misses before it, and records the directory it came from.
+TEST_F(CodegenTest, MergeRecordsTheMergedRuntimesDirectory)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_merge_dir_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  // The program's own triple, with the C library from the triple.
+  opt.user_triple = true;
+  std::string triple = opt.triple;
+  std::string near_triple = other_libc(triple);
+
+  std::string empty = root + "/empty";
+  std::string near = root + "/near";
+  std::string match = root + "/match";
+  std::string later = root + "/later";
+  mkdir_p(empty);
+  ASSERT_TRUE(put_runtime_stand_in(near, near_triple, compile));
+  ASSERT_TRUE(put_runtime_stand_in(match, triple, compile));
+  ASSERT_TRUE(put_runtime_stand_in(later, triple, compile));
+  options.add_path(empty);
+  options.add_path(near);
+  options.add_path(match);
+  options.add_path(later);
+
+  size_t errors_before = errors_get_count(opt.check.errors);
+  ASSERT_TRUE(codegen_merge_runtime_bitcode(compile));
+  EXPECT_EQ(errors_get_count(opt.check.errors), errors_before);
+  EXPECT_TRUE(compile->runtime_bitcode_merged);
+  ASSERT_NE(compile->merged_runtime_dir, nullptr);
+  EXPECT_EQ(std::string(compile->merged_runtime_dir), match);
+}
+
+// With no --triple, a sysroot that holds musl's loader makes the target musl,
+// so ponyc reports an error for a glibc runtime instead of merging it.
+TEST_F(CodegenTest, MergeReportsGlibcRuntimeForMuslSysroot)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  NixVariables variables;
+  char tmpl[] = "/tmp/ponyc_merge_musl_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  std::string sysroot = root + "/sysroot";
+  std::string gnu = root + "/gnu";
+  ASSERT_TRUE(put_musl_loader(sysroot));
+  ASSERT_TRUE(put_runtime_stand_in(gnu, "x86_64-unknown-linux-gnu", compile));
+  options.add_path(gnu);
+
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
+  opt.user_triple = false;
+  opt.sysroot = const_cast<char*>(sysroot.c_str());
+
+  errors_t* errors = opt.check.errors;
+  size_t errors_before = errors_get_count(errors);
+  ASSERT_FALSE(codegen_merge_runtime_bitcode(compile));
+  EXPECT_FALSE(compile->runtime_bitcode_merged);
+  EXPECT_EQ(compile->merged_runtime_dir, nullptr);
+  ASSERT_EQ(errors_get_count(errors), errors_before + 1);
+
+  errormsg_t* e = errors_get_first(errors);
+  for(size_t i = 0; i < errors_before; i++)
+    e = e->next;
+
+  std::string msg = e->msg;
+  EXPECT_NE(msg.find("x86_64-unknown-linux-gnu (musl C library)"),
+    std::string::npos) << msg;
+  ASSERT_NE(e->frame, nullptr);
+  std::string line = e->frame->msg;
+  EXPECT_NE(line.find(gnu + "/libponyrt.bc (built for "
+    "x86_64-unknown-linux-gnu: another C library)"), std::string::npos)
+    << line;
+}
+
+// On Alpine, gcompat installs a libc.so.6 that links to libgcompat.so.0, a
+// glibc shim over musl, and older Alpine releases link it to musl's loader.
+// That host's C library is still musl.
+TEST_F(CodegenTest, TargetLibcMuslSeesThroughGcompat)
+{
+  NixVariables variables;
+  char tmpl[] = "/tmp/ponyc_gcompat_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  struct Cleanup
+  {
+    pass_opt_t* opt;
+    std::string dir;
+    ~Cleanup()
+    {
+      opt->sysroot = NULL;
+      remove_tree(dir);
+    }
+  } cleanup{&opt, root};
+
+  std::string lib = root + "/lib";
+  std::string libc_so_6 = lib + "/libc.so.6";
+  ASSERT_TRUE(put_musl_loader(root));
+  ASSERT_TRUE(put_empty_file(lib + "/libgcompat.so.0"));
+
+  set_triple(&opt, "x86_64-unknown-linux-gnu");
+  opt.user_triple = false;
+  opt.sysroot = const_cast<char*>(root.c_str());
+
+  ASSERT_EQ(symlink("libgcompat.so.0", libc_so_6.c_str()), 0);
+  EXPECT_TRUE(target_libc_is_musl(&opt));
+
+  ASSERT_EQ(unlink(libc_so_6.c_str()), 0);
+  ASSERT_EQ(symlink("ld-musl-x86_64.so.1", libc_so_6.c_str()), 0);
+  EXPECT_TRUE(target_libc_is_musl(&opt));
+
+  // A real libc.so.6 is glibc, and so is a link to a versioned glibc file,
+  // as glibc before 2.34 installs it.
+  ASSERT_EQ(unlink(libc_so_6.c_str()), 0);
+  ASSERT_TRUE(put_empty_file(lib + "/libc-2.31.so"));
+  ASSERT_EQ(symlink("libc-2.31.so", libc_so_6.c_str()), 0);
+  EXPECT_FALSE(target_libc_is_musl(&opt));
+
+  ASSERT_EQ(unlink(libc_so_6.c_str()), 0);
+  ASSERT_TRUE(put_empty_file(libc_so_6));
+  EXPECT_FALSE(target_libc_is_musl(&opt));
+}
+
 #endif
 
-// A runtime bitcode triple, a program's target triple, and whether ponyc
-// merges that runtime into that program.
+#ifdef PLATFORM_IS_POSIX_BASED
+// The triple the ponyc build recorded for its own runtime matches the default
+// target.
+TEST_F(CodegenTest, OwnRuntimeTripleMatchesTheDefaultTarget)
+{
+  // The fixture's options hold ponyc's default target and CPU.
+  const char* own = ponyc_own_runtime_triple();
+  ASSERT_NE(own, nullptr);
+  ASSERT_FALSE(opt.user_triple);
+
+  EXPECT_EQ(RUNTIME_MATCH, target_runtime_match(own, opt.triple, opt.cpu,
+    target_libc_is_musl(&opt))) << own << " vs " << opt.triple;
+}
+#endif
+
+// A runtime bitcode triple, a program's target triple, CPU and C library, and
+// how the runtime relates to that program.
 struct RuntimeTargetCase
 {
   const char* runtime;
   const char* target;
-  bool matches;
+  const char* cpu;
+  bool target_is_musl;
+  runtime_match_t match;
 };
 
 TEST(RuntimeBitcodeTargetTest, MergesOnlyACompatibleRuntime)
 {
+  const runtime_match_t MATCH = RUNTIME_MATCH;
+  const runtime_match_t LIBC = RUNTIME_OTHER_LIBC;
+  const runtime_match_t FLOAT = RUNTIME_OTHER_FLOAT_ABI;
+  const runtime_match_t X32 = RUNTIME_OTHER_X32;
+  const runtime_match_t ARM = RUNTIME_NEWER_ARM;
+  const runtime_match_t MISMATCH = RUNTIME_MISMATCH;
+
   const RuntimeTargetCase cases[] =
   {
     // macOS: the same or a newer target version, in either spelling.
-    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx13.0.0", true},
-    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx14.0.0", true},
-    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin22.0.0", true},
-    {"aarch64-apple-macosx13.0.0", "arm64-apple-macosx13.0.0", true},
-    // A runtime for a newer macOS than the target doesn't match.
-    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx12.0.0", false},
-    {"arm64-apple-macosx27.0.0", "arm64-apple-macosx13.0.0", false},
-    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin21.0.0", false},
-    {"arm64-apple-macosx13.1.0", "arm64-apple-macosx13.0.0", false},
-    {"arm64-apple-darwin22.0.0", "arm64-apple-macosx13.0.0", true},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx13.0.0", "", false, MATCH},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx14.0.0", "", false, MATCH},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin22.0.0", "", false, MATCH},
+    {"aarch64-apple-macosx13.0.0", "arm64-apple-macosx13.0.0", "", false,
+      MATCH},
+    // A runtime for a newer macOS than the target is a mismatch.
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx12.0.0", "", false,
+      MISMATCH},
+    {"arm64-apple-macosx27.0.0", "arm64-apple-macosx13.0.0", "", false,
+      MISMATCH},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin21.0.0", "", false,
+      MISMATCH},
+    {"arm64-apple-macosx13.1.0", "arm64-apple-macosx13.0.0", "", false,
+      MISMATCH},
+    {"arm64-apple-darwin22.0.0", "arm64-apple-macosx13.0.0", "", false, MATCH},
     // Versions are only compared when both triples state one.
-    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx", true},
-    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin", true},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-macosx", "", false, MATCH},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-darwin", "", false, MATCH},
     // ARM and Thumb are one architecture.
-    {"thumbv7-unknown-linux-gnueabihf", "armv7-unknown-linux-gnueabihf", true},
+    {"thumbv7-unknown-linux-gnueabihf", "armv7-unknown-linux-gnueabihf", "",
+      false, MATCH},
     {"thumbebv7-unknown-linux-gnueabihf", "armebv7-unknown-linux-gnueabihf",
-      true},
+      "", false, MATCH},
     // The vendor and, outside macOS, the OS version don't matter.
-    {"x86_64-unknown-linux-gnu", "x86_64-pc-linux-gnu", true},
-    {"x86_64-unknown-freebsd14.0", "x86_64-unknown-freebsd15.0", true},
+    {"x86_64-unknown-linux-gnu", "x86_64-pc-linux-gnu", "", false, MATCH},
+    {"x86_64-unknown-freebsd14.0", "x86_64-unknown-freebsd15.0", "", false,
+      MATCH},
     // A triple in short form matches its normalized form.
-    {"aarch64-unknown-linux-gnu", "aarch64-linux-gnu", true},
-    // The environment isn't compared: neither the C library, because LLVM
-    // labels a musl host's runtime gnu, nor the ARM float ABI.
-    {"x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", true},
-    {"x86_64-alpine-linux-musl", "x86_64-unknown-linux-musl", true},
-    {"armv7-unknown-linux-gnueabi", "armv7-unknown-linux-gnueabihf", true},
+    {"aarch64-unknown-linux-gnu", "aarch64-linux-gnu", "", false, MATCH},
+    // On Linux the C library comes from target_is_musl, not the target
+    // triple, which names glibc on a musl host.
+    {"x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "", true, MATCH},
+    {"x86_64-alpine-linux-musl", "x86_64-unknown-linux-musl", "", true, MATCH},
+    {"x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "", true, LIBC},
+    {"x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "", false, LIBC},
+    // The ARM float ABI and the x32 ABI must match.
+    {"armv7-unknown-linux-gnueabi", "armv7-unknown-linux-gnueabihf", "",
+      false, FLOAT},
+    {"armv7-unknown-linux-gnueabihf", "armv7-unknown-linux-gnueabi", "",
+      false, FLOAT},
+    {"x86_64-unknown-linux-gnux32", "x86_64-unknown-linux-gnu", "", false,
+      X32},
+    // A runtime triple whose environment gives no float ABI is soft-float.
+    {"armv7-unknown-linux-musl", "armv7-unknown-linux-gnueabihf", "", true,
+      FLOAT},
+    // The C library is checked first, then the float ABI, then the ARM tier.
+    {"armv7-unknown-linux-gnueabi", "armv7-unknown-linux-gnueabihf", "", true,
+      LIBC},
+    {"armv7-unknown-linux-gnueabihf", "armv5te-unknown-linux-gnueabi", "",
+      false, FLOAT},
+    // A target whose environment gives no float ABI is soft-float.
+    {"armv7-unknown-linux-musleabihf", "armv7-unknown-linux-musl", "", true,
+      FLOAT},
+    {"x86_64-unknown-linux-gnux32", "x86_64-unknown-linux-musl", "", true,
+      LIBC},
+    // ARM: a runtime for the program's architecture tier or an older one
+    // matches; one for a newer tier doesn't. v6 and later are one tier, as
+    // the runtime's C code tests only ARMV5 and ARMV6. The CPU, when it names
+    // an architecture, sets the program's tier.
+    {"armv5te-unknown-linux-gnueabi", "armv7-unknown-linux-gnueabi", "",
+      false, MATCH},
+    {"armv8a-unknown-linux-gnueabihf", "armv7l-unknown-linux-gnueabihf",
+      "cortex-a72", false, MATCH},
+    {"armv7-unknown-linux-gnueabihf", "armv6-unknown-linux-gnueabihf", "",
+      false, MATCH},
+    {"armv8a-unknown-linux-gnueabihf", "armv6-unknown-linux-gnueabihf",
+      "arm1176jzf-s", false, MATCH},
+    {"armv7-unknown-linux-gnueabi", "armv5te-unknown-linux-gnueabi",
+      "cortex-a7", false, MATCH},
+    {"armv6-unknown-linux-gnueabi", "armv5te-unknown-linux-gnueabi", "",
+      false, ARM},
+    {"armv7-unknown-linux-gnueabi", "armv7-unknown-linux-gnueabi",
+      "arm926ej-s", false, ARM},
+    {"thumbv7-unknown-linux-gnueabi", "armv5te-unknown-linux-gnueabi", "",
+      false, ARM},
+    // A CPU that names no architecture, such as "generic", leaves the
+    // triple's tier.
+    {"armv6-unknown-linux-gnueabi", "armv5te-unknown-linux-gnueabi",
+      "generic", false, ARM},
+    // uname's spellings with a trailing "l" give their version.
+    {"armv6-unknown-linux-gnueabi", "armv5tel-unknown-linux-gnueabi", "",
+      false, ARM},
+    {"armv6l-unknown-linux-gnueabi", "armv5te-unknown-linux-gnueabi", "",
+      false, ARM},
+    // A bare "arm" names no version, so the tier isn't checked.
+    {"arm-unknown-linux-gnueabi", "armv5te-unknown-linux-gnueabi", "", false,
+      MATCH},
+    {"armv7-unknown-linux-gnueabi", "arm-unknown-linux-gnueabi", "", false,
+      MATCH},
+    // The C library is compared on ARM too.
+    {"armv7l-unknown-linux-musleabihf", "armv7l-unknown-linux-gnueabihf", "",
+      true, MATCH},
+    {"armv7l-unknown-linux-gnueabihf", "armv7l-unknown-linux-gnueabihf", "",
+      true, LIBC},
+    // x32 must match in both directions.
+    {"x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnux32", "", false,
+      X32},
+    {"x86_64-unknown-linux-gnux32", "x86_64-unknown-linux-gnux32", "", false,
+      MATCH},
+    {"x86_64-unknown-linux-muslx32", "x86_64-unknown-linux-gnux32", "", true,
+      MATCH},
+    // Another architecture or OS is a mismatch, whatever the C library or
+    // ABI, so a cross build skips the build machine's runtime.
+    {"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "", true,
+      MISMATCH},
+    {"x86_64-unknown-linux-musl", "aarch64-unknown-linux-gnu", "", false,
+      MISMATCH},
+    {"aarch64-unknown-linux-gnu", "armv6-unknown-linux-gnueabi",
+      "arm1176jzf-s", false, MISMATCH},
     // The architecture and the OS must match.
-    {"arm64-apple-macosx13.0.0", "x86_64-apple-macosx13.0.0", false},
-    {"arm64-apple-macosx13.0.0", "aarch64-unknown-linux-gnu", false},
-    {"aarch64-unknown-linux-gnu", "arm64-apple-macosx13.0.0", false},
-    {"arm64-apple-macosx13.0.0", "arm64-apple-ios16.0.0", false},
-    {"x86_64-unknown-linux-gnu", "riscv64-unknown-linux-gnu", false},
-    {"x86_64-unknown-linux-gnu", "x86_64-unknown-freebsd", false},
+    {"arm64-apple-macosx13.0.0", "x86_64-apple-macosx13.0.0", "", false,
+      MISMATCH},
+    {"arm64-apple-macosx13.0.0", "aarch64-unknown-linux-gnu", "", false,
+      MISMATCH},
+    {"aarch64-unknown-linux-gnu", "arm64-apple-macosx13.0.0", "", false,
+      MISMATCH},
+    {"arm64-apple-macosx13.0.0", "arm64-apple-ios16.0.0", "", false, MISMATCH},
+    {"x86_64-unknown-linux-gnu", "riscv64-unknown-linux-gnu", "", false,
+      MISMATCH},
+    {"x86_64-unknown-linux-gnu", "x86_64-unknown-freebsd", "", false, MISMATCH},
+    {"x86_64-unknown-linux-musl", "x86_64-unknown-freebsd", "", false,
+      MISMATCH},
     // Bitcode without a triple doesn't match a program's target.
-    {"", "x86_64-unknown-linux-gnu", false},
+    {"", "x86_64-unknown-linux-gnu", "", false, MISMATCH},
   };
 
   for(const RuntimeTargetCase& c : cases)
   {
-    EXPECT_EQ(c.matches, target_runtime_matches(c.runtime, c.target))
-      << c.runtime << " into " << c.target;
+    EXPECT_EQ(c.match, target_runtime_match(c.runtime, c.target, c.cpu,
+      c.target_is_musl))
+      << c.runtime << " into " << c.target << " on CPU '" << c.cpu
+      << "', musl " << c.target_is_musl;
+  }
+}
+
+// Each near miss has its own reason for the error; a mismatch and a match have
+// none.
+TEST(RuntimeBitcodeTargetTest, NearMissesHaveDistinctReasons)
+{
+  const runtime_match_t near_misses[] = {RUNTIME_OTHER_LIBC,
+    RUNTIME_OTHER_FLOAT_ABI, RUNTIME_OTHER_X32, RUNTIME_NEWER_ARM};
+  std::vector<std::string> reasons;
+
+  for(runtime_match_t near_miss : near_misses)
+  {
+    const char* reason = runtime_match_reason(near_miss);
+    ASSERT_NE(reason, nullptr) << near_miss;
+    for(const std::string& other : reasons)
+      EXPECT_NE(other, reason);
+    reasons.push_back(reason);
+  }
+
+  EXPECT_EQ(runtime_match_reason(RUNTIME_MISMATCH), nullptr);
+  EXPECT_EQ(runtime_match_reason(RUNTIME_MATCH), nullptr);
+}
+
+// target_libc_is_musl reads an explicit --triple on every host, Windows
+// included.
+TEST_F(CodegenTest, TargetLibcMuslFollowsExplicitTriple)
+{
+  struct LibcCase
+  {
+    const char* triple;
+    bool is_musl;
+  };
+
+  const LibcCase cases[] = {
+    {"x86_64-unknown-linux-musl", true},
+    {"x86_64-linux-musl", true},
+    {"armv7-unknown-linux-musleabihf", true},
+    {"x86_64-unknown-linux-gnu", false},
+    {"x86_64-unknown-freebsd", false},
+  };
+
+  opt.user_triple = true;
+  for(const LibcCase& c : cases)
+  {
+    LLVMDisposeMessage(opt.triple);
+    opt.triple = LLVMCreateMessage(c.triple);
+    EXPECT_EQ(c.is_musl, target_libc_is_musl(&opt)) << c.triple;
   }
 }

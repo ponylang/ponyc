@@ -331,6 +331,11 @@ typedef struct pass_opt_t
   // them. Pony package lookup still searches them.
   strlist_t* os_search_paths;
 
+  // The directories that hold ponyc's own runtime, which is built for
+  // ponyc_own_runtime_triple(): the Pony installation directory (ponyc's own
+  // directory), and lib/<PONY_ARCH> and ../lib/<PONY_ARCH> relative to it.
+  strlist_t* own_runtime_paths;
+
   strlist_t* safe_modules;
   magic_module_t* magic_modules;
 

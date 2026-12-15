@@ -138,16 +138,22 @@
 
 /** ARM architecture flags.
  *
- * Detects the ARM architecture version on 32-bit ARM (AArch32). The runtime
- * consumes ARMV6 (cpu.c: hardware cycle counter), ARMV7 (NEON-detection macro
- * below), and ARMV5 (fun.c: clz handling of zero); the cascade keeps lower
- * tiers defined once a higher one is. Detection prefers the ACLE __ARM_ARCH
- * version macro so v8 and later are covered: the legacy __ARM_ARCH_Nx__ macros
- * stop at v7, so a 32-bit ARMv8 target (e.g. a Raspberry Pi 4 on a 32-bit OS)
- * would otherwise match none of these and lose the cycle counter. The
- * __ARM_ARCH checks are gated on __arm__ so AArch64 -- which also defines
- * __ARM_ARCH -- is excluded; its cycle counter uses different registers, so
- * the AArch32-only CP15 code in cpu.c must not be enabled there.
+ * Detects the ARM architecture version on 32-bit ARM (AArch32). The cascade
+ * keeps lower tiers defined once a higher one is. Detection prefers the ACLE
+ * __ARM_ARCH version macro so v8 and later are covered: the legacy
+ * __ARM_ARCH_Nx__ macros stop at v7, so a 32-bit ARMv8 target (e.g. a Raspberry
+ * Pi 4 on a 32-bit OS) would otherwise match none of these and lose the cycle
+ * counter. The __ARM_ARCH checks are gated on __arm__ so AArch64 -- which also
+ * defines __ARM_ARCH -- is excluded; its cycle counter uses different
+ * registers, so the AArch32-only CP15 code in cpu.c must not be enabled there.
+ *
+ * ponyc's runtime selection (target_runtime_match in
+ * src/libponyc/codegen/genopt.cc) accepts a runtime whose tier is the same as
+ * or lower than the program's. arm_tier there puts v6 and later in one tier,
+ * because runtime code tests only ARMV5 and ARMV6. If runtime code starts to
+ * test ARMV7, PLATFORM_IS_ARMHF_WITHOUT_NEON or a new higher tier, raise
+ * arm_tier's cap and change the runtime-bitcode section of BUILD.md too, or
+ * ponyc merges or links runtime code that the program's CPU can't run.
  */
 #if defined(__ARM_ARCH_7__) || \
     defined(__ARM_ARCH_7R__) || \

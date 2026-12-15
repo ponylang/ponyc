@@ -8,6 +8,7 @@
 #include "gendesc.h"
 #include "gencall.h"
 #include "genopt.h"
+#include "../ast/printbuf.h"
 #include "gentype.h"
 #include "../pass/timing.h"
 #include "../pkg/package.h"
@@ -834,6 +835,13 @@ bool codegen_merge_runtime_bitcode(compile_t* c)
 {
   char path[FILENAME_MAX];
   LLVMModuleRef runtime = NULL;
+  bool target_is_musl = target_libc_is_musl(c->opt);
+  errors_t* errors = c->opt->check.errors;
+
+  strlist_t* near_misses = NULL;
+  const char* runtime_dir = NULL;
+  c->merged_runtime_dir = NULL;
+  c->runtime_bitcode_merged = false;
 
   // LLVMLinkModules2 links modules built for different targets with at most a
   // warning and keeps only one triple, so a runtime built for another target
@@ -849,18 +857,64 @@ bool codegen_merge_runtime_bitcode(compile_t* c)
 
     const char* candidate_triple = LLVMGetTarget(candidate);
 
-    if(!target_runtime_matches(candidate_triple, c->opt->triple))
+    runtime_match_t match = target_runtime_match(candidate_triple,
+      c->opt->triple, c->opt->cpu, target_is_musl);
+
+    if(match == RUNTIME_MATCH)
+    {
+      runtime = candidate;
+      runtime_dir = strlist_data(p);
+      continue;
+    }
+
+    if(match == RUNTIME_MISMATCH)
     {
       if(c->opt->verbosity >= VERBOSITY_INFO)
         fprintf(stderr, "Skipping %s: built for %s, not %s\n", path,
           candidate_triple, c->opt->triple);
+    } else {
+      const char* reason = runtime_match_reason(match);
+      printbuf_t* line = printbuf_new();
+      printbuf(line, "%s (built for %s: %s)", path, candidate_triple, reason);
+      near_misses = strlist_append(near_misses,
+        stringtab(c->opt->strtab, line->m));
+      printbuf_free(line);
 
-      LLVMDisposeModule(candidate);
-      continue;
+      if(c->opt->verbosity >= VERBOSITY_INFO)
+        fprintf(stderr, "Skipping %s: built for %s (%s)\n", path,
+          candidate_triple, reason);
     }
 
-    runtime = candidate;
+    LLVMDisposeModule(candidate);
   }
+
+  // Each near-miss runtime is compiled for another C library or ABI, or a
+  // newer ARM architecture version, than the program, so the link fails or
+  // the program doesn't run correctly.
+  strlist_t* static_refused = NULL;
+
+  if((runtime == NULL) && (near_misses != NULL) &&
+    !static_runtime_serves_target(c, &static_refused))
+  {
+    printbuf_t* heading = printbuf_new();
+    printbuf(heading,
+      "no Pony runtime for %s: ponyc can't use any libponyrt.bc it found for "
+      "this architecture and OS, or any static runtime. Build a Pony runtime "
+      "for this target%s, and add its directory with --path or PONYPATH.",
+      runtime_target_label(c),
+      target_is_bsd(c->opt->triple) ? "" : ", with its crt objects");
+
+    for(strlist_t* p = static_refused; p != NULL; p = strlist_next(p))
+      near_misses = strlist_append(near_misses, strlist_data(p));
+
+    strlist_free(static_refused);
+    runtime_dirs_error(errors, heading->m, near_misses);
+    printbuf_free(heading);
+    strlist_free(near_misses);
+    return false;
+  }
+
+  strlist_free(near_misses);
 
   if(runtime == NULL)
   {
@@ -871,10 +925,8 @@ bool codegen_merge_runtime_bitcode(compile_t* c)
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Merging runtime\n");
 
-  errors_t* errors = c->opt->check.errors;
-
-  // target_runtime_matches accepted the runtime for this target, so compile
-  // it for the program's triple. LLVM's own triple comparison differs: it
+  // target_runtime_match matched the runtime to this target, so compile it
+  // for the program's triple. LLVM's own triple comparison differs: it
   // warns on accepted pairs such as macosx13.0.0 and darwin22.0.0, which name
   // the same macOS.
   LLVMSetTarget(runtime, c->opt->triple);
@@ -889,6 +941,7 @@ bool codegen_merge_runtime_bitcode(compile_t* c)
   codegen_set_runtime_attrs(c);
 
   c->runtime_bitcode_merged = true;
+  c->merged_runtime_dir = runtime_dir;
   return true;
 }
 
@@ -1383,6 +1436,11 @@ void codegen_cleanup(compile_t* c)
   LLVMDisposeTargetData(c->target_data);
   LLVMDisposeTargetMachine(c->machine);
   reach_free(c->reach);
+
+  if(c->lib_paths != NULL)
+    ponyint_pool_free_size(c->lib_path_count * sizeof(const char*),
+      (void*)c->lib_paths);
+
   mutate_cleanup(&c->mutate);
   shadow_map_destroy(&c->shadow_map);
   if(c->x86_32)

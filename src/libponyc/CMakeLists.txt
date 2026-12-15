@@ -114,6 +114,12 @@ target_compile_definitions(libponyc PRIVATE
     PONY_ALWAYS_ASSERT
 )
 
+if(PONY_RUNTIME_TRIPLE)
+    target_compile_definitions(libponyc PRIVATE
+        PONY_OWN_RUNTIME_TRIPLE="${PONY_RUNTIME_TRIPLE}"
+    )
+endif()
+
 target_include_directories(libponyc
     PUBLIC ../common
     PRIVATE ../../build/libs/include

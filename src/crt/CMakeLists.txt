@@ -64,10 +64,10 @@ endforeach()
 # so they must be built before the compiler is used to build the self-hosted
 # tools and tests. Order crt_objects ahead of the compiler; without this the
 # build order is incidental and a target built with ponyc (e.g.
-# pony-compiler-tests) can link before crt_objects finishes, failing with
-# "could not find compiler-rt CRT objects". Everything built with ponyc
-# depends on the compiler, so ordering it here covers them all. Guarded
-# because the cross-libponyrt build has no compiler target.
+# pony-compiler-tests) can link before crt_objects finishes, failing because
+# ponyc finds no crt objects. Everything built with ponyc depends on the
+# compiler, so ordering it here covers them all. Guarded because the
+# cross-libponyrt build has no compiler target.
 if(TARGET ponyc-compiler)
     add_dependencies(ponyc-compiler crt_objects)
 endif()
