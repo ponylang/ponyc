@@ -304,6 +304,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject type parameters that shadow an unused enclosing type parameter ([PR #7721](https://github.com/ponylang/ponyc/pull/7721))
 - Reject two package aliases for the same package that match or differ only by case ([PR #7723](https://github.com/ponylang/ponyc/pull/7723))
 - Fix wrong results from `%%` and `%%~` on signed integers ([PR #7716](https://github.com/ponylang/ponyc/pull/7716))
+- Fix false "identity comparison with a new object" error on `Pointer` and `NullablePointer` constructors ([PR #7724](https://github.com/ponylang/ponyc/pull/7724))
 
 ### Added
 
