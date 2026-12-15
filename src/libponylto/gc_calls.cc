@@ -1,5 +1,6 @@
 #include "gc_calls.h"
 #include "../common/lto_attributes.h"
+#include "../common/lto_metadata.h"
 
 #include <cassert>
 #include <optional>
@@ -18,7 +19,7 @@ namespace pony {
 
 bool isGcRootBorrow(const CallBase& call)
 {
-  if(!call.getMetadata("pony.gc.borrow") || call.arg_size() != 1 ||
+  if(!call.getMetadata(PONY_MD_GC_BORROW) || call.arg_size() != 1 ||
     !call.getType()->isPointerTy() ||
     call.getType() != call.getArgOperand(0)->getType())
     return false;
@@ -93,7 +94,7 @@ static bool can_allocate(Function* root, bool early,
             auto* store = dyn_cast<StoreInst>(&inst);
             if(store == nullptr)
               return true;
-            bool pony_store = early && f->getMetadata("pony.abi") != nullptr;
+            bool pony_store = early && f->getMetadata(PONY_MD_ABI) != nullptr;
             if(!pony_store &&
               !isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())))
               return true;
@@ -260,7 +261,7 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
 PreservedAnalyses OptimizeGcCalls::run(Module &module, ModuleAnalysisManager &)
 {
   bool changed = false;
-  if(!early && module.getModuleFlag("pony.midbehavior.gc") != nullptr)
+  if(!early && module.getModuleFlag(PONY_MODULE_FLAG_MIDBEHAVIOR_GC) != nullptr)
   {
     auto* ptr = PointerType::getUnqual(module.getContext());
     auto* identity = InlineAsm::get(FunctionType::get(ptr, {ptr}, false),
@@ -283,7 +284,7 @@ PreservedAnalyses OptimizeGcCalls::run(Module &module, ModuleAnalysisManager &)
   SmallPtrSet<Function*, 32> allocation_free;
   for(GlobalVariable &global : module.globals())
   {
-    if(global.getMetadata("pony.gc.pairs") == nullptr ||
+    if(global.getMetadata(PONY_MD_GC_PAIRS) == nullptr ||
       !global.hasInitializer())
       continue;
     auto* pairs = dyn_cast<ConstantArray>(global.getInitializer());

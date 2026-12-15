@@ -12,6 +12,7 @@
 #include "genopt.h"
 #include "gentrace.h"
 #include "../pkg/platformfuns.h"
+#include "../../common/lto_metadata.h"
 #include "../type/cap.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -1475,14 +1476,14 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       {
         codegen_debugloc(c, ast);
         if(t->bare_method == m && (LLVMIsAFunction(func) == NULL ||
-          !LLVMHasMetadataStr(func, "pony.abi")))
+          !LLVMHasMetadataStr(func, PONY_MD_ABI)))
           gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
         r = codegen_call(c, func_type, func, args + arg_offset, i, !bare);
 
         if(is_new_call)
         {
           LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
-          LLVMSetMetadataStr(r, "pony.newcall", md);
+          LLVMSetMetadataStr(r, PONY_MD_NEWCALL, md);
         }
 
         r = handle_partial_call(c, m, func_type, r, final_object);
@@ -2220,7 +2221,8 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
     ffi_decl = ffi_decls_get(&c->ffi_decls, &k, &index);
 
-    if((ffi_decl == NULL) && (!is_func || LLVMHasMetadataStr(func, "pony.abi")))
+    if((ffi_decl == NULL) &&
+      (!is_func || LLVMHasMetadataStr(func, PONY_MD_ABI)))
     {
       ast_error(c->opt->check.errors, ast, "cannot use '%s' as an FFI name: "
         "name is already in use by the internal ABI", f_name);

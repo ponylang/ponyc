@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <lto_attributes.h>
+#include <lto_metadata.h>
 
 #include <codegen/codegen.h>
 #include <codegen/genopt.h>
@@ -174,7 +175,7 @@ protected:
   unsigned frame_metadata_kind()
   {
     return llvm::unwrap(compile->module)->getContext()
-      .getMDKindID("pony.gc.frame");
+      .getMDKindID(PONY_MD_GC_FRAME);
   }
 
   static bool calls_poll(llvm::BasicBlock& block)

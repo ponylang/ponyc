@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <lto_attributes.h>
+#include <lto_metadata.h>
 
 #include "llvm_config_begin.h"
 #include <copy_stack_roots.h>
@@ -45,6 +46,9 @@ namespace
 #define NEVER_RECURSES "\"" PONY_ATTR_NEVER_RECURSES "\""
 #define FINISH_ROOTS "\"" PONY_ATTR_GC_FINISH_ROOTS "\""
 #define NOALLOC "\"" PONY_ATTR_NOALLOC "\""
+
+// The borrow metadata of src/common/lto_metadata.h, as it appears in IR text.
+#define GC_BORROW "!" PONY_MD_GC_BORROW
 
 // A function @f that polls once, with an object %object on the stack in the
 // form HeapToStack gives it, and a parameter %heap. Unless with_object replaces
@@ -132,7 +136,7 @@ static std::string borrow(const std::string& root,
   const std::string& name = "%root")
 {
   return name + " = call ptr asm sideeffect \"\", \"=r,0\"(ptr " + root +
-    "), !pony.gc.borrow !0\n";
+    "), " GC_BORROW " !0\n";
 }
 
 // Whether a stack slot is a root copy or an ordinary slot.
@@ -438,8 +442,10 @@ TEST_F(CopyStackRootsTest, CopiesEachRootOfAFinishingCallWithTwoRoots)
       %idle = icmp eq ptr %marking, null
       br i1 %idle, label %resume, label %trace
     trace:
-      %a = call ptr asm sideeffect "", "=r,0"(ptr %first), !pony.gc.borrow !0
-      %b = call ptr asm sideeffect "", "=r,0"(ptr %second), !pony.gc.borrow !0
+      %a = call ptr asm sideeffect "", "=r,0"(ptr %first),
+        )" GC_BORROW R"( !0
+      %b = call ptr asm sideeffect "", "=r,0"(ptr %second),
+        )" GC_BORROW R"( !0
       %n = load i64, ptr %first
       call void @gc_finish_roots(ptr %marking, ptr %a, ptr %b)
       br label %resume
@@ -728,7 +734,7 @@ TEST_F(CopyStackRootsTest, CopiesAStackRootWhenTheContextIsAPhi)
     trace:
       %marking = phi ptr [ %a, %first ], [ %b, %second ]
       %root = call ptr asm sideeffect "", "=r,0"(ptr %object),
-        !pony.gc.borrow !0
+        )" GC_BORROW R"( !0
       call void @gc_finish_roots.1(ptr %marking, ptr %root)
       br label %resume
     resume:
@@ -788,7 +794,7 @@ TEST_F(CopyStackRootsTest, SkipsAMarkedFunctionThatCanRecurse)
       br i1 %idle, label %resume, label %trace
     trace:
       %root = call ptr asm sideeffect "", "=r,0"(ptr %object),
-        !pony.gc.borrow !0
+        )" GC_BORROW R"( !0
       call void @gc_finish_roots(ptr %marking, ptr %root)
       br label %resume
     resume:
@@ -868,7 +874,8 @@ static const char* const poll_module = R"(
     %idle = icmp eq ptr %marking, null
     br i1 %idle, label %resume, label %trace
   trace:
-    %root = call ptr asm sideeffect "", "=r,0"(ptr %object), !pony.gc.borrow !0
+    %root = call ptr asm sideeffect "", "=r,0"(ptr %object),
+        )" GC_BORROW R"( !0
     call void @gc_finish_roots(ptr %marking, ptr %root)
     br label %resume
   resume:
@@ -951,7 +958,7 @@ TEST_F(CopyStackRootsTest, MakesNoRootCopyInARecursionThroughAnotherModule)
       br i1 %idle, label %resume, label %trace
     trace:
       %root = call ptr asm sideeffect "", "=r,0"(ptr %object),
-        !pony.gc.borrow !0
+        )" GC_BORROW R"( !0
       call void @gc_finish_roots(ptr %marking, ptr %root)
       br label %resume
     resume:
@@ -1404,7 +1411,7 @@ TEST_F(CopyStackRootsTest,
     {"load", "%read = load ptr, ptr %field\n", false},
     {"trace through a borrow",
       "%root = call ptr asm sideeffect \"\", \"=r,0\"(ptr %slot),"
-      " !pony.gc.borrow !0\n"
+      " " GC_BORROW " !0\n"
       "call void @gc_finish_roots(ptr null, ptr %root)\n", true},
     {"trace through a root copy",
       "call void @llvm.memcpy.p0.p0.i64(ptr %copy, ptr %slot, i64 32,"

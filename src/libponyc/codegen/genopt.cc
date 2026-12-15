@@ -1,5 +1,6 @@
 #include "genopt.h"
 #include "pony_section_names.h"
+#include "../../common/lto_metadata.h"
 
 #include <string.h>
 
@@ -590,7 +591,7 @@ static void keep_gc_entry_pairs(Module &module)
   auto* pairs = new GlobalVariable(module, type, true,
     GlobalValue::PrivateLinkage, ConstantArray::get(type, entries),
     "pony.gc.pairs");
-  pairs->setMetadata("pony.gc.pairs", MDNode::get(module.getContext(), {}));
+  pairs->setMetadata(PONY_MD_GC_PAIRS, MDNode::get(module.getContext(), {}));
   appendToCompilerUsed(module, {pairs});
 }
 
@@ -620,7 +621,8 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
 
     if(c->opt->release)
     {
-      unwrap(module)->addModuleFlag(Module::Max, "pony.midbehavior.gc", 1u);
+      unwrap(module)->addModuleFlag(Module::Max,
+        PONY_MODULE_FLAG_MIDBEHAVIOR_GC, 1u);
       keep_gc_entry_pairs(*unwrap(module));
       FunctionPassManager canon;
       canon.addPass(SROAPass(SROAOptions::ModifyCFG));
