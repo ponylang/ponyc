@@ -38,7 +38,7 @@ TEST_F(SugarTest, ClassWithoutCreate)
     "class iso Foo\n"
     "  let m:U32\n"
     "  new iso create(): Foo iso^ =>\n"
-    "    m = 3\n"
+    "    m = (3)\n"
     "    true";
 
   TEST_EQUIV(short_form, full_form);
@@ -132,7 +132,7 @@ TEST_F(SugarTest, ClassWithInitializedField)
     "class ref Foo\n"
     "  let x: U8\n"
     "  new iso create(): Foo iso^ =>\n"
-    "    x = 1\n"
+    "    x = (1)\n"
     "    true\n";
   TEST_EQUIV(short_form, full_form);
 }
@@ -151,11 +151,11 @@ TEST_F(SugarTest, ClassWithInitializedFieldAndManyConstructors)
     "  let x: U8\n"
     "  \n"
     "  new ref create1(): Foo ref^ =>\n"
-    "    x = 1\n"
+    "    x = (1)\n"
     "    1\n"
     "  \n"
     "  new ref create2(): Foo ref^ =>\n"
-    "    x = 1\n"
+    "    x = (1)\n"
     "    2\n";
 
   TEST_EQUIV(short_form, full_form);
@@ -219,7 +219,7 @@ TEST_F(SugarTest, ActorWithInitializedField)
     "actor tag Foo\n"
     "  let x: U8\n"
     "  new tag create(): Foo tag^ =>\n"
-    "    x = 1\n"
+    "    x = (1)\n"
     "    true\n";
 
   TEST_EQUIV(short_form, full_form);
@@ -240,11 +240,11 @@ TEST_F(SugarTest, ActorWithInitializedFieldAndManyConstructors)
     "  let x: U8\n"
     "  \n"
     "  new tag create1(): Foo tag^ =>\n"
-    "    x = 1\n"
+    "    x = (1)\n"
     "    1\n"
     "  \n"
     "  new tag create2(): Foo tag^ =>\n"
-    "    x = 1\n"
+    "    x = (1)\n"
     "    2\n";
 
   TEST_EQUIV(short_form, full_form);

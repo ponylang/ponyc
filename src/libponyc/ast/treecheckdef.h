@@ -202,7 +202,7 @@ RULE(asop,
 
 RULE(tuple,
   HAS_TYPE(type)
-  ONE_OR_MORE(rawseq),
+  ONE_OR_MORE(seq_or_rawseq),
   TK_TUPLE);
 
 RULE(consume,
@@ -271,7 +271,7 @@ RULE(named_args, ONE_OR_MORE(named_arg), TK_NAMEDARGS);
 
 RULE(named_arg,
   CHILD(id)
-  CHILD(rawseq),
+  CHILD(seq_or_rawseq),
   TK_NAMEDARG, TK_UPDATEARG);
 
 RULE(ifdef,
@@ -332,7 +332,7 @@ RULE(iftype,
 RULE(if_expr,
   IS_SCOPE
   HAS_TYPE(type)
-  CHILD(rawseq)  // Condition
+  CHILD(seq_or_rawseq)  // Condition
   CHILD(seq)  // Then body
   CHILD(seq, if_expr, none), // Else body
   TK_IF);
@@ -340,9 +340,9 @@ RULE(if_expr,
 RULE(whileloop,
   IS_SCOPE
   HAS_TYPE(type)
-  CHILD(rawseq)     // Condition
-  CHILD(seq)        // Loop body
-  CHILD(seq, none), // Else body
+  CHILD(seq_or_rawseq)  // Condition
+  CHILD(seq)            // Loop body
+  CHILD(seq, none),     // Else body
   TK_WHILE);
 
 RULE(repeat,
@@ -376,7 +376,7 @@ RULE(disposing_block,
 RULE(match,
   IS_SCOPE
   HAS_TYPE(type)
-  CHILD(rawseq)
+  CHILD(seq_or_rawseq)  // Operand
   CHILD(cases, none)
   CHILD(seq, none),  // Else body
   TK_MATCH);
@@ -391,7 +391,7 @@ RULE(match_case,
   IS_SCOPE
   HAS_TYPE(type)
   CHILD(expr, no_case_expr)
-  CHILD(rawseq, none)   // Guard
+  CHILD(seq_or_rawseq, none)  // Guard
   CHILD(rawseq, none),  // Body
   TK_CASE);
 

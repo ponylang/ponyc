@@ -13,11 +13,12 @@ bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);
 
 /** Propagate SYM_DEFINED status entries for outer names (including enclosing
- * `this.<field>` entries) from a FIELD_INIT_ANNOTATION or
- * LITERAL_FIELDS_ANNOTATION sequence into its parent scope when the parent
- * scope holds SYM_UNDEFINED for them.
+ * `this.<field>` entries) from the scope ast into its parent scope when the
+ * parent scope holds SYM_UNDEFINED for them. ast is the scope of a field
+ * initialiser, a capture value or a sub-expression, or the scope around a
+ * lowered literal's initialisers.
  */
-void refer_propagate_field_init_defined(pass_opt_t* opt, ast_t* ast);
+void refer_propagate_defined_from_scope(pass_opt_t* opt, ast_t* ast);
 
 /** Give dst a scope that holds the statuses recorded on src. dst must not
  * have a scope yet. The scope only records statuses: a lookup from inside dst
@@ -33,13 +34,17 @@ void refer_copy_statuses(ast_t* dst, ast_t* src);
 void refer_copy_capture_status(pass_opt_t* opt, ast_t* dst, ast_t* src,
   const char* name);
 
-/** Add an Info line to the last error if an earlier field initialiser or
- * lambda capture value declares name: that local is visible only there. Look
- * first in inits, if it is not NULL, then in the code before from: the use of
- * name, or an object literal whose methods use it. Returns whether it added
- * the line.
+/** Add an Info line to the last error if name would be visible at from, but a
+ * field initialiser, a lambda capture value or a sub-expression that declares
+ * it ended first. from is the use of name, or an object literal whose methods
+ * use it; inits, if it is not NULL, is that literal's field initialisers or
+ * captures. The line points at a declaration in inits if there is one;
+ * otherwise at the last such declaration before from in the same method. It
+ * never points into a block, a method or a lambda body that from is outside
+ * of, and never at a scope that the parser makes, such as a repeat condition
+ * or a default argument. Returns whether it added the line.
  */
-bool refer_field_init_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
+bool refer_ended_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
   const char* name);
 
 /** Whether a consumed local or field can't be assigned again here unless the

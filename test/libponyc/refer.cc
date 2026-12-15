@@ -2028,7 +2028,7 @@ TEST_F(ReferTest, BreakInWhileConditionBeforeReassigningConsume)
   TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
 }
 
-TEST_F(ReferTest, BreakInWhileConditionSkipsLocalDeclaredLater)
+TEST_F(ReferTest, LocalDeclaredInWhileConditionAfterBreakEndsBeforeElse)
 {
   const char* src =
     "class H\n"
@@ -2039,7 +2039,7 @@ TEST_F(ReferTest, BreakInWhileConditionSkipsLocalDeclaredLater)
     "      s\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't find declaration of 's'");
 }
 
 TEST_F(ReferTest, BreakInWhileConditionLeavesVariableUndefinedAfterLoop)

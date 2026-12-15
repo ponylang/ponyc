@@ -10,6 +10,7 @@
 #include "genopt.h"
 #include "../ast/printbuf.h"
 #include "gentype.h"
+#include "../pass/scope.h"
 #include "../pass/timing.h"
 #include "../pkg/package.h"
 #include "../reach/paint.h"
@@ -2028,6 +2029,10 @@ static void push_scope(compile_t* c, ast_t* ast, LLVMMetadataRef file)
   frame->error_target = frame->prev->error_target;
   frame->di_file = file;
 
+  // `@f(var e: U32 = 0; addressof e)` passes a pointer to `e` to a call that
+  // runs after the argument's scope ends.
+  frame->keeps_local_storage = scope_is_subexpr_scope(c->opt, ast);
+
   if(frame->prev->di_scope != NULL)
   {
     frame->di_scope = LLVMDIBuilderCreateLexicalBlock(c->di,
@@ -2104,6 +2109,9 @@ void codegen_local_lifetime_end(compile_t* c, const char* name, ast_t* decl)
 
 void codegen_scope_lifetime_end(compile_t* c)
 {
+  if(c->frame->keeps_local_storage)
+    return;
+
   if(!c->frame->early_termination)
   {
     compile_frame_t* frame = c->frame;

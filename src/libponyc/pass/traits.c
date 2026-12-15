@@ -2103,9 +2103,9 @@ static bool should_check_method_shadowing(ast_t* entity, ast_t* method,
 // Check the methods the entity declares for parameters and locals that shadow
 // its members. Called after the entity's member table is complete.
 //
-// set_scope (scope.c) suppresses method-vs-local conflicts during the scope
-// pass and defers them here. Removing this check causes those conflicts to be
-// silently accepted.
+// The scope pass suppresses method-vs-local conflicts (is_method_def in
+// scope.c) and defers them here. Removing this check causes those conflicts
+// to be silently accepted.
 static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
   bool finished)
 {

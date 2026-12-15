@@ -60,6 +60,7 @@ add_executable(libponyc.tests
     scope.cc
     source.cc
     stable_type.cc
+    subexpr_scope.cc
     subtype_cache.cc
     sugar.cc
     sugar_expr.cc

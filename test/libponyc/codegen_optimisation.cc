@@ -3568,6 +3568,37 @@ TEST_F(CodegenOptimisationTest, ClassConstructorsNeverPoll)
     EXPECT_FALSE(calls_a_copy(fn)) << fn->getName().str();
 }
 
+TEST_F(CodegenOptimisationTest,
+  CollectsAfterAStatementWhoseSubExpressionLocalEnded)
+{
+  // `z` ends with its sub-expression, so the statement that declares it
+  // doesn't stop the later call from running a collecting copy.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() =>\n"
+    "    let a = (let z = Array[U64]; z)\n"
+    "    fill()\n"
+    "    a.push(1)\n"
+    "  fun fill() =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_fill_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_TRUE(behavior_calls_a_copy);
+}
+
 TEST_F(CodegenOptimisationTest, ComputesConstructorArgumentsBeforeTheAllocation)
 {
   // HeapToStack::canStackAlloc relies on this order: no code that computes an

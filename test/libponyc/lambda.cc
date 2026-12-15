@@ -2404,7 +2404,7 @@ TEST_F(LambdaTest, PartialApplicationArgDeclaresLocal)
     "primitive P\n"
     "  fun apply(): U8 =>\n"
     "    let g = C~f((let q: U8 = 1; q))\n"
-    "    q";
+    "    g(0)";
 
   TEST_COMPILE(src);
 }
@@ -2418,7 +2418,7 @@ TEST_F(LambdaTest, PartialApplicationReceiverDeclaresLocal)
     "primitive P\n"
     "  fun apply(): U8 =>\n"
     "    let g = (let r: C = C; r)~f(1)\n"
-    "    r.f(0, 0)";
+    "    g(0)";
 
   TEST_COMPILE(src);
 }
@@ -2487,9 +2487,9 @@ TEST_F(LambdaTest, GenericMethodReceiverDeclaresLocal)
     "  fun m[A: Any val](a: A): U8 => 0\n"
     "\n"
     "primitive P\n"
-    "  fun apply(): Q =>\n"
+    "  fun apply(): U8 =>\n"
     "    let r = (let z: Q = Q; z).m(U8(2))\n"
-    "    z";
+    "    r";
 
   TEST_COMPILE(src);
 }
@@ -2515,7 +2515,7 @@ TEST_F(LambdaTest, BarePartialApplicationReceiverDeclaresLocal)
     "primitive P\n"
     "  fun apply(): U8 =>\n"
     "    let g = (let z: U8 = 1; @{(): U8 => 5})~apply()\n"
-    "    z";
+    "    g()";
 
   TEST_COMPILE(src);
 }
@@ -2676,8 +2676,9 @@ TEST_F(LambdaTest, DeclaredLocalsReachCodeGeneration)
   // The program declares or assigns locals in code that the compiler moves or
   // gives its own scope: an object literal's field initialiser, a lambda's
   // capture value, a literal nested in a lambda body or a literal method, a
-  // partial application, a generic call, or a recovered array. Then it uses
-  // each local or reuses its name.
+  // partial application, a generic call, or a recovered array. Then it
+  // reuses the name of a local that ended with its sub-expression, or uses an
+  // outer local that the sub-expression assigned.
   const char* src =
     "primitive C\n"
     "  fun f(a: U8, b: U8): U8 => b\n"
@@ -2689,9 +2690,9 @@ TEST_F(LambdaTest, DeclaredLocalsReachCodeGeneration)
     "    let l = {()(y: U8 = (let q: U8 = 1; q), y2: U8 = (let q: U8 = 2; q))\n"
     "      : U8 => y + y2}\n"
     "    let p = C~f((let r: U8 = 2; r))\n"
-    "    let b = r\n"
+    "    let r: U8 = 9\n"
     "    let c = (let s: C = C; s).g(U8(3))\n"
-    "    let d = s\n"
+    "    let s: U8 = 9\n"
     "    let arr: Array[U8] iso = [(let z: U8 = 1; z)]\n"
     "    let o = object\n"
     "      let m: U8 = (let t1: U8 = 1; t1)\n"
@@ -2702,18 +2703,18 @@ TEST_F(LambdaTest, DeclaredLocalsReachCodeGeneration)
     "    let y3: U8 = 4\n"
     "    let k3 = {()(y3, w: U8 = (y3 = 5; y3)) => None}\n"
     "    let pr = (let u: C = C; u)~f(1)\n"
-    "    let e = u\n"
+    "    let u: U8 = 9\n"
     "    let bp = (let v: U8 = 1; @{(): U8 => 5})~apply()\n"
-    "    let h = v\n"
+    "    let v: U8 = 9\n"
     "    let dt = (let i: C = C; i).dg()\n"
-    "    let j = i\n"
+    "    let i: U8 = 9\n"
     "    let gp = (let k2: C = C; k2)~g[U8](U8(4))\n"
-    "    let m2 = k2\n"
+    "    let k2: U8 = 9\n"
     "    var ov: U8\n"
     "    let o2 = object let a: U8 = (ov = 5; 0) end\n"
     "    let ovv = ov\n"
     "    let pn = C~f(where b = (let nq: U8 = 1; nq))\n"
-    "    let nqq = nq\n"
+    "    let nq: U8 = 9\n"
     "    let o4 = object let a4: U8 = (let r4: U8 = 1; r4) end\n"
     "    let r4: U8 = 2\n"
     "    let l5 = {()(a5: U8 = (let r5: U8 = 1; r5)): U8 => a5}\n"

@@ -331,7 +331,7 @@ static sym_status_t outer_this_field_status(pass_opt_t* opt, ast_t* ast,
   return status;
 }
 
-void refer_propagate_field_init_defined(pass_opt_t* opt, ast_t* ast)
+void refer_propagate_defined_from_scope(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_has_scope(ast));
   ast_t* parent = ast_parent(ast);
@@ -1100,32 +1100,13 @@ static bool refer_this(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static bool is_field_init_seq(ast_t* ast, const char* annotation)
-{
-  if((ast_id(ast) != TK_SEQ) || !ast_has_scope(ast))
-    return false;
-
-  ast_t* a = ast_annotation(ast);
-
-  if((a == NULL) || (ast_id(a) != TK_ANNOTATION))
-    return false;
-
-  for(ast_t* id = ast_child(a); id != NULL; id = ast_sibling(id))
-  {
-    if(ast_name(id) == annotation)
-      return true;
-  }
-
-  return false;
-}
-
-// Find a seq in ast that is marked with FIELD_INIT_ANNOTATION and declares
-// name. Look only through expressions that have no scope of their own (plus
-// LITERAL_FIELDS_ANNOTATION scopes): enter an object literal only through its
-// field initialisers, and a lambda only through its capture values. Of more
-// than one, return the one written last.
-static ast_t* find_field_init_local(pass_opt_t* opt, ast_t* ast,
-  const char* name, const char* annotation)
+// Find a scope in ast for which scope_is_subexpr_scope is true and that
+// declares name. Look only through expressions that have no scope of their
+// own, through such scopes, and through LITERAL_FIELDS_ANNOTATION scopes:
+// enter an object literal only through its field initialisers, and a lambda
+// only through its capture values. Of more than one, return the one written
+// last.
+static ast_t* find_ended_local(pass_opt_t* opt, ast_t* ast, const char* name)
 {
   switch(ast_id(ast))
   {
@@ -1142,8 +1123,7 @@ static ast_t* find_field_init_local(pass_opt_t* opt, ast_t* ast,
           case TK_FLET:
           case TK_EMBED:
           {
-            ast_t* seq =
-              find_field_init_local(opt, ast_childidx(p, 2), name, annotation);
+            ast_t* seq = find_ended_local(opt, ast_childidx(p, 2), name);
 
             if(seq != NULL)
               found = seq;
@@ -1165,8 +1145,7 @@ static ast_t* find_field_init_local(pass_opt_t* opt, ast_t* ast,
       for(ast_t* c = ast_child(ast_childidx(ast, 4)); c != NULL;
         c = ast_sibling(c))
       {
-        ast_t* seq =
-          find_field_init_local(opt, ast_childidx(c, 2), name, annotation);
+        ast_t* seq = find_ended_local(opt, ast_childidx(c, 2), name);
 
         if(seq != NULL)
           found = seq;
@@ -1178,24 +1157,23 @@ static ast_t* find_field_init_local(pass_opt_t* opt, ast_t* ast,
     default: {}
   }
 
-  if(is_field_init_seq(ast, annotation))
-  {
-    if(symtab_find(ast_get_symtab(ast), name, NULL) != NULL)
-      return ast;
+  bool matches = scope_is_subexpr_scope(opt, ast);
 
-    return NULL;
-  }
-
-  if(ast_has_scope(ast) &&
+  if(!matches && ast_has_scope(ast) &&
     !ast_has_annotation(ast, LITERAL_FIELDS_ANNOTATION, opt->strtab))
     return NULL;
+
+  // A scope declares a name after every scope nested in it that declares the
+  // same name: a nested scope can't shadow it.
+  if(matches && (symtab_find(ast_get_symtab(ast), name, NULL) != NULL))
+    return ast;
 
   ast_t* found = NULL;
 
   for(ast_t* child = ast_child(ast); child != NULL;
     child = ast_sibling(child))
   {
-    ast_t* seq = find_field_init_local(opt, child, name, annotation);
+    ast_t* seq = find_ended_local(opt, child, name);
 
     if(seq != NULL)
       found = seq;
@@ -1204,19 +1182,11 @@ static ast_t* find_field_init_local(pass_opt_t* opt, ast_t* ast,
   return found;
 }
 
-static ast_t* find_field_init_local_before(pass_opt_t* opt, ast_t* inits,
-  ast_t* from, const char* name)
+// The scope that find_ended_local returns for the code written before `from`
+// in the same method, at the innermost level that has one, or NULL.
+static ast_t* find_ended_local_before(pass_opt_t* opt, ast_t* from,
+  const char* name)
 {
-  const char* annotation = stringtab(opt->strtab, FIELD_INIT_ANNOTATION);
-
-  if(inits != NULL)
-  {
-    ast_t* seq = find_field_init_local(opt, inits, name, annotation);
-
-    if(seq != NULL)
-      return seq;
-  }
-
   for(ast_t* child = from; ast_parent(child) != NULL;
     child = ast_parent(child))
   {
@@ -1225,7 +1195,7 @@ static ast_t* find_field_init_local_before(pass_opt_t* opt, ast_t* inits,
 
     for(ast_t* p = ast_child(parent); p != child; p = ast_sibling(p))
     {
-      ast_t* seq = find_field_init_local(opt, p, name, annotation);
+      ast_t* seq = find_ended_local(opt, p, name);
 
       if(seq != NULL)
         found = seq;
@@ -1248,19 +1218,31 @@ static ast_t* find_field_init_local_before(pass_opt_t* opt, ast_t* inits,
   return NULL;
 }
 
-bool refer_field_init_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
+bool refer_ended_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
   const char* name)
 {
-  ast_t* seq = find_field_init_local_before(opt, inits, from, name);
+  ast_t* seq = NULL;
+
+  if(inits != NULL)
+    seq = find_ended_local(opt, inits, name);
+
+  if(seq == NULL)
+    seq = find_ended_local_before(opt, from, name);
 
   if(seq == NULL)
     return false;
 
+  const char* where = "sub-expression";
+
+  if(ast_has_annotation(seq, CAPTURE_VALUE_ANNOTATION, opt->strtab))
+    where = "capture value";
+  else if(ast_has_annotation(seq, FIELD_INIT_ANNOTATION, opt->strtab) ||
+    ast_has_annotation(seq, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+    where = "field initialiser";
+
   ast_error_continue(opt->check.errors,
     (ast_t*)symtab_find(ast_get_symtab(seq), name, NULL),
-    "'%s' is declared here, and it is visible only in this %s", name,
-    ast_has_annotation(seq, CAPTURE_VALUE_ANNOTATION, opt->strtab) ?
-      "capture value" : "field initialiser");
+    "'%s' is declared here, and it is visible only in this %s", name, where);
   return true;
 }
 
@@ -1296,7 +1278,7 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
       ast_error(opt->check.errors, ast,
         "can't find declaration of '%s', did you mean '%s'?", name, alt_name);
 
-    refer_field_init_local_info(opt, NULL, ast, name);
+    refer_ended_local_info(opt, NULL, ast, name);
     return false;
   }
 
@@ -3470,7 +3452,10 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
       }
       break;
 
-      default: {}
+      default:
+        if(scope_ends_names_only(opt, ast))
+          refer_inherit_status(opt, parent, ast);
+        break;
     }
   }
 
@@ -3961,8 +3946,8 @@ static bool fields_incomplete_on_path(pass_opt_t* opt, refer_point_t* rec)
 }
 
 // The scope in which every consume must be restored before a jump out of
-// `loop_part`. A while loop's condition has no scope of its own; its statuses
-// are the loop's.
+// `loop_part`. A while loop's condition is a scope only when it declares a
+// local; otherwise its statuses are the loop's.
 static ast_t* loop_part_scope(ast_t* loop_part)
 {
   if(ast_has_scope(loop_part))

@@ -2944,6 +2944,8 @@ primitive P
     q
 ```
 
+`ponyc` now reports that it can't find `q`, because a local declared in a sub-expression is visible only in that sub-expression.
+
 `ponyc` also no longer crashes on these programs:
 
 - An `iftype` in a field initialiser of an object literal in a trait's generic default method.

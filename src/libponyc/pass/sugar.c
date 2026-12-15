@@ -2,6 +2,7 @@
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
+#include "../pass/scope.h"
 #include "../pass/syntax.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/package.h"
@@ -251,11 +252,19 @@ static ast_result_t sugar_entity(pass_opt_t* opt, ast_t* ast, bool add_create,
           // Replace the initialiser with TK_NONE.
           ast_swap(f_init, ast_from(f_init, TK_NONE));
 
+          // A field initialiser isn't nested in the constructor that it is
+          // moved into.
+          BUILD(marked_init, f_init,
+            NODE(TK_SEQ,
+              TREE(f_init)));
+          ast_add_internal_annotation(marked_init, TYPE_FIELD_INIT_ANNOTATION,
+            opt->strtab);
+
           // id = init
           BUILD(init, member,
             NODE(TK_ASSIGN,
               NODE(TK_REFERENCE, TREE(f_id))
-              TREE(f_init)));
+              TREE(marked_init)));
 
           ast_add(init_seq, init);
         }
@@ -575,6 +584,9 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
     {
       iter_names[i] = module_hygienic_id(&opt->check, opt);
 
+      ast_add_internal_annotation(iter_expr, MOVED_SUBEXPR_ANNOTATION,
+        opt->strtab);
+
       BUILD(assign, iter_expr,
         NODE(TK_ASSIGN,
           NODE(TK_LET, NICE_ID(iter_names[i], "for loop iterator") NONE)
@@ -681,6 +693,9 @@ static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
 
     sugar_try(try_next, opt);
 
+    ast_add_internal_annotation(for_iter, MOVED_SUBEXPR_ANNOTATION,
+      opt->strtab);
+
     REPLACE(astp,
       NODE(TK_SEQ,
         NODE(TK_ASSIGN,
@@ -775,6 +790,8 @@ static ast_result_t sugar_with(pass_opt_t* opt, ast_t** astp)
     pony_assert(ast_id(p) == TK_SEQ);
     AST_GET_CHILDREN(p, idseq, init);
     const char* init_name = module_hygienic_id(&opt->check, opt);
+
+    ast_add_internal_annotation(init, MOVED_SUBEXPR_ANNOTATION, opt->strtab);
 
     BUILD(assign, idseq,
       NODE(TK_ASSIGN,
