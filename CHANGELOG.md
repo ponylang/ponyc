@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix object literals that are actors rejecting `embed` fields and fields that aren't sendable ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
+- Fix `iftype` narrowing in a field initialiser of an object literal inside another object literal ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
 - Fix the type of a `repeat` loop without an `else` clause ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
 - Accept a class as an interface through the types it lists after `is` ([PR #7696](https://github.com/ponylang/ponyc/pull/7696))
 - Fix a lambda being rejected for a local with the same name as a field that isn't set yet ([PR #7671](https://github.com/ponylang/ponyc/pull/7671))
@@ -323,6 +325,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Run the field initialisers of an object literal that is an actor in the new actor ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
 - Report code that handles the `None` a `repeat` loop without `else` can't produce ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
 - Report unneeded `else` clauses, cases and casts on classes that are an interface through the types they list after `is` ([PR #7696](https://github.com/ponylang/ponyc/pull/7696))
 - Change what constructors written in object literals that are actors or primitives return ([PR #7666](https://github.com/ponylang/ponyc/pull/7666))

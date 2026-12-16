@@ -37,11 +37,33 @@ PONY_EXTERN_C_BEGIN
  */
 #define LAMBDA_CAPTURE_STATUS_ANNOTATION "ponyint_lambda_capture_status"
 
+/** Marks the member that the refer pass adds to an actor object literal for an
+ * outer variable, or a field path from one such as `h.b`, that one of the
+ * literal's field initialisers consumes. The member's initialiser is the
+ * consume, which runs where the literal is written. The expr pass replaces the
+ * member with a parameter of the actor's `create` and marks that parameter
+ * too.
+ */
+#define CONSUMING_CAPTURE_ANNOTATION "ponyint_consuming_capture"
+
 bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast);
 
 bool expr_lambda(pass_opt_t* opt, ast_t** astp);
 
 bool expr_object(pass_opt_t* opt, ast_t** astp);
+
+/** Returns whether the object literal `literal` declares a behaviour, which
+ * makes it an actor. An actor literal's field initialisers run in its
+ * constructors, not where the literal is written.
+ */
+bool object_literal_is_actor(ast_t* literal);
+
+/** Returns the dotted name of `term`, the operand of a consume, when it is a
+ * variable `x` or a field path `x.f.g`: "x" or "x.f.g". Sets `root` to the
+ * variable's name. Returns NULL for any other operand.
+ */
+const char* literal_consume_path(pass_opt_t* opt, ast_t* term,
+  const char** root);
 
 /** Returns whether `def` is a pre-lowering lambda capture or a field declared
  * directly on an object literal.

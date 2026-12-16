@@ -1,3 +1,99 @@
+## Fix object literals that are actors rejecting `embed` fields and fields that aren't sendable
+
+An object literal with a behaviour is an actor. Its field initialisers used to run in the actor that creates the literal, where the literal is written, and their values were sent to the new actor. So a field couldn't have a type that isn't sendable, such as `String ref`, and couldn't be an `embed` field. A field initialiser could also raise an error into the code that creates the literal, which a named actor's constructor can't do.
+
+The field initialisers now run in the new actor's constructor, as a named actor's do. These fields now compile:
+
+```pony
+class Cell
+  var n: U64 = 0
+
+actor Main
+  new create(env: Env) =>
+    let a = object
+      let s: String ref = String .> append("hello")
+      embed c: Cell = Cell
+      be show() => env.out.print(s.clone())
+    end
+    a.show()
+```
+
+An initialiser can read the fields declared before it, and it can call the literal's behaviours and `fun tag` methods, as in a named actor. The name of the current field or of a later field refers to a variable where the literal is written, and the literal captures that variable, as it does for a name a behaviour uses. For example, `let env: Env = env` captures the `env` outside the literal.
+
+An initialiser can still move a variable into the new actor with `consume`, as in `let buf: Array[U8] iso = consume buf`. The consume runs where the literal is written, so the code after the literal can't use the variable, and the new actor gets the value. An initialiser can also consume a field of a variable, as in `consume h.b`, when the assignment that the literal is in gives the field a new value. The value must be sendable. A consumed `trn` value goes to the new actor as a `val`.
+
+## Fix `iftype` narrowing in a field initialiser of an object literal inside another object literal
+
+An object literal inside an `iftype` can have a method that contains a second object literal. A field initialiser of the second literal can now use the type that the `iftype` narrows. Before, the compiler rejected it with `right side must be a subtype of left side`.
+
+## Run the field initialisers of an object literal that is an actor in the new actor
+
+An object literal with a behaviour is an actor. Its field initialisers now run in the new actor's constructor, as a named actor's do, not where the literal is written. The constructor runs asynchronously, as a behaviour does, so the initialisers can run after the code that follows the literal. Some programs that compiled before are now rejected or behave differently:
+
+- An initialiser that can raise an error is rejected with `an actor constructor must handle any potential error`.
+- The literal captures each variable from outside the literal that an initialiser uses, so that variable must be sendable: `this parameter must be sendable (iso, val or tag)`. This includes a field of the enclosing object. The new actor gets an alias of a captured `iso` variable, which is a `tag`. An initialiser can't read through it, so a call such as `buf.size()` is rejected. If an initialiser of the literal consumes the variable, the initialisers get the `iso` itself.
+- An initialiser that assigns a variable from outside the literal changes the new actor's copy of the variable. The variable outside keeps its value.
+- `this` in an initialiser is the new actor, not the enclosing object. A bare call such as `helper()` no longer calls a method of the enclosing object. It is rejected with `cannot capture "helper", can only capture fields, parameters and local variables`, or it calls the literal's own method of that name. `__loc.type_name()` and `__loc.method_name()` give the literal's generated type name and `create`, not the enclosing type and method.
+- `break` and `continue` in an initialiser can't leave a loop that the literal is in (`must be in a loop`), and `return` is rejected (`return must occur in a method body`).
+- A lambda or object literal inside an initialiser can't use a variable from outside the literal. A lambda's explicit captures, such as `{()(x) => x}`, still work.
+- The compiler checks an FFI call in an initialiser without the condition of an `ifdef` around the literal. With a declaration such as `use @f[None]() if linux`, the call is rejected with `No FFI declaration found`. Put the `ifdef` inside the initialiser.
+- A `consume` of a variable from outside the literal is rejected with `can't reuse name` when the same initialiser declares a local with that name, even where the local isn't in scope. Give the local another name.
+- A constructor written in the literal also runs the field initialisers. So it can't assign a `let` field that has an initialiser, and the literal is rejected if an initialiser uses a variable from outside the literal.
+
+Move code that can't run in the new actor out of the initialiser, and compute the value before the literal. This applies to a call that can raise an error, a use of a variable that isn't sendable, and a `break`, `continue` or `return`. Before:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let xs: Array[U64] val = [1; 2]
+    try
+      let a = object
+        let x: U64 = xs(5)?
+        be show() => env.out.print(x.string())
+      end
+      a.show()
+    end
+```
+
+After:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let xs: Array[U64] val = [1; 2]
+    try
+      let x' = xs(5)?
+      let a = object
+        let x: U64 = x'
+        be show() => env.out.print(x.string())
+      end
+      a.show()
+    end
+```
+
+To use the enclosing object in an initialiser, give it a name before the literal. Before:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let a = object
+      let main: Main = this
+      be show() => None
+    end
+```
+
+After:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let me: Main = this
+    let a = object
+      let main: Main = me
+      be show() => None
+    end
+```
+
 ## Fix the type of a `repeat` loop without an `else` clause
 
 A `repeat` loop without an `else` clause got `None` in its type, even when no `continue` and no `break` without a value targets the loop. So this didn't compile:
@@ -2924,7 +3020,7 @@ Some correct programs that `ponyc` rejected now compile:
 - An object literal or a lambda captures a local that the code consumes later.
 - A method of an object literal, or a lambda's body, uses a field, and the code consumes `this` later.
 - A lambda has a capture value that reads `x` before a later capture value that consumes `x`, as in `{()(a: U8 = x, w: U8 = (consume x; 0)) => a}`.
-- A field initialiser assigns a local or field and the code after the literal uses it, or it assigns a field and a method of the literal uses it.
+- A field initialiser of an object literal that isn't an actor assigns a local or field and the code after the literal uses it, or it assigns a field and a method of the literal uses it.
 - Two field initialisers of an object literal, or two object literals in the same block, declare locals with the same name. A local declared later in the same block can also have that name.
 - Two capture values of a lambda declare locals with the same name. A local declared later in the same block can also have that name.
 - A lambda's capture value declares a local with the same name as a method of the enclosing type.
@@ -4067,7 +4163,7 @@ A local variable declared inside a field initialiser or capture value is now iso
 
 A local variable declared inside a field initialiser or capture value can no longer share a name (ignoring case) with any member of the literal itself. Members include declared fields, explicit or implicit captures, declared or inherited methods, the default `create` constructor, and a lambda's `apply` (or custom method name). When a literal becomes a primitive (no declared fields other than `_`, no explicit or implicit captures other than `_`, no behaviours, and no `ref`, `iso`, or `trn` capability), its members also include `eq` and `ne`.
 
-Because earlier fields and captures now shadow same-named outer variables in later field initialisers and capture values, a later field initialiser or capture value that reads or reassigns a shadowed name now refers to the earlier field or capture instead of the outer variable. Existing code that relied on the outer variable can now fail to compile (for example, consuming an earlier field or capture) or silently read or mutate the earlier field or capture instead. Taking `addressof` an earlier `var` field or capture is also rejected (unlike class field initialisers) because the anonymous object is not allocated until all initialisers finish. Use a distinct name when a later initialiser or capture value needs to refer to an outer variable, or use `this.<field>` to refer to a shadowed field of the enclosing type.
+Because earlier fields and captures now shadow same-named outer variables in later field initialisers and capture values, a later field initialiser or capture value that reads or reassigns a shadowed name now refers to the earlier field or capture instead of the outer variable. Existing code that relied on the outer variable can now fail to compile (for example, consuming an earlier field or capture) or silently read or mutate the earlier field or capture instead. In an object literal that isn't an actor, and in a lambda, taking `addressof` an earlier `var` field or capture is also rejected (unlike class field initialisers) because the anonymous object is not allocated until all initialisers finish. Use a distinct name when a later initialiser or capture value needs to refer to an outer variable. In an object literal that isn't an actor, or a lambda, you can also use `this.<field>` to refer to a shadowed field of the enclosing type.
 
 ```pony
 // Before: `consume x` consumed the outer `x` and left capture `x` intact.

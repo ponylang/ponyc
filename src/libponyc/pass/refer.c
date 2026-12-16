@@ -1,9 +1,11 @@
 #include "refer.h"
 #include "traits.h"
+#include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../pass/expr.h"
 #include "../expr/lambda.h"
 #include "../pass/scope.h"
+#include "../pkg/package.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -30,6 +32,11 @@ static bool declared_after(ast_t* def, ast_t* use)
  */
 bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name)
 {
+  // The parameter for an actor literal's consuming capture has the source
+  // position of the consume, but it is in scope in all of create.
+  if(ast_has_annotation(def, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
+    return true;
+
   if(declared_after(def, use))
   {
     ast_error(opt->check.errors, use,
@@ -565,6 +572,11 @@ static bool all_consumes_in_scope(pass_opt_t* opt, ast_t* outer, ast_t* inner,
             if((def == NULL) && (kind != REFER_KEY_THIS_FIELD))
               def = ast_get(inner, multi_dot_root_name(opt, display_name),
                 NULL);
+
+            // A consuming capture of an actor literal has a generated name.
+            if((def != NULL) && (ast_id(ast_child(def)) == TK_ID) &&
+              (ast_name(ast_child(def)) == display_name))
+              display_name = ast_nice_name(ast_child(def));
 
             if(errorf != NULL)
             {
@@ -1104,7 +1116,8 @@ static bool refer_this(pass_opt_t* opt, ast_t* ast)
 // declares name. Look only through expressions that have no scope of their
 // own, through such scopes, and through LITERAL_FIELDS_ANNOTATION scopes:
 // enter an object literal only through its field initialisers, and a lambda
-// only through its capture values. Of more than one, return the one written
+// only through its capture values. An actor literal's field initialisers run
+// in the actor, so don't enter it. Of more than one, return the one written
 // last.
 static ast_t* find_ended_local(pass_opt_t* opt, ast_t* ast, const char* name)
 {
@@ -1113,6 +1126,9 @@ static ast_t* find_ended_local(pass_opt_t* opt, ast_t* ast, const char* name)
     case TK_OBJECT:
     {
       ast_t* found = NULL;
+
+      if(object_literal_is_actor(ast))
+        return NULL;
 
       for(ast_t* p = ast_child(ast_childidx(ast, 2)); p != NULL;
         p = ast_sibling(p))
@@ -1272,11 +1288,16 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
   {
     const char* alt_name = suggest_alt_name(ast, name, opt);
 
+    // A reference to an actor literal's consuming capture has a generated
+    // name. A constructor written in the literal doesn't have the capture.
+    const char* shown = ast_nice_name(ast_child(ast));
+
     if(alt_name == NULL)
-      ast_error(opt->check.errors, ast, "can't find declaration of '%s'", name);
+      ast_error(opt->check.errors, ast, "can't find declaration of '%s'",
+        shown);
     else
       ast_error(opt->check.errors, ast,
-        "can't find declaration of '%s', did you mean '%s'?", name, alt_name);
+        "can't find declaration of '%s', did you mean '%s'?", shown, alt_name);
 
     refer_ended_local_info(opt, NULL, ast, name);
     return false;
@@ -2133,12 +2154,13 @@ static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
   return ast_get_child(opt, assign_left, term, term_def, name);
 }
 
-static void set_flag_recursive(ast_t* outer, uint32_t flag)
+static void set_flag_recursive(pass_opt_t* opt, ast_t* outer, uint32_t flag)
 {
   pony_assert(outer != NULL);
 
-  // The methods of an object literal, and the parts of a lambda marked
-  // PRESERVE, are not evaluated when outer is.
+  // The methods of an object literal, an actor literal's field initialisers,
+  // and the parts of a lambda marked PRESERVE, are not evaluated when outer
+  // is. An actor literal's consuming captures are.
   switch(ast_id(outer))
   {
     case TK_NEW:
@@ -2146,6 +2168,20 @@ static void set_flag_recursive(ast_t* outer, uint32_t flag)
     case TK_FUN:
     case TK_METHODGROUP:
       return;
+
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+    {
+      ast_t* literal = ast_parent(ast_parent(outer));
+
+      if((ast_id(literal) == TK_OBJECT) && object_literal_is_actor(literal) &&
+        !ast_has_annotation(outer, CONSUMING_CAPTURE_ANNOTATION,
+          opt->strtab))
+        return;
+
+      break;
+    }
 
     default: {}
   }
@@ -2159,7 +2195,7 @@ static void set_flag_recursive(ast_t* outer, uint32_t flag)
   while(child != NULL)
   {
     if(!lambda || !ast_checkflag(child, AST_FLAG_PRESERVE))
-      set_flag_recursive(child, flag);
+      set_flag_recursive(opt, child, flag);
 
     child = ast_sibling(child);
   }
@@ -2282,7 +2318,7 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
       consumed_same_expr = true;
 
       // assign flag to assign_ast and all children
-      set_flag_recursive(assign_ast, AST_FLAG_FCNSM_REASGN);
+      set_flag_recursive(opt, assign_ast, AST_FLAG_FCNSM_REASGN);
 
       break;
     }
@@ -3612,7 +3648,8 @@ static bool refer_while(pass_opt_t* opt, ast_t* ast)
 
 // Returns true if the subtree contains a TK_BREAK targeting the enclosing
 // loop. Looks only at the else clause of a nested loop, at a lambda's capture
-// values, and at an object literal's field initialisers.
+// values, and at the field initialisers of an object literal that isn't an
+// actor.
 static bool subtree_contains_break(ast_t* ast)
 {
   if(ast == NULL)
@@ -3631,6 +3668,9 @@ static bool subtree_contains_break(ast_t* ast)
 
   if(id == TK_OBJECT)
   {
+    if(object_literal_is_actor(ast))
+      return false;
+
     ast_t* members = ast_childidx(ast, 2);
 
     for(ast_t* member = ast_child(members); member != NULL;
@@ -4105,7 +4145,8 @@ static then_consume_t* then_consume_push(then_consume_t* list,
 
 // Collect the consumes that run when `ast` runs. An object literal's methods
 // and a lambda's body run later; its field initialisers and capture values
-// run in place.
+// run in place, except an actor literal's field initialisers, which run in
+// the actor. An actor literal's consuming captures run in place.
 static void collect_consumes(pass_opt_t* opt, ast_t* ast, ast_t* then_clause,
   then_consume_t** list)
 {
@@ -4115,6 +4156,21 @@ static void collect_consumes(pass_opt_t* opt, ast_t* ast, ast_t* then_clause,
     case TK_BE:
     case TK_FUN:
       return;
+
+    case TK_OBJECT:
+      if(object_literal_is_actor(ast))
+      {
+        for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
+          m = ast_sibling(m))
+        {
+          if(ast_has_annotation(m, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
+            collect_consumes(opt, m, then_clause, list);
+        }
+
+        return;
+      }
+
+      break;
 
     case TK_CONSUME:
     {
@@ -4740,6 +4796,16 @@ static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
       shadow_frame_t frame = { obj_members, shadowed };
       bool ok = true;
 
+      // An actor literal's field initialisers run in the actor, where its
+      // methods are visible.
+      bool is_actor = object_literal_is_actor(ast);
+
+      if(is_actor)
+      {
+        literal_add_method_names(obj_members, members);
+        literal_add_provided_method_names(obj_members, ast_childidx(ast, 1));
+      }
+
       for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
       {
         token_id mid = ast_id(m);
@@ -4761,8 +4827,12 @@ static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
 
       if(ok)
       {
-        literal_add_method_names(obj_members, members);
-        literal_add_provided_method_names(obj_members, ast_childidx(ast, 1));
+        if(!is_actor)
+        {
+          literal_add_method_names(obj_members, members);
+          literal_add_provided_method_names(obj_members,
+            ast_childidx(ast, 1));
+        }
 
         for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
         {
@@ -5141,6 +5211,229 @@ static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
   return ok;
 }
 
+// Whether the expression `ast` declares a local or a lambda capture called
+// `name`. Doesn't look in a nested object literal, or in a lambda apart from
+// its captures.
+static bool declares_local(ast_t* ast, const char* name)
+{
+  switch(ast_id(ast))
+  {
+    case TK_OBJECT:
+      return false;
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return declares_local(ast_childidx(ast, 4), name);
+
+    case TK_VAR:
+    case TK_LET:
+    case TK_MATCH_CAPTURE:
+    case TK_LAMBDACAPTURE:
+      if(ast_name(ast_child(ast)) == name)
+        return true;
+
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(declares_local(child, name))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `name`, in the initialiser of `field` of the actor literal
+// `literal`, is a variable from outside the literal: a local, a parameter or a
+// field of the enclosing object. A name of an earlier field, a method that
+// the literal declares or inherits, or a local that the initialiser declares
+// is not.
+static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
+  const char* name)
+{
+  if(is_name_dontcare(name))
+    return false;
+
+  bool earlier = true;
+
+  for(ast_t* m = ast_child(ast_childidx(literal, 2)); m != NULL;
+    m = ast_sibling(m))
+  {
+    switch(ast_id(m))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+        if(m == field)
+          earlier = false;
+        else if(earlier && (ast_name(ast_child(m)) == name))
+          return false;
+
+        break;
+
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        if(ast_name(ast_childidx(m, 1)) == name)
+          return false;
+
+        break;
+
+      default: {}
+    }
+  }
+
+  if(declares_local(ast_childidx(field, 2), name))
+    return false;
+
+  // An inherited method is visible in the initialiser, as a declared one is.
+  symtab_t* provided = symtab_new();
+  literal_add_provided_method_names(provided, ast_childidx(literal, 1));
+  sym_status_t inherited;
+  symtab_find(provided, name, &inherited);
+  symtab_free(provided);
+
+  if(inherited != SYM_NONE)
+    return false;
+
+  ast_t* def = ast_get(literal, name, NULL);
+
+  if(def == NULL)
+    return false;
+
+  switch(ast_id(def))
+  {
+    case TK_VAR:
+    case TK_LET:
+    case TK_PARAM:
+    case TK_MATCH_CAPTURE:
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Returns the consuming capture of the variable or field path `name` in
+// `members`, or NULL.
+static ast_t* find_consuming_capture(pass_opt_t* opt, ast_t* members,
+  const char* name)
+{
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_has_annotation(m, CONSUMING_CAPTURE_ANNOTATION, opt->strtab) &&
+      (ast_nice_name(ast_child(m)) == name))
+      return m;
+  }
+
+  return NULL;
+}
+
+// Add a consuming capture to `literal` for each outer variable, or field path
+// from one such as `h.b`, that `ast`, in the initialiser of `field`, consumes.
+// `last` is the capture added last, so the captures stay in the order the
+// consumes are written.
+static void add_consuming_captures_in(pass_opt_t* opt, ast_t* literal,
+  ast_t* field, ast_t* ast, ast_t** last)
+{
+  switch(ast_id(ast))
+  {
+    case TK_OBJECT:
+      // The capture scan doesn't look in a nested literal's members, so a
+      // name there doesn't reach a variable from outside this literal.
+      return;
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      // Only a lambda's capture values run where the lambda is written.
+      add_consuming_captures_in(opt, literal, field, ast_childidx(ast, 4),
+        last);
+      return;
+
+    case TK_CONSUME:
+    {
+      ast_t* term = ast_childidx(ast, 1);
+      ast_t* members = ast_childidx(literal, 2);
+      const char* root;
+      const char* path = literal_consume_path(opt, term, &root);
+
+      if(path == NULL)
+        break;
+
+      if(!is_outer_variable_in_field_init(literal, field, root) ||
+        (find_consuming_capture(opt, members, path) != NULL))
+        return;
+
+      // The capture has a name that the program can't write, so it can't
+      // clash with a member of the literal. The consume here has no
+      // capability: the one in the initialiser applies its own.
+      BUILD(capture, ast,
+        NODE(TK_FLET,
+          NICE_ID(module_hygienic_id(&opt->check, opt), path)
+          NONE
+          NODE(TK_SEQ, AST_SCOPE
+            NODE(TK_CONSUME,
+              NONE
+              TREE(ast_dup(term))))
+          NONE));
+
+      ast_add_internal_annotation(capture, CONSUMING_CAPTURE_ANNOTATION,
+        opt->strtab);
+      ast_add_internal_annotation(ast_childidx(capture, 2),
+        FIELD_INIT_ANNOTATION, opt->strtab);
+
+      // Fields come before methods, so the captures go first.
+      *last = (*last == NULL) ? ast_add(members, capture) :
+        ast_add_sibling(*last, capture);
+
+      // An earlier consume in the enclosing assignment marked the code that
+      // runs in it, before this capture existed.
+      if(ast_checkflag(literal, AST_FLAG_FCNSM_REASGN))
+        set_flag_recursive(opt, *last, AST_FLAG_FCNSM_REASGN);
+
+      return;
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    add_consuming_captures_in(opt, literal, field, child, last);
+}
+
+// A field initialiser of an actor literal runs in the actor, but a consume in
+// it of an outer variable runs where the literal is written, like the consume
+// in an argument to a named actor's constructor. Add a member to the literal
+// for each thing consumed (CONSUMING_CAPTURE_ANNOTATION).
+static void add_consuming_captures(pass_opt_t* opt, ast_t* literal)
+{
+  ast_t* last = NULL;
+
+  for(ast_t* p = ast_child(ast_childidx(literal, 2)); p != NULL;
+    p = ast_sibling(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+        if(!ast_has_annotation(p, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
+          add_consuming_captures_in(opt, literal, p, ast_childidx(p, 2),
+            &last);
+
+        break;
+
+      default: {}
+    }
+  }
+}
+
 static bool refer_object(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_OBJECT);
@@ -5155,17 +5448,27 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
   pony_assert(!recorded || from_lambda);
   bool ok = true;
 
+  // An actor literal's field initialisers run in the actor's constructors,
+  // and the passes run on them there. The literal captures the outer
+  // variables they name.
+  bool is_actor = object_literal_is_actor(ast);
+
   // Populate `members` progressively for user-written object literals so each
   // field initialiser resolves earlier fields in declaration order. Lambda-made
   // objects already ran PASS_REFER on capture values in TK_LAMBDACAPTURES, and
   // their captures without a value must resolve in the enclosing scope.
-  if(!from_lambda)
+  if(!from_lambda && !is_actor)
     ast_scope(members);
 
-  // A field's initialiser runs where the literal is written, in the order the
-  // fields are written. It has its own scope (scope_field_init in
-  // pass/scope.c): the names it declares stay in it, and its statuses for names
-  // from outside, such as a consume, reach the enclosing scope.
+  if(is_actor)
+    add_consuming_captures(opt, ast);
+
+  // A non-actor literal's field initialiser runs where the literal is written,
+  // in the order the fields are written. It has its own scope
+  // (scope_field_init in pass/scope.c): the names it declares stay in it, and
+  // its statuses for names from outside, such as a consume, reach the
+  // enclosing scope. An actor literal's consuming capture is checked the same
+  // way.
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
   {
     switch(ast_id(p))
@@ -5174,6 +5477,12 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
       case TK_FLET:
       case TK_EMBED:
       {
+        // Of an actor literal's members, only a consuming capture runs where
+        // the literal is written.
+        if(is_actor &&
+          !ast_has_annotation(p, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
+          break;
+
         ast_t* init = ast_childidx(p, 2);
 
         if(ast_id(init) != TK_NONE)
@@ -5197,7 +5506,7 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
 
             if(own_scope)
               inherit_field_init_status(opt, ast_parent(ast),
-                from_lambda ? NULL : members, init);
+                (from_lambda || is_actor) ? NULL : members, init);
 
             // The sequence only carried the status for the check, so put the
             // checked reference in its place.
@@ -5211,7 +5520,7 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
           }
         }
 
-        if(!from_lambda)
+        if(!from_lambda && !is_actor)
         {
           const char* fname = ast_name(ast_child(p));
 
@@ -5231,15 +5540,16 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  if(!from_lambda)
+  if(!from_lambda && !is_actor)
     ast_unscope(members);
 
   if(!ok)
     return false;
 
   // Record the statuses after the initialisers, where the literal is written.
-  // The expr pass checks the methods' captures against them when it turns the
-  // literal into a class. Only the methods capture names.
+  // The expr pass checks the captures against them when it turns the literal
+  // into a class. The methods capture names, and so do an actor literal's
+  // field initialisers.
   if(!recorded)
   {
     ast_scope(ast);
@@ -5251,6 +5561,9 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
         case TK_FVAR:
         case TK_FLET:
         case TK_EMBED:
+          if(is_actor &&
+            !ast_has_annotation(p, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
+            record_statuses(opt, ast, ast_childidx(p, 2));
           break;
 
         default:

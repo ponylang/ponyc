@@ -1493,6 +1493,19 @@ static const StatusForm consume_forms[] =
   {"LetWithLocal", "object let y: C iso = (let k9: U8 = 0; consume x) end", 0},
   {"LambdaValueWithLocal",
     "{()(y: C iso = (let k9: U8 = 0; consume x)) => None} ref", 0},
+  // An actor literal's field initialiser runs in the new actor, but its
+  // consume of x runs where the literal is written.
+  {"ActorLet", "object let y: C iso = consume x be go() => None end", 0},
+  {"ActorVar", "object var y: C iso = consume x be go() => None end", 0},
+  {"ActorLambdaValueInInit", "object let f: {(): None} val = "
+    "{()(y: C val = consume x) => None} be go() => None end", 0},
+  {"ActorLetWithLocal",
+    "object let y: C iso = (let k9: U8 = 0; consume x) be go() => None end",
+    0},
+  {"ActorInInit", "object let o: Any tag = "
+    "object let y: C iso = consume x be go() => None end end", 0},
+  {"ActorInLambdaValue", "{()(o: Any tag = "
+    "object let y: C iso = consume x be go() => None end) => None} ref", 0},
 };
 
 class ObjectLiteralConsumeTest : public LambdaTest,
@@ -3032,6 +3045,9 @@ TEST_F(LambdaTest, ObjectLiteralInitExhaustiveMatchSetsField)
   DO(test_compile(src, "verify"));
 }
 
+// When an assignment consumes a field and reassigns it, a partial call is
+// still allowed in the behaviours and field initialisers of an actor literal
+// written in that assignment: they run in the new actor.
 TEST_F(LambdaTest, ObjectLiteralFieldConsumeDoesNotFlagItsBehaviours)
 {
   const char* src =
@@ -3048,14 +3064,60 @@ TEST_F(LambdaTest, ObjectLiteralFieldConsumeDoesNotFlagItsBehaviours)
     "  var _s: B ref = B\n"
     "\n"
     "  fun ref g() =>\n"
-    "    _s = (object\n"
-    "      let a: None = Sink.sink(consume _s)\n"
+    "    _s = (Sink.sink(consume _s); object\n"
     "      be h() =>\n"
     "        var z: U8 = 0\n"
     "        try z = E.f(false)? end\n"
     "    end; B)";
 
   DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ObjectLiteralFieldConsumeDoesNotFlagActorFieldInits)
+{
+  const char* src =
+    "class B\n"
+    "  new create() => None\n"
+    "\n"
+    "primitive Sink\n"
+    "  fun sink(s: B ref) => None\n"
+    "\n"
+    "primitive E\n"
+    "  fun f(b: Bool): U8 ? => if b then error end; 3\n"
+    "\n"
+    "class C\n"
+    "  var _s: B ref = B\n"
+    "\n"
+    "  fun ref g() =>\n"
+    "    _s = (Sink.sink(consume _s); object\n"
+    "      let a: U8 = (var z: U8 = 0; try z = E.f(false)? end; z)\n"
+    "      be h() => None\n"
+    "    end; B)";
+
+  DO(test_compile(src, "verify"));
+}
+
+// An actor literal's field initialiser runs in the actor's constructors, so
+// an outer variable it names is captured with a sendable type.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureRefField)
+{
+  const char* src =
+    "class B\n"
+    "  new create() => None\n"
+    "\n"
+    "class C\n"
+    "  var _s: B ref = B\n"
+    "\n"
+    "  fun ref g() =>\n"
+    "    _s = (object\n"
+    "      let a: B ref = _s\n"
+    "      be h() => None\n"
+    "    end; B)";
+
+  const char* errs[] = {
+    "this parameter must be sendable (iso, val or tag)",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(LambdaTest, ArgumentCantCaptureLocalOfReceiverLiteralInit)
@@ -8251,7 +8313,7 @@ TEST_F(LambdaTest, ActorObjectLiteralBehaviourShadowingRejected)
   const char* errs[] = {
     "can't reuse name 'ping'",
     NULL};
-  DO(test_expected_errors(bad_src, "scope", errs));
+  DO(test_expected_errors(bad_src, "expr", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralChainedFieldsAllowed)
@@ -8267,6 +8329,1708 @@ TEST_F(LambdaTest, ActorObjectLiteralChainedFieldsAllowed)
     "    a.ping()";
 
   DO(test_compile(ok_src, "ir"));
+}
+
+// An actor literal's field initialisers run in the actor's constructors, so
+// a partial initialiser makes create partial, as in a named actor.
+TEST_F(LambdaTest, ActorObjectLiteralPartialFieldInitRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(xs: Array[U64] val) =>\n"
+    "    try\n"
+    "      let a = object\n"
+    "        let x: U64 = xs(5)?\n"
+    "        be show() => None\n"
+    "      end\n"
+    "      a.show()\n"
+    "    end";
+
+  const char* errs[] = {
+    "try expression never results in an error",
+    "an actor constructor must handle any potential error",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralRefAndEmbedFieldsAllowed)
+{
+  const char* src =
+    "class Cell\n"
+    "  var n: U64\n"
+    "  new create(n': U64) => n = n'\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n: U64 = 5\n"
+    "    let a = object\n"
+    "      let r: Cell ref = Cell(n)\n"
+    "      embed c: Cell = Cell(n)\n"
+    "      be show() => r.n = c.n + 1\n"
+    "    end\n"
+    "    a.show()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureRefLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r: String ref = String\n"
+    "    let a = object\n"
+    "      let n: USize = r.size()\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this parameter must be sendable (iso, val or tag)",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// The literal captures the variables its field initialisers name where the
+// literal is written, so their statuses are checked there.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureConsumedLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U64 = 1\n"
+    "    let t = consume s\n"
+    "    let a = object\n"
+    "      let n: U64 = s\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCapturesLocalConsumedLater)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U64 = 1\n"
+    "    let a = object\n"
+    "      let n: U64 = s\n"
+    "      be show() => None\n"
+    "    end\n"
+    "    let t = consume s";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureUnsetLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U64\n"
+    "    let a = object\n"
+    "      let n: U64 = s\n"
+    "      be show() => None\n"
+    "    end\n"
+    "    s = 1";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// Only the earlier fields are visible in a field initialiser, so a name of
+// the current or a later field refers to an outer variable, which the literal
+// captures.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCapturesNameOfLaterField)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: U64 = 10\n"
+    "    let a = object\n"
+    "      let env: Env = env\n"
+    "      let j: U64 = k + 1\n"
+    "      let f: {(): U64} val = {()(k): U64 => k}\n"
+    "      let k: U64 = j\n"
+    "      be show() => let e: Env = env; let x: U64 = (j + f()) + k\n"
+    "    end\n"
+    "    a.show()";
+
+  DO(test_compile(src, "ir"));
+}
+
+// An actor literal's field initialisers are text of its class, which is
+// defined outside the iftype, so a type in them that names the iftype's
+// narrowing is written for the class.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitUsesIftypeNarrowing)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | Bool)](x: A) =>\n"
+    "    iftype A <: U8 then\n"
+    "      let a = object\n"
+    "        let z: A = (let t: A = x; t)\n"
+    "        be show() => None\n"
+    "      end\n"
+    "      a.show()\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureUnsetField)
+{
+  const char* src =
+    "actor Main\n"
+    "  let _k: U64\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      let n: U64 = _k\n"
+    "      be show() => None\n"
+    "    end\n"
+    "    _k = 1";
+
+  const char* errs[] = {
+    "can't capture field \"_k\" before it's initialized",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A field initialiser runs in the actor's constructor, so a jump in it can't
+// leave a loop around the literal.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantBreakOutOfLoop)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    while true do\n"
+    "      let a = object\n"
+    "        let x: U64 = if true then break else 1 end\n"
+    "        be show() => None\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "must be in a loop",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A constructor written in the literal runs the field initialisers too, and
+// there the literal's captures have no value.
+TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorRunsFieldInits)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let k: U64 = 3\n"
+    "    let a = object\n"
+    "      let n: U64 = k\n"
+    "      new make() => None\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A field initialiser of a literal written in another literal's method is
+// text of the outer literal's class, so a type in it that names the iftype's
+// narrowing is written for that class.
+TEST_F(LambdaTest, NestedObjectLiteralFieldInitUsesIftypeNarrowing)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | Bool)](x: A) =>\n"
+    "    iftype A <: U8 then\n"
+    "      let a = object\n"
+    "        let y: A = x\n"
+    "        fun g(): A =>\n"
+    "          let inner = object\n"
+    "            let z: A = (let t: A = y; t)\n"
+    "            fun get(): A => z\n"
+    "          end\n"
+    "          inner.get()\n"
+    "      end\n"
+    "      a.g()\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The capture of an outer variable under another name is checked against the
+// variable's status where the literal is written.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureUnsetLocalOfSameName)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U64\n"
+    "    let a = object\n"
+    "      let s: U64 = s\n"
+    "      be show() => None\n"
+    "    end\n"
+    "    s = 1";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitCantCaptureConsumedLocalOfSameName)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U64 = 1\n"
+    "    let t = consume s\n"
+    "    let a = object\n"
+    "      let s: U64 = s\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitCapturesLocalOfSameNameConsumedLater)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U64 = 1\n"
+    "    let a = object\n"
+    "      let s: U64 = s\n"
+    "      be show() => None\n"
+    "    end\n"
+    "    let t = consume s";
+
+  DO(test_compile(src, "verify"));
+}
+
+// A consume of an outer variable in a field initialiser runs where the literal
+// is written, and the value is a parameter of the actor's create.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso = consume b\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeAppliesAfterLiteral)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso = consume b\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    b.size()";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// `b` is the current or a later field in both initialisers, so `b` in them
+// is the outer variable.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitReadsOuterLocalBeforeConsumingIt)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 = b.size()\n"
+    "      let b: Buf val = consume val b\n"
+    "      be go() => let m: U64 = n + b.size()\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterLocalInBranch)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso =\n"
+    "        if true then consume b else recover Buf end end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The consume runs where the literal is written, whichever branch runs in
+// the actor.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeInBranchConsumesAtLiteral)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso =\n"
+    "        if true then consume b else recover Buf end end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    b.size()";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeOuterLocalInLoop)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (var i: U64 = 0\n"
+    "        while i < 2 do let t = consume b; i = i + 1 end; i)\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'b' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantUseOuterLocalAfterConsumingIt)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso = consume b\n"
+    "      let n: U64 = b.size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralMethodCantUseOuterLocalAFieldInitConsumes)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso = consume b\n"
+    "      be go() => b.size()\n"
+    "    end";
+
+  const char* errs[] = {
+    "cannot capture \"b\", a field initialiser of this object literal "
+      "consumes it",
+    NULL};
+  DO(test_errors_at(src, errs, 10, 18));
+  DO(test_first_info_at("a field initialiser consumes it here", 9, 33));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeRefOuterLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf ref = Buf\n"
+    "    let a = object\n"
+    "      let _b: Buf ref = consume b\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this parameter must be sendable (iso, val or tag)",
+    NULL};
+  // The error is at the variable in the consume.
+  DO(test_errors_at(src, errs, 9, 33));
+}
+
+// A consume of a field of the enclosing object follows the rule for any
+// consume of a field: the enclosing assignment reassigns the field.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesReassignedEnclosingField)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class C\n"
+    "  var _s: Buf iso = recover Buf end\n"
+    "\n"
+    "  fun ref g() =>\n"
+    "    _s = (object\n"
+    "      let s: Buf iso = consume _s\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitCantConsumeEnclosingFieldWithoutReassign)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class C\n"
+    "  var _s: Buf iso = recover Buf end\n"
+    "\n"
+    "  fun ref g() =>\n"
+    "    let a = object\n"
+    "      let s: Buf iso = consume _s\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same "
+      "expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeOfItsOwnLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (let b: Buf iso = recover Buf end; let t = consume b; t.size())\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    b.size()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeEarlierField)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      var x: Buf iso = recover Buf end\n"
+    "      let y: Buf iso = consume x\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same "
+      "expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorHasNoConsumingCapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso = consume b\n"
+    "      new make() => None\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't find declaration of 'b'",
+    "consume must take 'this', a local, or a parameter",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitLambdaCaptureValueConsumesOuterLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let f: {(): U64} val =\n"
+    "        {()(c: Buf val = consume b): U64 => c.size()}\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterLocalInTry)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    try\n"
+    "      let a = object\n"
+    "        let _b: Buf iso = consume b\n"
+    "        be go() => None\n"
+    "      end\n"
+    "      error\n"
+    "    then\n"
+    "      None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralConsumeInThenClauseAppliesAfterTry)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    try\n"
+    "      None\n"
+    "    then\n"
+    "      let a = object\n"
+    "        let _b: Buf iso = consume b\n"
+    "        be go() => None\n"
+    "      end\n"
+    "    end\n"
+    "    b.size()";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// One outer variable has one consuming capture, however many consumes of it
+// the initialisers have.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterLocalInBothBranches)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let _b: Buf iso = if true then consume b else consume b end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitsCantConsumeOuterLocalTwice)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let x: Buf iso = consume b\n"
+    "      let y: Buf iso = consume b\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A consumed trn goes to the new actor as a val, as it can to a named
+// actor's constructor.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesTrnOuterLocalAsVal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf trn = recover Buf end\n"
+    "    let c: Buf trn = recover Buf end\n"
+    "    let d: (Buf trn, Buf iso) = (recover Buf end, recover Buf end)\n"
+    "    let a = object\n"
+    "      let x: Buf val = consume b\n"
+    "      let y: Buf val = consume val c\n"
+    "      let z: (Buf val, Buf iso) = consume d\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantKeepConsumedTrnAsTrn)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf trn = recover Buf end\n"
+    "    let a = object\n"
+    "      let x: Buf trn = consume b\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesParameter)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(b: Buf iso) =>\n"
+    "    let a = object\n"
+    "      var _b: Buf iso = consume b\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesValueOfTypeParameterType)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[A: Any #send](x: A) =>\n"
+    "    let a = object\n"
+    "      let y: A = consume x\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesInIftype)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[A: (Buf iso | U8)](x: A) =>\n"
+    "    iftype A <: Buf iso then\n"
+    "      let a = object\n"
+    "        let y: A = consume x\n"
+    "        be go() => None\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesInTraitDefaultMethod)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "trait T\n"
+    "  fun f(b: Buf iso) =>\n"
+    "    let a = object\n"
+    "      let _b: Buf iso = consume b\n"
+    "      be go() => None\n"
+    "    end\n"
+    "\n"
+    "class K is T";
+
+  DO(test_compile(src, "verify"));
+}
+
+// `b` in the second capture value is the lambda's first capture, so the
+// outer `b` isn't consumed: the use after the literal gets no error.
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfLambdaCaptureIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let f: {(): None} iso =\n"
+    "        {()(b: Buf iso = recover Buf end,\n"
+    "          c: Buf iso = consume b) => None} iso\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    b.size()";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same "
+      "expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A consume of a field path from an outer variable is a consuming capture
+// too. The variable itself isn't captured, so it can be a ref.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesFieldOfOuterLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Holder\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.b = (object\n"
+    "      let t: Buf iso = consume h.b\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitCantConsumeOuterFieldPathWithoutReassign)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Holder\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    let a = object\n"
+    "      let t: Buf iso = consume h.b\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same "
+      "expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantUseConsumedFieldPathTwice)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Holder\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.b = (object\n"
+    "      let t: Buf iso = consume h.b\n"
+    "      let u: Buf iso = consume h.b\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A non-actor literal in an actor literal's field initialiser runs its own
+// initialisers in the actor.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitHoldsNonActorLiteral)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      let inner: Any val = object val\n"
+    "        let v: U64 = 3\n"
+    "        fun get(): U64 => v\n"
+    "      end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitNestedLiteralCantReturn)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U64 =>\n"
+    "    let a = object\n"
+    "      let inner: Any val = object val\n"
+    "        let y: U64 = if c then return 1 else 2 end\n"
+    "      end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    0";
+
+  const char* errs[] = {
+    "return must occur in a method body",
+    NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitNestedLiteralCantReturnWithoutValue)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let a = object\n"
+    "      let inner: Any val = object val\n"
+    "        let y: U64 = if c then return else 2 end\n"
+    "      end\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "return must occur in a method body",
+    NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitNestedLiteralMethodCanReturn)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let a = object\n"
+    "      let inner: Any val = object val\n"
+    "        fun get(c: Bool): U64 => if c then return 1 end; 2\n"
+    "      end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// In a lambda written before the enclosing field `ping` is set, a call to
+// `ping` in an actor literal's field initialiser is the literal's behaviour.
+TEST_F(LambdaTest, ActorObjectLiteralInLambdaFieldInitCallsItsOwnBehaviour)
+{
+  const char* src =
+    "actor Main\n"
+    "  let ping: U64\n"
+    "\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {() =>\n"
+    "      let a = object\n"
+    "        let y: None = ping()\n"
+    "        be ping() => None\n"
+    "      end\n"
+    "    }\n"
+    "    ping = 1";
+
+  DO(test_compile(src, "verify"));
+}
+
+// An earlier field of an actor literal is a field of the new actor, so an
+// initialiser can pass its address to an FFI call.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitTakesAddressOfEarlierField)
+{
+  const char* src =
+    "use @take[None](p: Pointer[U8] tag)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      var v: U8 = 1\n"
+    "      let n: None = @take(addressof v)\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// A lambda's capture value runs where the lambda is written, which is in the
+// actor's constructor.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitLambdaCaptureValueCantReturn)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U64 =>\n"
+    "    let a = object\n"
+    "      let g: {(): U64} val =\n"
+    "        {()(k: U64 = if c then return 1 else 2 end): U64 => k}\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    0";
+
+  const char* errs[] = {
+    "return must occur in a method body",
+    NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+// The capture scan doesn't look in a nested literal, so a name in a nested
+// literal's field initialiser doesn't reach an outer variable
+// (ponylang/ponyc#1708).
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitNestedLiteralCantUseOuterLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n: U64 = 3\n"
+    "    let a = object\n"
+    "      let o: Any val = object val\n"
+    "        let y: U64 = n\n"
+    "      end\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't find declaration of 'n'",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitNestedLiteralCantConsumeOuterLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let o: Any val = object val\n"
+    "        let y: Buf val = consume x\n"
+    "      end\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't find declaration of 'x'",
+    "consume must take 'this', a local, or a parameter",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitLambdaCantImplicitlyCaptureOuterLocal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n: U64 = 3\n"
+    "    let a = object\n"
+    "      let f: {(): U64} val = {(): U64 => n}\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "cannot capture \"n\", variable not defined",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A capture is an alias, and an alias of an iso can't be read.
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitCantReadIsoOuterLocalWithoutConsume)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 = b.size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// The anonymous actor isn't inside the ifdef that the literal is written in.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitFFICallIgnoresEnclosingIfdef)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef linux then\n"
+    "      let a = object\n"
+    "        let p: I32 = @f()\n"
+    "        be go() => None\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "No FFI declaration found for '@f'",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesInferredAndUnionTrnAsVal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b = recover trn Buf end\n"
+    "    let u: (Buf trn | None) = recover trn Buf end\n"
+    "    let a = object\n"
+    "      let v: Buf val = consume b\n"
+    "      let w: (Buf val | None) = consume u\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesTrnOfTypeParameterTypeAsVal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[A: Buf trn](x: A) =>\n"
+    "    let a = object\n"
+    "      let v: Buf val = consume x\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesTrnBehindTypeAliasAsVal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "type MaybeBuf is (Buf trn | None)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: MaybeBuf = recover trn Buf end\n"
+    "    let a = object\n"
+    "      let x: (Buf val | None) = consume b\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Only a trn itself becomes a val. An alias of a trn doesn't.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeAliasOfTrn)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf trn = recover Buf end\n"
+    "    let y = b\n"
+    "    let a = object\n"
+    "      let v: Buf val = consume y\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this parameter must be sendable (iso, val or tag)",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumedTrnTypeArgumentStaysTrn)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class G[A]\n"
+    "  new create() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let xs: G[Buf trn] iso = recover G[Buf trn] end\n"
+    "    let a = object\n"
+    "      let v: G[Buf val] iso = consume xs\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A path can be longer, can start at a field of the enclosing object, and can
+// have a capability. A trn field goes over as a val.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesDeeperFieldPaths)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Inner\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "  var t: Buf trn = recover Buf end\n"
+    "\n"
+    "class Outer\n"
+    "  var i: Inner = Inner\n"
+    "\n"
+    "class C\n"
+    "  var _h: Inner = Inner\n"
+    "\n"
+    "  fun ref g() =>\n"
+    "    let o = Outer\n"
+    "    o.i.b = (object\n"
+    "      let t: Buf iso = consume o.i.b\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)\n"
+    "    _h.b = (object\n"
+    "      let t: Buf val = consume val _h.b\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)\n"
+    "    _h.t = (object\n"
+    "      let t: Buf val = consume _h.t\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)";
+
+  DO(test_compile(src, "verify"));
+}
+
+// `this` in a field initialiser is the new actor, so this path isn't from an
+// outer variable.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeItsOwnFieldThroughThis)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      var x: Buf iso = recover Buf end\n"
+    "      let y: Buf iso = consume this.x\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same "
+      "expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// `h` in the first initialiser is its own local. `h.b` in the second is the
+// outer variable's field.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumedPathAndLocalOfSameRoot)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Inner\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "  var t: Buf trn = recover Buf end\n"
+    "\n"
+    "class Outer\n"
+    "  var i: Inner = Inner\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Inner\n"
+    "    h.b = (object\n"
+    "      let n: U64 = (let h: Buf iso = recover Buf end; h.size())\n"
+    "      let t: Buf iso = consume h.b\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)";
+
+  DO(test_compile(src, "verify"));
+}
+
+// A method that the literal inherits is visible in a field initialiser, so
+// `x` here isn't the outer variable.
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitInheritedMethodIsNotAnOuterVariable)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Inner\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "  var t: Buf trn = recover Buf end\n"
+    "\n"
+    "class Outer\n"
+    "  var i: Inner = Inner\n"
+    "\n"
+    "trait tag T\n"
+    "  fun tag x(): U64 => 1\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x = Inner\n"
+    "    x.b = (object is T\n"
+    "      let t: Buf iso = consume x.b\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same "
+      "expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralsCantConsumeTheSameFieldPath)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Inner\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "  var t: Buf trn = recover Buf end\n"
+    "\n"
+    "class Outer\n"
+    "  var i: Inner = Inner\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Inner\n"
+    "    h.b = (\n"
+    "      object\n"
+    "        let t: Buf iso = consume h.b\n"
+    "        be go() => None\n"
+    "      end\n"
+    "      object\n"
+    "        let u: Buf iso = consume h.b\n"
+    "        be go() => None\n"
+    "      end\n"
+    "      recover Buf end)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCapturePartlyDefinedLocal)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var s: U64\n"
+    "    if c then s = 1 end\n"
+    "    let a = object\n"
+    "      let n: U64 = s\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    s = 2";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureLocalConsumedInBranch)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var s: U64 = 1\n"
+    "    if c then let z: U64 = consume s end\n"
+    "    let a = object\n"
+    "      let n: U64 = s\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    s = 2";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureLocalUndefinedInLoop)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var s: U64\n"
+    "    while c do\n"
+    "      let a = object\n"
+    "        let n: U64 = s\n"
+    "        be go() => None\n"
+    "      end\n"
+    "      s = 1\n"
+    "    end\n"
+    "    s = 2";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeOfItsOwnVarIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (var b: Buf iso = recover Buf end; let t = consume b; t.size())\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    b.size()";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCallEnclosingMethod)
+{
+  const char* src =
+    "class C\n"
+    "  fun helper(): U64 => 1\n"
+    "\n"
+    "  fun f() =>\n"
+    "    let a = object\n"
+    "      let n: U64 = helper()\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "cannot capture \"helper\", can only capture fields, parameters and "
+      "local variables",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A method of the literal is visible in a field initialiser, wherever it is
+// written, and an outer variable of the same name isn't captured.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCallsMethodsOfTheLiteral)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ping: U64 = 1\n"
+    "    let a = object\n"
+    "      let x: U64 = helper()\n"
+    "      let y: None = ping()\n"
+    "      fun tag helper(): U64 => 7\n"
+    "      be ping() => None\n"
+    "    end";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantContinueLoop)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    while true do\n"
+    "      let a = object\n"
+    "        let x: U64 = if true then continue else 1 end\n"
+    "        be show() => None\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "must be in a loop",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A field initialiser isn't in a method body, as in a named actor.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantReturn)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U64 =>\n"
+    "    let a = object\n"
+    "      let x: U64 = if c then return 1 else 2 end\n"
+    "      be show() => None\n"
+    "    end\n"
+    "    0";
+
+  const char* errs[] = {
+    "return must occur in a method body",
+    NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantReturnWithoutValue)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let a = object\n"
+    "      let x: U64 = if c then return else 2 end\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "return must occur in a method body",
+    NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+// A return in a lambda or a method written in the initialiser is in a method
+// body.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitLambdaCanReturn)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let a = object\n"
+    "      let g: {(Bool): U64} val =\n"
+    "        {(c: Bool): U64 => if c then return 1 end; 2}\n"
+    "      be show() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorAssignsLetFieldTwice)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      let n: I32 = 0\n"
+    "      new make() => n = 1\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't assign to a let or embed definition more than once",
+    "left side must be something that can be assigned to",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorSetsFieldFromInit)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      let n: I32 = 7\n"
+    "      new make() => None\n"
+    "      be show() => let m: I32 = n\n"
+    "    end\n"
+    "    a.make().show()";
+
+  DO(test_compile(src, "ir"));
+}
+
+// A type parameter that only a field initialiser's expression uses is a type
+// parameter of the actor.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitUsesMethodTypeParameter)
+{
+  const char* src =
+    "class G[A]\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    let a = object\n"
+    "      let n: U64 = G[A].size()\n"
+    "      be show() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// A lambda in a field initialiser can't implicitly capture a variable from
+// outside the literal, so a bare eq in it that names an outer variable is an
+// error, not the lambda's own eq.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitLambdaBareEqIsRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let eq = {(x: Any tag): Bool => false}\n"
+    "    let a = object\n"
+    "      let p: {(): Bool} val = {(): Bool => eq(this)}\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "cannot capture \"eq\", variable not defined",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitLocalCantShareFieldName)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      let x: U64 = (let y: U64 = 1; y)\n"
+    "      let y: U64 = 2\n"
+    "      be show() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'y'",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(LambdaTest, StatelessIsoAndTrnLambdasAllowEqAndNeLocals)
