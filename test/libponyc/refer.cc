@@ -2590,6 +2590,541 @@ TEST_F(ReferTest, BreakWithValueInLambdaDefaultInLoopBody)
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhile)
+{
+  // #7260: the else clause returns, so only the break leaves the loop.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileInPartialMethod)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String ? =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndAllAssign)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      if d then\n"
+    "        y = \"a\"\n"
+    "        break USize(1)\n"
+    "      end\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndOneSkipsAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      if d then break USize(1) end\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileBeforeAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndAllAssign)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then\n"
+    "        y = \"a\"\n"
+    "        break USize(1)\n"
+    "      end\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    until true else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndOneSkipsAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then break USize(1) end\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    until true else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfForBody)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = for i in [as USize: 1; 2].values() do\n"
+    "      y = \"x\"\n"
+    "      break i\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileAfterAssigningConsumedAgain)
+{
+  // The statuses at the break replace the consumed status from before the loop.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String iso^ =>\n"
+    "    var x: String iso = recover String end\n"
+    "    let z = consume x\n"
+    "    let r = while c do\n"
+    "      x = recover String end\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return consume z\n"
+    "    end\n"
+    "    consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueInInnerLoopIsNotOnlyExitOfOuterLoop)
+{
+  // The inner loop's else clause leaves the outer loop before y is assigned.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      let q = while c do\n"
+    "        y = \"x\"\n"
+    "        break USize(0)\n"
+    "      else\n"
+    "        break USize(7)\n"
+    "      end\n"
+    "      break q\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInConditionIsOnlyExitOfWhile)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while (if c then y = \"x\"; break USize(0) end; c) do\n"
+    "      return \"b\"\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OnlyExitBreaksInWhileConditionAndOneSkipsAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r =\n"
+    "      while\n"
+    "        if d then break USize(1) end\n"
+    "        if c then y = \"x\"; break USize(0) end\n"
+    "        c\n"
+    "      do\n"
+    "        return \"b\"\n"
+    "      else\n"
+    "        return \"e\"\n"
+    "      end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInConditionSkipsAssignmentBeforeBreakInBody)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while (if d then break USize(1) end; c) do\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndLastSkipsAssignment)
+{
+  // The break that skips the assignment comes after the one that makes it.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      if d then\n"
+    "        y = \"a\"\n"
+    "        break USize(1)\n"
+    "      end\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfForBodyAndOneSkipsAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = for i in [as USize: 1; 2].values() do\n"
+    "      if c then break i end\n"
+    "      y = \"x\"\n"
+    "      break i\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, OnlyExitBreaksOfWhileAndOneSkipsAssigningConsumedAgain)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): USize =>\n"
+    "    var x: String iso = recover String end\n"
+    "    let z = consume x\n"
+    "    let r = while c do\n"
+    "      if d then break USize(1) end\n"
+    "      x = recover String end\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      return 0\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, OnlyExitBreaksOfRepeatAfterAssigningConsumedAgain)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String iso^ =>\n"
+    "    var x: String iso = recover String end\n"
+    "    let z = consume x\n"
+    "    let r = repeat\n"
+    "      if c then\n"
+    "        x = recover String end\n"
+    "        break USize(1)\n"
+    "      end\n"
+    "      x = recover String end\n"
+    "      break USize(0)\n"
+    "    until true else\n"
+    "      return consume z\n"
+    "    end\n"
+    "    consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileAssignsField)
+{
+  const char* src =
+    "class H\n"
+    "  var f: String\n"
+    "  new create(c: Bool) ? =>\n"
+    "    let r = while c do\n"
+    "      f = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    f.size()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OnlyExitBreaksOfWhileAndOneSkipsAssigningField)
+{
+  const char* src =
+    "class H\n"
+    "  var f: String\n"
+    "  new create(c: Bool, d: Bool) ? =>\n"
+    "    let r = while c do\n"
+    "      if d then break USize(1) end\n"
+    "      f = \"x\"\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    f.size()";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInInnerLoopElseAssignsBeforeLeavingOuterLoop)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      let q = while c do\n"
+    "        y = \"x\"\n"
+    "        break USize(0)\n"
+    "      else\n"
+    "        y = \"i\"\n"
+    "        break USize(7)\n"
+    "      end\n"
+    "      break q\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OnlyExitBreakInRepeatConditionAfterContinueSkipsAssignment)
+{
+  // The continue reaches the break in the condition before y is assigned.
+  const char* src =
+    "class H\n"
+    "  fun g(d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if d then continue end\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    until (break USize(1)) else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileInFieldInitialiser)
+{
+  const char* src =
+    "class H\n"
+    "  let n: USize =\n"
+    "    (var y: USize\n"
+    "    let r = while true do\n"
+    "      y = 1\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    y)\n"
+    "  new create() ? => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OnlyExitBreaksOfWhileInFieldInitialiserAndOneSkipsAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  let d: Bool = true\n"
+    "  let n: USize =\n"
+    "    (var y: USize\n"
+    "    let r = while true do\n"
+    "      if d then break USize(1) end\n"
+    "      y = 1\n"
+    "      break USize(0)\n"
+    "    else\n"
+    "      error\n"
+    "    end\n"
+    "    y)\n"
+    "  new create() ? => None";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileWhoseBodyReachesItsEnd)
+{
+  // The end of the body goes back to the condition, not past the loop.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      if d then\n"
+    "        y = \"x\"\n"
+    "        break USize(0)\n"
+    "      end\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakWithValueIsOnlyExitOfForWhoseBodyReachesItsEnd)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(a: Array[String] box): String =>\n"
+    "    var y: String\n"
+    "    let r = for s in a.values() do\n"
+    "      if s == \"x\" then\n"
+    "        y = s\n"
+    "        break USize(0)\n"
+    "      end\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OnlyExitBreakOfWhileSkipsAssignmentAtEndOfBody)
+{
+  // y is assigned after the break leaves the loop.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      if d then break USize(0) end\n"
+    "      y = \"x\"\n"
+    "      USize(1)\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, OnlyExitBreaksOfWhileBodyThatEndsAndOneSkipsAssignment)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      if d then\n"
+    "        y = \"x\"\n"
+    "        break USize(0)\n"
+    "      end\n"
+    "      if c then break USize(1) end\n"
+    "    else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakWithValueInWhileWhoseElseReachesItsEndNeedsElseToAssign)
+{
+  // The else clause is a path past the loop, and it doesn't assign y.
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = while c do\n"
+    "      if d then\n"
+    "        y = \"x\"\n"
+    "        break USize(0)\n"
+    "      end\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
 TEST_F(ReferTest, TryElseSeesConsumeBeforeErrorOnBranch)
 {
   // #7062: a consume on a branch that leaves the body by error reaches else.
