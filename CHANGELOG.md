@@ -313,6 +313,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a partial method being rejected when it calls another method of its own method group ([PR #7743](https://github.com/ponylang/ponyc/pull/7743))
 - Fix a field read through a parenthesised receiver being rejected inside `recover` ([PR #7745](https://github.com/ponylang/ponyc/pull/7745))
 - Fix a variable assigned before a loop's only exit being reported as undefined after the loop ([PR #7762](https://github.com/ponylang/ponyc/pull/7762))
+- Fix `--triple` builds failing on a musl host for the host's own target ([PR #7767](https://github.com/ponylang/ponyc/pull/7767))
 
 ### Added
 
