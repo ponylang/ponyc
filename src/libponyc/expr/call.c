@@ -358,8 +358,6 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
   return true;
 }
 
-static ast_t* method_receiver_type(ast_t* method);
-
 bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
 {
   // we're not going to try auto-recovering to a complex type
@@ -379,26 +377,27 @@ bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
   if(dest_id != TK_NOMINAL)
     return false;
 
-  while (ast != NULL && ast_id(ast) != TK_CALL)
+  while((ast != NULL) && (ast_id(ast) == TK_SEQ))
   {
-    if((ast_id(ast) == TK_SEQ) &&
-      ast_has_annotation(ast, LITERAL_FIELDS_ANNOTATION, opt->strtab))
+    if(ast_has_annotation(ast, LITERAL_FIELDS_ANNOTATION, opt->strtab))
       ast = ast_childlast(ast);
     else
-      ast = ast_child(ast);
+    {
+      ast_t* child = ast_child(ast);
+
+      if((child == NULL) || (ast_sibling(child) != NULL))
+        return false;
+
+      ast = child;
+    }
   }
 
-  if (ast == NULL)
+  if((ast == NULL) || (ast_id(ast) != TK_CALL))
     return false;
 
-  AST_GET_CHILDREN(ast, newref, positional, named);
-  if (ast_id(newref) != TK_NEWREF)
+  AST_GET_CHILDREN(ast, newref, positional);
+  if(ast_id(newref) != TK_NEWREF)
     return false;
-
-  // sometimes for assignments there's a nested newref
-  ast_t* child = ast_child(newref);
-  if (child != NULL && ast_id(child) == TK_NEWREF)
-    newref = child;
 
   ast_t* arg = ast_child(positional);
   while (arg != NULL)
