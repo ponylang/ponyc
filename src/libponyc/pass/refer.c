@@ -3140,17 +3140,18 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   }
 }
 
-// Set each status in `else_clause` to the worst on the paths of the loop's
-// recorded breaks without a value.
-static void set_break_statuses(pass_opt_t* opt, ast_t* loop,
-  ast_t* else_clause)
+// Set each status in `target` to the worst on the paths of the loop's
+// recorded breaks: those without a value run the else clause, those with one
+// leave the loop. This is for a `target` that only those breaks reach.
+static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
+  bool with_value)
 {
   symtab_t* names = symtab_new();
 
   for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
     p = p->next)
   {
-    if(ast_id(ast_child(p->rec->point)) != TK_NONE)
+    if((ast_id(ast_child(p->rec->point)) != TK_NONE) != with_value)
       continue;
 
     size_t i = HASHMAP_BEGIN;
@@ -3171,19 +3172,35 @@ static void set_break_statuses(pass_opt_t* opt, ast_t* loop,
     for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
       p = p->next)
     {
-      if(ast_id(ast_child(p->rec->point)) != TK_NONE)
+      if((ast_id(ast_child(p->rec->point)) != TK_NONE) != with_value)
         continue;
 
       worst = status_worse(worst,
-        status_on_path(opt, p->rec, else_clause, sym->name, sym->def,
-          &applies));
+        status_on_path(opt, p->rec, target, sym->name, sym->def, &applies));
     }
 
     if(applies && (worst != SYM_NONE))
-      set_status_at_scope(opt, else_clause, sym->name, sym->def, worst);
+      set_status_at_scope(opt, target, sym->name, sym->def, worst);
   }
 
   symtab_free(names);
+}
+
+// A break with a value in the condition or the body leaves the loop directly,
+// with the statuses at the break. When `only_exits` says that no other path
+// leaves the loop, the statuses after it are the worst at those breaks.
+// Otherwise the breaks only raise the merged statuses.
+static void value_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* cond,
+  ast_t* body, bool only_exits)
+{
+  if(!ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) &&
+    !ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
+    return;
+
+  if(only_exits)
+    set_break_statuses(opt, loop, loop, true);
+  else
+    apply_break_statuses(opt, loop, loop, true);
 }
 
 // Whether a recorded break without a value leaves `loop` from its condition.
@@ -3477,7 +3494,7 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
             // Only the condition's breaks reach the else clause, so it has
             // the worst of their statuses for each name from outside the
             // loop.
-            set_break_statuses(opt, loop, else_clause);
+            set_break_statuses(opt, loop, else_clause, false);
           } else {
             // Push our consumes, but not defines, to the else clause. This
             // includes the consumes from the body.
@@ -3590,11 +3607,11 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
 
   refer_consolidate_branches(opt, ast, branch_count);
 
-  // A break with a value in the condition or the body leaves the loop
-  // directly, with the statuses at the break.
-  if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) ||
-    ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
-    apply_break_statuses(opt, ast, ast, true);
+  // The body's end goes back to the condition, and the condition and a break
+  // without a value go to the else clause. When the else clause jumps away,
+  // every path past the loop is a break with a value.
+  value_break_statuses(opt, ast, cond, body,
+    ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY));
 
   // A break without a value in the condition leaves the loop through the else
   // clause, which started from the break's statuses. Merging the else
@@ -3783,11 +3800,11 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
 
   refer_consolidate_branches(opt, ast, branch_count);
 
-  // A break with a value in the condition or the body leaves the loop
-  // directly, with the statuses at the break.
-  if(ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) ||
-    ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
-    apply_break_statuses(opt, ast, ast, true);
+  // No branch is counted when the body doesn't reach its end and the else
+  // clause jumps away, or when the body has no break and no continue, so
+  // nothing reaches the condition. In both cases every path past the loop is
+  // a break with a value. A change to the counting above has to keep that.
+  value_break_statuses(opt, ast, cond, body, branch_count == 0);
 
   // The loop jumps away only when no exit yields a value. Both continue
   // and valueless break route through the else clause (see gen_repeat),
