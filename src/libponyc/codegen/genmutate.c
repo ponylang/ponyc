@@ -1623,6 +1623,30 @@ LLVMValueRef mutate_rvr(compile_t* c, ast_t* ast,
   #undef MAX_RVR_VARIANTS
 }
 
+bool mutate_subtree_has_definition(ast_t* ast, strtable_t* strtab)
+{
+  if(ast == NULL)
+    return false;
+
+  if((strtab != NULL) &&
+    ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, strtab))
+    return false;
+
+  token_id id = ast_id(ast);
+  if((id == TK_ASSIGN) || (id == TK_LET) || (id == TK_VAR))
+    return true;
+
+  ast_t* child = ast_child(ast);
+  while(child != NULL)
+  {
+    if(mutate_subtree_has_definition(child, strtab))
+      return true;
+    child = ast_sibling(child);
+  }
+
+  return false;
+}
+
 bool mutate_vcr_begin(compile_t* c, ast_t* ast,
   LLVMBasicBlockRef* skip_bb, LLVMBasicBlockRef* merge_bb)
 {
