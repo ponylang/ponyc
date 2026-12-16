@@ -2,7 +2,7 @@ use @pony_exitcode[None](code: I32)
 
 // A type argument makes the match type a tuple of unions. The capture and the
 // value pattern would need the tuple in another layout, which the compiler
-// can't make yet (ponylang/ponyc#7112), so those cases don't match.
+// can't make yet (ponylang/ponyc#7775), so those cases don't match.
 
 class val Probe
   fun eq(that: ((U64, Bool) | (None, Bool))): Bool => true

@@ -1,3 +1,73 @@
+## Fix a tuple of unions being accepted as the union of its combinations
+
+`ponyc` treated a tuple of unions, such as `((U8 | None), Bool)`, as a subtype of the union of its combinations, `((U8, Bool) | (None, Bool))`. The two types were then equal for the type checker, but a tuple and a union have different layouts in memory. A generic type that takes one as its type argument was accepted where the other was required, and the program read memory with the wrong layout:
+
+```pony
+class Cell[A: Any val]
+  var v: A
+  new create(v': A) => v = v'
+
+actor Main
+  new create(env: Env) =>
+    let c: Cell[((U8, Bool) | (None, Bool))] =
+      Cell[((U8 | None), Bool)]((U8(42), true))
+    match c.v
+    | (let n: U8, let b: Bool) => env.out.print("U8")
+    | (None, let b: Bool) => env.out.print("None")
+    end
+```
+
+This program compiled and crashed when it ran. `ponyc` now rejects it with `right side must be a subtype of left side`.
+
+A `match` could also break memory safety with these types. A `match` on a value of type `(((U8 | String), Bool) | F32)` with the case `| let p: ((U8, Bool) | F32) =>` could run the wrong case and crash. `ponyc` now rejects that capture. The section "A tuple of unions is no longer a subtype of the union of its combinations" describes the rule.
+
+## A tuple of unions is no longer a subtype of the union of its combinations
+
+`((A | B), C)` is no longer a subtype of `((A, C) | (B, C))`. The other direction still holds: `((A, C) | (B, C))` is a subtype of `((A | B), C)`. Code that passes, assigns or returns a tuple of unions where the union of tuples is required no longer compiles. The same holds for a type argument, and an `iftype` no longer treats the tuple of unions as a subtype of the union of tuples.
+
+A `match` case can also no longer bind a whole tuple as a type that the tuple isn't a subtype of, even when each element could match. This applies to a capture `let p: T`, to `let _: T`, and to a value pattern whose `eq` takes such a type, also inside a tuple pattern. It applies to `x as T` too, for each part of `T` that isn't written as a tuple. The error is `the compiler can't yet match a whole tuple against a type that the tuple isn't a subtype of for every type argument`. Match the tuple's elements with a tuple pattern. For `x: ((U64 | None), Bool)`, write `x as (U64, Bool)` with the tuple type itself.
+
+The rule also applies to a tuple with an interface, trait or type-parameter element, such as `(Any val, Bool)` matched with a capture whose type is an alias of `(U64, Bool)`, and to a capture type that has a type parameter as a tuple element. A tuple whose elements are all classes, actors, primitives or structs isn't affected.
+
+The compiler doesn't apply this check when the match operand's type is a type parameter. If the type argument is such a tuple, the case doesn't match and the next case or the `else` runs.
+
+The After example also shows how to pass a tuple of unions where the union of tuples is required: match the elements and build the tuple again.
+
+Before:
+
+```pony
+primitive P
+  fun f(x: ((U64 | None), Bool)): U64 =>
+    match x
+    | let p: ((U64, Bool) | (None, Bool)) => g(p)
+    end
+
+  fun g(p: ((U64, Bool) | (None, Bool))): U64 =>
+    match p
+    | (let u: U64, _) => u
+    | (None, _) => 0
+    end
+```
+
+After:
+
+```pony
+primitive P
+  fun f(x: ((U64 | None), Bool)): U64 =>
+    match x
+    | (let u: U64, let b: Bool) => g((u, b))
+    | (None, let b: Bool) => g((None, b))
+    end
+
+  fun g(p: ((U64, Bool) | (None, Bool))): U64 =>
+    match p
+    | (let u: U64, _) => u
+    | (None, _) => 0
+    end
+```
+
+A `match` with tuple patterns that cover every combination of the element unions is still exhaustive.
+
 ## Fix object literals that are actors rejecting `embed` fields and fields that aren't sendable
 
 An object literal with a behaviour is an actor. Its field initialisers used to run in the actor that creates the literal, where the literal is written, and their values were sent to the new actor. So a field couldn't have a type that isn't sendable, such as `String ref`, and couldn't be an `embed` field. A field initialiser could also raise an error into the code that creates the literal, which a named actor's constructor can't do.

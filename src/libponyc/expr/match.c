@@ -1246,7 +1246,7 @@ static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
 // converts an assigned value: from a subtype to a supertype. A tuple that
 // matches the pattern's type through its elements, but isn't a subtype of
 // it, needs a conversion to another layout that code generation doesn't have
-// (ponylang/ponyc#7112): for example, a tuple of unions against a union of
+// (ponylang/ponyc#7775): for example, a tuple of unions against a union of
 // tuples, or against a narrower tuple. Reject a capture, a typed don't-care
 // or a value pattern that would bind such a tuple. For an unboxed tuple that
 // only a type argument supplies, static_capture and static_value in

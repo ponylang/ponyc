@@ -41,7 +41,7 @@ static bool static_match(compile_t* c, LLVMValueRef value, ast_t* type,
 
 // An unboxed tuple that isn't a subtype of the type a pattern binds it as
 // would need a conversion to another layout. Code generation has no such
-// conversion (ponylang/ponyc#7112). The type checker rejects such a pattern
+// conversion (ponylang/ponyc#7775). The type checker rejects such a pattern
 // (check_capture_tuple_layout in expr/match.c), except where only a type
 // argument, or the narrowed result type of a call, makes the match type that
 // tuple. There the pattern doesn't match.

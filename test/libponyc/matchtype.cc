@@ -60,7 +60,7 @@ TEST_F(MatchTypeTest, SimpleTypes)
 
 
 // A pattern can't bind a whole tuple as a type that the tuple matches through
-// its elements but isn't a subtype of (ponylang/ponyc#7112).
+// its elements but isn't a subtype of (ponylang/ponyc#7775).
 TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsUnionOfTuples)
 {
   const char* src =
