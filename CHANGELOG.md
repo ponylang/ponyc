@@ -314,6 +314,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a field read through a parenthesised receiver being rejected inside `recover` ([PR #7745](https://github.com/ponylang/ponyc/pull/7745))
 - Fix a variable assigned before a loop's only exit being reported as undefined after the loop ([PR #7762](https://github.com/ponylang/ponyc/pull/7762))
 - Fix `--triple` builds failing on a musl host for the host's own target ([PR #7767](https://github.com/ponylang/ponyc/pull/7767))
+- Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
 
 ### Added
 
@@ -392,6 +393,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a declaration in a local's value that reuses the local's name ([PR #7740](https://github.com/ponylang/ponyc/pull/7740))
 - Evaluate `with` initialisers left to right ([PR #7765](https://github.com/ponylang/ponyc/pull/7765))
 - Reject non-sendable parameters in iso, trn, and val struct constructors ([PR #7766](https://github.com/ponylang/ponyc/pull/7766))
+- Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
 
 ## [0.78.2] - 2026-11-12
 
