@@ -42,13 +42,14 @@ static bool completeness_match(pass_opt_t* opt, ast_t* ast)
 
 // A field initialiser, or a lambda's capture value, can be its own scope
 // (scope_field_init in scope.c), and a lowered field-bearing literal wraps its
-// initialisers in LITERAL_FIELDS_ANNOTATION scopes. A sub-expression or a
-// named type's field initialiser that declares a local is a scope too
-// (scope_is_subexpr_scope). The refer pass counts a match with no else as a
-// branch that sets nothing. If the match is exhaustive, a name from outside
-// that every case sets, such as a field, stays undefined in the enclosing
-// scope. Mark it defined there. Change no other status: the enclosing scope
-// already holds the statuses of the code after the scope.
+// initialisers in LITERAL_FIELDS_ANNOTATION scopes. A sub-expression that
+// declares a local is a scope too, and so is such a field initialiser of a
+// named type or an actor literal (scope_is_subexpr_scope). The refer pass
+// counts a match with no else as a branch that sets nothing. If the match is
+// exhaustive, a name from outside that every case sets, such as a field,
+// stays undefined in the enclosing scope. Mark it defined there. Change no
+// other status: the enclosing scope already holds the statuses of the code
+// after the scope.
 static void completeness_ended_scope(pass_opt_t* opt, ast_t* ast)
 {
   if(!scope_is_subexpr_scope(opt, ast) &&

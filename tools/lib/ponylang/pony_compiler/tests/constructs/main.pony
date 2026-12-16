@@ -133,3 +133,21 @@ primitive ObjectLiteralFieldDefs
     end
     let f = {()(_: U32 = x): U32 => 0}
     o.get() + f()
+
+primitive ActorLiteralFieldDefs
+  fun apply(x: U32) =>
+    let o = object
+      var a: U32 = x
+      let b: U32 = a
+      be go() => None
+    end
+    o.go()
+
+primitive ActorLiteralConsumeDefs
+  fun apply(buf: String iso) =>
+    let o = object
+      let n: USize = buf.size()
+      let b: String iso = consume buf
+      be go() => None
+    end
+    o.go()

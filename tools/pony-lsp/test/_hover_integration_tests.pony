@@ -28,6 +28,7 @@ primitive \nodoc\ _HoverIntegrationTests is TestList
     test(_HoverIntegrationLambdaTest.create(server))
     test(_HoverIntegrationInheritedLiteralTest.create(server))
     test(_HoverIntegrationSynthesizedEqTest.create(server))
+    test(_HoverIntegrationActorLiteralCaptureTest.create(server))
 
 class \nodoc\ iso _HoverIntegrationLiteralsTest is UnitTest
   let _server: _LspTestServer
@@ -787,3 +788,23 @@ class \nodoc\ iso _HoverIntegrationSynthesizedEqTest is UnitTest
       _server,
       "hover/_synthesized_eq.pony",
       [_HoverChecker(6, 19, ["eq(that: _SynthesizedEq"])])
+
+class \nodoc\ iso _HoverIntegrationActorLiteralCaptureTest is UnitTest
+  """
+  Hover on a variable that an actor literal's field initialiser captures under
+  a generated name, because a later field has the variable's name, shows the
+  variable's name.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/actor-literal-capture"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_actor_literal_capture.pony",
+      [_HoverChecker(4, 19, ["k: U32 val"], ["$"])])

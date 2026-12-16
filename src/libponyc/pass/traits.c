@@ -1828,9 +1828,10 @@ static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
     {
       // The names pass resolved the types written outside object literals and
       // lambdas. Resolve those inside them here, where they are written; the
-      // names pass runs on a literal's methods only when the literal is
-      // expanded, in whatever type the method was copied into, and on its
-      // field initialisers when the refer pass reaches the literal. A name
+      // names pass runs on a literal's methods, and on an actor literal's
+      // field initialisers, only when the literal is expanded, in whatever
+      // type they were copied into. It runs on a non-actor literal's field
+      // initialisers when the refer pass reaches the literal. A name
       // declared in the literal itself, or narrowed by an iftype or guard in
       // it, is left for that pass, and so is a nominal whose type arguments
       // name one, because the names pass resolves a nominal's type arguments

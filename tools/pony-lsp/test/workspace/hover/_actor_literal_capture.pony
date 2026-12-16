@@ -1,0 +1,9 @@
+class _ActorLiteralCapture
+  fun demo(k: U32) =>
+    let a = object
+      let j: U32 = k + 1
+      let m: U32 = k + 2
+      let k: U32 = 3
+      be go() => None
+    end
+    a.go()

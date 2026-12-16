@@ -38,6 +38,57 @@
 #define SITE_NE_VARIABLE_ANNOTATION "ponyint_site_ne_variable"
 
 
+bool object_literal_is_actor(ast_t* literal)
+{
+  pony_assert(ast_id(literal) == TK_OBJECT);
+  ast_t* members = ast_childidx(literal, 2);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_BE)
+      return true;
+  }
+
+  return false;
+}
+
+
+const char* literal_consume_path(pass_opt_t* opt, ast_t* term,
+  const char** root)
+{
+  switch(ast_id(term))
+  {
+    case TK_REFERENCE:
+      *root = ast_name(ast_child(term));
+      return *root;
+
+    case TK_DOT:
+    {
+      AST_GET_CHILDREN(term, left, right);
+
+      if(ast_id(right) != TK_ID)
+        return NULL;
+
+      const char* prefix = literal_consume_path(opt, left, root);
+
+      if(prefix == NULL)
+        return NULL;
+
+      const char* field = ast_name(right);
+      size_t len = strlen(prefix) + strlen(field) + 2;
+      char* buf = (char*)ponyint_pool_alloc_size(len);
+      snprintf(buf, len, "%s.%s", prefix, field);
+      const char* path = stringtab(opt->strtab, buf);
+      ponyint_pool_free_size(len, buf);
+      return path;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+
 bool is_literal_field_def(ast_t* def)
 {
   if(def == NULL)
@@ -1234,10 +1285,12 @@ void literal_add_provided_method_names(symtab_t* names, ast_t* provides)
     add_provided_type_method_names(names, p, NULL, 0);
 }
 
-// The literal and the state of the capture scan of its methods.
+// The literal and the state of the capture scan of its methods and, for an
+// actor literal, its field initialisers.
 typedef struct capture_scan_t
 {
-  // The literal where it is written, and its lowered field initialisers.
+  // The literal where it is written, and its lowered field initialisers or,
+  // when it has none, the arguments of its constructor call.
   ast_t* ctx;
   ast_t* inits;
 
@@ -1256,7 +1309,79 @@ typedef struct capture_scan_t
   // Set for the second scan, which reports an error for each bare eq or ne
   // the first scan deferred.
   bool reporting_comparable;
+
+  // The field of an actor literal whose initialiser the scan is in, or NULL.
+  ast_t* init_field;
+
+  // The parameters of the literal's create. An actor literal's consuming
+  // captures are among them (CONSUMING_CAPTURE_ANNOTATION).
+  ast_t* create_params;
 } capture_scan_t;
+
+// Whether def is the field whose initialiser the scan is in, or a later field
+// of the same literal. Only the earlier fields are visible in a field's
+// initialiser, so such a name refers to a variable outside the literal. The
+// literal's methods are visible there, wherever they are written.
+static bool is_current_or_later_field(capture_scan_t* scan, ast_t* def)
+{
+  if((scan->init_field == NULL) || (def == NULL))
+    return false;
+
+  switch(ast_id(def))
+  {
+    case TK_FVAR:
+    case TK_FLET:
+    case TK_EMBED:
+      break;
+
+    default:
+      return false;
+  }
+
+  for(ast_t* f = scan->init_field; f != NULL; f = ast_sibling(f))
+  {
+    if(f == def)
+      return true;
+  }
+
+  return false;
+}
+
+// Returns the parameter of create that holds the outer variable or field path
+// `name`, which a field initialiser of the actor literal consumes, or NULL.
+static ast_t* consuming_capture_param(pass_opt_t* opt, capture_scan_t* scan,
+  const char* name)
+{
+  for(ast_t* p = ast_child(scan->create_params); p != NULL;
+    p = ast_sibling(p))
+  {
+    if(ast_has_annotation(p, CONSUMING_CAPTURE_ANNOTATION, opt->strtab) &&
+      (ast_nice_name(ast_child(p)) == name))
+      return p;
+  }
+
+  return NULL;
+}
+
+// Make ast, a reference or a lambda capture without a value, refer to the
+// captured field or the create parameter c_id.
+static void refer_to_capture(pass_opt_t* opt, ast_t* ast, ast_t* c_id,
+  const char* name)
+{
+  ast_t* id = ast_setdata(ast_from_string(ast, ast_name(c_id), opt->strtab),
+    (void*)name);
+
+  if(ast_id(ast) == TK_REFERENCE)
+  {
+    ast_t* old_id = ast_child(ast);
+    ast_replace(&old_id, id);
+  } else {
+    pony_assert(ast_id(ast) == TK_LAMBDACAPTURE);
+    BUILD(ref, ast, NODE(TK_REFERENCE, TREE(id)));
+    ast_t* value = ast_childidx(ast, 2);
+    ast_replace(&value, ref);
+  }
+}
 
 static bool is_comparable_name(pass_opt_t* opt, const char* name)
 {
@@ -1309,6 +1434,32 @@ static bool is_inside(ast_t* ast, ast_t* outer)
   return false;
 }
 
+// Whether ast is in a field initialiser that the sugar pass moved into a
+// constructor.
+static bool in_type_field_init(pass_opt_t* opt, ast_t* ast)
+{
+  for(ast_t* p = ast; p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return false;
+
+      case TK_SEQ:
+        if(ast_has_annotation(p, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+          return true;
+
+        break;
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
 // Whether a bare eq or ne written at `site` names a variable a literal there
 // could capture. `refdef` is what the name means at `site`. A lookup from an
 // enclosing literal's method reaches the enclosing literal's members and then
@@ -1326,12 +1477,15 @@ static bool is_comparable_variable(pass_opt_t* opt, ast_t* site,
       ((ast_id(refdef) == TK_FUN) &&
         ast_checkflag(refdef, AST_FLAG_SYNTHESIZED))))
   {
-    // A default argument, a bare method and a constructor don't capture, so
-    // a name in them never reaches where the enclosing literal is written.
+    // A default argument, a bare method and a constructor's own code don't
+    // capture, so a name in them never reaches where the enclosing literal is
+    // written. An actor literal's field initialisers capture, and they are in
+    // its constructors.
     ast_t* method = opt->check.frame->method;
 
     if((opt->check.frame->def_arg != NULL) || ((method != NULL) &&
-      ((ast_id(method) == TK_NEW) || (ast_id(ast_child(method)) == TK_AT))))
+      (((ast_id(method) == TK_NEW) && !in_type_field_init(opt, site)) ||
+        (ast_id(ast_child(method)) == TK_AT))))
       return false;
 
     return ast_has_annotation(literal, site_variable_annotation(opt, name),
@@ -1357,7 +1511,11 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   ast_t* refdef = ast_get(ast, name, NULL);
 
-  if(refdef != NULL)
+  // The literal captures the outer variable under another name when `name`
+  // is a field of the literal that isn't visible in the initialiser.
+  bool renamed = is_current_or_later_field(scan, refdef);
+
+  if((refdef != NULL) && !renamed)
     return true;
 
   // An inherited method blocks capturing, as a declared one does.
@@ -1366,6 +1524,29 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   if(inherited != SYM_NONE)
     return true;
+
+  // A variable that a field initialiser consumes is a parameter of create,
+  // not a field. The initialisers use the parameter. A method can't.
+  ast_t* consumed = consuming_capture_param(opt, scan, name);
+
+  if(consumed != NULL)
+  {
+    if(scan->reporting_comparable)
+      return true;
+
+    if(scan->init_field != NULL)
+    {
+      refer_to_capture(opt, ast, ast_child(consumed), name);
+      return true;
+    }
+
+    ast_error(opt->check.errors, ast,
+      "cannot capture \"%s\", a field initialiser of this object literal "
+      "consumes it", name);
+    ast_error_continue(opt->check.errors, consumed,
+      "a field initialiser consumes it here");
+    return false;
+  }
 
   bool comparable = reference && is_comparable_name(opt, name);
 
@@ -1410,8 +1591,15 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
   {
     AST_GET_CHILDREN(p, c_name, c_type);
+    bool c_renamed = ast_name(c_name) != ast_nice_name(c_name);
 
-    if(name == ast_name(c_name))
+    if(renamed && c_renamed && (name == ast_nice_name(c_name)))
+    {
+      refer_to_capture(opt, ast, c_name, name);
+      return true;
+    }
+
+    if(!renamed && !c_renamed && (name == ast_name(c_name)))
       return true;
   }
 
@@ -1422,17 +1610,72 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   type = sanitise_type(type, opt);
 
+  const char* field_name =
+    renamed ? module_hygienic_id(&opt->check, opt) : name;
+
   BUILD(field, ast,
     NODE(TK_FVAR,
-      ID(name)
+      NICE_ID(field_name, name)
       TREE(type)
       NODE(TK_REFERENCE, ID(name))
       NONE));
+
+  if(renamed)
+    refer_to_capture(opt, ast, ast_child(field), name);
 
   ast_list_append(captures, last_capture, field);
   return true;
 }
 
+
+// A field initialiser's consume of a field path from an outer variable, such
+// as `consume h.b`, is a consuming capture: make it consume the parameter of
+// create that holds the value. Returns whether `consume` is one. A consume of
+// an outer variable itself is a reference, which capture_by_name handles.
+static bool refer_to_consumed_path(pass_opt_t* opt, capture_scan_t* scan,
+  ast_t* consume)
+{
+  ast_t* term = ast_childidx(consume, 1);
+
+  if(ast_id(term) != TK_DOT)
+    return false;
+
+  const char* root;
+  const char* path = literal_consume_path(opt, term, &root);
+
+  if(path == NULL)
+    return false;
+
+  ast_t* param = consuming_capture_param(opt, scan, path);
+
+  if(param == NULL)
+    return false;
+
+  // The path starts at an outer variable only if its first name isn't a
+  // local, an earlier field or a method here (capture_by_name has the same
+  // rule for a name).
+  ast_t* root_ref = term;
+
+  while(ast_id(root_ref) == TK_DOT)
+    root_ref = ast_child(root_ref);
+
+  ast_t* def = ast_get(root_ref, root, NULL);
+
+  if((def != NULL) && !is_current_or_later_field(scan, def))
+    return false;
+
+  // An inherited method blocks capturing, as a declared one does.
+  sym_status_t inherited;
+  symtab_find(scan->inherited, root, &inherited);
+
+  if(inherited != SYM_NONE)
+    return false;
+
+  BUILD(ref, root_ref,
+    NODE(TK_REFERENCE, NICE_ID(ast_name(ast_child(param)), path)));
+  ast_replace(&term, ref);
+  return true;
+}
 
 static bool capture_from_reference(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* ast, ast_t* captures, ast_t** last_capture)
@@ -1455,6 +1698,10 @@ static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
     return true;
 
   bool ok = true;
+
+  if((ast_id(ast) == TK_CONSUME) && (scan->init_field != NULL) &&
+    refer_to_consumed_path(opt, scan, ast))
+    return true;
 
   if(ast_id(ast) == TK_REFERENCE)
   {
@@ -1529,6 +1776,52 @@ static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
 }
 
 
+// The sugar pass moves an actor literal's field initialisers into its
+// constructors. Scan each one with the field it initialises.
+static bool capture_from_field_inits(pass_opt_t* opt, capture_scan_t* scan,
+  ast_t* members, ast_t* ctor, ast_t* capture, ast_t** last_capture)
+{
+  bool ok = true;
+  ast_t* body = ast_childidx(ctor, 7);
+
+  for(ast_t* e = ast_child(body); e != NULL; e = ast_sibling(e))
+  {
+    if(ast_id(e) != TK_ASSIGN)
+      continue;
+
+    AST_GET_CHILDREN(e, left, right);
+
+    if(!ast_has_annotation(right, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+      continue;
+
+    const char* fname = ast_name(ast_child(left));
+    ast_t* field = NULL;
+
+    for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+    {
+      token_id mid = ast_id(m);
+
+      if(((mid == TK_FVAR) || (mid == TK_FLET) || (mid == TK_EMBED)) &&
+        (ast_name(ast_child(m)) == fname))
+      {
+        field = m;
+        break;
+      }
+    }
+
+    pony_assert(field != NULL);
+    scan->init_field = field;
+
+    if(!capture_from_expr(opt, scan, right, capture, last_capture))
+      ok = false;
+
+    scan->init_field = NULL;
+  }
+
+  return ok;
+}
+
+
 static bool capture_from_methods(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* members, ast_t* capture, ast_t** last_capture)
 {
@@ -1538,6 +1831,15 @@ static bool capture_from_methods(pass_opt_t* opt, capture_scan_t* scan,
   {
     switch(ast_id(p))
     {
+      case TK_NEW:
+      {
+        if(!capture_from_field_inits(opt, scan, members, p, capture,
+          last_capture))
+          ok = false;
+
+        break;
+      }
+
       case TK_FUN:
       case TK_BE:
       {
@@ -1557,7 +1859,13 @@ static bool capture_from_methods(pass_opt_t* opt, capture_scan_t* scan,
         ast_t* mg_child = ast_child(p);
         while(mg_child != NULL)
         {
-          if(ast_id(ast_child(mg_child)) != TK_AT)
+          if(ast_id(mg_child) == TK_NEW)
+          {
+            if(!capture_from_field_inits(opt, scan, members, mg_child, capture,
+              last_capture))
+              ok = false;
+          }
+          else if(ast_id(ast_child(mg_child)) != TK_AT)
           {
             ast_t* body = ast_childidx(mg_child, 7);
 
@@ -1578,15 +1886,15 @@ static bool capture_from_methods(pass_opt_t* opt, capture_scan_t* scan,
 
 
 static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
-  ast_t** def, bool may_synthesize_comparable, ast_t* capture,
-  ast_t** last_capture)
+  ast_t** def, ast_t* create_params, bool may_synthesize_comparable,
+  ast_t* capture, ast_t** last_capture)
 {
   // Turn any free variables into fields.
   if(!ast_passes_type(def, opt, PASS_SCOPE))
     return false;
 
   capture_scan_t scan = {ctx, inits, symtab_new(), may_synthesize_comparable,
-    false, false};
+    false, false, NULL, create_params};
   literal_add_provided_method_names(scan.inherited, ast_childidx(*def, 3));
 
   ast_t* members = ast_childidx(*def, 4);
@@ -1642,6 +1950,139 @@ static ast_t* add_field_param_to_object(pass_opt_t* opt, ast_t* field,
   ast_append(create_body, assign);
   ast_append(call_args, arg);
   return arg;
+}
+
+
+// A consumed trn value has no other mutable alias, so it can go to another
+// actor as a val. Give each trn part of `*typep`, which the caller owns, the
+// type that `consume val` gives it. An alias of a trn stays as it is. A type
+// that still has a part that isn't sendable is rejected as a parameter of the
+// actor's create. `pos` is the consume. Returns whether the type changed.
+static bool widen_trn_to_val(pass_opt_t* opt, ast_t** typep, ast_t* pos)
+{
+  ast_t* type = *typep;
+  bool changed = false;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* c = child;
+
+        if(widen_trn_to_val(opt, &c, pos))
+          changed = true;
+
+        child = c;
+      }
+
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      if((type_cap(type) != TK_TRN) || (type_eph(type) == TK_ALIASED))
+        break;
+
+      ast_t* val = consume_type(type, TK_VAL, true, pos, opt);
+
+      if(val == NULL)
+        break;
+
+      type_set_eph(val, TK_NONE);
+      ast_replace(typep, val);
+      changed = true;
+      break;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      // An alias means what its body means. Keep the alias when its body has
+      // no trn part.
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        break;
+
+      if(widen_trn_to_val(opt, &unfolded, pos))
+      {
+        ast_replace(typep, unfolded);
+        changed = true;
+      } else {
+        ast_free_unattached(unfolded);
+      }
+
+      break;
+    }
+
+    default: {}
+  }
+
+  return changed;
+}
+
+// Give the actor literal's create a parameter for a consuming capture, and
+// its constructor call the consume as the argument. The refer pass checked
+// the consume where the literal is written (add_consuming_captures in
+// pass/refer.c).
+static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
+  ast_t* capture, ast_t* create_params, ast_t* call_args)
+{
+  AST_GET_CHILDREN(capture, id, c_type, init);
+
+  // The parameter has the type of what is consumed, before the consume. The
+  // expr pass gives the consume's operand that type.
+  if(!ast_passes_subtree(&init, opt, PASS_EXPR))
+    return false;
+
+  ast_t* term = ast_childidx(ast_child(init), 1);
+  ast_t* type = ast_type(term);
+
+  if((type == NULL) || is_typecheck_error(type))
+    return false;
+
+  // The type is written for the literal's class, as a captured field's is
+  // (capture_type).
+  ast_t* written = typeparam_write_for_literal(opt, type, literal);
+
+  if(written == NULL)
+  {
+    capture_type_unwritable(opt, term, type);
+    return false;
+  }
+
+  if(type_contains_thistype(written))
+  {
+    ast_t* replaced = viewpoint_this_as_receiver(written, opt);
+    ast_free_unattached(written);
+    written = replaced;
+  }
+
+  widen_trn_to_val(opt, &written, ast_child(init));
+  ast_t* p_type = sanitise_type(written, opt);
+  ast_free_unattached(written);
+
+  // The parameter is at the first name of the operand, which is where the
+  // program names what it holds.
+  ast_t* at = term;
+
+  while((ast_child(at) != NULL) && (ast_id(ast_child(at)) != TK_ID))
+    at = ast_child(at);
+
+  BUILD(param, at,
+    NODE(TK_PARAM,
+      NICE_ID(ast_name(id), ast_nice_name(id))
+      TREE(p_type)
+      NONE));
+
+  ast_add_internal_annotation(param, CONSUMING_CAPTURE_ANNOTATION,
+    opt->strtab);
+  ast_append(create_params, param);
+  ast_append(call_args, ast_take(init));
+  return true;
 }
 
 
@@ -2207,8 +2648,8 @@ static void set_position(ast_t* ast, ast_t* pos)
 // in a match pattern or an `as`, and a method's type parameter constraints are
 // written like type arguments, so they keep their meaning. Some text stays:
 // an iftype's subject and supertype and a method's guard, which name the
-// parameter they narrow, and a field's initialiser, which runs where the
-// literal is written.
+// parameter they narrow, and a field initialiser of `literal` itself, when it
+// isn't an actor, because it runs where the literal is written.
 static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
   ast_t* literal, bool top)
 {
@@ -2315,7 +2756,18 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
         return true;
 
       ast_t* type = ast_childidx(ast, 1);
-      return write_literal_text(opt, &type, literal, true);
+      bool ok = write_literal_text(opt, &type, literal, true);
+
+      // Only a non-actor literal's own field initialisers run where the
+      // literal is written. Any other is text of the class.
+      if((ast_parent(ast) != ast_childidx(literal, 2)) ||
+        object_literal_is_actor(literal))
+      {
+        ast_t* init = ast_childidx(ast, 2);
+        ok = write_literal_text(opt, &init, literal, true) && ok;
+      }
+
+      return ok;
     }
 
     default:
@@ -2477,6 +2929,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   bool is_partial_app =
     ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab);
+  bool is_actor = object_literal_is_actor(ast);
   bool no_comparable = is_partial_app ||
     ast_has_annotation(ast, LOCATION_ANNOTATION, opt->strtab) ||
     ast_has_annotation(ast, "ponyint_bare", opt->strtab);
@@ -2632,7 +3085,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   size_t field_cap = 0;
 
-  if(!is_partial_app)
+  if(!is_partial_app && !is_actor)
   {
     for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
     {
@@ -2650,7 +3103,6 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       field_cap * sizeof(lowered_field_t));
 
   bool has_fields = false;
-  bool has_behaviours = false;
   uint16_t exclusions = opt->mutate ? ast_mutation_exclusions(ast) : 0;
 
   while(member != NULL)
@@ -2665,6 +3117,25 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         {
           add_field_to_object(opt, member, class_members, create_params,
             create_body, call_args);
+          has_fields = true;
+          break;
+        }
+
+        if(ast_has_annotation(member, CONSUMING_CAPTURE_ANNOTATION,
+          opt->strtab))
+        {
+          if(!add_consuming_capture(opt, ast, member, create_params,
+            call_args))
+            ok = false;
+
+          break;
+        }
+
+        if(is_actor)
+        {
+          // The field keeps its initialiser, which the sugar pass moves into
+          // the actor's constructors, as for a named actor.
+          ast_append(class_members, ast_dup_closed(member));
           has_fields = true;
           break;
         }
@@ -2722,8 +3193,6 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
       default:
       {
-        has_behaviours = has_behaviours || (ast_id(member) == TK_BE);
-
         // The literal is freed when it is replaced below. A closed copy keeps
         // the method's references to its own nodes, such as to a narrowing
         // that an iftype in its body declares, pointing into the copy.
@@ -2752,6 +3221,14 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_t* replacement = (field_count > 0) ?
     lower_literal_fields(opt, ast, fields, field_count, call) : call;
 
+  // create is a member of the literal, like the methods: an actor literal's
+  // field initialisers run in it.
+  if(opt->mutate)
+  {
+    ast_setflag(create, AST_FLAG_OBJECT_LITERAL);
+    ast_exclude_mutations(create, exclusions);
+  }
+
   // Add the create function at the end.
   ast_append(class_members, create);
 
@@ -2771,7 +3248,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   bool may_synthesize_comparable;
 
   may_synthesize_comparable = !no_comparable &&
-    literal_becomes_primitive(has_fields, has_behaviours, ast_id(cap));
+    literal_becomes_primitive(has_fields, is_actor, ast_id(cap));
 
   // A literal written in this one's methods can't look up a bare eq or ne
   // here, so record whether it names a variable a literal here could
@@ -2789,7 +3266,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     }
   }
 
-  if(!capture_from_type(opt, *astp, inits_root, &def,
+  if(!capture_from_type(opt, *astp, inits_root, &def, create_params,
     may_synthesize_comparable, captures, &last_capture))
   {
     ast_free_unattached(captures);
@@ -2798,14 +3275,31 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     goto cleanup;
   }
 
-  for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
   {
-    // A capture's initialiser is a reference that the refer pass never
-    // checked. Its argument gets the status the literal recorded for the name.
-    ast_t* arg = add_field_to_object(opt, p, class_members, create_params,
-      create_body, call_args);
-    refer_copy_capture_status(opt, arg, ast, ast_name(ast_child(p)));
-    has_fields = true;
+    // An actor literal's field initialisers can read its captures, so create
+    // assigns the captures first. add_field_to_object appends each capture's
+    // assignment to create's body, after the initialisers.
+    ast_t* front = NULL;
+
+    for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
+    {
+      // A capture's initialiser is a reference that the refer pass never
+      // checked. Its argument gets the status the literal recorded for the
+      // name.
+      ast_t* arg = add_field_to_object(opt, p, class_members, create_params,
+        create_body, call_args);
+      refer_copy_capture_status(opt, arg, ast, ast_nice_name(ast_child(p)));
+      has_fields = true;
+
+      if(is_actor)
+      {
+        ast_t* assign = ast_childlast(create_body);
+        ast_t* moved = ast_dup(assign);
+        ast_remove(assign);
+        front = (front == NULL) ? ast_add(create_body, moved) :
+          ast_add_sibling(front, moved);
+      }
+    }
   }
 
   ast_free_unattached(captures);
@@ -2835,7 +3329,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   // actor.
   cap_id = ast_id(cap);
 
-  if(has_behaviours)
+  if(is_actor)
   {
     // Change the type to an actor.
     ast_setid(def, TK_ACTOR);
@@ -2849,7 +3343,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
     cap_id = TK_TAG;
   }
-  else if(literal_becomes_primitive(has_fields, has_behaviours, cap_id))
+  else if(literal_becomes_primitive(has_fields, is_actor, cap_id))
   {
     // Change the type from a class to a primitive.
     ast_setid(def, TK_PRIMITIVE);

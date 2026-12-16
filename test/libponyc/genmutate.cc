@@ -2067,6 +2067,39 @@ TEST_F(GenMutateCodegenTest, NomutateSuppressesObjectLiteralMethods)
 }
 
 
+// An actor literal's field initialisers run in its constructors, so
+// `\nomutate\` on the enclosing type suppresses mutations in them, as in its
+// methods.
+TEST_F(GenMutateCodegenTest, NomutateSuppressesActorObjectLiteralFieldInits)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Marked.run(1)\n"
+    "    let x: U64 = 1\n"
+    "    let unmarked = object\n"
+    "      let v: U64 = x + 1\n"
+    "      be run(y: U64) => None\n"
+    "    end\n"
+    "    unmarked.run(x)\n"
+    "\n"
+    "primitive \\nomutate\\ Marked\n"
+    "  fun run(x: U64) =>\n"
+    "    let worker = object\n"
+    "      let v: U64 = x + 1\n"
+    "      be run(y: U64) => None\n"
+    "    end\n"
+    "    worker.run(x)\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 6, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 14, "aor"), 0u);
+}
+
+
 TEST_F(GenMutateCodegenTest, NomutateSuppressesCopiedDefaultArguments)
 {
   const char* src =

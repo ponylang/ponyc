@@ -801,6 +801,61 @@ static ast_result_t syntax_consume(pass_opt_t* opt, ast_t* ast)
 }
 
 
+// Whether ast is in a field initialiser of an actor object literal, and not
+// in a method or a lambda body inside that initialiser. Such an initialiser
+// runs in the actor's constructors, not in the method around the literal. So
+// does code that runs in place inside it: a lambda's capture value, and a
+// field initialiser of a non-actor literal.
+static bool in_actor_literal_field_init(ast_t* ast)
+{
+  ast_t* child = ast;
+
+  for(ast_t* p = ast_parent(ast); p != NULL; p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return false;
+
+      case TK_LAMBDA:
+      case TK_BARELAMBDA:
+        // A capture value runs where the lambda is written.
+        if(child != ast_childidx(p, 4))
+          return false;
+
+        break;
+
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+      {
+        ast_t* literal = ast_parent(ast_parent(p));
+
+        // A named type's field initialiser.
+        if(ast_id(literal) != TK_OBJECT)
+          return false;
+
+        if(object_literal_is_actor(literal))
+          return true;
+
+        // A non-actor literal's field initialiser runs where that literal is
+        // written.
+        p = literal;
+        break;
+      }
+
+      default: {}
+    }
+
+    child = p;
+  }
+
+  return false;
+}
+
+
 static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
   size_t max_value_count)
 {
@@ -836,6 +891,17 @@ static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
     if(opt->check.frame->method_body == NULL)
     {
       ast_error(opt->check.errors, ast, "return must occur in a method body");
+      return AST_ERROR;
+    }
+
+    // An actor literal's field initialiser is not in a method body, like a
+    // named actor's.
+    if(in_actor_literal_field_init(ast))
+    {
+      ast_error(opt->check.errors, ast, "return must occur in a method body");
+      ast_error_continue(opt->check.errors, ast,
+        "a field initialiser of an object literal that is an actor runs in "
+        "the new actor's constructor");
       return AST_ERROR;
     }
 

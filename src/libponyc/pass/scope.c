@@ -280,8 +280,8 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
         return set_scope_in_field_init(opt, scope, nearest, p,
           ast_nearest(p, TK_FILE), name, s, value, status);
 
-      // A named type's field initialiser: the names of the constructor it
-      // was moved into aren't checked.
+      // A field initialiser of a named type or an actor literal: the names of
+      // the constructor it was moved into aren't checked.
       if(ast_has_annotation(p, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
       {
         ast_t* method = ast_nearest(p, TK_NEW);
@@ -1054,14 +1054,16 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
   return AST_OK;
 }
 
-// A field initialiser of an object literal is its own scope: a local it
-// declares is visible only in it ("A local declared in a sub-expression is
+// A field initialiser of a non-actor object literal is its own scope: a local
+// it declares is visible only in it ("A local declared in a sub-expression is
 // visible only in that sub-expression", design/PONY_LANGUAGE_DESIGN.md). A
 // lambda's capture value is a field initialiser of the lambda's literal, so
 // the same holds. It runs where the literal is written, so the scope is inside
 // the enclosing scope. For an object literal, the later passes run on the
 // initialiser when the refer pass reaches the literal (refer_object). A
-// capture value goes through the passes with the rest of the lambda.
+// capture value goes through the passes with the rest of the lambda. An actor
+// literal's field initialisers run in the actor's constructors instead, as a
+// named actor's do.
 //
 // The scope is a seq marked with FIELD_INIT_ANNOTATION around the initialiser.
 // Keep the seq even when empty so set_scope isolates nested-block locals and
@@ -1335,21 +1337,28 @@ static ast_result_t scope_object(pass_opt_t* opt, ast_t* ast)
   ast_t* members = ast_childidx(ast, 2);
   ast_result_t r = AST_OK;
 
-  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  // An actor literal's field initialisers are scoped in the actor's
+  // constructors.
+  bool is_actor = object_literal_is_actor(ast);
+
+  if(!is_actor)
   {
-    switch(ast_id(p))
+    for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
     {
-      case TK_FVAR:
-      case TK_FLET:
-      case TK_EMBED:
+      switch(ast_id(p))
       {
-        if(!scope_field_init(opt, ast_childidx(p, 2), false))
-          r = AST_ERROR;
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+        {
+          if(!scope_field_init(opt, ast_childidx(p, 2), false))
+            r = AST_ERROR;
 
-        break;
+          break;
+        }
+
+        default: {}
       }
-
-      default: {}
     }
   }
 

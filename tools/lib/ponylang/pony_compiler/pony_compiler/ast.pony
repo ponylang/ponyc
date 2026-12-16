@@ -261,8 +261,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     Returns a human-readable name for a TK_ID node. Use this rather than
     `token_value()` to show a name to a user: the compiler gives some IDs
     generated names, such as the names of the types it makes for object
-    literals and lambdas, some of those types' type parameters, and the
-    parameters of methods it adds, such as a primitive's `eq`.
+    literals and lambdas, some of those types' type parameters, the
+    parameters of methods it adds, such as a primitive's `eq`, and some
+    fields and parameters that an actor object literal makes for the
+    variables, or fields of them, that its field initialisers use.
     """
     recover val String.copy_cstring(@ast_nice_name(raw)) end
 
@@ -776,7 +778,9 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       | TokenIds.tk_compile_error()
       => Position(l, col + 12)
       | TokenIds.tk_id() =>
-        let size = (token_value() as String val).size()
+        // A generated name isn't in the source. The nice name is, when the
+        // ID replaces an identifier the program wrote.
+        let size = nice_name().size()
         return Position(l, col + (if size > 0 then size - 1 else 0 end))
       | TokenIds.tk_string() =>
         // we need to do some complex parsing

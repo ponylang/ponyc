@@ -9,7 +9,9 @@ PONY_EXTERN_C_BEGIN
 
 /**
  * Marks the seq with its own scope that the scope pass wraps around a field
- * initialiser of an object literal, or a lambda's capture value.
+ * initialiser of a non-actor object literal, or a lambda's capture value. The
+ * refer pass also puts it on the seq of an actor literal's consuming capture
+ * (CONSUMING_CAPTURE_ANNOTATION in expr/lambda.h).
  */
 #define FIELD_INIT_ANNOTATION "ponyint_field_init"
 
@@ -58,12 +60,12 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options);
 bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast);
 
 /**
- * Whether ast is the scope of a sub-expression or of a named type's field
- * initialiser. Such a scope ends the names of its locals. It doesn't end the
- * effects of its code on other variables: their statuses carry to the
- * enclosing scope. False for the scope of an object literal's field
- * initialiser or a capture value, whose statuses the refer pass carries out
- * with the literal.
+ * Whether ast is the scope of a sub-expression, or of a field initialiser of a
+ * named type or an actor object literal. Such a scope ends the names of its
+ * locals. It doesn't end the effects of its code on other variables: their
+ * statuses carry to the enclosing scope. False for the scope of a non-actor
+ * object literal's field initialiser or a capture value, whose statuses the
+ * refer pass carries out with the literal.
  */
 bool scope_ends_names_only(pass_opt_t* opt, ast_t* ast);
 

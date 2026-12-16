@@ -22,6 +22,7 @@ actor \nodoc\ Main is TestList
     test(_ParallelCompilerTest)
     test(_ASTSourceFile)
     test(_ASTEndPosInheritedTypeParam)
+    test(_ASTEndPosRenamedCapture)
     test(_ASTVisitSkipsInheritedCode)
     test(_ASTInheritedKinds)
     test(_CompileSessionAttachesProvidedBodies)
@@ -347,6 +348,21 @@ class \nodoc\ _DefinitionTest is UnitTest
         [Position(130, 7)], TokenIds.tk_flet())
       (Position(132, 25),
         [Position(129, 7)], TokenIds.tk_fvar())
+      // an actor literal's earlier field referenced in a later initialiser
+      // resolves to the field on the anonymous actor
+      (Position(141, 20),
+        [Position(140, 7)], TokenIds.tk_fvar())
+      // an outer variable that an actor literal's initialiser captures
+      // resolves to the variable
+      (Position(140, 20),
+        [Position(138, 13)], TokenIds.tk_param())
+      // the consume of a variable in an actor literal's initialiser resolves
+      // to the outer variable; an earlier use of that variable in the
+      // initialisers resolves to the consume
+      (Position(150, 35),
+        [Position(147, 13)], TokenIds.tk_param())
+      (Position(149, 22),
+        [Position(150, 35)], TokenIds.tk_param())
     ]
 
   fun name(): String => "definition/test"
