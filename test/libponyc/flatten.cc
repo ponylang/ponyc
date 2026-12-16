@@ -866,3 +866,212 @@ TEST_F(FlattenTest, ViewpointAliasInObjectLiteralChecksConstraints)
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
+
+TEST_F(FlattenTest, StructValConstructorNonSendableRefParam)
+{
+  const char* src =
+    "struct S\n"
+    "  let arr: Array[U8] ref\n"
+    "  new val create(a: Array[U8] ref) => arr = a\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, errormsg);
+  ASSERT_EQ(3, errormsg->line);
+  ASSERT_EQ(18, errormsg->pos);
+}
+
+TEST_F(FlattenTest, StructIsoConstructorNonSendableRefParam)
+{
+  const char* src =
+    "struct S\n"
+    "  let arr: Array[U8] ref\n"
+    "  new iso create(a: Array[U8] ref) => arr = a\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructTrnConstructorNonSendableRefParam)
+{
+  const char* src =
+    "struct S\n"
+    "  let arr: Array[U8] ref\n"
+    "  new trn create(a: Array[U8] ref) => arr = a\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructValConstructorNonSendableBoxAndTrnParams)
+{
+  const char* src =
+    "struct S\n"
+    "  new val from_box(a: Array[U8] box) => None\n"
+    "  new val from_trn(a: Array[U8] trn) => None\n";
+
+  TEST_ERRORS_2(src,
+    "this parameter must be sendable (iso, val or tag)",
+    "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructIsoConstructorNonSendableBoxAndTrnParams)
+{
+  const char* src =
+    "struct S\n"
+    "  new iso from_box(a: Array[U8] box) => None\n"
+    "  new iso from_trn(a: Array[U8] trn) => None\n";
+
+  TEST_ERRORS_2(src,
+    "this parameter must be sendable (iso, val or tag)",
+    "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructTrnConstructorNonSendableBoxAndTrnParams)
+{
+  const char* src =
+    "struct S\n"
+    "  new trn from_box(a: Array[U8] box) => None\n"
+    "  new trn from_trn(a: Array[U8] trn) => None\n";
+
+  TEST_ERRORS_2(src,
+    "this parameter must be sendable (iso, val or tag)",
+    "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructValConstructorNonSendableTypeParam)
+{
+  const char* src =
+    "struct S[T: Any #any]\n"
+    "  new val create(x: T) => None\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructValConstructorNonSendableViewpointParam)
+{
+  const char* src =
+    "struct S[T: Any #any]\n"
+    "  new val from_box(x: box->T) => None\n"
+    "  new val from_trn(x: trn->T) => None\n";
+
+  TEST_ERRORS_2(src,
+    "this parameter must be sendable (iso, val or tag)",
+    "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructValConstructorNonSendableTypeAliasParam)
+{
+  const char* src =
+    "type RefArr is Array[U8] ref\n"
+    "struct S\n"
+    "  new val create(a: RefArr) => None\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructIsoConstructorNonSendableTupleParam)
+{
+  const char* src =
+    "struct S\n"
+    "  new iso create(p: (U8, Array[U8] ref)) => None\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+}
+
+TEST_F(FlattenTest, StructValConstructorMultipleNonSendableParams)
+{
+  const char* src =
+    "struct S\n"
+    "  new val create(ok: U8, bad1: Array[U8] ref, bad2: Array[U8] box) =>\n"
+    "    None\n";
+
+  TEST_ERRORS_2(src,
+    "this parameter must be sendable (iso, val or tag)",
+    "this parameter must be sendable (iso, val or tag)");
+  errormsg_t* first = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, first);
+  ASSERT_EQ(2, first->line);
+  ASSERT_EQ(26, first->pos);
+
+  errormsg_t* second = first->next;
+  ASSERT_NE(nullptr, second);
+  ASSERT_EQ(2, second->line);
+  ASSERT_EQ(47, second->pos);
+}
+
+TEST_F(FlattenTest, StructValConstructorGroupRejectsNonSendableSpec)
+{
+  const char* src =
+    "struct S[A: Any #any]\n"
+    "  new val create(x: A) => None\n"
+    "  new val create(x: A) iftype A <: Any ref => None\n";
+
+  TEST_ERRORS_2(src,
+    "this parameter must be sendable (iso, val or tag)",
+    "this parameter must be sendable (iso, val or tag)");
+  errormsg_t* first = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, first);
+  ASSERT_EQ(2, first->line);
+
+  errormsg_t* second = first->next;
+  ASSERT_NE(nullptr, second);
+  ASSERT_EQ(3, second->line);
+}
+
+TEST_F(FlattenTest, StructValConstructorGroupAcceptsNarrowedSendable)
+{
+  const char* src =
+    "struct S[A: Any #any]\n"
+    "  new val create(x: A) => None\n"
+    "  new val create(x: A) iftype A <: Any val => None\n";
+
+  TEST_ERRORS_1(src, "this parameter must be sendable (iso, val or tag)");
+  errormsg_t* first = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, first);
+  ASSERT_EQ(2, first->line);
+}
+
+TEST_F(FlattenTest, StructIsoTrnValConstructorsAcceptSendableParams)
+{
+  const char* src =
+    "type ValArr is Array[U8] val\n"
+    "struct S[A: Any #send, B: Any #share, C: Any #any]\n"
+    "  new iso from_iso(a: Array[U8] iso, b: Array[U8] val, c: Array[U8] tag,\n"
+    "    d: A, e: B, f: val->C, g: (U8, Array[U8] val), h: ValArr) => None\n"
+    "  new trn from_trn(a: Array[U8] iso, b: Array[U8] val, c: Array[U8] tag,\n"
+    "    d: A, e: B, f: val->C, g: (U8, Array[U8] val), h: ValArr) => None\n"
+    "  new val from_val(a: Array[U8] iso, b: Array[U8] val, c: Array[U8] tag,\n"
+    "    d: A, e: B, f: val->C, g: (U8, Array[U8] val), h: ValArr) => None\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(FlattenTest, StructIsoTrnValConstructorMethodGroupSendableCompiles)
+{
+  const char* src =
+    "struct S[A: Any #send]\n"
+    "  new iso from_iso(x: A) => None\n"
+    "  new iso from_iso(x: A) iftype A <: Any val => None\n"
+    "  new trn from_trn(x: A) => None\n"
+    "  new trn from_trn(x: A) iftype A <: Any val => None\n"
+    "  new val from_val(x: A) => None\n"
+    "  new val from_val(x: A) iftype A <: Any val => None\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(FlattenTest, StructUnrestrictedConstructorsAcceptNonSendableParams)
+{
+  const char* src =
+    "struct S\n"
+    "  new create(a: Array[U8] ref) => None\n"
+    "  new ref from_ref(a: Array[U8] ref, b: Array[U8] box,\n"
+    "    c: Array[U8] trn) => None\n"
+    "  new box from_box(a: Array[U8] ref, b: Array[U8] box,\n"
+    "    c: Array[U8] trn) => None\n"
+    "  new tag from_tag(a: Array[U8] ref, b: Array[U8] box,\n"
+    "    c: Array[U8] trn) => None\n"
+    "struct val SVal\n"
+    "  new create(a: Array[U8] ref) => None\n";
+
+  DO(test_compile(src, "verify"));
+}
