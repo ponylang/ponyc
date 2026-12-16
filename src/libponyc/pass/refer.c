@@ -3202,17 +3202,55 @@ static refer_point_t* record_point(pass_opt_t* opt, ast_t* point,
   return rec;
 }
 
+static bool is_uninit_loop_local(pass_opt_t* opt, ast_t* loop,
+  const char* key, ast_t* rdef)
+{
+  if((rdef == NULL) || (ast_id(rdef) != TK_VAR) ||
+    is_assigned_to(opt, rdef, false) || !ast_has_scope(loop))
+    return false;
+
+  refer_key_kind_t kind = classify_status_key(key);
+
+  if((kind != REFER_KEY_BARE) && (kind != REFER_KEY_SCOPED_BARE))
+    return false;
+
+  const char* name = (kind == REFER_KEY_SCOPED_BARE) ?
+    stringtab(opt->strtab, scoped_multi_dot_path(key)) : key;
+  return symtab_find(ast_get_symtab(loop), name, NULL) == rdef;
+}
+
+// Return true when `(key, rdef)` is visible after `loop` or is an
+// uninitialized `var` local declared directly in `loop`'s own scope.
+static bool updates_loop_scope(pass_opt_t* opt, ast_t* loop,
+  const char* key, ast_t* rdef, bool* uninit_local)
+{
+  if(uninit_local != NULL)
+    *uninit_local = false;
+
+  if(canonical_applies_at(opt, ast_parent(loop), key, rdef))
+    return true;
+
+  if(is_uninit_loop_local(opt, loop, key, rdef))
+  {
+    if(uninit_local != NULL)
+      *uninit_local = true;
+
+    return true;
+  }
+
+  return false;
+}
+
 // Raise each status in `target` to the worst on the paths of the loop's
 // recorded breaks: those without a value run the else clause, those with one
 // leave the loop.
 static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
-  // When updating post-loop statuses on `loop` itself, skip locals declared in
-  // `loop` (e.g. an unparenthesized while condition): they are not visible
-  // after `loop` and must not have their status downgraded.
-  ast_t* visible_at = (target == loop) ? ast_parent(loop) : target;
-
+  // When updating post-loop statuses on `loop` itself, skip initialized locals
+  // declared in `loop` (they end with `loop` and must not be downgraded), but
+  // keep uninitialized `var` locals so `symtab_check_all_defined` reports exit
+  // paths that leave them unassigned.
   for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
     p = p->next)
   {
@@ -3226,8 +3264,15 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 
     while((sym = symtab_next(rec->snapshot, &i)) != NULL)
     {
-      if((visible_at != target) &&
-        !canonical_applies_at(opt, visible_at, sym->name, sym->def))
+      bool uninit_local = false;
+
+      if((target == loop) &&
+        !updates_loop_scope(opt, loop, sym->name, sym->def, &uninit_local))
+        continue;
+
+      // A value break leaves `loop` directly, so a break before `sym->def`
+      // never reaches that declaration.
+      if(with_value && uninit_local && declared_after(sym->def, rec->point))
         continue;
 
       bool applies = false;
@@ -3252,7 +3297,6 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
-  ast_t* visible_at = (target == loop) ? ast_parent(loop) : target;
   symtab_t* names = symtab_new();
 
   for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
@@ -3273,8 +3317,11 @@ static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 
   while((sym = symtab_next(names, &i)) != NULL)
   {
-    bool loop_local = (visible_at != target) &&
-      !canonical_applies_at(opt, visible_at, sym->name, sym->def);
+    bool uninit_local = false;
+
+    if((target == loop) &&
+      !updates_loop_scope(opt, loop, sym->name, sym->def, &uninit_local))
+      continue;
 
     bool applies = false;
     sym_status_t worst = SYM_NONE;
@@ -3285,18 +3332,16 @@ static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
       if((ast_id(ast_child(p->rec->point)) != TK_NONE) != with_value)
         continue;
 
+      if(with_value && uninit_local &&
+        declared_after(sym->def, p->rec->point))
+        continue;
+
       worst = status_worse(worst,
         status_on_path(opt, p->rec, target, sym->name, sym->def, &applies));
     }
 
     if(applies && (worst != SYM_NONE))
-    {
-      // A local declared in `loop` itself (e.g. an unparenthesized while
-      // condition) ends with the loop: promote an undefined status when every
-      // value break assigned it, without downgrading an assigned status.
-      if(!loop_local || !sym_status_is_undefined(worst))
-        set_status_at_scope(opt, target, sym->name, sym->def, worst);
-    }
+      set_status_at_scope(opt, target, sym->name, sym->def, worst);
   }
 
   symtab_free(names);
@@ -3755,7 +3800,7 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
       const char* key = canonical_key_for_sym(opt, else_clause, sym->name,
         &rdef);
 
-      if(!canonical_applies_at(opt, ast_parent(ast), key, rdef))
+      if(!updates_loop_scope(opt, ast, key, rdef, NULL))
         continue;
 
       sym_status_t current = status_at_scope(opt, ast, key, rdef);
