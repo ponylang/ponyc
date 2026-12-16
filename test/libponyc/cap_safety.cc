@@ -4304,3 +4304,304 @@ TEST_F(CapSafetyTest, WriteTupleIntoUnionFieldThroughIsoOrTrn)
 
   DO(test_compile(src, "ir"));
 }
+
+TEST_F(CapSafetyTest, CallWithTupleIntoUnionArgPreservesEphemeralAndAutoRecover)
+{
+  const char* src =
+    "class Boxed\n"
+    "  new iso create() => None\n"
+    "  new ref create_ref() => None\n"
+    "  fun ref take_direct(x: ((U64, (String val | String ref)) | Bool)) =>\n"
+    "    None\n"
+    "  fun ref take_nested(\n"
+    "    x: (((U64, (String val | String ref)) | Bool), U64)) =>\n"
+    "    None\n"
+    "  fun box make_direct(\n"
+    "    x: ((U64, (String val | String ref)) | Bool)): U64 =>\n"
+    "    1\n"
+    "  fun box make_nested(\n"
+    "    x: (((U64, (String val | String ref)) | Bool), U64)): U64 =>\n"
+    "    2\n"
+    "primitive Helper\n"
+    "  fun take_iso_direct(x: ((U64, (String iso | None)) | Bool)) => None\n"
+    "  fun take_iso_nested(\n"
+    "    x: (((U64, (String iso | None)) | Bool), U64)) =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s1: String iso = recover iso String end\n"
+    "    Helper.take_iso_direct((U64(1), consume s1))\n"
+    "    let s2: String iso = recover iso String end\n"
+    "    Helper.take_iso_nested(((U64(1), consume s2), U64(0)))\n"
+    "    let b: Boxed iso = Boxed\n"
+    "    b.take_direct((U64(1), \"hi\"))\n"
+    "    b.take_nested(((U64(1), \"hi\"), U64(0)))\n"
+    "    b.>take_direct((U64(1), \"hi\"))\n"
+    "    b.>take_nested(((U64(1), \"hi\"), U64(0)))\n"
+    "    let br: Boxed ref = Boxed.create_ref()\n"
+    "    let _: U64 = recover val br.make_direct((U64(1), \"hi\")) end\n"
+    "    let _: U64 = recover val\n"
+    "      br.make_nested(((U64(1), \"hi\"), U64(0)))\n"
+    "    end\n"
+    "    let _: U64 = recover val\n"
+    "      br.>make_direct((U64(1), \"hi\"))\n"
+    "      U64(0)\n"
+    "    end\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* create = lookup_member("Main", "create");
+  ASSERT_ID(TK_NEW, create);
+  ast_t* body = ast_childidx(create, 7);
+  ASSERT_ID(TK_SEQ, body);
+
+  auto call_arg0_type = [&](ast_t* call) -> const char* {
+    EXPECT_EQ(TK_CALL, ast_id(call));
+    ast_t* pos = ast_childidx(call, 1);
+    return ast_print_type(ast_type(ast_child(pos)), opt.strtab);
+  };
+
+  auto stmt_call_arg0_type = [&](size_t idx) -> const char* {
+    return call_arg0_type(ast_childidx(body, idx));
+  };
+
+  auto recover_call_arg0_type = [&](size_t idx) -> const char* {
+    ast_t* stmt = ast_childidx(body, idx);
+    EXPECT_EQ(TK_ASSIGN, ast_id(stmt));
+    ast_t* rec = ast_childidx(stmt, 1);
+    EXPECT_EQ(TK_RECOVER, ast_id(rec));
+    ast_t* rec_seq = ast_childidx(rec, 1);
+    EXPECT_EQ(TK_SEQ, ast_id(rec_seq));
+    return call_arg0_type(ast_child(rec_seq));
+  };
+
+  const char* iso_direct = stmt_call_arg0_type(1);
+  ASSERT_NE(nullptr, strstr(iso_direct, "(String iso | None val)"))
+    << iso_direct;
+  const char* iso_nested = stmt_call_arg0_type(3);
+  ASSERT_NE(nullptr, strstr(iso_nested, "(String iso | None val)"))
+    << iso_nested;
+  const char* recv_direct = stmt_call_arg0_type(5);
+  ASSERT_NE(nullptr, strstr(recv_direct, "(String val | String ref)"))
+    << recv_direct;
+  const char* recv_nested = stmt_call_arg0_type(6);
+  ASSERT_NE(nullptr, strstr(recv_nested, "(String val | String ref)"))
+    << recv_nested;
+  const char* chain_direct = stmt_call_arg0_type(7);
+  ASSERT_NE(nullptr, strstr(chain_direct, "(String val | String ref)"))
+    << chain_direct;
+  const char* chain_nested = stmt_call_arg0_type(8);
+  ASSERT_NE(nullptr, strstr(chain_nested, "(String val | String ref)"))
+    << chain_nested;
+  const char* rec_direct = recover_call_arg0_type(10);
+  ASSERT_NE(nullptr, strstr(rec_direct, "(String val | String ref)"))
+    << rec_direct;
+  const char* rec_nested = recover_call_arg0_type(11);
+  ASSERT_NE(nullptr, strstr(rec_nested, "(String val | String ref)"))
+    << rec_nested;
+  const char* rec_chain = recover_call_arg0_type(12);
+  ASSERT_NE(nullptr, strstr(rec_chain, "(String val | String ref)"))
+    << rec_chain;
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapSafetyTest, ConstructorAutoRecoverWithTupleIntoUnionArg)
+{
+  const char* src =
+    "class Boxed\n"
+    "  new create(x: ((U64, (String val | String ref)) | Bool)) => None\n"
+    "  new create_nested(\n"
+    "    x: (((U64, (String val | String ref)) | Bool), U64)) =>\n"
+    "    None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b1: Boxed iso = Boxed((U64(1), \"hi\"))\n"
+    "    let b2: Boxed iso = Boxed.create_nested(((U64(1), \"hi\"), U64(0)))\n"
+    "    let b3: Boxed val = Boxed((U64(1), \"hi\"))\n"
+    "    let b4: Boxed trn = Boxed.create_nested(((U64(1), \"hi\"), U64(0)))\n"
+    "    let b5: Boxed iso = Boxed((let k: U64 = 1; (k, \"hi\")))\n"
+    "    let _: (Boxed iso, Boxed iso, Boxed val, Boxed trn, Boxed iso) =\n"
+    "      (consume b1, consume b2, b3, consume b4, consume b5)\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* create = lookup_member("Main", "create");
+  ASSERT_ID(TK_NEW, create);
+  ast_t* body = ast_childidx(create, 7);
+  ASSERT_ID(TK_SEQ, body);
+
+  auto ctor_arg0_type = [&](size_t idx) -> const char* {
+    ast_t* stmt = ast_childidx(body, idx);
+    EXPECT_EQ(TK_ASSIGN, ast_id(stmt));
+    ast_t* call = ast_childidx(stmt, 1);
+    EXPECT_EQ(TK_CALL, ast_id(call));
+    ast_t* pos = ast_childidx(call, 1);
+    return ast_print_type(ast_type(ast_child(pos)), opt.strtab);
+  };
+
+  const char* b1_arg = ctor_arg0_type(0);
+  ASSERT_NE(nullptr, strstr(b1_arg, "(String val | String ref)")) << b1_arg;
+  const char* b2_arg = ctor_arg0_type(1);
+  ASSERT_NE(nullptr, strstr(b2_arg, "(String val | String ref)")) << b2_arg;
+  const char* b5_arg = ctor_arg0_type(4);
+  ASSERT_NE(nullptr, strstr(b5_arg, "(String val | String ref)")) << b5_arg;
+
+  DO(test_compile(src, "ir"));
+
+  const char* bad_src =
+    "class Boxed\n"
+    "  new create(x: ((U64, (String val | String ref)) | Bool)) => None\n"
+    "class C\n"
+    "  fun bad_direct(r: String ref) =>\n"
+    "    let b: Boxed iso = Boxed((U64(1), r))\n"
+    "  fun bad_seq(r: String ref) =>\n"
+    "    let b: Boxed iso = Boxed((let k: U64 = 1; (k, r)))\n";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, PartialApplicationWithTupleIntoUnionArg)
+{
+  const char* src =
+    "class A\n"
+    "  new ref create() => None\n"
+    "class B\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "  new iso create() => None\n"
+    "  fun ref take_ref_recv(\n"
+    "    x: ((U64, (String val | String ref)) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "primitive Helper\n"
+    "  fun take_val(\n"
+    "    x: ((U64, ((U8, U8) | String val)) | None), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_second(\n"
+    "    y: U64, x: ((U64, ((U8, U8) | String val)) | None)): U64 =>\n"
+    "    y\n"
+    "  fun take_iso(\n"
+    "    x: ((U64, ((U8, U8) | String iso)) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_iso_nested(\n"
+    "    x: (((U64, ((U8, U8) | String iso)) | Bool), U64), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_trn(\n"
+    "    x: ((U64, ((U8, U8) | String trn)) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_trn_nested(\n"
+    "    x: (((U64, ((U8, U8) | String trn)) | Bool), U64), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_ref(\n"
+    "    x: ((U64, ((U8, U8) | String ref)) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_ref_nested(\n"
+    "    x: (((U64, ((U8, U8) | String ref)) | Bool), U64), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_box(\n"
+    "    x: ((U64, ((U8, U8) | String box)) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_box_nested(\n"
+    "    x: (((U64, ((U8, U8) | String box)) | Bool), U64), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_box_apply(\n"
+    "    x: ((U64, (String box | Boxed ref)) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_multi_arm(\n"
+    "    x: ((U64, (A ref | B ref)) | (U64, A box)), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_wrapped_ref(\n"
+    "    x: (((U64, ((U8, U8) | String ref)), U64) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_box_widen(\n"
+    "    x: ((String box, ((U8, U8) | String box)) | None), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_ref_widen(\n"
+    "    x: ((A ref, ((U8, U8) | String ref)) | None), y: U64): U64 =>\n"
+    "    y\n"
+    "  fun take_trn_recover(\n"
+    "    x: ((U64, (A box | A ref)) | Bool), y: U64): U64 =>\n"
+    "    y\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f_val: {(U64): U64} val =\n"
+    "      Helper~take_val((U64(1), (U8(2), U8(3))))\n"
+    "    let f_second: {(U64): U64} val =\n"
+    "      Helper~take_second(where x = (U64(1), (U8(2), U8(3))))\n"
+    "    let f_iso = Helper~take_iso((U64(1), (U8(2), U8(3))))\n"
+    "    let f_iso_n = Helper~take_iso_nested(((U64(1), (U8(2), U8(3))), 0))\n"
+    "    let f_trn = Helper~take_trn((U64(1), (U8(2), U8(3))))\n"
+    "    let f_trn_n = Helper~take_trn_nested(((U64(1), (U8(2), U8(3))), 0))\n"
+    "    let f_ref: {(U64): U64} val =\n"
+    "      Helper~take_ref((U64(1), (U8(2), U8(3))))\n"
+    "    let f_ref_n: {(U64): U64} val =\n"
+    "      Helper~take_ref_nested(((U64(1), (U8(2), U8(3))), 0))\n"
+    "    let f_box: {(U64): U64} val =\n"
+    "      Helper~take_box((U64(1), (U8(2), U8(3))))\n"
+    "    let f_box_n: {(U64): U64} val =\n"
+    "      Helper~take_box_nested(((U64(1), (U8(2), U8(3))), 0))\n"
+    "    let sb: String box = \"hi\"\n"
+    "    let f_box_apply: {(U64): U64} box =\n"
+    "      Helper~take_box_apply((U64(1), sb))\n"
+    "    let a: A ref = A\n"
+    "    let f_multi_arm: {(U64): U64} box =\n"
+    "      Helper~take_multi_arm((U64(1), a))\n"
+    "    let inner: (U64, (U8, U8)) = (U64(1), (U8(2), U8(3)))\n"
+    "    let f_wrap_ref: {(U64): U64} val =\n"
+    "      Helper~take_wrapped_ref((inner, U64(0)))\n"
+    "    let f_box_widen: {(U64): U64} box =\n"
+    "      Helper~take_box_widen((sb, (U8(2), U8(3))))\n"
+    "    let f_ref_widen = Helper~take_ref_widen((a, (U8(2), U8(3))))\n"
+    "    let at: A trn = A\n"
+    "    let f_trn_val: Any val =\n"
+    "      Helper~take_trn_recover((U64(1), consume at))\n"
+    "    let b: Boxed iso = Boxed\n"
+    "    let f_recv = (consume b)~take_ref_recv((U64(1), \"hi\"))\n"
+    "    let _: (U64, Any val) = (f_val(1) + f_second(1) + f_iso(1) +\n"
+    "      f_iso_n(1) + f_trn(1) + f_trn_n(1) + f_ref(1) + f_ref_n(1) +\n"
+    "      f_box(1) + f_box_n(1) + f_box_apply(1) + f_multi_arm(1) +\n"
+    "      f_wrap_ref(1) + f_box_widen(1) + f_ref_widen(1) + f_recv(1),\n"
+    "      f_trn_val)\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* create = lookup_member("Main", "create");
+  ASSERT_ID(TK_NEW, create);
+  ast_t* body = ast_childidx(create, 7);
+  ASSERT_ID(TK_SEQ, body);
+
+  // Check that the synthesized anonymous constructor call captures the widened
+  // tuple type for val, trailing-named, box, and ref partial applications.
+  auto partial_capture_type = [&](size_t idx) -> const char* {
+    ast_t* stmt = ast_childidx(body, idx);
+    EXPECT_EQ(TK_ASSIGN, ast_id(stmt));
+    ast_t* rhs = ast_childidx(stmt, 1);
+    while(ast_id(rhs) == TK_SEQ)
+      rhs = ast_childlast(rhs);
+    EXPECT_EQ(TK_CALL, ast_id(rhs));
+    ast_t* pos = ast_childidx(rhs, 1);
+    return ast_print_type(ast_type(ast_child(pos)), opt.strtab);
+  };
+
+  const char* cap_val = partial_capture_type(0);
+  ASSERT_NE(nullptr, strstr(cap_val, "((U8 val, U8 val) | String val)"))
+    << cap_val;
+  const char* cap_second = partial_capture_type(1);
+  ASSERT_NE(nullptr, strstr(cap_second, "((U8 val, U8 val) | String val)"))
+    << cap_second;
+  const char* cap_box_widen = partial_capture_type(16);
+  ASSERT_NE(nullptr,
+    strstr(cap_box_widen, "((U8 val, U8 val) | String box)"))
+    << cap_box_widen;
+  const char* cap_ref_widen = partial_capture_type(17);
+  ASSERT_NE(nullptr,
+    strstr(cap_ref_widen, "((U8 val, U8 val) | String ref)"))
+    << cap_ref_widen;
+
+  DO(test_compile(src, "ir"));
+}

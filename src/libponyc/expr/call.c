@@ -409,6 +409,37 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
   return true;
 }
 
+static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
+  pass_opt_t* opt)
+{
+  ast_t* expr = unwrap_tuple_seq(arg);
+
+  if(expr == NULL)
+    return false;
+
+  ast_t* arg_type = ast_type(expr);
+
+  if(is_typecheck_error(arg_type))
+    return false;
+
+  // Tuple literals may already be widened to a union target after the
+  // constructor call; recurse to check each element's actual capability.
+  if((ast_id(expr) == TK_TUPLE) && (ast_id(arg_type) == TK_TUPLETYPE) &&
+    (ast_childcount(expr) == ast_childcount(arg_type)))
+  {
+    for(ast_t* child = ast_child(expr); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!arg_safe_to_autorecover(dest_type, child, opt))
+        return false;
+    }
+
+    return true;
+  }
+
+  return safe_to_autorecover(dest_type, arg_type, WRITE, true, opt);
+}
+
 bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
 {
   // we're not going to try auto-recovering to a complex type
@@ -453,11 +484,7 @@ bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
   ast_t* arg = ast_child(positional);
   while (arg != NULL)
   {
-    ast_t* arg_type = ast_type(arg);
-    if (is_typecheck_error(arg_type))
-      return false;
-
-    if (!safe_to_autorecover(dest_type, arg_type, WRITE, true, opt))
+    if (!arg_safe_to_autorecover(dest_type, arg, opt))
       return false;
 
     arg = ast_sibling(arg);
@@ -494,8 +521,6 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
 
     if(!coerce_literals(&arg, p_type, opt))
       return false;
-
-    coerce_tuple_to_target(opt, arg, p_type);
 
     if(jumps_away_no_value(opt, arg, "an argument"))
       return false;
@@ -1559,6 +1584,32 @@ static void maybe_tag_short_circuit(pass_opt_t* opt, ast_t* ast)
   ast_free_unattached(bool_type);
 }
 
+// Widen tuple-literal arguments against parameter types after subtype,
+// receiver-capability, and recover checks pass, so union widening does not
+// strip ephemerals or sendability before those checks run.
+static void coerce_tuple_args(pass_opt_t* opt, ast_t* params,
+  ast_t* positional, bool for_partial_app)
+{
+  ast_t* param = ast_child(params);
+  ast_t* arg = ast_child(positional);
+
+  while((param != NULL) && (arg != NULL))
+  {
+    if(ast_id(arg) != TK_NONE)
+    {
+      ast_t* p_type = ast_childidx(param, 1);
+
+      if(for_partial_app)
+        coerce_tuple_to_target_for_partial(opt, arg, p_type);
+      else
+        coerce_tuple_to_target(opt, arg, p_type);
+    }
+
+    param = ast_sibling(param);
+    arg = ast_sibling(arg);
+  }
+}
+
 static bool method_call(pass_opt_t* opt, ast_t* ast)
 {
   if(!method_application(opt, ast, false))
@@ -1598,6 +1649,7 @@ static bool method_call(pass_opt_t* opt, ast_t* ast)
     return false;
 
   AST_GET_CHILDREN(type, cap, typeparams, params, result);
+  coerce_tuple_args(opt, params, positional, false);
   ast_settype(ast, result);
 
   return true;
@@ -1702,6 +1754,8 @@ static token_id partial_application_cap(pass_opt_t* opt, ast_t* ftype,
   if(!is_constructor && !fits_through_box_apply(opt, method_def, positional))
     return TK_REF;
 
+  // Paired with `can_widen_partial_capture` in `operator.c`, which preserves
+  // `box->arg <: param` when widening bound tuple arguments.
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
 
@@ -1951,8 +2005,14 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
 
   token_id apply_cap = TK_AT;
   if(!bare)
+  {
+    // Widen bound tuple arguments before partial_application_cap and lambda
+    // capture lowering so apply's capability matches the inferred capture
+    // fields.
+    coerce_tuple_args(opt, target_params, positional, true);
     apply_cap = partial_application_cap(opt, type, method_def, receiver,
       positional, ast_id(method_ast) == TK_NEW);
+  }
 
   // The deferred reification doesn't own the underlying AST so we can free it
   // safely.
@@ -2253,6 +2313,9 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
   } else {
     ast_settype(ast, recover_outer_value(opt, ast, r_type));
   }
+
+  AST_GET_CHILDREN(type, cap, typeparams, params, result);
+  coerce_tuple_args(opt, params, positional, false);
 
   return true;
 }
