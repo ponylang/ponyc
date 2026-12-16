@@ -334,6 +334,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix definite assignment for `var` locals assigned on the right-hand side of `and` or `or` ([PR #7839](https://github.com/ponylang/ponyc/pull/7839))
 - Fix `is` and `isnt` on tuples with a bare lambda element ([PR #7842](https://github.com/ponylang/ponyc/pull/7842))
 - Fix compiler crashes and false rejections for tuple literals in unions ([PR #7828](https://github.com/ponylang/ponyc/pull/7828))
+- Fix matching tuples against empty interfaces such as `Any` ([PR #7843](https://github.com/ponylang/ponyc/pull/7843))
 
 ### Added
 
