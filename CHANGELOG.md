@@ -311,6 +311,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix names in a program clashing with parameters of methods the compiler adds ([PR #7734](https://github.com/ponylang/ponyc/pull/7734))
 - Fix `--immerr` dropping `Info:` lines, and a `^` line read from past the source line shown ([PR #7733](https://github.com/ponylang/ponyc/pull/7733))
 - Fix a partial method being rejected when it calls another method of its own method group ([PR #7743](https://github.com/ponylang/ponyc/pull/7743))
+- Fix a field read through a parenthesised receiver being rejected inside `recover` ([PR #7745](https://github.com/ponylang/ponyc/pull/7745))
 
 ### Added
 
