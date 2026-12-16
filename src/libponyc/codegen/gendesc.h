@@ -80,6 +80,17 @@ LLVMValueRef gendesc_istrait(compile_t* c, LLVMValueRef desc, ast_t* type);
 
 LLVMValueRef gendesc_isentity(compile_t* c, LLVMValueRef desc, ast_t* type);
 
+/**
+ * Return a test of whether desc is the descriptor of a tuple type that has
+ * `cardinality` elements and a bare type at element `index`, or NULL if no
+ * such tuple type is reachable. A bare element holds a function address. Its
+ * field descriptor is NULL for a bare lambda type, as for an interface, and a
+ * primitive's descriptor for the type of a bare lambda literal. So the field
+ * descriptor does not separate a bare element from an object.
+ */
+LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
+  size_t cardinality, size_t index);
+
 PONY_EXTERN_C_END
 
 #endif
