@@ -870,6 +870,7 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
       switch(ast_id(options->check.frame->type))
       {
         case TK_CLASS:
+        case TK_STRUCT:
           return flatten_constructor(options, ast);
 
         case TK_ACTOR:
