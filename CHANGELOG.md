@@ -323,6 +323,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Evaluate infix binary operators left to right, check short-circuiting and/or, and fix aliased iso/trn auto-recovery ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Reject assigning an unconsumed `trn` to a `trn` receiver's field whose type is not safe to write ([PR #7792](https://github.com/ponylang/ponyc/pull/7792))
 - Evaluate tuple patterns left to right in match expressions ([PR #7794](https://github.com/ponylang/ponyc/pull/7794))
+- Fix definite assignment check when a branch assigns and consumes a local ([PR #7802](https://github.com/ponylang/ponyc/pull/7802))
 
 ### Added
 
