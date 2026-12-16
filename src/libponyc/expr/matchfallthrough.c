@@ -609,10 +609,10 @@ static bool is_bool_literal(ast_t* pattern, token_id* which)
 
 // Whether two types share no runtime type. For a top type vs a tuple, checks
 // each element directly so MATCHTYPE_DENY_CAP or MATCHTYPE_DENY_NODESC from
-// is_matchtype() doesn't hide a rejecting element (such as a \nosupertype\
-// class). At leaves, both directions of is_matchtype() must reject because it
-// is asymmetric; types that only fail capability checks still share a runtime
-// type.
+// is_matchtype() doesn't hide a rejecting element (such as a class marked
+// \nosupertype\). At leaves, both directions of is_matchtype() must reject
+// because it is asymmetric; types that only fail capability checks still share
+// a runtime type.
 static bool types_disjoint_depth(ast_t* a, ast_t* b, pass_opt_t* opt,
   size_t depth)
 {
