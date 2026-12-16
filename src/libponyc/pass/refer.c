@@ -1000,6 +1000,91 @@ static bool is_constructed_from(ast_t* ast)
   return false;
 }
 
+static ast_t* local_initialiser_rhs(ast_t* def)
+{
+  if((def == NULL) || ((ast_id(def) != TK_VAR) && (ast_id(def) != TK_LET)))
+    return NULL;
+
+  ast_t* left = def;
+  ast_t* parent = ast_parent(def);
+
+  while(parent != NULL)
+  {
+    switch(ast_id(parent))
+    {
+      case TK_ASSIGN:
+        return (ast_child(parent) == left) ? ast_childidx(parent, 1) : NULL;
+
+      case TK_SEQ:
+        if(ast_childcount(parent) != 1)
+          return NULL;
+        break;
+
+      case TK_TUPLE:
+        break;
+
+      default:
+        return NULL;
+    }
+
+    left = parent;
+    parent = ast_parent(parent);
+  }
+
+  return NULL;
+}
+
+static ast_t* find_redecl_in_initialiser(pass_opt_t* opt, ast_t* ast,
+  const char* name, ast_t* def)
+{
+  if(ast == NULL)
+    return NULL;
+
+  switch(ast_id(ast))
+  {
+    case TK_OBJECT:
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      return NULL;
+
+    default: {}
+  }
+
+  if(ast_has_scope(ast))
+  {
+    ast_t* inner = symtab_find_case(ast_get_symtab(ast), name, NULL,
+      opt->strtab);
+
+    if((inner != NULL) && (inner != def))
+      return inner;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = find_redecl_in_initialiser(opt, child, name, def);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
+static bool check_not_assigning_in_own_initialiser(pass_opt_t* opt, ast_t* ast,
+  ast_t* def)
+{
+  ast_t* init_rhs = local_initialiser_rhs(def);
+
+  if((init_rhs != NULL) && ast_is_within(ast, init_rhs))
+  {
+    ast_error(opt->check.errors, ast,
+      "can't assign to a local variable inside its own initialiser");
+    return false;
+  }
+
+  return true;
+}
+
 static bool valid_reference(pass_opt_t* opt, ast_t* ast, sym_status_t status)
 {
   if(is_constructed_from(ast))
@@ -1426,8 +1511,38 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
       if(!def_before_use(opt, def, ast, name))
         return false;
 
-      if(!valid_reference(opt, ast, status))
+      ast_t* init_rhs = local_initialiser_rhs(def);
+
+      if((init_rhs != NULL) && ast_is_within(ast, init_rhs))
+      {
+        if(is_constructed_from(ast))
+        {
+          ast_t* redecl = find_redecl_in_initialiser(opt, init_rhs, name, def);
+
+          if(redecl != NULL)
+          {
+            const char* redecl_name = ast_name(ast_child(redecl));
+            ast_error(opt->check.errors, ast,
+              "can't use '%s' to call a constructor in its own initialiser "
+              "when a nested scope redeclares it", name);
+            ast_error_continue(opt->check.errors, redecl,
+              "nested declaration of '%s'%s", redecl_name,
+              (redecl_name != name) ? " differs only by case" : "");
+            return false;
+          }
+        }
+        // Skip valid_reference for direct assignments so is_lvalue reports
+        // only the self-assignment error without a follow-on non-lvalue error.
+        else if(!is_assigned_to(opt, ast, false))
+        {
+          if(!valid_reference(opt, ast, status))
+            return false;
+        }
+      }
+      else if(!valid_reference(opt, ast, status))
+      {
         return false;
+      }
 
       if(ast_id(def) == TK_VAR)
         ast_setid(ast, TK_VARREF);
@@ -1861,6 +1976,11 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
 
     case TK_VARREF:
     {
+      ast_t* def = (ast_t*)ast_data(ast);
+
+      if(!check_not_assigning_in_own_initialiser(opt, ast, def))
+        return ERR_LVALUE;
+
       ast_t* id = ast_child(ast);
       return assign_id(opt, id, false, need_value, false);
     }
@@ -1868,6 +1988,9 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
     case TK_LETREF:
     {
       ast_t* def = (ast_t*)ast_data(ast);
+
+      if(!check_not_assigning_in_own_initialiser(opt, ast, def))
+        return ERR_LVALUE;
 
       if((def != NULL) &&
         ((ast_id(def) == TK_FLET) || (ast_id(def) == TK_EMBED)))

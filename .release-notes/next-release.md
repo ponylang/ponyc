@@ -3654,8 +3654,6 @@ make_c(env).create() // make_c(env) runs now
 
 The compiler still checked the expression as if it ran. An assignment in the receiver could make it accept a program that gives away the same object twice. The receiver now runs. A receiver that only names something, such as a field in its own initialiser (`let m: Map[String, U8] = m.create()`), is still used only for its type.
 
-A local assigned inside its own initialiser, such as `var x: C = (x = C; C)`, crashed the compiler. It now compiles.
-
 ## Report private type and constructor errors when constructor type argument inference fails
 
 Since 0.70.0, when a constructor call named a private type or a private constructor from another package and ponyc could not infer the type arguments, ponyc reported only the inference failure (with a hint to write explicit type arguments). ponyc did not report that the type or constructor is private. For a bare reference to a private generic type without type arguments from another package, ponyc also reported `not enough type arguments` instead of the private-type error.
