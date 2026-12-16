@@ -204,6 +204,46 @@ TEST_F(GenMutateTest, WriteInfoReportsWhyTheOpenFailed)
 }
 
 
+TEST_F(GenMutateTest, SubtreeHasDefinition)
+{
+  strtable_t* strtab = stringtab_new();
+
+  EXPECT_FALSE(mutate_subtree_has_definition(NULL, strtab));
+
+  ast_t* clean = ast_blank(TK_SEQ);
+  ast_append(clean, ast_blank(TK_TRUE));
+  EXPECT_FALSE(mutate_subtree_has_definition(clean, strtab));
+  ast_free(clean);
+
+  ast_t* assign = ast_blank(TK_ASSIGN);
+  EXPECT_TRUE(mutate_subtree_has_definition(assign, strtab));
+  ast_free(assign);
+
+  ast_t* bare_let = ast_blank(TK_LET);
+  EXPECT_TRUE(mutate_subtree_has_definition(bare_let, strtab));
+  ast_free(bare_let);
+
+  ast_t* bare_var = ast_blank(TK_VAR);
+  EXPECT_TRUE(mutate_subtree_has_definition(bare_var, strtab));
+  ast_free(bare_var);
+
+  ast_t* nested = ast_blank(TK_SEQ);
+  ast_t* inner = ast_blank(TK_SEQ);
+  ast_append(inner, ast_blank(TK_VAR));
+  ast_append(nested, inner);
+  EXPECT_TRUE(mutate_subtree_has_definition(nested, strtab));
+  ast_free(nested);
+
+  ast_t* copied = ast_blank(TK_SEQ);
+  ast_append(copied, ast_blank(TK_ASSIGN));
+  ast_add_internal_annotation(copied, "ponyint_copied_default", strtab);
+  EXPECT_FALSE(mutate_subtree_has_definition(copied, strtab));
+  ast_free(copied);
+
+  stringtab_free(strtab);
+}
+
+
 TEST_F(GenMutateTest, WriteInfoEscapesSpecialChars)
 {
   mutate_init(&state);
@@ -5486,6 +5526,270 @@ TEST_F(GenMutateCodegenTest, ShortCircuitAndOrXorWithJumpingRhsCompilesWithBor)
   opt.mutate = true;
   opt.mutate_operators = MUTATE_OP_BOR;
   DO(test_compile(src, "ir"));
+}
+
+TEST_F(GenMutateCodegenTest, ShortCircuitBoolXorSkipsBorWithAssignmentInRight)
+{
+  const char* src =
+    "actor Main\n"                                            // 1
+    "  new create(env: Env) =>\n"                             // 2
+    "    let _ = run(U64(10))\n"                              // 3
+    "  fun run(a: U64): U64 =>\n"                             // 4
+    "    var x: U64\n"                                        // 5
+    "    let b = a > U64(0)\n"                                // 6
+    "    if b xor (x = a + U64(1); x > U64(0)) then\n"        // 7
+    "      x\n"                                               // 8
+    "    else\n"                                              // 9
+    "      x\n"                                               // 10
+    "    end\n";                                              // 11
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 7, "bor"), 0u)
+    << "BOR must not be emitted when xor right side assigns a variable";
+  verify_module();
+
+  auto module = llvm::unwrap(compile->module);
+  bool found = false;
+  for(auto& fn : *module)
+  {
+    if(fn.getName().find("run") == llvm::StringRef::npos)
+      continue;
+    found = true;
+    for(auto& bb : fn)
+      EXPECT_FALSE(bb.getName().starts_with("xor_right"));
+  }
+  ASSERT_TRUE(found);
+
+  opt.mutate_operators = MUTATE_OP_ALL;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 7, "bor"), 0u);
+  ASSERT_GT(count_category_at_file("", 7, "aor"), 0u);
+  ASSERT_GT(count_category_at_file("", 7, "ror"), 0u);
+  verify_module();
+}
+
+TEST_F(GenMutateCodegenTest, ShortCircuitBoolXorSkipsBorWithFieldInitInRight)
+{
+  const char* src =
+    "class Holder\n"                                          // 1
+    "  let _f: U64\n"                                         // 2
+    "  new create(b: Bool) =>\n"                              // 3
+    "    if b xor (_f = U64(42); true) then None end\n"       // 4
+    "actor Main\n"                                            // 5
+    "  new create(env: Env) =>\n"                             // 6
+    "    let _ = Holder(true)\n";                             // 7
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 4, "bor"), 0u)
+    << "BOR must not be emitted when xor right side initializes a field";
+  verify_module();
+}
+
+TEST_F(GenMutateCodegenTest,
+  ShortCircuitBoolXorSkipsBorWithConsumedRestoreInRight)
+{
+  const char* src =
+    "class Item\n"                                            // 1
+    "actor Main\n"                                            // 2
+    "  new create(env: Env) =>\n"                             // 3
+    "    let _ = run(true)\n"                                 // 4
+    "  fun run(b: Bool): Item iso^ =>\n"                      // 5
+    "    var item: Item iso = recover Item end\n"             // 6
+    "    let moved: Item iso = consume item\n"                // 7
+    "    let _ = consume moved\n"                             // 8
+    "    if b xor (item = recover Item end; true) then\n"     // 9
+    "      consume item\n"                                    // 10
+    "    else\n"                                              // 11
+    "      consume item\n"                                    // 12
+    "    end\n";                                              // 13
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 9, "bor"), 0u)
+    << "BOR must not be emitted when xor right side restores a consumed local";
+  verify_module();
+}
+
+TEST_F(GenMutateCodegenTest,
+  ShortCircuitBoolXorSkipsBorWithNestedAssignmentInRight)
+{
+  const char* src =
+    "actor Main\n"                                            // 1
+    "  new create(env: Env) =>\n"                             // 2
+    "    let _ = run(true, false)\n"                          // 3
+    "  fun run(b: Bool, c: Bool): U64 =>\n"                   // 4
+    "    var x: U64\n"                                        // 5
+    "    let z = b xor (if c then x = U64(1) else x = U64(2) end; true)\n" // 6
+    "    let _ = z\n"                                         // 7
+    "    x\n";                                                // 8
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 6, "bor"), 0u)
+    << "BOR must not be emitted when xor right side assigns inside if";
+  verify_module();
+}
+
+TEST_F(GenMutateCodegenTest,
+  ShortCircuitBoolXorKeepsBorWithPlainSideEffectInRight)
+{
+  const char* src =
+    "class Flag\n"                                            // 1
+    "  var _n: U64 = 0\n"                                     // 2
+    "  fun ref check(): Bool =>\n"                            // 3
+    "    _n = _n + U64(1)\n"                                  // 4
+    "    _n > U64(0)\n"                                       // 5
+    "actor Main\n"                                            // 6
+    "  new create(env: Env) =>\n"                             // 7
+    "    let _ = run(true)\n"                                 // 8
+    "  fun run(b: Bool): Bool =>\n"                           // 9
+    "    let f = Flag\n"                                      // 10
+    "    b xor f.check()\n";                                  // 11
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 11, "bor"), 2u)
+    << "BOR should still be emitted when xor right side has no definitions";
+  verify_module();
+
+  auto module = llvm::unwrap(compile->module);
+  bool found_xor_right = false;
+  for(auto& fn : *module)
+  {
+    if(fn.getName().find("run") == llvm::StringRef::npos)
+      continue;
+    for(auto& bb : fn)
+    {
+      if(bb.getName().starts_with("xor_right"))
+        found_xor_right = true;
+    }
+  }
+  ASSERT_TRUE(found_xor_right);
+}
+
+TEST_F(GenMutateCodegenTest, ShortCircuitBoolXorKeepsBorWithAssignmentInLeft)
+{
+  const char* src =
+    "actor Main\n"                                            // 1
+    "  new create(env: Env) =>\n"                             // 2
+    "    let _ = run(true)\n"                                 // 3
+    "  fun run(b: Bool): U64 =>\n"                            // 4
+    "    var x: U64\n"                                        // 5
+    "    let z = (x = U64(1); x > U64(0)) xor b\n"            // 6
+    "    let _ = z\n"                                         // 7
+    "    x\n";                                                // 8
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 6, "bor"), 2u)
+    << "BOR should be emitted when only xor left side assigns a variable";
+  verify_module();
+
+  auto module = llvm::unwrap(compile->module);
+  bool found_xor_right = false;
+  for(auto& fn : *module)
+  {
+    if(fn.getName().find("run") == llvm::StringRef::npos)
+      continue;
+    for(auto& bb : fn)
+    {
+      if(bb.getName().starts_with("xor_right"))
+        found_xor_right = true;
+    }
+  }
+  ASSERT_TRUE(found_xor_right);
+}
+
+TEST_F(GenMutateCodegenTest,
+  ShortCircuitBoolXorAndVcrKeepMutantsWithCopiedDefault)
+{
+  const char* src =
+    "actor Main\n"                                            // 1
+    "  new create(env: Env) =>\n"                             // 2
+    "    let _ = run(true)\n"                                 // 3
+    "  fun check(x: U64 = (let t = U64(1); t)): Bool =>\n"    // 4
+    "    x > U64(0)\n"                                        // 5
+    "  fun noop(x: U64 = (let t = U64(1); t)) =>\n"           // 6
+    "    None\n"                                              // 7
+    "  fun run(b: Bool): Bool =>\n"                           // 8
+    "    noop()\n"                                            // 9
+    "    b xor check()\n";                                    // 10
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR | MUTATE_OP_VCR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 9, "vcr"), 1u)
+    << "VCR should ignore definitions inside copied callee defaults";
+  ASSERT_EQ(count_category_at_file("", 10, "bor"), 2u)
+    << "BOR should ignore definitions inside copied callee defaults";
+  verify_module();
+}
+
+TEST_F(GenMutateCodegenTest,
+  ExplicitAndGenericBoolXorKeepBorWithAssignmentInRight)
+{
+  const char* src =
+    "interface val _HasXor[A]\n"                              // 1
+    "  fun box op_xor(y: A): Bool\n"                          // 2
+    "actor Main\n"                                            // 3
+    "  new create(env: Env) =>\n"                             // 4
+    "    let _ = run_explicit(true)\n"                        // 5
+    "    let _ = run_generic[Bool](true)\n"                   // 6
+    "  fun run_explicit(b: Bool): U64 =>\n"                   // 7
+    "    var x: U64\n"                                        // 8
+    "    let _ = b.op_xor((x = U64(1); true))\n"              // 9
+    "    x\n"                                                 // 10
+    "  fun run_generic[T: _HasXor[Bool]](a: T): U64 =>\n"     // 11
+    "    var x: U64\n"                                        // 12
+    "    let _ = a xor (x = U64(2); true)\n"                  // 13
+    "    x\n";                                                // 14
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  ASSERT_EQ(count_category_at_file("", 9, "bor"), 2u)
+    << "explicit op_xor does not short-circuit and should keep BOR";
+  ASSERT_EQ(count_category_at_file("", 13, "bor"), 2u)
+    << "non-Bool-constrained generic xor does not short-circuit and keeps BOR";
+  verify_module();
+
+  auto module = llvm::unwrap(compile->module);
+  bool found_explicit = false;
+  bool found_generic = false;
+  for(auto& fn : *module)
+  {
+    bool is_explicit =
+      fn.getName().find("run_explicit") != llvm::StringRef::npos;
+    bool is_generic =
+      fn.getName().find("run_generic") != llvm::StringRef::npos;
+    if(!is_explicit && !is_generic)
+      continue;
+    if(is_explicit)
+      found_explicit = true;
+    if(is_generic)
+      found_generic = true;
+    for(auto& bb : fn)
+      EXPECT_FALSE(bb.getName().starts_with("xor_right"));
+  }
+  ASSERT_TRUE(found_explicit);
+  ASSERT_TRUE(found_generic);
 }
 
 // Nested sites get distinct ids and columns.

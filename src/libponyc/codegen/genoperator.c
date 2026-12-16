@@ -1732,8 +1732,11 @@ LLVMValueRef gen_xor(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
     bool is_static_bool = (bool_type != NULL) &&
       is_subtype_ignore_cap(ast_type(left), bool_type, NULL, c->opt);
 
-    if(is_static_bool)
+    if(is_static_bool && mutate_subtree_has_definition(right, c->opt->strtab))
     {
+      // Clear do_bor instead of falling through to non-short-circuiting BOR.
+      do_bor = false;
+    } else if(is_static_bool) {
       LLVMValueRef l_value = gen_bool_operand(c, call, left, false, bool_type);
 
       if((l_value == NULL) || (l_value == GEN_NOVALUE))

@@ -10,6 +10,7 @@ typedef struct compile_t compile_t;
 typedef struct mutate_state_t mutate_state_t;
 typedef struct pass_opt_t pass_opt_t;
 typedef struct ast_t ast_t;
+typedef struct strtable_t strtable_t;
 
 void mutate_init(mutate_state_t* state);
 
@@ -266,6 +267,12 @@ bool mutate_check_scopes(pass_opt_t* opt, ast_t* program);
 // source location. Returns false when operator or scope filtering excludes
 // this site.
 bool mutate_site_enabled(compile_t* c, const char* category, ast_t* ast);
+
+// Return true if ast or any descendant is a local declaration (TK_LET, TK_VAR)
+// or an assignment (TK_ASSIGN), skipping copied callee default arguments. Call
+// before emitting a mutation that can skip evaluating ast so declarations and
+// assignments are not bypassed.
+bool mutate_subtree_has_definition(ast_t* ast, strtable_t* strtab);
 
 PONY_EXTERN_C_END
 
