@@ -14,6 +14,8 @@ class \nodoc\ iso _TokenIdsMatchCompiler is UnitTest
   fun apply(h: TestHelper) =>
     _check(h, TokenIds.tk_methodgroup(), "methodgroup")
     _check(h, TokenIds.tk_capentry(), "capentry")
+    _check(h, TokenIds.tk_argorder(), "argorder")
+    _check(h, TokenIds.tk_argindex(), "argindex")
     _check(h, TokenIds.tk_test_extra(), "$extra")
 
   fun _check(h: TestHelper, id: TokenId, expected: String) =>

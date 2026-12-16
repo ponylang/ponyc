@@ -24,6 +24,7 @@
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/viewpoint.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
 static bool insert_apply(pass_opt_t* opt, ast_t** astp)
@@ -207,6 +208,28 @@ static bool extend_positional_args(pass_opt_t* opt, ast_t* params,
 static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
   ast_t* namedargs)
 {
+  if(ast_id(namedargs) != TK_NAMEDARGS)
+  {
+    pony_assert((ast_id(namedargs) == TK_NONE) ||
+      (ast_id(namedargs) == TK_ARGORDER));
+    return true;
+  }
+
+  // Record the written order of provided arguments (positional left to right,
+  // then `where` arguments as written) so evaluation matches PASS_REFER.
+  size_t pos_count = 0;
+  for(ast_t* p = ast_child(positional); (p != NULL) && (ast_id(p) != TK_NONE);
+    p = ast_sibling(p))
+    pos_count++;
+
+  ast_t* order = ast_from(namedargs, TK_ARGORDER);
+  ast_t* order_tail = NULL;
+
+  for(size_t i = 0; i < pos_count; i++)
+    ast_list_append(order, &order_tail, ast_from_argindex(namedargs, i));
+
+  size_t expected = pos_count;
+  bool in_order = true;
   ast_t* namedarg = ast_child(namedargs);
 
   while(namedarg != NULL)
@@ -229,6 +252,8 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
 
     if(param == NULL)
     {
+      ast_free_unattached(order);
+
       if(ast_id(namedarg) == TK_UPDATEARG)
       {
         ast_error(opt->check.errors, arg_id,
@@ -261,12 +286,24 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
 
     if(ast_id(arg_replace) != TK_NONE)
     {
+      ast_free_unattached(order);
       ast_error(opt->check.errors, arg_id,
         "named argument is already supplied");
       ast_error_continue(opt->check.errors, arg_replace,
         "supplied argument is here");
       return false;
     }
+
+    // Omit TK_ARGORDER only when provided arguments form a contiguous 0..k-1
+    // prefix so codegen's in-order path never evaluates an omitted `__loc`
+    // default ahead of a provided argument (which would disturb the
+    // first-argument GC check in gen_call_maybe_narrow).
+    if(param_index != expected)
+      in_order = false;
+    expected++;
+
+    ast_list_append(order, &order_tail,
+      ast_from_argindex(namedarg, param_index));
 
     // Extract named argument expression to avoid copying it
     ast_t* popped = ast_pop(namedargs);
@@ -279,7 +316,21 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
     namedarg = ast_child(namedargs);
   }
 
-  ast_setid(namedargs, TK_NONE);
+  if(in_order)
+  {
+    ast_free_unattached(order);
+    ast_setid(namedargs, TK_NONE);
+  } else {
+    // Mutate namedargs in place so callers' pointers to it remain valid.
+    ast_setid(namedargs, TK_ARGORDER);
+    ast_t* tail = NULL;
+
+    while(ast_child(order) != NULL)
+      ast_list_append(namedargs, &tail, ast_pop(order));
+
+    ast_free_unattached(order);
+  }
+
   return true;
 }
 
@@ -1485,6 +1536,36 @@ static bool build_partial_call_receiver(ast_t** out, ast_t* receiver_type,
   return ok;
 }
 
+static void append_partial_capture(pass_opt_t* opt, ast_t* ast,
+  ast_t* captures, ast_t* target_param, ast_t* given_arg)
+{
+  const char* target_p_name = ast_name(ast_child(target_param));
+  ast_take(given_arg);
+
+  // Inside an iftype, the captured value is passed straight to the method,
+  // so it is captured with the parameter's type, written without the iftypes'
+  // narrowings like the lambda's own parameters.
+  ast_t* p_type = ast_childidx(target_param, 1);
+  ast_t* c_type = typeparam_names_enclosing_narrowing(p_type, ast) ?
+    typeparam_write_parents_leaving(p_type, ast) : NULL;
+
+  BUILD(capture, given_arg,
+    NODE(TK_LAMBDACAPTURE,
+      ID(target_p_name)
+      NONE
+      TREE(given_arg)));
+
+  if(c_type != NULL)
+  {
+    ast_t* c_none = ast_childidx(capture, 1);
+    ast_replace(&c_none, sanitise_type(c_type, opt));
+    ast_free_unattached(c_type);
+  }
+
+  ast_append(captures, capture);
+  ast_setid(captures, TK_LAMBDACAPTURES);
+}
+
 // Sugar for partial application, which we convert to a lambda.
 static bool partial_application(pass_opt_t* opt, ast_t** astp)
 {
@@ -1499,7 +1580,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
    *
    * Partial call is converted to:
    * ```pony
-   * {(b: B = b_default)($0 = recv, a = foo): R => $0.f[T2](a, consume b) }
+   * {(b: B = b_default)(a = foo, $0 = recv): R => $0.f[T2](a, consume b) }
    * ```
    */
 
@@ -1604,30 +1685,31 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
         TREE(method)));
   }
 
-  ast_t* captures = NULL;
-  if(bare)
+  ast_t* captures = ast_from(receiver, TK_NONE);
+
+  // Lambda parameters and call arguments follow parameter order. Captures
+  // follow evaluation order: bound arguments in written order (via
+  // TK_ARGORDER when reordered), then the receiver.
+  size_t param_count = ast_childcount(target_params);
+  size_t slots_size = param_count * sizeof(ast_t*);
+  bool has_arg_order = (ast_id(namedargs) == TK_ARGORDER);
+  pony_assert(has_arg_order || (ast_id(namedargs) == TK_NONE));
+  ast_t** arg_slots = NULL;
+  ast_t** param_slots = NULL;
+  size_t bound_count = 0;
+
+  if(has_arg_order)
   {
-    captures = ast_from(receiver, TK_NONE);
-  } else if(ast_id(receiver) == TK_TYPEREF) {
-    // Constructor partial application - no capture needed for the type.
-    captures = ast_from(receiver, TK_LAMBDACAPTURES);
-  } else {
-    // Build captures. We always have at least one capture, for receiver.
-    // Capture: `$0 = recv`
-    ast_take(receiver);
-    BUILD_NO_DECL(captures, receiver,
-      NODE(TK_LAMBDACAPTURES,
-        NODE(TK_LAMBDACAPTURE,
-          ID(recv_name)
-          NONE  // Infer type.
-          TREE(receiver))));
+    pony_assert(param_count > 0);
+    arg_slots = (ast_t**)ponyint_pool_alloc_size(slots_size);
+    param_slots = (ast_t**)ponyint_pool_alloc_size(slots_size);
   }
 
-  // Process arguments.
   ast_t* target_param = ast_child(target_params);
   ast_t* lambda_params = ast_from(target_params, TK_NONE);
   ast_t* lambda_call_args = ast_from(positional, TK_NONE);
   ast_t* given_arg = ast_child(positional);
+  size_t slot_idx = 0;
 
   while(given_arg != NULL)
   {
@@ -1635,11 +1717,17 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     ast_t* next_arg = ast_sibling(given_arg);
     const char* target_p_name = ast_name(ast_child(target_param));
 
+    if(has_arg_order)
+    {
+      arg_slots[slot_idx] = given_arg;
+      param_slots[slot_idx] = target_param;
+    }
+
     if(ast_id(given_arg) == TK_NONE)
     {
       // This argument is not supplied already, must be a lambda parameter.
       // Like `b` in example above.
-      // Build a new a new TK_PARAM node rather than copying the target one,
+      // Build a new TK_PARAM node rather than copying the target one,
       // since the target has already been processed to expr pass, and we need
       // a clean one.
       AST_GET_CHILDREN(target_param, p_id, p_type, p_default);
@@ -1688,32 +1776,10 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     }
     else
     {
-      // This argument is supplied to the partial, capture it.
-      // Like `a` in example above.
-      // Capture: `a = foo`
-      ast_take(given_arg);
-
-      // Inside an iftype, the captured value is passed straight to the
-      // method, so it is captured with the parameter's type, written without
-      // the iftypes' narrowings like the lambda's own parameters.
-      ast_t* p_type = ast_childidx(target_param, 1);
-      ast_t* c_type = typeparam_names_enclosing_narrowing(p_type, ast) ?
-        typeparam_write_parents_leaving(p_type, ast) : NULL;
-
-      BUILD(capture, given_arg,
-        NODE(TK_LAMBDACAPTURE,
-          ID(target_p_name)
-          NONE
-          TREE(given_arg)));
-
-      if(c_type != NULL)
-      {
-        ast_t* c_none = ast_childidx(capture, 1);
-        ast_replace(&c_none, sanitise_type(c_type, opt));
-        ast_free_unattached(c_type);
-      }
-
-      ast_append(captures, capture);
+      // When not reordered, parameter order is written order; capture now.
+      bound_count++;
+      if(!has_arg_order)
+        append_partial_capture(opt, ast, captures, target_param, given_arg);
 
       // Argument: `a`
       BUILD(target_arg, given_arg,
@@ -1726,9 +1792,45 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
 
     given_arg = next_arg;
     target_param = ast_sibling(target_param);
+    slot_idx++;
   }
 
   pony_assert(target_param == NULL);
+
+  if(has_arg_order)
+  {
+    size_t captured_count = 0;
+
+    for(ast_t* ord = ast_child(namedargs); ord != NULL; ord = ast_sibling(ord))
+    {
+      size_t idx = (size_t)ast_int(ord)->low;
+      pony_assert(idx < param_count);
+      pony_assert(arg_slots[idx] != NULL);
+      pony_assert(ast_id(arg_slots[idx]) != TK_NONE);
+      append_partial_capture(opt, ast, captures, param_slots[idx],
+        arg_slots[idx]);
+      arg_slots[idx] = NULL;
+      captured_count++;
+    }
+
+    pony_assert(captured_count == bound_count);
+    ponyint_pool_free_size(slots_size, arg_slots);
+    ponyint_pool_free_size(slots_size, param_slots);
+  }
+
+  if(!bare && (ast_id(receiver) != TK_TYPEREF))
+  {
+    // Capture `$0 = recv` after bound arguments so bound arguments run before
+    // the receiver.
+    ast_take(receiver);
+    BUILD(recv_capture, receiver,
+      NODE(TK_LAMBDACAPTURE,
+        ID(recv_name)
+        NONE  // Infer type.
+        TREE(receiver)));
+    ast_append(captures, recv_capture);
+    ast_setid(captures, TK_LAMBDACAPTURES);
+  }
 
   if(type_args != NULL)
   {
@@ -1743,7 +1845,8 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
 
   ast_t* result_written = typeparam_write_parents_leaving(result, ast);
 
-  REPLACE(astp,
+  ast_t* lambda = NULL;
+  BUILD_NO_DECL(lambda, ast,
     NODE((bare ? TK_BARELAMBDA : TK_LAMBDA),
       NODE(apply_cap)
       NONE  // Lambda function name.
@@ -1761,13 +1864,26 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       NONE)); // Lambda reference capability.
 
   ast_free_unattached(result_written);
-  ast_add_internal_annotation(*astp, PARTIAL_APP_ANNOTATION, opt->strtab);
+  ast_add_internal_annotation(lambda, PARTIAL_APP_ANNOTATION, opt->strtab);
 
   // Need to preserve various lambda children.
-  ast_setflag(ast_childidx(*astp, 2), AST_FLAG_PRESERVE); // Type params.
-  ast_setflag(ast_childidx(*astp, 3), AST_FLAG_PRESERVE); // Parameters.
-  ast_setflag(ast_childidx(*astp, 5), AST_FLAG_PRESERVE); // Return type.
-  ast_setflag(ast_childidx(*astp, 7), AST_FLAG_PRESERVE); // Body.
+  ast_setflag(ast_childidx(lambda, 2), AST_FLAG_PRESERVE); // Type params.
+  ast_setflag(ast_childidx(lambda, 3), AST_FLAG_PRESERVE); // Parameters.
+  ast_setflag(ast_childidx(lambda, 5), AST_FLAG_PRESERVE); // Return type.
+  ast_setflag(ast_childidx(lambda, 7), AST_FLAG_PRESERVE); // Body.
+
+  if(bare && (ast_id(receiver) != TK_TYPEREF))
+  {
+    // A bare lambda cannot capture a receiver. Sequence a non-typeref
+    // receiver before the lambda so its side effects and errors still run.
+    ast_take(receiver);
+    REPLACE(astp,
+      NODE(TK_SEQ,
+        TREE(receiver)
+        TREE(lambda)));
+  } else {
+    ast_replace(astp, lambda);
+  }
 
   // Catch up to this pass.
   return ast_passes_subtree(astp, opt, PASS_EXPR);

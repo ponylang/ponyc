@@ -18,6 +18,7 @@
 #include "../type/typealias.h"
 #include "../ast/stringtab.h"
 #include "../pass/expr.h"
+#include "../pass/traits.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../libponyrt/mem/heap.h"
 #include "ponyassert.h"
@@ -868,27 +869,17 @@ static LLVMValueRef dispatch_function(compile_t* c, reach_type_t* t,
   return NULL;
 }
 
-static bool call_needs_receiver(ast_t* postfix, reach_type_t* t)
+static bool constructor_needs_receiver(reach_type_t* t)
 {
-  switch(ast_id(postfix))
-  {
-    case TK_NEWREF:
-    case TK_NEWBEREF:
-      // No receiver if a new primitive.
-      if(((compile_type_t*)t->c_type)->primitive != NULL)
-        return false;
+  // No receiver if a new primitive.
+  if(((compile_type_t*)t->c_type)->primitive != NULL)
+    return false;
 
-      // No receiver if a new Pointer or NullablePointer.
-      if(is_pointer(t->ast) || is_nullable_pointer(t->ast))
-        return false;
+  // No receiver if a new Pointer or NullablePointer.
+  if(is_pointer(t->ast) || is_nullable_pointer(t->ast))
+    return false;
 
-      return true;
-
-    // Always generate the receiver, even for bare function calls. This ensures
-    // that side-effects always happen.
-    default:
-      return true;
-  }
+  return true;
 }
 
 static void set_descriptor(compile_t* c, reach_type_t* t, LLVMValueRef value)
@@ -1183,6 +1174,30 @@ static bool subtree_has_definition(ast_t* ast)
   return false;
 }
 
+static LLVMValueRef gen_call_arg(compile_t* c, ast_t* call, ast_t* arg,
+  bool is_first)
+{
+  // The ordinary calling sequence evaluates the first argument before the
+  // receiver or any other argument can leave a temporary live.
+  gc_argument_t first = {arg, c->gc_arguments};
+  if(is_first)
+    c->gc_arguments = &first;
+
+  // A default argument is written where the method is declared, which can
+  // be in a different file from the call.
+  bool other_source = ast_source(arg) != ast_source(call);
+  if(other_source)
+    codegen_pushscope_in_source(c, arg);
+
+  LLVMValueRef value = gen_expr(c, arg);
+
+  if(other_source)
+    codegen_popscope(c);
+
+  c->gc_arguments = first.previous;
+  return value;
+}
+
 // See gen_call_narrow for `narrow`.
 static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   ast_t** narrow)
@@ -1259,101 +1274,138 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     vcr_active = mutate_vcr_begin(c, ast, &vcr_skip, &vcr_merge);
   }
 
-  // Generate the arguments.
   size_t count = m->param_count + 1;
   size_t buf_size = count * sizeof(void*);
+  size_t arg_nodes_size = m->param_count * sizeof(ast_t*);
 
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
-  ast_t* arg = ast_child(positional);
-  int i = 1;
+  memset(args, 0, buf_size);
 
-  while(arg != NULL)
+  ast_t** arg_nodes = NULL;
+  if(m->param_count > 0)
   {
-    // The ordinary calling sequence evaluates the first argument before the
-    // receiver or any other argument can leave a temporary live.
-    gc_argument_t first = {arg, c->gc_arguments};
-    if(i == 1)
-      c->gc_arguments = &first;
+    arg_nodes = (ast_t**)ponyint_pool_alloc_size(arg_nodes_size);
+    size_t idx = 0;
 
-    // A default argument is written where the method is declared, which can
-    // be in a different file from the call.
-    bool other_source = ast_source(arg) != ast_source(ast);
-    if(other_source)
-      codegen_pushscope_in_source(c, arg);
-
-    LLVMValueRef value = gen_expr(c, arg);
-
-    if(other_source)
-      codegen_popscope(c);
-
-    c->gc_arguments = first.previous;
-
-    if(value == NULL)
+    for(ast_t* arg = ast_child(positional); arg != NULL;
+      arg = ast_sibling(arg), idx++)
     {
-      ponyint_pool_free_size(buf_size, args);
-      return NULL;
+      pony_assert(idx < m->param_count);
+      arg_nodes[idx] = arg;
     }
 
-    args[i] = value;
-    arg = ast_sibling(arg);
-    i++;
+    pony_assert(idx == m->param_count);
+  }
+
+  // Evaluate provided arguments in written order before the receiver.
+  bool is_first_arg = true;
+
+  if(ast_id(named) == TK_ARGORDER)
+  {
+    for(ast_t* ord = ast_child(named); ord != NULL; ord = ast_sibling(ord))
+    {
+      size_t idx = (size_t)ast_int(ord)->low;
+      pony_assert(idx < m->param_count);
+      pony_assert(args[idx + 1] == NULL);
+      pony_assert(!ast_has_annotation(arg_nodes[idx],
+        COPIED_DEFAULT_ANNOTATION, c->opt->strtab));
+
+      LLVMValueRef value = gen_call_arg(c, ast, arg_nodes[idx], is_first_arg);
+      is_first_arg = false;
+
+      if(value == NULL)
+        goto error;
+
+      args[idx + 1] = value;
+    }
+  }
+  else
+  {
+    pony_assert(ast_id(named) == TK_NONE);
+
+    // Omitted `= __loc` defaults lower to a fieldless constant primitive
+    // singleton without COPIED_DEFAULT_ANNOTATION, so evaluating them here has
+    // no observable side effects or allocations.
+    for(size_t idx = 0; idx < m->param_count; idx++)
+    {
+      if(ast_has_annotation(arg_nodes[idx], COPIED_DEFAULT_ANNOTATION,
+        c->opt->strtab))
+        continue;
+
+      LLVMValueRef value = gen_call_arg(c, ast, arg_nodes[idx], is_first_arg);
+      is_first_arg = false;
+
+      if(value == NULL)
+        goto error;
+
+      args[idx + 1] = value;
+    }
   }
 
   bool is_new_call = false;
   LLVMValueRef final_object = NULL;
   const char* embed_field = (const char*)ast_data(ast);
 
-  // A constructor makes its own receiver. Generate the receiver expression for
-  // its side effects here, before the allocation, for the reason given below.
-  if(is_constructor && !gen_unused_receiver(c, receiver))
+  // Evaluate the receiver (or constructor receiver-expression side effects).
+  if(is_constructor)
   {
-    ponyint_pool_free_size(buf_size, args);
-    return NULL;
+    if(!gen_unused_receiver(c, receiver))
+      goto error;
+  }
+  else
+  {
+    pony_assert((ast_id(postfix) == TK_BEREF) ||
+      (ast_id(postfix) == TK_FUNREF) ||
+      (ast_id(postfix) == TK_BECHAIN) ||
+      (ast_id(postfix) == TK_FUNCHAIN));
+
+    args[0] = gen_expr(c, receiver);
+
+    if(args[0] == NULL)
+      goto error;
   }
 
-  // Generate the receiver. Must be done after the arguments because the args
-  // could change things in the receiver expression that must be accounted for.
-  // HeapToStack::canStackAlloc in src/libponylto/heap_to_stack.cc also relies
-  // on this order: no code that computes an argument runs between a
-  // constructor's allocation and the call to the constructor. If a
-  // constructor's receiver came before its arguments, a poll in an argument
-  // could trace an object that no constructor has built yet.
-  if(call_needs_receiver(postfix, t))
+  // Evaluate omitted callee default arguments in parameter order.
+  for(size_t idx = 0; idx < m->param_count; idx++)
   {
-    switch(ast_id(postfix))
+    if(args[idx + 1] != NULL)
+      continue;
+
+    LLVMValueRef value = gen_call_arg(c, ast, arg_nodes[idx], false);
+
+    if(value == NULL)
+      goto error;
+
+    args[idx + 1] = value;
+  }
+
+  if(arg_nodes != NULL)
+  {
+    ponyint_pool_free_size(arg_nodes_size, arg_nodes);
+    arg_nodes = NULL;
+  }
+
+  // Allocate constructor receivers after all arguments (including omitted
+  // defaults) so no code runs between allocation and the constructor call:
+  // HeapToStack::canStackAlloc in src/libponylto/heap_to_stack.cc relies on
+  // this order, and a GC poll in an argument could otherwise trace an
+  // unconstructed object.
+  if(is_constructor)
+  {
+    if(constructor_needs_receiver(t))
     {
-      case TK_NEWREF:
-      case TK_NEWBEREF:
-        args[0] = gen_constructor_receiver(c, t, ast, embed_field);
-        is_new_call = true;
+      args[0] = gen_constructor_receiver(c, t, ast, embed_field);
+      is_new_call = true;
 
-        if((ast_id(postfix) == TK_NEWREF) && (t->underlying == TK_CLASS) &&
-          (((compile_type_t*)t->c_type)->final_fn != NULL) &&
-          (embed_field == NULL))
-          final_object = args[0];
-        break;
-
-      case TK_BEREF:
-      case TK_FUNREF:
-      case TK_BECHAIN:
-      case TK_FUNCHAIN:
-        args[0] = gen_expr(c, receiver);
-
-        if(args[0] == NULL)
-        {
-          ponyint_pool_free_size(buf_size, args);
-          return NULL;
-        }
-
-        break;
-
-      default:
-        pony_assert(0);
-        return NULL;
+      if((ast_id(postfix) == TK_NEWREF) && (t->underlying == TK_CLASS) &&
+        (((compile_type_t*)t->c_type)->final_fn != NULL) &&
+        (embed_field == NULL))
+        final_object = args[0];
     }
-  } else {
-    // Use a null for the receiver type.
-    args[0] = LLVMConstNull(((compile_type_t*)t->c_type)->use_type);
+    else
+    {
+      args[0] = LLVMConstNull(((compile_type_t*)t->c_type)->use_type);
+    }
   }
 
   LLVMTypeRef func_type = ((compile_method_t*)m->c_method)->func_type;
@@ -1408,8 +1460,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
     // We also need to cast the rest of the arguments, using the same casting
     // semantics as assignment.
-    arg = ast_child(positional);
-    i = 1;
+    ast_t* arg = ast_child(positional);
+    int i = 1;
 
     while(arg != NULL)
     {
@@ -1549,6 +1601,12 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   ponyint_pool_free_size(buf_size, args);
   return r;
+
+error:
+  if(arg_nodes != NULL)
+    ponyint_pool_free_size(arg_nodes_size, arg_nodes);
+  ponyint_pool_free_size(buf_size, args);
+  return NULL;
 }
 
 LLVMValueRef gen_call(compile_t* c, ast_t* ast)

@@ -3640,6 +3640,217 @@ TEST_F(CodegenOptimisationTest, ComputesConstructorArgumentsBeforeTheAllocation)
   EXPECT_TRUE(tree.dominates(make, allocation));
 }
 
+TEST_F(CodegenOptimisationTest,
+  ComputesOmittedConstructorDefaultBeforeTheAllocation)
+{
+  // Omitted constructor defaults run before object allocation, preserving
+  // HeapToStack::canStackAlloc and GC safety.
+  const char* src =
+    "primitive Helper\n"
+    "  fun make(): Array[U64] => Array[U64]\n"
+    "class C\n"
+    "  var a: Array[U64]\n"
+    "  var b: U64\n"
+    "  new create(a': Array[U64] = Helper.make(), b': U64 = 0) =>\n"
+    "    a = a'\n"
+    "    b = b'\n"
+    "actor Main\n"
+    "  var _last: (C | None) = None\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => _last = C(where b' = 1)";
+  TEST_COMPILE(src);
+  llvm::Function* handler = nullptr;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    if(!fn->getName().ends_with("__send"))
+      handler = fn;
+  ASSERT_NE(nullptr, handler);
+  llvm::Instruction* make = nullptr;
+  llvm::Instruction* allocation = nullptr;
+  for(auto& block : *handler)
+    for(auto& inst : block)
+    {
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        if(call->getCalledFunction() != nullptr &&
+          call->getCalledFunction()->getName().contains("Helper_val_make_"))
+          make = call;
+      if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
+        if(store->getValueOperand()->getName() == "C_Desc")
+          allocation = llvm::dyn_cast<llvm::Instruction>(
+            store->getPointerOperand());
+    }
+  ASSERT_NE(nullptr, make);
+  ASSERT_NE(nullptr, allocation);
+  llvm::DominatorTree tree(*handler);
+  EXPECT_TRUE(tree.dominates(make, allocation));
+}
+
+TEST_F(CodegenOptimisationTest, ReorderedWhereSecondArgDoesNotCollect)
+{
+  // In sink(where b = make(), a = poll()), `b` leaves a live temporary before
+  // `a` runs, so `a` (parameter index 0, evaluated second) must not call a
+  // `.gc` copy.
+  const char* src =
+    "actor Main\n"
+    "  var _last: (Array[U64] | None) = None\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => poll()\n"
+    "  be go() => sink(where b = make(), a = poll())\n"
+    "  fun ref sink(a: U64, b: Array[U64]) => _last = b\n"
+    "  fun make(): Array[U64] => Array[U64]\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_FALSE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest, ReorderedWhereFirstArgCollects)
+{
+  // In sink(where b = poll(), a = make()), `b` is the first evaluated argument
+  // so no temporary is live yet and `b` may call a `.gc` copy.
+  const char* src =
+    "actor Main\n"
+    "  var _last: (Array[U64] | None) = None\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => sink(where b = poll(), a = make())\n"
+    "  fun ref sink(a: Array[U64], b: U64) => _last = a\n"
+    "  fun make(): Array[U64] => Array[U64]\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_TRUE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest, OmittedDefaultArgDoesNotCollect)
+{
+  // Omitted default arguments run after the receiver and any provided
+  // arguments, so a collecting default must not call a `.gc` copy.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "actor Main\n"
+    "  var _last: (Array[U64] | None) = None\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => Helper.poll()\n"
+    "  be go() => sink(where b = make())\n"
+    "  fun ref sink(a: U64 = Helper.poll(), b: Array[U64] = Array[U64]) =>\n"
+    "    _last = b\n"
+    "  fun make(): Array[U64] => Array[U64]";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_FALSE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest,
+  ZeroArgOmittedDefaultWithAllocatingReceiverDoesNotCollect)
+{
+  // With no provided arguments, the receiver runs before omitted defaults and
+  // leaves a live temporary, so the default must not call a `.gc` copy.
+  const char* src =
+    "primitive Helper\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "class Sink\n"
+    "  var _x: U64 = 0\n"
+    "  fun ref sink(a: U64 = Helper.poll()) => _x = a\n"
+    "actor Main\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => Helper.poll()\n"
+    "  be go() => make_sink().sink()\n"
+    "  fun make_sink(): Sink => Sink";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_FALSE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest, WhereArgAfterOmittedLocDefaultCollects)
+{
+  // Skipping an earlier `= __loc` default keeps TK_ARGORDER so the provided
+  // `where` argument is still the first evaluated argument and may call `.gc`.
+  const char* src =
+    "interface val SourceLoc\n"
+    "  fun tag line(): USize\n"
+    "actor Main\n"
+    "  var _last: U64 = 0\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => with_loc(where b = poll())\n"
+    "  fun ref with_loc(loc: SourceLoc = __loc, b: U64 = 0) =>\n"
+    "    let _ = loc\n"
+    "    _last = b\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_TRUE(behavior_calls_a_copy);
+}
+
 TEST_F(CodegenOptimisationTest, MarksOnlyDispatchFunctionsAndHandlers)
 {
   // Neither a behavior's send wrapper nor a collecting copy gets the mark.

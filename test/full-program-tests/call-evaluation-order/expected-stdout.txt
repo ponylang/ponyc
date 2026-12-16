@@ -1,0 +1,160 @@
+== where order ==
+arg_c
+arg_a
+arg_b
+arg_d
+recv_1
+f(1,2,3,4)
+take=old
+recv=new
+f(1,2,30,40)
+== defaults after recv ==
+arg_a
+arg_d
+recv_2
+def_b
+def_c
+wd(1,20,30,4)
+-- positional only --
+pos_a
+recv_pos_def
+def_b
+def_c
+def_d
+wd(1,20,30,40)
+-- zero arg --
+recv_zero_def
+def_a
+def_b
+def_c
+def_d
+wd(10,20,30,40)
+-- in-order where --
+io_a
+io_b
+recv_inorder_def
+def_c
+def_d
+wd(1,2,30,40)
+== chain ==
+chain_d
+chain_b
+recv_chain
+def_a
+def_c
+wd(10,2,30,4)
+== ctor ==
+ctor_field
+ctor_body(1,2,3)
+ctor_c
+ctor_recv
+ctor_def_a
+ctor_def_b
+ctor_field
+ctor_body(1,2,30)
+== update ==
+update_idx
+update_val
+update_recv
+update_def_opt
+update(5,99,6)
+== partial ==
+partial_d
+partial_b
+partial_recv
+-- call partial --
+partial_call_recv
+def_a
+def_c
+wd(10,2,30,4)
+-- partial positional only --
+p_pos_a
+p_pos_recv
+def_b
+def_c
+def_d
+wd(1,20,30,40)
+-- partial mixed --
+p_mix_a
+p_mix_d
+p_mix_b
+p_mix_recv
+def_c
+wd(1,2,30,4)
+-- partial consume/reassign --
+take=old
+recv=new
+f(1,2,30,40)
+-- partial ctor --
+pct_c
+pct_a
+ctor_def_b
+ctor_field
+ctor_body(10,2,30)
+ctor_def_a
+ctor_def_b
+ctor_def_c
+ctor_field
+ctor_body(1,2,3)
+pce_c
+pce_recv
+ctor_def_a
+ctor_def_b
+ctor_field
+ctor_body(1,2,30)
+== bare partial ==
+bare_recv
+-- call bare --
+bare_res=42
+bare_type=42
+bare_obj_recv
+bare_obj=42
+== generic where ==
+gb_a
+gb_def_tag
+gb=42
+== loc default ==
+loc_b
+loc_recv_where
+loc_def_a
+loc(true,1,20)
+loc_recv_zero
+loc_def_a
+loc_def_b
+loc(true,1,2)
+== trait and default where ==
+trait_d
+trait_a
+f(1,20,30,4)
+wwd_recv
+def_where_c
+def_where_a
+f(1,20,3,40)
+wwd(64)
+== error paths ==
+err_arg_d
+caught_arg
+err_recv_d
+err_recv
+caught_recv
+err_ctor_c
+err_ctor_recv
+caught_ctor_recv
+uerr_arg
+caught_uarg
+uerr_recv_d
+uerr_recv
+caught_urecv
+== actor ==
+actor_ctor_b
+actor_ctor_recv
+actor_def_a
+actor_ctor(10,2)
+be_b
+be_recv
+be_def_a
+bechain_b
+bechain_recv
+be_def_a
+act(1,2)
+act(1,4)

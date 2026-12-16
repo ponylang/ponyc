@@ -61,9 +61,13 @@ primitive ASTSourceSpan
         var _max: Position = n_end
 
         fun ref visit(child: AST box): VisitResult =>
-          // A recorded capability change has the position of the expression
-          // that made it, which can be outside the type it is part of.
-          if child.id() == TokenIds.tk_capentry() then
+          // Skip metadata nodes: a recorded capability change carries the
+          // position of the expression that made it (which can lie outside its
+          // enclosing type), and argument-order nodes are not source tokens.
+          if (child.id() == TokenIds.tk_capentry()) or
+            (child.id() == TokenIds.tk_argorder()) or
+            (child.id() == TokenIds.tk_argindex())
+          then
             return Continue
           end
           // Exclude descendants from other source files. This is the

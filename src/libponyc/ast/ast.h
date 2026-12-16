@@ -76,6 +76,12 @@ ast_t* ast_from_int(ast_t* ast, uint64_t value);
  * a recorded capability change.
  */
 ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high);
+
+/**
+ * A new TK_ARGINDEX node at the position of `ast`, whose integer value is a
+ * 0-based parameter index.
+ */
+ast_t* ast_from_argindex(ast_t* ast, size_t index);
 ast_t* ast_from_float(ast_t* ast, double value);
 /** Copy a subtree, keeping existing `ast_data` and symbol-table pointers into
  * the original tree except inside `TK_PARAM` default-argument expressions,

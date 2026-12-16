@@ -290,7 +290,7 @@ TEST_F(SugarExprTest, PartialSomeArgs)
     "class Foo\n"
     "  fun f(x: T) =>\n"
     "    {box(b: U32, d: U32)\n"
-    "      ($1 = x, a: U32 = (3), c: U32 = (4)) =>\n"
+    "      (a: U32 = (3), c: U32 = (4), $1 = x) =>\n"
     "      $1.f(a, consume b, c, consume d)\n"
     "    }";
 
@@ -314,8 +314,8 @@ TEST_F(SugarExprTest, PartialAllArgs)
 
     "class Foo\n"
     "  fun f(x: T) =>\n"
-    "    {box()($1 = x, a: U32 = (1), b: U32 = (2), c: U32 = (3),\n"
-    "      d: U32 = (4)) =>\n"
+    "    {box()(a: U32 = (1), b: U32 = (2), c: U32 = (3),\n"
+    "      d: U32 = (4), $1 = x) =>\n"
     "      $1.f(a, b, c, d)\n"
     "    }";
 
@@ -340,7 +340,7 @@ TEST_F(SugarExprTest, PartialDefaultArgs)
     "class Foo\n"
     "  fun f(x: T) =>\n"
     "    {box(b: U32 = 2, d: U32 = 4)\n"
-    "      ($1 = x, a: U32 = (5), c: U32 = (6)) =>\n"
+    "      (a: U32 = (5), c: U32 = (6), $1 = x) =>\n"
     "      $1.f(a, consume b, c, consume d)\n"
     "    }";
 
@@ -430,7 +430,7 @@ TEST_F(SugarExprTest, PartialParameterTypeParameters)
 
     "class Foo[A: T #read]\n"
     "  fun f(t: T box, a: A) =>\n"
-    "    {box()($1 = t, a: A = (a)) => $1.f(a) }";
+    "    {box()(a: A = (a), $1 = t) => $1.f(a) }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
 }
@@ -474,7 +474,7 @@ TEST_F(SugarExprTest, PartialFunctionTypeParameter)
 
     "class Foo\n"
     "  fun f(x: T) =>\n"
-    "    {box()($1 = x, a: U32 = (3)) => $1.f[U32](a) }";
+    "    {box()(a: U32 = (3), $1 = x) => $1.f[U32](a) }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
 }
@@ -725,6 +725,223 @@ TEST_F(SugarExprTest, PartialBareOnTypeParamError)
 
   TEST_ERRORS_1(src, "a bare method cannot be called on an abstract type "
     "reference");
+}
+
+
+TEST_F(SugarExprTest, PartialWhereReorderedArgsEquiv)
+{
+  const char* short_form =
+    "trait T\n"
+    "  fun f(a: U32, b: U32, c: U32, d: U32)\n"
+
+    "class Foo\n"
+    "  fun f(x: T) =>\n"
+    "    x~f(where c = 4, a = 3)";
+
+  const char* full_form =
+    "trait T\n"
+    "  fun f(a: U32, b: U32, c: U32, d: U32)\n"
+
+    "class Foo\n"
+    "  fun f(x: T) =>\n"
+    "    {box(b: U32, d: U32)\n"
+    "      (c: U32 = (4), a: U32 = (3), $1 = x) =>\n"
+    "      $1.f(a, consume b, c, consume d)\n"
+    "    }";
+
+  TEST_PARTIAL_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, PartialWhereArgCaptureOrderInLoweredCreate)
+{
+  // Verify the lowered `$anon.create(...)` call passes bound arguments in
+  // written order before the receiver capture.
+  const char* short_form =
+    "class Target\n"
+    "  fun f(a: U32, b: U32, c: U32) => None\n"
+
+    "class Foo\n"
+    "  fun f(t: Target) =>\n"
+    "    t~f(where c = 3, a = 1)";
+
+  const char* full_form =
+    "class Target\n"
+    "  fun f(a: U32, b: U32, c: U32) => None\n"
+
+    "class Foo\n"
+    "  fun f(t: Target) =>\n"
+    "    {box(b: U32)(c: U32 = (3), a: U32 = (1), $1 = t) =>\n"
+    "      $1.f(a, consume b, c)\n"
+    "    }";
+
+  TEST_PARTIAL_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, PartialBareReceiverCanError)
+{
+  const char* src =
+    "class Target\n"
+    "  fun @bare_fn(): U32 => 42\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try\n"
+    "      let fn = _maybe_target()?~bare_fn()\n"
+    "      let _ = fn()\n"
+    "    end\n"
+
+    "  fun _maybe_target(): Target ? => error";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, PartialBareReceiverUnguardedErrorRejected)
+{
+  const char* src =
+    "class Target\n"
+    "  fun @bare_fn(): U32 => 42\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let fn = _maybe_target()?~bare_fn()\n"
+    "    let _ = fn()\n"
+
+    "  fun _maybe_target(): Target ? => error";
+
+  const char* errs[] = {
+    "an actor constructor must handle any potential error",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, PartialIfTypeReorderedWhere)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f[A: Any val](a: A, b: A, c: A)\n"
+
+    "class C[X: Any val]\n"
+    "  fun run(t: T, x: X) =>\n"
+    "    iftype X <: U32 then\n"
+    "      let fn = t~f[X](where c = x, a = x)\n"
+    "      fn(x)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, TraitsCompareNodesWithArgOrderDefault)
+{
+  // Trait methods with matching `where`-reordered default arguments attach and
+  // pass verification on an object literal.
+  const char* match_src =
+    "primitive Helper\n"
+    "  fun f(a: U32 = 0, b: U32 = 0, c: U32 = 0): U32 => a\n"
+
+    "trait T1\n"
+    "  fun m(x: U32 = Helper.f(where c = 3, a = 1)): U32 => x\n"
+
+    "trait T2\n"
+    "  fun m(x: U32 = Helper.f(where c = 3, a = 1)): U32\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object is (T1 & T2) end\n"
+    "    let _ = o.m()";
+
+  DO(test_compile(match_src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, TraitsCompareNodesMismatchedArgOrderDefaultRejected)
+{
+  // Trait methods with different `where` argument orders in their default
+  // arguments clash when combined on an object literal.
+  const char* mismatch_src =
+    "primitive Helper\n"
+    "  fun f(a: U32 = 0, b: U32 = 0, c: U32 = 0): U32 => a\n"
+
+    "trait T1\n"
+    "  fun m(x: U32 = Helper.f(where c = 3, a = 1)): U32 => x\n"
+
+    "trait T2\n"
+    "  fun m(x: U32 = Helper.f(where a = 1, c = 3)): U32\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object is (T1 & T2) end\n"
+    "    let _ = o";
+
+  TEST_ERRORS_1(mismatch_src,
+    "clashing definitions for method 'm' provided, local disambiguation "
+    "required");
+}
+
+
+TEST_F(SugarExprTest, GenericConstructorForwardDeclaredWhereWithDefault)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b = _Box(where a' = U32(42))\n"
+    "    let _ = b.v\n"
+    "    let pb = _Box2~create(where a' = U32(42))\n"
+    "    let _ = pb()\n"
+    "    let m: _Maker ref = _Maker\n"
+    "    let _ = m.make(where a' = U32(42))\n"
+    "    let p = m~make[U32](where a' = U32(42))\n"
+    "    let _ = p()\n"
+
+    "class _Box[A]\n"
+    "  let v: A\n"
+    "  new create(flag: U32 = 0, a': A) =>\n"
+    "    v = consume a'\n"
+
+    "class _Box2[A]\n"
+    "  let v: A\n"
+    "  new create(flag: U32 = 0, a': A) =>\n"
+    "    v = consume a'\n"
+
+    "class _Maker\n"
+    "  fun make[A](flag: U32 = 0, a': A): A =>\n"
+    "    consume a'";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, CallWhereDuplicateNamedArgError)
+{
+  const char* src =
+    "class Target\n"
+    "  fun f(a: U32, b: U32) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Target.f(1 where b = 2, a = 3)";
+
+  TEST_ERRORS_1(src, "named argument is already supplied");
+}
+
+
+TEST_F(SugarExprTest, CallWhereUnknownNamedArgError)
+{
+  const char* src =
+    "class Target\n"
+    "  fun f(a: U32, b: U32) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Target.f(where z = 1)";
+
+  TEST_ERRORS_1(src, "not a parameter name");
 }
 
 

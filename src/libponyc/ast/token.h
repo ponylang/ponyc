@@ -270,6 +270,8 @@ typedef enum token_id
   TK_METHODGROUP,
 
   TK_CAPENTRY,
+  TK_ARGORDER,
+  TK_ARGINDEX,
 
   // Pseudo tokens that never actually exist
   TK_NEWLINE,  // Used by parser macros
@@ -335,7 +337,8 @@ size_t token_string_len(token_t* token);
 /// Report the given token's literal value. Only valid for TK_FLOAT tokens.
 double token_float(token_t* token);
 
-/// Report the given token's literal value. Only valid for TK_INT tokens.
+/// Report the given token's integer value. Valid for TK_INT, TK_CAPENTRY, and
+/// TK_ARGINDEX tokens.
 lexint_t* token_int(token_t* token);
 
 /** Return a string for printing the given token.
@@ -400,7 +403,8 @@ void token_set_string(token_t* token, const char* value, size_t length,
 /// Set the given token's literal value. Only valid for TK_FLOAT tokens.
 void token_set_float(token_t* token, double value);
 
-/// Set the given token's literal value. Only valid for TK_INT tokens.
+/// Set the given token's integer value. Valid for TK_INT, TK_CAPENTRY, and
+/// TK_ARGINDEX tokens.
 void token_set_int(token_t* token, lexint_t* value);
 
 /// Set the given token's position within its source file and optionally the

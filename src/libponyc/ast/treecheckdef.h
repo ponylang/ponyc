@@ -251,7 +251,7 @@ RULE(call,
   HAS_DATA  // Embedded destination field name for a constructor.
   CHILD(expr) // receiver
   CHILD(positional_args, none)
-  CHILD(named_args, none)
+  CHILD(named_args, arg_order, none)
   CHILD(question, none),
   TK_CALL);
 
@@ -613,6 +613,8 @@ RULE(type_cap,
 
 // One recorded change. Its fields are packed into its integer value.
 RULE(cap_entry, LEAF, TK_CAPENTRY);
+RULE(arg_order, ONE_OR_MORE(arg_index), TK_ARGORDER);
+RULE(arg_index, LEAF, TK_ARGINDEX);
 RULE(id, HAS_TYPE(type) HAS_DATA, TK_ID);
 RULE(int_literal, HAS_TYPE(type), TK_INT);
 RULE(literal_type, LEAF, TK_LITERAL, TK_LITERALBRANCH);

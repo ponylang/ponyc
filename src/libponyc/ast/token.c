@@ -136,7 +136,8 @@ double token_float(token_t* token)
 lexint_t* token_int(token_t* token)
 {
   pony_assert(token != NULL);
-  pony_assert((token->id == TK_INT) || (token->id == TK_CAPENTRY));
+  pony_assert((token->id == TK_INT) || (token->id == TK_CAPENTRY) ||
+    (token->id == TK_ARGINDEX));
   return &token->integer;
 }
 
@@ -155,6 +156,7 @@ const char* token_print(token_t* token)
       return token->string;
 
     case TK_INT:
+    case TK_ARGINDEX:
       if (token->printed == NULL)
         token->printed = (char*)ponyint_pool_alloc_size(64);
 
@@ -355,7 +357,8 @@ void token_set_float(token_t* token, double value)
 void token_set_int(token_t* token, lexint_t* value)
 {
   pony_assert(token != NULL);
-  pony_assert((token->id == TK_INT) || (token->id == TK_CAPENTRY));
+  pony_assert((token->id == TK_INT) || (token->id == TK_CAPENTRY) ||
+    (token->id == TK_ARGINDEX));
 #ifndef PONY_NDEBUG
   pony_assert(!token->frozen);
 #endif
