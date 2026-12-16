@@ -457,9 +457,11 @@ static bool mark_embed_constructor_results(pass_opt_t* opt, ast_t* target,
           "a loop body can run more than once, so it can't construct an "
           "embedded field");
 
-      return mark_embed_constructor_results(opt, target, else_expr) &&
+      return ((!is_while && !repeat_has_else(ast)) ||
+          mark_embed_constructor_results(opt, target, else_expr)) &&
         mark_embed_break_results(opt, target, body, false) &&
-        mark_embed_break_results(opt, target, cond, false);
+        ((!is_while && !repeat_cond_reached(ast)) ||
+          mark_embed_break_results(opt, target, cond, false));
     }
     case TK_TRY:
     case TK_TRY_NO_CHECK:

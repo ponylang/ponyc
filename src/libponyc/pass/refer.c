@@ -3,6 +3,7 @@
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../pass/expr.h"
+#include "../expr/control.h"
 #include "../expr/lambda.h"
 #include "../pass/scope.h"
 #include "../pkg/package.h"
@@ -3290,9 +3291,8 @@ static void value_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* cond,
     apply_break_statuses(opt, loop, loop, true);
 }
 
-// Whether a recorded break without a value leaves `loop` from its condition.
-// Only a break in the condition is recorded without a value.
-static bool cond_breaks_without_value(ast_t* loop)
+// Whether a break without a value is recorded on `loop`.
+static bool loop_breaks_without_value(ast_t* loop)
 {
   for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
     p = p->next)
@@ -3573,14 +3573,12 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
         } else if(cond == ast) {
           ast_t* loop = parent;
 
-          if(ast_checkflag(cond, AST_FLAG_MAY_BREAK) &&
+          if(!ast_checkflag(body, AST_FLAG_MAY_CONTINUE) &&
             !ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) &&
-            !ast_checkflag(body, AST_FLAG_MAY_BREAK) &&
-            !ast_checkflag(body, AST_FLAG_MAY_CONTINUE))
+            loop_breaks_without_value(loop))
           {
-            // Only the condition's breaks reach the else clause, so it has
-            // the worst of their statuses for each name from outside the
-            // loop.
+            // Only valueless breaks reach the else clause, so it starts with
+            // the worst of their statuses for each outer name.
             set_break_statuses(opt, loop, else_clause, false);
           } else {
             // Push our consumes, but not defines, to the else clause. This
@@ -3750,62 +3748,6 @@ static bool refer_while(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
-// Returns true if the subtree contains a TK_BREAK targeting the enclosing
-// loop. Looks only at the else clause of a nested loop, at a lambda's capture
-// values, and at the field initialisers of an object literal that isn't an
-// actor.
-static bool subtree_contains_break(ast_t* ast)
-{
-  if(ast == NULL)
-    return false;
-
-  token_id id = ast_id(ast);
-
-  if(id == TK_BREAK)
-    return true;
-
-  if(id == TK_WHILE || id == TK_REPEAT)
-    return subtree_contains_break(ast_childidx(ast, 2));
-
-  if(id == TK_LAMBDA || id == TK_BARELAMBDA)
-    return subtree_contains_break(ast_childidx(ast, 4));
-
-  if(id == TK_OBJECT)
-  {
-    if(object_literal_is_actor(ast))
-      return false;
-
-    ast_t* members = ast_childidx(ast, 2);
-
-    for(ast_t* member = ast_child(members); member != NULL;
-      member = ast_sibling(member))
-    {
-      switch(ast_id(member))
-      {
-        case TK_FVAR:
-        case TK_FLET:
-        case TK_EMBED:
-          if(subtree_contains_break(ast_childidx(member, 2)))
-            return true;
-          break;
-
-        default: {}
-      }
-    }
-
-    return false;
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(subtree_contains_break(child))
-      return true;
-  }
-
-  return false;
-}
-
 static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_REPEAT);
@@ -3824,88 +3766,31 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
   size_t branch_count = 0;
   bool body_falls_through = !ast_checkflag(body, AST_FLAG_JUMPS_AWAY);
 
-  // When the body jumps away via a trailing break with no earlier breaks,
-  // the body-end status accurately reflects what is defined on the break
-  // path (all definitions precede the break). When there are earlier
-  // conditional breaks, the body-end status may include definitions that
-  // happen after an early break, making it unsafe to trust.
-  bool body_break_clean = false;
-
-  if(!body_falls_through && ast_checkflag(body, AST_FLAG_MAY_BREAK))
-  {
-    ast_t* last = ast_childlast(body);
-
-    if((last != NULL) && (ast_id(last) == TK_BREAK))
-    {
-      body_break_clean = true;
-
-      for(ast_t* child = ast_child(body); child != last;
-        child = ast_sibling(child))
-      {
-        if(subtree_contains_break(child))
-        {
-          body_break_clean = false;
-          break;
-        }
-      }
-    }
-  }
-
-  // Count the body as a definition branch when its end-of-sequence status
-  // is accurate for the exit path: either the body falls through to the
-  // condition (normal path), or its only break is a trailing one whose
-  // definitions are the body-end definitions.
-  if(body_falls_through || body_break_clean)
+  if(body_falls_through)
   {
     branch_count++;
     refer_inherit_branch(opt, ast, body);
   }
 
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
-  {
-    // The else clause is reachable via continue and via valueless break
-    // (see gen_repeat: break_novalue_target = else_block). Count it as a
-    // definition branch when those paths exist. When the body has early
-    // conditional breaks (body_break_clean is false), the body-end status
-    // is unsafe, so the else serves as a conservative proxy.
-    // An else None the sugar pass wrote that nothing reaches isn't a path.
-    // It is left out only when the body's end is counted: with no branch,
-    // ast_consolidate_branches would treat every name as defined.
-    bool unreached = ast_checkflag(else_clause, AST_FLAG_UNREACHED_ELSE) &&
-      body_falls_through;
+  // Variable state follows true static reachability even for an explicit else,
+  // unlike repeat_has_else (which keeps explicit else clauses in the type).
+  bool else_reached = ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
+    ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) ||
+    loop_breaks_without_value(ast);
 
-    if(!unreached &&
-      (ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
-      ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) ||
-      cond_breaks_without_value(ast) ||
-      (!body_break_clean && ast_checkflag(body, AST_FLAG_MAY_BREAK))))
-    {
-      branch_count++;
-      refer_inherit_branch(opt, ast, else_clause);
-    }
+  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) && else_reached)
+  {
+    branch_count++;
+    refer_inherit_branch(opt, ast, else_clause);
   }
 
   refer_consolidate_branches(opt, ast, branch_count);
 
-  // No branch is counted when the body doesn't reach its end and the else
-  // clause jumps away, or when the body has no break and no continue, so
-  // nothing reaches the condition. In both cases every path past the loop is
-  // a break with a value. A change to the counting above has to keep that.
+  // When branch_count == 0, only value breaks can exit past the loop.
   value_break_statuses(opt, ast, cond, body, branch_count == 0);
 
-  // The loop jumps away only when no exit yields a value. Both continue
-  // and valueless break route through the else clause (see gen_repeat),
-  // so either path past a non-jumps-away else gives the loop a value.
-  bool exits_via_else =
-    !ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) &&
-    (ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
-      (ast_checkflag(body, AST_FLAG_MAY_BREAK) &&
-        !ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE)));
-
-  // A continue in the body reaches the condition, and a break with a value
-  // there gives the loop a value.
-  if(!body_falls_through && !ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE) &&
-    !ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) && !exits_via_else)
+  if((branch_count == 0) && !ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE) &&
+    !ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE))
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
   // Push our symbol status to our parent scope.
@@ -4571,18 +4456,22 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  ast_setflag(loop_part, AST_FLAG_MAY_BREAK);
+  ast_t* loop = opt->check.frame->loop;
+  bool in_cond = loop_part == frame_loop_cond(loop);
+  bool has_value = ast_id(ast_child(ast)) != TK_NONE;
+  bool cond_unreached = repeat_in_unreached_cond(loop, loop_part);
 
-  // A break that carries a value gives the loop both a value and an exit to the
-  // code after it, so the loop does not jump away. Record this separately from
-  // AST_FLAG_MAY_BREAK (which covers any break, including a valueless one that
-  // exits without contributing a value) so the loop's refer pass can keep
-  // flagging itself jumps-away in the valueless case while clearing that verdict
-  // when a value break is present.
-  if(ast_id(ast_child(ast)) != TK_NONE)
-    ast_setflag(loop_part, AST_FLAG_MAY_BREAK_VALUE);
-  else
-    mark_repeat_else_reached(&opt->check);
+  if(!cond_unreached)
+  {
+    ast_setflag(loop_part, AST_FLAG_MAY_BREAK);
+
+    // Record value breaks separately from AST_FLAG_MAY_BREAK because valueless
+    // breaks route through the else clause instead of yielding a loop value.
+    if(has_value)
+      ast_setflag(loop_part, AST_FLAG_MAY_BREAK_VALUE);
+    else
+      mark_repeat_else_reached(&opt->check);
+  }
 
   errorframe_t errorf = NULL;
   if(!all_consumes_in_scope(opt, loop_part_scope(loop_part), ast, &errorf))
@@ -4596,18 +4485,12 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
-  // A break in the condition, and a break with a value in the body, leave the
-  // loop with the statuses at the break. The loop merges them into the
-  // statuses after the loop, or into the else clause for a break without a
-  // value in the condition. A break without a value in the body runs the else
-  // clause, which doesn't see the body's definitions. Every break restores
-  // the body's consumes first. A then clause that the break runs can change
-  // the statuses on its path.
-  ast_t* loop = opt->check.frame->loop;
-  bool in_cond = loop_part == frame_loop_cond(loop);
+  // A valueless break in a while body cannot define outer variables for the
+  // else clause because the condition can fail on entry.
+  bool record_on_loop = !cond_unreached &&
+    (has_value || in_cond || (ast_id(loop) == TK_REPEAT));
 
-  record_jump(opt, ast, loop_part,
-    (in_cond || (ast_id(ast_child(ast)) != TK_NONE)) ? loop : NULL);
+  record_jump(opt, ast, loop_part, record_on_loop ? loop : NULL);
 
   return true;
 }
@@ -4624,12 +4507,14 @@ static bool refer_continue(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // A continue jumps to the loop's else clause (via the condition). If the else
-  // produces a value, the loop can yield it and resume past the loop, so the
-  // loop does not jump away. Record the continue so refer_repeat can account for
-  // that value path (refer_while already counts its else unconditionally).
-  ast_setflag(loop_part, AST_FLAG_MAY_CONTINUE);
-  mark_repeat_else_reached(&opt->check);
+  ast_t* loop = opt->check.frame->loop;
+  bool cond_unreached = repeat_in_unreached_cond(loop, loop_part);
+
+  if(!cond_unreached)
+  {
+    ast_setflag(loop_part, AST_FLAG_MAY_CONTINUE);
+    mark_repeat_else_reached(&opt->check);
+  }
 
   errorframe_t errorf = NULL;
   if(!all_consumes_in_scope(opt, loop_part_scope(loop_part), ast, &errorf))

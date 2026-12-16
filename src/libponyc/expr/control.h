@@ -79,12 +79,27 @@ bool expr_while(pass_opt_t* opt, ast_t* ast);
 bool expr_repeat(pass_opt_t* opt, ast_t* ast);
 
 /**
- * Whether the else clause of the repeat loop `ast` can run. An else clause the
- * program writes counts as able to run. The else None that the sugar pass
- * writes for a missing else clause can run only when a continue, or a break
- * without a value, targets the loop. The answer is final after the refer pass.
+ * Whether the condition of the repeat loop `ast` is statically reachable. The
+ * body runs first, so the condition can run only when the body falls through
+ * or contains a continue targeting the loop. Final after the refer pass visits
+ * the body.
  */
-bool repeat_else_reached(ast_t* ast);
+bool repeat_cond_reached(ast_t* ast);
+
+/**
+ * Whether `loop_part` is the statically unreachable condition of a repeat
+ * `loop`. Final after the refer pass visits the loop body.
+ */
+bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part);
+
+/**
+ * Whether the repeat loop `ast` has an explicit else clause or a reachable
+ * implicit else None. An explicit else clause counts as present even when
+ * nothing reaches it; the implicit else None added for a missing else clause
+ * counts as present only when a statically reachable continue or valueless
+ * break targets the loop. Final after the refer pass.
+ */
+bool repeat_has_else(ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);
 bool expr_disposing_block(pass_opt_t* opt, ast_t* ast);
 bool expr_recover(pass_opt_t* opt, ast_t* ast);

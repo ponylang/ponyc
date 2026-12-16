@@ -452,6 +452,157 @@ TEST_F(CodegenTest, RepeatLoopWithoutElseHasBodyType)
   TEST_COMPILE(src);
 }
 
+TEST_F(CodegenTest, RepeatLoopUnreachableCondWithMismatchedBreakType)
+{
+  const char* src =
+    "actor Main\n"
+      "fun f(c: Bool): USize =>\n"
+        "repeat\n"
+          "if c then break USize(0) else return USize(1) end\n"
+        "until (if c then break \"str\" else true end) end\n"
+      "fun g(c: Bool): String =>\n"
+        "if c then\n"
+          "repeat\n"
+            "return \"a\"\n"
+          "until (if c then break USize(0) else true end) end\n"
+        "else\n"
+          "\"b\"\n"
+        "end\n"
+      "new create(env: Env) =>\n"
+        "f(true); g(false)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, RepeatLoopOnlyExitValueBreakWithUnreachableExplicitElse)
+{
+  // From issue #7764
+  const char* src =
+    "actor Main\n"
+      "fun f(c: Bool): String =>\n"
+        "var y: String\n"
+        "let r = repeat\n"
+          "if c then y = \"x\"; break USize(0) else return \"r\" end\n"
+        "until true else\n"
+          "USize(1)\n"
+        "end\n"
+        "y\n"
+      "new create(env: Env) =>\n"
+        "f(true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, RepeatLoopJumpsAwayWithExplicitElseInEnclosingLoops)
+{
+  const char* src =
+    "actor Main\n"
+      "fun f(c: Bool): USize =>\n"
+        "repeat\n"
+          "repeat\n"
+            "return USize(1)\n"
+          "until (if c then break else true end) else\n"
+            "\"dead\"\n"
+          "end\n"
+        "until true end\n"
+      "fun g(c: Bool): USize =>\n"
+        "repeat\n"
+          "if c then break USize(2) end\n"
+          "repeat\n"
+            "return USize(1)\n"
+          "until (if c then break else true end) else\n"
+            "\"dead\"\n"
+          "end\n"
+        "until true end\n"
+      "fun h(c: Bool): USize =>\n"
+        "while c do\n"
+          "repeat\n"
+            "return USize(1)\n"
+          "until (if c then break USize(0) else true end) else\n"
+            "\"dead\"\n"
+          "end\n"
+        "else\n"
+          "USize(3)\n"
+        "end\n"
+      "new create(env: Env) =>\n"
+        "f(true); g(true); h(false)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, RepeatLoopBodyContinueEmitsCondBlockBranch)
+{
+  const char* src =
+    "actor Main\n"
+      "fun f(c: Bool): USize =>\n"
+        "repeat\n"
+          "if c then continue end\n"
+          "return USize(0)\n"
+        "until not c else\n"
+          "USize(1)\n"
+        "end\n"
+      "new create(env: Env) =>\n"
+        "f(false)";
+
+  TEST_COMPILE(src);
+
+  auto module = llvm::unwrap(compile->module);
+  bool found_cond = false;
+
+  for(auto& function : *module)
+  {
+    if(function.getName().find("Main_box_f") == llvm::StringRef::npos)
+      continue;
+
+    for(auto& block : function)
+    {
+      if(block.getName().starts_with("repeat_cond"))
+      {
+        found_cond = true;
+        ASSERT_TRUE(llvm::isa<llvm::CondBrInst>(block.getTerminator()));
+      }
+    }
+  }
+
+  ASSERT_TRUE(found_cond);
+}
+
+TEST_F(CodegenTest, RepeatLoopCondContinueEmitsCondBlockBranch)
+{
+  const char* src =
+    "actor Main\n"
+      "fun f(c: Bool): USize =>\n"
+        "repeat\n"
+          "USize(0)\n"
+        "until (if c then continue else true end) else\n"
+          "USize(1)\n"
+        "end\n"
+      "new create(env: Env) =>\n"
+        "f(false)";
+
+  TEST_COMPILE(src);
+
+  auto module = llvm::unwrap(compile->module);
+  bool found_cond = false;
+
+  for(auto& function : *module)
+  {
+    if(function.getName().find("Main_box_f") == llvm::StringRef::npos)
+      continue;
+
+    for(auto& block : function)
+    {
+      if(block.getName().starts_with("repeat_cond"))
+      {
+        found_cond = true;
+        ASSERT_TRUE(llvm::isa<llvm::CondBrInst>(block.getTerminator()));
+      }
+    }
+  }
+
+  ASSERT_TRUE(found_cond);
+}
+
 TEST_F(CodegenTest, RepeatLoopWithoutElseInTraitAndGenericMethod)
 {
   // The else clause's mark has to survive the copy of a trait's method and

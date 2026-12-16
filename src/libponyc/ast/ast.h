@@ -44,11 +44,12 @@ enum
   AST_FLAG_JUMPS_AWAY   = 0x100000, // Jumps away (control flow) without a value.
   AST_FLAG_INCOMPLETE   = 0x200000, // Not all fields are defined.
   AST_FLAG_IMPORT       = 0x400000, // Import the referenced module.
-  AST_FLAG_MAY_BREAK    = 0x800000, // This loop has seen a break statement in it.
+  AST_FLAG_MAY_BREAK    = 0x800000, // Loop part has a reachable break.
   AST_FLAG_CNSM_REASGN  = 0x1000000, // A variable is reassigned after a consume in the same expression
   AST_FLAG_FCNSM_REASGN = 0x2000000, // A field is reassigned after a consume in the same expression
-  AST_FLAG_MAY_BREAK_VALUE = 0x4000000, // This loop has seen a break with a value in it.
-  AST_FLAG_MAY_CONTINUE = 0x8000000, // This loop has seen a continue statement in it.
+  // Loop part has a reachable value break.
+  AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
+  AST_FLAG_MAY_CONTINUE = 0x8000000, // Loop part has a reachable continue.
   AST_FLAG_CONST_ARRAY  = 0x10000000, // Eligible for constant array codegen.
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
   // compiler writes from types the program wrote. Read it only on methods
@@ -56,8 +57,8 @@ enum
   // AST_FLAG_UNREACHED_ELSE.
   AST_FLAG_SYNTHESIZED  = 0x20000000,
   // On the else None that the sugar pass writes for a repeat loop without an
-  // else clause: no continue, and no break without a value, targets the loop
-  // yet. Read it only on that else clause.
+  // else clause: no statically reachable continue or valueless break targets
+  // the loop yet. Read it only on that else clause.
   AST_FLAG_UNREACHED_ELSE = AST_FLAG_SYNTHESIZED,
   AST_FLAG_OBJECT_LITERAL = 0x80000000u, // Literal's type, constructor call or member.
 };

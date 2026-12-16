@@ -1981,7 +1981,7 @@ TEST_F(ReferTest, BreakInNestedLoopElseLeavesRepeat)
     "    y.append(\"x\")";
 
   TEST_ERRORS_1(src,
-    "can't use an undefined variable in an expression");
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, BreakAndContinueInTopLevelLoopCondition)
@@ -5803,5 +5803,489 @@ TEST_F(ReferTest, TupleAssignLhsLaterTargetDoesNotDefineForTryElseOnEarlierErr)
     "    end";
 
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+
+TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesLocal)
+{
+  // From issue #7763
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      y = \"x\"\n"
+    "      break\n"
+    "    until c else\n"
+    "      let q = consume x\n"
+    "      None\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, RepeatTrailingValueBreakSkipsElseConsume)
+{
+  // From issue #7763
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      y = \"x\"\n"
+    "      break None\n"
+    "    until c else\n"
+    "      let q = consume x\n"
+    "      None\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesThis)
+{
+  const char* src =
+    "class C\n"
+    "  fun iso f() =>\n"
+    "    repeat\n"
+    "      break\n"
+    "    until true else\n"
+    "      let q = consume this\n"
+    "      None\n"
+    "    end\n"
+    "    let r = this";
+
+  TEST_ERRORS_1(src, "can't use a consumed 'this' in an expression");
+}
+
+TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesAndReassigns)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    var x: String iso = recover String end\n"
+    "    repeat\n"
+    "      break\n"
+    "    until true else\n"
+    "      let q = consume x\n"
+    "      x = recover String end\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatTrailingValuelessBreakElseDefinesAndReadsLocals)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): (String, String) =>\n"
+    "    var y: String\n"
+    "    var z: String\n"
+    "    repeat\n"
+    "      y = \"from_body\"\n"
+    "      break\n"
+    "    until c else\n"
+    "      z = y\n"
+    "    end\n"
+    "    (y, z)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatMultipleValuelessBreaksAllDefineForElseAndAfter)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      if c then\n"
+    "        y = \"a\"\n"
+    "        break\n"
+    "      else\n"
+    "        y = \"b\"\n"
+    "        break\n"
+    "      end\n"
+    "    until c else\n"
+    "      let s: String = y\n"
+    "      None\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatMultipleValuelessBreaksOneSkipsDefine)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      if c then\n"
+    "        break\n"
+    "      else\n"
+    "        y = \"b\"\n"
+    "        break\n"
+    "      end\n"
+    "    until c else\n"
+    "      None\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatBodyAndCondValuelessBreaksBothDefine)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool, b: Bool): String =>\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      if a then\n"
+    "        y = \"a\"\n"
+    "        break\n"
+    "      end\n"
+    "      y = \"b\"\n"
+    "    until (if b then break else true end) else\n"
+    "      let s: String = y\n"
+    "      None\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatBodyValuelessBreakSkipsDefineBeforeCondValuelessBreak)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      if a then\n"
+    "        break\n"
+    "      end\n"
+    "      y = \"b\"\n"
+    "    until (if b then break else true end) else\n"
+    "      let s: String = y\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatValuelessBreakThroughThenDefinesForElseAndAfter)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): String =>\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      try\n"
+    "        break\n"
+    "      then\n"
+    "        y = \"from_then\"\n"
+    "      end\n"
+    "    until true else\n"
+    "      let s: String = y\n"
+    "      None\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatReassignConsumedBeforeValuelessBreakOrInElse)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    var x: String iso = recover String end\n"
+    "    let keep1 = consume x\n"
+    "    repeat\n"
+    "      x = recover String end\n"
+    "      break\n"
+    "    until true else\n"
+    "      x.size()\n"
+    "    end\n"
+    "    let keep2 = consume x\n"
+    "    repeat\n"
+    "      break\n"
+    "    until true else\n"
+    "      x = recover String end\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatOnlyExitValueBreakWithoutElseDefines)
+{
+  // From issue #7764
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then y = \"x\"; break USize(0) else return \"r\" end\n"
+    "    until true end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatOnlyExitValueBreakWithUnreachableExplicitElseDefines)
+{
+  // From issue #7764
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then y = \"x\"; break USize(0) else return \"r\" end\n"
+    "    until true else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsAllAssign)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then\n"
+    "        y = \"a\"\n"
+    "        break USize(0)\n"
+    "      end\n"
+    "      y = \"b\"\n"
+    "      break USize(1)\n"
+    "    until true end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsOneSkipsAssign)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then\n"
+    "        break USize(0)\n"
+    "      end\n"
+    "      y = \"b\"\n"
+    "      break USize(1)\n"
+    "    until true end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatMultipleValueBreaksUnreachableElseConsumeDoesNotLeak)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    let r = repeat\n"
+    "      if c then break USize(0) end\n"
+    "      break USize(1)\n"
+    "    until true else\n"
+    "      let q = consume x\n"
+    "      USize(2)\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakBothAssign)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then y = \"a\"; break end\n"
+    "      y = \"b\"\n"
+    "      break USize(0)\n"
+    "    until true else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakValueSkipsAssign)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then y = \"a\"; break end\n"
+    "      break USize(0)\n"
+    "    until true else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakValuelessSkipsAssign)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then break end\n"
+    "      y = \"b\"\n"
+    "      break USize(0)\n"
+    "    until true else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakElseConsumes)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    let r = repeat\n"
+    "      if c then break USize(0) end\n"
+    "      break\n"
+    "    until true else\n"
+    "      let q = consume x\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakElseJumpsAway)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      if c then break end\n"
+    "      y = \"b\"\n"
+    "      break USize(0)\n"
+    "    until true else\n"
+    "      return \"e\"\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatUnreachableCondJumpsDoNotSpoilValueBreakDefines)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): (String, String, String) =>\n"
+    "    var y: String\n"
+    "    let r = repeat\n"
+    "      y = \"x\"\n"
+    "      break USize(0)\n"
+    "    until (if c then break else true end) else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    var z: String\n"
+    "    let r2 = repeat\n"
+    "      z = \"z\"\n"
+    "      break USize(0)\n"
+    "    until (if c then continue else true end) else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "    var w: String\n"
+    "    let r3 = repeat\n"
+    "      if c then\n"
+    "        w = \"w\"\n"
+    "        break USize(0)\n"
+    "      else\n"
+    "        return (\"\", \"\", \"\")\n"
+    "      end\n"
+    "    until (if c then break USize(99) else true end) end\n"
+    "    (y, z, w)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatReachableCondContinueBlocksBreakOnlyElseDefines)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      if a then\n"
+    "        y = \"a\"\n"
+    "        break\n"
+    "      end\n"
+    "    until (if b then continue else true end) else\n"
+    "      let s: String = y\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatBodyContinueBlocksBreakOnlyElseDefines)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool) =>\n"
+    "    var y: String\n"
+    "    repeat\n"
+    "      if a then continue end\n"
+    "      y = \"a\"\n"
+    "      break\n"
+    "    until true else\n"
+    "      let s: String = y\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, RepeatReachableCondContinueReachesElseConsume)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    repeat\n"
+    "      None\n"
+    "    until (if c then continue else true end) else\n"
+    "      let q = consume x\n"
+    "      None\n"
+    "    end\n"
+    "    x.size()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
