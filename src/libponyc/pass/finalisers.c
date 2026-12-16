@@ -6,6 +6,7 @@
 #include "../type/subtype.h"
 #include "../type/reify.h"
 #include "../type/typeparam.h"
+#include "../expr/call.h"
 #include "../expr/control.h"
 #include "traits.h"
 #include "ponyassert.h"
@@ -143,20 +144,28 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
 
   // Use lookup_try to resolve the method, which handles inherited methods
   // from the provides chain. ast_get only searches the entity's own scope.
-  deferred_reification_t* method_ref = lookup_try(opt, NULL, type,
+  ast_t* effective_type = method_ref_effective_receiver_type(lhs, type, opt);
+  deferred_reification_t* method_ref = lookup_try(opt, NULL, effective_type,
     method_name, true);
 
   if(method_ref == NULL)
+  {
+    if(effective_type != type)
+      ast_free_unattached(effective_type);
     return FINAL_MAY_SEND;
+  }
 
   astlist_t* methods = lookup_reachable_methods(opt, method_ref, typeargs);
   int r = FINAL_NO_SEND;
 
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
-    r |= check_method_send(opt, astlist_data(p), type);
+    r |= check_method_send(opt, astlist_data(p), effective_type);
 
   astlist_free(methods);
   deferred_reify_free(method_ref);
+
+  if(effective_type != type)
+    ast_free_unattached(effective_type);
 
   if(r == FINAL_NO_SEND)
   {

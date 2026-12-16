@@ -1541,7 +1541,7 @@ TEST_F(CodegenTest, IfConditionShortCircuitTryElseIfAndConstantLifetimes)
     "    while i < 2 do\n"
     "      i = i + 1\n"
     "      let r1: U64 =\n"
-    "        if var x: U64; c and (x = 1; true) then x else x = 2; x end\n"
+    "        if var x: U64; c and (x = 1; true) then x = 1; x else x = 2; x end\n"
     "      let r2: U64 =\n"
     "        try\n"
     "          if\n"

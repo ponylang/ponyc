@@ -9,8 +9,10 @@
 #include "genreference.h"
 #include "genname.h"
 #include "gentype.h"
+#include "../pass/sugar.h"
 #include "../pkg/platformfuns.h"
 #include "../reach/reach.h"
+#include "../type/assemble.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "ponyassert.h"
@@ -51,15 +53,90 @@ bool is_fp(LLVMValueRef val)
   return false;
 }
 
-static LLVMValueRef make_binop(compile_t* c, ast_t* left, ast_t* right,
-  build_binop build_f, build_binop build_i)
+bool gen_binop_operands(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first, LLVMValueRef* out_l, LLVMValueRef* out_r)
+{
+  *out_l = NULL;
+  *out_r = NULL;
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
+
+  if(left_first)
+  {
+    l_value = gen_expr(c, left);
+
+    if((l_value == NULL) || (l_value == GEN_NOVALUE))
+    {
+      *out_l = l_value;
+      return false;
+    }
+
+    r_value = gencall_arg(c, call, right, false);
+
+    if((r_value == NULL) || (r_value == GEN_NOVALUE))
+    {
+      *out_l = r_value;
+      return false;
+    }
+  }
+  else
+  {
+    r_value = gencall_arg(c, call, right, true);
+
+    if((r_value == NULL) || (r_value == GEN_NOVALUE))
+    {
+      *out_l = r_value;
+      return false;
+    }
+
+    l_value = gen_expr(c, left);
+
+    if((l_value == NULL) || (l_value == GEN_NOVALUE))
+    {
+      *out_l = l_value;
+      return false;
+    }
+  }
+
+  LLVMTypeRef l_llvm_type = LLVMTypeOf(l_value);
+
+  if((LLVMGetTypeKind(l_llvm_type) != LLVMPointerTypeKind) &&
+    (LLVMTypeOf(r_value) != l_llvm_type))
+  {
+    ast_t* left_type = deferred_reify(c->frame->reify, ast_type(left), c->opt);
+    r_value = gen_assign_cast(c, l_llvm_type, r_value, left_type);
+    ast_free_unattached(left_type);
+
+    if(r_value == NULL)
+      return false;
+  }
+
+  *out_l = l_value;
+  *out_r = r_value;
+  return true;
+}
+
+static LLVMValueRef gen_bool_operand(compile_t* c, ast_t* call, ast_t* expr,
+  bool is_right, ast_t* bool_type)
+{
+  LLVMValueRef value = is_right ?
+    gencall_arg(c, call, expr, false) : gen_expr(c, expr);
+
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
+
+  return gen_assign_cast(c, c->i1, value, bool_type);
+}
+
+static LLVMValueRef make_binop(compile_t* c, ast_t* call, ast_t* left,
+  ast_t* right, bool left_first, build_binop build_f, build_binop build_i)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMValueRef result;
 
@@ -207,7 +284,8 @@ LLVMValueRef make_divrem_inner(compile_t* c,
   return result;
 }
 
-static LLVMValueRef make_divrem(compile_t* c, ast_t* left, ast_t* right,
+static LLVMValueRef make_divrem(compile_t* c, ast_t* call, ast_t* left,
+  ast_t* right, bool left_first,
   build_binop build_f, build_binop build_ui, build_binop build_si,
   bool safe, bool is_div)
 {
@@ -217,11 +295,11 @@ static LLVMValueRef make_divrem(compile_t* c, ast_t* left, ast_t* right,
   bool sign = is_signed(type);
   ast_free_unattached(type);
 
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMValueRef result = make_divrem_inner(c, l_value, r_value, sign,
     build_f, build_ui, build_si, safe, is_div);
@@ -290,7 +368,8 @@ LLVMValueRef make_cmp_value(compile_t* c, bool sign,
   return LLVMBuildICmp(c->builder, cmp_ui, l_value, r_value, "");
 }
 
-static LLVMValueRef make_cmp(compile_t* c, ast_t* left, ast_t* right,
+static LLVMValueRef make_cmp(compile_t* c, ast_t* call, ast_t* left,
+  ast_t* right, bool left_first,
   LLVMRealPredicate cmp_f, LLVMIntPredicate cmp_si, LLVMIntPredicate cmp_ui,
   bool safe)
 {
@@ -299,8 +378,11 @@ static LLVMValueRef make_cmp(compile_t* c, ast_t* left, ast_t* right,
   bool sign = is_signed(type);
   ast_free_unattached(type);
 
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
+
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMValueRef result =
     make_cmp_value(c, sign, l_value, r_value, cmp_f, cmp_si, cmp_ui, safe);
@@ -328,21 +410,26 @@ static LLVMValueRef make_cmp(compile_t* c, ast_t* left, ast_t* right,
   return result;
 }
 
-static LLVMValueRef make_short_circuit(compile_t* c, ast_t* left, ast_t* right,
-  bool is_and)
+static LLVMValueRef make_short_circuit_i1(compile_t* c, ast_t* call,
+  ast_t* left, ast_t* right, bool is_and)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
   bool do_bor = c->opt->mutate && (mutate_ast != NULL)
     && mutate_site_enabled(c, "bor", mutate_ast);
+  ast_t* bool_type = type_builtin(c->opt, left, "Bool");
+  pony_assert(bool_type != NULL);
 
   LLVMBasicBlockRef left_block = codegen_block(c, "sc_left");
   LLVMBuildBr(c->builder, left_block);
 
   LLVMPositionBuilderAtEnd(c->builder, left_block);
-  LLVMValueRef l_value = gen_expr(c, left);
+  LLVMValueRef l_value = gen_bool_operand(c, call, left, false, bool_type);
 
-  if(l_value == NULL)
-    return NULL;
+  if((l_value == NULL) || (l_value == GEN_NOVALUE))
+  {
+    ast_free_unattached(bool_type);
+    return l_value;
+  }
 
   // Deciding constant: and+false or or+true. The result is determined
   // regardless of the right side, so no mutant can change it.
@@ -351,15 +438,25 @@ static LLVMValueRef make_short_circuit(compile_t* c, ast_t* left, ast_t* right,
     if(is_and)
     {
       if(is_always_false(l_value))
+      {
+        ast_free_unattached(bool_type);
         return l_value;
+      }
     } else {
       if(is_always_true(l_value))
+      {
+        ast_free_unattached(bool_type);
         return l_value;
+      }
     }
 
     // Non-deciding constant, BOR disabled: just evaluate the right side.
     if(!do_bor)
-      return gen_expr(c, right);
+    {
+      LLVMValueRef r_value = gen_bool_operand(c, call, right, true, bool_type);
+      ast_free_unattached(bool_type);
+      return r_value;
+    }
   }
 
   if(!do_bor)
@@ -376,10 +473,17 @@ static LLVMValueRef make_short_circuit(compile_t* c, ast_t* left, ast_t* right,
       LLVMBuildCondBr(c->builder, l_value, post_block, right_block);
 
     LLVMPositionBuilderAtEnd(c->builder, right_block);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef r_value = gen_bool_operand(c, call, right, true, bool_type);
+    ast_free_unattached(bool_type);
 
     if(r_value == NULL)
       return NULL;
+
+    if(r_value == GEN_NOVALUE)
+    {
+      LLVMPositionBuilderAtEnd(c->builder, post_block);
+      return l_value;
+    }
 
     LLVMBasicBlockRef right_exit_block = LLVMGetInsertBlock(c->builder);
     LLVMBuildBr(c->builder, post_block);
@@ -416,10 +520,31 @@ static LLVMValueRef make_short_circuit(compile_t* c, ast_t* left, ast_t* right,
 
   // Don't write left_exit's terminator yet — it depends on fire.
   LLVMPositionBuilderAtEnd(c->builder, sc_right);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef r_value = gen_bool_operand(c, call, right, true, bool_type);
+  ast_free_unattached(bool_type);
 
   if(r_value == NULL)
     return NULL;
+
+  if(r_value == GEN_NOVALUE)
+  {
+    LLVMPositionBuilderAtEnd(c->builder, left_exit);
+
+    if(LLVMIsAConstantInt(l_value) != NULL)
+    {
+      LLVMBuildBr(c->builder, sc_right);
+      LLVMDeleteBasicBlock(sc_post);
+      return GEN_NOVALUE;
+    }
+
+    if(is_and)
+      LLVMBuildCondBr(c->builder, l_value, sc_right, sc_post);
+    else
+      LLVMBuildCondBr(c->builder, l_value, sc_post, sc_right);
+
+    LLVMPositionBuilderAtEnd(c->builder, sc_post);
+    return l_value;
+  }
 
   LLVMBasicBlockRef right_exit = LLVMGetInsertBlock(c->builder);
   LLVMBuildBr(c->builder, sc_post);
@@ -998,7 +1123,8 @@ static bool left_is_signed(compile_t* c, ast_t* left)
   return sign;
 }
 
-LLVMValueRef gen_add(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_add(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   if(c->opt->mutate && (c->frame->mutate_ast != NULL)
       && mutate_site_enabled(c, "aor", c->frame->mutate_ast))
@@ -1009,7 +1135,7 @@ LLVMValueRef gen_add(compile_t* c, ast_t* left, ast_t* right, bool safe)
         {LLVMBuildFSub, LLVMBuildSub, "sub", NULL},
         {LLVMBuildFMul, LLVMBuildMul, "mul", NULL}
       };
-      return mutate_binop(c, c->frame->mutate_ast, left, right,
+      return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
         LLVMBuildFAdd, LLVMBuildAdd, "add", "aor",
         variants, sizeof(variants) / sizeof(variants[0]));
     }
@@ -1021,21 +1147,23 @@ LLVMValueRef gen_add(compile_t* c, ast_t* left, ast_t* right, bool safe)
       {make_unsafe_fmul,
         sign ? LLVMBuildNSWMul : LLVMBuildNUWMul, "mul", NULL}
     };
-    return mutate_binop(c, c->frame->mutate_ast, left, right,
+    return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
       make_unsafe_fadd, sign ? LLVMBuildNSWAdd : LLVMBuildNUWAdd,
       "add", "aor", variants, sizeof(variants) / sizeof(variants[0]));
   }
 
   if(safe)
-    return make_binop(c, left, right, LLVMBuildFAdd, LLVMBuildAdd);
+    return make_binop(c, call, left, right, left_first,
+      LLVMBuildFAdd, LLVMBuildAdd);
 
   bool sign = left_is_signed(c, left);
 
-  return make_binop(c, left, right, make_unsafe_fadd,
+  return make_binop(c, call, left, right, left_first, make_unsafe_fadd,
     sign ? LLVMBuildNSWAdd : LLVMBuildNUWAdd);
 }
 
-LLVMValueRef gen_sub(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_sub(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   if(c->opt->mutate && (c->frame->mutate_ast != NULL)
       && mutate_site_enabled(c, "aor", c->frame->mutate_ast))
@@ -1046,7 +1174,7 @@ LLVMValueRef gen_sub(compile_t* c, ast_t* left, ast_t* right, bool safe)
         {LLVMBuildFAdd, LLVMBuildAdd, "add", NULL},
         {LLVMBuildFMul, LLVMBuildMul, "mul", NULL}
       };
-      return mutate_binop(c, c->frame->mutate_ast, left, right,
+      return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
         LLVMBuildFSub, LLVMBuildSub, "sub", "aor",
         variants, sizeof(variants) / sizeof(variants[0]));
     }
@@ -1058,21 +1186,23 @@ LLVMValueRef gen_sub(compile_t* c, ast_t* left, ast_t* right, bool safe)
       {make_unsafe_fmul,
         sign ? LLVMBuildNSWMul : LLVMBuildNUWMul, "mul", NULL}
     };
-    return mutate_binop(c, c->frame->mutate_ast, left, right,
+    return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
       make_unsafe_fsub, sign ? LLVMBuildNSWSub : LLVMBuildNUWSub,
       "sub", "aor", variants, sizeof(variants) / sizeof(variants[0]));
   }
 
   if(safe)
-    return make_binop(c, left, right, LLVMBuildFSub, LLVMBuildSub);
+    return make_binop(c, call, left, right, left_first,
+      LLVMBuildFSub, LLVMBuildSub);
 
   bool sign = left_is_signed(c, left);
 
-  return make_binop(c, left, right, make_unsafe_fsub,
+  return make_binop(c, call, left, right, left_first, make_unsafe_fsub,
     sign ? LLVMBuildNSWSub : LLVMBuildNUWSub);
 }
 
-LLVMValueRef gen_mul(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_mul(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   if(c->opt->mutate && (c->frame->mutate_ast != NULL)
       && mutate_site_enabled(c, "aor", c->frame->mutate_ast))
@@ -1083,7 +1213,7 @@ LLVMValueRef gen_mul(compile_t* c, ast_t* left, ast_t* right, bool safe)
         {LLVMBuildFAdd, LLVMBuildAdd, "add", NULL},
         {LLVMBuildFSub, LLVMBuildSub, "sub", NULL}
       };
-      return mutate_binop(c, c->frame->mutate_ast, left, right,
+      return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
         LLVMBuildFMul, LLVMBuildMul, "mul", "aor",
         variants, sizeof(variants) / sizeof(variants[0]));
     }
@@ -1095,17 +1225,18 @@ LLVMValueRef gen_mul(compile_t* c, ast_t* left, ast_t* right, bool safe)
       {make_unsafe_fsub,
         sign ? LLVMBuildNSWSub : LLVMBuildNUWSub, "sub", NULL}
     };
-    return mutate_binop(c, c->frame->mutate_ast, left, right,
+    return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
       make_unsafe_fmul, sign ? LLVMBuildNSWMul : LLVMBuildNUWMul,
       "mul", "aor", variants, sizeof(variants) / sizeof(variants[0]));
   }
 
   if(safe)
-    return make_binop(c, left, right, LLVMBuildFMul, LLVMBuildMul);
+    return make_binop(c, call, left, right, left_first,
+      LLVMBuildFMul, LLVMBuildMul);
 
   bool sign = left_is_signed(c, left);
 
-  return make_binop(c, left, right, make_unsafe_fmul,
+  return make_binop(c, call, left, right, left_first, make_unsafe_fmul,
     sign ? LLVMBuildNSWMul : LLVMBuildNUWMul);
 }
 
@@ -1120,7 +1251,8 @@ static bool divrem_amr_enabled(compile_t* c, ast_t* left)
   return integer;
 }
 
-LLVMValueRef gen_div(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_div(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   if(c->opt->mutate && (c->frame->mutate_ast != NULL))
   {
@@ -1145,19 +1277,20 @@ LLVMValueRef gen_div(compile_t* c, ast_t* left, ast_t* right, bool safe)
             safe ? "div_unsafe" : "div_wrapping", "amr"};
       }
 
-      return mutate_divrem(c, c->frame->mutate_ast, left, right,
+      return mutate_divrem(c, c->frame->mutate_ast, left, right, left_first,
         safe ? LLVMBuildFDiv : make_unsafe_fdiv,
         LLVMBuildUDiv, LLVMBuildSDiv, safe, true,
         "div", "aor", variants, count);
     }
   }
 
-  return make_divrem(c, left, right,
+  return make_divrem(c, call, left, right, left_first,
     safe ? LLVMBuildFDiv : make_unsafe_fdiv, LLVMBuildUDiv, LLVMBuildSDiv,
     safe, true);
 }
 
-LLVMValueRef gen_rem(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_rem(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   if(c->opt->mutate && (c->frame->mutate_ast != NULL))
   {
@@ -1182,14 +1315,14 @@ LLVMValueRef gen_rem(compile_t* c, ast_t* left, ast_t* right, bool safe)
             safe ? "rem_unsafe" : "rem_wrapping", "amr"};
       }
 
-      return mutate_divrem(c, c->frame->mutate_ast, left, right,
+      return mutate_divrem(c, c->frame->mutate_ast, left, right, left_first,
         safe ? LLVMBuildFRem : make_unsafe_frem,
         LLVMBuildURem, LLVMBuildSRem, safe, false,
         "rem", "aor", variants, count);
     }
   }
 
-  return make_divrem(c, left, right,
+  return make_divrem(c, call, left, right, left_first,
     safe ? LLVMBuildFRem : make_unsafe_frem, LLVMBuildURem, LLVMBuildSRem,
     safe, false);
 }
@@ -1259,18 +1392,19 @@ LLVMValueRef gen_neg(compile_t* c, ast_t* ast, bool safe)
   return neg_result;
 }
 
-LLVMValueRef gen_shl(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_shl(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
   ast_t* type = deferred_reify(c->frame->reify, ast_type(left), c->opt);
   bool sign = is_signed(type);
   ast_free_unattached(type);
 
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMTypeRef l_type = LLVMTypeOf(l_value);
   pony_assert(LLVMGetTypeKind(l_type) == LLVMIntegerTypeKind);
@@ -1359,18 +1493,19 @@ shl_shadow:
   return result;
 }
 
-LLVMValueRef gen_shr(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_shr(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
   ast_t* type = deferred_reify(c->frame->reify, ast_type(left), c->opt);
   bool sign = is_signed(type);
   ast_free_unattached(type);
 
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMTypeRef l_type = LLVMTypeOf(l_value);
   pony_assert(LLVMGetTypeKind(l_type) == LLVMIntegerTypeKind);
@@ -1470,17 +1605,18 @@ shr_shadow:
   return result;
 }
 
-LLVMValueRef gen_and_sc(compile_t* c, ast_t* left, ast_t* right)
+LLVMValueRef gen_and_sc(compile_t* c, ast_t* call, ast_t* left, ast_t* right)
 {
-  return make_short_circuit(c, left, right, true);
+  return make_short_circuit_i1(c, call, left, right, true);
 }
 
-LLVMValueRef gen_or_sc(compile_t* c, ast_t* left, ast_t* right)
+LLVMValueRef gen_or_sc(compile_t* c, ast_t* call, ast_t* left, ast_t* right)
 {
-  return make_short_circuit(c, left, right, false);
+  return make_short_circuit_i1(c, call, left, right, false);
 }
 
-LLVMValueRef gen_and(compile_t* c, ast_t* left, ast_t* right)
+LLVMValueRef gen_and(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first)
 {
   if(c->opt->mutate && (c->frame->mutate_ast != NULL)
       && mutate_site_enabled(c, "bor", c->frame->mutate_ast))
@@ -1489,17 +1625,17 @@ LLVMValueRef gen_and(compile_t* c, ast_t* left, ast_t* right)
       {LLVMBuildOr, LLVMBuildOr, "or", NULL},
       {LLVMBuildXor, LLVMBuildXor, "xor", NULL}
     };
-    return mutate_binop(c, c->frame->mutate_ast, left, right,
+    return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
       LLVMBuildAnd, LLVMBuildAnd, "and", "bor",
       variants, sizeof(variants) / sizeof(variants[0]));
   }
 
   ast_t* mutate_ast = c->frame->mutate_ast;
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMValueRef result = LLVMBuildAnd(c->builder, l_value, r_value, "");
 
@@ -1528,7 +1664,8 @@ LLVMValueRef gen_and(compile_t* c, ast_t* left, ast_t* right)
   return result;
 }
 
-LLVMValueRef gen_or(compile_t* c, ast_t* left, ast_t* right)
+LLVMValueRef gen_or(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first)
 {
   if(c->opt->mutate && (c->frame->mutate_ast != NULL)
       && mutate_site_enabled(c, "bor", c->frame->mutate_ast))
@@ -1537,17 +1674,17 @@ LLVMValueRef gen_or(compile_t* c, ast_t* left, ast_t* right)
       {LLVMBuildAnd, LLVMBuildAnd, "and", NULL},
       {LLVMBuildXor, LLVMBuildXor, "xor", NULL}
     };
-    return mutate_binop(c, c->frame->mutate_ast, left, right,
+    return mutate_binop(c, c->frame->mutate_ast, left, right, left_first,
       LLVMBuildOr, LLVMBuildOr, "or", "bor",
       variants, sizeof(variants) / sizeof(variants[0]));
   }
 
   ast_t* mutate_ast = c->frame->mutate_ast;
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMValueRef result = LLVMBuildOr(c->builder, l_value, r_value, "");
 
@@ -1576,35 +1713,53 @@ LLVMValueRef gen_or(compile_t* c, ast_t* left, ast_t* right)
   return result;
 }
 
-LLVMValueRef gen_xor(compile_t* c, ast_t* left, ast_t* right)
+LLVMValueRef gen_xor(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
   bool do_bor = c->opt->mutate && (mutate_ast != NULL)
     && mutate_site_enabled(c, "bor", mutate_ast);
 
-  // Bool xor needs its own path when BOR is enabled: the replacement
+  // Infix Bool xor needs its own path when BOR is enabled: the replacement
   // operators (and, or) are short-circuit, so the right side must be
-  // generated in a separate block that the branch can skip.
-  if(do_bor)
+  // generated in a separate block that the branch can skip. This unreified
+  // static Bool check must match maybe_tag_short_circuit in expr/call.c; if
+  // they diverge, BOR emits short-circuiting replacement mutants for a generic
+  // xor whose replacement and/or does not short-circuit.
+  if(do_bor && ast_has_annotation(call, INFIX_BINOP_ANNOTATION, c->opt->strtab))
   {
-    ast_t* type = deferred_reify(c->frame->reify, ast_type(left), c->opt);
-    bool is_bool_type = is_bool(type);
-    ast_free_unattached(type);
+    ast_t* bool_type = type_builtin(c->opt, left, "Bool");
+    bool is_static_bool = (bool_type != NULL) &&
+      is_subtype_ignore_cap(ast_type(left), bool_type, NULL, c->opt);
 
-    if(is_bool_type)
+    if(is_static_bool)
     {
-      LLVMValueRef l_value = gen_expr(c, left);
-      if(l_value == NULL)
-        return NULL;
+      LLVMValueRef l_value = gen_bool_operand(c, call, left, false, bool_type);
+
+      if((l_value == NULL) || (l_value == GEN_NOVALUE))
+      {
+        ast_free_unattached(bool_type);
+        return l_value;
+      }
 
       LLVMBasicBlockRef left_exit = LLVMGetInsertBlock(c->builder);
       LLVMBasicBlockRef xor_right = codegen_block(c, "xor_right");
       LLVMBasicBlockRef xor_post = codegen_block(c, "xor_post");
 
       LLVMPositionBuilderAtEnd(c->builder, xor_right);
-      LLVMValueRef r_value = gen_expr(c, right);
+      LLVMValueRef r_value = gen_bool_operand(c, call, right, true, bool_type);
+      ast_free_unattached(bool_type);
+
       if(r_value == NULL)
         return NULL;
+
+      if(r_value == GEN_NOVALUE)
+      {
+        LLVMPositionBuilderAtEnd(c->builder, left_exit);
+        LLVMBuildBr(c->builder, xor_right);
+        LLVMDeleteBasicBlock(xor_post);
+        return GEN_NOVALUE;
+      }
 
       LLVMBasicBlockRef right_exit = LLVMGetInsertBlock(c->builder);
 
@@ -1684,25 +1839,27 @@ LLVMValueRef gen_xor(compile_t* c, ast_t* left, ast_t* right)
 
       return phi;
     }
+
+    ast_free_unattached(bool_type);
   }
 
-  // Integer xor, or Bool xor without BOR.
+  // Integer xor, non-short-circuiting Bool xor, or Bool xor without BOR.
   if(do_bor)
   {
     mutate_variant_t variants[] = {
       {LLVMBuildAnd, LLVMBuildAnd, "and", NULL},
       {LLVMBuildOr, LLVMBuildOr, "or", NULL}
     };
-    return mutate_binop(c, mutate_ast, left, right,
+    return mutate_binop(c, mutate_ast, left, right, left_first,
       LLVMBuildXor, LLVMBuildXor, "xor", "bor",
       variants, sizeof(variants) / sizeof(variants[0]));
   }
 
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, call, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   LLVMValueRef result;
 
@@ -1839,7 +1996,8 @@ not_shadow:
   return not_result;
 }
 
-LLVMValueRef gen_eq(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_eq(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
 
@@ -1851,11 +2009,12 @@ LLVMValueRef gen_eq(compile_t* c, ast_t* left, ast_t* right, bool safe)
     bool is_bool_eq = is_bool(type);
     ast_free_unattached(type);
 
-    LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef l_value;
+    LLVMValueRef r_value;
 
-    if((l_value == NULL) || (r_value == NULL))
-      return NULL;
+    if(!gen_binop_operands(c, call, left, right, left_first,
+      &l_value, &r_value))
+      return l_value;
 
     mutate_cmp_variant_t bool_variants[] = {
       {LLVMRealONE, LLVMIntNE, LLVMIntNE, "ne"}
@@ -1890,7 +2049,8 @@ LLVMValueRef gen_eq(compile_t* c, ast_t* left, ast_t* right, bool safe)
     return result;
   }
 
-  return make_cmp(c, left, right, LLVMRealOEQ, LLVMIntEQ, LLVMIntEQ, safe);
+  return make_cmp(c, call, left, right, left_first,
+    LLVMRealOEQ, LLVMIntEQ, LLVMIntEQ, safe);
 }
 
 LLVMValueRef gen_eq_rvalue(compile_t* c, ast_t* left, LLVMValueRef r_value,
@@ -1966,7 +2126,8 @@ LLVMValueRef gen_eq_rvalue(compile_t* c, ast_t* left, LLVMValueRef r_value,
   return result;
 }
 
-LLVMValueRef gen_ne(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_ne(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
 
@@ -1978,11 +2139,12 @@ LLVMValueRef gen_ne(compile_t* c, ast_t* left, ast_t* right, bool safe)
     bool is_bool_ne = is_bool(type);
     ast_free_unattached(type);
 
-    LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef l_value;
+    LLVMValueRef r_value;
 
-    if((l_value == NULL) || (r_value == NULL))
-      return NULL;
+    if(!gen_binop_operands(c, call, left, right, left_first,
+      &l_value, &r_value))
+      return l_value;
 
     mutate_cmp_variant_t bool_variants[] = {
       {LLVMRealOEQ, LLVMIntEQ, LLVMIntEQ, "eq"}
@@ -2017,10 +2179,12 @@ LLVMValueRef gen_ne(compile_t* c, ast_t* left, ast_t* right, bool safe)
     return result;
   }
 
-  return make_cmp(c, left, right, LLVMRealONE, LLVMIntNE, LLVMIntNE, safe);
+  return make_cmp(c, call, left, right, left_first,
+    LLVMRealONE, LLVMIntNE, LLVMIntNE, safe);
 }
 
-LLVMValueRef gen_lt(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_lt(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
 
@@ -2031,11 +2195,12 @@ LLVMValueRef gen_lt(compile_t* c, ast_t* left, ast_t* right, bool safe)
     bool sign = is_signed(type);
     ast_free_unattached(type);
 
-    LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef l_value;
+    LLVMValueRef r_value;
 
-    if((l_value == NULL) || (r_value == NULL))
-      return NULL;
+    if(!gen_binop_operands(c, call, left, right, left_first,
+      &l_value, &r_value))
+      return l_value;
 
     mutate_cmp_variant_t variants[] = {
       {LLVMRealOLE, LLVMIntSLE, LLVMIntULE, "le"},
@@ -2066,10 +2231,12 @@ LLVMValueRef gen_lt(compile_t* c, ast_t* left, ast_t* right, bool safe)
     return result;
   }
 
-  return make_cmp(c, left, right, LLVMRealOLT, LLVMIntSLT, LLVMIntULT, safe);
+  return make_cmp(c, call, left, right, left_first,
+    LLVMRealOLT, LLVMIntSLT, LLVMIntULT, safe);
 }
 
-LLVMValueRef gen_le(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_le(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
 
@@ -2080,11 +2247,12 @@ LLVMValueRef gen_le(compile_t* c, ast_t* left, ast_t* right, bool safe)
     bool sign = is_signed(type);
     ast_free_unattached(type);
 
-    LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef l_value;
+    LLVMValueRef r_value;
 
-    if((l_value == NULL) || (r_value == NULL))
-      return NULL;
+    if(!gen_binop_operands(c, call, left, right, left_first,
+      &l_value, &r_value))
+      return l_value;
 
     mutate_cmp_variant_t variants[] = {
       {LLVMRealOLT, LLVMIntSLT, LLVMIntULT, "lt"},
@@ -2115,10 +2283,12 @@ LLVMValueRef gen_le(compile_t* c, ast_t* left, ast_t* right, bool safe)
     return result;
   }
 
-  return make_cmp(c, left, right, LLVMRealOLE, LLVMIntSLE, LLVMIntULE, safe);
+  return make_cmp(c, call, left, right, left_first,
+    LLVMRealOLE, LLVMIntSLE, LLVMIntULE, safe);
 }
 
-LLVMValueRef gen_ge(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_ge(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
 
@@ -2129,11 +2299,12 @@ LLVMValueRef gen_ge(compile_t* c, ast_t* left, ast_t* right, bool safe)
     bool sign = is_signed(type);
     ast_free_unattached(type);
 
-    LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef l_value;
+    LLVMValueRef r_value;
 
-    if((l_value == NULL) || (r_value == NULL))
-      return NULL;
+    if(!gen_binop_operands(c, call, left, right, left_first,
+      &l_value, &r_value))
+      return l_value;
 
     mutate_cmp_variant_t variants[] = {
       {LLVMRealOGT, LLVMIntSGT, LLVMIntUGT, "gt"},
@@ -2164,10 +2335,12 @@ LLVMValueRef gen_ge(compile_t* c, ast_t* left, ast_t* right, bool safe)
     return result;
   }
 
-  return make_cmp(c, left, right, LLVMRealOGE, LLVMIntSGE, LLVMIntUGE, safe);
+  return make_cmp(c, call, left, right, left_first,
+    LLVMRealOGE, LLVMIntSGE, LLVMIntUGE, safe);
 }
 
-LLVMValueRef gen_gt(compile_t* c, ast_t* left, ast_t* right, bool safe)
+LLVMValueRef gen_gt(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first)
 {
   ast_t* mutate_ast = c->frame->mutate_ast;
 
@@ -2178,11 +2351,12 @@ LLVMValueRef gen_gt(compile_t* c, ast_t* left, ast_t* right, bool safe)
     bool sign = is_signed(type);
     ast_free_unattached(type);
 
-    LLVMValueRef l_value = gen_expr(c, left);
-    LLVMValueRef r_value = gen_expr(c, right);
+    LLVMValueRef l_value;
+    LLVMValueRef r_value;
 
-    if((l_value == NULL) || (r_value == NULL))
-      return NULL;
+    if(!gen_binop_operands(c, call, left, right, left_first,
+      &l_value, &r_value))
+      return l_value;
 
     mutate_cmp_variant_t variants[] = {
       {LLVMRealOGE, LLVMIntSGE, LLVMIntUGE, "ge"},
@@ -2213,7 +2387,8 @@ LLVMValueRef gen_gt(compile_t* c, ast_t* left, ast_t* right, bool safe)
     return result;
   }
 
-  return make_cmp(c, left, right, LLVMRealOGT, LLVMIntSGT, LLVMIntUGT, safe);
+  return make_cmp(c, call, left, right, left_first,
+    LLVMRealOGT, LLVMIntSGT, LLVMIntUGT, safe);
 }
 
 // Declares the locals that a left side declares, following the same shapes as

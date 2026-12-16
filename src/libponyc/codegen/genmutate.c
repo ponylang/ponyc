@@ -487,7 +487,7 @@ LLVMValueRef mutate_safe_divrem_shadow(
 
 
 LLVMValueRef mutate_binop(compile_t* c, ast_t* ast,
-  ast_t* left, ast_t* right,
+  ast_t* left, ast_t* right, bool left_first,
   LLVMValueRef (*orig_f)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,
     const char*),
   LLVMValueRef (*orig_i)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,
@@ -497,11 +497,11 @@ LLVMValueRef mutate_binop(compile_t* c, ast_t* ast,
 {
   pony_assert(count > 0);
 
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, ast, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   if((mutate_shadow_get(c, l_value) != NULL)
       && (mutate_shadow_get(c, r_value) != NULL))
@@ -673,7 +673,7 @@ void mutate_sc_xor_record(compile_t* c, ast_t* ast,
 }
 
 LLVMValueRef mutate_divrem(compile_t* c, ast_t* ast,
-  ast_t* left, ast_t* right,
+  ast_t* left, ast_t* right, bool left_first,
   LLVMValueRef (*orig_f)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,
     const char*),
   LLVMValueRef (*orig_ui)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,
@@ -690,11 +690,11 @@ LLVMValueRef mutate_divrem(compile_t* c, ast_t* ast,
   bool sign = is_signed(type);
   ast_free_unattached(type);
 
-  LLVMValueRef l_value = gen_expr(c, left);
-  LLVMValueRef r_value = gen_expr(c, right);
+  LLVMValueRef l_value;
+  LLVMValueRef r_value;
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if(!gen_binop_operands(c, ast, left, right, left_first, &l_value, &r_value))
+    return l_value;
 
   if((mutate_shadow_get(c, l_value) != NULL)
       && (mutate_shadow_get(c, r_value) != NULL))

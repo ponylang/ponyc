@@ -1041,6 +1041,8 @@ static ast_result_t sugar_binop(ast_t** astp, const char* fn_name,
       NONE
       TREE(question)));
 
+  ast_add_internal_annotation(*astp, INFIX_BINOP_ANNOTATION, opt->strtab);
+
   return AST_OK;
 }
 

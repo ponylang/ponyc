@@ -1,0 +1,3101 @@
+#include "shortcircuit.h"
+#include "../ast/astbuild.h"
+#include "../ast/id.h"
+#include "../ast/stringtab.h"
+#include "../expr/call.h"
+#include "../expr/control.h"
+#include "../pass/expr.h"
+#include "../pass/sugar.h"
+#include "../pass/traits.h"
+#include "../type/alias.h"
+#include "../type/assemble.h"
+#include "../type/subtype.h"
+#include "../../libponyrt/mem/pool.h"
+#include "ponyassert.h"
+#include <stdint.h>
+#include <string.h>
+
+typedef struct sc_entry_t
+{
+  // Declaration node for local/param/capture, or NULL for a this-rooted field.
+  ast_t* def;
+  // NULL for a direct local/param/capture, or an interned field path.
+  const char* path;
+  sym_status_t status;
+} sc_entry_t;
+
+typedef struct sc_state_t
+{
+  // Kept sorted by (def, path) so lookup is O(log V) and meet is O(V).
+  sc_entry_t* entries;
+  size_t count;
+  size_t cap;
+  sym_status_t this_status;
+  bool reachable;
+  bool jumps_away;
+} sc_state_t;
+
+typedef enum sc_frame_kind_t
+{
+  SC_FRAME_TRY,
+  SC_FRAME_DISPOSING,
+  SC_FRAME_LOOP
+} sc_frame_kind_t;
+
+typedef struct sc_frame_t
+{
+  sc_frame_kind_t kind;
+  ast_t* ast;
+  size_t loop_depth;
+  bool in_body;
+  bool return_has_undef;
+  sc_state_t error_state;
+  sc_state_t else_error_state;
+  sc_state_t return_state;
+  ast_t* return_site;
+  sc_state_t break_value_state;
+  sc_state_t break_novalue_state;
+  sc_state_t continue_state;
+} sc_frame_t;
+
+typedef struct sc_ctx_t
+{
+  pass_opt_t* opt;
+  bool is_constructor;
+  // Entity field decls (TK_FVAR/TK_FLET/TK_EMBED) when is_constructor.
+  ast_t** fields;
+  const char** field_names;
+  size_t field_count;
+  sc_frame_t* frames;
+  size_t frame_count;
+  size_t frame_cap;
+  size_t loop_depth;
+  bool in_dead_code;
+  size_t dead_frame_floor;
+  // Incomplete `this` nodes seen during sc_walk, checked once the walk ends so
+  // sibling subexpressions know which `this` occurrences were incomplete.
+  ast_t** incomplete_this;
+  size_t incomplete_this_count;
+  size_t incomplete_this_cap;
+} sc_ctx_t;
+
+static bool subtree_has_short_circuit(ast_t* ast, strtable_t* strtab)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, strtab))
+    return false;
+
+  if((ast_id(ast) == TK_CALL) &&
+    ast_has_annotation(ast, SHORT_CIRCUIT_ANNOTATION, strtab))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(subtree_has_short_circuit(child, strtab))
+      return true;
+  }
+
+  return false;
+}
+
+static sym_status_t default_status_for_key(ast_t* def, const char* path)
+{
+  // Unseeded direct declarations default to SYM_UNDEFINED (so self-referential
+  // initializers fail as undefined). verify_short_circuit_fun seeds parameters
+  // to SYM_DEFINED and constructor fields to SYM_UNDEFINED.
+  if((def != NULL) && (path == NULL))
+    return SYM_UNDEFINED;
+
+  return SYM_DEFINED;
+}
+
+static sym_status_t status_meet(sym_status_t a, sym_status_t b)
+{
+  if((a == SYM_CONSUMED) || (b == SYM_CONSUMED))
+    return SYM_CONSUMED;
+
+  if((a == SYM_UNDEFINED) || (b == SYM_UNDEFINED))
+    return SYM_UNDEFINED;
+
+  return SYM_DEFINED;
+}
+
+static int sc_key_cmp(const ast_t* def_a, const char* path_a,
+  const ast_t* def_b, const char* path_b)
+{
+  if(def_a != def_b)
+    return ((uintptr_t)def_a < (uintptr_t)def_b) ? -1 : 1;
+
+  if(path_a != path_b)
+    return ((uintptr_t)path_a < (uintptr_t)path_b) ? -1 : 1;
+
+  return 0;
+}
+
+static sc_state_t sc_state_empty(bool reachable)
+{
+  sc_state_t s;
+  s.entries = NULL;
+  s.count = 0;
+  s.cap = 0;
+  s.this_status = SYM_DEFINED;
+  s.reachable = reachable;
+  s.jumps_away = !reachable;
+  return s;
+}
+
+static void sc_state_free(sc_state_t* s)
+{
+  if(s->entries != NULL)
+  {
+    ponyint_pool_free_size(s->cap * sizeof(sc_entry_t), s->entries);
+    s->entries = NULL;
+  }
+
+  s->count = 0;
+  s->cap = 0;
+}
+
+static sc_state_t sc_state_clone(const sc_state_t* src)
+{
+  sc_state_t dst;
+  dst.count = src->count;
+  dst.cap = src->count;
+  dst.this_status = src->this_status;
+  dst.reachable = src->reachable;
+  dst.jumps_away = src->jumps_away;
+
+  if(src->count > 0)
+  {
+    size_t bytes = src->count * sizeof(sc_entry_t);
+    dst.entries = (sc_entry_t*)ponyint_pool_alloc_size(bytes);
+    memcpy(dst.entries, src->entries, bytes);
+  }
+  else
+  {
+    dst.entries = NULL;
+  }
+
+  return dst;
+}
+
+static void sc_state_reserve(sc_state_t* s, size_t needed)
+{
+  if(needed <= s->cap)
+    return;
+
+  size_t new_cap = (s->cap == 0) ? 8 : s->cap;
+
+  while(new_cap < needed)
+    new_cap *= 2;
+
+  sc_entry_t* next = (sc_entry_t*)ponyint_pool_alloc_size(
+    new_cap * sizeof(sc_entry_t));
+
+  if(s->entries != NULL)
+  {
+    memcpy(next, s->entries, s->count * sizeof(sc_entry_t));
+    ponyint_pool_free_size(s->cap * sizeof(sc_entry_t), s->entries);
+  }
+
+  s->entries = next;
+  s->cap = new_cap;
+}
+
+static bool sc_state_find(const sc_state_t* s, ast_t* def, const char* path,
+  size_t* out_idx)
+{
+  size_t lo = 0;
+  size_t hi = s->count;
+
+  while(lo < hi)
+  {
+    size_t mid = lo + (hi - lo) / 2;
+    int cmp = sc_key_cmp(s->entries[mid].def, s->entries[mid].path, def, path);
+
+    if(cmp < 0)
+      lo = mid + 1;
+    else if(cmp > 0)
+      hi = mid;
+    else
+    {
+      *out_idx = mid;
+      return true;
+    }
+  }
+
+  *out_idx = lo;
+  return false;
+}
+
+static sym_status_t sc_state_get(const sc_state_t* s, ast_t* def,
+  const char* path)
+{
+  size_t idx = 0;
+
+  if(sc_state_find(s, def, path, &idx))
+    return s->entries[idx].status;
+
+  return default_status_for_key(def, path);
+}
+
+static void sc_state_set(sc_state_t* s, ast_t* def, const char* path,
+  sym_status_t status)
+{
+  size_t idx = 0;
+
+  if(sc_state_find(s, def, path, &idx))
+  {
+    s->entries[idx].status = status;
+    return;
+  }
+
+  sc_state_reserve(s, s->count + 1);
+
+  if(idx < s->count)
+  {
+    memmove(&s->entries[idx + 1], &s->entries[idx],
+      (s->count - idx) * sizeof(sc_entry_t));
+  }
+
+  s->entries[idx].def = def;
+  s->entries[idx].path = path;
+  s->entries[idx].status = status;
+  s->count++;
+}
+
+static void sc_state_append_sorted(sc_state_t* s, ast_t* def, const char* path,
+  sym_status_t status)
+{
+  pony_assert((s->count == 0) ||
+    (sc_key_cmp(s->entries[s->count - 1].def, s->entries[s->count - 1].path,
+      def, path) < 0));
+  sc_state_reserve(s, s->count + 1);
+  s->entries[s->count].def = def;
+  s->entries[s->count].path = path;
+  s->entries[s->count].status = status;
+  s->count++;
+}
+
+static void sc_state_reset_subfields(sc_state_t* s, ast_t* def,
+  const char* prefix)
+{
+  size_t prefix_len = (prefix != NULL) ? strlen(prefix) : 0;
+
+  for(size_t i = 0; i < s->count; i++)
+  {
+    if((s->entries[i].def != def) || (s->entries[i].path == NULL))
+      continue;
+
+    if(prefix == NULL)
+    {
+      s->entries[i].status = SYM_DEFINED;
+    }
+    else if((strncmp(s->entries[i].path, prefix, prefix_len) == 0) &&
+      (s->entries[i].path[prefix_len] == '.'))
+    {
+      s->entries[i].status = SYM_DEFINED;
+    }
+  }
+}
+
+static bool sc_state_equal(const sc_state_t* a, const sc_state_t* b)
+{
+  if((a->reachable != b->reachable) || (a->jumps_away != b->jumps_away) ||
+    (a->this_status != b->this_status))
+    return false;
+
+  size_t i = 0;
+  size_t j = 0;
+
+  while((i < a->count) && (j < b->count))
+  {
+    const sc_entry_t* ea = &a->entries[i];
+    const sc_entry_t* eb = &b->entries[j];
+    int cmp = sc_key_cmp(ea->def, ea->path, eb->def, eb->path);
+
+    if(cmp < 0)
+    {
+      if(ea->status != default_status_for_key(ea->def, ea->path))
+        return false;
+      i++;
+    }
+    else if(cmp > 0)
+    {
+      if(eb->status != default_status_for_key(eb->def, eb->path))
+        return false;
+      j++;
+    }
+    else
+    {
+      if(ea->status != eb->status)
+        return false;
+      i++;
+      j++;
+    }
+  }
+
+  for(; i < a->count; i++)
+  {
+    if(a->entries[i].status !=
+      default_status_for_key(a->entries[i].def, a->entries[i].path))
+      return false;
+  }
+
+  for(; j < b->count; j++)
+  {
+    if(b->entries[j].status !=
+      default_status_for_key(b->entries[j].def, b->entries[j].path))
+      return false;
+  }
+
+  return true;
+}
+
+static sc_state_t sc_state_meet(const sc_state_t* a, const sc_state_t* b)
+{
+  bool a_live = a->reachable && !a->jumps_away;
+  bool b_live = b->reachable && !b->jumps_away;
+
+  if(!a_live && !b_live)
+    return sc_state_empty(false);
+
+  if(!a_live)
+    return sc_state_clone(b);
+
+  if(!b_live)
+    return sc_state_clone(a);
+
+  sc_state_t out = sc_state_empty(true);
+  out.this_status = status_meet(a->this_status, b->this_status);
+
+  if((a->count > 0) || (b->count > 0))
+    sc_state_reserve(&out, a->count + b->count);
+
+  size_t i = 0;
+  size_t j = 0;
+
+  while((i < a->count) && (j < b->count))
+  {
+    const sc_entry_t* ea = &a->entries[i];
+    const sc_entry_t* eb = &b->entries[j];
+    int cmp = sc_key_cmp(ea->def, ea->path, eb->def, eb->path);
+
+    if(cmp < 0)
+    {
+      sym_status_t sb = default_status_for_key(ea->def, ea->path);
+      sc_state_append_sorted(&out, ea->def, ea->path,
+        status_meet(ea->status, sb));
+      i++;
+    }
+    else if(cmp > 0)
+    {
+      sym_status_t sa = default_status_for_key(eb->def, eb->path);
+      sc_state_append_sorted(&out, eb->def, eb->path,
+        status_meet(sa, eb->status));
+      j++;
+    }
+    else
+    {
+      sc_state_append_sorted(&out, ea->def, ea->path,
+        status_meet(ea->status, eb->status));
+      i++;
+      j++;
+    }
+  }
+
+  for(; i < a->count; i++)
+  {
+    const sc_entry_t* ea = &a->entries[i];
+    sym_status_t sb = default_status_for_key(ea->def, ea->path);
+    sc_state_append_sorted(&out, ea->def, ea->path,
+      status_meet(ea->status, sb));
+  }
+
+  for(; j < b->count; j++)
+  {
+    const sc_entry_t* eb = &b->entries[j];
+    sym_status_t sa = default_status_for_key(eb->def, eb->path);
+    sc_state_append_sorted(&out, eb->def, eb->path,
+      status_meet(sa, eb->status));
+  }
+
+  return out;
+}
+
+static void sc_accum_merge(sc_state_t* accum, const sc_state_t* snapshot)
+{
+  sc_state_t live = sc_state_clone(snapshot);
+  live.reachable = true;
+  live.jumps_away = false;
+
+  if(!accum->reachable)
+  {
+    sc_state_free(accum);
+    *accum = live;
+    return;
+  }
+
+  sc_state_t merged = sc_state_meet(accum, &live);
+  sc_state_free(&live);
+  sc_state_free(accum);
+  *accum = merged;
+}
+
+static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
+  size_t loop_depth)
+{
+  f->kind = kind;
+  f->ast = ast;
+  f->loop_depth = loop_depth;
+  f->in_body = true;
+  f->return_has_undef = false;
+  f->error_state = sc_state_empty(false);
+  f->else_error_state = sc_state_empty(false);
+  f->return_state = sc_state_empty(false);
+  f->return_site = NULL;
+  f->break_value_state = sc_state_empty(false);
+  f->break_novalue_state = sc_state_empty(false);
+  f->continue_state = sc_state_empty(false);
+}
+
+static void sc_frame_free(sc_frame_t* f)
+{
+  sc_state_free(&f->error_state);
+  sc_state_free(&f->else_error_state);
+  sc_state_free(&f->return_state);
+  sc_state_free(&f->break_value_state);
+  sc_state_free(&f->break_novalue_state);
+  sc_state_free(&f->continue_state);
+}
+
+static size_t sc_push_frame(sc_ctx_t* ctx, sc_frame_kind_t kind, ast_t* ast,
+  size_t loop_depth)
+{
+  if(ctx->frame_count == ctx->frame_cap)
+  {
+    size_t new_cap = (ctx->frame_cap == 0) ? 8 : (ctx->frame_cap * 2);
+    sc_frame_t* next = (sc_frame_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_frame_t));
+
+    if(ctx->frames != NULL)
+    {
+      memcpy(next, ctx->frames, ctx->frame_count * sizeof(sc_frame_t));
+      ponyint_pool_free_size(ctx->frame_cap * sizeof(sc_frame_t), ctx->frames);
+    }
+
+    ctx->frames = next;
+    ctx->frame_cap = new_cap;
+  }
+
+  size_t idx = ctx->frame_count++;
+  sc_frame_init(&ctx->frames[idx], kind, ast, loop_depth);
+  return idx;
+}
+
+static sc_frame_t sc_pop_frame(sc_ctx_t* ctx)
+{
+  pony_assert(ctx->frame_count > 0);
+  return ctx->frames[--ctx->frame_count];
+}
+
+static bool sc_all_fields_defined(sc_ctx_t* ctx, const sc_state_t* state)
+{
+  for(size_t i = 0; i < ctx->field_count; i++)
+  {
+    if(sc_state_get(state, NULL, ctx->field_names[i]) != SYM_DEFINED)
+      return false;
+  }
+
+  return true;
+}
+
+static bool sc_check_constructor_fields(sc_ctx_t* ctx, const sc_state_t* state,
+  ast_t* site)
+{
+  if(!ctx->is_constructor)
+    return true;
+
+  if(ast_id(site) == TK_RETURN)
+  {
+    if(!sc_all_fields_defined(ctx, state))
+    {
+      ast_error(ctx->opt->check.errors, site,
+        "all fields must be defined before constructor returns");
+      return false;
+    }
+
+    return true;
+  }
+
+  bool ok = true;
+
+  for(size_t i = 0; i < ctx->field_count; i++)
+  {
+    sym_status_t st = sc_state_get(state, NULL, ctx->field_names[i]);
+
+    if(st != SYM_DEFINED)
+    {
+      ast_error(ctx->opt->check.errors, ctx->fields[i],
+        "field left undefined in constructor");
+      ast_error_continue(ctx->opt->check.errors, site,
+        "constructor with undefined fields is here");
+      ok = false;
+    }
+  }
+
+  return ok;
+}
+
+static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state)
+{
+  size_t floor = ctx->in_dead_code ? ctx->dead_frame_floor : 0;
+
+  for(size_t i = ctx->frame_count; i > floor; i--)
+  {
+    sc_frame_t* f = &ctx->frames[i - 1];
+
+    if(f->kind == SC_FRAME_TRY)
+    {
+      if(f->in_body)
+        sc_accum_merge(&f->error_state, state);
+      else
+        sc_accum_merge(&f->else_error_state, state);
+      return;
+    }
+
+    if(f->kind == SC_FRAME_DISPOSING)
+    {
+      sc_accum_merge(&f->error_state, state);
+      return;
+    }
+  }
+}
+
+static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state, ast_t* site)
+{
+  size_t floor = ctx->in_dead_code ? ctx->dead_frame_floor : 0;
+
+  for(size_t i = ctx->frame_count; i > floor; i--)
+  {
+    sc_frame_t* f = &ctx->frames[i - 1];
+
+    if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
+    {
+      bool has_undef = ctx->is_constructor &&
+        !sc_all_fields_defined(ctx, state);
+      sc_accum_merge(&f->return_state, state);
+
+      if((f->return_site == NULL) || (has_undef && !f->return_has_undef))
+      {
+        f->return_site = site;
+        f->return_has_undef = has_undef;
+      }
+
+      return true;
+    }
+  }
+
+  if(ctx->in_dead_code)
+    return true;
+
+  return sc_check_constructor_fields(ctx, state, site);
+}
+
+static void sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
+  bool is_continue, bool has_break_value, size_t target_loop_depth)
+{
+  size_t floor = ctx->in_dead_code ? ctx->dead_frame_floor : 0;
+
+  for(size_t i = ctx->frame_count; i > floor; i--)
+  {
+    sc_frame_t* f = &ctx->frames[i - 1];
+
+    if(f->loop_depth == target_loop_depth)
+    {
+      pony_assert((f->kind == SC_FRAME_TRY) ||
+        (f->kind == SC_FRAME_DISPOSING) || (f->kind == SC_FRAME_LOOP));
+
+      if(is_continue)
+        sc_accum_merge(&f->continue_state, state);
+      else if(has_break_value)
+        sc_accum_merge(&f->break_value_state, state);
+      else
+        sc_accum_merge(&f->break_novalue_state, state);
+      return;
+    }
+  }
+}
+
+// Resolve a static field chain (this.f, this.a.b, local.a.b) into (def, path).
+// Returns false when the root is a dynamic expression (e.g. foo().f).
+static bool sc_field_key(pass_opt_t* opt, ast_t* ast, ast_t** out_def,
+  const char** out_path)
+{
+  size_t depth = 0;
+  size_t total = 0;
+  const char* single_seg = NULL;
+  ast_t* cur = ast;
+
+  while((cur != NULL) && ((ast_id(cur) == TK_FVARREF) ||
+    (ast_id(cur) == TK_FLETREF) || (ast_id(cur) == TK_EMBEDREF)))
+  {
+    const char* seg = ast_name(ast_childidx(cur, 1));
+    single_seg = seg;
+    total += strlen(seg) + 1;
+    depth++;
+    cur = unwrap_single_seq_expr(ast_child(cur));
+  }
+
+  if((cur == NULL) || (depth == 0))
+    return false;
+
+  ast_t* root_def = NULL;
+
+  switch(ast_id(cur))
+  {
+    case TK_THIS:
+      root_def = NULL;
+      break;
+
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      root_def = (ast_t*)ast_data(cur);
+
+      if(root_def == NULL)
+        return false;
+      break;
+
+    default:
+      return false;
+  }
+
+  if(depth == 1)
+  {
+    *out_def = root_def;
+    *out_path = single_seg;
+    return true;
+  }
+
+  char* buf = (char*)ponyint_pool_alloc_size(total);
+  size_t pos = total;
+  buf[--pos] = '\0';
+  cur = ast;
+
+  for(size_t i = 0; i < depth; i++)
+  {
+    const char* seg = ast_name(ast_childidx(cur, 1));
+    size_t len = strlen(seg);
+    pos -= len;
+    memcpy(buf + pos, seg, len);
+
+    if(i + 1 < depth)
+      buf[--pos] = '.';
+
+    cur = unwrap_single_seq_expr(ast_child(cur));
+  }
+
+  pony_assert(pos == 0);
+  *out_def = root_def;
+  *out_path = stringtab(opt->strtab, buf);
+  ponyint_pool_free_size(total, buf);
+  return true;
+}
+
+static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state);
+
+// Mirrors pass/refer.c (is_constructed_from) and codegen/gencall.c
+// (receiver_has_no_effects): a direct type, local, or leaf field constructor
+// receiver supplies only a type and codegen skips reading it. For a field
+// receiver (such as `a.f.create()` or `this.f.create()`), walk the base
+// expression (`a` or `this`) and skip only the leaf field read. Does not
+// unwrap TK_SEQ because `(x).create()` evaluates `(x)` at runtime. If these
+// rules diverge, verification can reject valid code or let codegen read an
+// undefined or consumed variable.
+static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
+  sc_state_t* state)
+{
+  if(receiver == NULL)
+    return true;
+
+  switch(ast_id(receiver))
+  {
+    case TK_TYPEREF:
+    case TK_VARREF:
+    case TK_LETREF:
+      return true;
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+      return sc_walk(ctx, ast_child(receiver), state);
+
+    default:
+      return sc_walk(ctx, receiver, state);
+  }
+}
+
+static bool sc_is_noop_cleanup(ast_t* cleanup)
+{
+  if((cleanup == NULL) || (ast_id(cleanup) == TK_NONE))
+    return true;
+
+  ast_t* child = unwrap_single_seq_expr(cleanup);
+
+  if(child == NULL)
+    return true;
+
+  switch(ast_id(child))
+  {
+    case TK_NONE:
+    case TK_TYPEREF:
+    case TK_TRUE:
+    case TK_FALSE:
+    case TK_INT:
+    case TK_FLOAT:
+    case TK_STRING:
+      return true;
+
+    case TK_CALL:
+    {
+      AST_GET_CHILDREN(child, lhs, positional, named, question);
+
+      if((ast_id(lhs) == TK_NEWREF) && (ast_id(question) == TK_NONE) &&
+        (ast_child(positional) == NULL) && (ast_id(named) == TK_NONE) &&
+        (ast_id(ast_child(lhs)) == TK_TYPEREF))
+        return true;
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+enum { SC_CLEANUP_EXITS = 6 };
+
+typedef struct sc_cleanup_cache_t
+{
+  sc_state_t in[SC_CLEANUP_EXITS];
+  sc_state_t out[SC_CLEANUP_EXITS];
+  bool ok[SC_CLEANUP_EXITS];
+  size_t count;
+} sc_cleanup_cache_t;
+
+static void sc_cleanup_cache_free(sc_cleanup_cache_t* cache)
+{
+  for(size_t i = 0; i < cache->count; i++)
+  {
+    sc_state_free(&cache->in[i]);
+    sc_state_free(&cache->out[i]);
+  }
+
+  cache->count = 0;
+}
+
+static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
+  sc_state_t* state, sc_cleanup_cache_t* cache, bool* still_live)
+{
+  *still_live = false;
+
+  if(!state->reachable || state->jumps_away)
+    return true;
+
+  if(sc_is_noop_cleanup(cleanup))
+  {
+    *still_live = true;
+    return true;
+  }
+
+  for(size_t i = 0; i < cache->count; i++)
+  {
+    if(sc_state_equal(&cache->in[i], state))
+    {
+      sc_state_free(state);
+      *state = sc_state_clone(&cache->out[i]);
+      *still_live = !state->jumps_away;
+      return cache->ok[i];
+    }
+  }
+
+  pony_assert(cache->count < SC_CLEANUP_EXITS);
+  size_t slot = cache->count++;
+  cache->in[slot] = sc_state_clone(state);
+  bool ok = sc_walk(ctx, cleanup, state);
+  cache->out[slot] = sc_state_clone(state);
+  cache->ok[slot] = ok;
+  *still_live = !state->jumps_away;
+  return ok;
+}
+
+static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
+  ast_t* cleanup, sc_state_t* normal_exit)
+{
+  bool ok = true;
+  bool live = false;
+  sc_cleanup_cache_t cache;
+  cache.count = 0;
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, normal_exit, &cache, &live))
+    ok = false;
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->else_error_state, &cache,
+    &live))
+    ok = false;
+  else if(live)
+    sc_route_error(ctx, &saved->else_error_state);
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->return_state, &cache, &live))
+    ok = false;
+  else if(live && !sc_route_return(ctx, &saved->return_state,
+    saved->return_site))
+    ok = false;
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->break_value_state, &cache,
+    &live))
+    ok = false;
+  else if(live)
+    sc_route_loop_jump(ctx, &saved->break_value_state, false, true,
+      saved->loop_depth);
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->break_novalue_state, &cache,
+    &live))
+    ok = false;
+  else if(live)
+    sc_route_loop_jump(ctx, &saved->break_novalue_state, false, false,
+      saved->loop_depth);
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->continue_state, &cache,
+    &live))
+    ok = false;
+  else if(live)
+    sc_route_loop_jump(ctx, &saved->continue_state, true, false,
+      saved->loop_depth);
+
+  sc_cleanup_cache_free(&cache);
+  return ok;
+}
+
+static ast_t* sc_unwrap_parent_seq(ast_t* expr, ast_t** out_cur)
+{
+  ast_t* cur = expr;
+  ast_t* parent = ast_parent(cur);
+
+  while((parent != NULL) && (ast_id(parent) == TK_SEQ) &&
+    (ast_childcount(parent) == 1))
+  {
+    cur = parent;
+    parent = ast_parent(cur);
+  }
+
+  *out_cur = cur;
+  return parent;
+}
+
+static bool sc_is_incomplete_this(const sc_ctx_t* ctx, ast_t* ast)
+{
+  for(size_t i = 0; i < ctx->incomplete_this_count; i++)
+  {
+    if(ctx->incomplete_this[i] == ast)
+      return true;
+  }
+
+  return false;
+}
+
+static void sc_record_incomplete_this(sc_ctx_t* ctx, ast_t* ast)
+{
+  if(sc_is_incomplete_this(ctx, ast))
+    return;
+
+  if(ctx->incomplete_this_count == ctx->incomplete_this_cap)
+  {
+    size_t new_cap = (ctx->incomplete_this_cap == 0) ? 4 :
+      ctx->incomplete_this_cap * 2;
+    ast_t** next = (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*));
+
+    if(ctx->incomplete_this_count > 0)
+      memcpy(next, ctx->incomplete_this,
+        ctx->incomplete_this_count * sizeof(ast_t*));
+
+    if(ctx->incomplete_this != NULL)
+      ponyint_pool_free_size(ctx->incomplete_this_cap * sizeof(ast_t*),
+        ctx->incomplete_this);
+
+    ctx->incomplete_this = next;
+    ctx->incomplete_this_cap = new_cap;
+  }
+
+  ctx->incomplete_this[ctx->incomplete_this_count++] = ast;
+}
+
+static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
+  ast_t* tag_this, bool* changed);
+
+static ast_t* sc_union_owned(pass_opt_t* opt, ast_t* acc, ast_t* next)
+{
+  if((next == NULL) || is_typecheck_error(next))
+  {
+    ast_free_unattached(next);
+    return acc;
+  }
+
+  ast_t* u = type_union(opt, acc, next);
+
+  if(u != acc)
+    ast_free_unattached(acc);
+
+  if(u != next)
+    ast_free_unattached(next);
+
+  return u;
+}
+
+static bool sc_eval_branch_with_tag_this(const sc_ctx_t* ctx, ast_t* branch,
+  ast_t* tag_this, ast_t** acc, bool* any_changed)
+{
+  if((branch == NULL) || (ast_id(branch) == TK_NONE) ||
+    ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
+    return true;
+
+  bool b_changed = false;
+  ast_t* bt = sc_eval_expr_type_with_tag_this(ctx, branch, tag_this,
+    &b_changed);
+
+  if(b_changed)
+    *any_changed = true;
+
+  if(bt == NULL)
+    return false;
+
+  *acc = sc_union_owned(ctx->opt, *acc, bt);
+  return true;
+}
+
+static bool sc_eval_loop_breaks_with_tag_this(const sc_ctx_t* ctx, ast_t* node,
+  ast_t* tag_this, ast_t** acc, bool* any_changed)
+{
+  if(node == NULL)
+    return true;
+
+  switch(ast_id(node))
+  {
+    case TK_BREAK:
+    {
+      ast_t* val = ast_child(node);
+
+      if((val != NULL) && (ast_id(val) != TK_NONE))
+      {
+        if(!sc_eval_branch_with_tag_this(ctx, val, tag_this, acc, any_changed))
+          return false;
+
+        return sc_eval_loop_breaks_with_tag_this(ctx, val, tag_this, acc,
+          any_changed);
+      }
+
+      return true;
+    }
+
+    case TK_WHILE:
+    case TK_REPEAT:
+      // Breaks in a nested loop's else clause target the enclosing loop.
+      return sc_eval_loop_breaks_with_tag_this(ctx, ast_childidx(node, 2),
+        tag_this, acc, any_changed);
+
+    case TK_OBJECT:
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+    case TK_FUN:
+    case TK_NEW:
+    case TK_BE:
+      return true;
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(!sc_eval_loop_breaks_with_tag_this(ctx, child, tag_this, acc,
+      any_changed))
+      return false;
+  }
+
+  return true;
+}
+
+// Recompute `expr`'s type with every recorded incomplete `this` replaced by
+// `tag_this`. Sets `*changed` when any subexpression was substituted; when
+// unchanged, returns a copy of `ast_type(expr)` to preserve PASS_EXPR type
+// refinements. Returns NULL if a substituted `recover` fails recovery.
+static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
+  ast_t* tag_this, bool* changed)
+{
+  *changed = false;
+
+  if(expr == NULL)
+    return NULL;
+
+  ast_t* orig = ast_type(expr);
+
+  switch(ast_id(expr))
+  {
+    case TK_THIS:
+      if(sc_is_incomplete_this(ctx, expr))
+      {
+        *changed = true;
+        return ast_dup(tag_this);
+      }
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+
+    case TK_SEQ:
+    {
+      ast_t* last = ast_childlast(expr);
+
+      if(last == NULL)
+        return (orig != NULL) ? ast_dup(orig) : NULL;
+
+      ast_t* lt = sc_eval_expr_type_with_tag_this(ctx, last, tag_this,
+        changed);
+
+      if(*changed)
+        return lt;
+
+      ast_free_unattached(lt);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_TUPLE:
+    {
+      ast_t* out = ast_from(expr, TK_TUPLETYPE);
+      bool any_changed = false;
+
+      for(ast_t* elem = ast_child(expr); elem != NULL;
+        elem = ast_sibling(elem))
+      {
+        bool e_changed = false;
+        ast_t* et = sc_eval_expr_type_with_tag_this(ctx, elem, tag_this,
+          &e_changed);
+
+        if(e_changed)
+          any_changed = true;
+
+        if(et == NULL)
+        {
+          *changed = any_changed;
+          ast_free_unattached(out);
+          return NULL;
+        }
+
+        ast_append(out, et);
+      }
+
+      if(any_changed)
+      {
+        *changed = true;
+        return out;
+      }
+
+      ast_free_unattached(out);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_IF:
+    {
+      ast_t* acc = NULL;
+      bool any_changed = false;
+      bool ok = sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 1),
+        tag_this, &acc, &any_changed) &&
+        sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 2),
+          tag_this, &acc, &any_changed);
+
+      if(!ok)
+      {
+        *changed = any_changed;
+        ast_free_unattached(acc);
+        return NULL;
+      }
+
+      if(any_changed && (acc != NULL))
+      {
+        *changed = true;
+        return acc;
+      }
+
+      ast_free_unattached(acc);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_IFTYPE_SET:
+    {
+      ast_t* acc = NULL;
+      bool any_changed = false;
+      bool ok = sc_eval_branch_with_tag_this(ctx,
+        ast_childidx(ast_child(expr), 2), tag_this, &acc, &any_changed) &&
+        sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 1),
+          tag_this, &acc, &any_changed);
+
+      if(!ok)
+      {
+        *changed = any_changed;
+        ast_free_unattached(acc);
+        return NULL;
+      }
+
+      if(any_changed && (acc != NULL))
+      {
+        *changed = true;
+        return acc;
+      }
+
+      ast_free_unattached(acc);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_MATCH:
+    {
+      AST_GET_CHILDREN(expr, operand, cases, else_clause);
+      (void)operand;
+      ast_t* acc = NULL;
+      bool any_changed = false;
+      bool ok = sc_eval_branch_with_tag_this(ctx, else_clause, tag_this, &acc,
+        &any_changed);
+
+      if(ok && (ast_id(cases) != TK_NONE))
+      {
+        for(ast_t* c = ast_child(cases); ok && (c != NULL); c = ast_sibling(c))
+        {
+          ok = sc_eval_branch_with_tag_this(ctx, ast_childidx(c, 2), tag_this,
+            &acc, &any_changed);
+        }
+      }
+
+      if(!ok)
+      {
+        *changed = any_changed;
+        ast_free_unattached(acc);
+        return NULL;
+      }
+
+      if(any_changed && (acc != NULL))
+      {
+        *changed = true;
+        return acc;
+      }
+
+      ast_free_unattached(acc);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    {
+      ast_t* acc = NULL;
+      bool any_changed = false;
+      bool ok = sc_eval_branch_with_tag_this(ctx, ast_child(expr), tag_this,
+        &acc, &any_changed) &&
+        sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 1), tag_this,
+          &acc, &any_changed);
+
+      if(!ok)
+      {
+        *changed = any_changed;
+        ast_free_unattached(acc);
+        return NULL;
+      }
+
+      if(any_changed && (acc != NULL))
+      {
+        *changed = true;
+        return acc;
+      }
+
+      ast_free_unattached(acc);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_DISPOSING_BLOCK:
+    {
+      ast_t* bt = sc_eval_expr_type_with_tag_this(ctx, ast_child(expr),
+        tag_this, changed);
+
+      if(*changed)
+        return bt;
+
+      ast_free_unattached(bt);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_WHILE:
+    case TK_REPEAT:
+    {
+      ast_t* c0 = ast_child(expr);
+      ast_t* c1 = ast_childidx(expr, 1);
+      ast_t* else_clause = ast_childidx(expr, 2);
+      ast_t* body = (ast_id(expr) == TK_WHILE) ? c1 : c0;
+      bool check_else = (ast_id(expr) != TK_REPEAT) ||
+        repeat_has_else(expr);
+      ast_t* acc = NULL;
+      bool any_changed = false;
+      bool ok = sc_eval_branch_with_tag_this(ctx, body, tag_this, &acc,
+        &any_changed) &&
+        (!check_else || sc_eval_branch_with_tag_this(ctx, else_clause,
+          tag_this, &acc, &any_changed)) &&
+        sc_eval_loop_breaks_with_tag_this(ctx, c0, tag_this, &acc,
+          &any_changed) &&
+        sc_eval_loop_breaks_with_tag_this(ctx, c1, tag_this, &acc,
+          &any_changed);
+
+      if(!ok)
+      {
+        *changed = any_changed;
+        ast_free_unattached(acc);
+        return NULL;
+      }
+
+      if(any_changed && (acc != NULL))
+      {
+        *changed = true;
+        return acc;
+      }
+
+      ast_free_unattached(acc);
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    case TK_RECOVER:
+    {
+      bool inner_changed = false;
+      ast_t* inner = sc_eval_expr_type_with_tag_this(ctx,
+        ast_childidx(expr, 1), tag_this, &inner_changed);
+
+      if(!inner_changed)
+      {
+        ast_free_unattached(inner);
+        return (orig != NULL) ? ast_dup(orig) : NULL;
+      }
+
+      *changed = true;
+
+      if(inner == NULL)
+        return NULL;
+
+      ast_t* r_type = recover_type(inner, ast_id(ast_child(expr)), expr,
+        ctx->opt);
+
+      if(r_type != inner)
+        ast_free_unattached(inner);
+
+      return r_type;
+    }
+
+    case TK_CONSUME:
+    {
+      bool inner_changed = false;
+      ast_t* inner = sc_eval_expr_type_with_tag_this(ctx,
+        ast_childidx(expr, 1), tag_this, &inner_changed);
+
+      if(!inner_changed)
+      {
+        ast_free_unattached(inner);
+        return (orig != NULL) ? ast_dup(orig) : NULL;
+      }
+
+      *changed = true;
+
+      if(inner == NULL)
+        return NULL;
+
+      ast_t* c_type = consume_type(inner, ast_id(ast_child(expr)), false,
+        expr, ctx->opt);
+
+      if(c_type != inner)
+        ast_free_unattached(inner);
+
+      return c_type;
+    }
+
+    case TK_TUPLEELEMREF:
+    {
+      AST_GET_CHILDREN(expr, left, right);
+      size_t idx = (size_t)ast_int(right)->low;
+      ast_t* tuple = unwrap_single_seq_expr(left);
+
+      if((tuple != NULL) && (ast_id(tuple) == TK_TUPLE))
+      {
+        ast_t* elem = ast_childidx(tuple, idx);
+        ast_t* et = sc_eval_expr_type_with_tag_this(ctx, elem, tag_this,
+          changed);
+
+        if(*changed)
+          return et;
+
+        ast_free_unattached(et);
+        return (orig != NULL) ? ast_dup(orig) : NULL;
+      }
+
+      bool inner_changed = false;
+      ast_t* inner = sc_eval_expr_type_with_tag_this(ctx, left, tag_this,
+        &inner_changed);
+
+      if(!inner_changed)
+      {
+        ast_free_unattached(inner);
+        return (orig != NULL) ? ast_dup(orig) : NULL;
+      }
+
+      if(inner == NULL)
+      {
+        *changed = true;
+        return NULL;
+      }
+
+      ast_t* orig_left = ast_type(left);
+      ast_t* elem_type = NULL;
+
+      if((orig_left != NULL) && (ast_id(orig_left) == TK_TUPLETYPE) &&
+        (type_destructure_check(inner, ast_childcount(orig_left)) ==
+          TK_TUPLETYPE))
+        elem_type = type_destructure_elem(ctx->opt, inner, idx);
+
+      ast_free_unattached(inner);
+
+      if((elem_type != NULL) && (orig != NULL) && !is_typecheck_error(orig) &&
+        is_subtype(elem_type, orig, NULL, ctx->opt))
+      {
+        ast_free_unattached(elem_type);
+        return ast_dup(orig);
+      }
+
+      *changed = true;
+      return elem_type;
+    }
+
+    case TK_CALL:
+    {
+      ast_t* lhs = ast_child(expr);
+
+      if((ast_id(lhs) == TK_FUNCHAIN) || (ast_id(lhs) == TK_BECHAIN))
+      {
+        ast_t* recv = ast_child(method_ref_unqualified(lhs));
+        ast_t* rt = sc_eval_expr_type_with_tag_this(ctx, recv, tag_this,
+          changed);
+
+        if(*changed)
+          return rt;
+
+        ast_free_unattached(rt);
+      }
+
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+    }
+
+    default:
+      return (orig != NULL) ? ast_dup(orig) : NULL;
+  }
+}
+
+static ast_t* sc_eval_sink_type(const sc_ctx_t* ctx, ast_t* this_ast,
+  ast_t* expr)
+{
+  ast_t* tag_this = replace_cap_and_ephemeral(ast_type(this_ast), TK_TAG,
+    TK_NONE);
+  bool changed = false;
+  ast_t* result = sc_eval_expr_type_with_tag_this(ctx, expr, tag_this,
+    &changed);
+  ast_free_unattached(tag_this);
+  return result;
+}
+
+static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
+  ast_t* expr, bool is_direct_this);
+
+static bool sc_incomplete_this_result_ok(const sc_ctx_t* ctx, ast_t* this_ast,
+  ast_t* expr)
+{
+  if(!is_result_needed(expr, ctx->opt))
+    return true;
+
+  return sc_incomplete_this_expr_ok(ctx, this_ast, expr, false);
+}
+
+static bool sc_incomplete_this_chain_ok(const sc_ctx_t* ctx, ast_t* this_ast,
+  ast_t* ref, token_id chain_tk, bool* handled)
+{
+  *handled = false;
+
+  while((ast_parent(ref) != NULL) && (ast_id(ast_parent(ref)) == chain_tk))
+    ref = ast_parent(ref);
+
+  ast_t* call = ast_parent(ref);
+
+  if((call != NULL) && (ast_id(call) == TK_CALL) && (ast_child(call) == ref))
+  {
+    *handled = true;
+    return sc_incomplete_this_result_ok(ctx, this_ast, call);
+  }
+
+  return false;
+}
+
+static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
+  ast_t* expr, bool is_direct_this)
+{
+  ast_t* cur = NULL;
+  ast_t* parent = sc_unwrap_parent_seq(expr, &cur);
+
+  if(parent == NULL)
+    return true;
+
+  switch(ast_id(parent))
+  {
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+      if(is_direct_this && (ast_child(parent) == cur))
+        return true;
+      break;
+
+    case TK_NEWREF:
+    case TK_NEWBEREF:
+    case TK_BEREF:
+      if(ast_child(parent) == cur)
+        return true;
+      break;
+
+    case TK_BECHAIN:
+      if(ast_child(parent) == cur)
+      {
+        bool handled = false;
+        bool ok = sc_incomplete_this_chain_ok(ctx, this_ast, parent,
+          TK_BECHAIN, &handled);
+
+        if(handled)
+          return ok;
+      }
+      break;
+
+    case TK_FUNREF:
+    case TK_FUNCHAIN:
+      if(ast_child(parent) == cur)
+      {
+        ast_t* ftype = ast_type(parent);
+
+        if((ftype != NULL) && (ast_id(ftype) == TK_FUNTYPE))
+        {
+          token_id cap = ast_id(ast_child(ftype));
+
+          if((cap == TK_TAG) || (cap == TK_AT))
+          {
+            if(ast_id(parent) == TK_FUNREF)
+              return true;
+
+            bool handled = false;
+            bool ok = sc_incomplete_this_chain_ok(ctx, this_ast, parent,
+              TK_FUNCHAIN, &handled);
+
+            if(handled)
+              return ok;
+
+            break;
+          }
+        }
+
+        ast_error(ctx->opt->check.errors, parent,
+          "receiver type is not a subtype of target type");
+        ast_error_continue(ctx->opt->check.errors, this_ast,
+          "this might be possible if all fields were already defined");
+        return false;
+      }
+      break;
+
+    case TK_IS:
+    case TK_ISNT:
+    case TK_DIGESTOF:
+      return true;
+
+    case TK_RETURN:
+      if(is_direct_this)
+        return true;
+      break;
+
+    case TK_SEQ:
+      if(!is_result_needed(cur, ctx->opt))
+        return true;
+
+      if(ast_sibling(cur) == NULL)
+        return sc_incomplete_this_expr_ok(ctx, this_ast, parent, false);
+      break;
+
+    case TK_IF:
+    {
+      AST_GET_CHILDREN(parent, cond, then_clause, else_clause);
+      (void)cond;
+
+      if((cur == then_clause) || (cur == else_clause))
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      break;
+    }
+
+    case TK_IFTYPE:
+    {
+      AST_GET_CHILDREN(parent, sub, super, then_clause);
+      (void)sub;
+      (void)super;
+      ast_t* set = ast_parent(parent);
+
+      if((cur == then_clause) && (set != NULL) &&
+        (ast_id(set) == TK_IFTYPE_SET))
+        return sc_incomplete_this_result_ok(ctx, this_ast, set);
+      break;
+    }
+
+    case TK_IFTYPE_SET:
+    {
+      AST_GET_CHILDREN(parent, left_clause, else_clause);
+      (void)left_clause;
+
+      if(cur == else_clause)
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      break;
+    }
+
+    case TK_CASE:
+    {
+      AST_GET_CHILDREN(parent, pattern, guard, body);
+      (void)pattern;
+      (void)guard;
+      ast_t* cases = ast_parent(parent);
+      ast_t* match = (cases != NULL) ? ast_parent(cases) : NULL;
+
+      if((cur == body) && (match != NULL) && (ast_id(match) == TK_MATCH))
+        return sc_incomplete_this_result_ok(ctx, this_ast, match);
+      break;
+    }
+
+    case TK_MATCH:
+    {
+      AST_GET_CHILDREN(parent, operand, cases, else_clause);
+      (void)operand;
+      (void)cases;
+
+      if(cur == else_clause)
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      break;
+    }
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    {
+      AST_GET_CHILDREN(parent, body, else_clause, then_clause);
+
+      if(cur == then_clause)
+        return true;
+
+      if((cur == body) || (cur == else_clause))
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      break;
+    }
+
+    case TK_DISPOSING_BLOCK:
+    {
+      AST_GET_CHILDREN(parent, body, dispose);
+
+      if(cur == dispose)
+        return true;
+
+      if(cur == body)
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      break;
+    }
+
+    case TK_WHILE:
+    {
+      AST_GET_CHILDREN(parent, cond, body, else_clause);
+      (void)cond;
+
+      if((cur == body) || (cur == else_clause))
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      break;
+    }
+
+    case TK_REPEAT:
+    {
+      AST_GET_CHILDREN(parent, body, cond, else_clause);
+      (void)cond;
+
+      if((cur == body) || (cur == else_clause))
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      break;
+    }
+
+    case TK_BREAK:
+    {
+      ast_t* child = parent;
+      ast_t* loop = ast_parent(child);
+
+      while(loop != NULL)
+      {
+        if(((ast_id(loop) == TK_WHILE) || (ast_id(loop) == TK_REPEAT)) &&
+          (child != ast_childidx(loop, 2)))
+          break;
+
+        child = loop;
+        loop = ast_parent(loop);
+      }
+
+      if(loop != NULL)
+        return sc_incomplete_this_result_ok(ctx, this_ast, loop);
+      break;
+    }
+
+    case TK_RECOVER:
+      if(cur == ast_childidx(parent, 1))
+      {
+        ast_t* r_type = sc_eval_sink_type(ctx, this_ast, parent);
+
+        if(r_type == NULL)
+          break;
+
+        ast_free_unattached(r_type);
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      }
+      break;
+
+    case TK_CONSUME:
+      if(cur == ast_childidx(parent, 1))
+      {
+        ast_t* c_type = sc_eval_sink_type(ctx, this_ast, parent);
+
+        if(c_type == NULL)
+          break;
+
+        ast_free_unattached(c_type);
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      }
+      break;
+
+    case TK_TUPLEELEMREF:
+      if(cur == ast_child(parent))
+      {
+        ast_t* tag_this = replace_cap_and_ephemeral(ast_type(this_ast), TK_TAG,
+          TK_NONE);
+        bool changed = false;
+        ast_t* et = sc_eval_expr_type_with_tag_this(ctx, parent, tag_this,
+          &changed);
+        ast_free_unattached(tag_this);
+        ast_free_unattached(et);
+
+        if(!changed)
+          return true;
+
+        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+      }
+      break;
+
+    case TK_TUPLE:
+      return sc_incomplete_this_result_ok(ctx, this_ast, parent);
+
+    case TK_ASSIGN:
+    {
+      AST_GET_CHILDREN(parent, left, right);
+
+      if(right == cur)
+      {
+        ast_t* lhs = unwrap_single_seq_expr(left);
+
+        if((lhs != NULL) && ((ast_id(lhs) == TK_DONTCARE) ||
+          (ast_id(lhs) == TK_DONTCAREREF)))
+          return true;
+
+        ast_t* target = ast_type(left);
+        ast_t* rtype = sc_eval_sink_type(ctx, this_ast, right);
+        bool ok = (rtype != NULL) && (target != NULL) &&
+          !is_typecheck_error(target) &&
+          is_subtype(rtype, target, NULL, ctx->opt);
+        ast_free_unattached(rtype);
+
+        if(ok)
+          return true;
+      }
+      break;
+    }
+
+    case TK_POSITIONALARGS:
+    {
+      ast_t* call = ast_parent(parent);
+
+      if((call != NULL) && (ast_id(call) == TK_CALL))
+      {
+        ast_t* ftype = ast_type(ast_child(call));
+
+        if((ftype != NULL) && (ast_id(ftype) == TK_FUNTYPE))
+        {
+          size_t idx = 0;
+
+          for(ast_t* a = ast_child(parent); (a != NULL) && (a != cur);
+            a = ast_sibling(a))
+            idx++;
+
+          ast_t* param = ast_childidx(ast_childidx(ftype, 2), idx);
+          ast_t* target = (param != NULL) ? ast_childidx(param, 1) : NULL;
+          ast_t* atype = sc_eval_sink_type(ctx, this_ast, cur);
+          bool ok = (atype != NULL) && (target != NULL) &&
+            !is_typecheck_error(target) &&
+            is_subtype(atype, target, NULL, ctx->opt);
+          ast_free_unattached(atype);
+
+          if(ok)
+            return true;
+        }
+      }
+      break;
+    }
+
+    default:
+      break;
+  }
+
+  ast_error(ctx->opt->check.errors, this_ast,
+    "can't use 'this' before all fields are defined");
+  return false;
+}
+
+static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
+  const sc_state_t* state)
+{
+  if(state->this_status == SYM_CONSUMED)
+  {
+    ast_error(ctx->opt->check.errors, ast,
+      "can't use a consumed 'this' in an expression");
+    return false;
+  }
+
+  if(!ctx->is_constructor || sc_all_fields_defined(ctx, state))
+    return true;
+
+  ast_t* this_type = ast_type(ast);
+
+  // PASS_REFER already marks `this` incomplete (tag) when it finds undefined
+  // fields, and `recover` already types outer `this` as tag; only check uses
+  // that PASS_REFER treated as complete because of a short-circuit RHS field
+  // assignment.
+  if((this_type != NULL) &&
+    (ast_checkflag(this_type, AST_FLAG_INCOMPLETE) ||
+      (!is_typecheck_error(this_type) && (type_cap(this_type) == TK_TAG))))
+    return true;
+
+  if((this_type == NULL) || is_typecheck_error(this_type))
+    return true;
+
+  sc_record_incomplete_this(ctx, ast);
+  return true;
+}
+
+static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast, sym_status_t st)
+{
+  if(st == SYM_UNDEFINED)
+  {
+    ast_error(ctx->opt->check.errors, ast,
+      "can't use an undefined variable in an expression");
+    return false;
+  }
+
+  if(st == SYM_CONSUMED)
+  {
+    ast_error(ctx->opt->check.errors, ast,
+      "can't use a consumed local or field in an expression");
+    return false;
+  }
+
+  return true;
+}
+
+static void sc_preregister_assign_decls(ast_t* node, sc_state_t* state)
+{
+  if(node == NULL)
+    return;
+
+  switch(ast_id(node))
+  {
+    case TK_VAR:
+    case TK_LET:
+      sc_state_set(state, node, NULL, SYM_UNDEFINED);
+      return;
+
+    case TK_SEQ:
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+        sc_preregister_assign_decls(child, state);
+      return;
+
+    default:
+      return;
+  }
+}
+
+static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
+  sc_state_t* state)
+{
+  if(node == NULL)
+    return true;
+
+  switch(ast_id(node))
+  {
+    case TK_DONTCARE:
+    case TK_DONTCAREREF:
+      return true;
+
+    case TK_SEQ:
+      if(ast_childcount(node) == 1)
+        return sc_walk_assign_lhs(ctx, ast_child(node), need_value, state);
+      return sc_walk(ctx, node, state);
+
+    case TK_TUPLE:
+    {
+      bool ok = true;
+
+      for(ast_t* child = ast_child(node); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!sc_walk_assign_lhs(ctx, child, need_value, state))
+          ok = false;
+
+        if(state->jumps_away)
+          break;
+      }
+
+      return ok;
+    }
+
+    case TK_VAR:
+    case TK_LET:
+      sc_state_set(state, node, NULL, SYM_DEFINED);
+      return true;
+
+    case TK_VARREF:
+    {
+      ast_t* def = (ast_t*)ast_data(node);
+
+      if(def == NULL)
+        return true;
+
+      bool ok = true;
+
+      if(need_value)
+        ok = sc_check_status_read(ctx, node, sc_state_get(state, def, NULL));
+
+      sc_state_set(state, def, NULL, SYM_DEFINED);
+      sc_state_reset_subfields(state, def, NULL);
+      return ok;
+    }
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      ast_t* recv = ast_child(node);
+      bool ok = sc_walk(ctx, recv, state);
+
+      if(state->jumps_away)
+        return ok;
+
+      ast_t* root_def = NULL;
+      const char* path = NULL;
+
+      if(sc_field_key(ctx->opt, node, &root_def, &path))
+      {
+        if(need_value)
+        {
+          if(!sc_check_status_read(ctx, node,
+            sc_state_get(state, root_def, path)))
+            ok = false;
+        }
+
+        sc_state_set(state, root_def, path, SYM_DEFINED);
+        sc_state_reset_subfields(state, root_def, path);
+      }
+
+      return ok;
+    }
+
+    default:
+      return sc_walk(ctx, node, state);
+  }
+}
+
+static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
+{
+  if(pattern == NULL)
+    return true;
+
+  switch(ast_id(pattern))
+  {
+    case TK_NONE:
+    case TK_MATCH_DONTCARE:
+    case TK_DONTCAREREF:
+      return true;
+
+    case TK_MATCH_CAPTURE:
+      sc_state_set(state, pattern, NULL, SYM_DEFINED);
+      return true;
+
+    case TK_TUPLE:
+    {
+      bool ok = true;
+
+      for(ast_t* child = ast_child(pattern); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!sc_walk_pattern(ctx, child, state))
+          ok = false;
+
+        if(state->jumps_away)
+          break;
+      }
+
+      return ok;
+    }
+
+    case TK_SEQ:
+    {
+      if(ast_childcount(pattern) == 1)
+      {
+        ast_t* inner = ast_child(pattern);
+
+        switch(ast_id(inner))
+        {
+          case TK_MATCH_CAPTURE:
+          case TK_MATCH_DONTCARE:
+          case TK_DONTCAREREF:
+          case TK_TUPLE:
+          case TK_SEQ:
+            return sc_walk_pattern(ctx, inner, state);
+
+          default:
+            break;
+        }
+      }
+
+      return sc_walk(ctx, pattern, state);
+    }
+
+    default:
+      return sc_walk(ctx, pattern, state);
+  }
+}
+
+static const char* sc_entry_display_name(ast_t* def, const char* path)
+{
+  if((def != NULL) && (path == NULL))
+  {
+    ast_t* id = ast_child(def);
+
+    if((id != NULL) && (ast_id(id) == TK_ID))
+      return ast_nice_name(id);
+  }
+
+  if(path != NULL)
+    return path;
+
+  return "variable";
+}
+
+// Report outer variables that became SYM_CONSUMED inside scope_ast (not
+// already consumed in pre_loop).
+static bool sc_check_loop_consumes(sc_ctx_t* ctx, ast_t* error_site,
+  ast_t* scope_ast, const sc_state_t* pre_loop, const sc_state_t* exit_state)
+{
+  if(!exit_state->reachable || exit_state->jumps_away)
+    return true;
+
+  bool ok = true;
+
+  if((exit_state->this_status == SYM_CONSUMED) &&
+    (pre_loop->this_status != SYM_CONSUMED))
+  {
+    ast_error(ctx->opt->check.errors, error_site,
+      "identifier 'this' is consumed when the loop exits");
+    ok = false;
+  }
+
+  for(size_t i = 0; i < exit_state->count; i++)
+  {
+    const sc_entry_t* e = &exit_state->entries[i];
+
+    if(e->status != SYM_CONSUMED)
+      continue;
+
+    if((e->def != NULL) && ast_is_within(e->def, scope_ast))
+      continue;
+
+    if(sc_state_get(pre_loop, e->def, e->path) == SYM_CONSUMED)
+      continue;
+
+    ast_error(ctx->opt->check.errors, error_site,
+      "identifier '%s' is consumed when the loop exits",
+      sc_entry_display_name(e->def, e->path));
+    ok = false;
+  }
+
+  return ok;
+}
+
+static bool sc_outer_state_degraded(ast_t* scope_ast, const sc_state_t* base,
+  const sc_state_t* next)
+{
+  if(!next->reachable || next->jumps_away)
+    return false;
+
+  if(status_meet(base->this_status, next->this_status) != base->this_status)
+    return true;
+
+  for(size_t i = 0; i < next->count; i++)
+  {
+    const sc_entry_t* e = &next->entries[i];
+
+    if((e->def != NULL) && ast_is_within(e->def, scope_ast))
+      continue;
+
+    sym_status_t sb = sc_state_get(base, e->def, e->path);
+
+    if(status_meet(sb, e->status) != sb)
+      return true;
+  }
+
+  return false;
+}
+
+static void sc_reset_loop_locals(ast_t* scope_ast, sc_state_t* state)
+{
+  for(size_t i = 0; i < state->count; i++)
+  {
+    if((state->entries[i].def != NULL) &&
+      ast_is_within(state->entries[i].def, scope_ast))
+    {
+      state->entries[i].status = default_status_for_key(
+        state->entries[i].def, state->entries[i].path);
+    }
+  }
+}
+
+static bool sc_walk_positional_args(sc_ctx_t* ctx, ast_t* positional,
+  sc_state_t* state)
+{
+  bool ok = true;
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if(ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION, ctx->opt->strtab))
+      continue;
+
+    if(!sc_walk(ctx, arg, state))
+      ok = false;
+
+    if(state->jumps_away)
+      break;
+  }
+
+  return ok;
+}
+
+static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  AST_GET_CHILDREN(ast, lhs, positional, named, question);
+  bool is_short_circuit = ast_has_annotation(ast, SHORT_CIRCUIT_ANNOTATION,
+    ctx->opt->strtab);
+  bool is_infix = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
+    ctx->opt->strtab);
+
+  ast_t* unqualified = method_ref_unqualified(lhs);
+  ast_t* receiver = NULL;
+  bool is_ctor_call = false;
+
+  switch(ast_id(unqualified))
+  {
+    case TK_NEWREF:
+    case TK_NEWBEREF:
+      is_ctor_call = true;
+      receiver = ast_child(unqualified);
+      break;
+
+    case TK_FUNREF:
+    case TK_BEREF:
+    case TK_FUNCHAIN:
+    case TK_BECHAIN:
+      receiver = ast_child(unqualified);
+      break;
+
+    default:
+      receiver = lhs;
+      break;
+  }
+
+  bool ok = true;
+
+  // Call evaluation order must match pass/refer.c (refer_pre_call) and
+  // codegen/gencall.c (gen_call_maybe_narrow and special_case_operator):
+  // infix binary operators evaluate the receiver before the right operand;
+  // all other calls evaluate arguments in written order before the receiver.
+  // If these disagree, codegen can read a variable before it is assigned or
+  // after it is consumed.
+  if(is_short_circuit)
+  {
+    pony_assert(ast_id(named) == TK_NONE);
+
+    if(!sc_walk(ctx, receiver, state))
+      ok = false;
+
+    if(!state->jumps_away)
+    {
+      sc_state_t pre_rhs = sc_state_clone(state);
+      ast_t* right = ast_child(positional);
+
+      if((right != NULL) && !sc_walk(ctx, right, state))
+        ok = false;
+
+      sc_state_t merged = sc_state_meet(&pre_rhs, state);
+      sc_state_free(&pre_rhs);
+      sc_state_free(state);
+      *state = merged;
+    }
+
+    if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
+      sc_route_error(ctx, state);
+
+    return ok;
+  }
+
+  if(is_infix)
+  {
+    pony_assert(ast_id(named) == TK_NONE);
+
+    if(is_ctor_call)
+    {
+      if(!sc_walk_ctor_receiver(ctx, receiver, state))
+        ok = false;
+    }
+    else if(!sc_walk(ctx, receiver, state))
+    {
+      ok = false;
+    }
+
+    if(!state->jumps_away && !sc_walk_positional_args(ctx, positional, state))
+      ok = false;
+  }
+  else
+  {
+    if(ast_id(named) == TK_ARGORDER)
+    {
+      size_t count = ast_childcount(positional);
+      ast_t** arg_nodes = NULL;
+
+      if(count > 0)
+      {
+        arg_nodes = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+        size_t idx = 0;
+
+        for(ast_t* arg = ast_child(positional); arg != NULL;
+          arg = ast_sibling(arg), idx++)
+          arg_nodes[idx] = arg;
+      }
+
+      for(ast_t* ord = ast_child(named); ord != NULL; ord = ast_sibling(ord))
+      {
+        size_t idx = (size_t)ast_int(ord)->low;
+        pony_assert(idx < count);
+
+        if(!sc_walk(ctx, arg_nodes[idx], state))
+          ok = false;
+
+        if(state->jumps_away)
+          break;
+      }
+
+      if(arg_nodes != NULL)
+        ponyint_pool_free_size(count * sizeof(ast_t*), arg_nodes);
+    }
+    else
+    {
+      if(!sc_walk_positional_args(ctx, positional, state))
+        ok = false;
+    }
+
+    if(!state->jumps_away)
+    {
+      if(is_ctor_call)
+      {
+        if(!sc_walk_ctor_receiver(ctx, receiver, state))
+          ok = false;
+      }
+      else if(!sc_walk(ctx, receiver, state))
+      {
+        ok = false;
+      }
+    }
+  }
+
+  if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
+    sc_route_error(ctx, state);
+
+  return ok;
+}
+
+static bool sc_walk_branch_pair(sc_ctx_t* ctx, ast_t* then_clause,
+  ast_t* else_clause, sc_state_t* state)
+{
+  bool ok = true;
+  sc_state_t then_state = sc_state_clone(state);
+  sc_state_t else_state = sc_state_clone(state);
+
+  if(!sc_walk(ctx, then_clause, &then_state))
+    ok = false;
+
+  if((ast_id(else_clause) != TK_NONE) &&
+    !sc_walk(ctx, else_clause, &else_state))
+    ok = false;
+
+  sc_state_t merged = sc_state_meet(&then_state, &else_state);
+  sc_state_free(&then_state);
+  sc_state_free(&else_state);
+  sc_state_free(state);
+  *state = merged;
+  return ok;
+}
+
+static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  AST_GET_CHILDREN(ast, operand, cases, else_clause);
+  bool ok = sc_walk(ctx, operand, state);
+
+  if(state->jumps_away)
+    return ok;
+
+  sc_state_t fallthrough = sc_state_clone(state);
+  sc_state_t acc = sc_state_empty(false);
+
+  if(ast_id(cases) != TK_NONE)
+  {
+    for(ast_t* the_case = ast_child(cases); the_case != NULL;
+      the_case = ast_sibling(the_case))
+    {
+      AST_GET_CHILDREN(the_case, pattern, guard, body);
+      sc_state_t cs = sc_state_clone(&fallthrough);
+
+      if(!sc_walk_pattern(ctx, pattern, &cs))
+        ok = false;
+
+      if(!cs.jumps_away && (ast_id(guard) != TK_NONE))
+      {
+        if(!sc_walk(ctx, guard, &cs))
+          ok = false;
+      }
+
+      // A failing pattern or guard falls through to later cases and
+      // else_clause; meet propagates consumes without retaining definitions
+      // from skipped subexpressions.
+      sc_state_t next_ft = sc_state_meet(&fallthrough, &cs);
+      sc_state_free(&fallthrough);
+      fallthrough = next_ft;
+
+      if(!cs.jumps_away && (ast_id(body) != TK_NONE))
+      {
+        if(!sc_walk(ctx, body, &cs))
+          ok = false;
+      }
+
+      if(!cs.jumps_away)
+        sc_accum_merge(&acc, &cs);
+
+      sc_state_free(&cs);
+    }
+  }
+
+  if(ast_id(else_clause) != TK_NONE)
+  {
+    sc_state_t es = sc_state_clone(&fallthrough);
+
+    if(!sc_walk(ctx, else_clause, &es))
+      ok = false;
+
+    if(!es.jumps_away)
+      sc_accum_merge(&acc, &es);
+
+    sc_state_free(&es);
+  }
+
+  sc_state_free(&fallthrough);
+  sc_state_free(state);
+  *state = acc;
+  return ok;
+}
+
+static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  AST_GET_CHILDREN(ast, body, else_clause, then_clause);
+  pony_assert(ast_id(else_clause) != TK_NONE);
+  bool ok = true;
+
+  size_t frame_idx = sc_push_frame(ctx, SC_FRAME_TRY, ast, ctx->loop_depth);
+
+  sc_state_t body_exit = sc_state_clone(state);
+
+  if(!sc_walk(ctx, body, &body_exit))
+    ok = false;
+
+  // Route errors raised in else_clause to else_error_state rather than
+  // re-entering else_clause.
+  ctx->frames[frame_idx].in_body = false;
+  sc_state_t err_entry = sc_state_clone(&ctx->frames[frame_idx].error_state);
+  sc_state_t else_exit = sc_state_empty(false);
+
+  if(err_entry.reachable)
+  {
+    else_exit = sc_state_clone(&err_entry);
+
+    if(!sc_walk(ctx, else_clause, &else_exit))
+      ok = false;
+  }
+
+  sc_state_free(&err_entry);
+
+  sc_state_t normal_exit = sc_state_meet(&body_exit, &else_exit);
+  sc_state_free(&body_exit);
+  sc_state_free(&else_exit);
+
+  // Pop the cleanup frame before running then_clause so errors and jumps
+  // inside then_clause route directly to enclosing frames.
+  sc_frame_t saved = sc_pop_frame(ctx);
+  pony_assert(saved.kind == SC_FRAME_TRY);
+
+  if(!sc_finish_cleanup_frame(ctx, &saved, then_clause, &normal_exit))
+    ok = false;
+
+  sc_frame_free(&saved);
+  sc_state_free(state);
+  *state = normal_exit;
+  return ok;
+}
+
+static bool sc_walk_disposing(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  AST_GET_CHILDREN(ast, body, dispose);
+  bool ok = true;
+
+  sc_push_frame(ctx, SC_FRAME_DISPOSING, ast, ctx->loop_depth);
+
+  sc_state_t normal_exit = sc_state_clone(state);
+
+  if(!sc_walk(ctx, body, &normal_exit))
+    ok = false;
+
+  // Pop the cleanup frame before running dispose so errors and jumps inside
+  // dispose route directly to enclosing frames.
+  sc_frame_t saved = sc_pop_frame(ctx);
+  pony_assert(saved.kind == SC_FRAME_DISPOSING);
+
+  // Copy error_state into else_error_state so sc_finish_cleanup_frame runs
+  // dispose on it and forwards it outward.
+  if(saved.error_state.reachable)
+    sc_accum_merge(&saved.else_error_state, &saved.error_state);
+
+  if(!sc_finish_cleanup_frame(ctx, &saved, dispose, &normal_exit))
+    ok = false;
+
+  sc_frame_free(&saved);
+  sc_state_free(state);
+  *state = normal_exit;
+  return ok;
+}
+
+static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
+  ast_t* cond, ast_t* body_scope, size_t frame_idx, const sc_state_t* pre_loop,
+  const sc_state_t* body_entry, const sc_state_t* body_exit,
+  sc_state_t* out_body_then_cond, sc_state_t* out_continue_then_cond, bool* ok)
+{
+  sc_state_t e1 = sc_state_meet(body_exit,
+    &ctx->frames[frame_idx].continue_state);
+  sc_state_t e2 = sc_state_meet(&e1,
+    &ctx->frames[frame_idx].break_value_state);
+  sc_state_t body_exits = sc_state_meet(&e2,
+    &ctx->frames[frame_idx].break_novalue_state);
+  sc_state_free(&e1);
+  sc_state_free(&e2);
+
+  if(!sc_check_loop_consumes(ctx, loop_ast, body_scope, body_entry,
+    &body_exits))
+    *ok = false;
+
+  sc_state_free(&body_exits);
+
+  // Normal exit from body runs cond (skips else_clause on loop exit).
+  sc_state_t body_then_cond = sc_state_empty(false);
+
+  if(*ok && body_exit->reachable && !body_exit->jumps_away)
+  {
+    body_then_cond = sc_state_clone(body_exit);
+
+    if(!sc_walk(ctx, cond, &body_then_cond))
+      *ok = false;
+  }
+
+  // continue path runs cond (enters else_clause on loop exit).
+  sc_state_t continue_then_cond = sc_state_empty(false);
+
+  if(*ok && ctx->frames[frame_idx].continue_state.reachable)
+  {
+    continue_then_cond = sc_state_clone(
+      &ctx->frames[frame_idx].continue_state);
+
+    if(!sc_walk(ctx, cond, &continue_then_cond))
+      *ok = false;
+  }
+
+  sc_state_t b1 = sc_state_meet(&body_then_cond, &continue_then_cond);
+  sc_state_t b2 = sc_state_meet(&b1, &ctx->frames[frame_idx].break_value_state);
+  sc_state_t post_cond_exits = sc_state_meet(&b2,
+    &ctx->frames[frame_idx].break_novalue_state);
+  sc_state_free(&b2);
+
+  if(*ok && !sc_check_loop_consumes(ctx, loop_ast, loop_ast, pre_loop,
+    &post_cond_exits))
+    *ok = false;
+
+  sc_state_free(&post_cond_exits);
+
+  if(*ok && sc_outer_state_degraded(body_scope, body_entry, &b1))
+  {
+    sc_state_t pass2 = sc_state_meet(body_entry, &b1);
+    sc_reset_loop_locals(body_scope, &pass2);
+
+    if(!sc_walk(ctx, body, &pass2))
+      *ok = false;
+
+    if(!pass2.jumps_away)
+    {
+      sc_state_t p2_cond = sc_state_clone(&pass2);
+
+      if(!sc_walk(ctx, cond, &p2_cond))
+        *ok = false;
+
+      if(!p2_cond.jumps_away)
+        sc_accum_merge(&body_then_cond, &p2_cond);
+
+      sc_state_free(&p2_cond);
+    }
+
+    sc_state_free(&pass2);
+  }
+
+  sc_state_free(&b1);
+  *out_body_then_cond = body_then_cond;
+  *out_continue_then_cond = continue_then_cond;
+}
+
+static bool sc_walk_dead_else(sc_ctx_t* ctx, ast_t* else_clause,
+  const sc_state_t* seed)
+{
+  sc_state_t dead_else = sc_state_clone(seed);
+  dead_else.reachable = true;
+  dead_else.jumps_away = false;
+
+  bool prev_dead = ctx->in_dead_code;
+  size_t prev_floor = ctx->dead_frame_floor;
+  ctx->in_dead_code = true;
+  ctx->dead_frame_floor = ctx->frame_count;
+
+  bool ok = sc_walk(ctx, else_clause, &dead_else);
+
+  ctx->in_dead_code = prev_dead;
+  ctx->dead_frame_floor = prev_floor;
+  sc_state_free(&dead_else);
+  return ok;
+}
+
+static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  AST_GET_CHILDREN(ast, cond, body, else_clause);
+  bool ok = true;
+
+  sc_state_t pre_loop = sc_state_clone(state);
+  ctx->loop_depth++;
+  size_t frame_idx = sc_push_frame(ctx, SC_FRAME_LOOP, ast, ctx->loop_depth);
+
+  sc_state_t after_cond = sc_state_clone(&pre_loop);
+
+  if(!sc_walk(ctx, cond, &after_cond))
+    ok = false;
+
+  if(!sc_check_loop_consumes(ctx, ast, ast, &pre_loop, &after_cond))
+    ok = false;
+
+  sc_state_t body_exit = sc_state_clone(&after_cond);
+
+  if(!body_exit.jumps_away && !sc_walk(ctx, body, &body_exit))
+    ok = false;
+
+  sc_state_t body_then_cond;
+  sc_state_t continue_then_cond;
+  sc_walk_loop_backedge(ctx, ast, body, cond, ast, frame_idx, &pre_loop,
+    &after_cond, &body_exit, &body_then_cond, &continue_then_cond, &ok);
+
+  // Pop the loop frame before walking else_clause so break/continue inside
+  // else_clause targets an enclosing loop.
+  sc_frame_t saved = sc_pop_frame(ctx);
+  pony_assert(saved.kind == SC_FRAME_LOOP);
+  ctx->loop_depth--;
+
+  // else_clause runs on initial cond==false, continue->cond==false, or
+  // valueless break (not body->cond==false or value break).
+  sc_state_t else_entry = sc_state_meet(&after_cond, &continue_then_cond);
+  sc_state_t else_entry2 = sc_state_meet(&else_entry,
+    &saved.break_novalue_state);
+  sc_state_free(&else_entry);
+
+  sc_state_t else_exit = sc_state_empty(false);
+
+  if(else_entry2.reachable && !else_entry2.jumps_away)
+  {
+    else_exit = sc_state_clone(&else_entry2);
+
+    if((ast_id(else_clause) != TK_NONE) &&
+      !sc_walk(ctx, else_clause, &else_exit))
+      ok = false;
+  }
+  else if(ast_id(else_clause) != TK_NONE)
+  {
+    const sc_state_t* seed = after_cond.reachable ? &after_cond : &pre_loop;
+
+    if(!sc_walk_dead_else(ctx, else_clause, seed))
+      ok = false;
+  }
+
+  sc_state_t exit1 = sc_state_meet(&body_then_cond, &else_exit);
+  sc_state_t final_exit = sc_state_meet(&exit1, &saved.break_value_state);
+
+  sc_state_free(&exit1);
+  sc_state_free(&else_exit);
+  sc_state_free(&else_entry2);
+  sc_state_free(&continue_then_cond);
+  sc_state_free(&body_then_cond);
+  sc_state_free(&body_exit);
+  sc_state_free(&after_cond);
+  sc_state_free(&pre_loop);
+  sc_frame_free(&saved);
+
+  sc_state_free(state);
+  *state = final_exit;
+  return ok;
+}
+
+static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  AST_GET_CHILDREN(ast, body, cond, else_clause);
+  bool ok = true;
+
+  sc_state_t pre_loop = sc_state_clone(state);
+  ctx->loop_depth++;
+  size_t frame_idx = sc_push_frame(ctx, SC_FRAME_LOOP, ast, ctx->loop_depth);
+
+  sc_state_t body_exit = sc_state_clone(&pre_loop);
+
+  if(!sc_walk(ctx, body, &body_exit))
+    ok = false;
+
+  sc_state_t normal_exit;
+  sc_state_t continue_then_cond;
+  sc_walk_loop_backedge(ctx, ast, body, cond, ast, frame_idx, &pre_loop,
+    &pre_loop, &body_exit, &normal_exit, &continue_then_cond, &ok);
+
+  // Pop the loop frame before walking else_clause so break/continue inside
+  // else_clause targets an enclosing loop.
+  sc_frame_t saved = sc_pop_frame(ctx);
+  pony_assert(saved.kind == SC_FRAME_LOOP);
+  ctx->loop_depth--;
+
+  sc_state_t else_entry = sc_state_meet(&continue_then_cond,
+    &saved.break_novalue_state);
+  sc_state_t reachable_else_exit = sc_state_empty(false);
+
+  if(else_entry.reachable && !else_entry.jumps_away)
+  {
+    reachable_else_exit = sc_state_clone(&else_entry);
+
+    if((ast_id(else_clause) != TK_NONE) &&
+      !sc_walk(ctx, else_clause, &reachable_else_exit))
+      ok = false;
+  }
+  else if(ast_id(else_clause) != TK_NONE)
+  {
+    if(!sc_walk_dead_else(ctx, else_clause, &pre_loop))
+      ok = false;
+  }
+
+  sc_state_t exit1 = sc_state_meet(&normal_exit, &reachable_else_exit);
+  sc_state_t final_exit = sc_state_meet(&exit1, &saved.break_value_state);
+
+  sc_state_free(&exit1);
+  sc_state_free(&reachable_else_exit);
+  sc_state_free(&else_entry);
+  sc_state_free(&continue_then_cond);
+  sc_state_free(&normal_exit);
+  sc_state_free(&body_exit);
+  sc_state_free(&pre_loop);
+  sc_frame_free(&saved);
+
+  sc_state_free(state);
+  *state = final_exit;
+  return ok;
+}
+
+static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  if((ast == NULL) || state->jumps_away)
+    return true;
+
+  if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, ctx->opt->strtab))
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_NONE:
+    case TK_TRUE:
+    case TK_FALSE:
+    case TK_INT:
+    case TK_FLOAT:
+    case TK_STRING:
+    case TK_TYPEREF:
+    case TK_DONTCARE:
+    case TK_DONTCAREREF:
+    case TK_COMPILE_INTRINSIC:
+      return true;
+
+    case TK_COMPILE_ERROR:
+      state->jumps_away = true;
+      return true;
+
+    case TK_THIS:
+      return sc_check_this_use(ctx, ast, state);
+
+    case TK_VAR:
+    case TK_LET:
+      sc_state_set(state, ast, NULL, SYM_UNDEFINED);
+      return true;
+
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(ast);
+
+      if(def == NULL)
+        return true;
+
+      return sc_check_status_read(ctx, ast, sc_state_get(state, def, NULL));
+    }
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      bool ok = sc_walk(ctx, ast_child(ast), state);
+
+      if(state->jumps_away)
+        return ok;
+
+      ast_t* root_def = NULL;
+      const char* path = NULL;
+
+      if(sc_field_key(ctx->opt, ast, &root_def, &path))
+      {
+        if(!sc_check_status_read(ctx, ast, sc_state_get(state, root_def, path)))
+          ok = false;
+      }
+
+      return ok;
+    }
+
+    case TK_CONSUME:
+    {
+      ast_t* term = unwrap_single_seq_expr(ast_childidx(ast, 1));
+
+      if(term == NULL)
+        return true;
+
+      if(ast_id(term) == TK_THIS)
+      {
+        bool ok = sc_check_this_use(ctx, term, state);
+        state->this_status = SYM_CONSUMED;
+        return ok;
+      }
+
+      if((ast_id(term) == TK_VARREF) || (ast_id(term) == TK_LETREF) ||
+        (ast_id(term) == TK_PARAMREF))
+      {
+        ast_t* def = (ast_t*)ast_data(term);
+
+        if(def == NULL)
+          return true;
+
+        bool ok = sc_check_status_read(ctx, term,
+          sc_state_get(state, def, NULL));
+        sc_state_set(state, def, NULL, SYM_CONSUMED);
+        return ok;
+      }
+
+      if(ast_id(term) == TK_FVARREF)
+      {
+        bool ok = sc_walk(ctx, ast_child(term), state);
+
+        if(state->jumps_away)
+          return ok;
+
+        ast_t* root_def = NULL;
+        const char* path = NULL;
+
+        if(sc_field_key(ctx->opt, term, &root_def, &path))
+        {
+          if(!sc_check_status_read(ctx, term,
+            sc_state_get(state, root_def, path)))
+            ok = false;
+
+          sc_state_set(state, root_def, path, SYM_CONSUMED);
+        }
+
+        return ok;
+      }
+
+      return sc_walk(ctx, term, state);
+    }
+
+    case TK_ASSIGN:
+    {
+      AST_GET_CHILDREN(ast, left, right);
+      sc_preregister_assign_decls(left, state);
+
+      bool ok = sc_walk(ctx, right, state);
+
+      if(state->jumps_away)
+        return ok;
+
+      bool need_value = is_result_needed(ast, ctx->opt);
+
+      if(!sc_walk_assign_lhs(ctx, left, need_value, state))
+        ok = false;
+
+      return ok;
+    }
+
+    case TK_CALL:
+      return sc_walk_call(ctx, ast, state);
+
+    case TK_FFICALL:
+    {
+      AST_GET_CHILDREN(ast, name, typeargs, positional, named, question);
+      (void)name;
+      (void)typeargs;
+      bool ok = true;
+
+      for(ast_t* arg = ast_child(positional); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(!sc_walk(ctx, arg, state))
+          ok = false;
+
+        if(state->jumps_away)
+          break;
+      }
+
+      if(!state->jumps_away)
+      {
+        for(ast_t* arg = ast_child(named); arg != NULL; arg = ast_sibling(arg))
+        {
+          if(!sc_walk(ctx, arg, state))
+            ok = false;
+
+          if(state->jumps_away)
+            break;
+        }
+      }
+
+      if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
+        sc_route_error(ctx, state);
+
+      return ok;
+    }
+
+    case TK_ERROR:
+    {
+      bool ok = sc_walk(ctx, ast_child(ast), state);
+
+      if(!state->jumps_away)
+      {
+        sc_route_error(ctx, state);
+        state->jumps_away = true;
+      }
+
+      return ok;
+    }
+
+    case TK_RETURN:
+    {
+      bool ok = sc_walk(ctx, ast_child(ast), state);
+
+      if(!state->jumps_away)
+      {
+        if(!sc_route_return(ctx, state, ast))
+          ok = false;
+
+        state->jumps_away = true;
+      }
+
+      return ok;
+    }
+
+    case TK_BREAK:
+    {
+      ast_t* val = ast_child(ast);
+      bool has_value = (val != NULL) && (ast_id(val) != TK_NONE);
+      bool ok = has_value ? sc_walk(ctx, val, state) : true;
+
+      if(!state->jumps_away)
+      {
+        sc_route_loop_jump(ctx, state, false, has_value, ctx->loop_depth);
+        state->jumps_away = true;
+      }
+
+      return ok;
+    }
+
+    case TK_CONTINUE:
+    {
+      sc_route_loop_jump(ctx, state, true, false, ctx->loop_depth);
+      state->jumps_away = true;
+      return true;
+    }
+
+    case TK_SEQ:
+    {
+      bool ok = true;
+
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!sc_walk(ctx, child, state))
+          ok = false;
+
+        if(state->jumps_away)
+          break;
+      }
+
+      return ok;
+    }
+
+    case TK_IF:
+    {
+      AST_GET_CHILDREN(ast, cond, then_clause, else_clause);
+      bool ok = sc_walk(ctx, cond, state);
+
+      if(state->jumps_away)
+        return ok;
+
+      return sc_walk_branch_pair(ctx, then_clause, else_clause, state) && ok;
+    }
+
+    case TK_IFDEF:
+    {
+      AST_GET_CHILDREN(ast, then_cond, then_clause, else_clause, else_cond);
+      (void)then_cond;
+      (void)else_cond;
+      return sc_walk_branch_pair(ctx, then_clause, else_clause, state);
+    }
+
+    case TK_IFTYPE_SET:
+    {
+      AST_GET_CHILDREN(ast, left_clause, else_clause);
+      AST_GET_CHILDREN(left_clause, sub, super, then_clause);
+      (void)sub;
+      (void)super;
+      return sc_walk_branch_pair(ctx, then_clause, else_clause, state);
+    }
+
+    case TK_MATCH:
+      return sc_walk_match(ctx, ast, state);
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      return sc_walk_try(ctx, ast, state);
+
+    case TK_DISPOSING_BLOCK:
+      return sc_walk_disposing(ctx, ast, state);
+
+    case TK_WHILE:
+      return sc_walk_while(ctx, ast, state);
+
+    case TK_REPEAT:
+      return sc_walk_repeat(ctx, ast, state);
+
+    case TK_RECOVER:
+      return sc_walk(ctx, ast_childidx(ast, 1), state);
+
+    case TK_ADDRESS:
+      return sc_walk(ctx, ast_child(ast), state);
+
+    case TK_FUNREF:
+    case TK_BEREF:
+    case TK_NEWREF:
+    case TK_NEWBEREF:
+    case TK_FUNCHAIN:
+    case TK_BECHAIN:
+    case TK_TUPLEELEMREF:
+      return sc_walk(ctx, ast_child(ast), state);
+
+    default:
+    {
+      bool ok = true;
+
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!sc_walk(ctx, child, state))
+          ok = false;
+
+        if(state->jumps_away)
+          break;
+      }
+
+      return ok;
+    }
+  }
+}
+
+bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert((ast_id(ast) == TK_FUN) || (ast_id(ast) == TK_BE) ||
+    (ast_id(ast) == TK_NEW));
+  AST_GET_CHILDREN(ast, cap, id, typeparams, params, type, guard, can_error,
+    body);
+  (void)cap;
+  (void)id;
+  (void)typeparams;
+  (void)type;
+  (void)guard;
+  (void)can_error;
+
+  if(!subtree_has_short_circuit(body, opt->strtab))
+    return true;
+
+  sc_ctx_t ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.opt = opt;
+  ctx.is_constructor = (ast_id(ast) == TK_NEW);
+
+  sc_state_t state = sc_state_empty(true);
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    sc_state_set(&state, param, NULL, SYM_DEFINED);
+  }
+
+  if(ctx.is_constructor && (opt->check.frame->type != NULL))
+  {
+    ast_t* members = ast_childidx(opt->check.frame->type, 4);
+    size_t count = 0;
+
+    for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+    {
+      if((ast_id(m) == TK_FVAR) || (ast_id(m) == TK_FLET) ||
+        (ast_id(m) == TK_EMBED))
+        count++;
+    }
+
+    if(count > 0)
+    {
+      ctx.fields = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+      ctx.field_names = (const char**)ponyint_pool_alloc_size(
+        count * sizeof(const char*));
+      ctx.field_count = count;
+
+      size_t idx = 0;
+
+      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+      {
+        if((ast_id(m) == TK_FVAR) || (ast_id(m) == TK_FLET) ||
+          (ast_id(m) == TK_EMBED))
+        {
+          const char* fname = ast_name(ast_child(m));
+          ctx.fields[idx] = m;
+          ctx.field_names[idx] = fname;
+          sc_state_set(&state, NULL, fname, SYM_UNDEFINED);
+          idx++;
+        }
+      }
+    }
+  }
+
+  bool ok = sc_walk(&ctx, body, &state);
+
+  for(size_t i = 0; i < ctx.incomplete_this_count; i++)
+  {
+    if(!sc_incomplete_this_expr_ok(&ctx, ctx.incomplete_this[i],
+      ctx.incomplete_this[i], true))
+      ok = false;
+  }
+
+  if(ok && !state.jumps_away)
+  {
+    if(!sc_check_constructor_fields(&ctx, &state, ast))
+      ok = false;
+  }
+
+  pony_assert(ctx.frame_count == 0);
+  pony_assert(ctx.loop_depth == 0);
+
+  if(ctx.incomplete_this != NULL)
+    ponyint_pool_free_size(ctx.incomplete_this_cap * sizeof(ast_t*),
+      ctx.incomplete_this);
+
+  if(ctx.frames != NULL)
+    ponyint_pool_free_size(ctx.frame_cap * sizeof(sc_frame_t), ctx.frames);
+
+  if(ctx.fields != NULL)
+  {
+    ponyint_pool_free_size(ctx.field_count * sizeof(ast_t*), ctx.fields);
+    ponyint_pool_free_size(ctx.field_count * sizeof(const char*),
+      ctx.field_names);
+  }
+
+  sc_state_free(&state);
+  return ok;
+}
+
+bool verify_short_circuit_param(pass_opt_t* opt, ast_t* def_arg)
+{
+  if((def_arg == NULL) || (ast_id(def_arg) == TK_NONE))
+    return true;
+
+  if(!subtree_has_short_circuit(def_arg, opt->strtab))
+    return true;
+
+  sc_ctx_t ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.opt = opt;
+
+  sc_state_t state = sc_state_empty(true);
+  bool ok = sc_walk(&ctx, def_arg, &state);
+
+  pony_assert(ctx.frame_count == 0);
+  pony_assert(ctx.loop_depth == 0);
+
+  if(ctx.frames != NULL)
+    ponyint_pool_free_size(ctx.frame_cap * sizeof(sc_frame_t), ctx.frames);
+
+  sc_state_free(&state);
+  return ok;
+}

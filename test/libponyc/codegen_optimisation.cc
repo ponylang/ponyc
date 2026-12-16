@@ -3851,6 +3851,184 @@ TEST_F(CodegenOptimisationTest, WhereArgAfterOmittedLocDefaultCollects)
   EXPECT_TRUE(behavior_calls_a_copy);
 }
 
+TEST_F(CodegenOptimisationTest, InfixBinopRhsDoesNotCollectWhileReceiverLive)
+{
+  const char* src =
+    "class Num\n"
+    "  var _v: U64\n"
+    "  new create(v: U64) => _v = v\n"
+    "  fun add(x: U64): U64 => _v + x\n"
+    "actor Main\n"
+    "  var _last: U64 = 0\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => poll()\n"
+    "  be go() => _last = make_num() + poll()\n"
+    "  fun make_num(): Num => Num(1)\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_FALSE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest, InfixInlinedBinopRhsDoesNotCollect)
+{
+  const char* src =
+    "actor Main\n"
+    "  var _last: U64 = 0\n"
+    "  new create(env: Env) => go(); warmup()\n"
+    "  be warmup() => poll()\n"
+    "  be go() => _last = left_val() + poll()\n"
+    "  fun left_val(): U64 => 1\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_FALSE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest, ExplicitInlinedOperatorCallArgCollects)
+{
+  // Explicit left_val().add(poll()) evaluates poll() before left_val(), so
+  // poll() can call its collecting `.gc` copy.
+  const char* src =
+    "actor Main\n"
+    "  var _last: U64 = 0\n"
+    "  new create(env: Env) => go()\n"
+    "  be go() => _last = left_val().add(poll())\n"
+    "  fun left_val(): U64 => 1\n"
+    "  fun poll(): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_TRUE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest, ShortCircuitBoolRhsDoesNotCollect)
+{
+  const char* src =
+    "actor Main\n"
+    "  var _last: Bool = false\n"
+    "  new create(env: Env) => go(true); go_const(); warmup()\n"
+    "  be warmup() => poll()\n"
+    "  be go(flag: Bool) => _last = flag and poll()\n"
+    "  be go_const() => _last = true and poll()\n"
+    "  fun poll(): Bool =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i > 0";
+  TEST_COMPILE(src);
+  ASSERT_TRUE(has_copy("_poll_"));
+  bool behavior_calls_a_copy = false;
+  for(auto* fn : functions_named("Main_tag_go", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(call->getCalledFunction() != nullptr &&
+            call->getCalledFunction()->getName().ends_with(".gc"))
+            behavior_calls_a_copy = true;
+  EXPECT_FALSE(behavior_calls_a_copy);
+}
+
+TEST_F(CodegenOptimisationTest, InfixAliasedTrnFieldIftypeSpecializationReachesBox)
+{
+  const char* src =
+    "class Foo\n"
+    "  var v: U64 = 1\n"
+    "class Cell[T]\n"
+    "  let x: T\n"
+    "  new create(x': T) => x = consume x'\n"
+    "class Holder[A]\n"
+    "  fun box add(a: A): (U64 | String) => \"default\"\n"
+    "  fun box add(a: A): U64 iftype A <: Cell[this->Foo ref] ref => 42\n"
+    "actor Main\n"
+    "  var h: Holder[Cell[Foo box] ref] trn\n"
+    "  var last: (U64 | String) = 0\n"
+    "  new create(env: Env) =>\n"
+    "    h = recover Holder[Cell[Foo box] ref] end\n"
+    "    let c: Cell[Foo box] ref = Cell[Foo box](Foo)\n"
+    "    last = h + c\n";
+
+  TEST_COMPILE(src);
+  bool calls_box_add = false;
+  bool calls_ref_add = false;
+  for(auto* fn : functions_named("Main_tag_create_", ""))
+    for(auto& block : *fn)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if(auto* callee = call->getCalledFunction())
+          {
+            auto name = callee->getName();
+            if(name.contains("Holder_") && name.contains("_box_add_"))
+              calls_box_add = true;
+            if(name.contains("Holder_") && name.contains("_ref_add_"))
+              calls_ref_add = true;
+          }
+  EXPECT_TRUE(calls_box_add);
+  EXPECT_FALSE(calls_ref_add);
+}
+
+TEST_F(CodegenOptimisationTest, UninhabitedIntersectionShortCircuitCompilesToIR)
+{
+  const char* src =
+    "interface val _HasWideAnd\n"
+    "  fun box op_and(y: Bool): Any val\n"
+    "class val _Never\n"
+    "  new val _none() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try\n"
+    "      let _ = run(make()?)\n"
+    "    end\n"
+    "  fun make(): (_HasWideAnd & Bool & _Never val) ? => error\n"
+    "  fun run(x: (_HasWideAnd & Bool & _Never val)): Any val =>\n"
+    "    x and x\n";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(CodegenOptimisationTest, MarksOnlyDispatchFunctionsAndHandlers)
 {
   // Neither a behavior's send wrapper nor a collecting copy gets the mark.

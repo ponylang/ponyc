@@ -8,8 +8,15 @@
 
 PONY_EXTERN_C_BEGIN
 
-// Alias a type in expression handling.
+// Alias a type in expression handling. Returns `type` unchanged when aliasing
+// alters no component, a newly allocated tree (owned by caller) when it does,
+// or NULL on type-alias unfold failure.
 ast_t* alias(ast_t* type, pass_opt_t* opt);
+
+// Alias non-ephemeral components of a type while keeping ephemeral components
+// ephemeral, as for an infix binary operator receiver. Same return ownership
+// and NULL contract as `alias`.
+ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt);
 
 /**
  * Apply a `^` (TK_EPHEMERAL) or `!` (TK_ALIASED) written without a capability

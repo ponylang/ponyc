@@ -6617,3 +6617,48 @@ TEST_F(ReferTest, RepeatReachableCondContinueReachesElseConsume)
   TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
+
+TEST_F(ReferTest, InfixBinopDefinesLeftBeforeRight)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U64 =>\n"
+    "    var x: U64\n"
+    "    (x = 1; U64(2)) + x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, InfixBinopRejectsRhsAssignReadInLeft)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U64 =>\n"
+    "    var x: U64\n"
+    "    x + (x = 1; U64(2))";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, ExplicitOperatorCallEvaluatesArgBeforeReceiver)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U64 =>\n"
+    "    var x: U64\n"
+    "    x.add((x = 1; U64(2)))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ExplicitOperatorCallRejectsReceiverAssignReadInArg)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U64 =>\n"
+    "    var x: U64\n"
+    "    (x = 1; U64(2)).add(x)";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+

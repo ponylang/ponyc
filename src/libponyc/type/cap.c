@@ -2009,9 +2009,9 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
 
 bool unisolated_mod(token_id* cap, token_id* eph)
 {
-  // Ephemeral caps have no isolation guarantees
-  // to maintain
-  if (*eph == TK_EPHEMERAL)
+  // Ephemeral caps have no isolation guarantees to maintain, and aliased caps
+  // (iso! = tag, trn! = box) are no longer isolated.
+  if((*eph == TK_EPHEMERAL) || (*eph == TK_ALIASED))
     return false;
 
   switch(*cap)

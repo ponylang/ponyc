@@ -20,48 +20,71 @@ LLVMValueRef make_divrem_inner(compile_t* c,
   build_binop build_f, build_binop build_ui, build_binop build_si,
   bool safe, bool is_div);
 
-LLVMValueRef gen_add(compile_t* c, ast_t* left, ast_t* right, bool safe);
+// Evaluates both operands of a binary operator in `left_first` order.
+// Returns true when both operands produce values in *out_l and *out_r.
+// Returns false on error (*out_l = NULL) or when an operand jumps away
+// (*out_l = GEN_NOVALUE).
+bool gen_binop_operands(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first, LLVMValueRef* out_l, LLVMValueRef* out_r);
 
-LLVMValueRef gen_sub(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_add(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_mul(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_sub(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_div(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_mul(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_rem(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_div(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
+
+LLVMValueRef gen_rem(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
 LLVMValueRef gen_neg(compile_t* c, ast_t* ast, bool safe);
 
-LLVMValueRef gen_shl(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_shl(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_shr(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_shr(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_and_sc(compile_t* c, ast_t* left, ast_t* right);
+LLVMValueRef gen_and_sc(compile_t* c, ast_t* call, ast_t* left, ast_t* right);
 
-LLVMValueRef gen_or_sc(compile_t* c, ast_t* left, ast_t* right);
+LLVMValueRef gen_or_sc(compile_t* c, ast_t* call, ast_t* left, ast_t* right);
 
-LLVMValueRef gen_and(compile_t* c, ast_t* left, ast_t* right);
+LLVMValueRef gen_and(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first);
 
-LLVMValueRef gen_or(compile_t* c, ast_t* left, ast_t* right);
+LLVMValueRef gen_or(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first);
 
-LLVMValueRef gen_xor(compile_t* c, ast_t* left, ast_t* right);
+LLVMValueRef gen_xor(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool left_first);
 
 LLVMValueRef gen_not(compile_t* c, ast_t* ast);
 
-LLVMValueRef gen_lt(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_lt(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_le(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_le(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_ge(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_ge(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_gt(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_gt(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
-LLVMValueRef gen_eq(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_eq(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
 LLVMValueRef gen_eq_rvalue(compile_t* c, ast_t* left, LLVMValueRef r_value,
   bool safe);
 
-LLVMValueRef gen_ne(compile_t* c, ast_t* left, ast_t* right, bool safe);
+LLVMValueRef gen_ne(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
+  bool safe, bool left_first);
 
 LLVMValueRef gen_is(compile_t* c, ast_t* ast);
 

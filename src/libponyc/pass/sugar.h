@@ -17,6 +17,17 @@ void fun_defaults(ast_t* ast, pass_opt_t* opt);
 // The internal annotation on the object literal expand_location makes.
 #define LOCATION_ANNOTATION "ponyint_location"
 
+// The internal annotation on a TK_CALL desugared from an infix binary operator.
+#define INFIX_BINOP_ANNOTATION "ponyint_infix_binop"
+
+// The internal annotation on a TK_FUNREF whose infix binary operator aliases
+// its receiver before evaluating the right operand.
+#define INFIX_ALIASED_RECEIVER_ANNOTATION "ponyint_infix_aliased_receiver"
+
+// The internal annotation on an infix Bool and/or TK_CALL that short-circuits
+// based on unreified static types.
+#define SHORT_CIRCUIT_ANNOTATION "ponyint_short_circuit"
+
 // Create expanded location information about the given node.
 // The resulting tree must be caught up with passes and freed by the caller.
 ast_t* expand_location(ast_t* location, pass_opt_t* opt);

@@ -1,5 +1,6 @@
 #include "call.h"
 #include "../ast/id.h"
+#include "../expr/call.h"
 #include "../pkg/package.h"
 #include "../type/lookup.h"
 #include "ponyassert.h"
@@ -69,8 +70,14 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   ast_t* call_error = ast_childidx(call, 3);
 
   // Look up the original method definition for this method call.
-  deferred_reification_t* method_def = lookup_try(opt, receiver, ast_type(receiver),
-    ast_name(method), true); // allow private types
+  ast_t* recv_type = ast_type(receiver);
+  ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
+    recv_type, opt);
+  deferred_reification_t* method_def = lookup_try(opt, receiver,
+    effective_recv_type, ast_name(method), true); // allow private types
+
+  if(effective_recv_type != recv_type)
+    ast_free_unattached(effective_recv_type);
 
   if(method_def == NULL)
   {

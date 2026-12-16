@@ -5387,6 +5387,107 @@ TEST_F(GenMutateCodegenTest, ShortCircuitBoolXorCoverageTiming)
   EXPECT_EQ(covered, bor_covs);
 }
 
+TEST_F(GenMutateCodegenTest, ExplicitBoolOpXorUsesNonShortCircuitBor)
+{
+  const char* src =
+    "actor Main\n"                                           // 1
+    "  new create(env: Env) =>\n"                            // 2
+    "    let x: U64 = 10\n"                                  // 3
+    "    let z = (x > U64(0)).op_xor(x < U64(100))\n";       // 4
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  size_t bor_count = 0;
+  for(size_t i = 0; i < compile->mutate.mutant_count; i++)
+  {
+    mutant_record_t* r = &compile->mutate.mutants[i];
+    if(r->line == 4 && strcmp(r->category, "bor") == 0 &&
+      strcmp(r->original, "xor") == 0)
+      bor_count++;
+  }
+  ASSERT_EQ(bor_count, 2u);
+
+  auto module = llvm::unwrap(compile->module);
+  bool found = false;
+  for(auto& fn : *module)
+  {
+    if(fn.getName().find("create") == llvm::StringRef::npos)
+      continue;
+    found = true;
+    for(auto& bb : fn)
+      EXPECT_FALSE(bb.getName().starts_with("xor_right"));
+  }
+  ASSERT_TRUE(found);
+}
+
+TEST_F(GenMutateCodegenTest, GenericBoolXorUsesNonShortCircuitBor)
+{
+  const char* src =
+    "interface val _HasXor[A]\n"
+    "  fun box op_xor(y: A): Bool\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U64 = 10\n"
+    "    let z = run[Bool](x > U64(0), x < U64(100))\n"
+    "    let _ = z\n"
+    "  fun run[T: _HasXor[Bool]](a: T, b: Bool): Bool =>\n"
+    "    a xor b\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+
+  size_t bor_count = 0;
+  for(size_t i = 0; i < compile->mutate.mutant_count; i++)
+  {
+    mutant_record_t* r = &compile->mutate.mutants[i];
+    if(r->line == 9 && strcmp(r->category, "bor") == 0 &&
+      strcmp(r->original, "xor") == 0)
+      bor_count++;
+  }
+  ASSERT_EQ(bor_count, 2u);
+
+  auto module = llvm::unwrap(compile->module);
+  bool found = false;
+  for(auto& fn : *module)
+  {
+    if(fn.getName().find("run") == llvm::StringRef::npos)
+      continue;
+    found = true;
+    for(auto& bb : fn)
+      EXPECT_FALSE(bb.getName().starts_with("xor_right"));
+  }
+  ASSERT_TRUE(found);
+}
+
+TEST_F(GenMutateCodegenTest, ShortCircuitAndOrXorWithJumpingRhsCompilesWithBor)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let _ = run_and_dyn[U64](true)\n"
+    "    let _ = run_and_const[U64]()\n"
+    "    let _ = run_or_dyn[U64](false)\n"
+    "    let _ = run_or_const[U64]()\n"
+    "    let _ = run_xor[U64](true)\n"
+    "  fun run_and_dyn[A](flag: Bool): Bool =>\n"
+    "    flag and (iftype A <: U64 then return true else false end)\n"
+    "  fun run_and_const[A](): Bool =>\n"
+    "    true and (iftype A <: U64 then return true else false end)\n"
+    "  fun run_or_dyn[A](flag: Bool): Bool =>\n"
+    "    flag or (iftype A <: U64 then return true else false end)\n"
+    "  fun run_or_const[A](): Bool =>\n"
+    "    false or (iftype A <: U64 then return true else false end)\n"
+    "  fun run_xor[A](flag: Bool): Bool =>\n"
+    "    flag xor (iftype A <: U64 then return true else false end)\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+}
+
 // Nested sites get distinct ids and columns.
 TEST_F(GenMutateCodegenTest, ShortCircuitNestedDistinctIds)
 {

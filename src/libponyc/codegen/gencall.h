@@ -33,6 +33,8 @@ reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   reach_method_t* m, bool loop_polls);
 
+LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg, bool is_first);
+
 LLVMValueRef gen_call(compile_t* c, ast_t* ast);
 
 /** Generate a call like gen_call. When the method reached declares a result

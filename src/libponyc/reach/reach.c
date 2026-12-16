@@ -4,9 +4,11 @@
 #include "../codegen/gencall.h"
 #include "../codegen/genname.h"
 #include "../codegen/genopt.h"
+#include "../expr/call.h"
 #include "../expr/match.h"
 #include "../pass/expr.h"
 #include "../pass/pass.h"
+#include "../pass/sugar.h"
 #include "../pass/timing.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -1837,6 +1839,15 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
   }
 
   ast_t* receiver_type = deferred_reify(reify, ast_type(receiver), opt);
+  ast_t* effective_type = method_ref_effective_receiver_type(ast, receiver_type,
+    opt);
+
+  if(effective_type != receiver_type)
+  {
+    ast_free_unattached(receiver_type);
+    receiver_type = effective_type;
+  }
+
   const char* method_name = ast_name(method);
 
   reach_type_t* t = reachable_method(r, NULL, receiver_type, method_name,
@@ -1939,6 +1950,19 @@ static void reachable_call(reach_t* r, reach_method_t* m,
     ast_t* type = deferred_reify(reify, ast_type(ast), opt);
     add_type(r, type, opt);
     ast_free_unattached(type);
+  }
+
+  // Short-circuiting Bool and/or codegen unboxes operands using concrete Bool
+  // even when the receiver is an uninhabited intersection, so reach Bool here.
+  if(ast_has_annotation(ast, SHORT_CIRCUIT_ANNOTATION, opt->strtab))
+  {
+    ast_t* bool_type = type_builtin(opt, ast, "Bool");
+
+    if(bool_type != NULL)
+    {
+      add_type(r, bool_type, opt);
+      ast_free_unattached(bool_type);
+    }
   }
 
   if(!opt->mutate || m->intrinsic || r->limit_exceeded ||

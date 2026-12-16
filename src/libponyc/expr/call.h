@@ -40,6 +40,24 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp);
 // point.
 bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref);
 
+// Report whether `receiver` of an infix binary operator can stay unaliased:
+// a local, parameter, or `this` (excluding lowered object-literal fields)
+// that `positional` does not consume, reassign, or pass to `addressof`.
+bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
+  ast_t* positional);
+
+// Return the receiver type used for method lookup and dispatch on `method_ref`.
+// Aliases `receiver_type` with `alias_keep_ephemeral` when `method_ref` carries
+// `INFIX_ALIASED_RECEIVER_ANNOTATION`. Returns `receiver_type` unchanged when
+// no aliasing applies, a newly allocated tree (owned by caller) when it does,
+// or NULL only during PASS_EXPR on an invalid type alias (non-NULL after
+// PASS_EXPR succeeds).
+ast_t* method_ref_effective_receiver_type(ast_t* method_ref,
+  ast_t* receiver_type, pass_opt_t* opt);
+
+// Unwrap enclosing single-child TK_SEQ parentheses around `ast`.
+ast_t* unwrap_single_seq_expr(ast_t* ast);
+
 bool expr_call(pass_opt_t* opt, ast_t** astp);
 
 PONY_EXTERN_C_END

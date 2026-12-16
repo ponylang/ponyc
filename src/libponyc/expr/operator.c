@@ -756,8 +756,13 @@ static bool viewpoint_changed_type(pass_opt_t* opt, ast_t* expr,
         return true;
 
       const char* method_name = ast_name(method_name_node);
-      deferred_reification_t* find = lookup_try(opt, expr, receiver_type,
+      ast_t* effective_recv = method_ref_effective_receiver_type(lhs,
+        receiver_type, opt);
+      deferred_reification_t* find = lookup_try(opt, expr, effective_recv,
         method_name, true);
+
+      if(effective_recv != receiver_type)
+        ast_free_unattached(effective_recv);
 
       if(find == NULL)
         return true;
