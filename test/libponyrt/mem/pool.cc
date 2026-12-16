@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -269,7 +270,7 @@ bool maps_covers(void* p)
     uintptr_t lo;
     uintptr_t hi;
 
-    if(sscanf(line, "%lx-%lx ", &lo, &hi) == 2)
+    if(sscanf(line, "%" SCNxPTR "-%" SCNxPTR " ", &lo, &hi) == 2)
     {
       if((addr >= lo) && (addr < hi))
       {

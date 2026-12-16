@@ -797,6 +797,13 @@ else()
         set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-unknown-warning-option")
     endif()
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=gnu++11 -fno-rtti ${PONY_PIC_FLAG} -fexceptions")
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        # GCC prints a note for each struct whose layout an earlier GCC
+        # version changed. A note is not a warning, so -Werror does not stop
+        # on it.
+        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-psabi")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-psabi")
+    endif()
     add_link_options(-rdynamic)
 endif()
 
