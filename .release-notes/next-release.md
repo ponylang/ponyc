@@ -1,3 +1,161 @@
+## Remove the actor argument from asio event creation
+
+An asio event now belongs to the actor that creates it. The functions that create an event no longer take the owning actor as an argument. This is a breaking change for code that calls them.
+
+In the `net` package, `PonyAsio.create_event` and `PonyAsio.create_timer_event` lose their first argument. So do the methods a backend implements: `AsioBackend.create_event` and `create_timer_event`, `TCPBackend.listen` and `connect`, `UDPBackend.bind`, and `ConnectedUDPBackend.bind`.
+
+Before:
+
+```pony
+let event = PonyAsio.create_event(this, fd)
+let timer = PonyAsio.create_timer_event(this, nsec)
+
+class MyBackend is TCPBackend
+  fun ref listen(the_actor: AsioEventNotify, host: String, port: String,
+    ip_version: IPVersion): AsioEventID
+  =>
+    // ...
+```
+
+After:
+
+```pony
+let event = PonyAsio.create_event(fd)
+let timer = PonyAsio.create_timer_event(nsec)
+
+class MyBackend is TCPBackend
+  fun ref listen(host: String, port: String, ip_version: IPVersion)
+    : AsioEventID
+  =>
+    // ...
+```
+
+Code that calls the runtime through its own FFI declarations changes in the same way. `pony_asio_event_create`, `pony_os_listen_tcp`, `pony_os_listen_udp`, `pony_os_connect_tcp`, and the `4` and `6` variants of the last three no longer take the actor.
+
+Before:
+
+```pony
+use @pony_asio_event_create[AsioEventID](
+  owner: AsioEventNotify,
+  fd: U32,
+  flags: U32,
+  nsec: U64,
+  noisy: Bool)
+
+@pony_asio_event_create(this, fd, flags, 0, true)
+```
+
+After:
+
+```pony
+use @pony_asio_event_create[AsioEventID](
+  fd: U32,
+  flags: U32,
+  nsec: U64,
+  noisy: Bool)
+
+@pony_asio_event_create(fd, flags, 0, true)
+```
+
+Update every FFI declaration of these functions by hand. When a program has an old declaration and also uses a standard library caller of the same function, the compiler reports conflicting declarations. Otherwise the old declaration still compiles and links, because the function names are the same, and the call passes each argument in the wrong position.
+
+Call these functions from the actor that will receive the event's notifications. An actor can't create an event for another actor.
+
+Every other call on an event must also come from the actor that owns it. A call from another actor now does nothing: for example, an actor can't unsubscribe or destroy an event that another actor created. The same is true for a `_final` that runs in a different actor from the one that owns the event.
+
+The runtime functions `pony_asio_event_subscribe` and `pony_asio_event_send` are no longer exported. `pony_asio_event_create` subscribes the event it returns, and only the runtime sends notifications.
+
+## Require one signature for an actor's `_event_notify`
+
+The runtime sends asio events to an actor's `_event_notify` behaviour. On an actor, that method must now be exactly:
+
+```pony
+be _event_notify(event: AsioEventID, flags: U32, arg: U32)
+```
+
+The compiler rejects any other signature, for example a wider parameter type or a function in place of the behaviour:
+
+```pony
+actor Main is AsioEventNotify
+  be _event_notify(event: AsioEventID, flags: (U32 | String), arg: U32) =>
+    None
+```
+
+```text
+the second parameter of an actor _event_notify method must be U32
+```
+
+Before, this compiled, and the program crashed when an event arrived, because the runtime builds the message itself and always sends two `U32` values. An actor that has a method named `_event_notify` for another purpose must rename it. A class can still declare `_event_notify` with any signature.
+
+## Fix memory corruption from an asio event ID that an actor doesn't own
+
+A program could corrupt memory, with no FFI of its own, by passing `PonyAsio` a pointer that wasn't one of the calling actor's events:
+
+```pony
+use "net"
+
+actor Main
+  new create(env: Env) =>
+    let storage = Array[AsioEvent].init(AsioEvent, 8)
+    PonyAsio.set_readable(storage.cpointer())
+```
+
+This wrote into the array's memory. The same was true for an event that belonged to another actor and for an event the actor had already destroyed.
+
+The runtime now checks that the calling actor owns an event before it uses it. A call with any other ID gets the same result as a call with `AsioEvent.none()`.
+
+## Fix a crash when an actor creates an asio event in its `_final`
+
+An actor that created an asio event in its finaliser, for example a timer, was freed while the event was still subscribed. The program crashed when the event's notification arrived. Creating an event for an actor that is being destroyed now returns `AsioEvent.none()`.
+
+## Fix a crash when an asio event is destroyed right after it is unsubscribed
+
+On Linux, macOS and the BSDs, a program that unsubscribed an asio event and destroyed it at once, without waiting for the event's last notification, freed the event while the runtime still had work queued for it. `PonyAsio.unsubscribe` followed by `PonyAsio.destroy` did this, and the program could crash or close another event's file descriptor.
+
+The runtime now frees an event only after the actor has received the event's last notification, the one for which `AsioEvent.disposable(flags)` is true. A `destroy` before that does nothing in a release runtime, and the notification still arrives. A debug runtime stops on an assertion.
+
+This changes what a program must do. Destroy an event when the actor's `_event_notify` gets that notification. A program that destroys an event right after it unsubscribes, and ignores the notification, no longer frees the event: the actor is then never collected, and an event that keeps the program running still does.
+
+Before:
+
+```pony
+be dispose() =>
+  PonyAsio.unsubscribe(_event)
+  PonyAsio.destroy(_event)
+  _event = AsioEvent.none()
+
+be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>
+  if event isnt _event then return end
+  // ...
+```
+
+After:
+
+```pony
+be dispose() =>
+  PonyAsio.unsubscribe(_event)
+
+be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>
+  if AsioEvent.disposable(flags) then
+    PonyAsio.destroy(event)
+    if event is _event then _event = AsioEvent.none() end
+    return
+  end
+
+  if event isnt _event then return end
+  // ...
+```
+
+## Fix a socket leak when a TCP connection's `from` address doesn't resolve
+
+A `TCPConnection` created with a `from` address that didn't resolve left one socket open for each address of the host it tried to connect to. The runtime now closes those sockets.
+
+## Fix a debug runtime abort when an asio event is unsubscribed twice
+
+On Linux, macOS and the BSDs, a program built with a debug runtime aborted on an assertion when it unsubscribed an event twice, or changed a timer after unsubscribing it. `PonyAsio.unsubscribe` and `PonyAsio.set_timer` could reach that assertion. After an actor unsubscribes an event, its later requests for that event now do nothing.
+
+Two more kinds of call aborted a debug runtime and now do nothing. One is `PonyAsio.resubscribe_read` or `PonyAsio.resubscribe_write` on an event that is not one-shot, such as a timer, on Linux and Windows. The other is a call with `AsioEvent.none()`: `set_timer`, `resubscribe_read`, `resubscribe_write` and `destroy` on every platform, and `unsubscribe` on Linux, macOS and the BSDs.
+
 ## Fix capability errors on union patterns where one member covers another
 
 A `match` capture or an `as` target with a union type was rejected with "this capture violates capabilities" when one member of the union needed a capability that the matched value didn't have. This happened even when another member of the union, which the matched value's capability allows, matched every value of the matched type that the first member could match. Now the compiler accepts these patterns.

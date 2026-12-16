@@ -21,6 +21,7 @@
 
 #include <asio/asio.h>
 #include <asio/event.h>
+#include "../asio/receive.h"
 #include <tracing/tracing.h>
 
 #ifdef GTEST_HAS_DEATH_TEST
@@ -93,7 +94,7 @@ namespace
 
   void asio_probe(pony_actor_t* owner, uint32_t id)
   {
-    asio_event_t* event = pony_asio_event_create(owner, -1, ASIO_TIMER,
+    asio_event_t* event = pony_asio_event_create(-1, ASIO_TIMER,
       UINT64_C(86400000000000), false);
     require_asio(event != nullptr, "could not create ASIO probe timer");
     event->msg_id = id;
@@ -102,7 +103,7 @@ namespace
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while(std::chrono::steady_clock::now() < deadline)
     {
-      pony_msg_t* msg = ponyint_actor_messageq_pop(&owner->q);
+      pony_msg_t* msg = asio_test_receive(owner);
       if(msg == nullptr)
         continue;
       require_asio(msg->id == id, "unexpected ASIO probe message id");

@@ -428,10 +428,9 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
     | let _: _UDPClosed[UDP] => return
     end
 
-    match \exhaustive\ (_enclosing, _ler)
-    | (let e: UDPSocketActor[UDP] ref,
-      let ler: UDPLifecycleEventReceiver[UDP] ref) =>
-      _event = _udp.bind(e, _host, _port where ip_version = _ip_version)
+    match \exhaustive\ _ler
+    | let ler: UDPLifecycleEventReceiver[UDP] ref =>
+      _event = _udp.bind(_host, _port where ip_version = _ip_version)
 
       if not _event.is_null() then
         _fd = PonyAsio.event_fd(_event)
@@ -441,7 +440,7 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
         _state = _UDPClosed[UDP]
         ler._on_bind_failure()
       end
-    | (_, _) =>
+    | None =>
       _Unreachable()
     end
 

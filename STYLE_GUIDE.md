@@ -374,7 +374,6 @@ end
 
   // OK
   @pony_asio_event_create[AsioEventID](
-    owner: AsioEventNotify,
     fd: U32,
     flags: U32,
     nsec: U64,
@@ -466,7 +465,7 @@ end
     where fmt = FormatHexBare, width = 4))
 
   // Not OK
-  @pony_asio_event_create(this, fd,
+  @pony_asio_event_create(fd,
     AsioEvent.read_write_oneshot(), 0, true)
 
   // Not OK

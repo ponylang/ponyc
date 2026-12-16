@@ -1,8 +1,10 @@
 #include <platform.h>
 #include <gtest/gtest.h>
 
+#include <actor/actor.h>
 #include <asio/event.h>
 #include <lang/socket.h>
+#include <sched/scheduler.h>
 
 #ifdef PLATFORM_IS_WINDOWS
 #include <afunix.h>
@@ -23,6 +25,42 @@ struct GuardedAddress
 
 static const unsigned char GUARD_BYTE = 0xA5;
 
+/** Makes the calling thread run as an actor that owns one event, for as long
+ *  as this object lives. The socket functions use an event only when the
+ *  actor running on the calling thread owns it, as they do in a Pony program.
+ */
+class EventOwner
+{
+public:
+  EventOwner() : _owning(false) {}
+
+  void own(asio_event_t* ev)
+  {
+    ponyint_register_thread();
+    memset(static_cast<void*>(&_actor), 0, sizeof(_actor));
+    memset(static_cast<void*>(&_set), 0, sizeof(_set));
+    _actor.asio_events = &_set;
+    ponyint_become(pony_ctx(), &_actor);
+    ponyint_asio_eventset_add(&_set, ev);
+    _owning = true;
+  }
+
+  ~EventOwner()
+  {
+    if(!_owning)
+      return;
+
+    ponyint_asio_eventset_destroy(&_set);
+    ponyint_become(pony_ctx(), nullptr);
+    ponyint_unregister_thread();
+  }
+
+private:
+  pony_actor_t _actor;
+  asio_eventset_t _set;
+  bool _owning;
+};
+
 /** A fixture holding a GuardedAddress and an event for the runtime calls. */
 class GuardedAddressTest : public testing::Test
 {
@@ -34,6 +72,7 @@ protected:
     memset(&_addr, 0, sizeof(_addr));
     memset(_addr.guard, GUARD_BYTE, sizeof(_addr.guard));
     memset(&_ev, 0, sizeof(_ev));
+    _owner.own(&_ev);
   }
 
   // Fill the stored address with a pattern, so that an address the runtime
@@ -56,6 +95,7 @@ protected:
 
   GuardedAddress _addr;
   asio_event_t _ev;
+  EventOwner _owner;
 };
 
 #ifndef PLATFORM_IS_WINDOWS
@@ -93,6 +133,7 @@ protected:
     ASSERT_TRUE(ponyint_os_sockets_init());
 
     memset(&_ev, 0, sizeof(_ev));
+    _owner.own(&_ev);
     memset(&_dgram_addr, 0, sizeof(_dgram_addr));
     _stream[0] = -1;
     _stream[1] = -1;
@@ -191,6 +232,7 @@ protected:
   }
 
   asio_event_t _ev;
+  EventOwner _owner;
   int _stream[2];
   int _dgram;
   int _pipe[2];
@@ -907,6 +949,149 @@ TEST_F(SocketAddressTest, RecvFromUnixSenderStaysInAddress)
   ASSERT_TRUE(guard_intact());
 }
 
+/** The socket functions do I/O on an event's descriptor only when the running
+ *  actor owns the event. Each test gives them an event that has the bytes of
+ *  an owned one, and so a descriptor that is ready, but that is not in the
+ *  actor's set.
+ */
+class SocketUnownedEventTest : public SocketTest
+{
+protected:
+  // _unowned gets the owned event's bytes. One byte waits on its descriptor.
+  void make_unowned_with_data_waiting()
+  {
+    ASSERT_NO_FATAL_FAILURE(make_blocking_stream_pair());
+    memcpy(static_cast<void*>(&_unowned), &_ev, sizeof(_unowned));
+    ASSERT_EQ(1, write(_stream[1], "x", 1));
+    ASSERT_NO_FATAL_FAILURE(wait_readable(_stream[0]));
+  }
+
+  // The waiting byte is still there, and the peer has received nothing.
+  void expect_no_io_happened()
+  {
+    char buf[8];
+    size_t count = 0;
+    ASSERT_EQ(PONY_SOCKET_OK, pony_os_recv(&_ev, buf, sizeof(buf), &count));
+    ASSERT_EQ((size_t)1, count);
+    ASSERT_EQ('x', buf[0]);
+
+    struct pollfd pfd;
+    pfd.fd = _stream[1];
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    ASSERT_EQ(0, poll(&pfd, 1, 0));
+  }
+
+  asio_event_t _unowned;
+};
+
+TEST_F(SocketUnownedEventTest, RecvReadsNothing)
+{
+  ASSERT_NO_FATAL_FAILURE(make_unowned_with_data_waiting());
+
+  char buf[8];
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR,
+    pony_os_recv(&_unowned, buf, sizeof(buf), &count));
+  ASSERT_EQ((size_t)0, count);
+  ASSERT_NO_FATAL_FAILURE(expect_no_io_happened());
+}
+
+TEST_F(SocketUnownedEventTest, RecvFromReadsNothing)
+{
+  ASSERT_NO_FATAL_FAILURE(make_unowned_with_data_waiting());
+
+  char buf[8];
+  ipaddress_t ipaddr;
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR,
+    pony_os_recvfrom(&_unowned, buf, sizeof(buf), &ipaddr, &count));
+  ASSERT_EQ((size_t)0, count);
+  ASSERT_NO_FATAL_FAILURE(expect_no_io_happened());
+}
+
+TEST_F(SocketUnownedEventTest, SendSendsNothing)
+{
+  ASSERT_NO_FATAL_FAILURE(make_unowned_with_data_waiting());
+
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_send(&_unowned, "y", 1, &count));
+  ASSERT_EQ((size_t)0, count);
+  ASSERT_NO_FATAL_FAILURE(expect_no_io_happened());
+}
+
+TEST_F(SocketUnownedEventTest, SendvSendsNothing)
+{
+  ASSERT_NO_FATAL_FAILURE(make_unowned_with_data_waiting());
+
+  char byte = 'y';
+  struct iovec iov;
+  iov.iov_base = &byte;
+  iov.iov_len = 1;
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_sendv(&_unowned, &iov, 1, &count));
+  ASSERT_EQ((size_t)0, count);
+  ASSERT_NO_FATAL_FAILURE(expect_no_io_happened());
+}
+
+TEST_F(SocketUnownedEventTest, WritevWritesNothing)
+{
+  ASSERT_NO_FATAL_FAILURE(make_unowned_with_data_waiting());
+
+  char byte = 'y';
+  struct iovec iov;
+  iov.iov_base = &byte;
+  iov.iov_len = 1;
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_writev(&_unowned, &iov, 1, &count));
+  ASSERT_EQ((size_t)0, count);
+  ASSERT_NO_FATAL_FAILURE(expect_no_io_happened());
+}
+
+TEST_F(SocketUnownedEventTest, AcceptAcceptsNothing)
+{
+  // A listening socket with one connection waiting.
+  int listener = socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_LE(0, listener);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ASSERT_EQ(0, bind(listener, (struct sockaddr*)&addr, sizeof(addr)));
+  ASSERT_EQ(0, listen(listener, 1));
+  socklen_t len = sizeof(addr);
+  ASSERT_EQ(0, getsockname(listener, (struct sockaddr*)&addr, &len));
+
+  int client = socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_LE(0, client);
+  ASSERT_EQ(0, connect(client, (struct sockaddr*)&addr, sizeof(addr)));
+  ASSERT_NO_FATAL_FAILURE(wait_readable(listener));
+
+  memset(static_cast<void*>(&_unowned), 0, sizeof(_unowned));
+  _unowned.fd = listener;
+  int accepted_unowned = pony_os_accept(&_unowned);
+
+  // The connection is still waiting for the owner of the listener. The
+  // listener doesn't block, so this accept returns even when nothing waits.
+  ASSERT_EQ(0, fcntl(listener, F_SETFL,
+    fcntl(listener, F_GETFL, 0) | O_NONBLOCK));
+  _ev.fd = listener;
+  int accepted_owned = pony_os_accept(&_ev);
+
+  if(accepted_unowned > 0)
+    close(accepted_unowned);
+
+  if(accepted_owned > 0)
+    close(accepted_owned);
+
+  close(client);
+  close(listener);
+
+  ASSERT_EQ(-1, accepted_unowned);
+  ASSERT_LT(0, accepted_owned);
+}
+
+
 #else
 
 #include <string>
@@ -1019,6 +1204,63 @@ protected:
   std::vector<SOCKET> _sockets;
   std::vector<std::string> _paths;
 };
+
+/** pony_os_sendv and pony_os_writev send on an event's socket only when the
+ *  running actor owns the event. The unowned event here has the bytes of the
+ *  owned one, so it has the same connected socket.
+ */
+TEST_F(SocketAddressTest, SendvToAnUnownedEventSendsNothing)
+{
+  int listener = new_socket(AF_INET, SOCK_STREAM);
+  ASSERT_LE(0, listener);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ASSERT_EQ(0, bind(as_socket(listener), (struct sockaddr*)&addr,
+    sizeof(addr)));
+  ASSERT_EQ(0, listen(as_socket(listener), 1));
+  int len = sizeof(addr);
+  ASSERT_EQ(0, getsockname(as_socket(listener), (struct sockaddr*)&addr,
+    &len));
+
+  int client = new_socket(AF_INET, SOCK_STREAM);
+  ASSERT_LE(0, client);
+  ASSERT_EQ(0, connect(as_socket(client), (struct sockaddr*)&addr,
+    sizeof(addr)));
+  SOCKET accepted = accept(as_socket(listener), nullptr, nullptr);
+  ASSERT_NE(INVALID_SOCKET, accepted);
+  _sockets.push_back(accepted);
+
+  _ev.fd = client;
+  asio_event_t unowned;
+  memcpy(static_cast<void*>(&unowned), &_ev, sizeof(unowned));
+
+  char byte = 'y';
+  pony_iovec_t iov;
+  iov.iov_base = &byte;
+  iov.iov_len = 1;
+
+  size_t count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_sendv(&unowned, &iov, 1, &count));
+  ASSERT_EQ((size_t)0, count);
+  count = 99;
+  ASSERT_EQ(PONY_SOCKET_ERROR, pony_os_writev(&unowned, &iov, 1, &count));
+  ASSERT_EQ((size_t)0, count);
+
+  // The peer has received nothing.
+  WSAPOLLFD pfd;
+  pfd.fd = accepted;
+  pfd.events = POLLRDNORM;
+  pfd.revents = 0;
+  ASSERT_EQ(0, WSAPoll(&pfd, 1, 0));
+
+  // The same call with the owned event does send.
+  count = 0;
+  ASSERT_EQ(PONY_SOCKET_OK, pony_os_sendv(&_ev, &iov, 1, &count));
+  ASSERT_EQ((size_t)1, count);
+  ASSERT_TRUE(wait_readable((int)accepted));
+}
 
 /** pony_os_sockname on an AF_UNIX socket fails without writing past
  * ipaddress_t, because Winsock fails with WSAEFAULT instead of truncating an

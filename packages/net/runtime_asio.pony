@@ -6,8 +6,8 @@ class RuntimeAsio is AsioBackend
   """
   new create() => None
 
-  fun create_event(the_actor: AsioEventNotify, fd: U32): AsioEventID =>
-    PonyAsio.create_event(the_actor, fd)
+  fun create_event(fd: U32): AsioEventID =>
+    PonyAsio.create_event(fd)
 
   fun destroy(event: AsioEventID) =>
     PonyAsio.destroy(event)
@@ -21,10 +21,8 @@ class RuntimeAsio is AsioBackend
   fun resubscribe_write(event: AsioEventID) =>
     PonyAsio.resubscribe_write(event)
 
-  fun create_timer_event(the_actor: AsioEventNotify, nsec: U64)
-    : AsioEventID
-  =>
-    PonyAsio.create_timer_event(the_actor, nsec)
+  fun create_timer_event(nsec: U64): AsioEventID =>
+    PonyAsio.create_timer_event(nsec)
 
   fun set_timer(event: AsioEventID, nsec: U64) =>
     PonyAsio.set_timer(event, nsec)

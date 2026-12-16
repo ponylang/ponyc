@@ -29,6 +29,11 @@ PONY_EXTERN_C_BEGIN
 pony_static_assert((offsetof(pony_actor_t, gc) + sizeof(gc_t)) ==
    sizeof(pony_actor_pad_t), "Wrong actor pad size!");
 
+// The fields before heap fit in the cache line that the alignment of heap
+// leaves for them. One that did not would add a line to every actor.
+pony_static_assert(offsetof(pony_actor_t, heap) == 64,
+  "The fields before heap don't fit in one cache line!");
+
 static bool actor_noblock = false;
 
 #ifdef USE_SYSTEMATIC_TESTING
@@ -506,6 +511,13 @@ static bool handle_message(pony_ctx_t* ctx, pony_actor_t* actor,
       pony_assert(!ponyint_is_cycle(actor));
       maybe_unblock(actor);
 
+      // An actor can destroy an asio event once it has received the event's
+      // last notification. Only an actor that owns an event has one to
+      // receive.
+      if((actor->asio_events != NULL) &&
+        (msg->id == actor->type->event_notify))
+        ponyint_asio_event_received(actor, msg);
+
       actor->type->dispatch(ctx, actor, msg);
 
       return true;
@@ -698,7 +710,7 @@ bool ponyint_actor_run(pony_ctx_t* ctx, pony_actor_t* actor)
   {
     if (actor->gc.rc == 0)
     {
-      pony_assert(actor->live_asio_events == 0);
+      pony_assert(ponyint_actor_live_asio_events(actor) == 0);
       // Here, we is what we know to be true:
       //
       // - the actor is blocked
@@ -887,6 +899,17 @@ void ponyint_actor_destroy(pony_actor_t* actor, actor_destroyed_reason_t reason)
 
   (void)reason;
   TRACING_ACTOR_DESTROYED(actor, reason);
+
+  // The trace above reads the count. An actor destroyed at shutdown can still
+  // own events, so the set need not be empty here.
+  asio_eventset_t* asio_events = actor->asio_events;
+
+  if(asio_events != NULL)
+  {
+    actor->asio_events = NULL;
+    ponyint_asio_eventset_destroy(asio_events);
+    POOL_FREE(asio_eventset_t, asio_events);
+  }
 
   size_t request_size = actor_request_size(actor->type);
 
@@ -1352,6 +1375,12 @@ PONY_API void pony_actor_unset_pinned()
 {
   pony_ctx_t* ctx = pony_ctx();
   unset_internal_flag(ctx->current, ACTOR_FLAG_PINNED);
+}
+
+uint32_t ponyint_actor_live_asio_events(pony_actor_t* actor)
+{
+  asio_eventset_t* set = actor->asio_events;
+  return (set != NULL) ? (uint32_t)ponyint_asio_eventset_size(set) : 0;
 }
 
 void ponyint_become(pony_ctx_t* ctx, pony_actor_t* actor)

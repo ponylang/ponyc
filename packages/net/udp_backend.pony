@@ -6,14 +6,15 @@ trait ref UDPBackend
   """
   new create()
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
     : AsioEventID
     """
-    Bind a UDP socket to `host`:`port` and subscribe `the_actor` for
-    readiness events. Returns the ASIO event, or a null event on failure.
+    Bind a UDP socket to `host`:`port` and subscribe the actor that makes
+    the call for readiness events. Returns the ASIO event, or a null event on
+    failure.
     """
 
   fun ref close(fd: U32)

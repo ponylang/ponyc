@@ -29,7 +29,7 @@ class \nodoc\ _FAReadableWhileThrottled is AsioBackend
 
   fun main_event(): AsioEventID => _main_event
 
-  fun ref create_event(the_actor: AsioEventNotify, fd: U32): AsioEventID =>
+  fun ref create_event(fd: U32): AsioEventID =>
     _fd = fd
     _main_event =
       _SyntheticEvent()
@@ -71,9 +71,7 @@ class \nodoc\ _FAReadableWhileThrottled is AsioBackend
       end
     end
 
-  fun ref create_timer_event(the_actor: AsioEventNotify, nsec: U64)
-    : AsioEventID
-  =>
+  fun ref create_timer_event(nsec: U64): AsioEventID =>
     _timer_event =
       _SyntheticEvent()
     _timer_event

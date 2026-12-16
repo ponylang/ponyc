@@ -48,7 +48,7 @@ actor \nodoc\ _TestStaleForeignEventClient
     // second time, and the fd it closes should be ours rather than whatever
     // the runtime has open.
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
-    let event = PonyAsio.create_event(this, fd.u32())
+    let event = PonyAsio.create_event(fd.u32())
     PonyAsio.unsubscribe(event)
 
     _tcp_connection._event_notify(event, AsioEvent.read_write())

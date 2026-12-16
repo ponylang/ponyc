@@ -1,5 +1,4 @@
 use @pony_asio_event_create[AsioEventID](
-  owner: AsioEventNotify,
   fd: U32,
   flags: U32,
   nsec: U64,
@@ -49,8 +48,7 @@ actor SignalHandler is AsioEventNotify
     """
     _notify = consume notify
     _sig = sig()
-    _event =
-      @pony_asio_event_create(this, 0, AsioEvent.signal(), _sig.u64(), wait)
+    _event = @pony_asio_event_create(0, AsioEvent.signal(), _sig.u64(), wait)
 
   be raise(auth: SignalAuth) =>
     """

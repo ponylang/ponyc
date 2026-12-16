@@ -18,7 +18,7 @@ class \nodoc\ _FBUDPBindFail is UDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -49,7 +49,7 @@ class \nodoc\ _FBUDPSendOk is UDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -57,7 +57,6 @@ class \nodoc\ _FBUDPSendOk is UDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -89,7 +88,7 @@ class \nodoc\ _FBUDPSendWouldBlock is UDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -97,7 +96,6 @@ class \nodoc\ _FBUDPSendWouldBlock is UDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -129,7 +127,7 @@ class \nodoc\ _FBUDPSendError is UDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -137,7 +135,6 @@ class \nodoc\ _FBUDPSendError is UDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -172,7 +169,7 @@ class \nodoc\ _FBUDPRecvHello is UDPBackend
 
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -180,7 +177,6 @@ class \nodoc\ _FBUDPRecvHello is UDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -574,7 +570,7 @@ class \nodoc\ _FBUDPRecvError is UDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -582,7 +578,6 @@ class \nodoc\ _FBUDPRecvError is UDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -615,7 +610,7 @@ class \nodoc\ _FBUDPRecvAlways is UDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -623,7 +618,6 @@ class \nodoc\ _FBUDPRecvAlways is UDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,

@@ -33,7 +33,7 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
   new create(h: TestHelper) =>
     _h = h
     let host = ifdef linux then "127.0.0.2" else "127.0.0.1" end
-    _event = _udp.bind(this, host, "0", IP4)
+    _event = _udp.bind(host, "0", IP4)
     if _event.is_null() then
       _h.fail("bind failed")
       _h.complete(false)
@@ -162,9 +162,9 @@ actor \nodoc\ _RecvfromBufferReceiver is AsioEventNotify
     let host = ifdef linux then "127.0.0.2" else "127.0.0.1" end
     _event =
       if _connected then
-        _connected_udp.bind(this, host, "0", IP4)
+        _connected_udp.bind(host, "0", IP4)
       else
-        _udp.bind(this, host, "0", IP4)
+        _udp.bind(host, "0", IP4)
       end
     if _event.is_null() then
       _h.fail("bind failed")

@@ -1,19 +1,19 @@
 use @pony_os_accept[I32](event: AsioEventID)
-use @pony_os_connect_tcp[U32](the_actor: AsioEventNotify,
+use @pony_os_connect_tcp[U32](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag,
   from: Pointer[U8] tag,
   asio_flags: U32,
   out_events: Pointer[AsioEventID] tag,
   max_events: I32)
-use @pony_os_connect_tcp4[U32](the_actor: AsioEventNotify,
+use @pony_os_connect_tcp4[U32](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag,
   from: Pointer[U8] tag,
   asio_flags: U32,
   out_events: Pointer[AsioEventID] tag,
   max_events: I32)
-use @pony_os_connect_tcp6[U32](the_actor: AsioEventNotify,
+use @pony_os_connect_tcp6[U32](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag,
   from: Pointer[U8] tag,
@@ -21,13 +21,13 @@ use @pony_os_connect_tcp6[U32](the_actor: AsioEventNotify,
   out_events: Pointer[AsioEventID] tag,
   max_events: I32)
 use @pony_os_keepalive[None](fd: U32, secs: U32)
-use @pony_os_listen_tcp[AsioEventID](the_actor: AsioEventNotify,
+use @pony_os_listen_tcp[AsioEventID](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag)
-use @pony_os_listen_tcp4[AsioEventID](the_actor: AsioEventNotify,
+use @pony_os_listen_tcp4[AsioEventID](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag)
-use @pony_os_listen_tcp6[AsioEventID](the_actor: AsioEventNotify,
+use @pony_os_listen_tcp6[AsioEventID](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag)
 use @pony_os_peername[Bool](fd: U32, ip: NetAddress tag)
@@ -51,7 +51,7 @@ class RuntimeBackend is TCPBackend
   """
   new create() => None
 
-  fun listen(the_actor: AsioEventNotify,
+  fun listen(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -59,11 +59,11 @@ class RuntimeBackend is TCPBackend
   =>
     match \exhaustive\ ip_version
     | IP4 =>
-      @pony_os_listen_tcp4(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_tcp4(host.cstring(), port.cstring())
     | IP6 =>
-      @pony_os_listen_tcp6(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_tcp6(host.cstring(), port.cstring())
     | DualStack =>
-      @pony_os_listen_tcp(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_tcp(host.cstring(), port.cstring())
     end
 
   fun accept(event: AsioEventID): I32 =>
@@ -77,7 +77,7 @@ class RuntimeBackend is TCPBackend
   fun close(fd: U32) =>
     @pony_os_socket_close(fd)
 
-  fun connect(the_actor: AsioEventNotify,
+  fun connect(
     host: String,
     port: String,
     from: String,
@@ -97,7 +97,6 @@ class RuntimeBackend is TCPBackend
       match \exhaustive\ ip_version
       | IP4 =>
         @pony_os_connect_tcp4(
-          the_actor,
           host.cstring(),
           port.cstring(),
           from.cstring(),
@@ -106,7 +105,6 @@ class RuntimeBackend is TCPBackend
           max.i32())
       | IP6 =>
         @pony_os_connect_tcp6(
-          the_actor,
           host.cstring(),
           port.cstring(),
           from.cstring(),
@@ -115,7 +113,6 @@ class RuntimeBackend is TCPBackend
           max.i32())
       | DualStack =>
         @pony_os_connect_tcp(
-          the_actor,
           host.cstring(),
           port.cstring(),
           from.cstring(),

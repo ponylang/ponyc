@@ -12,8 +12,8 @@ class \nodoc\ _RecordingAsio is AsioBackend
 
   new create() => None
 
-  fun ref create_event(the_actor: AsioEventNotify, fd: U32): AsioEventID =>
-    _inner.create_event(the_actor, fd)
+  fun ref create_event(fd: U32): AsioEventID =>
+    _inner.create_event(fd)
 
   fun ref destroy(event: AsioEventID) =>
     _inner.destroy(event)
@@ -28,11 +28,9 @@ class \nodoc\ _RecordingAsio is AsioBackend
   fun ref resubscribe_write(event: AsioEventID) =>
     _inner.resubscribe_write(event)
 
-  fun ref create_timer_event(the_actor: AsioEventNotify, nsec: U64)
-    : AsioEventID
-  =>
+  fun ref create_timer_event(nsec: U64): AsioEventID =>
     create_timer_count = create_timer_count + 1
-    _inner.create_timer_event(the_actor, nsec)
+    _inner.create_timer_event(nsec)
 
   fun ref set_timer(event: AsioEventID, nsec: U64) =>
     set_timer_count = set_timer_count + 1

@@ -176,7 +176,7 @@ static void handle_queue(asio_backend_t* b)
     switch(msg->flags)
     {
       case ASIO_DISPOSABLE:
-        pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
+        ponyint_asio_event_send(ev, ASIO_DISPOSABLE, 0);
         break;
 
       case ASIO_CANCEL_TIMER:
@@ -192,26 +192,16 @@ static void handle_queue(asio_backend_t* b)
           ev->fd = -1;
         }
 
-        pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
+        ponyint_asio_event_send(ev, ASIO_DISPOSABLE, 0);
         break;
 
       case ASIO_CANCEL_SIGNAL:
       {
-        // A second queued cancel for an already-disposed event (raw-FFI
-        // double-unsubscribe) must not produce a second DISPOSABLE
-        // notification — the owner would destroy the event twice. This
-        // thread is the only writer of ASIO_DISPOSABLE for signal events,
-        // so the check catches a second cancel that arrives before the
-        // owner destroys the event. A cancel that arrives after that reads
-        // freed memory, and nothing here can prevent it.
-        if(ponyint_asio_event_flags(ev) == ASIO_DISPOSABLE)
-          break;
-
         uint64_t nsec = ponyint_asio_event_nsec(ev);
         if(nsec >= MAX_SIGNAL)
         {
           ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
-          pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
+          ponyint_asio_event_send(ev, ASIO_DISPOSABLE, 0);
           break;
         }
 
@@ -224,10 +214,6 @@ static void handle_queue(asio_backend_t* b)
           if(atomic_load_explicit(&subs->subscribers[i],
             memory_order_acquire) == ev)
           {
-            // Clear every matching slot, not just the first: a raw-FFI
-            // caller that subscribed the same event twice occupies two
-            // slots, and leaving one behind after the event is destroyed
-            // turns the next fan-out into a use-after-free.
             atomic_store_explicit(&subs->subscribers[i], NULL,
               memory_order_release);
           }
@@ -299,7 +285,7 @@ static void handle_queue(asio_backend_t* b)
         // means the saved disposition is already restored. Hoisting this send
         // above the teardown would break that contract.
         ponyint_asio_event_set_flags(ev, ASIO_DISPOSABLE);
-        pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
+        ponyint_asio_event_send(ev, ASIO_DISPOSABLE, 0);
         break;
       }
 
@@ -361,24 +347,14 @@ void ponyint_asio_backend_final(asio_backend_t* b)
   eventfd_write(b->wakeup, 1);
 }
 
-// Single function for resubscribing to both reads and writes for an event
-PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
+// Rearms a one-shot event for reads and writes. The caller owns the event and
+// has not unsubscribed it.
+static void resubscribe(asio_event_t* ev)
 {
-  // needs to be a valid event that is one shot enabled
-  if(ev == NULL)
-  {
-    pony_assert(0);
-    return;
-  }
-
   uint32_t ev_flags = ponyint_asio_event_flags(ev);
 
-  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED) ||
-    !(ev_flags & ASIO_ONESHOT))
-  {
-    pony_assert(0);
+  if(!(ev_flags & ASIO_ONESHOT))
     return;
-  }
 
   asio_backend_t* b = ponyint_asio_get_backend();
 
@@ -413,8 +389,14 @@ PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
   {
     PONY_HAPPENS_BEFORE_SYSCALL(ev);
     if(epoll_ctl(b->epfd, EPOLL_CTL_MOD, ev->fd, &ep) == -1)
-      pony_asio_event_send(ev, ASIO_ERROR, 0);
+      ponyint_asio_event_send(ev, ASIO_ERROR, 0);
   }
+}
+
+PONY_API void pony_asio_event_resubscribe(asio_event_t* ev)
+{
+  if(ponyint_asio_event_subscribed(ev))
+    resubscribe(ev);
 }
 
 // Kept to maintain backwards compatibility so folks don't
@@ -508,7 +490,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
                 asio_event_t* sub = atomic_load_explicit(
                   &subs->subscribers[j], memory_order_acquire);
                 if(sub != NULL)
-                  pony_asio_event_send(sub, ASIO_SIGNAL, (uint32_t)count);
+                  ponyint_asio_event_send(sub, ASIO_SIGNAL, (uint32_t)count);
               }
             }
           }
@@ -579,7 +561,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
       if(flags != 0)
       {
         // send the event to the actor
-        pony_asio_event_send(ev, flags, count);
+        ponyint_asio_event_send(ev, flags, count);
       }
     }
 
@@ -631,21 +613,9 @@ static bool timer_set_nsec(int fd, uint64_t nsec)
   return timerfd_settime(fd, 0, &ts, NULL) == 0;
 }
 
-PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
+void ponyint_asio_event_subscribe(asio_event_t* ev)
 {
-  if(ev == NULL)
-  {
-    pony_assert(0);
-    return;
-  }
-
   uint32_t ev_flags = ponyint_asio_event_flags(ev);
-
-  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
-  {
-    pony_assert(0);
-    return;
-  }
 
   asio_backend_t* b = ponyint_asio_get_backend();
 
@@ -670,7 +640,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
       // Out of range (only reachable through raw FFI — HandleableSignal caps
       // well below MAX_SIGNAL). Report it so the handler auto-disposes
       // instead of stranding, per the documented contract.
-      pony_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_REFUSED);
+      ponyint_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_REFUSED);
       return;
     }
 
@@ -711,7 +681,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
               close(fd);
             atomic_store_explicit(&subs->registered, 0,
               memory_order_seq_cst);
-            pony_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_REFUSED);
+            ponyint_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_REFUSED);
             return;
           }
 
@@ -739,7 +709,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
             close(fd);
             atomic_store_explicit(&subs->registered, 0,
               memory_order_seq_cst);
-            pony_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_REFUSED);
+            ponyint_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_REFUSED);
             return;
           }
 
@@ -774,7 +744,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
       {
         // All subscriber slots are taken. Report it; the stdlib disposes the
         // handler on an errored event.
-        pony_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_SUBSCRIBER_LIMIT);
+        ponyint_asio_event_send(ev, ASIO_ERROR, SIGNAL_ERR_SUBSCRIBER_LIMIT);
         return;
       }
 
@@ -805,7 +775,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
     ev->fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if(ev->fd == -1)
     {
-      pony_asio_event_send(ev, ASIO_ERROR, 0);
+      ponyint_asio_event_send(ev, ASIO_ERROR, 0);
       return;
     }
 
@@ -813,7 +783,7 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
     {
       close(ev->fd);
       ev->fd = -1;
-      pony_asio_event_send(ev, ASIO_ERROR, 0);
+      ponyint_asio_event_send(ev, ASIO_ERROR, 0);
       return;
     }
 
@@ -837,54 +807,38 @@ PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
   }
 
   if(epoll_ctl(b->epfd, EPOLL_CTL_ADD, ev->fd, &ep) == -1)
-    pony_asio_event_send(ev, ASIO_ERROR, 0);
+    ponyint_asio_event_send(ev, ASIO_ERROR, 0);
 }
 
 PONY_API void pony_asio_event_setnsec(asio_event_t* ev, uint64_t nsec)
 {
-  if(ev == NULL)
-  {
-    pony_assert(0);
+  if(!ponyint_asio_event_subscribed(ev))
     return;
-  }
 
   uint32_t ev_flags = ponyint_asio_event_flags(ev);
-
-  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
-  {
-    pony_assert(0);
-    return;
-  }
 
   if(ev_flags & ASIO_TIMER)
   {
     ponyint_asio_event_set_nsec(ev, nsec);
     if(!timer_set_nsec(ev->fd, nsec))
-      pony_asio_event_send(ev, ASIO_ERROR, 0);
+      ponyint_asio_event_send(ev, ASIO_ERROR, 0);
   }
 }
 
 PONY_API void pony_asio_event_unsubscribe(asio_event_t* ev)
 {
-  if(ev == NULL)
-  {
-    pony_assert(0);
+  if(!ponyint_asio_event_subscribed(ev))
     return;
-  }
 
   uint32_t ev_flags = ponyint_asio_event_flags(ev);
-
-  if((ev_flags == ASIO_DISPOSABLE) || (ev_flags == ASIO_DESTROYED))
-  {
-    pony_assert(0);
-    return;
-  }
 
   asio_backend_t* b = ponyint_asio_get_backend();
 
   // Teardown has committed; drop the request (see send_request, #5564).
   if(b == NULL)
     return;
+
+  ev->unsubscribed = true;
 
   if(ev_flags & ASIO_SIGNAL)
   {

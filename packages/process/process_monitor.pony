@@ -266,13 +266,13 @@ actor ProcessMonitor is AsioEventNotify
     _err = consume err
 
     // Register each pipe's asio event and close its far end.
-    _stdin.begin(this)
-    _stdout.begin(this)
-    _stderr.begin(this)
-    _err.begin(this)
+    _stdin.begin()
+    _stdout.begin()
+    _stderr.begin()
+    _err.begin()
 
     // Arm the native exit event.
-    _exit_event = _child.arm_exit_event(this)
+    _exit_event = _child.arm_exit_event()
 
     _notifier.created(this)
 

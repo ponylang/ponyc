@@ -1,7 +1,6 @@
 use "collections"
 
 use @pony_asio_event_create[AsioEventID](
-  owner: AsioEventNotify,
   fd: U32,
   flags: U32,
   nsec: U64,
@@ -118,8 +117,7 @@ actor Timers is AsioEventNotify
     if _event.is_null() then
       if nsec != -1 then
         // Create a new event.
-        _event =
-          @pony_asio_event_create(this, 0, AsioEvent.timer(), nsec, true)
+        _event = @pony_asio_event_create(0, AsioEvent.timer(), nsec, true)
       end
     else
       if nsec != -1 then

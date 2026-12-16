@@ -229,7 +229,7 @@ class \nodoc\ _FBConnectedUDPOk is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -237,7 +237,6 @@ class \nodoc\ _FBConnectedUDPOk is ConnectedUDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -274,7 +273,7 @@ class \nodoc\ _FBConnectedUDPConnectFail is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -282,7 +281,6 @@ class \nodoc\ _FBConnectedUDPConnectFail is ConnectedUDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -319,7 +317,7 @@ class \nodoc\ _FBConnectedUDPBindFail is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -355,7 +353,7 @@ class \nodoc\ _FBConnectedUDPSendWouldBlock is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -363,7 +361,6 @@ class \nodoc\ _FBConnectedUDPSendWouldBlock is ConnectedUDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -400,7 +397,7 @@ class \nodoc\ _FBConnectedUDPSendError is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -408,7 +405,6 @@ class \nodoc\ _FBConnectedUDPSendError is ConnectedUDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -448,7 +444,7 @@ class \nodoc\ _FBConnectedUDPRecvHello is ConnectedUDPBackend
 
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -456,7 +452,6 @@ class \nodoc\ _FBConnectedUDPRecvHello is ConnectedUDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -503,7 +498,7 @@ class \nodoc\ _FBConnectedUDPRecvError is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -511,7 +506,6 @@ class \nodoc\ _FBConnectedUDPRecvError is ConnectedUDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,
@@ -549,7 +543,7 @@ class \nodoc\ _FBConnectedUDPRecvAlways is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -557,7 +551,6 @@ class \nodoc\ _FBConnectedUDPRecvAlways is ConnectedUDPBackend
   =>
     try
       @pony_asio_event_create(
-        the_actor,
         _FakeUDPFd()?,
         AsioEvent.read_write_oneshot(),
         0,

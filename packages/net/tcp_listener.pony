@@ -156,7 +156,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
   fun ref _finish_initialization() =>
     match \exhaustive\ _enclosing
     | let e: TCPListenerActor[TCP, Asio] ref =>
-      _event = _tcp.listen(e, _host, _port where ip_version = _ip_version)
+      _event = _tcp.listen(_host, _port where ip_version = _ip_version)
       if not _event.is_null() then
         _fd = _asio.event_fd(_event)
         _listening = true

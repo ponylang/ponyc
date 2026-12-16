@@ -2015,7 +2015,7 @@ class \nodoc\ _ProcessSpy is _Process
       _status
     end
 
-  fun ref arm_exit_event(owner: AsioEventNotify): AsioEventID =>
+  fun ref arm_exit_event(): AsioEventID =>
     AsioEvent.none()
 
   fun ref close_exit_source(event: AsioEventID) =>

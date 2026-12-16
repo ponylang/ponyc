@@ -20400,3 +20400,246 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeNestedPassthroughAndCtorRejected)
   };
   DO(test_expected_errors(src, "verify", errs));
 }
+
+// An actor's _event_notify receives a message the runtime builds, so it has
+// one signature. Each test below changes one thing about it.
+
+#define EVENT_NOTIFY_ACTOR(method) \
+  "actor Foo\n" \
+  "  " method " =>\n" \
+  "    None"
+
+TEST_F(VerifyTest, ActorEventNotifyExactSignature)
+{
+  TEST_COMPILE(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: U32, arg: U32)"));
+}
+
+TEST_F(VerifyTest, ActorEventNotifyAliasTargetSpelling)
+{
+  TEST_COMPILE(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: Pointer[AsioEvent] tag, flags: U32, arg: U32)"));
+}
+
+TEST_F(VerifyTest, ActorEventNotifyUserAlias)
+{
+  const char* src =
+    "type MyID is AsioEventID\n"
+    "type MyFlags is U32\n"
+    "actor Foo\n"
+    "  be _event_notify(event: MyID, flags: MyFlags, arg: U32) =>\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ActorEventNotifyFromTraitDefaultBody)
+{
+  const char* src =
+    "trait tag Notified[A]\n"
+    "  be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>\n"
+    "    None\n"
+    "actor Foo is Notified[U8]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ClassEventNotifyAnyShape)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun ref _event_notify(event: AsioEventID, flags: (U32 | String)) =>\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TraitEventNotifyAnyShapeUntilAnActorInheritsIt)
+{
+  const char* src =
+    "trait Wide\n"
+    "  fun ref _event_notify(s: String) =>\n"
+    "    None\n"
+    "class Foo is Wide";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ActorEventNotifyFun)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "fun tag _event_notify(event: AsioEventID, flags: U32, arg: U32)"),
+    "an actor _event_notify method must be a behaviour");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyTypeParameter)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify[A](event: AsioEventID, flags: U32, arg: U32)"),
+    "an actor _event_notify method must not take type parameters");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyTwoParameters)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: U32)"),
+    "an actor _event_notify method must take the parameters "
+    "(AsioEventID, U32, U32)");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyFourParameters)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: U32, arg: U32, x: U32 = 0)"),
+    "an actor _event_notify method must take the parameters "
+    "(AsioEventID, U32, U32)");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyDefaultValue)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: U32, arg: U32 = 0)"),
+    "a parameter of an actor _event_notify method cannot have a default "
+    "value");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyWrongFirstParameter)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: String, flags: U32, arg: U32)"),
+    "the first parameter of an actor _event_notify method must be "
+    "AsioEventID");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyPointerToAnotherType)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: Pointer[U8] tag, flags: U32, arg: U32)"),
+    "the first parameter of an actor _event_notify method must be "
+    "AsioEventID");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyPointerWithAnotherCapability)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: Pointer[AsioEvent] val, flags: U32, arg: U32)"),
+    "the first parameter of an actor _event_notify method must be "
+    "AsioEventID");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyWidenedSecondParameter)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: (U32 | String), arg: U32)"),
+    "the second parameter of an actor _event_notify method must be U32");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyUnionOfTheSameType)
+{
+  // The flatten pass turns (U32 | U32) into U32 before the check runs.
+  TEST_COMPILE(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: (U32 | U32), arg: U32)"));
+}
+
+TEST_F(VerifyTest, ActorEventNotifyPartialFun)
+{
+  // The syntax pass already rejects a partial behaviour, so only a function
+  // reaches this rule.
+  TEST_ERRORS_2(EVENT_NOTIFY_ACTOR(
+    "fun tag _event_notify(event: AsioEventID, flags: U32, arg: U32) ?"),
+    "an actor _event_notify method must be a behaviour",
+    "an actor _event_notify method cannot be a partial function");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyEphemeralParameter)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: U32^, arg: U32)"),
+    "the second parameter of an actor _event_notify method must be U32");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyU32WithAnotherCapability)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: U32, arg: U32 tag)"),
+    "the third parameter of an actor _event_notify method must be U32");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyWrongThirdParameter)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID, flags: U32, arg: U64)"),
+    "the third parameter of an actor _event_notify method must be U32");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyTypeParameterOfTheActor)
+{
+  const char* src =
+    "actor Foo[A: Any tag]\n"
+    "  be _event_notify(event: A, flags: U32, arg: U32) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src,
+    "the first parameter of an actor _event_notify method must be "
+    "AsioEventID");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyIftypeGuard)
+{
+  const char* src =
+    "actor Foo[A: Any val]\n"
+    "  be _event_notify(event: AsioEventID, flags: U32, arg: U32)\n"
+    "    iftype A <: U32 val\n"
+    "  =>\n"
+    "    None\n"
+    "  be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>\n"
+    "    None";
+
+  TEST_ERRORS_1(src,
+    "an actor _event_notify method must not have an iftype guard");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyPointerToAnotherCapabilityOfAsioEvent)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: Pointer[AsioEvent box] tag, flags: U32, "
+    "arg: U32)"),
+    "the first parameter of an actor _event_notify method must be "
+    "AsioEventID");
+}
+
+TEST_F(VerifyTest, ActorEventNotifyDefaultValueOnFirstParameter)
+{
+  TEST_ERRORS_1(EVENT_NOTIFY_ACTOR(
+    "be _event_notify(event: AsioEventID = Pointer[AsioEvent], flags: U32, "
+    "arg: U32)"),
+    "a parameter of an actor _event_notify method cannot have a default "
+    "value");
+}
+
+TEST_F(VerifyTest, ActorInheritsWrongEventNotifyFromTrait)
+{
+  const char* src =
+    "trait tag Wide\n"
+    "  be _event_notify(event: AsioEventID, flags: (U32 | String), arg: U32)\n"
+    "  =>\n"
+    "    None\n"
+    "actor Foo is Wide";
+
+  TEST_ERRORS_1(src,
+    "the second parameter of an actor _event_notify method must be U32");
+}
+
+TEST_F(VerifyTest, ObjectLiteralActorEventNotifyWrongShape)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun apply() =>\n"
+    "    object\n"
+    "      be _event_notify(s: String) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "an actor _event_notify method must take the parameters "
+    "(AsioEventID, U32, U32)");
+}
