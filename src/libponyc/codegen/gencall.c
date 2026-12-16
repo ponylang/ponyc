@@ -1538,6 +1538,13 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   LLVMValueRef final_object = NULL;
   const char* embed_field = (const char*)ast_data(ast);
 
+  // On Windows this file compiles as C++, where a goto can't jump past a
+  // declaration that has an initializer.
+  LLVMTypeRef func_type;
+  bool is_message;
+  bool bare;
+  LLVMValueRef r;
+
   // Call evaluation order must match pass/refer.c (refer_pre_call),
   // verify/shortcircuit.c (sc_walk_call), and special_case_operator above:
   // - Infix binary operators: receiver first, then provided right-operand
@@ -1635,9 +1642,9 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     }
   }
 
-  LLVMTypeRef func_type = ((compile_method_t*)m->c_method)->func_type;
+  func_type = ((compile_method_t*)m->c_method)->func_type;
 
-  bool is_message = false;
+  is_message = false;
 
   if((ast_id(postfix) == TK_NEWBEREF) || (ast_id(postfix) == TK_BEREF) ||
     (ast_id(postfix) == TK_BECHAIN))
@@ -1660,8 +1667,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     }
   }
 
-  bool bare = m->cap == TK_AT;
-  LLVMValueRef r = NULL;
+  bare = m->cap == TK_AT;
+  r = NULL;
 
   if(is_message)
   {
