@@ -84,14 +84,25 @@ const char* target_constant_section(char* triple);
 // descriptor from other constants.
 const char* target_descriptor_section(char* triple);
 
+// True if `target_triple` names a platform different from `host_triple`
+// (different arch, OS, or environment). The vendor and an OS version don't
+// count. macOS is one platform whether a triple says "darwin" or "macosx".
+bool is_cross_target(const char* target_triple, const char* host_triple);
+
+// True if a build for `target_triple` is a cross build. The host is
+// `own_runtime_triple` (the triple recorded for ponyc's own runtime; NULL or
+// empty when the build recorded none) when the user gave the target and one
+// is recorded. Otherwise the host is `default_triple`, LLVM's default triple.
+bool is_cross_build(const char* target_triple, bool user_triple,
+  const char* own_runtime_triple, const char* default_triple);
+
 // Target introspection that takes pass_opt_t, not a bare triple:
 // system_triple and nixenv_probe_target need opt->strtab, and gencshim runs
 // before a compile_t exists. The rest take opt too, so the group has one
 // calling convention.
 
-// True if opt->triple names a target different from the host (different
-// arch, OS, or environment). Native macOS is not cross even though the host
-// triple says "darwin" and the target says "macosx".
+// True if opt->triple names a target different from the host. See
+// is_cross_build for which triple is the host.
 bool is_cross_compiling(pass_opt_t* opt);
 
 // The arch-os-environment form distros use for multiarch directories

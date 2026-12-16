@@ -830,10 +830,13 @@ endif()
 option(PONY_INSTALL_SYMLINKS
     "Create <prefix>/bin and <prefix>/lib links to the versioned install" ON)
 
-# The target the runtime is built for. The runtime bitcode is compiled for it,
-# and libponyc gets it as PONY_OWN_RUNTIME_TRIPLE, so ponyc doesn't link its
-# own runtime for a program built for another target. MSVC builds without
-# runtime bitcode record none.
+# The target the runtime is built for. The runtime bitcode is compiled for it.
+# libponyc gets it as PONY_OWN_RUNTIME_TRIPLE, so ponyc doesn't link its own
+# runtime for a program built for another target. ponyc also compares a
+# --triple target with it (is_cross_build in genopt.cc), so it must name the
+# runtime's C library, or --triple for the host's own target is a cross
+# build. A CMAKE_C_COMPILER_TARGET value is recorded as given, so it must name
+# the C library itself. MSVC builds without runtime bitcode record none.
 if(CMAKE_C_COMPILER_TARGET)
     set(PONY_RUNTIME_TRIPLE ${CMAKE_C_COMPILER_TARGET})
 elseif(PONY_RUNTIME_BITCODE AND LLVM_TARGET_TRIPLE)
@@ -859,27 +862,20 @@ if(NOT CMAKE_C_COMPILER_TARGET AND (PONY_RUNTIME_TRIPLE OR NOT MSVC))
             "\\1-apple-macosx${PONY_OSX_PLATFORM}"
             PONY_RUNTIME_TRIPLE "${PONY_RUNTIME_TRIPLE}")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # LLVM's default triple names glibc on most musl hosts.
         # check_symbol_exists also fails when features.h doesn't compile, so
         # require that it compiles.
         include(CheckIncludeFile)
         include(CheckSymbolExists)
+        include(cmake/RuntimeTriple.cmake)
         check_include_file("features.h" PONY_RUNTIME_HAS_FEATURES_H)
         check_symbol_exists(__GLIBC__ "features.h"
             PONY_RUNTIME_LIBC_IS_GLIBC)
-        if(PONY_RUNTIME_HAS_FEATURES_H AND NOT PONY_RUNTIME_LIBC_IS_GLIBC)
-            if(PONY_RUNTIME_TRIPLE MATCHES "-gnu")
-                string(REGEX REPLACE
-                    "-gnu((eabihf|eabi|x32|abi64|abin32|f32|sf)?)$" "-musl\\1"
-                    PONY_RUNTIME_TRIPLE "${PONY_RUNTIME_TRIPLE}")
-            elseif(NOT PONY_RUNTIME_TRIPLE MATCHES "musl")
-                # A triple with no environment, such as x86_64-redhat-linux.
-                string(APPEND PONY_RUNTIME_TRIPLE "-musl")
-            endif()
-        endif()
-        # Some hard-float ARM GCCs name a soft-float environment, such as Red
-        # Hat's armv7hl-redhat-linux-gnueabi; LLVM corrects only SUSE's.
-        if(PONY_RUNTIME_TRIPLE MATCHES "eabi$")
+        pony_linux_triple_with_libc(PONY_RUNTIME_TRIPLE
+            "${PONY_RUNTIME_TRIPLE}" "${PONY_RUNTIME_HAS_FEATURES_H}"
+            "${PONY_RUNTIME_LIBC_IS_GLIBC}")
+        pony_triple_may_hide_hard_float(_check_hard_float
+            "${PONY_RUNTIME_TRIPLE}")
+        if(_check_hard_float)
             include(CheckCSourceCompiles)
             check_c_source_compiles("
 #ifndef __ARM_PCS_VFP
@@ -1243,6 +1239,12 @@ else()
                 -P ${CMAKE_SOURCE_DIR}/cmake/RunShortTripleLinks.cmake)
         set_tests_properties(short-triple-links PROPERTIES LABELS ci-core)
     endif()
+
+    add_test(NAME runtime-triple-names-libc
+        COMMAND ${CMAKE_COMMAND}
+            -DMODULE=${CMAKE_SOURCE_DIR}/cmake/RuntimeTriple.cmake
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunRuntimeTripleTests.cmake)
+    set_tests_properties(runtime-triple-names-libc PROPERTIES LABELS ci-core)
 
     if(APPLE)
         add_test(NAME macos-link-warnings

@@ -2546,6 +2546,142 @@ TEST_F(CodegenTest, NixEnvironmentUsedOnlyForItsTarget)
   EXPECT_FALSE(nixenv_probe_target(&opt, &nix));
 }
 
+// Whether a target is a cross target depends on the architecture, the OS and
+// the environment of the two triples, with or without a vendor.
+TEST_F(CodegenTest, CrossTargetComparesArchitectureOsAndEnvironment)
+{
+  // The vendor doesn't count, and either triple can leave it out.
+  EXPECT_FALSE(is_cross_target("x86_64-linux-musl",
+    "x86_64-alpine-linux-musl"));
+  EXPECT_FALSE(is_cross_target("x86_64-unknown-linux-musl",
+    "x86_64-alpine-linux-musl"));
+  EXPECT_FALSE(is_cross_target("x86_64-unknown-linux-musl",
+    "x86_64-linux-musl"));
+  EXPECT_FALSE(is_cross_target("aarch64-linux-musl",
+    "aarch64-alpine-linux-musl"));
+  EXPECT_FALSE(is_cross_target("x86_64-linux-gnu", "x86_64-pc-linux-gnu"));
+  EXPECT_FALSE(is_cross_target("x86_64-unknown-linux-gnu",
+    "x86_64-linux-gnu"));
+
+  // Another environment, architecture or OS is another platform.
+  EXPECT_TRUE(is_cross_target("x86_64-unknown-linux-gnu",
+    "x86_64-alpine-linux-musl"));
+  EXPECT_TRUE(is_cross_target("x86_64-linux-musl",
+    "x86_64-unknown-linux-gnu"));
+  EXPECT_TRUE(is_cross_target("aarch64-linux-musl",
+    "x86_64-alpine-linux-musl"));
+  EXPECT_TRUE(is_cross_target("x86_64-unknown-freebsd",
+    "x86_64-unknown-openbsd"));
+  // Soft float and hard float are two environments, and two spellings of an
+  // architecture are one.
+  EXPECT_TRUE(is_cross_target("arm-linux-gnueabi",
+    "armv7l-unknown-linux-gnueabihf"));
+  EXPECT_FALSE(is_cross_target("arm-linux-gnueabihf",
+    "armv7l-unknown-linux-gnueabihf"));
+
+  // An OS version or an environment version doesn't count.
+  EXPECT_FALSE(is_cross_target("x86_64-unknown-freebsd14.2",
+    "x86_64-unknown-freebsd"));
+  EXPECT_FALSE(is_cross_target("aarch64-linux-android",
+    "aarch64-unknown-linux-android24"));
+
+  // A triple with no environment, or with an environment LLVM has no value
+  // for, is a different platform from a gnu or a musl triple.
+  EXPECT_TRUE(is_cross_target("x86_64-redhat-linux",
+    "x86_64-unknown-linux-gnu"));
+  EXPECT_TRUE(is_cross_target("x86_64-unknown-linux-gnu",
+    "x86_64-redhat-linux"));
+  EXPECT_TRUE(is_cross_target("x86_64-linux", "x86_64-alpine-linux-musl"));
+  EXPECT_TRUE(is_cross_target("x86_64-linux-uclibc", "x86_64-linux-gnu"));
+
+  // macOS is one platform under both of its OS names, and another platform
+  // than Linux.
+  EXPECT_FALSE(is_cross_target("arm64-apple-macosx13.0.0",
+    "arm64-apple-darwin23.0.0"));
+  EXPECT_TRUE(is_cross_target("x86_64-apple-macosx13.0.0",
+    "x86_64-unknown-linux-gnu"));
+  EXPECT_TRUE(is_cross_target("x86_64-unknown-linux-gnu",
+    "x86_64-apple-darwin23.0.0"));
+  EXPECT_FALSE(is_cross_target("arm64-apple-macosx13.0.0",
+    "aarch64-apple-darwin23.0.0"));
+  EXPECT_TRUE(is_cross_target("arm64-apple-ios17",
+    "arm64-apple-darwin23.0.0"));
+}
+
+// The host of a build is the triple recorded for ponyc's own runtime for a
+// target the user gave, and LLVM's default triple for a default target.
+TEST_F(CodegenTest, CrossBuildComparesAUserTripleWithTheOwnRuntime)
+{
+  // A musl host: the recorded triple names musl, and LLVM's default can name
+  // glibc.
+  const char* own = "x86_64-unknown-linux-musl";
+  const char* llvm = "x86_64-unknown-linux-gnu";
+
+  // The host's own platform from the user is a native build.
+  EXPECT_FALSE(is_cross_build("x86_64-linux-musl", true, own, llvm));
+  EXPECT_FALSE(is_cross_build("x86_64-alpine-linux-musl", true, own, llvm));
+
+  // The default target is LLVM's default triple, and is a native build.
+  EXPECT_FALSE(is_cross_build(llvm, false, own, llvm));
+
+  // A glibc target from the user is a cross build there.
+  EXPECT_TRUE(is_cross_build("x86_64-unknown-linux-gnu", true, own, llvm));
+
+  // Another architecture is a cross build with or without a user triple.
+  EXPECT_TRUE(is_cross_build("aarch64-linux-musl", true, own, llvm));
+  EXPECT_TRUE(is_cross_build("aarch64-unknown-linux-gnu", false, own, llvm));
+
+  // With no recorded triple, the host is LLVM's default triple.
+  EXPECT_TRUE(is_cross_build("x86_64-linux-musl", true, NULL, llvm));
+  EXPECT_TRUE(is_cross_build("x86_64-linux-musl", true, "", llvm));
+  EXPECT_FALSE(is_cross_build("x86_64-linux-gnu", true, NULL, llvm));
+  EXPECT_FALSE(is_cross_build("x86_64-linux-gnu", true, "", llvm));
+}
+
+// This ponyc's own platform, named by the user, is not a cross target. On a
+// musl host where LLVM's default triple names glibc, this fails when the
+// host is taken from LLVM's default triple.
+TEST_F(CodegenTest, OwnRuntimeTripleFromTheUserIsNotACrossTarget)
+{
+  const char* own = ponyc_own_runtime_triple();
+
+  if((own == NULL) || (own[0] == '\0'))
+    GTEST_SKIP() << "this build records no runtime triple";
+
+  set_triple(&opt, own);
+  opt.user_triple = true;
+  EXPECT_FALSE(is_cross_compiling(&opt)) << own;
+}
+
+// The default target is not a cross target. On a musl host where LLVM's
+// default triple names glibc, this fails when the host is always taken from
+// the recorded triple.
+TEST_F(CodegenTest, DefaultTripleIsNotACrossTarget)
+{
+  // The fixture's options hold the default target.
+  ASSERT_FALSE(opt.user_triple);
+  EXPECT_FALSE(is_cross_compiling(&opt)) << opt.triple;
+}
+
+// is_cross_build compares a user's target with the recorded triple, so on
+// Linux that triple has to name its C library. CMakeLists.txt
+// (PONY_RUNTIME_TRIPLE) adds it to a triple that a compiler reports without
+// one; a CMAKE_C_COMPILER_TARGET value has to name it itself.
+TEST_F(CodegenTest, OwnRuntimeTripleNamesItsEnvironmentOnLinux)
+{
+  const char* own = ponyc_own_runtime_triple();
+
+  if((own == NULL) || (own[0] == '\0'))
+    GTEST_SKIP() << "this build records no runtime triple";
+
+  llvm::Triple triple(llvm::Triple::normalize(own));
+
+  if(!triple.isOSLinux())
+    GTEST_SKIP() << own << " is not a Linux triple";
+
+  EXPECT_NE(triple.getEnvironment(), llvm::Triple::UnknownEnvironment) << own;
+}
+
 // Without --sysroot, a cross build looks for a cross toolchain under /usr,
 // and a Nix environment can supply its crt1.o. For a target ponyc knows no
 // dynamic linker for, no Nix environment qualifies, and the error says so.
