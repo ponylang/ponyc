@@ -74,7 +74,15 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first)
       types_append(buf, typeargs);
 
       if(!first)
-        printbuf(buf, "_%s", cap_print(type_cap(type)));
+      {
+        // Types with one name share a descriptor and a trace function. X iso!
+        // is an X tag and X trn! is an X box, so neither is the same type as
+        // X iso or X trn, and each needs its own name.
+        token_id cap = type_cap(type);
+        bool aliased = (type_eph(type) == TK_ALIASED) &&
+          ((cap == TK_ISO) || (cap == TK_TRN));
+        printbuf(buf, "_%s%s", cap_print(cap), aliased ? "alias" : "");
+      }
 
       return;
     }

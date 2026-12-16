@@ -4,9 +4,8 @@ use @pony_exitcode[None](code: I32)
 // value of the intersection can be the same object as a value of the concrete
 // type. G[(String val | None)] and G[(None | String val)] are the same type,
 // so their values can be the same object too. So are G[String iso!] and
-// G[String iso], which share a reach type. Capabilities don't change identity
-// either: C box and Any ref can be the same object, and U32 box and Any val
-// can be the same value.
+// G[String tag]. Capabilities don't change identity either: C box and Any ref
+// can be the same object, and U32 box and Any val can be the same value.
 
 class C
 class G[A]
@@ -82,9 +81,13 @@ actor Main
     if not (s1 is s2) then return 15 end
 
     let made = H[String iso].make()
+    let as_tag: G[String tag] ref = made
+    if not (made is as_tag) then return 30 end
+    if not (as_tag is made) then return 31 end
     let a: Any ref = made
     match a
-    | let m: G[String iso] ref => if not (made is m) then return 16 end
+    | let _: G[String iso] ref => return 29
+    | let m: G[String iso!] ref => if not (made is m) then return 16 end
     else
       return 17
     end
