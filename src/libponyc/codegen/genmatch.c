@@ -1048,8 +1048,11 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
       // Check the pattern.
       ok = static_match(c, match_value, match_type, pattern, next_block);
 
-      // Check the guard.
+      // Check the guard. Omit lifetime markers for guard locals because
+      // guard_match branches to next_block without ending lifetimes.
+      c->frame->omit_new_local_lifetimes = true;
       ok = ok && guard_match(c, guard, next_block);
+      c->frame->omit_new_local_lifetimes = false;
 
       // Case body.
       ok = ok && case_body(c, ast, polls_branches, body, post_block, phi,

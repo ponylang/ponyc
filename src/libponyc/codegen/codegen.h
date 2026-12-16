@@ -136,6 +136,8 @@ typedef struct compile_frame_t
   compile_locals_t locals;
   // When this frame's scope ends, the lifetimes of its locals do not end.
   bool keeps_local_storage;
+  // Locals bound in this scope while true get no lifetime intrinsics.
+  bool omit_new_local_lifetimes;
   LLVMMetadataRef di_file;
   LLVMMetadataRef di_scope;
   struct compile_frame_t* function;
@@ -155,6 +157,9 @@ typedef struct compile_frame_t
   // The last call whose every target is a recursive collecting copy.
   LLVMValueRef gc_recursive_result;
   bool is_function;
+  // True for lexical scope frames; false for loop and try frames, which do not
+  // hold locals.
+  bool is_scope;
   bool early_termination;
   bool bare_function;
   bool is_partial;
@@ -377,8 +382,9 @@ void codegen_pushscope_in_source(compile_t* c, ast_t* ast);
 void codegen_popscope(compile_t* c);
 
 /** Mark the visible local named name that decl declared as alive and emit a
- * lifetime start intrinsic if it was not already alive. Matches decl with the
- * same rules as codegen_getlocal.
+ * lifetime start intrinsic if it was not already alive, unless it was
+ * registered with omit_new_local_lifetimes set on its scope frame. Matches
+ * decl with the same rules as codegen_getlocal.
  */
 void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl);
 
@@ -438,8 +444,11 @@ void codegen_debugloc(compile_t* c, ast_t* ast);
  */
 LLVMValueRef codegen_getlocal(compile_t* c, const char* name, ast_t* decl);
 
-/** Record alloca as the local named name in the current scope. decl is the
- * declaration that made it, or NULL for a parameter or the receiver.
+/** Record alloca as the local named name in the nearest enclosing scope frame
+ * (walking past loop and try frames). decl is the declaration that made it, or
+ * NULL for a parameter or the receiver. When the target scope frame has
+ * omit_new_local_lifetimes set, codegen emits no lifetime intrinsics for this
+ * local.
  */
 void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca,
   ast_t* decl);

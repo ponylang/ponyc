@@ -42,7 +42,11 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   AST_GET_CHILDREN(ast, cond, left, right);
   bool polls_branches = gengc_polls_branches(c, ast);
 
+  // Omit lifetime markers for condition locals because branches, short-circuit
+  // operators, try blocks, and union destructuring can split their lifetimes.
+  c->frame->omit_new_local_lifetimes = true;
   LLVMValueRef c_value = gen_expr(c, cond);
+  c->frame->omit_new_local_lifetimes = false;
 
   if(c_value == NULL)
     return NULL;
@@ -251,6 +255,10 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
   LLVMBasicBlockRef post_block = codegen_block(c, "while_post");
   LLVMBuildBr(c->builder, init_block);
 
+  // Omit lifetime markers for condition locals because the condition can run
+  // twice, loop, break, continue, or error across its scope.
+  c->frame->omit_new_local_lifetimes = true;
+
   // Start a phi node in the post block if needed.
   LLVMValueRef phi = GEN_NOTNEEDED;
   if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) && needed)
@@ -315,6 +323,7 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
 
   // Don't need loop status for the else block.
   codegen_poploop(c);
+  c->frame->omit_new_local_lifetimes = false;
 
   // else
   // If the loop doesn't generate a value (doesn't execute, or continues on the

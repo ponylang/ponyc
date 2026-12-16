@@ -95,26 +95,23 @@ LEAK_TEST(ArrayElement,
   "    let a = [(let x: U8 = 1; x); U8(2)]\n"
   "    x")
 
-LEAK_TEST(IfCondition,
+LEAK_TEST(ParenthesizedIfCondition,
   "    if (let x: U8 = 1; c) then x else 2 end")
 
-LEAK_TEST(ElseIfCondition,
+LEAK_TEST(ParenthesizedElseIfCondition,
   "    if c then 1 elseif (let x: U8 = 1; c) then x else 2 end")
 
-LEAK_TEST(WhileConditionInBody,
+LEAK_TEST(ParenthesizedWhileConditionInBody,
   "    while (let x: U8 = 1; c) do x else 0 end")
 
-LEAK_TEST(WhileConditionInElse,
+LEAK_TEST(ParenthesizedWhileConditionInElse,
   "    while (let x: U8 = 1; c) do 0 else x end")
 
-LEAK_TEST(UnparenthesizedIfCondition,
-  "    if let x: U8 = 1; c then x else 2 end")
+LEAK_TEST(PartiallyParenthesizedIfCondition,
+  "    if (let x: U8 = 1); c then x else 2 end")
 
-LEAK_TEST(UnparenthesizedElseIfCondition,
-  "    if c then 1 elseif let x: U8 = 1; c then x else 2 end")
-
-LEAK_TEST(UnparenthesizedWhileCondition,
-  "    while let x: U8 = 1; c do 0 else x end")
+LEAK_TEST(ParenthesizedClauseInIfCondition,
+  "    if (let x: U8 = 1; x == 1) and c then x else 2 end")
 
 LEAK_TEST(RepeatCondition,
   "    repeat None until (let x: U8 = 1; c) end\n"
@@ -123,11 +120,6 @@ LEAK_TEST(RepeatCondition,
 LEAK_TEST(UnparenthesizedMatchOperand,
   "    match let x: U8 = 1; n\n"
   "    | 1 => x\n"
-  "    else 0 end")
-
-LEAK_TEST(UnparenthesizedMatchGuard,
-  "    match n\n"
-  "    | let v: U8 if let x: U8 = 1; v > x => x\n"
   "    else 0 end")
 
 LEAK_TEST(UpdateArgument,
@@ -143,7 +135,7 @@ LEAK_TEST(MatchOperand,
   "    | 1 => x\n"
   "    else 0 end")
 
-LEAK_TEST(MatchGuard,
+LEAK_TEST(ParenthesizedMatchGuard,
   "    match n\n"
   "    | let v: U8 if (let x: U8 = 1; v > x) => x\n"
   "    else 0 end")
@@ -243,7 +235,7 @@ TEST_F(SubExprScopeTest, NameIsFreeAfterTheSubExpression)
   TEST_COMPILE(src);
 }
 
-TEST_F(SubExprScopeTest, ConditionAndBodyReuseAName)
+TEST_F(SubExprScopeTest, ParenthesizedConditionAndBodyReuseAName)
 {
   const char* src = IN_METHOD(
     "    if (let x: U8 = 1; c) then (let x: U8 = 2; x) else 0 end");
@@ -1418,6 +1410,632 @@ TEST_F(SubExprScopeTest, ArrayLiteralInEachKindOfSubExpression)
     "    | let m: Bool if Q.f([1]) => None\n"
     "    end\n"
     "    let p = (let x: Bool = true; Q.f([1]) and x)";
+
+  DO(test_compile(src, "ir"));
+}
+
+// ponylang/ponyc#7771
+
+TEST_F(SubExprScopeTest, UnparenthesizedIfConditionLocalVisibleInConstruct)
+{
+  const char* src = IN_METHOD(
+    "    if let x: U8 = 1; c then\n"
+    "      x\n"
+    "    elseif let y: U8 = x + 1; c then\n"
+    "      x + y\n"
+    "    else\n"
+    "      x + y\n"
+    "    end");
+
+  TEST_COMPILE(src);
+}
+
+INFO_TEST(UnparenthesizedIfConditionLocalEndsAtEnd,
+  IN_METHOD(
+    "    if let x: U8 = 1; c then x else 2 end\n"
+    "    x"),
+  NO_DECL("x"))
+
+TEST_F(SubExprScopeTest, UnparenthesizedIfConditionNameReusableAfterEnd)
+{
+  const char* src = IN_METHOD(
+    "    let a: U8 = if let x: U8 = 1; c then x else x + 1 end\n"
+    "    let x: U8 = 2\n"
+    "    a + x");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedElseIfConditionLocalNotInEarlierThen)
+{
+  const char* src = IN_METHOD(
+    "    if c then x elseif let x: U8 = 1; c then x else x end");
+
+  TEST_ERRORS_1(src, NO_DECL("x"));
+}
+
+INFO_TEST(UnparenthesizedElseIfConditionLocalEndsAtEnd,
+  IN_METHOD(
+    "    if c then 1 elseif let x: U8 = 1; c then x else x end\n"
+    "    x"),
+  NO_DECL("x"))
+
+TEST_F(SubExprScopeTest, UnparenthesizedElseIfCantShadowOuterIfCondition)
+{
+  const char* src = IN_METHOD(
+    "    if let x: U8 = 1; c then\n"
+    "      x\n"
+    "    elseif let x: U8 = 2; c then\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end");
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionLocalVisibleInDoAndElse)
+{
+  const char* src = IN_METHOD(
+    "    while let x: U8 = 1; c do x else x end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionPartialCallInTry)
+{
+  const char* src =
+    "class Lexer\n"
+    "  var _pos: U8 = 0\n"
+    "  fun _peek(): U8 ? =>\n"
+    "    if _pos == 0 then U8(1) else error end\n"
+    "  fun ref scan(): U8 =>\n"
+    "    var last: U8 = 0\n"
+    "    try\n"
+    "      while let c = _peek()?; c == 1 do\n"
+    "        last = c\n"
+    "        _pos = _pos + 1\n"
+    "      end\n"
+    "    end\n"
+    "    last";
+
+  TEST_COMPILE(src);
+}
+
+INFO_TEST(UnparenthesizedWhileConditionLocalEndsAtEnd,
+  IN_METHOD(
+    "    while let x: U8 = 1; c do x else x end\n"
+    "    x"),
+  NO_DECL("x"))
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionNameReusableAfterEnd)
+{
+  const char* src = IN_METHOD(
+    "    let a: U8 = while let x: U8 = 1; c do x else x end\n"
+    "    let x: U8 = 2\n"
+    "    a + x");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedMatchGuardLocalVisibleInCaseBody)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if let x: U8 = v + 1; x == 2 => x\n"
+    "    | let v: U8 if let x: U8 = v + 2; x == 3 => x\n"
+    "    else 0 end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, GroupedMatchCasesWithUnparenthesizedGuards)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | 1 if let x: U8 = 1; x == 1\n"
+    "    | 2 if let x: U8 = 2; x == 2 => x\n"
+    "    else 0 end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, GroupedMatchCaseMissingUnparenthesizedGuardLocal)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | 1 if let x: U8 = 1; x == 1\n"
+    "    | 2 => x\n"
+    "    else 0 end");
+
+  TEST_ERRORS_1(src, NO_DECL("x"));
+}
+
+INFO_TEST(UnparenthesizedMatchGuardLocalEndsBeforeNextCase,
+  IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if let x: U8 = 1; v == x => x\n"
+    "    | let v: U8 => x\n"
+    "    else 0 end"),
+  NO_DECL("x"))
+
+INFO_TEST(UnparenthesizedMatchGuardLocalEndsBeforeElse,
+  IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if let x: U8 = 1; v == x => x\n"
+    "    else x end"),
+  NO_DECL("x"))
+
+TEST_F(SubExprScopeTest, UnparenthesizedMatchGuardCantShadowPatternCapture)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if let v: U8 = 1; v == 1 => v\n"
+    "    else 0 end");
+
+  TEST_ERRORS_1(src, "can't reuse name 'v'");
+}
+
+TEST_F(SubExprScopeTest, MatchCaseBodyCantShadowUnparenthesizedGuardLocal)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if let x: U8 = 1; v == x => let x: U8 = 2; x\n"
+    "    else 0 end");
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+TEST_F(SubExprScopeTest, DestructuringInUnparenthesizedConditionsAndGuards)
+{
+  const char* src = IN_METHOD(
+    "    let r1: U8 =\n"
+    "      if (let a: U8, let b: U8) = (1, 2); a == b then a + b else b end\n"
+    "    let r2: U8 =\n"
+    "      while (let a: U8, let b: U8) = (1, 2); c do a + b else a end\n"
+    "    let r3: U8 =\n"
+    "      match n\n"
+    "      | let v: U8 if (let a: U8, let b: U8) = (1, 2); v == a => a + b\n"
+    "      else 0 end\n"
+    "    r1 + r2 + r3");
+
+  TEST_COMPILE(src);
+}
+
+LEAK_TEST(ParenthesizedDestructuringInIfCondition,
+  "    if ((let x: U8, let z: U8) = (1, 2); x == z) then x else 0 end")
+
+TEST_F(SubExprScopeTest, UnparenthesizedIfBodyCantShadowConditionLocal)
+{
+  const char* src = IN_METHOD(
+    "    if let x: U8 = 1; c then let x: U8 = 2; x else 0 end");
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileBodyCantShadowConditionLocal)
+{
+  const char* src = IN_METHOD(
+    "    while let x: U8 = 1; c do let x: U8 = 2; x else 0 end");
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedConditionCantShadowOuterLocal)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = 0\n"
+    "    if let x: U8 = 1; c then x else 2 end");
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+SHADOW_TEST(AnUnparenthesizedIfCondition,
+  "    let x: U8 = if let x: Bool = c; x then 1 else 2 end\n"
+  "    x")
+
+SHADOW_TEST(AnUnparenthesizedWhileCondition,
+  "    let x: U8 = while let x: Bool = c; x do 1 else 2 end\n"
+  "    x")
+
+SHADOW_TEST(AnUnparenthesizedMatchGuard,
+  "    let x: U8 =\n"
+  "      match n\n"
+  "      | let v: U8 if let x: U8 = 1; v == x => x\n"
+  "      else 0 end\n"
+  "    x")
+
+TEST_F(SubExprScopeTest,
+  UninitializedVarInUnparenthesizedConditionAssignedAllPaths)
+{
+  const char* src = IN_METHOD(
+    "    let r1: U8 = if var x: U8; c then x = 1; x else x = 2; x end\n"
+    "    let r2: U8 = while var x: U8; c do x = 1; x else x = 2; x end\n"
+    "    let r3: U8 =\n"
+    "      if var x: U8; c then x = 1; x\n"
+    "      elseif c then x = 2; x\n"
+    "      else x = 3; x end\n"
+    "    let r4: U8 =\n"
+    "      match n\n"
+    "      | let v: U8 if var x: U8; v == 0 => x = 1; x\n"
+    "      else 0 end\n"
+    "    r1 + r2 + r3 + r4");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UninitializedVarInElseIfMissingThenAssignment)
+{
+  const char* src = IN_METHOD(
+    "    if var x: U8; c then\n"
+    "      0\n"
+    "    elseif c then\n"
+    "      x = 2\n"
+    "      x\n"
+    "    else\n"
+    "      x = 3\n"
+    "      x\n"
+    "    end");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest, UninitializedVarInElseIfConditionWithJumpingBranches)
+{
+  const char* src = IN_METHOD(
+    "    if var x: U8; c then\n"
+    "      0\n"
+    "    elseif x = 2; c then\n"
+    "      return 0\n"
+    "    else\n"
+    "      return 0\n"
+    "    end");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest, UninitializedVarInFieldInitConditionAssignedAllPaths)
+{
+  const char* src =
+    "class T\n"
+    "  let a: U8 = if var x: U8; true then x = 1; x else x = 2; x end\n"
+    "  let b: U8 = while var x: U8; false do x = 1; x else x = 2; x end\n"
+    "  new create() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest,
+  UninitializedVarInLiteralFieldInitConditionAssignedAllPaths)
+{
+  const char* src = IN_METHOD(
+    "    let o = object\n"
+    "      let a: U8 = if var x: U8; c then x = 1; x else x = 2; x end\n"
+    "      let b: U8 = while var x: U8; c do x = 1; x else x = 2; x end\n"
+    "    end\n"
+    "    o.a + o.b");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest,
+  UninitializedVarInLiteralFieldInitConditionMissingPath)
+{
+  const char* src = IN_METHOD(
+    "    let o = object\n"
+    "      let a: U8 = if var x: U8; c then x = 1; x else 2 end\n"
+    "    end\n"
+    "    o.a");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest,
+  UninitializedVarInLiteralFieldInitConditionAllBranchesJump)
+{
+  const char* src = IN_METHOD(
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        try if var x: U8; c then error else error end else 0 end\n"
+    "    end\n"
+    "    o.a");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest,
+  UninitializedVarInUnparenthesizedConditionBothBranchesReturn)
+{
+  const char* src = IN_METHOD(
+    "    if var x: U8; c then return 1 else return 2 end");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest, UninitializedVarInUnparenthesizedConditionMissingPath)
+{
+  const char* src = IN_METHOD(
+    "    if var x: U8; c then x = 1; x else 2 end");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest, UninitializedVarInUnparenthesizedWhileMissingPath)
+{
+  const char* src = IN_METHOD(
+    "    while var x: U8; c do x = 1; x else 2 end");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest,
+  UninitializedVarInUnparenthesizedWhileBothBranchesReturn)
+{
+  const char* src = IN_METHOD(
+    "    while var x: U8; c do return 1 else return 2 end");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest, UninitializedVarInUnparenthesizedGuardNotAssigned)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if var x: U8; v == 0 => 1\n"
+    "    else 0 end");
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedIfConditionLocalConsumedInBothBranches)
+{
+  const char* src = IN_METHOD(
+    "    if let a: K iso = K; c then\n"
+    "      P.k(consume a)\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedIfConditionLocalConsumedInCondition)
+{
+  const char* src = IN_METHOD(
+    "    if let a: K iso = K; P.k(consume a) == 0 then\n"
+    "      P.k(consume a)\n"
+    "    else\n"
+    "      0\n"
+    "    end");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionLocalConsumedInBody)
+{
+  const char* src = IN_METHOD(
+    "    while let a: K iso = K; c do\n"
+    "      P.k(consume a)\n"
+    "    else\n"
+    "      0\n"
+    "    end");
+
+  TEST_ERRORS_1(src, "identifier 'a' is consumed when the loop exits");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionVarReassignedInBody)
+{
+  const char* src = IN_METHOD(
+    "    while var a: K iso = K; c do\n"
+    "      let r = P.k(consume a)\n"
+    "      a = K\n"
+    "      r\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionLocalConsumedInElse)
+{
+  const char* src = IN_METHOD(
+    "    while let a: K iso = K; c do\n"
+    "      0\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionLocalConsumedInCondition)
+{
+  const char* src = IN_METHOD(
+    "    while let a: K iso = K; P.k(consume a) == 0 do\n"
+    "      0\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionConsumeBeforeBreakInElse)
+{
+  const char* src = IN_METHOD(
+    "    while\n"
+    "      let a: K iso = K\n"
+    "      if c then P.k(consume a); break end\n"
+    "      false\n"
+    "    do\n"
+    "      0\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionValueBreakConsumesLocal)
+{
+  const char* src = IN_METHOD(
+    "    while\n"
+    "      let a: K iso = K\n"
+    "      if c then break P.k(consume a) end\n"
+    "      false\n"
+    "    do\n"
+    "      0\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, OuterLocalConsumedInUnparenthesizedWhileCondition)
+{
+  const char* src = IN_METHOD(
+    "    let a: K iso = K\n"
+    "    while let x: U8 = P.k(consume a); x == 0 do 0 else 0 end");
+
+  TEST_ERRORS_1(src, "identifier 'a' is consumed when the loop exits");
+}
+
+TEST_F(SubExprScopeTest, OuterVarReassignedInUnparenthesizedWhileCondition)
+{
+  const char* src = IN_METHOD(
+    "    var a: K iso = K\n"
+    "    while let x: U8 = P.k(consume a); a = K; c do x else x end\n"
+    "    P.k(consume a)");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedMatchGuardLocalConsumedInBody)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if let a: K iso = K; v == 0 => P.k(consume a)\n"
+    "    else 0 end");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, UnparenthesizedMatchGuardLocalConsumedInGuard)
+{
+  const char* src = IN_METHOD(
+    "    match n\n"
+    "    | let v: U8 if let a: K iso = K; P.k(consume a) == 0 =>\n"
+    "      P.k(consume a)\n"
+    "    else 0 end");
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, CapturesOfUnparenthesizedConditionAndGuardLocals)
+{
+  const char* src = IN_METHOD(
+    "    let r1: U8 =\n"
+    "      if let x: U8 = 1; c then\n"
+    "        let f = {(): U8 => x}\n"
+    "        f()\n"
+    "      else\n"
+    "        let o = object fun m(): U8 => x end\n"
+    "        o.m()\n"
+    "      end\n"
+    "    let r2: U8 =\n"
+    "      while let x: U8 = 2; c do\n"
+    "        let f = {(): U8 => x}\n"
+    "        f()\n"
+    "      else\n"
+    "        let o = object fun m(): U8 => x end\n"
+    "        o.m()\n"
+    "      end\n"
+    "    let r3: U8 =\n"
+    "      match n\n"
+    "      | let v: U8 if let x: U8 = v + 1; x == 1 =>\n"
+    "        let f = {(): U8 => x}\n"
+    "        f()\n"
+    "      else 0 end\n"
+    "    r1 + r2 + r3");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, FieldInitialiserUnparenthesizedConditionIsolation)
+{
+  const char* src =
+    "class T\n"
+    "  let a: U8 = if let x: U8 = 1; x == 1 then x else 0 end\n"
+    "  let b: U8 = while let x: U8 = 2; false do x else x end\n"
+    "  let c: U8 =\n"
+    "    match U8(3)\n"
+    "    | let v: U8 if let x: U8 = v; x == 3 => x\n"
+    "    else 0 end\n"
+    "  new create(x: U8) => None\n"
+    "  new other() => let x: U8 = 4";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest,
+  FieldInitialiserUnparenthesizedConditionCantShadowField)
+{
+  const char* src =
+    "class T\n"
+    "  let x: U8 = 0\n"
+    "  let a: U8 = if let x: U8 = 1; x == 1 then x else 0 end\n"
+    "  new create() => None";
+
+  TEST_ERRORS_1(src, "can't reuse name 'x'");
+}
+
+TEST_F(SubExprScopeTest,
+  FieldInitialiserUnparenthesizedConditionCantShadowMethod)
+{
+  const char* src =
+    "class T\n"
+    "  let a: U8 = if let m: U8 = 1; m == 1 then m else 0 end\n"
+    "  new create() => None\n"
+    "  fun m(): U8 => 0";
+
+  TEST_ERRORS_1(src, "can't reuse name 'm'");
+}
+
+TEST_F(SubExprScopeTest,
+  DirectArrayLiteralsInUnparenthesizedConditionsAndGuards)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    if [as U8: 1] is [as U8: 2] then None end\n"
+    "    while [as U8: 1] is [as U8: 2] do None end\n"
+    "    match U8(1)\n"
+    "    | let v: U8 if [as U8: 1] is [as U8: 2] => None\n"
+    "    end\n"
+    "    let r1: Array[U8] =\n"
+    "      if let a = [as U8: 1]; a is a then a else a end\n"
+    "    let r2: Array[U8] =\n"
+    "      while let a = [as U8: 1]; a isnt a do a else a end\n"
+    "    let r3: Array[U8] =\n"
+    "      match U8(1)\n"
+    "      | let v: U8 if let a = [as U8: 1]; a is a => a\n"
+    "      else [as U8: 0] end\n"
+    "    (r1, r2, r3)";
 
   DO(test_compile(src, "ir"));
 }

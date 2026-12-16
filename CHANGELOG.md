@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix crash when a while loop else clause uses a condition local ([PR #7785](https://github.com/ponylang/ponyc/pull/7785))
+- Fix definite assignment check for variables assigned only in elseif and else branches ([PR #7785](https://github.com/ponylang/ponyc/pull/7785))
 - Fix a tuple of unions being accepted as the union of its combinations ([PR #7774](https://github.com/ponylang/ponyc/pull/7774))
 - Fix object literals that are actors rejecting `embed` fields and fields that aren't sendable ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
 - Fix `iftype` narrowing in a field initialiser of an object literal inside another object literal ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))

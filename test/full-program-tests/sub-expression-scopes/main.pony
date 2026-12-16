@@ -66,13 +66,59 @@ actor Main
     var late: U64
     let d = (let k: U64 = 5; late = k; k)
 
-    // No parentheses around an if or while condition, a match operand or a
-    // guard.
+    // Locals declared in unparenthesized if/elseif/while conditions and match
+    // guards stay in scope for that construct and end where it ends. A match
+    // operand is a sub-expression.
     var plain: U64 = 0
-    if let k: U64 = 1; k == 1 then plain = plain + 1 end
-    while let k: U64 = plain; k < 3 do plain = plain + 1 end
+    if let k: U64 = 1; k == 1 then
+      plain = plain + k
+    end
+    let elseif_val: U64 =
+      if let k: U64 = 10; false then
+        k
+      elseif let j: U64 = k + 5; j == 15 then
+        k + j
+      else
+        0
+      end
+    let elseif_else: U64 =
+      if let k: U64 = 10; false then
+        k
+      elseif let j: U64 = k + 5; j == 0 then
+        0
+      else
+        k + j + 1
+      end
+    var while_sum: U64 = 0
+    while let k: U64 = plain; k < 3 do
+      while_sum = while_sum + k
+      plain = plain + 1
+    end
+    let while_else: U64 =
+      while let k: U64 = 9; false do
+        0
+      else
+        k
+      end
+    var iter_n: U64 = 2
+    let while_cont_else: U64 =
+      while let k: U64 = iter_n; k > 0 do
+        iter_n = iter_n - 1
+        continue
+      else
+        k + 4
+      end
+    let src_bytes: String = "ab"
+    var pos: USize = 0
+    var scanned: U64 = 0
+    try
+      while let k: U8 = src_bytes(pos)?; (k >= 'a') and (k <= 'z') do
+        scanned = scanned + k.u64()
+        pos = pos + 1
+      end
+    end
     match let k: U64 = plain; k
-    | let v: U64 if let k: U64 = 4; v == k => plain = plain + 1
+    | let v: U64 if let k: U64 = v + 1; k == 4 => plain = plain + k
     end
 
     repeat plain = plain + 1 until (let k: U64 = plain; k > 4) end
@@ -89,8 +135,10 @@ actor Main
     if
       (t == 21) and (loops == 3) and (sum == 6) and (m == 3) and (late == 5)
         and (d == 5) and (one.first == 20) and (one.second == 21)
-        and (one.third == 4) and (two.third == 7) and (plain == 8)
-        and (extra == 16)
+        and (one.third == 4) and (two.third == 7) and (plain == 11)
+        and (elseif_val == 25) and (elseif_else == 26) and (while_sum == 3)
+        and (while_else == 9) and (while_cont_else == 4)
+        and (scanned == (U64('a') + U64('b'))) and (extra == 16)
     then
       @pony_exitcode(1)
     end
