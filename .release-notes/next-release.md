@@ -37,6 +37,7 @@ An object literal with a behaviour is an actor. Its field initialisers now run i
 - `break` and `continue` in an initialiser can't leave a loop that the literal is in (`must be in a loop`), and `return` is rejected (`return must occur in a method body`).
 - A lambda or object literal inside an initialiser can't use a variable from outside the literal. A lambda's explicit captures, such as `{()(x) => x}`, still work.
 - The compiler checks an FFI call in an initialiser without the condition of an `ifdef` around the literal. With a declaration such as `use @f[None]() if linux`, the call is rejected with `No FFI declaration found`. Put the `ifdef` inside the initialiser.
+- A `consume` of a variable from outside the literal is rejected with `can't reuse name` when the same initialiser declares a local with that name, even where the local isn't in scope. Give the local another name.
 - A constructor written in the literal also runs the field initialisers. So it can't assign a `let` field that has an initialiser, and the literal is rejected if an initialiser uses a variable from outside the literal.
 
 Move code that can't run in the new actor out of the initialiser, and compute the value before the literal. This applies to a call that can raise an error, a use of a variable that isn't sendable, and a `break`, `continue` or `return`. Before:
