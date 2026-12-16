@@ -321,6 +321,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Evaluate call arguments, defaults, and partial applications in defined order ([PR #7779](https://github.com/ponylang/ponyc/pull/7779))
 - Fix variable state tracking for `repeat` loop breaks and `else` clauses ([PR #7783](https://github.com/ponylang/ponyc/pull/7783))
 - Evaluate infix binary operators left to right, check short-circuiting and/or, and fix aliased iso/trn auto-recovery ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
+- Reject assigning an unconsumed `trn` to a `trn` receiver's field whose type is not safe to write ([PR #7792](https://github.com/ponylang/ponyc/pull/7792))
 
 ### Added
 
