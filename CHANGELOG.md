@@ -324,6 +324,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject assigning an unconsumed `trn` to a `trn` receiver's field whose type is not safe to write ([PR #7792](https://github.com/ponylang/ponyc/pull/7792))
 - Evaluate tuple patterns left to right in match expressions ([PR #7794](https://github.com/ponylang/ponyc/pull/7794))
 - Fix definite assignment check when a branch assigns and consumes a local ([PR #7802](https://github.com/ponylang/ponyc/pull/7802))
+- Fix automatic constructor recovery accepting non-constructor expressions ([PR #7777](https://github.com/ponylang/ponyc/pull/7777))
 
 ### Added
 
