@@ -1,3 +1,9 @@
+## Fix garbage collection skipping objects in union elements inside tuples paired with `Any`
+
+When a union paired `Any` with a tuple that had a union element containing members with different capabilities (such as `(Any val | (U32, (Bar iso | Foo val)))`), the garbage collector skipped tracing the fields of objects like `Foo val`. The garbage collector could free objects reachable through `Foo val` while the program still used them, both in an actor's own fields and when the value was sent to another actor.
+
+The garbage collector now traces each member of a union element inside a tuple independently, keeping those objects alive.
+
 ## Fix definite assignment and consume tracking for short-circuiting `and` and `or`
 
 The compiler previously treated assignments, field initializations, and reassignments of consumed variables or fields on the right side of a short-circuiting `and` or `or` as always executed. When the left operand short-circuited, later code could read an uninitialized or consumed local or field, or use an incomplete `this` inside a constructor.
