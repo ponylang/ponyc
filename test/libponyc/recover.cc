@@ -2324,3 +2324,362 @@ TEST_F(RecoverTest, CantChain_MethodThroughParenthesisedThis)
 
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
 }
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceAssignVal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val = (String.create(); a)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceAssignIso)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let i: Array[U8] iso = (String.create(); a)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceAssignTrn)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let t: Array[U8] trn = (String.create(); a)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceArgVal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    take_val((String.create(); a))\n"
+    "  fun take_val(v: Array[U8] val) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceArgIso)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    take_iso((String.create(); a))\n"
+    "  fun take_iso(i: Array[U8] iso) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceArgTrn)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    take_trn((String.create(); a))\n"
+    "  fun take_trn(t: Array[U8] trn) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_TryAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val = try String.create(); error else a end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_TryArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    take_val(try String.create(); error else a end)\n"
+    "  fun take_val(v: Array[U8] val) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_TryBothBranchesCtor)
+{
+  const char* src =
+    "class Foo\n"
+    "  new create() => None\n"
+    "  new partial_create() ? => error\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let v: Foo val = try Foo.partial_create()? else Foo.create() end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_IfAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val = if (String.create(); true) then a else a end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_IfArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    take_val(if (String.create(); true) then a else a end)\n"
+    "  fun take_val(v: Array[U8] val) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_MatchAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val =\n"
+    "      match String.create() | let s: String box => a end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_MatchArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    take_val(match String.create() | let s: String box => a end)\n"
+    "  fun take_val(v: Array[U8] val) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_WhileAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val = while (String.create(); false) do a else a end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_RepeatAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val =\n"
+    "      repeat String.create(); break a until true else a end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_TupleElemAssign)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val = (String.create(), a)._2";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_TupleElemArg)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    take_val((String.create(), a)._2)\n"
+    "  fun take_val(v: Array[U8] val) => None";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_FieldReadOnCtor)
+{
+  const char* src =
+    "class Inner\n"
+    "class Holder\n"
+    "  let inner: Inner ref = Inner\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let v: Inner val = Holder.create().inner";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_DestructiveFieldAssignOnCtor)
+{
+  const char* src =
+    "class Inner\n"
+    "class Holder\n"
+    "  var f: Inner ref = Inner\n"
+    "  new create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let v: Inner val = (Holder.create().f = Inner)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_AsExprAssign)
+{
+  const char* src =
+    "primitive Cast\n"
+    "  fun f(u: (Array[U8] ref | None)): Array[U8] val ? =>\n"
+    "    let v: Array[U8] val = (String.create(); u) as Array[U8] ref\n"
+    "    v";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceStartingWithObjectLiteral)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val = (object let x: U8 = 1 end; a)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceEndingWithCtor)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let v: Array[U8] val = (a; Array[U8].create())";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_DirectCtor_ObjectLiteralNonSendableCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let o: Any iso = object\n"
+    "      let f: Array[U8] ref = a\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_DirectCtor_LambdaNonSendableCapture)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: Array[U8] ref = [1]\n"
+    "    let f: {(): None} iso =\n"
+    "      {()(x: Array[U8] ref = a): None => None} ref";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CantAutoRecover_DirectCtor_NamedArgNonSendable)
+{
+  const char* src =
+    "class Foo\n"
+    "  new from_str(s: String ref) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String ref = String\n"
+    "    let f: Foo iso = Foo.from_str(where s = s)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(RecoverTest, CanAutoRecover_DirectCtor_ParenthesisedAssignAndArg)
+{
+  const char* src =
+    "class Foo\n"
+    "  new ref create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i1: Foo iso = (Foo.create())\n"
+    "    let i2: Foo iso = ((Foo.create()))\n"
+    "    let t: Foo trn = (Foo.create())\n"
+    "    let v: Foo val = (Foo.create())\n"
+    "    take_iso((Foo.create()))\n"
+    "    take_trn(((Foo.create())))\n"
+    "    take_val((Foo.create()))\n"
+    "  fun take_iso(x: Foo iso) => None\n"
+    "  fun take_trn(x: Foo trn) => None\n"
+    "  fun take_val(x: Foo val) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanAutoRecover_DirectCtor_GenericAndNamedArgs)
+{
+  const char* src =
+    "class Foo\n"
+    "  new from_u8[A](x: A) => None\n"
+    "  new from_val(v: U8) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g1: Foo iso = Foo.from_u8[U8](1)\n"
+    "    let g2: Foo iso = (Foo.from_u8[U8](1))\n"
+    "    let n1: Foo iso = Foo.from_val(where v = 1)\n"
+    "    take_iso(Foo.from_u8[U8](1))\n"
+    "    take_iso(Foo.from_val(where v = 1))\n"
+    "  fun take_iso(x: Foo iso) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanAutoRecover_DirectCtor_ObjectLiteralAndLambda)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o: Any iso = (object\n"
+    "      let a: U8 = 1\n"
+    "      let b: U8 = a + 1\n"
+    "    end)\n"
+    "    let l1: {(): U8} iso = {()(x: U8 = 1, y: U8 = x + 1): U8 => y} ref\n"
+    "    let l2: {(): U8} iso = {()(_: U8 = 1): U8 => 1} ref\n"
+    "    take_any((object\n"
+    "      let a: U8 = 1\n"
+    "      let b: U8 = a + 1\n"
+    "    end))\n"
+    "    take_fn({()(x: U8 = 1, y: U8 = x + 1): U8 => y} ref)\n"
+    "    take_fn({()(_: U8 = 1): U8 => 1} ref)\n"
+    "  fun take_any(x: Any iso) => None\n"
+    "  fun take_fn(f: {(): U8} iso) => None";
+
+  TEST_COMPILE(src);
+}
