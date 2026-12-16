@@ -39,6 +39,7 @@ actor \nodoc\ Main is TestList
     // Reads /proc/self/statm.
     ifdef linux then test(_CompileSessionFinalFreesState) end
     test(_TokenIdsMatchCompiler)
+    test(_ASTArgOrderSpan)
     test(_SymbolTableIterSkipsNocase)
     test(_ASTVisitSkipsLiteralFieldWrappers)
 

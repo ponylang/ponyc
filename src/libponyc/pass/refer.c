@@ -1921,6 +1921,7 @@ static bool refer_pre_call(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_CALL);
   AST_GET_CHILDREN(ast, lhs, positional, named, question);
+  pony_assert(ast_id(named) != TK_ARGORDER);
 
   // Run the args before the receiver, so that symbol status tracking
   // will see things like consumes in the args first.

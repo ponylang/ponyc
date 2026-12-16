@@ -863,6 +863,7 @@ ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
   {
     case TK_ARRAY: return expr_pre_array(options, astp);
     case TK_CALL: return expr_pre_call(options, astp);
+    case TK_ARGORDER: return AST_IGNORE;
     case TK_LAMBDACAPTURES:
       if(!ast_has_annotation(ast_parent(ast), PARTIAL_APP_ANNOTATION,
         options->strtab))

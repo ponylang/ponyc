@@ -530,6 +530,20 @@ ast_t* ast_from_capentry(ast_t* ast, uint64_t low, uint64_t high)
   return new_ast;
 }
 
+ast_t* ast_from_argindex(ast_t* ast, size_t index)
+{
+  pony_assert(ast != NULL);
+  token_t* t = token_dup(ast->t);
+  token_set_id(t, TK_ARGINDEX);
+
+  lexint_t lexint = {(uint64_t)index, 0};
+  token_set_int(t, &lexint);
+
+  ast_t* new_ast = ast_token(t);
+  set_scope_no_parent(new_ast, ast->parent);
+  return new_ast;
+}
+
 ast_t* ast_from_int(ast_t* ast, uint64_t value)
 {
   pony_assert(ast != NULL);
@@ -984,8 +998,10 @@ void ast_resetpass(ast_t* ast, uint32_t flag)
   if(ast_checkflag(ast, AST_FLAG_PRESERVE))
     return;
 
-  // A recorded capability change is not source and no pass processes it.
-  if(ast_id(ast) == TK_CAPENTRY)
+  // Recorded capability changes and argument-order metadata are not source and
+  // no pass processes them.
+  if((ast_id(ast) == TK_CAPENTRY) || (ast_id(ast) == TK_ARGORDER) ||
+    (ast_id(ast) == TK_ARGINDEX))
     return;
 
   ast_clearflag(ast, AST_FLAG_PASS_MASK);

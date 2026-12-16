@@ -670,8 +670,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     // | TokenIds.tk_funchain()
     | TokenIds.tk_annotation()
     | TokenIds.tk_disposing_block()
-    // a recorded capability change on a type, not source text
+    // recorded capability change or call argument order, not source text
     | TokenIds.tk_capentry()
+    | TokenIds.tk_argorder()
+    | TokenIds.tk_argindex()
     | TokenIds.tk_newline() => true
     else
       false
@@ -890,9 +892,13 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         var min_pos: Position = Position.max()
 
         fun ref visit(ast: AST box): VisitResult =>
-          // A recorded capability change has the position of the expression
-          // that made it, which can be outside the type it is part of.
-          if ast.id() == TokenIds.tk_capentry() then
+          // Skip metadata nodes: a recorded capability change carries the
+          // position of the expression that made it (which can lie outside its
+          // enclosing type), and argument-order nodes are not source tokens.
+          if (ast.id() == TokenIds.tk_capentry()) or
+            (ast.id() == TokenIds.tk_argorder()) or
+            (ast.id() == TokenIds.tk_argindex())
+          then
             return Continue
           end
           let cur_min = ast.position()

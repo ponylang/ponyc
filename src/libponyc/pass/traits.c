@@ -406,7 +406,8 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
       return true;
     }
 
-    case TK_INT:     return lexint_cmp(ast_int(sig_a), ast_int(sig_b)) == 0;
+    case TK_INT:
+    case TK_ARGINDEX: return lexint_cmp(ast_int(sig_a), ast_int(sig_b)) == 0;
     case TK_CAPENTRY: return cap_entry_same(sig_a, sig_b);
     case TK_FLOAT:   return ast_float(sig_a) == ast_float(sig_b);
 

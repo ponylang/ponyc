@@ -317,10 +317,13 @@ static bool call_supplies_param(ast_t* from, size_t index, const char* name)
   if((arg != NULL) && (ast_id(arg) != TK_NONE))
     return true;
 
-  for(ast_t* n = ast_child(named); n != NULL; n = ast_sibling(n))
+  if(ast_id(named) == TK_NAMEDARGS)
   {
-    if(ast_name(ast_child(n)) == name)
-      return true;
+    for(ast_t* n = ast_child(named); n != NULL; n = ast_sibling(n))
+    {
+      if(ast_name(ast_child(n)) == name)
+        return true;
+    }
   }
 
   return false;

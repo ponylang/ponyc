@@ -2070,6 +2070,10 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         reachable_call(r, m, ast, opt);
         break;
 
+      case TK_ARGORDER:
+        traverse_children = false;
+        break;
+
       case TK_FFICALL:
         reachable_ffi(r, reify, ast, opt);
         break;

@@ -1124,6 +1124,9 @@ static void verify_recording_flags(ast_t** astp, pass_opt_t* options)
 
 ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
 {
+  if(ast_id(*astp) == TK_ARGORDER)
+    return AST_IGNORE;
+
   // A provided method was checked in the trait it is written in. Only
   // the checks that depend on the type providing it report here, and their
   // errors note the method's provider. They don't fail this visit: ast_passes

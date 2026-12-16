@@ -330,6 +330,8 @@ static const lextoken_t abstract[] =
   // parsed from this name has an integer value of zero, which decodes as a
   // consume entry with no capability. Don't build entries by parsing it.
   { "capentry", TK_CAPENTRY },
+  { "argorder", TK_ARGORDER },
+  { "argindex", TK_ARGINDEX },
 
   { "\\n", TK_NEWLINE },
   {NULL, (token_id)0}
