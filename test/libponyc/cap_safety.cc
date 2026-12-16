@@ -3629,9 +3629,9 @@ TEST_F(CapSafetyTest, NoAssignIncompatibleIsectFieldThroughIsoOrTrn)
 
   const char* errs[] = {
     "Invalid type for field of assignment",
-    "Invalid result type for assignment",
     "Invalid type for field of assignment",
-    "Invalid result type for assignment",
+    "Invalid type for field of assignment",
+    "Invalid type for field of assignment",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -3879,4 +3879,428 @@ TEST_F(CapSafetyTest, ConsumeFieldUsesExtractingViewpoint)
     "    b.f = take_opt_tag(consume tag b.f)\n";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteTagToIsoBoxFieldInTupleOrParens)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "  var fu: (String box | None) = None\n"
+    "  fun iso bad_this_tuple(tg: String tag) =>\n"
+    "    (f, _) = (tg, \"\")\n"
+    "  fun iso bad_this_paren(tg: String tag) =>\n"
+    "    (f) = tg\n"
+    "class Outer\n"
+    "  var inner: Boxed ref = Boxed\n"
+    "class GenBox[A]\n"
+    "  var f: (A | None) = None\n"
+    "type BoxedIso is Boxed iso\n"
+    "class C\n"
+    "  fun bad_tuple_first(i: Boxed iso, tg: String tag) =>\n"
+    "    (i.f, _) = (tg, \"\")\n"
+    "  fun bad_tuple_second(i: Boxed iso, tg: String tag) =>\n"
+    "    (_, i.f) = (\"\", tg)\n"
+    "  fun bad_paren(i: Boxed iso, tg: String tag) =>\n"
+    "    (i.f) = tg\n"
+    "  fun bad_nested_paren(i: Boxed iso, tg: String tag) =>\n"
+    "    ((i.f)) = tg\n"
+    "  fun bad_nested_tuple(i: Boxed iso, tg: String tag) =>\n"
+    "    ((i.f, _), _) = ((tg, \"\"), \"\")\n"
+    "  fun bad_paren_in_tuple(i: Boxed iso, tg: String tag) =>\n"
+    "    ((i.f), _) = (tg, \"\")\n"
+    "  fun bad_tuple_with_inferred_local(i: Boxed iso, tg: String tag) =>\n"
+    "    (i.f, let x) = (tg, U64(1))\n"
+    "  fun bad_union_field(i: Boxed iso, tg: String tag) =>\n"
+    "    (i.fu, _) = (tg, \"\")\n"
+    "  fun bad_nested_chain_tuple(o: Outer iso, tg: String tag) =>\n"
+    "    (o.inner.f, _) = (tg, \"\")\n"
+    "  fun bad_nested_chain_paren(o: Outer iso, tg: String tag) =>\n"
+    "    (o.inner.f) = tg\n"
+    "  fun bad_alias_tuple(i: BoxedIso, tg: String tag) =>\n"
+    "    (i.f, _) = (tg, \"\")\n"
+    "  fun bad_alias_paren(i: BoxedIso, tg: String tag) =>\n"
+    "    (i.f) = tg\n"
+    "  fun bad_generic_tuple[A: String box](\n"
+    "    i: GenBox[A] iso, tg: String tag) =>\n"
+    "    (i.f, _) = (tg, \"\")\n"
+    "  fun bad_generic_paren[A: String box](\n"
+    "    i: GenBox[A] iso, tg: String tag) =>\n"
+    "    (i.f) = tg\n";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteRefToIsoOrTrnRefFieldInTupleOrParens)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var fr: String ref = String\n"
+    "class C\n"
+    "  fun bad_iso_tuple(i: Boxed iso, r: String ref) =>\n"
+    "    (i.fr, _) = (r, \"\")\n"
+    "  fun bad_iso_paren(i: Boxed iso, r: String ref) =>\n"
+    "    (i.fr) = r\n"
+    "  fun bad_trn_tuple(t: Boxed trn, r: String ref) =>\n"
+    "    (t.fr, _) = (r, \"\")\n"
+    "  fun bad_trn_paren(t: Boxed trn, r: String ref) =>\n"
+    "    (t.fr) = r\n";
+
+  const char* errs[] = {
+    "not safe to write right side to left side",
+    "not safe to write right side to left side",
+    "not safe to write right side to left side",
+    "not safe to write right side to left side",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteValOrTagToTrnOrIsoRefAndTrnFieldsInTupleOrParens)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var fr: String ref = String\n"
+    "  var ft: String trn = recover trn String end\n"
+    "class C\n"
+    "  fun bad_trn_ref_tuple(t: Boxed trn) =>\n"
+    "    (t.fr, _) = (\"val\", \"\")\n"
+    "  fun bad_trn_ref_paren(t: Boxed trn) =>\n"
+    "    (t.fr) = \"val\"\n"
+    "  fun bad_iso_ref_tuple(i: Boxed iso, tg: String tag) =>\n"
+    "    (i.fr, _) = (tg, \"\")\n"
+    "  fun bad_iso_trn_tuple(i: Boxed iso) =>\n"
+    "    (i.ft, _) = (\"val\", \"\")\n"
+    "  fun bad_iso_trn_paren(i: Boxed iso, tg: String tag) =>\n"
+    "    (i.ft) = tg\n";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    NULL
+  };
+  const char* frame0[] = {
+    "String val is not a subtype of String ref^",
+    "(String val, String val) is not a pairwise subtype of (String ref^, _)",
+    NULL
+  };
+  const char* frame1[] = {
+    "String val is not a subtype of String ref^",
+    NULL
+  };
+  const char* frame2[] = {
+    "String tag is not a subtype of String ref^",
+    "(String tag, String val) is not a pairwise subtype of (String ref^, _)",
+    NULL
+  };
+  const char* frame3[] = {
+    "String val is not a subtype of String trn^",
+    "(String val, String val) is not a pairwise subtype of (String trn^, _)",
+    NULL
+  };
+  const char* frame4[] = {
+    "String tag is not a subtype of String trn^",
+    NULL
+  };
+  const char** frames[] = { frame0, frame1, frame2, frame3, frame4, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, NoWriteAutoRecoveredNewRefToIsoOrTrnFieldInParens)
+{
+  const char* src =
+    "trait Base\n"
+    "class Item is Base\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "  var f: Base box = Item\n"
+    "  var fr: Item ref = Item\n"
+    "  var ft: Item trn = Item\n"
+    "class C\n"
+    "  fun bad_box(i: Boxed iso) =>\n"
+    "    (i.f) = Item\n"
+    "  fun bad_ref_iso(i: Boxed iso) =>\n"
+    "    (i.fr) = Item\n"
+    "  fun bad_ref_trn(t: Boxed trn) =>\n"
+    "    (t.fr) = Item\n"
+    "  fun bad_trn_iso(i: Boxed iso) =>\n"
+    "    (i.ft) = Item\n";
+
+  const char* errs[] = {
+    "not safe to write right side to left side",
+    "not safe to write right side to left side",
+    "not safe to write right side to left side",
+    "not safe to write right side to left side",
+    NULL
+  };
+  const char* frame0[] = {
+    "right side type: Item box^",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char* frame1[] = {
+    "right side type: Item ref^",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char* frame2[] = {
+    "right side type: Item ref^",
+    "left side type: Boxed trn",
+    NULL
+  };
+  const char* frame3[] = {
+    "right side type: Item trn^",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char** frames[] = { frame0, frame1, frame2, frame3, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest,
+  NoWriteToLetOrEmbedFieldInTupleOrParensChecksDeclaredTypeAndReceiver)
+{
+  const char* src =
+    "class Item\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "  let fl: String box = \"\"\n"
+    "  embed fe: Item box = Item\n"
+    "  let flr: Item ref = Item\n"
+    "  embed fer: Item ref = Item\n"
+    "class C\n"
+    "  fun bad_let_tag_tuple(i: Boxed iso, tg: String tag) =>\n"
+    "    (i.fl, _) = (tg, \"\")\n"
+    "  fun bad_embed_tag_tuple(i: Boxed iso, tg: Item tag) =>\n"
+    "    (i.fe, _) = (tg, \"\")\n"
+    "  fun bad_let_unsafe_paren(i: Boxed iso, r: Item ref) =>\n"
+    "    (i.flr) = r\n"
+    "  fun bad_embed_unsafe_paren(i: Boxed iso, r: Item ref) =>\n"
+    "    (i.fer) = r\n";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "not safe to write right side to left side",
+    "not safe to write right side to left side",
+    NULL
+  };
+  const char* frame0[] = {
+    "String tag is not a subtype of String box^",
+    "(String tag, String val) is not a pairwise subtype of (String box^, _)",
+    NULL
+  };
+  const char* frame1[] = {
+    "Item tag is not a subtype of Item box^",
+    "(Item tag, String val) is not a pairwise subtype of (Item box^, _)",
+    NULL
+  };
+  const char* frame2[] = {
+    "right side type: Item ref",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char* frame3[] = {
+    "right side type: Item ref",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char** frames[] = { frame0, frame1, frame2, frame3, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, NoWriteUnsafeFieldInTupleHasNoMisleadingLeftTypeFrame)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed iso, r: String ref) =>\n"
+    "    (_, i.f) = (\"\", r)\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  const char* frame0[] = {
+    "right side type: (String val, String ref)",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, NoWriteToParenthesizedFieldInBoxFun)
+{
+  const char* src =
+    "class Inner\n"
+    "  var f: U32 = 0\n"
+    "class Boxed\n"
+    "  var f: U32 = 0\n"
+    "  var inner: Inner ref = Inner\n"
+    "  fun box bad_paren() =>\n"
+    "    (f) = 1\n"
+    "  fun box bad_paren_this() =>\n"
+    "    (this).f = 1\n"
+    "  fun box bad_paren_nested_this() =>\n"
+    "    (this.inner).f = 1\n";
+
+  const char* errs[] = {
+    "cannot write to a field in a box function",
+    "cannot write to a field in a box function",
+    "cannot write to a field in a box function",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteValidValuesToIsoAndTrnFieldsInTupleOrParens)
+{
+  const char* src =
+    "class Item\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "  var fb: String box = \"\"\n"
+    "  var fr: String ref = String\n"
+    "  var fi: Item iso = Item\n"
+    "  var fsi: String iso = recover iso String end\n"
+    "class Outer\n"
+    "  var inner: Boxed ref = Boxed\n"
+    "class C\n"
+    "  fun ok_iso_box_tuple(i: Boxed iso) =>\n"
+    "    (i.fb, _) = (\"ok\", \"\")\n"
+    "  fun ok_iso_box_tuple_infer(i: Boxed iso): U64 =>\n"
+    "    (i.fb, let x) = (\"ok\", U64(1))\n"
+    "    x\n"
+    "  fun ok_iso_box_paren(i: Boxed iso) =>\n"
+    "    (i.fb) = \"ok\"\n"
+    "  fun ok_iso_box_nested_tuple(i: Boxed iso) =>\n"
+    "    ((i.fb, _), _) = ((\"ok\", \"\"), \"\")\n"
+    "  fun ok_iso_nested_chain(o: Outer iso) =>\n"
+    "    (o.inner.fb, _) = (\"ok\", \"\")\n"
+    "  fun ok_iso_newref_paren(i: Boxed iso) =>\n"
+    "    (i.fi) = Item\n"
+    "  fun ok_iso_ref_tuple(i: Boxed iso) =>\n"
+    "    (i.fr, _) = (recover iso String end, \"\")\n"
+    "  fun ok_ephemeral_iso_tuple(i: Boxed iso, s: String iso) =>\n"
+    "    ((consume i).fsi, _) = (consume s, \"\")\n"
+    "  fun ok_trn_box_tuple(t: Boxed trn, s: String trn) =>\n"
+    "    (t.fb, _) = (consume s, \"\")\n"
+    "  fun ok_trn_ref_paren(t: Boxed trn, s: String trn) =>\n"
+    "    (t.fr) = consume s\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, WriteTupleIntoUnionFieldThroughIsoOrTrn)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var fb: ((U64, (String box | U8)) | None) = None\n"
+    "  var fr: ((U64, (String ref | U8)) | None) = None\n"
+    "  var fnested: ((String box, ((U8, U8) | String box)) | None) = None\n"
+    "  new iso create() => None\n"
+    "  new trn create_trn() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i1: Boxed iso = Boxed\n"
+    "    i1.fb = (U64(1), \"hi\")\n"
+    "    (i1.fb) = (U64(2), \"hi\")\n"
+    "    (i1.fb, _) = ((U64(3), \"hi\"), \"\")\n"
+    "    i1.fr = (U64(1), recover iso String end)\n"
+    "    (i1.fr) = (U64(2), recover iso String end)\n"
+    "    let t1: Boxed trn = Boxed.create_trn()\n"
+    "    let s1: String trn = recover trn String end\n"
+    "    t1.fr = (U64(1), consume s1)\n"
+    "    let s2: String trn = recover trn String end\n"
+    "    (t1.fr) = (U64(2), consume s2)\n"
+    "    let i2: Boxed iso = Boxed\n"
+    "    i2.fnested = (\"hi\", (U8(1), U8(2)))\n"
+    "    (i2.fnested) = (\"hi\", (U8(3), U8(4)))\n"
+    "    let r2: Boxed ref = consume i2\n"
+    "    match r2.fnested\n"
+    "    | (let x: String box, (let a: U8, let b: U8)) =>\n"
+    "      let _: (String box, U8, U8) = (x, a, b)\n"
+    "    end\n"
+    "    let t2: Boxed trn = Boxed.create_trn()\n"
+    "    let st1: String trn = recover trn String end\n"
+    "    (consume t2).fnested = (consume st1, (U8(1), U8(2)))\n"
+    "    let t3: Boxed trn = Boxed.create_trn()\n"
+    "    let st2: String trn = recover trn String end\n"
+    "    ((consume t3).fnested) = (consume st2, (U8(3), U8(4)))\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* create = lookup_member("Main", "create");
+  ASSERT_ID(TK_NEW, create);
+  ast_t* body = ast_childidx(create, 7);
+  ASSERT_ID(TK_SEQ, body);
+
+  auto rhs_type = [&](size_t stmt_idx) -> const char* {
+    ast_t* stmt = ast_childidx(body, stmt_idx);
+    EXPECT_EQ(TK_ASSIGN, ast_id(stmt));
+    return ast_print_type(ast_type(ast_childidx(stmt, 1)), opt.strtab);
+  };
+
+  const char* fb_direct = rhs_type(1);
+  ASSERT_NE(nullptr, strstr(fb_direct, "(String box | U8 val)")) << fb_direct;
+  const char* fb_paren = rhs_type(2);
+  ASSERT_NE(nullptr, strstr(fb_paren, "(String box | U8 val)")) << fb_paren;
+
+  ast_t* fb_tuple_stmt = ast_childidx(body, 3);
+  ASSERT_ID(TK_ASSIGN, fb_tuple_stmt);
+  ast_t* fb_tuple_elem0 = ast_child(ast_childidx(fb_tuple_stmt, 1));
+  const char* fb_tuple = ast_print_type(ast_type(fb_tuple_elem0), opt.strtab);
+  ASSERT_NE(nullptr, strstr(fb_tuple, "(String box | U8 val)")) << fb_tuple;
+
+  const char* fr_iso_direct = rhs_type(4);
+  ASSERT_NE(nullptr, strstr(fr_iso_direct, "(String ref | U8 val)"))
+    << fr_iso_direct;
+  const char* fr_iso_paren = rhs_type(5);
+  ASSERT_NE(nullptr, strstr(fr_iso_paren, "(String ref | U8 val)"))
+    << fr_iso_paren;
+  const char* fr_trn_direct = rhs_type(8);
+  ASSERT_NE(nullptr, strstr(fr_trn_direct, "(String ref | U8 val)"))
+    << fr_trn_direct;
+  const char* fr_trn_paren = rhs_type(10);
+  ASSERT_NE(nullptr, strstr(fr_trn_paren, "(String ref | U8 val)"))
+    << fr_trn_paren;
+
+  const char* fnested_direct = rhs_type(12);
+  ASSERT_NE(nullptr,
+    strstr(fnested_direct, "((U8 val, U8 val) | String box)"))
+    << fnested_direct;
+  const char* fnested_paren = rhs_type(13);
+  ASSERT_NE(nullptr,
+    strstr(fnested_paren, "((U8 val, U8 val) | String box)"))
+    << fnested_paren;
+  const char* fnested_eph_direct = rhs_type(18);
+  ASSERT_NE(nullptr,
+    strstr(fnested_eph_direct, "((U8 val, U8 val) | String box)"))
+    << fnested_eph_direct;
+  const char* fnested_eph_paren = rhs_type(21);
+  ASSERT_NE(nullptr,
+    strstr(fnested_eph_paren, "((U8 val, U8 val) | String box)"))
+    << fnested_eph_paren;
+
+  DO(test_compile(src, "ir"));
 }

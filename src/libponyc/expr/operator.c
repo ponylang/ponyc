@@ -965,6 +965,51 @@ static bool check_destructure(pass_opt_t* opt, ast_t* ast, ast_t* left,
   return true;
 }
 
+// Return a fresh unattached type for `left` using declared field types
+// instead of viewpoint-adapted ones, or NULL if an element has no type.
+static ast_t* assign_target_type(ast_t* left)
+{
+  left = unwrap_pattern(left);
+
+  switch(ast_id(left))
+  {
+    case TK_TUPLE:
+    {
+      ast_t* t_type = ast_from(left, TK_TUPLETYPE);
+
+      for(ast_t* child = ast_child(left); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* elem = assign_target_type(child);
+
+        if(elem == NULL)
+        {
+          ast_free_unattached(t_type);
+          return NULL;
+        }
+
+        ast_append(t_type, elem);
+      }
+
+      return t_type;
+    }
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      AST_GET_CHILDREN(left, origin, field);
+      ast_t* f_type = ast_type(field);
+      return (f_type != NULL) ? ast_dup(f_type) : NULL;
+    }
+
+    default: {}
+  }
+
+  ast_t* t = ast_type(left);
+  return (t != NULL) ? ast_dup(t) : NULL;
+}
+
 static ast_t* assign_result_type(ast_t* left, pass_opt_t* opt)
 {
   left = unwrap_pattern(left);
@@ -1008,6 +1053,16 @@ static ast_t* assign_result_type(ast_t* left, pass_opt_t* opt)
   return (r_type == l_type) ? ast_dup(r_type) : r_type;
 }
 
+static void free_assign_types(ast_t* fl_type, ast_t* wl_type,
+  ast_t* recovered_left_type)
+{
+  if(fl_type != wl_type)
+    ast_free_unattached(fl_type);
+
+  ast_free_unattached(wl_type);
+  ast_free_unattached(recovered_left_type);
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
   // Left and right are swapped in the AST to make sure we type check the
@@ -1025,8 +1080,6 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
   if(!coerce_literals(&right, l_type, opt))
     return false;
-
-  coerce_tuple_to_target(opt, right, l_type);
 
   ast_t* r_type = ast_type(right);
 
@@ -1053,20 +1106,13 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
   // Inferring locals may have changed the left type.
   l_type = ast_type(left);
-  ast_t* fl_type = l_type;
+  ast_t* fl_type = assign_target_type(left);
 
-  switch(ast_id(left))
+  if(fl_type == NULL)
   {
-    case TK_FVARREF:
-    case TK_FLETREF:
-    {
-      // Must be a subtype of the field type, not the viewpoint adapted type.
-      AST_GET_CHILDREN(left, origin, field);
-      fl_type = ast_type(field);
-      break;
-    }
-
-    default: {}
+    ast_error(opt->check.errors, ast,
+      "left side must be something that can be assigned to");
+    return false;
   }
 
   ast_t* wl_type = consume_type(fl_type, TK_NONE, false, NULL, opt);
@@ -1103,9 +1149,11 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
+    free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
-  else if(!is_subtype(r_type, wl_type, &info, opt) &&
+
+  if(!is_subtype(r_type, wl_type, &info, opt) &&
     !(retyped = iftype_retype_to_fit(opt, right, wl_type, &info)))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");
@@ -1119,8 +1167,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     viewpoint_adaptation_info(&frame, right, r_type, wl_type, opt);
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
-    ast_free_unattached(wl_type);
-    ast_free_unattached(recovered_left_type);
+    free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
 
@@ -1130,21 +1177,22 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
   if(!check_destructure(opt, ast, left, r_type))
   {
-    ast_free_unattached(wl_type);
-    ast_free_unattached(recovered_left_type);
+    free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
 
+  ast_t* unwrapped_left = unwrap_pattern(left);
   bool ok_mutable = safe_to_mutate(left);
   if(!ok_mutable)
   {
-    if(ast_id(left) == TK_FVARREF)
+    if(ast_id(unwrapped_left) == TK_FVARREF)
     {
       // Walk the receiver chain through nested field references to see
       // if the ultimate receiver is `this`.
-      ast_t* receiver = ast_child(left);
+      ast_t* receiver = ast_child(unwrapped_left);
       while(receiver != NULL)
       {
+        receiver = unwrap_pattern(receiver);
         token_id recv_id = ast_id(receiver);
         if(recv_id == TK_THIS)
           break;
@@ -1161,7 +1209,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
       if(receiver != NULL && ast_id(receiver) == TK_THIS)
       {
-        ast_t* fn = ast_nearest(left, TK_FUN);
+        ast_t* fn = ast_nearest(unwrapped_left, TK_FUN);
 
         if(fn != NULL)
         {
@@ -1175,8 +1223,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
               "cannot write to a field in a %s function. If you are trying to "
               "change state in a function use fun ref",
               lexer_print(cap_id));
-            ast_free_unattached(wl_type);
-            ast_free_unattached(recovered_left_type);
+            free_assign_types(fl_type, wl_type, recovered_left_type);
             return false;
           }
         }
@@ -1185,8 +1232,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
     ast_error(opt->check.errors, ast,
       "left side is immutable");
-    ast_free_unattached(wl_type);
-    ast_free_unattached(recovered_left_type);
+    free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
 
@@ -1198,18 +1244,26 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
       "not safe to write right side to left side");
     ast_error_continue(opt->check.errors, right, "right side type: %s",
       ast_print_type(r_type, opt->strtab));
-    if((ast_child(left) != NULL) && (ast_type(ast_child(left)) != NULL))
+    token_id left_id = ast_id(unwrapped_left);
+    if(((left_id == TK_FVARREF) || (left_id == TK_FLETREF) ||
+        (left_id == TK_EMBEDREF)) &&
+      (ast_child(unwrapped_left) != NULL) &&
+      (ast_type(ast_child(unwrapped_left)) != NULL))
     {
-      ast_error_continue(opt->check.errors, ast_child(left), "left side type: %s",
-        ast_print_type(ast_type(ast_child(left)), opt->strtab));
+      ast_error_continue(opt->check.errors, ast_child(unwrapped_left),
+        "left side type: %s",
+        ast_print_type(ast_type(ast_child(unwrapped_left)), opt->strtab));
     }
-    ast_free_unattached(wl_type);
-    ast_free_unattached(recovered_left_type);
+    free_assign_types(fl_type, wl_type, recovered_left_type);
     return false;
   }
 
-  ast_free_unattached(wl_type);
-  ast_free_unattached(recovered_left_type);
+  // Widen tuple literals against declared target types after subtype and
+  // write-safety checks pass, so union widening does not replace element
+  // capabilities before safe_to_move runs.
+  coerce_tuple_to_target(opt, right, fl_type);
+
+  free_assign_types(fl_type, wl_type, recovered_left_type);
 
   if(lvalue_contains_embed(left) &&
     !mark_embed_constructor_results(opt, left, right))
