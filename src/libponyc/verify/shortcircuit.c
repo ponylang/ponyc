@@ -2106,18 +2106,7 @@ static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
 
     case TK_BREAK:
     {
-      ast_t* child = parent;
-      ast_t* loop = ast_parent(child);
-
-      while(loop != NULL)
-      {
-        if(((ast_id(loop) == TK_WHILE) || (ast_id(loop) == TK_REPEAT)) &&
-          (child != ast_childidx(loop, 2)))
-          break;
-
-        child = loop;
-        loop = ast_parent(loop);
-      }
+      ast_t* loop = break_target_loop(parent);
 
       if(loop != NULL)
         return sc_incomplete_this_result_ok(ctx, this_ast, loop);

@@ -7,6 +7,11 @@
 
 PONY_EXTERN_C_BEGIN
 
+// Return the TK_WHILE or TK_REPEAT loop targeted by the TK_BREAK node `brk`,
+// or NULL if no enclosing loop is in scope. Skips loop else clauses and stops
+// at method, lambda parameter/body, and actor literal boundaries.
+ast_t* break_target_loop(ast_t* brk);
+
 bool is_result_needed(ast_t* ast, pass_opt_t* opt);
 
 bool is_method_result(typecheck_t* t, ast_t* ast);
