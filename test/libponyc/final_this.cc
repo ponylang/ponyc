@@ -1239,3 +1239,377 @@ TEST_F(FinalThisTest, ReportsAnUnknownMemberAfterAnEmbedField)
 
   TEST_ERRORS_1(src, "couldn't find 'nope' in 'Inner'");
 }
+
+TEST_F(FinalThisTest, CantReadACapturedBareLambdaField)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = f\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadACapturedBareLambdaFieldInValObjectLiteral)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object val\n"
+    "      fun _final() =>\n"
+    "        let g = f\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadACapturedBareLambdaFieldThroughThis)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun use_f() => let _ = f\n"
+    "      fun _final() =>\n"
+    "        let g = this.f\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadACapturedCustomNamedBareLambdaField)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{foo() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        f.foo()\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadACapturedGenericBareLambdaField)
+{
+  const char* src =
+    "class G[A]\n"
+    "  fun m() =>\n"
+    "    let f = @{(a: A) => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = f\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantCallACapturedBareLambdaField)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        f()\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantConstructACapturedBareLambdaField)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = f.create()\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantApplyDigestofToACapturedBareLambdaField)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let d = digestof f\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantPartiallyApplyACapturedBareLambdaField)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let p = f~apply()\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantCompareACapturedBareLambdaFieldWithIs)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let b = f is f\n"
+    "    end";
+
+  TEST_ERRORS_2(src, read_error, read_error);
+}
+
+TEST_F(FinalThisTest, CantRecoverACapturedBareLambdaField)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = recover val f end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantTakeMethodAddressOnACapturedBareLambdaField)
+{
+  const char* src =
+    "use @take[None](p: @{(): None})\n"
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        @take(addressof f.apply)\n"
+    "    end";
+
+  TEST_ERRORS_2(src, read_error, "can only take the address of");
+}
+
+TEST_F(FinalThisTest, CantReadAnImplicitlyCapturedBareLambdaInLambdaFinal)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = {_final() => let g = f}";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadAnExplicitlyCapturedBareLambdaInLambdaFinal)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = {_final()(f) => let g = f}";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadAnExplicitValueBareLambdaInLambdaFinal)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let o = {_final()(g = @{() => None}) => let h = g}";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadACapturedPrimitiveBareMethodPartialAppField)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @m() => None\n"
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = P~m()\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = f\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadACapturedClassBareMethodPartialAppField)
+{
+  const char* src =
+    "class K\n"
+    "  fun @m() => None\n"
+    "class C\n"
+    "  fun m() =>\n"
+    "    let k = K\n"
+    "    let f = k~m()\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = f\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantImplicitlyCaptureABareLambdaFieldInNestedLambda)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun use_f() => let _ = f\n"
+    "      fun _final() =>\n"
+    "        let inner = {() => let g = f}\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantExplicitlyCaptureABareLambdaFieldInNestedLambda)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let inner = {()(f) => None}\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantImplicitlyCaptureABareLambdaFieldInNestedObject)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun use_f() => let _ = f\n"
+    "      fun _final() =>\n"
+    "        let inner = object\n"
+    "          fun run() => let g = f\n"
+    "        end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantExplicitlyCaptureABareLambdaFieldFromLambdaFinal)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = {_final()(f) => let inner = {()(f) => None}}";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadABareLambdaFieldInNestedObjectFieldInit)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun use_f() => let _ = f\n"
+    "      fun _final() =>\n"
+    "        let inner = object\n"
+    "          let _g: @{(): None} = f\n"
+    "        end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantReadABareLambdaFieldInNestedLambdaCaptureValue)
+{
+  const char* src =
+    "class C\n"
+    "  fun m() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun use_f() => let _ = f\n"
+    "      fun _final() =>\n"
+    "        let inner = {()(g = f) => None}\n"
+    "    end";
+
+  TEST_ERRORS_1(src, read_error);
+}
+
+TEST_F(FinalThisTest, CantTakeAddressOfACapturedVarBareLambdaField)
+{
+  const char* src =
+    "use @take[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun m() =>\n"
+    "    var f = @{() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        @take(addressof f)\n"
+    "    end";
+
+  TEST_ERRORS_2(src, read_error, "can only take the address of");
+}
+
+TEST_F(FinalThisTest, AllowsNonBareAnonymousPrimitivesAndActorBareCaptures)
+{
+  const char* src =
+    "use @take[None](p: @{(): None})\n"
+    "class C\n"
+    "  fun @m() => None\n"
+    "  fun _final() =>\n"
+    "    let g = @{() => None}\n"
+    "    g()\n"
+    "    @take(addressof this.m)\n"
+    "  fun f1() =>\n"
+    "    let p = object fun m() => None end\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = p\n"
+    "        let inner = {() => let h = p}\n"
+    "    end\n"
+    "  fun f2() =>\n"
+    "    let f = {() => None}\n"
+    "    let o = object\n"
+    "      fun _final() =>\n"
+    "        let g = f\n"
+    "        let inner = {()(f) => None}\n"
+    "    end\n"
+    "  fun f3() =>\n"
+    "    let f = @{() => None}\n"
+    "    let o = object\n"
+    "      be go() => None\n"
+    "      fun _final() =>\n"
+    "        let g = f\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
