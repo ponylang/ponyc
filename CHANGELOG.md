@@ -389,6 +389,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject a default argument that can raise an error ([PR #7700](https://github.com/ponylang/ponyc/pull/7700))
 - End a local declared in a sub-expression where that sub-expression ends ([PR #7725](https://github.com/ponylang/ponyc/pull/7725))
 - Reject a declaration in a local's value that reuses the local's name ([PR #7740](https://github.com/ponylang/ponyc/pull/7740))
+- Evaluate `with` initialisers left to right ([PR #7765](https://github.com/ponylang/ponyc/pull/7765))
 
 ## [0.78.2] - 2026-11-12
 
