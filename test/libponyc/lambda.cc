@@ -5658,6 +5658,7 @@ TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByInnerFieldInitLocal)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
+    "the left side is consumed but its value is used",
     NULL};
   DO(test_errors_at(src, errs, 10, 9));
 }
@@ -5689,6 +5690,7 @@ TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByNestedIfFieldInitLocal)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
+    "the left side is consumed but its value is used",
     NULL};
   DO(test_errors_at(if_src, errs, 10, 9));
 }
@@ -5718,6 +5720,7 @@ TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByEarlierLiteralField)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
+    "the left side is consumed but its value is used",
     NULL};
   DO(test_errors_at(src, errs, 10, 9));
 }
@@ -7835,9 +7838,10 @@ TEST_F(LambdaTest, TupleLhsConsumeEarlierObjectVarFieldAfterTargetRejected)
     "    end";
 
   const char* errs[] = {
-    "Cannot consume a field on the left-hand side of an assignment.",
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
     NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  DO(test_expected_errors(src, "refer", errs));
 }
 
 TEST_F(LambdaTest, TupleLhsConsumeEarlierObjectVarFieldBeforeTargetRejected)
@@ -7868,7 +7872,7 @@ TEST_F(LambdaTest, TupleLhsConsumeEarlierObjectVarFieldBeforeTargetRejected)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(LambdaTest, TupleLhsConsumeEarlierLambdaCaptureRejected)
+TEST_F(LambdaTest, TupleLhsConsumeEarlierLambdaCaptureAfterTargetRejected)
 {
   const char* src =
     "class Box\n"
@@ -7884,6 +7888,30 @@ TEST_F(LambdaTest, TupleLhsConsumeEarlierLambdaCaptureRejected)
     "    let fn = {()(a: Box iso = recover Box end,\n"
     "      b: U8 = ((a, (sink.take(consume a); bx).f) =\n"
     "        (recover Box end, recover String end); 0)): Box tag => a}";
+
+  const char* errs[] = {
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression",
+    NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, TupleLhsConsumeEarlierLambdaCaptureBeforeTargetRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: String iso = recover String end\n"
+    "\n"
+    "actor Sink\n"
+    "  be take(b: Box iso) => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let sink = Sink\n"
+    "    let bx = Box\n"
+    "    let fn = {()(a: Box iso = recover Box end,\n"
+    "      b: U8 = (((sink.take(consume a); bx).f, a) =\n"
+    "        (recover String end, recover Box end); 0)): Box tag => a}";
 
   const char* errs[] = {
     "Cannot consume a field on the left-hand side of an assignment.",

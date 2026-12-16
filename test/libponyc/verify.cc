@@ -11667,6 +11667,168 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsConsumeAfterTargetRejected)
     "    dummy";
 
   TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+TEST_F(VerifyTest, ConsumeParentTupleLhsConsumeBeforeTargetRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    (get_dummy(consume inner.c).x, inner.c) = (1, recover Cell end)\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume a field on the left-hand side of an assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeParentNestedTupleLhsConsumeBeforeTargetRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    var a: U64 = 0\n"
+    "    (a, (get_dummy(consume inner.c).x, inner.c)) =\n"
+    "      (1, (2, recover Cell end))\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume a field on the left-hand side of an assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeParentOuterConsumeNestedTargetLhsRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Inner\n"
+    "  var c: Cell iso\n"
+    "  new create() => c = recover Cell end\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var inner: Inner = Inner\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    var a: U64 = 0\n"
+    "    (get_dummy(consume inner.c).x, (a, inner.c)) =\n"
+    "      (1, (2, recover Cell end))\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume a field on the left-hand side of an assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeThisFieldTupleLhsConsumeAfterTargetRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var f: Cell iso = recover Cell end\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    (f, get_dummy(consume f).x) = (recover Cell end, 1)\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+TEST_F(VerifyTest, ConsumeThisFieldTupleLhsConsumeBeforeBareTargetRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var f: Cell iso = recover Cell end\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    (get_dummy(consume f).x, f) = (1, recover Cell end)\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
+    "Cannot consume a field on the left-hand side of an assignment.");
+}
+
+TEST_F(VerifyTest, ConsumeThisFieldTupleLhsConsumeBeforeExplicitTargetRejected)
+{
+  const char* src =
+    "class Cell\n"
+    "  var v: U64 = 1\n"
+
+    "class Dummy\n"
+    "  var x: U64 = 0\n"
+
+    "actor Main\n"
+    "  var f: Cell iso = recover Cell end\n"
+    "  var dummy: Dummy = Dummy\n"
+
+    "  new create(env: Env) =>\n"
+    "    run()\n"
+
+    "  fun ref run() =>\n"
+    "    (get_dummy(consume this.f).x, this.f) = (1, recover Cell end)\n"
+
+    "  fun ref get_dummy(c: Cell iso): Dummy ref =>\n"
+    "    dummy";
+
+  TEST_ERRORS_1(src,
     "Cannot consume a field on the left-hand side of an assignment.");
 }
 

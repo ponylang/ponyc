@@ -5271,3 +5271,537 @@ TEST_F(ReferTest, RepeatWithoutElseValuelessBreakLeavesUndefined)
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
+TEST_F(ReferTest, TupleAssignLhsLaterConsumeLeavesEarlierTargetConsumed)
+{
+  // From issue #6946.
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    (y, steal(consume y).f) = (recover String end, U32(1))\n"
+    "    let z: String tag = y";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsNestedEarlierTargetConsumedByLaterTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var a: U32 = 0\n"
+    "    var y: String iso = recover String end\n"
+    "    ((a, y), steal(consume y).f) =\n"
+    "      ((U32(1), recover String end), U32(2))\n"
+    "    let z: String tag = y";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsLaterNestedTargetConsumesEarlierTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var a: U32 = 0\n"
+    "    var y: String iso = recover String end\n"
+    "    (y, (steal(consume y).f, a)) =\n"
+    "      (recover String end, (U32(1), U32(2)))\n"
+    "    let z: String tag = y";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsEarlierConsumeReassignedByLaterTargetCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    (steal(consume y).f, y) = (U32(1), recover String end)\n"
+    "    let z: String tag = y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TupleAssignLhsNestedEarlierConsumeReassignedLaterCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var a: U32 = 0\n"
+    "    var y: String iso = recover String end\n"
+    "    ((steal(consume y).f, a), y) =\n"
+    "      ((U32(1), U32(2)), recover String end)\n"
+    "    let z: String tag = y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TupleAssignLhsEarlierConsumeWithUsedResultRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    let r = ((steal(consume y).f, y) = (U32(1), recover String end))";
+
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(ReferTest, TupleAssignLhsEarlierTargetDefinesLocalForLaterTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var a: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref pick(n: U32): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var x: U32\n"
+    "    (x, pick(x).a) = (U32(1), U32(2))\n"
+    "    (var w: U32, pick(w).a) = (U32(3), U32(4))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TupleAssignLhsLaterTargetCannotDefineLocalForEarlierTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var a: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref pick(n: U32): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var x: U32\n"
+    "    (pick(x).a, x) = (U32(1), U32(2))";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsEarlierTargetRestoresConsumedForLaterTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref peek(s: String tag): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    let s = consume y\n"
+    "    (y, peek(y).f) = (recover String end, U32(1))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TupleAssignLhsLaterTargetCannotRestoreConsumedForEarlier)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref peek(s: String tag): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    let s = consume y\n"
+    "    (peek(y).f, y) = (U32(1), recover String end)";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsEarlierFieldCompletesThisForLaterTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var g: U32 = 0\n"
+    "class C\n"
+    "  var f: U32\n"
+    "  let _b: Box = Box\n"
+    "  fun ref helper(): Box => _b\n"
+    "  new create() =>\n"
+    "    (f, this.helper().g) = (U32(1), U32(2))";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, TupleAssignLhsLaterFieldDoesNotCompleteThisForEarlierTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var g: U32 = 0\n"
+    "class C\n"
+    "  var f: U32\n"
+    "  let _b: Box = Box\n"
+    "  fun ref helper(): Box => _b\n"
+    "  new create() =>\n"
+    "    (this.helper().g, f) = (U32(1), U32(2))";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type",
+    "left side must be something that can be assigned to",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, TupleAssignLhsValueTupleMultiDotNotMatchedAsTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var a: U32 = 0\n"
+    "class Inner\n"
+    "  var c: String iso = recover String end\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  var inner: Inner = Inner\n"
+    "  fun ref pick(p: (String iso, String tag)): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var z: U32 = 0\n"
+    "    (pick((consume inner.c, inner.c)).a, z) = (U32(1), U32(2))";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsValueTupleReadsConsumedSiblingRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var a: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref pick(p: (String iso, String tag)): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    var z: U32 = 0\n"
+    "    (pick((consume y, y)).a, z) = (U32(1), U32(2))";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsConsumeReadBeforeLaterReassignRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "  var g: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref peek(s: String tag): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    (steal(consume y).f, peek(y).g, y) =\n"
+    "      (U32(1), U32(2), recover String end)";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsDuplicateLetTargetRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun ref run() =>\n"
+    "    (let x: U32, x) = (U32(1), U32(2))";
+
+  TEST_ERRORS_2(src,
+    "can't reassign to a let local",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(ReferTest, TupleAssignLhsMultipleInvalidTargetsDeduplicatesError)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun ref run() =>\n"
+    "    (U32(1), U32(2)) = (U32(3), U32(4))";
+
+  TEST_ERRORS_1(src, "left side must be something that can be assigned to");
+}
+
+TEST_F(ReferTest, TupleAssignLhsPartialCallBetweenConsumeAndReassignInTry)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "  var g: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref fail(): Box ? => error\n"
+    "  fun ref peek(s: String tag) => None\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    try\n"
+    "      (steal(consume y).f, fail()?.g, y) =\n"
+    "        (U32(1), U32(2), recover String end)\n"
+    "    else\n"
+    "      peek(y)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsValueTupleFieldConsumeNotMatchedAsTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var a: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  var f: String iso = recover String end\n"
+    "  fun ref pick(p: (String iso, String tag)): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var z: U32 = 0\n"
+    "    (pick((consume this.f, this.f)).a, z) = (U32(1), U32(2))";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same"
+    " expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsConsumeInTryWhilePartialCallReassignRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "  var g: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref fail(): Box ? => error\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    try\n"
+    "      while cond do\n"
+    "        (steal(consume y).f, fail()?.g, y) =\n"
+    "          (U32(1), U32(2), recover String end)\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reassign to a consumed identifier in a try expression if there is a"
+    " partial call involved",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(ReferTest, TupleAssignLhsConsumeInTryWhileWithoutPartialCallCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref fail() ? => error\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    try\n"
+    "      while cond do\n"
+    "        (steal(consume y).f, y) = (U32(1), recover String end)\n"
+    "        fail()?\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, TupleAssignLhsNestedInnerSiblingsReassignInTryWhileCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref fail() ? => error\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    var a: U32 = 0\n"
+    "    var y: String iso = recover String end\n"
+    "    try\n"
+    "      while cond do\n"
+    "        (a, (steal(consume y).f, y)) =\n"
+    "          (U32(1), (U32(2), recover String end))\n"
+    "        fail()?\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, TupleAssignLhsParenthesizedTopLevelReassignInTryWhileCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref fail() ? => error\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    var y: String iso = recover String end\n"
+    "    try\n"
+    "      while cond do\n"
+    "        ((steal(consume y).f, y)) = (U32(1), recover String end)\n"
+    "        fail()?\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, TupleAssignLhsParenthesizedTopLevelLaterConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref run() =>\n"
+    "    var y: String iso = recover String end\n"
+    "    ((y, steal(consume y).f)) = (recover String end, U32(1))\n"
+    "    let z: String tag = y";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, TupleAssignLhsParamMultiDotRestoresFieldForLaterTarget)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "class Inner\n"
+    "  var c: String iso = recover String end\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref peek(s: String tag): Box => _b\n"
+    "  fun ref run(inner: Inner ref) =>\n"
+    "    (inner.c, peek(inner.c).f) = (consume inner.c, U32(1))";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, TupleAssignLhsNestedConsumeOuterReassignInTryWhileCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref fail() ? => error\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    var a: U32 = 0\n"
+    "    var y: String iso = recover String end\n"
+    "    try\n"
+    "      while cond do\n"
+    "        ((steal(consume y).f, a), y) =\n"
+    "          ((U32(1), U32(2)), recover String end)\n"
+    "        fail()?\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, TupleAssignLhsOuterConsumeNestedReassignInTryWhileCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var f: U32 = 0\n"
+    "actor Main\n"
+    "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref steal(s: String iso): Box => _b\n"
+    "  fun ref fail() ? => error\n"
+    "  fun ref run(cond: Bool) =>\n"
+    "    var a: U32 = 0\n"
+    "    var y: String iso = recover String end\n"
+    "    try\n"
+    "      while cond do\n"
+    "        (steal(consume y).f, (a, y)) =\n"
+    "          (U32(1), (U32(2), recover String end))\n"
+    "        fail()?\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, TupleAssignLhsEarlierTargetDefinesForTryElseOnLaterError)
+{
+  const char* src =
+    "class Box\n"
+    "  var g: U32 = 0\n"
+    "actor Main\n"
+    "  fun ref fail(): Box ? => error\n"
+    "  fun ref run(): U32 =>\n"
+    "    var x: U32\n"
+    "    try\n"
+    "      (x, fail()?.g) = (U32(1), U32(2))\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, TupleAssignLhsLaterTargetDoesNotDefineForTryElseOnEarlierErr)
+{
+  const char* src =
+    "class Box\n"
+    "  var g: U32 = 0\n"
+    "actor Main\n"
+    "  fun ref fail(): Box ? => error\n"
+    "  fun ref run(): U32 =>\n"
+    "    var x: U32\n"
+    "    try\n"
+    "      (fail()?.g, x) = (U32(2), U32(1))\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
