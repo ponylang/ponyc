@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix definite assignment and consume tracking for short-circuiting `and` and `or` ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
+- Fix auto-recovery accepting method calls on aliased `iso` and `trn` receivers ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Fix crash when a while loop else clause uses a condition local ([PR #7785](https://github.com/ponylang/ponyc/pull/7785))
 - Fix definite assignment check for variables assigned only in elseif and else branches ([PR #7785](https://github.com/ponylang/ponyc/pull/7785))
 - Fix a tuple of unions being accepted as the union of its combinations ([PR #7774](https://github.com/ponylang/ponyc/pull/7774))
@@ -320,7 +322,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
 - Evaluate call arguments, defaults, and partial applications in defined order ([PR #7779](https://github.com/ponylang/ponyc/pull/7779))
 - Fix variable state tracking for `repeat` loop breaks and `else` clauses ([PR #7783](https://github.com/ponylang/ponyc/pull/7783))
-- Evaluate infix binary operators left to right, check short-circuiting and/or, and fix aliased iso/trn auto-recovery ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Reject assigning an unconsumed `trn` to a `trn` receiver's field whose type is not safe to write ([PR #7792](https://github.com/ponylang/ponyc/pull/7792))
 - Evaluate tuple patterns left to right in match expressions ([PR #7794](https://github.com/ponylang/ponyc/pull/7794))
 - Fix definite assignment check when a branch assigns and consumes a local ([PR #7802](https://github.com/ponylang/ponyc/pull/7802))
@@ -339,6 +340,9 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Evaluate infix binary operators left to right ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
+- Restrict short-circuiting `and` and `or` to static `Bool` infix expressions ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
+- Alias infix binary operator receivers before evaluating the right operand ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - A tuple of unions is no longer a subtype of the union of its combinations ([PR #7774](https://github.com/ponylang/ponyc/pull/7774))
 - Run the field initialisers of an object literal that is an actor in the new actor ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
 - Report code that handles the `None` a `repeat` loop without `else` can't produce ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
@@ -405,7 +409,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Evaluate `with` initialisers left to right ([PR #7765](https://github.com/ponylang/ponyc/pull/7765))
 - Reject non-sendable parameters in iso, trn, and val struct constructors ([PR #7766](https://github.com/ponylang/ponyc/pull/7766))
 - Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
-- Evaluate infix binary operators left to right, check short-circuiting and/or, and fix aliased iso/trn auto-recovery ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 
 ## [0.78.2] - 2026-11-12
 
