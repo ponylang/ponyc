@@ -3530,9 +3530,11 @@ TEST_F(MatchTypeTest, TupleWithNosupertypeElementRejectedFromTopType)
     "struct S\n"
 
     "interface Test\n"
-    "  fun z(any: Any val, any_tag: Any tag, n_u32: (N val, U32 val),\n"
-    "    s_u32: (String val, U32 val), st_n: (S val, N val),\n"
-    "    rf_n: (String ref, N ref))";
+    "  fun z(any: Any val, any_box: Any box, any_tag: Any tag,\n"
+    "    n_u32: (N val, U32 val), s_u32: (String val, U32 val),\n"
+    "    st_n: (S val, N val), n_st: (N val, S val),\n"
+    "    rf_n: (String ref, N ref), n_rf: (N ref, String ref),\n"
+    "    rf_n_val: (String ref, N val), n_val_rf: (N val, String ref))";
 
   TEST_COMPILE(src);
 
@@ -3541,12 +3543,25 @@ TEST_F(MatchTypeTest, TupleWithNosupertypeElementRejectedFromTopType)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("any"), type_of("s_u32"), NULL, &opt));
 
-  // The element that can never match decides the result, even when an earlier
-  // element would give a descriptor or capability denial.
-  ASSERT_EQ(MATCHTYPE_REJECT,
+  // A descriptor or capability denial beats a rejecting element in either
+  // element order, so a union pairing a top type with a \nosupertype\ tuple
+  // can't bypass capability or descriptor checks on the top-type arm.
+  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
     is_matchtype(type_of("any"), type_of("st_n"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
+  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+    is_matchtype(type_of("any"), type_of("n_st"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("any_tag"), type_of("rf_n"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any_tag"), type_of("n_rf"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any"), type_of("rf_n_val"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any"), type_of("n_val_rf"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any_box"), type_of("rf_n"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any_box"), type_of("n_rf"), NULL, &opt));
 }
 
 
@@ -4367,4 +4382,445 @@ TEST_F(MatchTypeTest, StructElementOutOfAnyTagReportsMissingDescriptor)
     "    end";
 
   TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyBoxCapWithNosupertypeValuePattern)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "  var v: U32 = 0\n"
+    "primitive MutEq\n"
+    "  fun eq(that: Foo ref): Bool =>\n"
+    "    that.v = 99\n"
+    "    true\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (Foo ref, NoSup))) =>\n"
+    "    match x\n"
+    "    | (MutEq, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyBoxCapWithNosupertypeCapture)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (Foo ref, NoSup))) =>\n"
+    "    match x\n"
+    "    | (let foo: Foo ref, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyBoxCapWithNosupertypeFirst)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "  var v: U32 = 0\n"
+    "primitive MutEq\n"
+    "  fun eq(that: Foo ref): Bool =>\n"
+    "    that.v = 99\n"
+    "    true\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (NoSup, Foo ref))) =>\n"
+    "    match x\n"
+    "    | (let n: NoSup, MutEq) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyTagWithNosupertypeTuple)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any tag | (U32, NoSup))) =>\n"
+    "    match x\n"
+    "    | (let u: U32, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyTagWithNosupertypeFirst)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any tag | (NoSup, U32))) =>\n"
+    "    match x\n"
+    "    | (let n: NoSup, let u: U32) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyTagWithNosupertypeAndDontCare)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any tag | (U32, NoSup))) =>\n"
+    "    match x\n"
+    "    | (_, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyIsoAliasCompatWithNosupertype)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any iso | (Foo iso, Foo iso, NoSup))) =>\n"
+    "    match consume x\n"
+    "    | (let a: Foo iso, let b: Foo iso, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyIsoFlatRefValAliasWithNosupertypeVal)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any iso | (Foo ref, Foo val, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | (let a: Foo ref, let b: Foo val, let n: NoSup val) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyIsoCrossNestedAliasWithNosupertypeVal)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any iso | (Foo ref, (Foo val, NoSup val)))) =>\n"
+    "    match consume x\n"
+    "    | (let a: Foo ref, (let b: Foo val, let n: NoSup val)) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyIsoAliasWithNosupertypeLeaf)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any iso | (Foo iso, NoSup ref))) =>\n"
+    "    match consume x\n"
+    "    | (let a: Foo iso, let n: NoSup ref) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyTrnAliasCompatWithNosupertype)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any trn | (Foo trn, Foo ref, NoSup))) =>\n"
+    "    match consume x\n"
+    "    | (let a: Foo trn, let b: Foo ref, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyBoxStructWithNosupertype)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "struct PairStruct\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (PairStruct, NoSup))) =>\n"
+    "    match x\n"
+    "    | (let s: PairStruct, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyBoxStructWithNosupertypeFirst)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "struct PairStruct\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (NoSup, PairStruct))) =>\n"
+    "    match x\n"
+    "    | (let n: NoSup, let s: PairStruct) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertype)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "struct PairStruct\n"
+    "primitive P\n"
+    "  fun f(x: (Any tag | (PairStruct, NoSup))) =>\n"
+    "    match x\n"
+    "    | (let s: PairStruct, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertypeFirst)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "struct PairStruct\n"
+    "primitive P\n"
+    "  fun f(x: (Any tag | (NoSup, PairStruct))) =>\n"
+    "    match x\n"
+    "    | (let n: NoSup, let s: PairStruct) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, CantCastAnyTagWithNosupertypeTuple)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any tag | (Foo tag, NoSup))) ? =>\n"
+    "    x as (Foo tag, NoSup)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCastAnyIsoEphemeralTupleWithNosupertype)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any iso | (Foo iso, Foo iso, NoSup))) ? =>\n"
+    "    (consume x) as (Foo iso^, Foo iso^, NoSup)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCastAnyIsoRefValTupleWithNosupertypeVal)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Any iso | (Foo ref, Foo val, NoSup val))) ? =>\n"
+    "    (consume x) as (Foo ref, Foo val, NoSup val)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, StandaloneAnyValNosupertypeTupleReportsRejectFrame)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: Any val) =>\n"
+    "    match x\n"
+    "    | (let u: U32, let n: NoSup val) => None\n"
+    "    end";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  const char* frame0[] = {
+    "match type: Any val",
+    "pattern type: (U32 val, NoSup val)",
+    "Any val cannot match (U32 val^, NoSup val^): the element NoSup val^ is "
+    "not a subtype of Any val",
+    "Any val cannot match NoSup val^: NoSup isn't a subtype of Any",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, CanMatchCompatibleNosupertypeTupleFromAnyUnion)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f1(x: (Any val | (U32, NoSup val))) =>\n"
+    "    match x\n"
+    "    | (let u: U32, let n: NoSup val) => None\n"
+    "    end\n"
+    "  fun f2(x: (Any box | (Foo box, NoSup))) =>\n"
+    "    match x\n"
+    "    | (let f: Foo box, let n: NoSup) => None\n"
+    "    end\n"
+    "  fun f3(x: (Any iso | (Foo val, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | (let f: Foo val, let n: NoSup val) => None\n"
+    "    end\n"
+    "  fun f4(x: (Any iso | (Foo iso, NoSup tag))) =>\n"
+    "    match consume x\n"
+    "    | (let f: Foo iso, let n: NoSup tag) => None\n"
+    "    end\n"
+    "  fun f5(x: (Any box | (Foo ref, NoSup))) =>\n"
+    "    match x\n"
+    "    | (_, let n: NoSup) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantSplitAliasedAnyTrnIntoRefAndValInterfaces)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(a: Any trn) =>\n"
+    "    let y = a\n"
+    "    match y\n"
+    "    | (let r: Any ref, let v: Any val) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInAnyTag)
+{
+  const char* src =
+    "struct PairStruct\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: Any tag) =>\n"
+    "    match x\n"
+    "    | (let foo: Foo ref, let s: PairStruct) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInPatternUnionCapFirst)
+{
+  const char* src =
+    "struct PairStruct\n"
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | NoSup)) =>\n"
+    "    match x\n"
+    "    | let y: (Any box | (Foo ref, PairStruct)) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInPatternUnionStructFirst)
+{
+  const char* src =
+    "struct PairStruct\n"
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | NoSup)) =>\n"
+    "    match x\n"
+    "    | let y: (Any box | (PairStruct, Foo ref)) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+}
+
+TEST_F(MatchTypeTest, ExtractablePreservesDiscriminatedNosupertypeTracing)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "struct S\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    any_tag: Any tag,\n"
+    "    any_box: Any box,\n"
+    "    any_iso: Any iso,\n"
+    "    disc_u: ((U32, Any tag) | (String, (U32, NoSup iso))),\n"
+    "    val_u: (Any val | (Foo iso, NoSup val)),\n"
+    "    iso_u: (Any iso | (Foo iso, NoSup val)),\n"
+    "    dc_nosup: (U32, NoSup val),\n"
+    "    dc_foo_tag: (U32, Foo tag),\n"
+    "    nested_dc_nosup: (U32, (U32, NoSup val)),\n"
+    "    nested_dc_nosup_iso: (U32, (U32, NoSup iso)),\n"
+    "    st_nosup: (S val, NoSup val),\n"
+    "    rf_nosup: (Foo ref, NoSup val),\n"
+    "    foo_dc: (Foo iso, U32),\n"
+    "    foo_foo: (Foo iso, Foo iso),\n"
+    "    foo_nosup: (Foo iso, NoSup ref))";
+
+  TEST_COMPILE(src);
+
+  ast_t* dc_nosup = type_of("dc_nosup");
+  ast_t* dc_nosup_0 = ast_child(dc_nosup);
+  REPLACE(&dc_nosup_0, NODE(TK_DONTCARETYPE));
+
+  ast_t* dc_foo_tag = type_of("dc_foo_tag");
+  ast_t* dc_foo_tag_0 = ast_child(dc_foo_tag);
+  REPLACE(&dc_foo_tag_0, NODE(TK_DONTCARETYPE));
+
+  ast_t* nested_dc_nosup = type_of("nested_dc_nosup");
+  ast_t* nested_0 = ast_child(nested_dc_nosup);
+  ast_t* nested_1_0 = ast_child(ast_sibling(nested_0));
+  REPLACE(&nested_0, NODE(TK_DONTCARETYPE));
+  REPLACE(&nested_1_0, NODE(TK_DONTCARETYPE));
+
+  ast_t* nested_dc_nosup_iso = type_of("nested_dc_nosup_iso");
+  ast_t* nested_iso_0 = ast_child(nested_dc_nosup_iso);
+  ast_t* nested_iso_1_0 = ast_child(ast_sibling(nested_iso_0));
+  REPLACE(&nested_iso_0, NODE(TK_DONTCARETYPE));
+  REPLACE(&nested_iso_1_0, NODE(TK_DONTCARETYPE));
+
+  ast_t* foo_dc = type_of("foo_dc");
+  ast_t* foo_dc_1 = ast_childidx(foo_dc, 1);
+  REPLACE(&foo_dc_1, NODE(TK_DONTCARETYPE));
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("any_tag"), dc_nosup, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("any_tag"), nested_dc_nosup, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable(type_of("any_tag"), dc_foo_tag, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("any_iso"), foo_dc, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any_iso"), type_of("foo_foo"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("any_iso"), type_of("foo_foo"), &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("any_iso"), type_of("foo_nosup"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("any_iso"), type_of("foo_nosup"), &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+    is_extractable(type_of("any_tag"), type_of("st_nosup"), &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable(type_of("any_box"), type_of("rf_nosup"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("disc_u"), nested_dc_nosup_iso, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("val_u"), dc_nosup, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("iso_u"), foo_dc, &opt));
 }

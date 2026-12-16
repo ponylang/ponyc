@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix garbage collection skipping objects in union elements inside tuples paired with `Any` ([PR #7822](https://github.com/ponylang/ponyc/pull/7822))
 - Fix definite assignment and consume tracking for short-circuiting `and` and `or` ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Fix auto-recovery accepting method calls on aliased `iso` and `trn` receivers ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Fix crash when a while loop else clause uses a condition local ([PR #7785](https://github.com/ponylang/ponyc/pull/7785))

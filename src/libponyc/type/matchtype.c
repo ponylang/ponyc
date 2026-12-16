@@ -684,15 +684,12 @@ bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt)
   return ok;
 }
 
-// Set while is_extractable runs. It asks whether code can take one element
-// out: gentrace's probes leave the other elements as `_`, but the other
-// members of a union on the way stay, and the pairwise rule would deny a
-// probe for an element that a match can still take out, so the element would
-// go untraced.
-static __pony_thread_local bool extracting_one_element = false;
+static __pony_thread_local bool in_extractable = false;
 
 // #send and #any contain iso or trn, but they also contain tag, so
-// cap_can_be_tag rejects them before the caller reaches this check.
+// cap_can_be_tag rejects them before the caller reaches this check. Check the
+// raw capability without resolving `!`: is_trait_match_trait treats trn! as
+// ephemeral, so trn! still needs pairwise alias checking here.
 static bool cap_is_unique(ast_t* type)
 {
   switch(type_cap(type))
@@ -919,43 +916,48 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  // An element that can never match out of the top type makes the whole
-  // pattern impossible, whatever the other elements return, so it wins over a
-  // capability or descriptor problem in any other element.
+  // A capability or descriptor denial must beat a rejecting element (such as a
+  // \nosupertype\ class): in a union operand like (Any box | (Foo ref, NoSup)),
+  // returning MATCHTYPE_REJECT would let the tuple member accept the whole
+  // match, and codegen evaluates elements left to right — running earlier
+  // elements against the top-type member before the rejecting element fails at
+  // runtime.
   matchtype_t deny = MATCHTYPE_ACCEPT;
   ast_t* deny_child = NULL;
+  ast_t* reject_child = NULL;
 
   for(ast_t* child = ast_child(pattern); child != NULL;
     child = ast_sibling(child))
   {
     matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
 
-    if(r == MATCHTYPE_REJECT)
+    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
     {
-      if((errorf != NULL) && report_reject)
+      if((deny == MATCHTYPE_ACCEPT) ||
+        ((r == MATCHTYPE_DENY_NODESC) && (deny != MATCHTYPE_DENY_NODESC)))
       {
-        ast_error_frame(errorf, pattern,
-          "%s cannot match %s: the element %s is not a subtype of %s",
-          ast_print_type(operand, opt->strtab),
-          ast_print_type(pattern, opt->strtab),
-          ast_print_type(child, opt->strtab),
-          ast_print_type(operand, opt->strtab));
-        is_x_match_x(operand, child, errorf, true, opt);
+        deny = r;
+        deny_child = child;
       }
-
-      return r;
-    }
-
-    if((r != MATCHTYPE_ACCEPT) && (deny == MATCHTYPE_ACCEPT))
-    {
-      deny = r;
-      deny_child = child;
+    } else if((r == MATCHTYPE_REJECT) && (reject_child == NULL)) {
+      reject_child = child;
     }
   }
 
+  // Callers of is_extractable pass `_` for sibling tuple elements. When
+  // matching ((U32, Any tag) | (String, (U32, NoSup iso))) against
+  // (_, (_, NoSup iso)), is_extractable compares Any tag against
+  // (_, NoSup iso); returning DENY_CAP below would override ACCEPT on the
+  // other union member.
+  if(in_extractable && (deny == MATCHTYPE_ACCEPT) &&
+    (reject_child != NULL))
+    return MATCHTYPE_REJECT;
+
   // A tag is opaque: the garbage collector doesn't trace a tuple's elements
-  // through it, so they can't be read out of it. An element without a type
-  // descriptor can't match whatever the capability is, so it wins.
+  // through it, so they can't be read out of it. This holds even when an
+  // element rejects, because codegen still reads tuple elements to check them.
+  // An element without a type descriptor can't match whatever the capability
+  // is, so it wins.
   if((deny != MATCHTYPE_DENY_NODESC) && cap_can_be_tag(operand))
   {
     if(errorf != NULL)
@@ -969,32 +971,52 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_DENY_CAP;
   }
 
-  if(deny == MATCHTYPE_ACCEPT)
+  if(deny != MATCHTYPE_ACCEPT)
   {
-    if(!extracting_one_element && cap_is_unique(operand) &&
-      !tuple_leaves_alias_compat(operand, pattern, errorf, opt))
-      return MATCHTYPE_DENY_CAP;
+    if(errorf != NULL)
+    {
+      is_x_match_x(operand, deny_child, errorf, false, opt);
 
-    return MATCHTYPE_ACCEPT;
+      if(deny == MATCHTYPE_DENY_CAP)
+      {
+        ast_error_frame(errorf, pattern,
+          "matching %s with %s could violate capabilities",
+          ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+      } else {
+        ast_error_frame(errorf, pattern,
+          "matching %s with %s is not possible, since a struct lacks a type descriptor",
+          ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+      }
+    }
+
+    return deny;
   }
 
-  if(errorf != NULL)
-  {
-    is_x_match_x(operand, deny_child, errorf, false, opt);
+  // Check pairwise alias compatibility even when an element rejects: earlier
+  // elements can still run against the iso/trn top type before the rejecting
+  // element fails at runtime. is_extractable probes one element at a time, so
+  // it skips this check.
+  if(!in_extractable && cap_is_unique(operand) &&
+    !tuple_leaves_alias_compat(operand, pattern, errorf, opt))
+    return MATCHTYPE_DENY_CAP;
 
-    if(deny == MATCHTYPE_DENY_CAP)
+  if(reject_child != NULL)
+  {
+    if((errorf != NULL) && report_reject)
     {
       ast_error_frame(errorf, pattern,
-        "matching %s with %s could violate capabilities",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    } else {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+        "%s cannot match %s: the element %s is not a subtype of %s",
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab),
+        ast_print_type(reject_child, opt->strtab),
+        ast_print_type(operand, opt->strtab));
+      is_x_match_x(operand, reject_child, errorf, true, opt);
     }
+
+    return MATCHTYPE_REJECT;
   }
 
-  return deny;
+  return MATCHTYPE_ACCEPT;
 }
 
 static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
@@ -3211,10 +3233,10 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
     default: {}
   }
 
-  bool saved = extracting_one_element;
-  extracting_one_element = true;
+  bool saved = in_extractable;
+  in_extractable = true;
   matchtype_t r = is_x_match_x(operand, pattern, NULL, false, opt);
-  extracting_one_element = saved;
+  in_extractable = saved;
   return r;
 }
 

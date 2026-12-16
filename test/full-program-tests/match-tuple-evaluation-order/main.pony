@@ -210,17 +210,20 @@ actor Main
     _exhaustive_tuple_last[ExU32](ExU32)
     _exhaustive_tuple_first[ExU32](ExU32)
     _guard_omitted[Bool]((1, true))
-    _nosup_any_tag((U32(1), NoSup))
-    _nosup_any_tag_exhaustive((U32(1), NoSup))
+    _nosup_any_val((U32(1), recover val NoSup end))
+    _nosup_any_val_exhaustive((U32(1), recover val NoSup end))
     _nosup_any_box((Foo(15), NoSup))
-    _nosup_any_iso((recover iso Foo(16) end, recover iso Foo(17) end, NoSup))
-    _nosup_any_struct((PairStruct, NoSup))
-    _nosup_any_tag_prefix[Bool]((U32(1), true, NoSup))
-    _nosup_any_box_prefix[Bool]((Foo(15), U32(2), true, NoSup))
+    _nosup_any_ref((Foo(18), NoSup))
+    _nosup_any_iso((recover val Foo(16) end, recover val NoSup end))
+    _nosup_any_val_prefix[Bool]((U32(1), true, recover val NoSup end))
+    _nosup_any_box_prefix[Bar box]((Foo(15), TagA, Bar, NoSup))
+    _nosup_any_ref_prefix[Bar]((Foo(18), TagA, Bar, NoSup))
     _nosup_any_iso_prefix[Bool](
-      (recover iso Foo(16) end, recover iso Foo(17) end, U32(3), true, NoSup))
-    _nosup_any_struct_prefix[Bool]((PairStruct, U32(4), true, NoSup))
-    _nosup_any_nested_prefix[Bool]((U32(1), (U32(2), true, NoSup)))
+      (recover val Foo(16) end, U32(3), true, recover val NoSup end))
+    _nosup_any_nested_prefix[Bool](
+      (U32(1), (U32(2), true, recover val NoSup end)))
+    _nosup_any_tag_prefix[Bool](
+      ("ok", (U32(1), true, recover iso NoSup end)))
 
   fun _generic_tuple[A: Any val, B: Any val](x: (A, B)) =>
     match x
@@ -463,98 +466,111 @@ actor Main
       _out.print("gd:else")
     end
 
-  fun _nosup_any_tag(x: (Any tag | (U32, NoSup))) =>
+  fun _nosup_any_val(x: (Any val | (U32, NoSup val))) =>
     match x
-    | (let u: U32, let n: NoSup) =>
-      _out.print("ns_tag:" + u.string())
+    | (let u: U32, let n: NoSup val) =>
+      _out.print("ns_val:" + u.string())
     else
-      _out.print("ns_tag:else")
+      _out.print("ns_val:else")
     end
 
-  fun _nosup_any_tag_exhaustive(x: (Any tag | (U32, NoSup))) =>
+  fun _nosup_any_val_exhaustive(x: (Any val | (U32, NoSup val))) =>
     match \exhaustive\ x
-    | let a: Any tag =>
+    | let a: Any val =>
       _out.print("ns_ex:any")
-    | (let u: U32, let n: NoSup) =>
+    | (let u: U32, let n: NoSup val) =>
       _out.print("ns_ex:" + u.string())
     end
 
-  fun _nosup_any_box(x: (Any box | (Foo ref, NoSup))) =>
+  fun _nosup_any_box(x: (Any box | (Foo box, NoSup))) =>
     match x
-    | (let f: Foo ref, let n: NoSup) =>
+    | (let f: Foo box, let n: NoSup) =>
       _out.print("ns_box:" + f.v.string())
     else
       _out.print("ns_box:else")
     end
 
-  fun _nosup_any_iso(x: (Any iso | (Foo iso, Foo iso, NoSup))) =>
+  fun _nosup_any_ref(x: (Any ref | (Foo ref, NoSup))) =>
+    match x
+    | (let f: Foo ref, let n: NoSup) =>
+      _out.print("ns_ref:" + f.v.string())
+    else
+      _out.print("ns_ref:else")
+    end
+
+  fun _nosup_any_iso(x: (Any iso | (Foo val, NoSup val))) =>
     match consume x
-    | (let a: Foo iso, let b: Foo iso, let n: NoSup) =>
-      _out.print("ns_iso:" + a.v.string() + ":" + b.v.string())
+    | (let a: Foo val, let n: NoSup val) =>
+      _out.print("ns_iso:" + a.v.string())
     else
       _out.print("ns_iso:else")
     end
 
-  fun _nosup_any_struct(x: (Any box | (PairStruct, NoSup))) =>
+  fun _nosup_any_val_prefix[A: Any val](x: (Any val | (U32, A, NoSup val))) =>
     match x
-    | (let p: PairStruct, let n: NoSup) =>
-      _out.print("ns_struct:" + p.n.string())
+    | (Helpers.u32(_out, "nsvp:0", 1), let s: String, let n: NoSup val) =>
+      _out.print("nsvp:body:" + s)
     else
-      _out.print("ns_struct:else")
+      _out.print("nsvp:else")
     end
 
-  fun _nosup_any_tag_prefix[A: Any val](x: (Any tag | (U32, A, NoSup))) =>
-    match x
-    | (Helpers.u32(_out, "nstp:0", 1), let s: String, let n: NoSup) =>
-      _out.print("nstp:body:" + s)
-    else
-      _out.print("nstp:else")
-    end
-
-  fun _nosup_any_box_prefix[A: Any val](
-    x: (Any box | (Foo ref, U32, A, NoSup)))
+  fun _nosup_any_box_prefix[A: Any box](
+    x: (Any box | (Foo box, TagA box, A, NoSup)))
   =>
     match x
-    | (let f: Foo ref, Helpers.u32(_out, "nsbp:1", 2), let s: String,
+    | (let f: Foo box, MatchAny(_out, "nsbp:1"), let b: TagB box,
       let n: NoSup)
     =>
-      _out.print("nsbp:body:" + f.v.string() + ":" + s)
+      _out.print("nsbp:body:" + f.v.string())
     else
       _out.print("nsbp:else")
     end
 
+  fun _nosup_any_ref_prefix[A: Any ref](
+    x: (Any ref | (Foo ref, TagA box, A, NoSup)))
+  =>
+    match x
+    | (let f: Foo ref, MatchAny(_out, "nsrp:1"), let b: TagB ref,
+      let n: NoSup)
+    =>
+      _out.print("nsrp:body:" + f.v.string())
+    else
+      _out.print("nsrp:else")
+    end
+
   fun _nosup_any_iso_prefix[A: Any val](
-    x: (Any iso | (Foo iso, Foo iso, U32, A, NoSup)))
+    x: (Any iso | (Foo val, U32, A, NoSup val)))
   =>
     match consume x
-    | (let a: Foo iso, let b: Foo iso, Helpers.u32(_out, "nsip:2", 3),
-      let s: String, let n: NoSup)
+    | (let a: Foo val, Helpers.u32(_out, "nsip:1", 3), let s: String,
+      let n: NoSup val)
     =>
-      _out.print("nsip:body:" + a.v.string() + ":" + b.v.string() + ":" + s)
+      _out.print("nsip:body:" + a.v.string() + ":" + s)
     else
       _out.print("nsip:else")
     end
 
-  fun _nosup_any_struct_prefix[A: Any val](
-    x: (Any box | (PairStruct, U32, A, NoSup)))
-  =>
-    match x
-    | (let p: PairStruct, Helpers.u32(_out, "nssp:1", 4), let s: String,
-      let n: NoSup)
-    =>
-      _out.print("nssp:body:" + p.n.string() + ":" + s)
-    else
-      _out.print("nssp:else")
-    end
-
   fun _nosup_any_nested_prefix[A: Any val](
-    x: (U32, (Any tag | (U32, A, NoSup))))
+    x: (U32, (Any val | (U32, A, NoSup val))))
   =>
     match x
     | (Helpers.u32(_out, "nsnp:0", 1),
-      (Helpers.u32(_out, "nsnp:1", 2), let s: String, let n: NoSup))
+      (Helpers.u32(_out, "nsnp:1", 2), let s: String, let n: NoSup val))
     =>
       _out.print("nsnp:body:" + s)
     else
       _out.print("nsnp:else")
+    end
+
+  fun _nosup_any_tag_prefix[A: Any val](
+    x: ((U32, Any tag) | (String, (U32, A, NoSup iso))))
+  =>
+    match consume x
+    | (let tag_str: String,
+      (Helpers.u32(_out, "nstp:1", 1), let s: String, let n: NoSup iso))
+    =>
+      let _ = consume n
+      _out.print("nstp:body:" + tag_str + ":" + s)
+    else
+      _out.print("nstp:else")
     end

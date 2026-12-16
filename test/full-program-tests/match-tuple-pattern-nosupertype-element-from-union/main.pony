@@ -13,12 +13,12 @@ actor Main
       env.out.print("tuple: no match")
     end
 
-    let s: (Any tag | (String ref, N ref)) = (String, N)
+    let s: (Any ref | (String ref, N ref)) = (String, N)
     match s
     | (let a: String ref, let n: N ref) => env.out.print("ref first: matched")
     end
 
-    let t: (Any tag | (N ref, String ref)) = (N, String)
+    let t: (Any ref | (N ref, String ref)) = (N, String)
     match t
     | (let n: N ref, let a: String ref) => env.out.print("ref last: matched")
     end

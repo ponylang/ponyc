@@ -3,7 +3,9 @@
 #include "../pass/expr.h"
 #include "../type/cap.h"
 #include "../type/matchtype.h"
+#include "../type/subtype.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -18,6 +20,7 @@
 
 #define PATH_MAX_DEPTH 16
 #define MAX_ALTERNATIVES 64
+#define TYPES_DISJOINT_MAX_DEPTH 32
 
 typedef struct path_t
 {
@@ -604,18 +607,168 @@ static bool is_bool_literal(ast_t* pattern, token_id* which)
   return false;
 }
 
-// Whether two types share no runtime type. is_matchtype is asymmetric (a tuple
-// operand never matches a nominal pattern, but a top-type operand can match a
-// tuple pattern), so both directions must reject. Capability denials still
-// share a runtime type.
-static bool types_disjoint(ast_t* a, ast_t* b, pass_opt_t* opt)
+// Whether two types share no runtime type. For a top type vs a tuple, checks
+// each element directly so MATCHTYPE_DENY_CAP or MATCHTYPE_DENY_NODESC from
+// is_matchtype() doesn't hide a rejecting element (such as a \nosupertype\
+// class). At leaves, both directions of is_matchtype() must reject because it
+// is asymmetric; types that only fail capability checks still share a runtime
+// type.
+static bool types_disjoint_depth(ast_t* a, ast_t* b, pass_opt_t* opt,
+  size_t depth)
 {
   if((a == NULL) || (b == NULL) || (ast_id(a) == TK_DONTCARETYPE) ||
-    (ast_id(b) == TK_DONTCARETYPE))
+    (ast_id(b) == TK_DONTCARETYPE) || (depth >= TYPES_DISJOINT_MAX_DEPTH))
     return false;
+
+  if(ast_id(a) == TK_ARROW)
+    return types_disjoint_depth(ast_childidx(a, 1), b, opt, depth + 1);
+
+  if(ast_id(b) == TK_ARROW)
+    return types_disjoint_depth(a, ast_childidx(b, 1), opt, depth + 1);
+
+  if(ast_id(a) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(a);
+    if(unfolded == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(unfolded, b, opt, depth + 1);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(b) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(b);
+    if(unfolded == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(a, unfolded, opt, depth + 1);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(a) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
+    {
+      if(!types_disjoint_depth(child, b, opt, depth + 1))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(ast_id(b) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
+    {
+      if(!types_disjoint_depth(a, child, opt, depth + 1))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(ast_id(a) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(child, b, opt, depth + 1))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(ast_id(b) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(a, child, opt, depth + 1))
+        return true;
+    }
+
+    return false;
+  }
+
+  if((ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE))
+  {
+    if(ast_childcount(a) != ast_childcount(b))
+      return true;
+
+    ast_t* ac = ast_child(a);
+    ast_t* bc = ast_child(b);
+
+    while(ac != NULL)
+    {
+      if(types_disjoint_depth(ac, bc, opt, depth + 1))
+        return true;
+
+      ac = ast_sibling(ac);
+      bc = ast_sibling(bc);
+    }
+
+    return false;
+  }
+
+  if((ast_id(a) == TK_NOMINAL) && is_top_type(a, true, opt) &&
+    (ast_id(b) == TK_TUPLETYPE))
+  {
+    for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(a, child, opt, depth + 1))
+        return true;
+    }
+
+    return false;
+  }
+
+  if((ast_id(b) == TK_NOMINAL) && is_top_type(b, true, opt) &&
+    (ast_id(a) == TK_TUPLETYPE))
+  {
+    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(b, child, opt, depth + 1))
+        return true;
+    }
+
+    return false;
+  }
+
+  if((ast_id(a) == TK_TYPEPARAMREF) &&
+    ((ast_id(b) == TK_TUPLETYPE) || (ast_id(b) == TK_TYPEPARAMREF) ||
+      ((ast_id(b) == TK_NOMINAL) && is_top_type(b, true, opt))))
+  {
+    ast_t* upper = typeparam_upper(a);
+    if(upper == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(upper, b, opt, depth + 1);
+    ast_free_unattached(upper);
+    return r;
+  }
+
+  if((ast_id(b) == TK_TYPEPARAMREF) &&
+    ((ast_id(a) == TK_TUPLETYPE) ||
+      ((ast_id(a) == TK_NOMINAL) && is_top_type(a, true, opt))))
+  {
+    ast_t* upper = typeparam_upper(b);
+    if(upper == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(a, upper, opt, depth + 1);
+    ast_free_unattached(upper);
+    return r;
+  }
 
   return (is_matchtype(a, b, NULL, opt) == MATCHTYPE_REJECT) &&
     (is_matchtype(b, a, NULL, opt) == MATCHTYPE_REJECT);
+}
+
+static bool types_disjoint(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return types_disjoint_depth(a, b, opt, 0);
 }
 
 typedef struct side_t

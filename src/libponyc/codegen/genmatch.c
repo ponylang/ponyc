@@ -16,7 +16,6 @@
 #include "../type/matchtype.h"
 #include "../type/alias.h"
 #include "../type/typealias.h"
-#include "../type/viewpoint.h"
 #include "../type/lookup.h"
 #include "ponyassert.h"
 
@@ -112,97 +111,8 @@ static bool prefix_type_accepts(compile_t* c, ast_t* operand,
   if(ast_id(prefix_pattern) == TK_DONTCARETYPE)
     return true;
 
-  if(is_matchtype_with_consumed_pattern(operand, prefix_pattern, NULL, c->opt)
-    == MATCHTYPE_ACCEPT)
-    return true;
-
-  // When a union pairs a top type (such as Any tag/box/iso) with a tuple arm
-  // whose later element makes the full case reject under reification,
-  // is_union_match_x lets a DENY_CAP/DENY_NODESC on the top-type arm override
-  // ACCEPT on the tuple arm for the prefix. Check structural containers so an
-  // accepting tuple arm still lets prefix elements run, while standalone top
-  // types keep matchtype.c's DENY result.
-  switch(ast_id(operand))
-  {
-    case TK_UNIONTYPE:
-    {
-      for(ast_t* child = ast_child(operand); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(prefix_type_accepts(c, child, prefix_pattern))
-          return true;
-      }
-
-      return false;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      for(ast_t* child = ast_child(operand); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!prefix_type_accepts(c, child, prefix_pattern))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TUPLETYPE:
-    {
-      if((ast_id(prefix_pattern) != TK_TUPLETYPE) ||
-        (ast_childcount(operand) != ast_childcount(prefix_pattern)))
-        return false;
-
-      ast_t* o = ast_child(operand);
-      ast_t* p = ast_child(prefix_pattern);
-
-      while(o != NULL)
-      {
-        if(!prefix_type_accepts(c, o, p))
-          return false;
-
-        o = ast_sibling(o);
-        p = ast_sibling(p);
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(operand);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool ok = prefix_type_accepts(c, unfolded, prefix_pattern);
-
-      if(unfolded != operand)
-        ast_free_unattached(unfolded);
-
-      return ok;
-    }
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(operand, left, right);
-      (void)right;
-      ast_t* view = (ast_id(left) == TK_THISTYPE) ?
-        viewpoint_upper(operand, c->opt) :
-        viewpoint_lower(operand, c->opt);
-
-      if(view == NULL)
-        return false;
-
-      bool ok = prefix_type_accepts(c, view, prefix_pattern);
-      ast_free_unattached(view);
-      return ok;
-    }
-
-    default:
-      return false;
-  }
+  return is_matchtype_with_consumed_pattern(operand, prefix_pattern, NULL,
+    c->opt) == MATCHTYPE_ACCEPT;
 }
 
 static bool prefix_check_tuple(compile_t* c, match_prefix_t* prefix,

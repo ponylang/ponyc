@@ -46,11 +46,17 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
 
 /**
  * Returns MATCHTYPE_ACCEPT when code can get a value of pattern out of a value
- * of operand, either directly or after it assigns the value to one member of
- * an intersection in operand. It differs from is_matchtype() only where
- * operand has an intersection: a value of an intersection has every member's
- * type, so the intersection accepts when any member accepts. Other results
- * have the same meaning as for is_matchtype(). It reports no errors.
+ * of operand, either directly or after assigning the value to one member of an
+ * intersection in operand. Compared with is_matchtype():
+ * 1. An intersection operand accepts when any member accepts, because a value
+ *    of an intersection has every member's type.
+ * 2. Matching a top type against a tuple pattern skips pairwise alias
+ *    compatibility across tuple elements, and returns MATCHTYPE_REJECT rather
+ *    than MATCHTYPE_DENY_CAP when the top type's capability can be tag, an
+ *    element rejects, and no element denies (so is_extractable() returns
+ *    MATCHTYPE_ACCEPT when operand is a union of that top type and an
+ *    accepting tuple member).
+ * Other results have the same meaning as for is_matchtype(). Reports no errors.
  */
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt);
 
