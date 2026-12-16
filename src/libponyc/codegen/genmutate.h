@@ -98,7 +98,7 @@ typedef struct mutate_unary_variant_t
 // Emit switch/phi for a binary-operator mutation. Evaluates operands once;
 // selects the original when no mutant matches.
 LLVMValueRef mutate_binop(compile_t* c, ast_t* ast,
-  ast_t* left, ast_t* right,
+  ast_t* left, ast_t* right, bool left_first,
   LLVMValueRef (*orig_f)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,
     const char*),
   LLVMValueRef (*orig_i)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,
@@ -119,7 +119,7 @@ void mutate_sc_xor_record(compile_t* c, ast_t* ast,
 // Emit switch/phi for a div/rem mutation. Each branch runs make_divrem_inner
 // with its own build functions and is_div flag.
 LLVMValueRef mutate_divrem(compile_t* c, ast_t* ast,
-  ast_t* left, ast_t* right,
+  ast_t* left, ast_t* right, bool left_first,
   LLVMValueRef (*orig_f)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,
     const char*),
   LLVMValueRef (*orig_ui)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef,

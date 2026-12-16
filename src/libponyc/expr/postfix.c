@@ -6,6 +6,7 @@
 #include "../pkg/package.h"
 #include "../pass/expr.h"
 #include "../pass/names.h"
+#include "../pass/sugar.h"
 #include "../type/alias.h"
 #include "../type/reify.h"
 #include "../type/assemble.h"
@@ -364,6 +365,45 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
 
   if(find == NULL)
     return false;
+
+  // Alias an infix receiver before method reification so `this->` viewpoint
+  // adaptation and `iftype` method guards use the aliased type (e.g. `trn!`
+  // -> `box`).
+  ast_t* parent = ast_parent(ast);
+
+  if((ast_id(find->ast) == TK_FUN) && (parent != NULL) &&
+    (ast_id(parent) == TK_CALL) && (ast_child(parent) == ast) &&
+    ast_has_annotation(parent, INFIX_BINOP_ANNOTATION, opt->strtab))
+  {
+    ast_t* aliased_type = alias_keep_ephemeral(type, opt);
+
+    if(aliased_type == NULL)
+    {
+      deferred_reify_free(find);
+      return false;
+    }
+
+    if(aliased_type != type)
+    {
+      ast_t* positional = ast_childidx(parent, 1);
+
+      if(!infix_receiver_stays_unaliased(opt, left, positional))
+      {
+        ast_add_internal_annotation(ast, INFIX_ALIASED_RECEIVER_ANNOTATION,
+          opt->strtab);
+        deferred_reify_free(find);
+        find = lookup(opt, ast, aliased_type, ast_name(right));
+        ast_free_unattached(aliased_type);
+
+        if(find == NULL)
+          return false;
+      }
+      else
+      {
+        ast_free_unattached(aliased_type);
+      }
+    }
+  }
 
   ast_t* r_find = find->ast;
 

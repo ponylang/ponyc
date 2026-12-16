@@ -1,4 +1,5 @@
 #include "refer.h"
+#include "sugar.h"
 #include "traits.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
@@ -845,8 +846,11 @@ static bool is_assigned_to(pass_opt_t *opt, ast_t* ast, bool check_result_needed
  * Example:
  *   let a: Array[U8] = a.create()
  *
- * Codegen must not read such a reference: receiver_has_no_effects in
- * codegen/gencall.c skips every receiver form this accepts.
+ * Codegen and short-circuit verification must agree on which constructor
+ * receivers are not read at runtime: receiver_has_no_effects in
+ * codegen/gencall.c and sc_walk_ctor_receiver in verify/shortcircuit.c
+ * mirror this rule. If they diverge, codegen can read an undefined or
+ * consumed variable.
  */
 static bool is_constructed_from(ast_t* ast)
 {
@@ -1923,6 +1927,22 @@ static bool refer_pre_call(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_CALL);
   AST_GET_CHILDREN(ast, lhs, positional, named, question);
   pony_assert(ast_id(named) != TK_ARGORDER);
+
+  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
+  // codegen/gencall.c (gen_call_maybe_narrow and special_case_operator):
+  // infix binary operators evaluate the receiver before the right operand;
+  // all other calls evaluate arguments before the receiver. If these disagree,
+  // codegen can read a variable before it is assigned or after it is consumed.
+  if(ast_has_annotation(ast, INFIX_BINOP_ANNOTATION, opt->strtab))
+  {
+    pony_assert(ast_id(named) == TK_NONE);
+
+    if(!ast_passes_subtree(&lhs, opt, PASS_REFER) ||
+      !ast_passes_subtree(&positional, opt, PASS_REFER))
+      return false;
+
+    return true;
+  }
 
   // Run the args before the receiver, so that symbol status tracking
   // will see things like consumes in the args first.

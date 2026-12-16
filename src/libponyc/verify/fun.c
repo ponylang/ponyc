@@ -1,4 +1,6 @@
 #include "fun.h"
+#include "shortcircuit.h"
+#include "../expr/call.h"
 #include "../pass/traits.h"
 #include "../type/alias.h"
 #include "../type/typealias.h"
@@ -143,8 +145,16 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
       AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
     }
 
-    if(!verify_runtime_override_receiver(opt, ast, ast_type(receiver),
-      ast_name(method), typeargs, visited))
+    ast_t* recv_type = ast_type(receiver);
+    ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
+      recv_type, opt);
+    bool ok = verify_runtime_override_receiver(opt, ast, effective_recv_type,
+      ast_name(method), typeargs, visited);
+
+    if(effective_recv_type != recv_type)
+      ast_free_unattached(effective_recv_type);
+
+    if(!ok)
       return false;
   }
 
@@ -555,8 +565,13 @@ static bool is_call_to_method(pass_opt_t* opt, ast_t* ast, ast_t* method)
   if(!is_receiver_enclosing_type(opt, receiver_type))
     return false;
 
+  ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
+    receiver_type, opt);
   deferred_reification_t* method_def = lookup_try(opt, receiver,
-    receiver_type, ast_name(method_name), true);
+    effective_recv_type, ast_name(method_name), true);
+
+  if(effective_recv_type != receiver_type)
+    ast_free_unattached(effective_recv_type);
 
   if(method_def == NULL)
     return false;
@@ -759,6 +774,9 @@ bool verify_param(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
+  if(!opt->verify_flags_only && !verify_short_circuit_param(opt, def_arg))
+    return false;
+
   return true;
 }
 
@@ -775,6 +793,9 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
   // Run checks tailored to specific kinds of methods, if any apply.
   if(!verify_special_methods(opt, ast) ||
     !verify_fields_are_defined_in_constructor(opt, ast))
+    return false;
+
+  if(!opt->verify_flags_only && !verify_short_circuit_fun(opt, ast))
     return false;
 
   // Check parameter types.

@@ -972,3 +972,496 @@ TEST_F(CapSafetyTest, IsoTypeParamAssignmentSuggestsConsume)
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+TEST_F(CapSafetyTest, AliasedIsoCannotAutoRecoverToRef)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun ref mutate() => x = 1\n"
+    "class Test\n"
+    "  fun f() =>\n"
+    "    let a: C iso = C\n"
+    "    let b = a\n"
+    "    b.mutate()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AliasedTrnCannotAutoRecoverToRef)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U64 = 0\n"
+    "  new trn create() => None\n"
+    "  fun ref mutate() => x = 1\n"
+    "class Test\n"
+    "  fun f() =>\n"
+    "    let a: C trn = C\n"
+    "    let b = a\n"
+    "    b.mutate()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, InfixIsoFieldReceiverIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  var f: Item iso = Item\n"
+    "  fun ref bad(): Bool => f == 1\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item iso!",
+    "target type: Item box^",
+    "Item iso! is not a subtype of Item box^",
+    "this would be possible if the subcap were more ephemeral",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ExplicitCallOnIsoFieldStillAutoRecovers)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: Item box): Bool => true\n"
+    "class Holder\n"
+    "  var f: Item iso = Item\n"
+    "  fun ref ok(): Bool => f.eq(Item)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, InfixEphemeralConsumeReceiverStaysEphemeral)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun iso eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun ok(a: Item iso): Bool => consume a == 1\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, InfixUnmodifiedIsoParamStaysUnaliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: Item box): Bool => true\n"
+    "class Holder\n"
+    "  fun ok(a: Item iso): Bool => a == Item\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, InfixConsumedIsoParamIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(a: Item iso): Bool =>\n"
+    "    a == (let y: Item iso = consume a; let _ = consume y; 1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item iso!",
+    "target type: Item box^",
+    "Item iso! is not a subtype of Item box^",
+    "this would be possible if the subcap were more ephemeral",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, InfixUnmodifiedIsoLocalStaysUnaliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: Item box): Bool => true\n"
+    "class Holder\n"
+    "  fun ok(): Bool =>\n"
+    "    let x: Item iso = Item\n"
+    "    (x) == Item\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, InfixConsumedIsoLocalIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(): Bool =>\n"
+    "    let x: Item iso = Item\n"
+    "    x == (let y: Item iso = consume x; let _ = consume y; 1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item iso!",
+    "target type: Item box^",
+    "Item iso! is not a subtype of Item box^",
+    "this would be possible if the subcap were more ephemeral",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, InfixReassignedIsoLocalIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(): Bool =>\n"
+    "    var x: Item iso = Item\n"
+    "    x == (let old: Item iso = (x = Item); let _ = consume old; 1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item iso!",
+    "target type: Item box^",
+    "Item iso! is not a subtype of Item box^",
+    "this would be possible if the subcap were more ephemeral",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, InfixAddressofIsoLocalIsAliased)
+{
+  const char* src =
+    "use @take[None](p: Pointer[Item iso] tag)\n"
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(): Bool =>\n"
+    "    var x: Item iso = Item\n"
+    "    x == (@take(addressof x); 1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item iso!",
+    "target type: Item box^",
+    "Item iso! is not a subtype of Item box^",
+    "this would be possible if the subcap were more ephemeral",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, InfixTrnFieldViewpointAdaptsAsBoxNotRef)
+{
+  const char* src =
+    "class Inner\n"
+    "  var n: U64 = 0\n"
+    "class Boxed\n"
+    "  var inner: Inner = Inner\n"
+    "  new trn create() => None\n"
+    "  fun box add(x: U64): this->Inner => inner\n"
+    "class Holder\n"
+    "  var b: Boxed trn = Boxed\n"
+    "  fun ref bad() =>\n"
+    "    let s: Inner ref = b + (let v: Boxed val = (b = Boxed); 1)\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, InfixModifiedTrnLocalViewpointAdaptsAsBoxNotRef)
+{
+  const char* src =
+    "class Inner\n"
+    "  var n: U64 = 0\n"
+    "class Boxed\n"
+    "  var inner: Inner = Inner\n"
+    "  new trn create() => None\n"
+    "  fun box add(x: U64): this->Inner => inner\n"
+    "class Holder\n"
+    "  fun bad() =>\n"
+    "    var b: Boxed trn = Boxed\n"
+    "    let s: Inner ref = b + (let v: Boxed val = (b = Boxed); 1)\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, InfixCallableTrnFieldViewpointAdaptsAsBoxNotRef)
+{
+  const char* src =
+    "class Inner\n"
+    "  var n: U64 = 0\n"
+    "class Callable\n"
+    "  var inner: Inner = Inner\n"
+    "  new trn create() => None\n"
+    "  fun box apply(x: U64): this->Inner => inner\n"
+    "class HasAdd\n"
+    "  var add: Callable trn = Callable\n"
+    "  fun ref bad() =>\n"
+    "    let s: Inner ref = this + (let v: Callable val = (add = Callable); 1)\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, InfixObjectLiteralFieldIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(): Any =>\n"
+    "    object\n"
+    "      var f: Item iso = Item\n"
+    "      let b: Bool = f == 1\n"
+    "    end\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item iso!",
+    "target type: Item box^",
+    "Item iso! is not a subtype of Item box^",
+    "this would be possible if the subcap were more ephemeral",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, InfixThisNotFalselyAliasedByInnerObjectConsumeThis)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: Bool): Bool => that\n"
+    "  fun iso ok(): Bool =>\n"
+    "    this == (\n"
+    "      let o = object\n"
+    "        fun iso m() => consume this\n"
+    "      end\n"
+    "      true)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, InfixThisConsumedInRhsIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "  fun iso bad(): Bool =>\n"
+    "    this == (let y: Item iso = consume this; let _ = consume y; 1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item iso!",
+    "target type: Item box^",
+    "Item iso! is not a subtype of Item box^",
+    "this would be possible if the subcap were more ephemeral",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, InfixUnionKeepsEphemeralMemberAndAliasesNonEphemeral)
+{
+  const char* src =
+    "class A\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(y: U64): Bool => true\n"
+    "class B\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(y: U64): Bool => true\n"
+    "class Holder\n"
+    "  var b: B iso = B\n"
+    "  fun ref bad(c: Bool): Bool =>\n"
+    "    (if c then A else b end) == 1\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: (A iso^ | B iso!)",
+    "target type: (A box^ | B box^)",
+    "B iso! is not a subtype of A box^",
+    "B iso! is not a subtype of B box^",
+    "this would be possible if the subcap were more ephemeral",
+    "B iso! is not a subtype of any element of (A box^ | B box^)",
+    "not every element of (A iso^ | B iso!) is a subtype of (A box^ | B box^)",
+    "an infix operator aliases its receiver before evaluating the right operand",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, InfixMixedEphemeralAndTrnUnionCompilesBothOrders)
+{
+  const char* src =
+    "class NonSendable\n"
+    "  var v: U64 = 0\n"
+    "class A\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(y: NonSendable ref): Bool => true\n"
+    "class B\n"
+    "  var x: U64 = 0\n"
+    "  new trn create() => None\n"
+    "  fun box eq(y: NonSendable ref): Bool => true\n"
+    "class Holder\n"
+    "  var b: B trn = B\n"
+    "  fun ref ok1(c: Bool, n: NonSendable ref): Bool =>\n"
+    "    (if c then A else b end) == n\n"
+    "  fun ref ok2(c: Bool, n: NonSendable ref): Bool =>\n"
+    "    (if c then b else A end) == n\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, InfixEphemeralUnionReceiverStaysEphemeral)
+{
+  const char* src =
+    "class A\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun iso eq(y: U64): Bool => true\n"
+    "class B\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun iso eq(y: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun ok(c: Bool): Bool =>\n"
+    "    (if c then A else B end) == 1\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, InfixTupleLhsReassignedIsoLocalIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(): Bool =>\n"
+    "    var x: Item iso = Item\n"
+    "    x == ((x, _) = (Item, U64(1)); 1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, InfixRhsObjectFieldInitConsumesLocalIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(): Bool =>\n"
+    "    let x: Item iso = Item\n"
+    "    x == (let o = object\n"
+    "      let saved: Item iso = consume x\n"
+    "    end\n"
+    "    let _ = o\n"
+    "    1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, InfixRhsLambdaCaptureConsumesLocalIsAliased)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun box eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  fun bad(): Bool =>\n"
+    "    let x: Item iso = Item\n"
+    "    x == (let f = {()(saved = consume x) => None}\n"
+    "    let _ = f\n"
+    "    1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, InfixAliasingNoteOmittedForUnrelatedCapError)
+{
+  const char* src =
+    "class Item\n"
+    "  var x: U64 = 0\n"
+    "  new trn create() => None\n"
+    "  fun iso eq(that: U64): Bool => true\n"
+    "class Holder\n"
+    "  var f: Item trn = Item\n"
+    "  fun ref bad(): Bool => f == 1\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Item trn!",
+    "target type: Item iso^",
+    "Item trn! is not a subtype of Item iso^",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, HeterogeneousSelfAliasingArrayLiteralCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): Array[(U32 | String)] =>\n"
+    "    [U32(1); \"hello\"]\n";
+
+  TEST_COMPILE(src);
+}

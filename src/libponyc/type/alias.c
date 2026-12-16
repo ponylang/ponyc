@@ -31,11 +31,14 @@ static bool tuple_elem_add(recovery_t* state, recovery_t elem)
   return true;
 }
 
-static ast_t* alias_single(ast_t* type)
+static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
 {
   switch(type_eph(type))
   {
     case TK_EPHEMERAL:
+      if(keep_ephemeral)
+        return type;
+
       type = ast_dup(type);
       type_set_eph(type, TK_NONE);
       return type;
@@ -252,7 +255,7 @@ static ast_t* consume_single(ast_t* type, token_id ccap, bool allow_ephemeral,
   return type;
 }
 
-ast_t* alias(ast_t* type, pass_opt_t* opt)
+static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -260,22 +263,44 @@ ast_t* alias(ast_t* type, pass_opt_t* opt)
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
     {
-      // alias each element
-      ast_t* r_type = ast_from(type, ast_id(type));
+      // Alias each element, returning type unchanged if no element changes.
+      ast_t* r_type = NULL;
       ast_t* child = ast_child(type);
 
       while(child != NULL)
       {
-        ast_append(r_type, alias(child, opt));
+        ast_t* aliased_child = alias_impl(child, keep_ephemeral, opt);
+
+        if(aliased_child == NULL)
+        {
+          ast_free_unattached(r_type);
+          return NULL;
+        }
+
+        if((r_type == NULL) && (aliased_child != child))
+        {
+          r_type = ast_from(type, ast_id(type));
+
+          for(ast_t* prev = ast_child(type); prev != child;
+            prev = ast_sibling(prev))
+            ast_append(r_type, ast_dup(prev));
+        }
+
+        if(r_type != NULL)
+        {
+          ast_append(r_type,
+            (aliased_child == child) ? ast_dup(child) : aliased_child);
+        }
+
         child = ast_sibling(child);
       }
 
-      return r_type;
+      return (r_type != NULL) ? r_type : type;
     }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return alias_single(type);
+      return alias_single(type, keep_ephemeral);
 
     case TK_TYPEALIASREF:
     {
@@ -284,11 +309,15 @@ ast_t* alias(ast_t* type, pass_opt_t* opt)
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = alias(unfolded, opt);
+      ast_t* result = alias_impl(unfolded, keep_ephemeral, opt);
 
-      if(result != unfolded)
+      if(result == unfolded)
+      {
         ast_free_unattached(unfolded);
+        return type;
+      }
 
+      ast_free_unattached(unfolded);
       return result;
     }
 
@@ -315,10 +344,18 @@ ast_t* alias(ast_t* type, pass_opt_t* opt)
         default: {}
       }
 
+      ast_t* aliased_right = alias_impl(right, keep_ephemeral, opt);
+
+      if(aliased_right == NULL)
+        return NULL;
+
+      if(aliased_right == right)
+        return type;
+
       BUILD(r_type, type,
         NODE(TK_ARROW,
           TREE(left)
-          TREE(alias(right, opt))));
+          TREE(aliased_right)));
 
       return r_type;
     }
@@ -336,6 +373,16 @@ ast_t* alias(ast_t* type, pass_opt_t* opt)
 
   pony_assert(0);
   return NULL;
+}
+
+ast_t* alias(ast_t* type, pass_opt_t* opt)
+{
+  return alias_impl(type, false, opt);
+}
+
+ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt)
+{
+  return alias_impl(type, true, opt);
 }
 
 // Whether an intersection's members have compatible capabilities: every

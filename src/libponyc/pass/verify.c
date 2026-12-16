@@ -9,6 +9,7 @@
 #include "../type/typeparam.h"
 #include "../verify/call.h"
 #include "../verify/control.h"
+#include "../expr/call.h"
 #include "../expr/control.h"
 #include "../expr/lambda.h"
 #include "../verify/fun.h"
@@ -606,8 +607,16 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
     if(ast_id(receiver) == ast_token)
       AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
 
-    if(!verify_receiver_type_field_not_referenced(opt, ast, receiver,
-      ast_type(receiver), ast_name(method), ctx, consume_funs_map))
+    ast_t* recv_type = ast_type(receiver);
+    ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
+      recv_type, opt);
+    bool ok = verify_receiver_type_field_not_referenced(opt, ast, receiver,
+      effective_recv_type, ast_name(method), ctx, consume_funs_map);
+
+    if(effective_recv_type != recv_type)
+      ast_free_unattached(effective_recv_type);
+
+    if(!ok)
       return false;
   }
   else if(ast_token == TK_FVARREF)

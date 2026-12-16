@@ -774,7 +774,15 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
   {
     ast_t* aliasable_type = type;
     type = alias(aliasable_type, opt);
-    ast_free_unattached(aliasable_type);
+
+    if(type == NULL)
+    {
+      ast_free_unattached(aliasable_type);
+      return false;
+    }
+
+    if(type != aliasable_type)
+      ast_free_unattached(aliasable_type);
   }
 
   // When every element is a constant literal of a machine-word type, codegen

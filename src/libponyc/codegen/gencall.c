@@ -13,11 +13,14 @@
 #include "gentrace.h"
 #include "../pkg/platformfuns.h"
 #include "../../common/lto_metadata.h"
+#include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../ast/stringtab.h"
+#include "../expr/call.h"
 #include "../pass/expr.h"
+#include "../pass/sugar.h"
 #include "../pass/traits.h"
 #include "../../libponyrt/mem/pool.h"
 #include "../../libponyrt/mem/heap.h"
@@ -91,8 +94,7 @@ typedef enum
   INLINE_GT_UNSAFE
 } inline_call_t;
 
-static inline_call_t inline_operator(const char* name, bool short_circuit,
-  bool native128)
+static inline_call_t inline_operator(const char* name, bool native128)
 {
   static const struct
   {
@@ -113,6 +115,8 @@ static inline_call_t inline_operator(const char* name, bool short_circuit,
     {"div_unsafe", INLINE_DIV_UNSAFE, true},
     {"rem_unsafe", INLINE_REM_UNSAFE, true},
     {"neg_unsafe", INLINE_NEG_UNSAFE, false},
+    {"op_and", INLINE_AND, false},
+    {"op_or", INLINE_OR, false},
     {"op_xor", INLINE_XOR, false},
     {"op_not", INLINE_NOT, false},
     {"shl", INLINE_SHL, false},
@@ -132,12 +136,6 @@ static inline_call_t inline_operator(const char* name, bool short_circuit,
     {"ge_unsafe", INLINE_GE_UNSAFE, false},
     {"gt_unsafe", INLINE_GT_UNSAFE, false}
   };
-
-  if(strcmp(name, "op_and") == 0)
-    return short_circuit ? INLINE_AND_SC : INLINE_AND;
-
-  if(strcmp(name, "op_or") == 0)
-    return short_circuit ? INLINE_OR_SC : INLINE_OR;
 
   for(size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); i++)
   {
@@ -164,6 +162,26 @@ static inline_call_t inline_call(pass_opt_t* opt,
     return INLINE_NONE;
 
   AST_GET_CHILDREN(postfix, receiver, method);
+
+  if(ast_id(method) != TK_ID)
+    return INLINE_NONE;
+
+  const char* method_name = ast_name(method);
+
+  // Only calls marked by PASS_EXPR short-circuit; reified generic
+  // instantiations and explicit op_and/op_or calls do not.
+  if(ast_has_annotation(ast, SHORT_CIRCUIT_ANNOTATION, opt->strtab))
+  {
+    if(strcmp(method_name, "op_and") == 0)
+      return INLINE_AND_SC;
+
+    if(strcmp(method_name, "op_or") == 0)
+      return INLINE_OR_SC;
+
+    pony_assert(0);
+    return INLINE_NONE;
+  }
+
   ast_t* receiver_type = deferred_reify(reify, ast_type(receiver), opt);
 
   if(ast_id(receiver_type) == TK_TYPEALIASREF)
@@ -192,10 +210,8 @@ static inline_call_t inline_call(pass_opt_t* opt,
   if(name == NULL)
     return INLINE_NONE;
 
-  const char* method_name = ast_name(method);
-
   if(strcmp(name, "Bool") == 0)
-    return inline_operator(method_name, true, true);
+    return inline_operator(method_name, true);
 
   static const char* const numbers[] =
   {
@@ -207,12 +223,11 @@ static inline_call_t inline_call(pass_opt_t* opt,
   for(size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
   {
     if(strcmp(name, numbers[i]) == 0)
-      return inline_operator(method_name, false, true);
+      return inline_operator(method_name, true);
   }
 
   if((strcmp(name, "I128") == 0) || (strcmp(name, "U128") == 0))
-    return inline_operator(method_name, false,
-      target_is_native128(opt->triple));
+    return inline_operator(method_name, target_is_native128(opt->triple));
 
   if(strcmp(name, "Platform") == 0)
     return INLINE_PLATFORM;
@@ -249,13 +264,82 @@ bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m)
   }
 }
 
+// Convert a call result to the call's static type, or leave it unboxed when
+// narrow is non-NULL and the result is a machine word or tuple. When
+// narrow_reify is NULL, copy declared_result_ast into *narrow; otherwise reify
+// declared_result_ast through narrow_reify. Caller owns *narrow.
+static LLVMValueRef finish_call_result(compile_t* c, ast_t* ast,
+  LLVMValueRef r, reach_type_t* result_type, ast_t* declared_result_ast,
+  deferred_reification_t* narrow_reify, ast_t** narrow)
+{
+  if((r == NULL) || (r == GEN_NOVALUE) || !is_result_needed(ast, c->opt))
+    return r;
+
+  ast_t* call_type = deferred_reify(c->frame->reify, ast_type(ast), c->opt);
+  reach_type_t* rt = reach_type(c->reach, call_type, c->opt);
+
+  compile_type_t* result_c = (compile_type_t*)result_type->c_type;
+  bool boxed = (result_c->primitive != NULL) ||
+    (result_type->underlying == TK_TUPLETYPE);
+
+  if((narrow != NULL) && boxed && (rt != NULL) && (rt != result_type))
+  {
+    *narrow = (narrow_reify != NULL) ?
+      deferred_reify(narrow_reify, declared_result_ast, c->opt) :
+      ast_dup(declared_result_ast);
+  }
+  else if(rt != NULL)
+  {
+    r = gen_assign_cast(c, ((compile_type_t*)rt->c_type)->use_type, r,
+      result_type->ast_cap);
+  }
+
+  ast_free_unattached(call_type);
+  return r;
+}
+
+static bool inline_op_returns_bool(inline_call_t op)
+{
+  switch(op)
+  {
+    case INLINE_AND_SC:
+    case INLINE_OR_SC:
+    case INLINE_EQ:
+    case INLINE_NE:
+    case INLINE_LT:
+    case INLINE_LE:
+    case INLINE_GE:
+    case INLINE_GT:
+    case INLINE_EQ_UNSAFE:
+    case INLINE_NE_UNSAFE:
+    case INLINE_LT_UNSAFE:
+    case INLINE_LE_UNSAFE:
+    case INLINE_GE_UNSAFE:
+    case INLINE_GT_UNSAFE:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 static LLVMValueRef special_case_operator(compile_t* c, ast_t* ast,
-  inline_call_t op)
+  inline_call_t op, ast_t** narrow)
 {
   AST_GET_CHILDREN(ast, postfix, positional, named, question);
   AST_GET_CHILDREN(postfix, left, method);
 
   ast_t* right = ast_child(positional);
+  // Call evaluation order must match pass/refer.c (refer_pre_call),
+  // verify/shortcircuit.c (sc_walk_call), and gen_call_maybe_narrow below:
+  // infix binary operators evaluate left before right; explicit calls evaluate
+  // provided right before left, and receiver before an omitted callee default.
+  // If these disagree, codegen can read a variable before it is assigned or
+  // after it is consumed.
+  bool left_first = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
+    c->opt->strtab) ||
+    ((right != NULL) &&
+      ast_has_annotation(right, COPIED_DEFAULT_ANNOTATION, c->opt->strtab));
   LLVMValueRef value = NULL;
 
   codegen_debugloc(c, ast);
@@ -264,54 +348,154 @@ static LLVMValueRef special_case_operator(compile_t* c, ast_t* ast,
 
   switch(op)
   {
-    case INLINE_ADD: value = gen_add(c, left, right, true); break;
-    case INLINE_SUB: value = gen_sub(c, left, right, true); break;
-    case INLINE_MUL: value = gen_mul(c, left, right, true); break;
-    case INLINE_DIV: value = gen_div(c, left, right, true); break;
-    case INLINE_REM: value = gen_rem(c, left, right, true); break;
-    case INLINE_NEG: value = gen_neg(c, left, true); break;
-    case INLINE_ADD_UNSAFE: value = gen_add(c, left, right, false); break;
-    case INLINE_SUB_UNSAFE: value = gen_sub(c, left, right, false); break;
-    case INLINE_MUL_UNSAFE: value = gen_mul(c, left, right, false); break;
-    case INLINE_DIV_UNSAFE: value = gen_div(c, left, right, false); break;
-    case INLINE_REM_UNSAFE: value = gen_rem(c, left, right, false); break;
-    case INLINE_NEG_UNSAFE: value = gen_neg(c, left, false); break;
-    case INLINE_AND_SC: value = gen_and_sc(c, left, right); break;
-    case INLINE_OR_SC: value = gen_or_sc(c, left, right); break;
-    case INLINE_AND: value = gen_and(c, left, right); break;
-    case INLINE_OR: value = gen_or(c, left, right); break;
-    case INLINE_XOR: value = gen_xor(c, left, right); break;
-    case INLINE_NOT: value = gen_not(c, left); break;
-    case INLINE_SHL: value = gen_shl(c, left, right, true); break;
-    case INLINE_SHR: value = gen_shr(c, left, right, true); break;
-    case INLINE_SHL_UNSAFE: value = gen_shl(c, left, right, false); break;
-    case INLINE_SHR_UNSAFE: value = gen_shr(c, left, right, false); break;
-    case INLINE_EQ: value = gen_eq(c, left, right, true); break;
-    case INLINE_NE: value = gen_ne(c, left, right, true); break;
-    case INLINE_LT: value = gen_lt(c, left, right, true); break;
-    case INLINE_LE: value = gen_le(c, left, right, true); break;
-    case INLINE_GE: value = gen_ge(c, left, right, true); break;
-    case INLINE_GT: value = gen_gt(c, left, right, true); break;
-    case INLINE_EQ_UNSAFE: value = gen_eq(c, left, right, false); break;
-    case INLINE_NE_UNSAFE: value = gen_ne(c, left, right, false); break;
-    case INLINE_LT_UNSAFE: value = gen_lt(c, left, right, false); break;
-    case INLINE_LE_UNSAFE: value = gen_le(c, left, right, false); break;
-    case INLINE_GE_UNSAFE: value = gen_ge(c, left, right, false); break;
-    case INLINE_GT_UNSAFE: value = gen_gt(c, left, right, false); break;
-    default: pony_assert(0);
+    case INLINE_ADD:
+      value = gen_add(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_SUB:
+      value = gen_sub(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_MUL:
+      value = gen_mul(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_DIV:
+      value = gen_div(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_REM:
+      value = gen_rem(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_NEG:
+      value = gen_neg(c, left, true);
+      break;
+    case INLINE_ADD_UNSAFE:
+      value = gen_add(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_SUB_UNSAFE:
+      value = gen_sub(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_MUL_UNSAFE:
+      value = gen_mul(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_DIV_UNSAFE:
+      value = gen_div(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_REM_UNSAFE:
+      value = gen_rem(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_NEG_UNSAFE:
+      value = gen_neg(c, left, false);
+      break;
+    case INLINE_AND_SC:
+      value = gen_and_sc(c, ast, left, right);
+      break;
+    case INLINE_OR_SC:
+      value = gen_or_sc(c, ast, left, right);
+      break;
+    case INLINE_AND:
+      value = gen_and(c, ast, left, right, left_first);
+      break;
+    case INLINE_OR:
+      value = gen_or(c, ast, left, right, left_first);
+      break;
+    case INLINE_XOR:
+      value = gen_xor(c, ast, left, right, left_first);
+      break;
+    case INLINE_NOT:
+      value = gen_not(c, left);
+      break;
+    case INLINE_SHL:
+      value = gen_shl(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_SHR:
+      value = gen_shr(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_SHL_UNSAFE:
+      value = gen_shl(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_SHR_UNSAFE:
+      value = gen_shr(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_EQ:
+      value = gen_eq(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_NE:
+      value = gen_ne(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_LT:
+      value = gen_lt(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_LE:
+      value = gen_le(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_GE:
+      value = gen_ge(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_GT:
+      value = gen_gt(c, ast, left, right, true, left_first);
+      break;
+    case INLINE_EQ_UNSAFE:
+      value = gen_eq(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_NE_UNSAFE:
+      value = gen_ne(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_LT_UNSAFE:
+      value = gen_lt(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_LE_UNSAFE:
+      value = gen_le(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_GE_UNSAFE:
+      value = gen_ge(c, ast, left, right, false, left_first);
+      break;
+    case INLINE_GT_UNSAFE:
+      value = gen_gt(c, ast, left, right, false, left_first);
+      break;
+    default:
+      pony_assert(0);
   }
 
   c->frame->mutate_ast = saved_mutate_ast;
+
+  if((value != NULL) && (value != GEN_NOVALUE) &&
+    is_result_needed(ast, c->opt))
+  {
+    ast_t* res_ast;
+    ast_t* declared_ast;
+
+    if(inline_op_returns_bool(op))
+    {
+      res_ast = type_builtin(c->opt, ast, "Bool");
+      declared_ast = res_ast;
+    }
+    else
+    {
+      res_ast = deferred_reify(c->frame->reify, ast_type(left), c->opt);
+      declared_ast = replace_cap_and_ephemeral(res_ast, TK_VAL, TK_NONE);
+    }
+
+    reach_type_t* res_type = reach_type(c->reach, res_ast, c->opt);
+    pony_assert(res_type != NULL);
+
+    value = finish_call_result(c, ast, value, res_type, declared_ast,
+      NULL, narrow);
+
+    if(declared_ast != res_ast)
+      ast_free_unattached(declared_ast);
+    ast_free_unattached(res_ast);
+  }
+
   codegen_debugloc(c, NULL);
+
   return value;
 }
 
 // A constructor's receiver that names a local or a field can name storage that
-// isn't set yet: the refer pass (is_constructed_from in refer.c) lets a local
-// or field be the receiver of a constructor in its own initialiser, for its
-// type only. Such a receiver must not be read. A receiver that names a type,
-// this, a local, a parameter, or a field of one of those has no side effects,
-// so skipping it is safe.
+// isn't set yet: pass/refer.c (is_constructed_from) and verify/shortcircuit.c
+// (sc_walk_ctor_receiver) allow a local or field as the receiver of a
+// constructor in its own initializer for its type only. Such a receiver must
+// not be read at runtime, or codegen reads uninitialized or consumed storage.
+// A receiver that names a type, this, a local, a parameter, or a field of one
+// of those has no side effects, so skipping it is safe.
 static bool receiver_has_no_effects(ast_t* receiver)
 {
   switch(ast_id(receiver))
@@ -361,7 +545,8 @@ static LLVMValueRef special_case_platform(compile_t* c, ast_t* ast)
   return NULL;
 }
 
-static bool special_case_call(compile_t* c, ast_t* ast, LLVMValueRef* value)
+static bool special_case_call(compile_t* c, ast_t* ast, LLVMValueRef* value,
+  ast_t** narrow)
 {
   inline_call_t op = inline_call(c->opt, c->frame->reify, ast);
 
@@ -375,7 +560,7 @@ static bool special_case_call(compile_t* c, ast_t* ast, LLVMValueRef* value)
       return true;
 
     default:
-      *value = special_case_operator(c, ast, op);
+      *value = special_case_operator(c, ast, op, narrow);
       return true;
   }
 }
@@ -1174,7 +1359,7 @@ static bool subtree_has_definition(ast_t* ast)
   return false;
 }
 
-static LLVMValueRef gen_call_arg(compile_t* c, ast_t* call, ast_t* arg,
+LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg,
   bool is_first)
 {
   // The ordinary calling sequence evaluates the first argument before the
@@ -1198,6 +1383,47 @@ static LLVMValueRef gen_call_arg(compile_t* c, ast_t* call, ast_t* arg,
   return value;
 }
 
+static bool gen_call_receiver(compile_t* c, ast_t* postfix, ast_t* receiver,
+  bool is_constructor, LLVMValueRef* out)
+{
+  if(is_constructor)
+    return gen_unused_receiver(c, receiver);
+
+  pony_assert((ast_id(postfix) == TK_BEREF) ||
+    (ast_id(postfix) == TK_FUNREF) ||
+    (ast_id(postfix) == TK_BECHAIN) ||
+    (ast_id(postfix) == TK_FUNCHAIN));
+
+  *out = gen_expr(c, receiver);
+  return *out != NULL;
+}
+
+static bool gen_call_provided_args(compile_t* c, ast_t* ast, ast_t** arg_nodes,
+  size_t param_count, LLVMValueRef* args, bool allow_gc_first)
+{
+  bool is_first_arg = allow_gc_first;
+
+  // Omitted `= __loc` defaults lower to a fieldless constant primitive
+  // singleton without COPIED_DEFAULT_ANNOTATION, so evaluating them here
+  // has no observable side effects or allocations.
+  for(size_t idx = 0; idx < param_count; idx++)
+  {
+    if(ast_has_annotation(arg_nodes[idx], COPIED_DEFAULT_ANNOTATION,
+      c->opt->strtab))
+      continue;
+
+    LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], is_first_arg);
+    is_first_arg = false;
+
+    if(value == NULL)
+      return false;
+
+    args[idx + 1] = value;
+  }
+
+  return true;
+}
+
 // See gen_call_narrow for `narrow`.
 static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   ast_t** narrow)
@@ -1205,7 +1431,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   // Special case calls.
   LLVMValueRef special;
 
-  if(special_case_call(c, ast, &special))
+  if(special_case_call(c, ast, &special, narrow))
     return special;
 
   AST_GET_CHILDREN(ast, postfix, positional, named, question);
@@ -1233,6 +1459,15 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   // Get the receiver type.
   const char* method_name = ast_name(method);
   ast_t* type = deferred_reify(reify, ast_type(receiver), c->opt);
+  ast_t* effective_type = method_ref_effective_receiver_type(postfix, type,
+    c->opt);
+
+  if(effective_type != type)
+  {
+    ast_free_unattached(type);
+    type = effective_type;
+  }
+
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);
 
@@ -1297,71 +1532,63 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     pony_assert(idx == m->param_count);
   }
 
-  // Evaluate provided arguments in written order before the receiver.
-  bool is_first_arg = true;
-
-  if(ast_id(named) == TK_ARGORDER)
-  {
-    for(ast_t* ord = ast_child(named); ord != NULL; ord = ast_sibling(ord))
-    {
-      size_t idx = (size_t)ast_int(ord)->low;
-      pony_assert(idx < m->param_count);
-      pony_assert(args[idx + 1] == NULL);
-      pony_assert(!ast_has_annotation(arg_nodes[idx],
-        COPIED_DEFAULT_ANNOTATION, c->opt->strtab));
-
-      LLVMValueRef value = gen_call_arg(c, ast, arg_nodes[idx], is_first_arg);
-      is_first_arg = false;
-
-      if(value == NULL)
-        goto error;
-
-      args[idx + 1] = value;
-    }
-  }
-  else
-  {
-    pony_assert(ast_id(named) == TK_NONE);
-
-    // Omitted `= __loc` defaults lower to a fieldless constant primitive
-    // singleton without COPIED_DEFAULT_ANNOTATION, so evaluating them here has
-    // no observable side effects or allocations.
-    for(size_t idx = 0; idx < m->param_count; idx++)
-    {
-      if(ast_has_annotation(arg_nodes[idx], COPIED_DEFAULT_ANNOTATION,
-        c->opt->strtab))
-        continue;
-
-      LLVMValueRef value = gen_call_arg(c, ast, arg_nodes[idx], is_first_arg);
-      is_first_arg = false;
-
-      if(value == NULL)
-        goto error;
-
-      args[idx + 1] = value;
-    }
-  }
-
+  bool is_infix = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
+    c->opt->strtab);
   bool is_new_call = false;
   LLVMValueRef final_object = NULL;
   const char* embed_field = (const char*)ast_data(ast);
 
-  // Evaluate the receiver (or constructor receiver-expression side effects).
-  if(is_constructor)
+  // Call evaluation order must match pass/refer.c (refer_pre_call),
+  // verify/shortcircuit.c (sc_walk_call), and special_case_operator above:
+  // - Infix binary operators: receiver first, then provided right-operand
+  //   arguments left-to-right, then omitted callee defaults in parameter order.
+  // - All other calls: provided arguments in written order, then receiver,
+  //   then omitted callee defaults in parameter order.
+  // If these disagree, codegen can read a variable before it is assigned or
+  // after it is consumed.
+  if(is_infix)
   {
-    if(!gen_unused_receiver(c, receiver))
+    pony_assert(ast_id(named) == TK_NONE);
+
+    if(!gen_call_receiver(c, postfix, receiver, is_constructor, &args[0]))
+      goto error;
+
+    // Never push c->gc_arguments here: the receiver is already live.
+    if(!gen_call_provided_args(c, ast, arg_nodes, m->param_count, args, false))
       goto error;
   }
   else
   {
-    pony_assert((ast_id(postfix) == TK_BEREF) ||
-      (ast_id(postfix) == TK_FUNREF) ||
-      (ast_id(postfix) == TK_BECHAIN) ||
-      (ast_id(postfix) == TK_FUNCHAIN));
+    if(ast_id(named) == TK_ARGORDER)
+    {
+      bool is_first_arg = true;
 
-    args[0] = gen_expr(c, receiver);
+      for(ast_t* ord = ast_child(named); ord != NULL; ord = ast_sibling(ord))
+      {
+        size_t idx = (size_t)ast_int(ord)->low;
+        pony_assert(idx < m->param_count);
+        pony_assert(args[idx + 1] == NULL);
+        pony_assert(!ast_has_annotation(arg_nodes[idx],
+          COPIED_DEFAULT_ANNOTATION, c->opt->strtab));
 
-    if(args[0] == NULL)
+        LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], is_first_arg);
+        is_first_arg = false;
+
+        if(value == NULL)
+          goto error;
+
+        args[idx + 1] = value;
+      }
+    }
+    else
+    {
+      pony_assert(ast_id(named) == TK_NONE);
+
+      if(!gen_call_provided_args(c, ast, arg_nodes, m->param_count, args, true))
+        goto error;
+    }
+
+    if(!gen_call_receiver(c, postfix, receiver, is_constructor, &args[0]))
       goto error;
   }
 
@@ -1371,7 +1598,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     if(args[idx + 1] != NULL)
       continue;
 
-    LLVMValueRef value = gen_call_arg(c, ast, arg_nodes[idx], false);
+    LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], false);
 
     if(value == NULL)
       goto error;
@@ -1568,32 +1795,16 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   // The call was type-checked with the result type its receiver's type
   // declares. The method reached can declare a narrower one (an override, or
-  // a type argument that narrows the declared result), so the value is
-  // converted to the call's own type, unless the caller asked for the narrow
-  // value (gen_call_narrow). reachable_call (reach/reach.c) reaches that type;
-  // without it, rt below is NULL and the value isn't converted.
+  // a type argument that narrows the declared result), so finish_call_result
+  // converts the value to the call's own type unless the caller asked for the
+  // narrow value (gen_call_narrow). reachable_call (reach/reach.c) reaches
+  // that type; without it, rt in finish_call_result is NULL and the value
+  // isn't converted.
   if((r != NULL) && !is_constructor && !is_chain &&
-    (ast_id(postfix) != TK_BEREF) && !(bare && is_none(m->result->ast)) &&
-    is_result_needed(ast, c->opt))
+    (ast_id(postfix) != TK_BEREF) && !(bare && is_none(m->result->ast)))
   {
-    ast_t* call_type = deferred_reify(reify, ast_type(ast), c->opt);
-    reach_type_t* rt = reach_type(c->reach, call_type, c->opt);
-
-    // Only a machine word or a tuple is boxed by the conversion, so only those
-    // are left narrow. The narrow type is the reached method's own declared
-    // result, with the capability it declares: the reach type's ast_cap has
-    // the capability of whichever use reached that type first.
-    compile_type_t* result_c = (compile_type_t*)m->result->c_type;
-    bool boxed = (result_c->primitive != NULL) ||
-      (m->result->underlying == TK_TUPLETYPE);
-
-    if((narrow != NULL) && boxed && (rt != NULL) && (rt != m->result))
-      *narrow = deferred_reify(m->fun, ast_childidx(m->fun->ast, 4), c->opt);
-    else if(rt != NULL)
-      r = gen_assign_cast(c, ((compile_type_t*)rt->c_type)->use_type, r,
-        m->result->ast_cap);
-
-    ast_free_unattached(call_type);
+    r = finish_call_result(c, ast, r, m->result,
+      ast_childidx(m->fun->ast, 4), m->fun, narrow);
   }
 
   if(vcr_active && (r != NULL))

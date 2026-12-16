@@ -667,15 +667,219 @@ static ast_t* method_receiver_type(ast_t* method)
   return ast_type(method_receiver(method));
 }
 
-// Checks that the receiver of method reference `lhs` can call a method with
-// capability `cap`. When `can_recover` holds, a ref or box method may treat an
-// iso or trn receiver as ref. `ast` is where errors point.
-static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* cap, bool can_recover, bool* recovered)
+ast_t* method_ref_effective_receiver_type(ast_t* method_ref,
+  ast_t* receiver_type, pass_opt_t* opt)
 {
-  // Receiver type, alias of receiver type, and target type.
-  ast_t* r_type = method_receiver_type(lhs);
+  if((method_ref == NULL) || (receiver_type == NULL) ||
+    is_typecheck_error(receiver_type))
+    return receiver_type;
 
+  ast_t* unqualified = method_ref_unqualified(method_ref);
+
+  if(ast_has_annotation(unqualified, INFIX_ALIASED_RECEIVER_ANNOTATION,
+    opt->strtab))
+    return alias_keep_ephemeral(receiver_type, opt);
+
+  return receiver_type;
+}
+
+ast_t* unwrap_single_seq_expr(ast_t* ast)
+{
+  while((ast != NULL) && (ast_id(ast) == TK_SEQ) && (ast_childcount(ast) == 1))
+    ast = ast_child(ast);
+
+  return ast;
+}
+
+static bool expr_matches_infix_target(ast_t* node, bool target_is_this,
+  ast_t* target_def)
+{
+  node = unwrap_single_seq_expr(node);
+
+  if(node == NULL)
+    return false;
+
+  if(target_is_this)
+    return ast_id(node) == TK_THIS;
+
+  switch(ast_id(node))
+  {
+    case TK_LETREF:
+    case TK_VARREF:
+    case TK_PARAMREF:
+      return (ast_t*)ast_data(node) == target_def;
+
+    default:
+      return false;
+  }
+}
+
+static bool assign_lhs_writes_target(ast_t* node, ast_t* target_def)
+{
+  node = unwrap_single_seq_expr(node);
+
+  if(node == NULL)
+    return false;
+
+  if(ast_id(node) == TK_TUPLE)
+  {
+    for(ast_t* child = ast_child(node); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(assign_lhs_writes_target(child, target_def))
+        return true;
+    }
+
+    return false;
+  }
+
+  return (ast_id(node) == TK_VARREF) &&
+    ((ast_t*)ast_data(node) == target_def);
+}
+
+static bool subtree_modifies_infix_target(pass_opt_t* opt, ast_t* node,
+  bool target_is_this, ast_t* target_def)
+{
+  if(node == NULL)
+    return false;
+
+  if(ast_has_annotation(node, COPIED_DEFAULT_ANNOTATION, opt->strtab))
+    return false;
+
+  switch(ast_id(node))
+  {
+    case TK_CONSUME:
+    {
+      ast_t* term = ast_childidx(node, 1);
+
+      if(expr_matches_infix_target(term, target_is_this, target_def))
+        return true;
+
+      return false;
+    }
+
+    case TK_ADDRESS:
+    {
+      ast_t* term = ast_child(node);
+
+      if(expr_matches_infix_target(term, target_is_this, target_def))
+        return true;
+
+      return subtree_modifies_infix_target(opt, term, target_is_this,
+        target_def);
+    }
+
+    case TK_ASSIGN:
+    {
+      AST_GET_CHILDREN(node, left, right);
+
+      if(!target_is_this && assign_lhs_writes_target(left, target_def))
+        return true;
+
+      return subtree_modifies_infix_target(opt, right, target_is_this,
+        target_def) ||
+        subtree_modifies_infix_target(opt, left, target_is_this, target_def);
+    }
+
+    // Before PASS_EXPR lowers object literals and lambdas into constructor
+    // calls, their method bodies have their own `this` and run later; only
+    // field initializers and explicit capture expressions run in this scope.
+    case TK_OBJECT:
+    {
+      ast_t* members = ast_childidx(node, 2);
+
+      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+      {
+        switch(ast_id(m))
+        {
+          case TK_FVAR:
+          case TK_FLET:
+          case TK_EMBED:
+            if(subtree_modifies_infix_target(opt, ast_childidx(m, 2),
+              target_is_this, target_def))
+              return true;
+            break;
+
+          default:
+            break;
+        }
+      }
+
+      return false;
+    }
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+    {
+      ast_t* captures = ast_childidx(node, 4);
+      return subtree_modifies_infix_target(opt, captures, target_is_this,
+        target_def);
+    }
+
+    default:
+      break;
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(subtree_modifies_infix_target(opt, child, target_is_this, target_def))
+      return true;
+  }
+
+  return false;
+}
+
+bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
+  ast_t* positional)
+{
+  receiver = unwrap_single_seq_expr(receiver);
+
+  if(receiver == NULL)
+    return false;
+
+  bool target_is_this = false;
+  ast_t* target_def = NULL;
+
+  switch(ast_id(receiver))
+  {
+    case TK_THIS:
+      target_is_this = true;
+      break;
+
+    case TK_LETREF:
+    case TK_VARREF:
+      target_def = (ast_t*)ast_data(receiver);
+
+      if((target_def == NULL) ||
+        (literal_field_for_decl(opt, target_def) != NULL))
+        return false;
+      break;
+
+    case TK_PARAMREF:
+      target_def = (ast_t*)ast_data(receiver);
+
+      if(target_def == NULL)
+        return false;
+      break;
+
+    default:
+      return false;
+  }
+
+  return !subtree_modifies_infix_target(opt, positional, target_is_this,
+    target_def);
+}
+
+// Checks that `r_type` (borrowed by this function) can call a method with
+// capability `cap` on `lhs`. When `can_recover` holds, a ref or box method may
+// treat an iso or trn receiver as ref. `ast` is where errors point. When
+// `unaliased_r_type` is non-NULL, `r_type` is the aliased receiver type of an
+// infix binary operator.
+static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type, ast_t* cap, bool can_recover, bool* recovered,
+  ast_t* unaliased_r_type)
+{
   if(is_typecheck_error(r_type))
     return false;
 
@@ -751,6 +955,29 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     final_tag_note(opt, &frame, method_receiver(lhs));
 
+    if(unaliased_r_type != NULL)
+    {
+      ast_t* positional = ast_childidx(ast, 1);
+      ast_t* result = ast_childidx(ast_type(lhs), 3);
+      bool unaliased_recover = auto_recover_call(lhs, unaliased_r_type, opt,
+        positional, result);
+      ast_t* unaliased_a = (unaliased_recover && cap_recover) ?
+        unisolated(unaliased_r_type, ast) : unaliased_r_type;
+      ast_t* unaliased_t = convert_cap_and_ephemeral(unaliased_r_type,
+        ast_id(cap), TK_EPHEMERAL, CAPENTRY_NEED, lhs);
+
+      if(is_subtype(unaliased_a, unaliased_t, NULL, opt))
+      {
+        ast_error_frame(&frame, ast,
+          "an infix operator aliases its receiver before evaluating the "
+          "right operand");
+      }
+
+      if(unaliased_a != unaliased_r_type)
+        ast_free_unattached(unaliased_a);
+      ast_free_unattached(unaliased_t);
+    }
+
     if(!can_recover && cap_recover && is_subtype(r_type, t_type, NULL, opt))
     {
       ast_error_frame(&frame, ast,
@@ -778,7 +1005,6 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   if(a_type != r_type)
     ast_free_unattached(a_type);
 
-  ast_free_unattached(r_type);
   ast_free_unattached(t_type);
   return ok;
 }
@@ -799,9 +1025,21 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
   if(is_typecheck_error(r_type))
     return false;
 
-  bool can_recover = auto_recover_call(lhs, r_type, opt, positional, result);
+  ast_t* effective_r = method_ref_effective_receiver_type(lhs, r_type, opt);
 
-  return check_receiver_subtype(opt, ast, lhs, cap, can_recover, recovered);
+  if(effective_r == NULL)
+    return false;
+
+  ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
+  bool can_recover = auto_recover_call(lhs, effective_r, opt, positional,
+    result);
+  bool ok = check_receiver_subtype(opt, ast, lhs, effective_r, cap,
+    can_recover, recovered, unaliased_r);
+
+  if(effective_r != r_type)
+    ast_free_unattached(effective_r);
+
+  return ok;
 }
 
 bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref)
@@ -832,7 +1070,8 @@ bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref)
     ast_free_unattached(a_type);
   }
 
-  return check_receiver_subtype(opt, ast, ref, cap, can_recover, NULL);
+  return check_receiver_subtype(opt, ast, ref, r_type, cap, can_recover, NULL,
+    NULL);
 }
 
 static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
@@ -1251,10 +1490,90 @@ static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
   return true;
 }
 
+// Tag infix Bool `and`/`or` calls for short-circuiting. The unreified static
+// Bool check must stay aligned with gen_xor in codegen/genoperator.c; if they
+// diverge, BOR mutation can emit short-circuiting replacement mutants for a
+// generic `xor` whose replacement `and`/`or` does not short-circuit.
+static void maybe_tag_short_circuit(pass_opt_t* opt, ast_t* ast)
+{
+  if(!ast_has_annotation(ast, INFIX_BINOP_ANNOTATION, opt->strtab) ||
+    ast_has_annotation(ast, SHORT_CIRCUIT_ANNOTATION, opt->strtab))
+    return;
+
+  ast_t* lhs = ast_child(ast);
+  ast_t* unqualified = method_ref_unqualified(lhs);
+
+  if(ast_id(unqualified) != TK_FUNREF)
+    return;
+
+  AST_GET_CHILDREN(unqualified, receiver, method);
+  const char* method_name = ast_name(method);
+
+  if((method_name != stringtab(opt->strtab, "op_and")) &&
+    (method_name != stringtab(opt->strtab, "op_or")))
+    return;
+
+  ast_t* recv_type = ast_type(receiver);
+
+  if(is_typecheck_error(recv_type))
+    return;
+
+  ast_t* effective_recv = method_ref_effective_receiver_type(unqualified,
+    recv_type, opt);
+
+  if(effective_recv == NULL)
+    return;
+
+  ast_t* bool_type = type_builtin(opt, ast, "Bool");
+
+  if(bool_type == NULL)
+  {
+    if(effective_recv != recv_type)
+      ast_free_unattached(effective_recv);
+    return;
+  }
+
+  if(is_subtype_ignore_cap(effective_recv, bool_type, NULL, opt))
+  {
+    deferred_reification_t* bool_def = lookup_try(opt, ast, bool_type,
+      method_name, false);
+    deferred_reification_t* resolved_def = lookup_try(opt, unqualified,
+      effective_recv, method_name, false);
+
+    if((bool_def != NULL) && (resolved_def != NULL) &&
+      (ast_id(bool_def->ast) == TK_FUN) &&
+      (ast_id(resolved_def->ast) == TK_FUN))
+    {
+      ast_t* resolved_fun = deferred_reify_method_def(resolved_def,
+        resolved_def->ast, opt);
+
+      if((resolved_fun != NULL) &&
+        is_subtype_fun(bool_def->ast, resolved_fun, NULL, opt))
+        ast_add_internal_annotation(ast, SHORT_CIRCUIT_ANNOTATION, opt->strtab);
+
+      if(resolved_fun != resolved_def->ast)
+        ast_free_unattached(resolved_fun);
+    }
+
+    if(bool_def != NULL)
+      deferred_reify_free(bool_def);
+
+    if(resolved_def != NULL)
+      deferred_reify_free(resolved_def);
+  }
+
+  if(effective_recv != recv_type)
+    ast_free_unattached(effective_recv);
+
+  ast_free_unattached(bool_type);
+}
+
 static bool method_call(pass_opt_t* opt, ast_t* ast)
 {
   if(!method_application(opt, ast, false))
     return false;
+
+  maybe_tag_short_circuit(opt, ast);
 
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
   ast_t* type = ast_type(lhs);
@@ -1271,11 +1590,20 @@ static bool method_call(pass_opt_t* opt, ast_t* ast)
   // Only check fun and be calls — constructors on interfaces/traits are
   // already prohibited by the language.
   ast_t* r_type = NULL;
+  ast_t* effective_r = NULL;
 
   if((ast_id(lhs) == TK_FUNREF) || (ast_id(lhs) == TK_BEREF))
+  {
     r_type = method_receiver_type(lhs);
+    effective_r = method_ref_effective_receiver_type(lhs, r_type, opt);
+  }
 
-  if(!check_noalloc_virtual_call(opt, ast, lhs, r_type))
+  bool noalloc_ok = check_noalloc_virtual_call(opt, ast, lhs, effective_r);
+
+  if(effective_r != r_type)
+    ast_free_unattached(effective_r);
+
+  if(!noalloc_ok)
     return false;
 
   AST_GET_CHILDREN(type, cap, typeparams, params, result);

@@ -13382,3 +13382,1411 @@ TEST_F(VerifyTest, RepeatEmbedInitRejectsNonConstructorInUnreachableExplicitElse
 
   TEST_ERRORS_1(src, "an embedded field must be assigned using a constructor");
 }
+
+
+TEST_F(VerifyTest, ShortCircuitAndRhsAssignLeavesLocalUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    cond and (x = 1; true)\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitOrRhsAssignLeavesLocalUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    cond or (x = 1; false)\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitAndRhsFieldInitLeavesConstructorFieldUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32\n"
+    "  new create(cond: Bool) =>\n"
+    "    cond and (x = 1; true)";
+
+  TEST_ERRORS_1(src, "field left undefined in constructor");
+}
+
+TEST_F(VerifyTest, ShortCircuitRhsRestoreLeavesConsumedLocalConsumed)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(cond: Bool): Box iso^ =>\n"
+    "    var x: Box iso = Box\n"
+    "    let y = consume x\n"
+    "    let _ = consume y\n"
+    "    cond and (x = Box; true)\n"
+    "    consume x";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitRhsConsumeAndRestoreCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(cond: Bool): Box iso^ =>\n"
+    "    var x: Box iso = Box\n"
+    "    cond and (let y = consume x; let _ = consume y; x = Box; true)\n"
+    "    consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitTryElseSeesUnrestoredConsume)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun may_fail() ? => error\n"
+    "  fun f(cond: Bool) =>\n"
+    "    var x: Box iso = Box\n"
+    "    try\n"
+    "      let y = consume x\n"
+    "      let _ = consume y\n"
+    "      cond and (x = Box; true)\n"
+    "      may_fail()?\n"
+    "    else\n"
+    "      let z: Box iso = consume x\n"
+    "      let _ = consume z\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitTryErrorBeforeConsumeCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun may_fail() ? => error\n"
+    "  fun f(cond: Bool) =>\n"
+    "    var x: Box iso = Box\n"
+    "    try\n"
+    "      may_fail()?\n"
+    "      let y = consume x\n"
+    "      let _ = consume y\n"
+    "      cond and true\n"
+    "    else\n"
+    "      let z = consume x\n"
+    "      let _ = consume z\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitTryThenDefinesConstructorFieldOnReturn)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32\n"
+    "  new create(cond: Bool) =>\n"
+    "    try\n"
+    "      cond and (x = 1; true)\n"
+    "      return\n"
+    "    then\n"
+    "      x = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitTryReturnWithoutThenDefRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32\n"
+    "  new create(cond: Bool) =>\n"
+    "    try\n"
+    "      cond and (x = 1; true)\n"
+    "      return\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    x = 3";
+
+  TEST_ERRORS_1(src, "all fields must be defined before constructor returns");
+}
+
+TEST_F(VerifyTest, ShortCircuitTryElseErrorRunsThenAndPropagatesToOuterTry)
+{
+  const char* src =
+    "class C\n"
+    "  fun may_fail() ? => error\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    try\n"
+    "      try\n"
+    "        cond and (x = 1; true)\n"
+    "        may_fail()?\n"
+    "      else\n"
+    "        may_fail()?\n"
+    "      then\n"
+    "        x = 2\n"
+    "      end\n"
+    "    else\n"
+    "      x\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitTryElseErrorWithoutThenDefRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun may_fail() ? => error\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    try\n"
+    "      try\n"
+    "        cond and (x = 1; true)\n"
+    "        may_fail()?\n"
+    "      else\n"
+    "        may_fail()?\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      U32(0)\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitWhileBodyAssignAndElseLeavesUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(flag: Bool, cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    while flag do\n"
+    "      cond and (x = 1; true)\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatBodyAssignAndElseLeavesUndefined)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(done: Bool, cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      cond and (x = 1; true)\n"
+    "    until done\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitWhileCondConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(flag: Bool) =>\n"
+    "    var x: Box iso = Box\n"
+    "    while (let y = consume x; let _ = consume y; flag and (x = Box; true)) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatCondConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(cond: Bool) =>\n"
+    "    var x: Box iso = Box\n"
+    "    repeat\n"
+    "      None\n"
+    "    until (let y = consume x; let _ = consume y; cond and (x = Box; true)) end";
+
+  TEST_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ShortCircuitWhileRhsLocalDeclCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(active: Bool, count: U32) =>\n"
+    "    while active and (var x: U32; x = count; x == 0) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitPreLoopConsumedOuterVariableCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(flag: Bool, cond: Bool) =>\n"
+    "    let x: Box iso = Box\n"
+    "    let y = consume x\n"
+    "    let _ = consume y\n"
+    "    while flag do\n"
+    "      cond and true\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitNestedLoopBreakInsideTryAndElse)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(outer: Bool, inner: Bool, cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    while outer do\n"
+    "      try\n"
+    "        cond and (x = 1; true)\n"
+    "        while inner do\n"
+    "          break\n"
+    "        else\n"
+    "          break U32(0)\n"
+    "        end\n"
+    "      then\n"
+    "        x = 2\n"
+    "      end\n"
+    "      x = 4\n"
+    "      U32(0)\n"
+    "    else\n"
+    "      x = 3\n"
+    "      U32(0)\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitNestedLoopBreakInsideTryWithoutThenDefRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(outer: Bool, inner: Bool, cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    while outer do\n"
+    "      try\n"
+    "        cond and (x = 1; true)\n"
+    "        while inner do\n"
+    "          break\n"
+    "        else\n"
+    "          break U32(0)\n"
+    "        end\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      x = 4\n"
+    "      U32(0)\n"
+    "    else\n"
+    "      x = 3\n"
+    "      U32(0)\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitConstructorIncompleteThisNonTagCallRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32\n"
+    "  new create(cond: Bool) =>\n"
+    "    cond and (x = 1; true)\n"
+    "    read_x()\n"
+    "    x = 2\n"
+    "  fun read_x(): U32 => x";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(VerifyTest, ShortCircuitConstructorIncompleteThisCapturedInObjectRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32\n"
+    "  new create(cond: Bool) =>\n"
+    "    cond and (x = 1; true)\n"
+    "    let o = object\n"
+    "      let owner: C = this\n"
+    "    end\n"
+    "    let _ = o\n"
+    "    x = 2";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitConstructorIncompleteThisTagCallAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U32\n"
+    "  new create(cond: Bool) =>\n"
+    "    cond and (x = 1; true)\n"
+    "    ping()\n"
+    "    x = 2\n"
+    "  fun tag ping() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitSelfReferentialVarInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32 = (cond and (x = 1; true); x)\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitIfdefAndDisposingBlock)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    ifdef debug then\n"
+    "      with d = D do\n"
+    "        cond and (x = 1; true)\n"
+    "      end\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, NonShortCircuitCustomOpAndAssignCompiles)
+{
+  const char* src =
+    "class Logic\n"
+    "  fun op_and(y: Bool): Bool => y\n"
+    "class C\n"
+    "  fun f(l: Logic): U32 =>\n"
+    "    var x: U32\n"
+    "    l and (x = 1; true)\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ExplicitBoolOpAndDoesNotShortCircuitAssignCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    cond.op_and((x = 1; true))\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitParamDefaultChecked)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: U32 = (var x: U32; false and (x = 1; true); x)): U32 => a\n"
+    "  fun call(): U32 => f()";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitParamDefaultValidCallCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: U32 = (var x: U32 = 1; false and (x = 2; true); x)): U32 => a\n"
+    "  fun call(): U32 => f()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisFunchainLeakRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(flag: Bool) =>\n"
+    "    flag and (s = \"hi\"; true)\n"
+    "    let r: C ref = (this .> noop())\n"
+    "    let _ = r.s\n"
+    "    s = \"ok\"\n"
+    "  fun tag noop() => None";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisBechainLeakRejected)
+{
+  const char* src =
+    "actor A\n"
+    "  var s: String\n"
+    "  new create(flag: Bool) =>\n"
+    "    flag and (s = \"hi\"; true)\n"
+    "    let r: A ref = (this .> ping())\n"
+    "    let _ = r.s\n"
+    "    s = \"ok\"\n"
+    "  be ping() => None";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisFunchainUnusedAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(flag: Bool) =>\n"
+    "    flag and (s = \"hi\"; true)\n"
+    "    this .> noop()\n"
+    "    s = \"ok\"\n"
+    "  fun tag noop() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTagUsesAllowed)
+{
+  const char* src =
+    "primitive Helper\n"
+    "  fun accept(c: C tag) => None\n"
+    "class C\n"
+    "  var s: String\n"
+    "  new create(flag: Bool) =>\n"
+    "    flag and (s = \"hi\"; true)\n"
+    "    let t1: C tag = this\n"
+    "    let t2: C tag = (this .> noop())\n"
+    "    let _ = this\n"
+    "    Helper.accept(this)\n"
+    "    let arr: Array[C tag] = [this]\n"
+    "    let pair: (C tag, U64) = (this, 1)\n"
+    "    let _ = (t1, t2, arr, pair)\n"
+    "    s = \"ok\"\n"
+    "  fun tag noop() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisInferredRefAssignRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(flag: Bool) =>\n"
+    "    flag and (s = \"hi\"; true)\n"
+    "    let t = this\n"
+    "    let _ = t\n"
+    "    s = \"ok\"";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisFunchainChainedRefMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(flag: Bool) =>\n"
+    "    flag and (s = \"hi\"; true)\n"
+    "    (this .> noop()) .> read_s()\n"
+    "    s = \"ok\"\n"
+    "  fun tag noop() => None\n"
+    "  fun ref read_s(): String => s";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(VerifyTest, ShortCircuitMatchGuardConsumeFallthroughToCaseRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun take(b: Box iso) => let _ = consume b\n"
+    "  fun f(cond: Bool) =>\n"
+    "    var s: Box iso = Box\n"
+    "    match U64(1)\n"
+    "    | let x: U64 if\n"
+    "        take(consume s)\n"
+    "        let _ = cond and (s = Box; true)\n"
+    "        false\n"
+    "    =>\n"
+    "      None\n"
+    "    | let y: U64 =>\n"
+    "      take(consume s)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitMatchGuardConsumeFallthroughToElseRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun take(b: Box iso) => let _ = consume b\n"
+    "  fun f(cond: Bool) =>\n"
+    "    var s: Box iso = Box\n"
+    "    match U64(1)\n"
+    "    | let x: U64 if\n"
+    "        take(consume s)\n"
+    "        let _ = cond and (s = Box; true)\n"
+    "        false\n"
+    "    =>\n"
+    "      None\n"
+    "    else\n"
+    "      take(consume s)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitParenthesizedCtorReceiverChecked)
+{
+  const char* src =
+    "class Box\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun f(cond: Bool): Box =>\n"
+    "    var x: Box\n"
+    "    cond and (x = Box; true)\n"
+    "    (x).create()";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDirectLocalCtorReceiverAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun f(cond: Bool): Box =>\n"
+    "    let x: Box = (cond and true; x.create())\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitWhileCondLocalConsumeCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(cond: Bool) =>\n"
+    "    while (var x: Box iso = Box; let y = consume x; let _ = consume y;"
+    "      cond and true) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatLocalConsumedInBodyCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(done: Bool, cond: Bool) =>\n"
+    "    repeat\n"
+    "      var x: Box iso = Box\n"
+    "      let y = consume x\n"
+    "      let _ = consume y\n"
+    "      cond and (x = Box; true)\n"
+    "    until done end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDisposingBlockErrorChecked)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun may_fail() ? => error\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    try\n"
+    "      with d = D do\n"
+    "        cond and (x = 1; true)\n"
+    "        may_fail()?\n"
+    "        U32(0)\n"
+    "      end\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDisposingBlockBreakChecked)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(flag: Bool, cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    while flag do\n"
+    "      with d = D do\n"
+    "        cond and (x = 1; true)\n"
+    "        break U32(0)\n"
+    "      end\n"
+    "    else\n"
+    "      x = 2\n"
+    "      U32(0)\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDisposingBlockReturnChecked)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  var x: U32\n"
+    "  new create(flag: Bool, cond: Bool) =>\n"
+    "    with d = D do\n"
+    "      cond and (x = 1; true)\n"
+    "      if flag then return end\n"
+    "    end\n"
+    "    x = 2";
+
+  TEST_ERRORS_1(src, "all fields must be defined before constructor returns");
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatContinueReachesCond)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(flag: Bool, cond: Bool) =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      if flag then\n"
+    "        cond and (x = 1; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      x = 2\n"
+    "    until (let _ = x; true)\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatContinueConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun take(b: Box iso) => let _ = consume b\n"
+    "  fun f(flag: Bool, cond: Bool) =>\n"
+    "    var x: Box iso = Box\n"
+    "    repeat\n"
+    "      if flag then\n"
+    "        take(consume x)\n"
+    "        cond and (x = Box; true)\n"
+    "        continue\n"
+    "      end\n"
+    "    until true\n"
+    "    else\n"
+    "      take(consume x)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatContinueReachesElse)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(flag: Bool, cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      if flag then\n"
+    "        continue\n"
+    "      end\n"
+    "      x = 2\n"
+    "    until true\n"
+    "    else\n"
+    "      cond and (x = 3; true)\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitWhileValueBreakSkipsElse)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(flag: Bool, cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    while flag do\n"
+    "      cond and (x = 1; true)\n"
+    "      break U32(0)\n"
+    "    else\n"
+    "      x = 2\n"
+    "      U32(0)\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitIftypeSetMergesBranches)
+{
+  const char* src =
+    "class C\n"
+    "  fun f[A](cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    iftype A <: U32 then\n"
+    "      cond and (x = 1; true)\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitAssignResultNeededReadsOldLhs)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    cond and (x = 1; true)\n"
+    "    let old: U32 = (x = 2)\n"
+    "    old";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitNamedArgOrderChecked)
+{
+  const char* src =
+    "class C\n"
+    "  fun g(a: U32, b: U32): U32 => a\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    g(where b = (cond and (x = 1; true); U32(2)), a = x)";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitNamedArgOrderWrittenDefCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun g(a: U32, b: U32): U32 => a\n"
+    "  fun f(cond: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    g(where b = (x = 1; U32(2)), a = (cond and true; x))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitSelfRefVarInitInWhileCondRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cond: Bool) =>\n"
+    "    while var x: U32 = (cond and (x = 1; true); x); cond do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitPartialCallInRhsRoutesError)
+{
+  const char* src =
+    "class C\n"
+    "  fun may_fail(): Bool ? => error\n"
+    "  fun f(c1: Bool, c2: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    try\n"
+    "      c1 and (x = 1; true)\n"
+    "      c2 and may_fail()?\n"
+    "      x = 2\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitWhileCondBreakAfterLocalConsumeCompiles)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    let b = true and true\n"
+    "    let _ = b\n"
+    "    while (if c then (let k: Box iso = Box; let _ = consume k; break)"
+    "      else false end) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatCondBreakAfterOuterConsumeRejected)
+{
+  const char* src =
+    "class Box\n"
+    "  var v: U32 = 0\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(flag: Bool) =>\n"
+    "    var x: Box iso = Box\n"
+    "    repeat\n"
+    "      None\n"
+    "    until\n"
+    "      if true then\n"
+    "        let y: Box iso = consume x\n"
+    "        let _ = consume y\n"
+    "        let _ = flag and (x = Box; true)\n"
+    "        break\n"
+    "      else\n"
+    "        true\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ShortCircuitConsumedLocalFieldCtorReceiverRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "  new create() => None\n"
+    "class Outer\n"
+    "  var f: Inner = Inner\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(flag: Bool): Inner =>\n"
+    "    var o: Outer iso = Outer\n"
+    "    let sink = consume o\n"
+    "    let _ = consume sink\n"
+    "    flag and (o = Outer; true)\n"
+    "    o.f.create()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleArgNestedAndIfTagAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(cond: Bool, other: C tag) =>\n"
+    "    cond and (a = 1; true)\n"
+    "    _take((U32(1), this))\n"
+    "    let nested: (U32, (U32, C tag)) = (U32(1), (U32(2), this))\n"
+    "    let branched: C tag = if cond then this else other end\n"
+    "    let matched: C tag = match cond | true => this else other end\n"
+    "    let _ = (nested, branched, matched)\n"
+    "    a = 2\n"
+    "  fun tag _take(p: (U32, C tag)) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisIfRefRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(cond: Bool, other: C ref) =>\n"
+    "    cond and (a = 1; true)\n"
+    "    let bad: C ref = if cond then this else other end\n"
+    "    let _ = bad\n"
+    "    a = 2";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitPreLoopConsumeThisCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  var v: U32 = 0\n"
+    "  fun iso f(flag: Bool, cond: Bool) =>\n"
+    "    let _ = consume this\n"
+    "    while flag do\n"
+    "      cond and true\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitRepeatDeadElseDoesNotPolluteOuterTry)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(b: Bool) =>\n"
+    "    var x: U32\n"
+    "    try\n"
+    "      repeat\n"
+    "        x = 1\n"
+    "        error\n"
+    "      until true\n"
+    "      else\n"
+    "        b and (x = 2; true)\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      let _ = x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisControlFlowAndTupleTagAllowed)
+{
+  const char* src =
+    "class Bar\n"
+    "type CPair is (C tag, U32)\n"
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    while b do this end\n"
+    "    repeat this until true end\n"
+    "    let t1: C tag = while b do this else this end\n"
+    "    let t2: C tag = while true do break this else this end\n"
+    "    let t3: C tag = recover this.>noop() end\n"
+    "    let rpair: (C tag, Bar iso) = recover (this.>noop(), Bar) end\n"
+    "    let p1: (C tag, U32) = if b then (this, 1) else (this, 2) end\n"
+    "    let p2: (C tag, U32) = (let k: U32 = 1; (this, k))\n"
+    "    let p3: CPair = (this, 1)\n"
+    "    let p4: ((C tag, U32) | None) = (this, 1)\n"
+    "    _ = (this, U32(1))\n"
+    "    let _ = (t1, t2, t3, consume rpair, p1, p2, p3, p4)\n"
+    "    a = 2\n"
+    "  fun tag noop() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleUnionRefRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let bad: ((C tag, U32) | (C ref, String)) = (this, \"hi\")\n"
+    "    let _ = bad\n"
+    "    a = 2";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisMultiThisTupleUnionRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (s = \"ok\"; true)\n"
+    "    let pair: ((C tag, C ref) | (C ref, C tag)) = (this, this)\n"
+    "    let _ = pair\n"
+    "    s = \"done\"";
+
+  TEST_ERRORS_2(src,
+    "can't use 'this' before all fields are defined",
+    "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisBreakInInnerLoopElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (s = \"ok\"; true)\n"
+    "    let r: C ref =\n"
+    "      while true do\n"
+    "        while false do\n"
+    "          None\n"
+    "        else\n"
+    "          break this\n"
+    "        end\n"
+    "        C.other()\n"
+    "      else\n"
+    "        C.other()\n"
+    "      end\n"
+    "    let _ = r\n"
+    "    s = \"done\"\n"
+    "  new other() => s = \"other\"";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisRecoverPairAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let p1: (C tag, C tag) = recover (this.>noop(), this.>noop()) end\n"
+    "    let p2: (C tag, C tag) = (this, recover this.>noop() end)\n"
+    "    let _ = (p1, p2)\n"
+    "    a = 2\n"
+    "  fun tag noop() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisCoercedTraitTupleUnionRejected)
+{
+  const char* src =
+    "trait T\n"
+    "  fun ref ping(): U32\n"
+    "class C is T\n"
+    "  var s: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (s = 1; true)\n"
+    "    let pair:\n"
+    "      (((T ref | U32), (T ref | U32))\n"
+    "      | ((T tag | U32), (T ref | U32))\n"
+    "      | ((T ref | U32), (T tag | U32))) = (this, this)\n"
+    "    let _ = pair\n"
+    "    s = 2\n"
+    "  fun ref ping(): U32 => s";
+
+  TEST_ERRORS_2(src,
+    "can't use 'this' before all fields are defined",
+    "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisNestedBreakTupleUnionRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String\n"
+    "  new create(b1: Bool, b2: Bool) =>\n"
+    "    b1 and (s = \"ok\"; true)\n"
+    "    let pair: ((C tag, C ref) | (C ref, C tag)) = (\n"
+    "      while true do\n"
+    "        break (if b2 then break this else C.other() end)\n"
+    "      else\n"
+    "        C.other()\n"
+    "      end,\n"
+    "      while true do\n"
+    "        break (if b2 then break this else C.other() end)\n"
+    "      else\n"
+    "        C.other()\n"
+    "      end)\n"
+    "    let _ = pair\n"
+    "    s = \"done\"\n"
+    "  new other() => s = \"other\"";
+
+  TEST_ERRORS_2(src,
+    "can't use 'this' before all fields are defined",
+    "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisSiblingSeqAndIfTupleAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool, other: C ref) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let p1: (C tag, (C tag, C ref)) =\n"
+    "      (this, (let k: U32 = 1; (this, other)))\n"
+    "    let p2: (C tag, (C tag, C ref)) =\n"
+    "      (this, if b then (this, other) else (this, other) end)\n"
+    "    let _ = (p1, p2)\n"
+    "    a = 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleBranchUnionBypassRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var s: U32\n"
+    "  new create(b1: Bool, b2: Bool) =>\n"
+    "    b1 and (s = 1; true)\n"
+    "    let bad: ((C tag, U32) | ((C ref | U32), U32)) =\n"
+    "      (if b2 then this else U32(1) end, U32(2))\n"
+    "    let _ = bad\n"
+    "    s = 2";
+
+  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisRepeatUnreachedElseAndSeqInit)
+{
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let p1: (C tag, C tag) = (this, repeat this until true end)\n"
+    "    let p2: (C tag, C ref) = (this, (a = 2; this))\n"
+    "    let _ = (p1, p2)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisBechainSiblingTupleRejected)
+{
+  const char* src =
+    "actor A\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let pair: ((A tag, A ref) | (A ref, A tag)) =\n"
+    "      (this, this.>ping())\n"
+    "    let _ = pair\n"
+    "    a = 2\n"
+    "  be ping() => None";
+
+  TEST_ERRORS_2(src,
+    "can't use 'this' before all fields are defined",
+    "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisSiblingExprFormsRejected)
+{
+  const char* src =
+    "class Disposer\n"
+    "  new ref create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  var a: U32\n"
+    "  new create[A: Any #read](b: Bool, x: U32) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let t_nested: (((C tag, U32), (C ref, U32))\n"
+    "      | ((C ref, U32), (C tag, U32))) =\n"
+    "      ((this, U32(1)), (this, U32(2)))\n"
+    "    let t_if: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, if b then this else C.other() end)\n"
+    "    let t_iftype: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, iftype A <: U32 then this else this end)\n"
+    "    let t_match: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, match x | 0 => this else C.other() end)\n"
+    "    let t_try: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, try error else this end)\n"
+    "    let t_with: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, with d = Disposer do this end)\n"
+    "    let t_repeat: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, repeat this until true end)\n"
+    "    let t_while_body: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, while b do this else C.other() end)\n"
+    "    let t_while_else: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, while b do C.other() else this end)\n"
+    "    let t_seq: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, (let k: U32 = 1; this))\n"
+    "    let t_chain: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, this.>noop())\n"
+    "    let t_elem: ((C tag, C ref) | (C ref, C tag)) =\n"
+    "      (this, (this, U32(1))._1)\n"
+    "    let _ = (t_nested, t_if, t_iftype, t_match, t_try, t_with,\n"
+    "      t_repeat, t_while_body, t_while_else, t_seq, t_chain, t_elem)\n"
+    "    a = 2\n"
+    "  new other() => a = 0\n"
+    "  fun tag noop() => None";
+
+  const char* msg = "can't use 'this' before all fields are defined";
+  const char* errs[] = {
+    msg, msg, msg, msg, msg, msg, msg, msg, msg, msg,
+    msg, msg, msg, msg, msg, msg, msg, msg, msg, msg,
+    msg, msg, msg, msg, msg, NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleElemRefAllowed)
+{
+  const char* ok_src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool, other: C ref) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let x: C tag = (this, U32(1))._1\n"
+    "    let y: U32 = (this, U32(1))._2\n"
+    "    (this, other)._2.touch()\n"
+    "    ((this, other), U32(1))._1._2.touch()\n"
+    "    (let k: U32 = 1; (this, other))._2.touch()\n"
+    "    let _ = (x, y)\n"
+    "    a = 2\n"
+    "  fun ref touch() => a = 3";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleElemRefRejected)
+{
+  const char* bad_src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let x: C ref = (this, U32(1))._1\n"
+    "    let _ = x\n"
+    "    a = 2";
+
+  TEST_ERRORS_1(bad_src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisNestedTupleElemRefCallRejected)
+{
+  const char* bad_src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool, other: C ref) =>\n"
+    "    b and (a = 1; true)\n"
+    "    ((this, other), U32(1))._1._1.touch()\n"
+    "    a = 2\n"
+    "  fun ref touch() => a = 3";
+
+  TEST_ERRORS_1(bad_src, "receiver type is not a subtype of target type");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleElemRefUnionRejected)
+{
+  const char* bad_union_src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool, other: C ref) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let x: C ref =\n"
+    "      (if b then (this, other) else (other, this) end)._1\n"
+    "    let _ = x\n"
+    "    a = 2";
+
+  TEST_ERRORS_2(bad_union_src,
+    "can't use 'this' before all fields are defined",
+    "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisConsumeAllowed)
+{
+  const char* ok_src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) ? =>\n"
+    "    b and (a = 1; true)\n"
+    "    if b then\n"
+    "      let x: C tag = consume this\n"
+    "      let _ = x\n"
+    "      error\n"
+    "    end\n"
+    "    a = 2";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisConsumeCapRejected)
+{
+  const char* bad_cap_src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) ? =>\n"
+    "    b and (a = 1; true)\n"
+    "    if b then\n"
+    "      consume ref this\n"
+    "      error\n"
+    "    end\n"
+    "    a = 2";
+
+  TEST_ERRORS_1(bad_cap_src, "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisConsumeAssignRefRejected)
+{
+  const char* bad_assign_src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) ? =>\n"
+    "    b and (a = 1; true)\n"
+    "    if b then\n"
+    "      let x: C ref = consume this\n"
+    "      let _ = x\n"
+    "      error\n"
+    "    end\n"
+    "    a = 2";
+
+  TEST_ERRORS_1(bad_assign_src,
+    "can't use 'this' before all fields are defined");
+}

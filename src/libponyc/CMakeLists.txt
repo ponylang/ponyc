@@ -107,6 +107,7 @@ add_library(libponyc STATIC
     verify/call.c
     verify/control.c
     verify/fun.c
+    verify/shortcircuit.c
     verify/type.c
 )
 

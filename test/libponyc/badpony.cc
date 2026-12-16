@@ -3980,6 +3980,7 @@ TEST_F(BadPonyTest, WithBodyJumpsAwayInNoneFunction)
 {
   const char* src =
     "class Disposable\n"
+    "  new create() => None\n"
     "  fun ref dispose() => None\n"
 
     "actor Main\n"

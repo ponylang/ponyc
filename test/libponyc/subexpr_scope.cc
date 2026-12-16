@@ -22,6 +22,7 @@
 
 #define PRELUDE \
   "class D\n" \
+  "  new create() => None\n" \
   "  fun dispose() => None\n" \
   "  fun ref update(i: U8, value: U8) => None\n" \
   "  fun pairs(): D => D\n" \
