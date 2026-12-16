@@ -3366,7 +3366,10 @@ static bool updates_loop_scope(pass_opt_t* opt, ast_t* loop,
 
 // Raise each status in `target` to the worst on the paths of the loop's
 // recorded breaks: those without a value run the else clause, those with one
-// leave the loop.
+// leave the loop. Keep the uninitialized TK_WHILE-local break rules (including
+// the `declared_after` skip for value breaks) in sync with
+// verify/shortcircuit.c (sc_check_while_vars_defined): diverging causes false
+// positives or missed definite-assignment errors.
 static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
@@ -3416,7 +3419,11 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 
 // Set each status in `target` to the worst on the paths of the loop's
 // recorded breaks: those without a value run the else clause, those with one
-// leave the loop. This is for a `target` that only those breaks reach.
+// leave the loop. This is for a `target` that only those breaks reach. Keep
+// the uninitialized TK_WHILE-local break rules (including the `declared_after`
+// skip for value breaks) in sync with verify/shortcircuit.c
+// (sc_check_while_vars_defined): diverging causes false positives or missed
+// definite-assignment errors.
 static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
@@ -3710,12 +3717,19 @@ static void refer_pre_try_else(pass_opt_t* opt, ast_t* try_ast,
   merge_paths(opt, else_clause, &paths, ast_get_symtab(else_clause));
 }
 
+static bool is_synthetic_then(pass_opt_t* opt, ast_t* then_clause);
+
 // The paths that enter the `then` clause of `try_ast`: the ends of the body
 // and the `else` clause that fall through, the errors from the `else` clause,
 // and the jumps that leave the body or the `else` clause.
 static void refer_pre_try_then(pass_opt_t* opt, ast_t* try_ast,
   ast_t* then_clause)
 {
+  if(is_synthetic_then(opt, then_clause) &&
+    !ast_has_annotation(then_clause, SYNTHETIC_THEN_ANNOTATION, opt->strtab))
+    ast_add_internal_annotation(then_clause, SYNTHETIC_THEN_ANNOTATION,
+      opt->strtab);
+
   AST_GET_CHILDREN(try_ast, body, else_clause);
   paths_t paths = {{NULL, NULL}, 0, (point_list_t*)ast_data(try_ast),
     ENTER_THEN};
@@ -3751,7 +3765,12 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
 
         if(body == ast)
         {
-          // Push our consumes, but not defines, to the dispose clause.
+          // Push our consumes, but not defines, to the dispose clause. This
+          // still records `body`'s top-level definitions in `dispose_clause`
+          // with `branch_count` 0, which `refer_disposing_block` promotes when
+          // `body` jumps away. Keep this all-jumping `with` propagation in sync
+          // with verify/shortcircuit.c (sc_finish_cleanup_frame): diverging
+          // drops direct top-level consumes or definitions from `body`.
           refer_inherit_branch(opt, dispose_clause, body);
           refer_consolidate_branches(opt, dispose_clause, 2);
         }
@@ -3870,6 +3889,9 @@ static bool refer_iftype(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// Keep TK_WHILE-owned local definite-assignment rules in sync with
+// verify/shortcircuit.c (sc_check_while_vars_defined): diverging causes false
+// positives or missed definite-assignment errors.
 static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_WHILE);
@@ -4108,7 +4130,10 @@ static bool is_synthetic_then(pass_opt_t* opt, ast_t* then_clause)
 }
 
 // The next `try`, from `from` out, whose `then` clause `jump` runs and can
-// change a status.
+// change a status. Keep which cleanup blocks receive jumps (non-synthetic try
+// `then` clauses only; never TK_DISPOSING_BLOCK) in sync with
+// verify/shortcircuit.c (sc_finish_cleanup_frame): diverging can leak jump
+// consumes or drop pre-jump definitions on all-jumping blocks.
 static ast_t* next_crossed_try(pass_opt_t* opt, ast_t* jump, ast_t* from)
 {
   for(ast_t* block = ast_jump_next_cleanup(jump, from); block != NULL;
@@ -4517,7 +4542,10 @@ static bool forward_points(pass_opt_t* opt, ast_t* try_ast,
 }
 
 // After the `try`, a name has the status from the ends of the body and the
-// `else` clause that fall through, passed through the `then` clause.
+// `else` clause that fall through, passed through the `then` clause. Keep the
+// all-jumping status-inheritance rule in sync with verify/shortcircuit.c
+// (sc_finish_cleanup_frame): diverging can leak jump consumes or drop pre-jump
+// definitions.
 static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
   then_consume_t* consumes)
 {
@@ -4605,6 +4633,9 @@ static bool refer_try(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
+// Keep all-jumping status inheritance here in sync with verify/shortcircuit.c
+// (sc_finish_cleanup_frame): diverging can leak jump consumes out of `with` or
+// drop direct top-level consumes and definitions from `body`.
 static bool refer_disposing_block(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_DISPOSING_BLOCK);

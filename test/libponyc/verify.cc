@@ -14798,3 +14798,3717 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisConsumeAssignRefRejected)
   TEST_ERRORS_1(bad_assign_src,
     "can't use 'this' before all fields are defined");
 }
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAndRhsOnlyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c and (k = 1; true)";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignOrRhsOnlyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c or (k = 1; false)";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAndRhsAssignAndConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let b = c and (k = K; Sink(consume k); true)";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignOrRhsAssignAndConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let b = c or (k = K; Sink(consume k); false)";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignAndRhsAssignAndConsumeThenReadRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool, c2: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let b1 = c and (k = K; Sink(consume k); true)\n"
+    "    let b2 = c2 and (k = K; true)\n"
+    "    let x: K tag = k";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignAndRhsAssignAndConsumeThenReassignCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let b = c and (k = K; Sink(consume k); true)\n"
+    "    k = K";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignIfBranchAndConsumeElseAssignRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if c1 then\n"
+    "      let b = c2 and (k = K; Sink(consume k); true)\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileOuterUninitConsumeAndRestoreRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool, c3: Bool) =>\n"
+    "    var k: K iso\n"
+    "    while c1 do\n"
+    "      let b1 = c2 and (k = K; Sink(consume k); true)\n"
+    "      let b2 = c3 and (k = K; true)\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignInnerIfBranchScopeRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    if c1 then\n"
+    "      var k: U8\n"
+    "      let b = c2 and (k = 1; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignNestedAndRhsSubexprScopeRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    let b = c1 and (var k: U8; c2 and (k = 1; true))";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDefaultArgScopeRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: Bool = (var k: U8; true and (k = 1; true))) => None";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignIfConditionVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    if var k: U8; c1 then\n"
+    "      let b = c2 and (k = 1; true)\n"
+    "    else\n"
+    "      k = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignElseIfConditionVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    if c1 then\n"
+    "      None\n"
+    "    elseif var k: U8; c2 and (k = 1; true) then\n"
+    "      None\n"
+    "    else\n"
+    "      k = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWhileCondVarInCondRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var k: U8; c and (k = 1; true) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWhileCondVarInBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    while var k: U8; c1 do\n"
+    "      let b = c2 and (k = 1; true)\n"
+    "    else\n"
+    "      k = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWhileCondVarInElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    while var k: U8; c1 do\n"
+    "      k = 1\n"
+    "    else\n"
+    "      let b = c2 and (k = 2; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWhileCondVarInValueBreakRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    while var k: U8; c1 do\n"
+    "      if c2 then\n"
+    "        let b = c1 and (k = 1; true)\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWhileCondVarBodyAndElseCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    let b = c and true\n"
+    "    while var k: U8; c do\n"
+    "      k = 1\n"
+    "    else\n"
+    "      k = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignNestedWhileCondVarsCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    let b = c1 and true\n"
+    "    while var x: U8; "
+    "(while var y: U8; c2 do y = 1 else y = 2 end; c1) do\n"
+    "      x = 1\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignNestedWhileCondVarInnerRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    while var x: U8; "
+    "(while var y: U8; c2 do "
+    "let b = c1 and (y = 1; true) else y = 2 end; c1) do\n"
+    "      x = 1\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable y is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWhileCondInitVarWithBreakCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): String =>\n"
+    "    let b = c and true\n"
+    "    while if c then break end; var s: String = \"x\"; false do\n"
+    "      s\n"
+    "    else\n"
+    "      \"fallback\"\n"
+    "    end\n"
+    "  fun f2(c: Bool): String =>\n"
+    "    let b = c and true\n"
+    "    while if c then break \"early\" end; var s: String = \"x\"; false do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end\n"
+    "  fun f3(c: Bool): String =>\n"
+    "    let b = c and true\n"
+    "    while\n"
+    "      var s: String = if c then break \"early\" else \"x\" end\n"
+    "      false\n"
+    "    do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondUninitVarAfterBreakCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): String =>\n"
+    "    let b = c and true\n"
+    "    while if c then break end; var s: U8; s = 1; false do\n"
+    "      \"a\"\n"
+    "    else\n"
+    "      s = 2\n"
+    "      \"b\"\n"
+    "    end\n"
+    "  fun f2(c: Bool): String =>\n"
+    "    let b = c and true\n"
+    "    while if c then break \"early\" end; var s: U8; false do\n"
+    "      s = 1\n"
+    "      \"a\"\n"
+    "    else\n"
+    "      s = 2\n"
+    "      \"b\"\n"
+    "    end\n"
+    "  fun f3(a: Bool, b: Bool): String =>\n"
+    "    let t = a and true\n"
+    "    while\n"
+    "      if a then break \"early\" end\n"
+    "      var s: U8\n"
+    "      s = 1\n"
+    "      if b then break \"late\" end\n"
+    "      false\n"
+    "    do\n"
+    "      \"a\"\n"
+    "    else\n"
+    "      \"b\"\n"
+    "    end\n"
+    "  fun f4(a: Bool): String =>\n"
+    "    let t = a and true\n"
+    "    while if a then break \"early\" end; var s: U8; s = 1; false do\n"
+    "      return \"a\"\n"
+    "    else\n"
+    "      return \"b\"\n"
+    "    end\n"
+    "  fun f5(a: Bool, b: Bool): U8 =>\n"
+    "    let t = a and true\n"
+    "    while if a then break 0 end; var s: U8; b do\n"
+    "      if a then continue end\n"
+    "      s = 1\n"
+    "      1\n"
+    "    else\n"
+    "      s = 2\n"
+    "      2\n"
+    "    end\n"
+    "  fun f6(a: Bool): U8 =>\n"
+    "    let t = a and true\n"
+    "    while\n"
+    "      var s: U8\n"
+    "      try if a then break 0 end then s = 1 end\n"
+    "      s = 2\n"
+    "      false\n"
+    "    do\n"
+    "      1\n"
+    "    else\n"
+    "      2\n"
+    "    end\n"
+    "  fun f7(a: Bool): U8 =>\n"
+    "    let t = a and true\n"
+    "    while if a then break 0 end; var s: U8; true do\n"
+    "      repeat None until true else s = 1; break 1 end\n"
+    "      return 2\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "  fun f8(a: Bool): U8 =>\n"
+    "    let t = a and true\n"
+    "    while var s: U8; a do\n"
+    "      s = 1\n"
+    "      1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "  fun f9(a: Bool): U8 =>\n"
+    "    let t = a and true\n"
+    "    while var s: U8; a do\n"
+    "      return 1\n"
+    "    else\n"
+    "      s = 2\n"
+    "      2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondUninitVarBeforeValuelessBreakRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, c2: Bool): String =>\n"
+    "    while var s: U8; if c then break end; false do\n"
+    "      s = 1\n"
+    "      \"a\"\n"
+    "    else\n"
+    "      let b = c2 and (s = 2; true)\n"
+    "      \"b\"\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable s is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondUninitVarBeforeValueBreakRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, c2: Bool): String =>\n"
+    "    while var s: U8; (c2 and (s = 1; true)); "
+    "if c then break \"early\" end; false do\n"
+    "      return \"a\"\n"
+    "    else\n"
+    "      return \"b\"\n"
+    "    end\n"
+    "    \"c\"";
+
+  TEST_ERRORS_1(src,
+    "Local variable s is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondValuelessBreakShortCircuitElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, c2: Bool): String =>\n"
+    "    while var s: U8; (if c then break end); s = 2; false do\n"
+    "      \"a\"\n"
+    "    else\n"
+    "      let _ = c2 and (s = 3; true)\n"
+    "      \"b\"\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable s is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondValueBreakShortCircuitRhsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, c2: Bool): String =>\n"
+    "    while var s: U8; "
+    "(if c then let _ = c2 and (s = 1; true); break \"early\" end); "
+    "s = 2; false do\n"
+    "      \"a\"\n"
+    "    else\n"
+    "      \"b\"\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable s is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileBodyValueBreakShortCircuitRhsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool, c3: Bool): U8 =>\n"
+    "    while var k: U8; c1 do\n"
+    "      if c2 then\n"
+    "        let _ = c3 and (k = 1; true)\n"
+    "        break 0\n"
+    "      end\n"
+    "      k = 2\n"
+    "      1\n"
+    "    else\n"
+    "      k = 3\n"
+    "      2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondTryValueBreakShortCircuitThenRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    while\n"
+    "      var k: U8\n"
+    "      try\n"
+    "        if c1 then break 0 end\n"
+    "      then\n"
+    "        let _ = c2 and (k = 1; true)\n"
+    "      end\n"
+    "      k = 2\n"
+    "      false\n"
+    "    do\n"
+    "      1\n"
+    "    else\n"
+    "      2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileBodyDeadValueBreakShortCircuitRhsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    while var k: U8; c1 do\n"
+    "      repeat None until true else\n"
+    "        let _ = c2 and (k = 1; true)\n"
+    "        break 0\n"
+    "      end\n"
+    "      k = 2\n"
+    "      1\n"
+    "    else\n"
+    "      k = 3\n"
+    "      2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondUninitVarAfterBreakReadInElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, c2: Bool): U8 =>\n"
+    "    while if c then break end; var s: U8; s = 1; false do\n"
+    "      0\n"
+    "    else\n"
+    "      let b = c2 and (s = 2; true)\n"
+    "      s\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(n: U8, c: Bool) =>\n"
+    "    match n\n"
+    "    | let v: U8 if var k: U8; c and (k = 1; true) =>\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignMatchGuardVarAssignedInBodyCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(n: U8, c: Bool) =>\n"
+    "    match n\n"
+    "    | let v: U8 if var k: U8; c and (k = 1; true) =>\n"
+    "      k = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchCaseBodyVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(n: U8, c: Bool) =>\n"
+    "    match n\n"
+    "    | 1 =>\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignRecoverBlockVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    recover\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "      U8(0)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWithBlockVarRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    with d = D do\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignRepeatBodyVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    until true end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignRepeatDeadElseVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      None\n"
+    "    until true\n"
+    "    else\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondUnassignedVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    repeat\n"
+    "      break 0\n"
+    "    until\n"
+    "      var k: U8\n"
+    "      c and (k = 1; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondReadsBodyAssignedCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      k = 1\n"
+    "      break 0\n"
+    "    until\n"
+    "      let x = k\n"
+    "      true\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondReadsShortCircuitVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    repeat\n"
+    "      let b = c and (k = 1; true)\n"
+    "      break 0\n"
+    "    until\n"
+    "      let x = k\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignClassFieldInitVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: Bool = (var k: U8; true and (k = 1; true))\n"
+    "  new create() => None";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignObjectLiteralFieldInitVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    let o = object\n"
+    "      let x: Bool = (var k: U8; c and (k = 1; true))\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignLambdaBodyVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g = {() =>\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    }\n"
+    "    g()";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAllJumpingIfUnassignedRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c1 and (k = 1; true)\n"
+    "    if c2 then return else return end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAllJumpingIfAssignedBeforeCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: U8\n"
+    "    k = 1\n"
+    "    let b = c1 and true\n"
+    "    if c2 then return else return end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignIfCondVarBothReturnRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    if var x: U8; c and (x = 1; true) then return 1 else return 2 end";
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignIfCondVarAssignedBothReturnCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    if var x: U8; x = 1; c and true then return 1 else return 2 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignTryReturnThenAssignCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      let b = c and (k = 1; true)\n"
+    "      return\n"
+    "    then\n"
+    "      k = 2\n"
+    "    end\n"
+    "  fun f2(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      let b = c and (k = 1; true)\n"
+    "      return\n"
+    "    else\n"
+    "      return\n"
+    "    then\n"
+    "      k = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignTryReturnThenShortCircuitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      let b1 = c1 and (k = 1; true)\n"
+    "      return\n"
+    "    then\n"
+    "      let b2 = c2 and (k = 2; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignTryAllJumpingAssignedBeforeCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    k = 1\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      if c then return else error end\n"
+    "    else\n"
+    "      return\n"
+    "    end\n"
+    "  fun f2(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    k = 1\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      if c then return else error end\n"
+    "    else\n"
+    "      return\n"
+    "    then\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignTryNormalExitThenAssignCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      let b = c1 and (k = 1; true)\n"
+    "    then\n"
+    "      k = 2\n"
+    "      if c2 then return end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignTryThenDeduplicatesError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var y: U8\n"
+    "    try\n"
+    "      if c1 then return end\n"
+    "      y = 1\n"
+    "    then\n"
+    "      var k: U8\n"
+    "      let b = c2 and (k = 1; true)\n"
+    "      y = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignEarlyReturnBranchThenAssignCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: U8\n"
+    "    if c1 then\n"
+    "      let b = c2 and (k = 1; true)\n"
+    "      return\n"
+    "    end\n"
+    "    k = 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignTrailingAssignAfterTryReturnThenCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      return\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    k = 1\n"
+    "  fun f2(c: Bool) =>\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      return\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    var k: U8\n"
+    "    k = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignTrailingUnassignedAfterTryReturnThenRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    try\n"
+    "      return\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    if c then\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhilePreDeclBreakWithJumpingBodyAndElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool, b: Bool): U8 =>\n"
+    "    while\n"
+    "      if b then break 0 end\n"
+    "      var k: U8\n"
+    "      let t = a and (k = 1; true)\n"
+    "      false\n"
+    "    do\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhilePostDeclAssignedBreakJumpingBodyElseCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool, b: Bool): U8 =>\n"
+    "    let t = a and true\n"
+    "    while\n"
+    "      var k: U8\n"
+    "      if b then k = 2; break 0 end\n"
+    "      false\n"
+    "    do\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadTryElseClauseVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    try\n"
+    "      repeat\n"
+    "        None\n"
+    "      until true\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "      0\n"
+    "    else\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "      1\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadTryThenCompileErrorCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    ifdef \"nonexistent_flag_7804\" then\n"
+    "      var k: U8\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        repeat\n"
+    "          None\n"
+    "        until true\n"
+    "        else\n"
+    "          error\n"
+    "        end\n"
+    "        ifdef \"nonexistent_flag_7804_a\" then\n"
+    "          compile_error \"dead1\"\n"
+    "        else\n"
+    "          compile_error \"dead2\"\n"
+    "        end\n"
+    "      else\n"
+    "        ifdef \"nonexistent_flag_7804_b\" then\n"
+    "          compile_error \"dead3\"\n"
+    "        else\n"
+    "          compile_error \"dead4\"\n"
+    "        end\n"
+    "      then\n"
+    "        k = 1\n"
+    "      end\n"
+    "    end\n"
+    "  fun f2(c: Bool) =>\n"
+    "    ifdef \"nonexistent_flag_7804\" then\n"
+    "      var m: U8\n"
+    "      m = 1\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        repeat\n"
+    "          None\n"
+    "        until true\n"
+    "        else\n"
+    "          error\n"
+    "        end\n"
+    "        ifdef \"nonexistent_flag_7804_a\" then\n"
+    "          compile_error \"dead1\"\n"
+    "        else\n"
+    "          compile_error \"dead2\"\n"
+    "        end\n"
+    "      else\n"
+    "        ifdef \"nonexistent_flag_7804_b\" then\n"
+    "          compile_error \"dead3\"\n"
+    "        else\n"
+    "          compile_error \"dead4\"\n"
+    "        end\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadTryThenCompileErrorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    ifdef \"nonexistent_flag_7804\" then\n"
+    "      try\n"
+    "        repeat\n"
+    "          None\n"
+    "        until true\n"
+    "        else\n"
+    "          error\n"
+    "        end\n"
+    "        ifdef \"nonexistent_flag_7804_a\" then\n"
+    "          compile_error \"dead1\"\n"
+    "        else\n"
+    "          compile_error \"dead2\"\n"
+    "        end\n"
+    "      else\n"
+    "        ifdef \"nonexistent_flag_7804_b\" then\n"
+    "          compile_error \"dead3\"\n"
+    "        else\n"
+    "          compile_error \"dead4\"\n"
+    "        end\n"
+    "      then\n"
+    "        var k: U8\n"
+    "        let b = c and (k = 1; true)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchOperandVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(n: U8, c: Bool) =>\n"
+    "    match var k: U8; c and (k = 1; true); n\n"
+    "    | 1 => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAllJumpingMatchCompilesAndRejects)
+{
+  const char* ok_src =
+    "class C\n"
+    "  fun f(n: U8, c: Bool) =>\n"
+    "    var k: U8\n"
+    "    k = 1\n"
+    "    let b = c and true\n"
+    "    match n\n"
+    "    | 1 => return\n"
+    "    else return\n"
+    "    end";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class C\n"
+    "  fun f(n: U8, c: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c and (k = 1; true)\n"
+    "    match n\n"
+    "    | 1 => return\n"
+    "    else return\n"
+    "    end";
+
+  TEST_ERRORS_1(bad_src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAllJumpingWhileCompilesAndRejects)
+{
+  const char* ok_src =
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    k = 1\n"
+    "    let b = c and true\n"
+    "    while c do return else return end\n"
+    "  fun f2(c: Bool) =>\n"
+    "    while var k: U8; k = 1; c and true do return else return end";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var k: U8; c and (k = 1; true) do return else return end";
+
+  TEST_ERRORS_1(bad_src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAllJumpingRepeatCompilesAndRejects)
+{
+  const char* ok_src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    k = 1\n"
+    "    let b = c and true\n"
+    "    repeat return until true end";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c and (k = 1; true)\n"
+    "    repeat return until true end";
+
+  TEST_ERRORS_1(bad_src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignPreLoopUndefinedConsumedCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let b = c1 and (k = K; Sink(consume k); true)\n"
+    "    while c2 do\n"
+    "      None\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignPreLoopUndefinedConsumedOnlyScopeError)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let b = c1 and (k = K; Sink(consume k); true)\n"
+    "    while c2 do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignTupleInitVarWithBreakCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): (U8, U8) =>\n"
+    "    let b = c and true\n"
+    "    while\n"
+    "      (var x: U8, var y: U8) = if c then break (0, 0) else (1, 2) end\n"
+    "      false\n"
+    "    do\n"
+    "      (x, y)\n"
+    "    else\n"
+    "      (x, y)\n"
+    "    end\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    let b = c and true\n"
+    "    while\n"
+    "      (var x: U8) = if c then break 0 else 1 end\n"
+    "      false\n"
+    "    do\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignAllJumpingWithCompilesAndRejects)
+{
+  const char* ok_src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    k = 1\n"
+    "    let b = c and true\n"
+    "    with d = D do\n"
+    "      if c then return else return end\n"
+    "    end";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c and (k = 1; true)\n"
+    "    with d = D do\n"
+    "      if c then return else return end\n"
+    "    end";
+
+  TEST_ERRORS_1(bad_src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignTryNonReturnJumpThenAssignCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      var k: U8\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        let b = c and (k = 1; true)\n"
+    "        break 0\n"
+    "      else\n"
+    "        break 1\n"
+    "      then\n"
+    "        k = 2\n"
+    "      end\n"
+    "    else\n"
+    "      1\n"
+    "    end\n"
+    "  fun f2(c: Bool) ? =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      let b = c and (k = 1; true)\n"
+    "      error\n"
+    "    else\n"
+    "      error\n"
+    "    then\n"
+    "      k = 2\n"
+    "    end\n"
+    "  fun f3(c: Bool) =>\n"
+    "    while c do\n"
+    "      var k: U8\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        let b = c and (k = 1; true)\n"
+    "        break\n"
+    "      else\n"
+    "        break\n"
+    "      then\n"
+    "        k = 2\n"
+    "      end\n"
+    "    end\n"
+    "  fun f4(c: Bool) =>\n"
+    "    while c do\n"
+    "      var k: U8\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        let b = c and (k = 1; true)\n"
+    "        continue\n"
+    "      else\n"
+    "        continue\n"
+    "      then\n"
+    "        k = 2\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignRepeatContinueLiveCondCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool, c3: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      if c1 then continue end\n"
+    "      let b1 = c2 and (Sink(consume k); true)\n"
+    "      let b2 = c3 and (k = K; true)\n"
+    "      return 0\n"
+    "    until\n"
+    "      let x: K tag = k\n"
+    "      true\n"
+    "    else\n"
+    "      1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignReportedVarSetGrowthDeduplicates)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var y: U8\n"
+    "    try\n"
+    "      if c1 then return end\n"
+    "      y = 1\n"
+    "    then\n"
+    "      var a: U8\n"
+    "      var b: U8\n"
+    "      var d: U8\n"
+    "      var e: U8\n"
+    "      var g: U8\n"
+    "      let t = c2 and (a = 1; b = 1; d = 1; e = 1; g = 1; true)\n"
+    "      y = 2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable",
+    "Local variable",
+    "Local variable",
+    "Local variable",
+    "Local variable",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadErrorTryElseStateCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      repeat None until true else error end\n"
+    "      Sink(consume k)\n"
+    "      0\n"
+    "    else\n"
+    "      let x: K tag = k\n"
+    "      1\n"
+    "    end\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      k = 1\n"
+    "      repeat return 0 until true else error end\n"
+    "    else\n"
+    "      k\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadErrorTryElseAssignAfterErrorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      repeat None until true else error end\n"
+    "      k = 1\n"
+    "      0\n"
+    "    else\n"
+    "      let b = c and (k = 2; true)\n"
+    "      let x = k\n"
+    "      1\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadBreakInLoopKeepsTrailingLiveCompilesAndRejects)
+{
+  const char* ok_src =
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let t = c and true\n"
+    "    while c do\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    k = 1\n"
+    "    3\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let t = c and true\n"
+    "    repeat\n"
+    "      repeat None until true else break end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      k = 1\n"
+    "      2\n"
+    "    end\n"
+    "  fun f3(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let t = c and true\n"
+    "    repeat\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    k = 1\n"
+    "    3";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_while_src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    if c then\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(bad_while_src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadBreakInRepeatKeepsTrailingLiveRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    repeat\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    if c then\n"
+    "      var k: U8\n"
+    "      let b = c and (k = 1; true)\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignTryAllFiveJumpKindsPreAssignedCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool) ? =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      k = 1\n"
+    "      error\n"
+    "    else\n"
+    "      k = 2\n"
+    "      error\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      k = 1\n"
+    "      return 0\n"
+    "    else\n"
+    "      k = 2\n"
+    "      return 1\n"
+    "    then\n"
+    "      let x = k\n"
+    "    end\n"
+    "  fun f3(c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      var k: U8\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        k = 1\n"
+    "        break 0\n"
+    "      else\n"
+    "        k = 2\n"
+    "        break 1\n"
+    "      then\n"
+    "        let x = k\n"
+    "      end\n"
+    "    else\n"
+    "      2\n"
+    "    end\n"
+    "  fun f4(c: Bool) =>\n"
+    "    while c do\n"
+    "      var k: U8\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        k = 1\n"
+    "        break\n"
+    "      else\n"
+    "        k = 2\n"
+    "        break\n"
+    "      then\n"
+    "        let x = k\n"
+    "      end\n"
+    "    end\n"
+    "  fun f5(c: Bool) =>\n"
+    "    while c do\n"
+    "      var k: U8\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        k = 1\n"
+    "        continue\n"
+    "      else\n"
+    "        k = 2\n"
+    "        continue\n"
+    "      then\n"
+    "        let x = k\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadErrorThroughInnerTryThenCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      try\n"
+    "        repeat None until true else error end\n"
+    "        return 0\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        k = 1\n"
+    "      end\n"
+    "    else\n"
+    "      k\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadErrorThroughInnerTryThenConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        repeat None until true else error end\n"
+    "        return 0\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "      end\n"
+    "    else\n"
+    "      let x: K tag = k\n"
+    "      1\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadValueBreakAndUnreachedElseCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var m: K iso = K\n"
+    "    let b = c and true\n"
+    "    let r: U8 = repeat\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      Sink(consume m)\n"
+    "      2\n"
+    "    end\n"
+    "    let x: K tag = m\n"
+    "    r\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    while c do\n"
+    "      k = 1\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    k\n"
+    "  fun f3(c: Bool): U8 =>\n"
+    "    let b = c and true\n"
+    "    while var k: U8; c do\n"
+    "      k = 1\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "  fun f4(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      k = 1\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    k\n"
+    "  fun f5(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      k = 1\n"
+    "      repeat None until true else break end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      k\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadValueBreakRepeatShortCircuitAssignRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let r: U8 = repeat\n"
+    "      let b = c and (k = 1; true)\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      k = 2\n"
+    "      2\n"
+    "    end\n"
+    "    r";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadValueBreakWhileConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    while c1 do\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadClauseDoesNotPolluteLivePathsCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      repeat None until true else\n"
+    "        let b = c and (k = 1; true)\n"
+    "        error\n"
+    "      end\n"
+    "      k = 2\n"
+    "      if c then error end\n"
+    "      0\n"
+    "    else\n"
+    "      k\n"
+    "    end\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    while c do\n"
+    "      repeat None until true else\n"
+    "        let b = c and (k = 1; true)\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      k = 2\n"
+    "      break U8(1)\n"
+    "    else\n"
+    "      k = 3\n"
+    "      2\n"
+    "    end\n"
+    "    k";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignTryMultiJumpMergeElseUndefRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 ? =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      k = 1\n"
+    "      return 0\n"
+    "    else\n"
+    "      let b = c and (k = 2; true)\n"
+    "      error\n"
+    "    then\n"
+    "      let y: U8 = 0\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignTryMultiJumpMergeReturnUndefRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 ? =>\n"
+    "    var k: U8\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      let b = c and (k = 1; true)\n"
+    "      return 0\n"
+    "    else\n"
+    "      k = 2\n"
+    "      error\n"
+    "    then\n"
+    "      let y: U8 = 0\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadJumpThroughTryThenAndWithCompiles)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f1(c: Bool) ? =>\n"
+    "    ifdef \"nonexistent_flag_7804\" then\n"
+    "      var k: U8\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        k = 1\n"
+    "        repeat None until true else error end\n"
+    "        ifdef \"nonexistent_flag_7804_a\" then\n"
+    "          compile_error \"dead1\"\n"
+    "        else\n"
+    "          compile_error \"dead2\"\n"
+    "        end\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        let x = k\n"
+    "      end\n"
+    "    end\n"
+    "  fun f2(c: Bool) ? =>\n"
+    "    ifdef \"nonexistent_flag_7804\" then\n"
+    "      var k: U8\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        k = 1\n"
+    "        repeat None until true else error end\n"
+    "        ifdef \"nonexistent_flag_7804_a\" then\n"
+    "          compile_error \"dead1\"\n"
+    "        else\n"
+    "          compile_error \"dead2\"\n"
+    "        end\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    end\n"
+    "  fun f3(c: Bool) =>\n"
+    "    ifdef \"nonexistent_flag_7804\" then\n"
+    "      var k: U8\n"
+    "      let b = c and true\n"
+    "      try\n"
+    "        k = 1\n"
+    "        repeat None until true else error end\n"
+    "        ifdef \"nonexistent_flag_7804_a\" then\n"
+    "          compile_error \"dead1\"\n"
+    "        else\n"
+    "          compile_error \"dead2\"\n"
+    "        end\n"
+    "      else\n"
+    "        return\n"
+    "      then\n"
+    "        let x = k\n"
+    "      end\n"
+    "    end\n"
+    "  fun f4(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      with d = D do\n"
+    "        k = 1\n"
+    "        repeat None until true else error end\n"
+    "        if c then return 0 else return 0 end\n"
+    "      end\n"
+    "    else\n"
+    "      k\n"
+    "    end\n"
+    "  fun f5(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        repeat None until true else break U8(0) end\n"
+    "        return 1\n"
+    "      else\n"
+    "        return 2\n"
+    "      then\n"
+    "        k = 1\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    k\n"
+    "  fun f6(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        repeat None until true else break end\n"
+    "        return 1\n"
+    "      else\n"
+    "        return 2\n"
+    "      then\n"
+    "        k = 1\n"
+    "      end\n"
+    "    until true\n"
+    "    else\n"
+    "      k\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadTryThenSingleDiagnosticRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) ? =>\n"
+    "    ifdef \"nonexistent_flag_7804\" then\n"
+    "      var k: U8\n"
+    "      try\n"
+    "        repeat None until true else error end\n"
+    "        ifdef \"nonexistent_flag_7804_a\" then\n"
+    "          compile_error \"dead1\"\n"
+    "        else\n"
+    "          compile_error \"dead2\"\n"
+    "        end\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        let b = c and (k = 1; true)\n"
+    "        let x = k\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadReturnThroughTryThenConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      repeat None until true else error end\n"
+    "      return 0\n"
+    "    else\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      return 1\n"
+    "    then\n"
+    "      let x: K tag = k\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondAndElseCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    while c do\n"
+    "      if c then\n"
+    "        repeat\n"
+    "          return 0\n"
+    "        until\n"
+    "          if c then break U8(1) end\n"
+    "          true\n"
+    "        end\n"
+    "      end\n"
+    "      k = 1\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 2\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    k\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      k = 1\n"
+    "      repeat None until true else break end\n"
+    "    until true\n"
+    "    else\n"
+    "      let x = k\n"
+    "      U8(1)\n"
+    "    end\n"
+    "    k\n"
+    "  fun f3(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    if c then\n"
+    "      repeat\n"
+    "        k = 1\n"
+    "        repeat None until true else break end\n"
+    "        return 0\n"
+    "      until true\n"
+    "      else\n"
+    "        let x = k\n"
+    "        return 1\n"
+    "      end\n"
+    "    end\n"
+    "    k = 2\n"
+    "    k\n"
+    "  fun f4(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      repeat None until true else continue end\n"
+    "      k = 1\n"
+    "      return 0\n"
+    "    until\n"
+    "      let x = k\n"
+    "      true\n"
+    "    else\n"
+    "      k = 2\n"
+    "      1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondSingleDiagnosticRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    repeat\n"
+    "      repeat None until true else continue end\n"
+    "      return 0\n"
+    "    until\n"
+    "      let b = c and (k = 1; true)\n"
+    "      let x = k\n"
+    "      true\n"
+    "    else\n"
+    "      k = 2\n"
+    "      2\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondBreakConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      repeat None until true else continue end\n"
+    "      return 0\n"
+    "    until\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      if c1 then break U8(1) end\n"
+    "      true\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadValueBreakRepeatConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatContinueConsumedInElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      repeat None until true else continue end\n"
+    "      return 0\n"
+    "    until\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      true\n"
+    "    else\n"
+    "      let x: K tag = k\n"
+    "      1\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "identifier 'k' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignNonJumpingTryDeadErrorStateCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      k = 1\n"
+    "      repeat None until true else error end\n"
+    "      0\n"
+    "    else\n"
+    "      let x = k\n"
+    "      1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignNestedDeadCleanupCacheLinearCompiles)
+{
+  std::string src =
+    "class C\n"
+    "  fun f(c: Bool) ? =>\n"
+    "    let t = c and true\n"
+    "    while c do\n";
+  const int depth = 24;
+
+  for(int i = 0; i < depth; i++)
+  {
+    src +=
+      "      try\n"
+      "        repeat None until true else\n"
+      "          if c then break None\n"
+      "          elseif c then break\n"
+      "          elseif c then continue\n"
+      "          else error end\n"
+      "        end\n"
+      "      else\n"
+      "        error\n"
+      "      then\n";
+  }
+
+  src += "        None\n";
+
+  for(int i = 0; i < depth; i++)
+    src += "      end\n";
+
+  src += "    end";
+
+  auto start = std::chrono::steady_clock::now();
+  TEST_COMPILE(src.c_str());
+  auto elapsed = std::chrono::steady_clock::now() - start;
+  auto seconds =
+    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+  ASSERT_LT(seconds, compile_duration_limit(15));
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReexecutedLoopCondDeclResetsSubfieldsCompiles)
+{
+  const char* src =
+    "class Inner\n"
+    "class Outer\n"
+    "  var f: Inner iso\n"
+    "  new create() => f = recover Inner end\n"
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    while\n"
+    "      var o: Outer = Outer.create()\n"
+    "      let x: Inner tag = o.f\n"
+    "      o.f = (\n"
+    "        consume o.f\n"
+    "        if c then continue end\n"
+    "        recover Inner end\n"
+    "      )\n"
+    "      c and true\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "  fun f2(c: Bool) =>\n"
+    "    while\n"
+    "      let o: Outer = Outer.create()\n"
+    "      let x: Inner tag = o.f\n"
+    "      o.f = (\n"
+    "        consume o.f\n"
+    "        if c then continue end\n"
+    "        recover Inner end\n"
+    "      )\n"
+    "      c and true\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "  fun f3(c: Bool) =>\n"
+    "    repeat\n"
+    "      None\n"
+    "    until\n"
+    "      match Outer.create()\n"
+    "      | let o: Outer =>\n"
+    "        let x: Inner tag = o.f\n"
+    "        o.f = (\n"
+    "          consume o.f\n"
+    "          if c then continue end\n"
+    "          recover Inner end\n"
+    "        )\n"
+    "      end\n"
+    "      c and true\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignConstructorDeadReturnThroughTryThenCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      repeat None until true else\n"
+    "        let b = c and (x = 1; true)\n"
+    "        return\n"
+    "      end\n"
+    "      x = 2\n"
+    "      return\n"
+    "    else\n"
+    "      x = 3\n"
+    "    then\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignUnreachedRepeatCondJumpsIgnoredCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      repeat None until true else\n"
+    "        k = 1\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      return 0\n"
+    "    until\n"
+    "      if c then break U8(1) end\n"
+    "      true\n"
+    "    else\n"
+    "      U8(0)\n"
+    "    end\n"
+    "    k\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      repeat None until true else\n"
+    "        k = 1\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      return 0\n"
+    "    until\n"
+    "      if c then break end\n"
+    "      true\n"
+    "    else\n"
+    "      U8(0)\n"
+    "    end\n"
+    "    k\n"
+    "  fun f3(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    repeat\n"
+    "      repeat None until true else\n"
+    "        k = 1\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      return 0\n"
+    "    until\n"
+    "      if c then continue end\n"
+    "      true\n"
+    "    else\n"
+    "      U8(0)\n"
+    "    end\n"
+    "    k";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignPromotedDeadRepeatElseWithDeadValueBreakRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    repeat\n"
+    "      let b = c and (k = 1; true)\n"
+    "      repeat None until true else\n"
+    "        if c then break U8(0) else break end\n"
+    "      end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      k = 2\n"
+    "      U8(2)\n"
+    "    end\n"
+    "    k";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignPromotedDeadRepeatElseValueBreakConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      repeat None until true else\n"
+    "        if c1 then break U8(0) else break end\n"
+    "      end\n"
+    "      return 1\n"
+    "    until true\n"
+    "    else\n"
+    "      k = K\n"
+    "      U8(2)\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignNoThenTryAndWithInRepeatBodyCompiles)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f1(a: Bool, b: Bool, c: Bool, x: U8) =>\n"
+    "    let dummy = a and b\n"
+    "    repeat\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        let z: U8 = consume x\n"
+    "        return\n"
+    "      else\n"
+    "        return\n"
+    "      end\n"
+    "    until\n"
+    "      let u: U8 = x\n"
+    "      true\n"
+    "    end\n"
+    "  fun f2(a: Bool, b: Bool, c: Bool, x: U8) =>\n"
+    "    let dummy = a and b\n"
+    "    repeat\n"
+    "      with d = D do\n"
+    "        if c then\n"
+    "          let z: U8 = consume x\n"
+    "          return\n"
+    "        else\n"
+    "          return\n"
+    "        end\n"
+    "      end\n"
+    "    until\n"
+    "      let u: U8 = x\n"
+    "      true\n"
+    "    end\n"
+    "  fun f3(a: Bool, b: Bool, c: Bool, x: U8) ? =>\n"
+    "    let dummy = a and b\n"
+    "    repeat\n"
+    "      with d = D do\n"
+    "        if c then\n"
+    "          let z: U8 = consume x\n"
+    "          error\n"
+    "        else\n"
+    "          error\n"
+    "        end\n"
+    "      end\n"
+    "    until\n"
+    "      let u: U8 = x\n"
+    "      true\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondJumpVsBodyConsumeCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(c1: Bool, c2: Bool, c3: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while\n"
+    "      if c1 then break U8(0)\n"
+    "      elseif c2 then break\n"
+    "      elseif c3 then continue end\n"
+    "      k = K\n"
+    "      c1 and true\n"
+    "    do\n"
+    "      let x: K tag = k\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end\n"
+    "  fun f2(c1: Bool, c2: Bool, c3: Bool): U8 =>\n"
+    "    while\n"
+    "      var k: U8 = 1\n"
+    "      if c1 then\n"
+    "        let z: U8 = consume k\n"
+    "        break U8(0)\n"
+    "      elseif c2 then\n"
+    "        let z: U8 = consume k\n"
+    "        break\n"
+    "      elseif c3 then\n"
+    "        let z: U8 = consume k\n"
+    "        continue\n"
+    "      end\n"
+    "      c1 and true\n"
+    "    do\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileBodyConsumesCondVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    while\n"
+    "      var k: U8 = 1\n"
+    "      d\n"
+    "    do\n"
+    "      let z: U8 = consume k\n"
+    "      let b = c and ((k = 2); true)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileCondContinueConsumesOuterVarRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool, c3: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      k = K\n"
+    "      if c3 then\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      c1\n"
+    "    do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignExplicitNoneCreateAndQualifiedNoneThenCompiles)
+{
+  const char* src =
+    "use b = \"builtin\"\n"
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let t = c and true\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      k = 1\n"
+    "      return 0\n"
+    "    else\n"
+    "      k = 2\n"
+    "      return 1\n"
+    "    then\n"
+    "      None.create()\n"
+    "    end\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let t = c and true\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      k = 1\n"
+    "      return 0\n"
+    "    else\n"
+    "      k = 2\n"
+    "      return 1\n"
+    "    then\n"
+    "      b.None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignIncompleteThisInIfdefCompilesAndRejects)
+{
+  const char* ok_src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    let _ = b and (x = 1; true)\n"
+    "    let t: C tag = ifdef debug then this else this end\n"
+    "    x = 2";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    let _ = b and (x = 1; true)\n"
+    "    let r: C ref = ifdef debug then this else this end\n"
+    "    x = 2";
+
+  TEST_ERRORS_2(bad_src,
+    "can't use 'this' before all fields are defined",
+    "can't use 'this' before all fields are defined");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatContinueConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      return 0\n"
+    "    until true\n"
+    "    else\n"
+    "      k = K\n"
+    "      U8(1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatBreakNoValueConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        break\n"
+    "      end\n"
+    "      return 0\n"
+    "    until true\n"
+    "    else\n"
+    "      k = K\n"
+    "      U8(1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatCondContinueConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      if c1 then continue end\n"
+    "      return\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        Sink(consume k)\n"
+    "        let b = c2 or (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      true\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatCondContinuePreLoopConsumedReassignedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "      if c1 then continue end\n"
+    "      return\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        Sink(consume k)\n"
+    "        let b = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      Sink(consume k)\n"
+    "      k = K\n"
+    "      true\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileBodyContinueConsumesCondVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    while var k: U8 = 1; d do\n"
+    "      if c then\n"
+    "        let z: U8 = consume k\n"
+    "        let b = d and ((k = 2); true)\n"
+    "        continue\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileBodyBreakConsumesCondVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    while var k: U8 = 1; d do\n"
+    "      if c then\n"
+    "        let z: U8 = consume k\n"
+    "        let b = d and ((k = 2); true)\n"
+    "        break\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileBodyBreakValConsumesCondVarRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool): U8 =>\n"
+    "    while var k: U8 = 1; d do\n"
+    "      if c then\n"
+    "        let z: U8 = consume k\n"
+    "        let b = d and ((k = 2); true)\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadWhileContinueConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    while c1 do\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      return 0\n"
+    "    else\n"
+    "      k = K\n"
+    "      U8(1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadWhileBreakNoValueConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    while c1 do\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        break\n"
+    "      end\n"
+    "      return 0\n"
+    "    else\n"
+    "      k = K\n"
+    "      U8(1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadWhileBodyJumpConsumesCondVarRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    while var k: K iso = K; c1 do\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadWhileBodyJumpConsumesRestoredOuterRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while k = K; c1 do\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondNormalExitConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      return 0\n"
+    "    until\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      return 0\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        break U8(1)\n"
+    "      end\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedContinueConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      return 0\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakNoValRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      return 0\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        break\n"
+    "      end\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadWhileCondJumpsCompilesAndRejects)
+{
+  const char* ok_src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(c1: Bool, c2: Bool): U8 =>\n"
+    "    while\n"
+    "      var k: K iso = K\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      c1\n"
+    "    do\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let t = c and true\n"
+    "    while\n"
+    "      repeat None until true else k = 1; break U8(0) end\n"
+    "      c\n"
+    "    do\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    k";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      c1\n"
+    "    do\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end";
+
+  TEST_ERRORS_1(bad_src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWhileBodyLiveConsumesRestoredOuterRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while k = K; c1 do\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatDirectBreakSingleDiagnosticRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      break U8(0)\n"
+    "    until true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatBodyFallthroughCondContinueConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        Sink(consume k)\n"
+    "        let b = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      true\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatCondBreakAndNormalConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        Sink(consume k)\n"
+    "        let b = c2 and (k = K; true)\n"
+    "        break\n"
+    "      end\n"
+    "      true\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatContinueCondNormalConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "      continue\n"
+    "    until\n"
+    "      Sink(consume k)\n"
+    "      let b = c2 and (k = K; true)\n"
+    "      true\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWithTopLevelConsumeInRepeatBodyRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      with d = D do\n"
+    "        Sink(consume k)\n"
+    "        let b = c and (k = K; true)\n"
+    "        return\n"
+    "      end\n"
+    "    until\n"
+    "      let x: K tag = k\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatCondOnlyContinueReachesLiveElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    var first: Bool = true\n"
+    "    repeat\n"
+    "      None\n"
+    "    until\n"
+    "      if first then\n"
+    "        first = false\n"
+    "        continue\n"
+    "      end\n"
+    "      true\n"
+    "    else\n"
+    "      let _ = c1 and (Sink(consume k); true)\n"
+    "      let _ = c2 and (k = K; true)\n"
+    "    end\n"
+    "    let x: K tag = k";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatBodyAndCondContinueMergesElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool, c3: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    var first: Bool = true\n"
+    "    repeat\n"
+    "      if c1 then\n"
+    "        k = 1\n"
+    "        continue\n"
+    "      end\n"
+    "      let _ = c2 and (k = 2; true)\n"
+    "    until\n"
+    "      if first then\n"
+    "        first = false\n"
+    "        continue\n"
+    "      end\n"
+    "      true\n"
+    "    else\n"
+    "      let _ = c3 and (k = 4; true)\n"
+    "      return k\n"
+    "    end\n"
+    "    k = 5\n"
+    "    k";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatReachedCondDeadJumpConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "    until\n"
+    "      repeat None until true else\n"
+    "        let b1 = c1 and (Sink(consume k); true)\n"
+    "        let b2 = c2 and (k = K; true)\n"
+    "        continue\n"
+    "      end\n"
+    "      true\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatBodyConsumeRestoredInCondRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "    until\n"
+    "      k = K\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWithPreJumpDefinitionCompilesAndRejects)
+{
+  const char* ok_src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(b: Bool): U32 ? =>\n"
+    "    var x: U32\n"
+    "    let _ = b and true\n"
+    "    with d = D do\n"
+    "      x = 1\n"
+    "      error\n"
+    "    end\n"
+    "  fun f2(b: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    let _ = b and true\n"
+    "    with d = D do\n"
+    "      x = 1\n"
+    "      if b then return x else return x end\n"
+    "    end\n"
+    "  fun f3(b: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    let _ = b and true\n"
+    "    repeat\n"
+    "      with d = D do\n"
+    "        k = K\n"
+    "        if b then return else return end\n"
+    "      end\n"
+    "    until\n"
+    "      let x: K tag = k\n"
+    "      true\n"
+    "    end";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(b: Bool): U32 ? =>\n"
+    "    var x: U32\n"
+    "    with d = D do\n"
+    "      let _ = b and (x = 1; true)\n"
+    "      error\n"
+    "    end";
+
+  TEST_ERRORS_1(bad_src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatBodyPreRestoreJumpIsolatedFromCondCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(c1: Bool, c2: Bool): (U8 | None) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    let _ = c1 and true\n"
+    "    let r: (U8 | None) =\n"
+    "      repeat\n"
+    "        if c1 then break U8(0) end\n"
+    "        if c2 then break end\n"
+    "        k = K\n"
+    "        None\n"
+    "      until\n"
+    "        true\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    k = K\n"
+    "    r\n"
+    "  fun f2(c1: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    let _ = c1 and true\n"
+    "    repeat\n"
+    "      if c1 then continue end\n"
+    "      k = K\n"
+    "      None\n"
+    "    until\n"
+    "      true\n"
+    "    end\n"
+    "    k = K\n"
+    "  fun f3(c1: Bool): (U8 | None) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    let _ = c1 and true\n"
+    "    let r: (U8 | None) =\n"
+    "      repeat\n"
+    "        repeat None until true else break U8(0) end\n"
+    "        k = K\n"
+    "        None\n"
+    "      until\n"
+    "        true\n"
+    "      end\n"
+    "    k = K\n"
+    "    r\n"
+    "  fun f4(c1: Bool): (U8 | None) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    let _ = c1 and true\n"
+    "    let r: (U8 | None) =\n"
+    "      repeat\n"
+    "        repeat None until true else\n"
+    "          if c1 then continue else break U8(0) end\n"
+    "        end\n"
+    "        k = K\n"
+    "        return None\n"
+    "      until\n"
+    "        true\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    k = K\n"
+    "    r";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatCondBreakValueConsumesBodyRestoredRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): (U8 | None) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "      None\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        Sink(consume k)\n"
+    "        let b = c2 and (k = K; true)\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWithCompileErrorPreJumpDefinitionCompiles)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(b: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    let _ = b and true\n"
+    "    with d = D do\n"
+    "      x = 1\n"
+    "      ifdef \"never_a\" then\n"
+    "        compile_error \"a\"\n"
+    "      else\n"
+    "        compile_error \"b\"\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignWithCompileErrorTopLevelConsumeInRepeatRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      with d = D do\n"
+    "        Sink(consume k)\n"
+    "        let b = c and (k = K; true)\n"
+    "        ifdef \"never_a\" then\n"
+    "          compile_error \"a\"\n"
+    "        else\n"
+    "          compile_error \"b\"\n"
+    "        end\n"
+    "      end\n"
+    "    until\n"
+    "      let x: K tag = k\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondNormalConsumesBodyRestoredRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "      return\n"
+    "    until\n"
+    "      Sink(consume k)\n"
+    "      let b = c and (k = K; true)\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondAbsorbedBreakConsumesRestoredRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): (U8 | None) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "      return None\n"
+    "    until\n"
+    "      if c1 then\n"
+    "        Sink(consume k)\n"
+    "        let b = c2 and (k = K; true)\n"
+    "        break U8(0)\n"
+    "      end\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatReachedCondJumpConsumesRestoredRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): (U8 | None) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    let r: (U8 | None) =\n"
+    "      repeat\n"
+    "        k = K\n"
+    "        repeat None until true else continue end\n"
+    "        return None\n"
+    "      until\n"
+    "        if c1 then\n"
+    "          Sink(consume k)\n"
+    "          let b = c2 and (k = K; true)\n"
+    "          break U8(0)\n"
+    "        end\n"
+    "        true\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    k = K\n"
+    "    r";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakPreLoopRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool): U8 =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      let b1 = c1 and (Sink(consume k); true)\n"
+    "      let b2 = c2 and (k = K; true)\n"
+    "      return 0\n"
+    "    until\n"
+    "      if c1 then break U8(1) end\n"
+    "      k = K\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatReachedCondNormalConsumesRestoredRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool): None =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      k = K\n"
+    "      repeat None until true else continue end\n"
+    "      return None\n"
+    "    until\n"
+    "      Sink(consume k)\n"
+    "      let b = c and (k = K; true)\n"
+    "      true\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    k = K\n"
+    "    None";
+
+  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
