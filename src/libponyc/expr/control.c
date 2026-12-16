@@ -909,7 +909,21 @@ bool expr_while(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-bool repeat_else_reached(ast_t* ast)
+bool repeat_cond_reached(ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_REPEAT);
+  ast_t* body = ast_child(ast);
+  return !ast_checkflag(body, AST_FLAG_JUMPS_AWAY) ||
+    ast_checkflag(body, AST_FLAG_MAY_CONTINUE);
+}
+
+bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part)
+{
+  return (ast_id(loop) == TK_REPEAT) &&
+    (loop_part == frame_loop_cond(loop)) && !repeat_cond_reached(loop);
+}
+
+bool repeat_has_else(ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_REPEAT);
   return !ast_checkflag(ast_childidx(ast, 2), AST_FLAG_UNREACHED_ELSE);
@@ -934,17 +948,10 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // The refer pass flags the loop AST_FLAG_JUMPS_AWAY (refer_repeat in
-  // refer.c) when it determines the loop produces no value. The else clause
-  // may still be reached and evaluated -- a continue in the body routes to it
-  // (see gen_repeat) -- but its value is then discarded, since the loop yields
-  // nothing. A concrete-typed else is harmless: the branch logic below records
-  // its type and codegen ignores it (gen_repeat returns GEN_NOVALUE for a
-  // jumps-away loop). But a bare literal there has nothing to unify against and
-  // so can never be given a type; left in place it reaches and crashes the
-  // reach pass. Report the same uninferable-literal error a bare literal with
-  // no valid type gets elsewhere -- including the equivalent `while` form --
-  // rather than letting it reach that pass.
+  // The refer pass flags the loop AST_FLAG_JUMPS_AWAY when no reachable exit
+  // produces a value. An explicit else clause still has its type checked; a
+  // bare literal there has nothing to unify against, so report an error before
+  // the reach pass processes an uncoerced TK_LITERAL.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY)
     && is_type_literal(ast_type(else_clause)))
   {
@@ -968,8 +975,7 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
       ast_free_unattached(prev_type);
   }
 
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) &&
-    repeat_else_reached(ast))
+  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) && repeat_has_else(ast))
   {
     if(is_typecheck_error(ast_type(else_clause)))
     {
@@ -977,11 +983,14 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
       return false;
     }
 
-    ast_t* prev_type = type;
-    type = control_type_add_branch(opt, type, else_clause);
+    if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+    {
+      ast_t* prev_type = type;
+      type = control_type_add_branch(opt, type, else_clause);
 
-    if(type != prev_type)
-      ast_free_unattached(prev_type);
+      if(type != prev_type)
+        ast_free_unattached(prev_type);
+    }
   }
 
   // See the matching comment in expr_while.
@@ -1155,6 +1164,19 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
       return false;
 
     ast_t* loop = opt->check.frame->loop;
+
+    if(repeat_in_unreached_cond(loop, frame_loop_part(&opt->check)))
+    {
+      if(is_type_literal(ast_type(body)))
+      {
+        ast_error(opt->check.errors, body,
+          "could not infer literal type, no valid types found");
+        return false;
+      }
+
+      return true;
+    }
+
     ast_t* loop_type = ast_type(loop);
 
     // If there is no body the break will jump to the else branch, whose type

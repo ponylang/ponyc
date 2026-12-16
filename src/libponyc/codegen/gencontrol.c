@@ -281,15 +281,18 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
   LLVMValueRef l_value = gen_expr(c, body);
   c->frame->gc_loop_poll = false;
 
-  if(needed && (ast_type(body) != NULL))
+  if(l_value == NULL)
+    return NULL;
+
+  if(needed && (l_value != GEN_NOVALUE) && (ast_type(body) != NULL))
   {
     ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
     l_value = gen_assign_cast(c, phi_type->use_type, l_value, body_type);
     ast_free_unattached(body_type);
-  }
 
-  if(l_value == NULL)
-    return NULL;
+    if(l_value == NULL)
+      return NULL;
+  }
 
   LLVMBasicBlockRef body_from = NULL;
 
@@ -408,15 +411,18 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
   LLVMValueRef value = gen_expr(c, body);
   c->frame->gc_loop_poll = false;
 
-  if(needed && (ast_type(body) != NULL))
+  if(value == NULL)
+    return NULL;
+
+  if(needed && (value != GEN_NOVALUE) && (ast_type(body) != NULL))
   {
     ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
     value = gen_assign_cast(c, phi_type->use_type, value, body_type);
     ast_free_unattached(body_type);
-  }
 
-  if(value == NULL)
-    return NULL;
+    if(value == NULL)
+      return NULL;
+  }
 
   LLVMBasicBlockRef body_from = NULL;
 
@@ -439,15 +445,27 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
   }
 
   // cond block
-  // This is only evaluated from a continue, jumping either back to the body
-  // or to the else block.
+  // Evaluated only from a continue, jumping either back to the body or to the
+  // else block. When no reachable continue targets this loop, leave the block
+  // unreachable so codegen does not cast dead condition breaks against
+  // phi_type.
   LLVMMoveBasicBlockAfter(cond_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, cond_block);
-  LLVMValueRef i_value = gen_expr(c, cond);
 
-  LLVMValueRef br = LLVMBuildCondBr(c->builder, i_value, else_block, body_block);
+  if(ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
+    ast_checkflag(cond, AST_FLAG_MAY_CONTINUE))
+  {
+    LLVMValueRef i_value = gen_expr(c, cond);
 
-  handle_branch_prediction_default(c->context, br, cond, c);
+    if(i_value == NULL)
+      return NULL;
+
+    LLVMValueRef br = LLVMBuildCondBr(c->builder, i_value, else_block,
+      body_block);
+    handle_branch_prediction_default(c->context, br, cond, c);
+  } else {
+    LLVMBuildUnreachable(c->builder);
+  }
 
   // Don't need loop status for the else block.
   codegen_poploop(c);
@@ -469,10 +487,9 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
 
     bool has_phi = needed && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY);
 
-    if(has_phi && !repeat_else_reached(ast))
+    if(has_phi && !repeat_has_else(ast))
     {
-      // No continue, and no break without a value, targets this loop, so
-      // nothing reaches this block.
+      // Nothing reaches this omitted else block, and None is not in phi_type.
       LLVMBuildUnreachable(c->builder);
       else_value = GEN_NOVALUE;
     } else {
@@ -500,12 +517,8 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
 
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
   {
-    // The loop produces no value and control never resumes past it (refer flags
-    // this only when no exit yields a value: the body always jumps away, no
-    // break carries a value, and no continue reaches a value-producing else).
-    // The post block is therefore dead -- but a dead else clause may still
-    // branch into it -- so it needs a terminator. Mark it unreachable rather
-    // than leaving it dangling, which would produce invalid IR.
+    // No statically reachable exit produces a value, so the post block needs an
+    // explicit terminator even if an unreachable else clause branches into it.
     LLVMBuildUnreachable(c->builder);
     return GEN_NOVALUE;
   }

@@ -13131,3 +13131,254 @@ TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsUnionMemberOnNonPrimitive)
     "the runtime_override_defaults method of the Main actor can only call "
     "functions on primitives");
 }
+
+TEST_F(VerifyTest, RepeatLetFieldInitInElseAfterTrailingValuelessBreak)
+{
+  const char* src =
+    "class C\n"
+    "  let _s: String\n"
+    "  new create() =>\n"
+    "    repeat\n"
+    "      break\n"
+    "    until true else\n"
+    "      _s = \"ok\"\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RepeatFieldInitInMultipleValuelessAndValueBreaks)
+{
+  const char* src =
+    "class C\n"
+    "  var _s: String\n"
+    "  var _t: String\n"
+    "  new create(c: Bool) =>\n"
+    "    repeat\n"
+    "      if c then\n"
+    "        _s = \"a\"\n"
+    "        break\n"
+    "      else\n"
+    "        _s = \"b\"\n"
+    "        break\n"
+    "      end\n"
+    "    until true else\n"
+    "      let r: String = _s\n"
+    "      None\n"
+    "    end\n"
+    "    let x = repeat\n"
+    "      if c then\n"
+    "        _t = \"x\"\n"
+    "        break USize(0)\n"
+    "      else\n"
+    "        _t = \"y\"\n"
+    "        break USize(1)\n"
+    "      end\n"
+    "    until true end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RepeatJumpsAwayWithExplicitElseHasNullType)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      return USize(1)\n"
+    "    until (if c then break else true end) else\n"
+    "      \"dead\"\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  ast_t* fun = lookup_member("C", "f");
+  ASSERT_NE(fun, nullptr);
+  ast_t* body = ast_childidx(fun, 7);
+  ASSERT_NE(body, nullptr);
+  ast_t* repeat_ast = ast_child(body);
+  ASSERT_NE(repeat_ast, nullptr);
+  ASSERT_EQ(ast_id(repeat_ast), TK_REPEAT);
+  ASSERT_TRUE(ast_checkflag(repeat_ast, AST_FLAG_JUMPS_AWAY));
+  ASSERT_EQ(ast_type(repeat_ast), nullptr);
+}
+
+TEST_F(VerifyTest, RepeatUnreachableCondValuelessBreakJumpsAway)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      return\n"
+    "    until (if c then break else true end) else\n"
+    "      None\n"
+    "    end\n"
+    "    c";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(VerifyTest, RepeatUnreachableCondValueBreakJumpsAway)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      return\n"
+    "    until (if c then break USize(0) else true end) else\n"
+    "      None\n"
+    "    end\n"
+    "    c";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(VerifyTest, RepeatUnreachableCondContinueJumpsAway)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      return\n"
+    "    until (if c then continue else true end) else\n"
+    "      None\n"
+    "    end\n"
+    "    c";
+
+  TEST_ERRORS_1(src, "unreachable code");
+}
+
+TEST_F(VerifyTest, RepeatUnreachableCondBareLiteralBreakInIfBranch)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    if c then\n"
+    "      repeat\n"
+    "        return \"a\"\n"
+    "      until (if c then break 0 else true end) end\n"
+    "    else\n"
+    "      \"b\"\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+TEST_F(VerifyTest, RepeatUnreachableCondBareLiteralBreakStandalone)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then break USize(0) else return USize(1) end\n"
+    "    until (if c then break 0 else true end) end";
+
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
+}
+
+TEST_F(VerifyTest, RepeatUnreachableCondJumpsDoNotPolluteLoopType)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then break USize(0) else return USize(1) end\n"
+    "    until (if c then break \"str\" else true end) end\n"
+    "  fun g(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then break USize(0) else return USize(1) end\n"
+    "    until (if c then break else true end) end\n"
+    "  fun h(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then break USize(0) else return USize(1) end\n"
+    "    until (if c then continue else true end) end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RepeatBodyContinueReachesCondLiteralBreak)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      return USize(0)\n"
+    "    until (if c then break 0 else true end) else\n"
+    "      USize(1)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RepeatBodyContinueReachesCondMismatchedBreakType)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      return USize(0)\n"
+    "    until (if c then break \"str\" else true end) else\n"
+    "      USize(1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(VerifyTest, RepeatEmbedInitSkipsUnreachableCondAndOmittedElse)
+{
+  const char* src =
+    "class Inner\n"
+    "  new create() => None\n"
+    "class Outer\n"
+    "  embed _a: Inner\n"
+    "  embed _b: Inner\n"
+    "  embed _c: Inner\n"
+    "  new create(c: Bool, existing: Inner) =>\n"
+    "    (_a, _b) = repeat\n"
+    "      break (Inner, Inner)\n"
+    "    until (if c then break (existing, existing) else true end) end\n"
+    "    _c = repeat\n"
+    "      break Inner\n"
+    "    until (if c then break existing else true end) else\n"
+    "      Inner\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RepeatEmbedInitRejectsNonConstructorInReachableCond)
+{
+  const char* src =
+    "class Inner\n"
+    "  new create() => None\n"
+    "class Outer\n"
+    "  embed _a: Inner\n"
+    "  new create(c: Bool, existing: Inner) =>\n"
+    "    _a = repeat\n"
+    "      if c then continue end\n"
+    "      break Inner\n"
+    "    until (if c then break existing else true end) else\n"
+    "      Inner\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "an embedded field must be assigned using a constructor");
+}
+
+TEST_F(VerifyTest, RepeatEmbedInitRejectsNonConstructorInUnreachableExplicitElse)
+{
+  const char* src =
+    "class Inner\n"
+    "  new create() => None\n"
+    "class Outer\n"
+    "  embed _a: Inner\n"
+    "  new create(existing: Inner) =>\n"
+    "    _a = repeat\n"
+    "      break Inner\n"
+    "    until true else\n"
+    "      existing\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "an embedded field must be assigned using a constructor");
+}
