@@ -2,26 +2,31 @@
 # target without a vendor, such as x86_64-linux-gnu.
 #
 # The test takes the triple the Pony runtime was built for, removes the
-# vendor, and compiles and links a program for that triple. The runtime next
-# to ponyc matches the target, so the build needs no other runtime and no
-# cross linker.
+# vendor if it has one, and compiles and links a program for that triple. The
+# runtime next to ponyc matches the target, so the build needs no other
+# runtime and no cross linker.
 #
 # Args (passed with -D): PONYC (the ponyc driver), WORKDIR (a scratch dir the
 # fixture is generated under), RUNTIME_TRIPLE (the triple the Pony runtime was
-# built for, with a vendor: arch-vendor-os-environment).
+# built for: arch-vendor-linux-environment, or arch-linux-environment, which
+# some compilers report).
 
 string(REPLACE "-" ";" _parts "${RUNTIME_TRIPLE}")
 list(LENGTH _parts _count)
+list(FIND _parts "linux" _linux_at)
 
-if(NOT _count EQUAL 4)
+if((_count EQUAL 4) AND (_linux_at EQUAL 2))
+    list(GET _parts 0 _arch)
+    list(GET _parts 3 _environment)
+    set(_short "${_arch}-linux-${_environment}")
+elseif((_count EQUAL 3) AND (_linux_at EQUAL 1))
+    # No vendor to remove.
+    set(_short "${RUNTIME_TRIPLE}")
+else()
     message(FATAL_ERROR
-        "expected RUNTIME_TRIPLE as arch-vendor-os-environment, got '${RUNTIME_TRIPLE}'")
+        "expected RUNTIME_TRIPLE as arch-vendor-linux-environment or "
+        "arch-linux-environment, got '${RUNTIME_TRIPLE}'")
 endif()
-
-list(GET _parts 0 _arch)
-list(GET _parts 2 _os)
-list(GET _parts 3 _environment)
-set(_short "${_arch}-${_os}-${_environment}")
 
 set(_fixture "${WORKDIR}/short-triple-links")
 file(REMOVE_RECURSE "${_fixture}")

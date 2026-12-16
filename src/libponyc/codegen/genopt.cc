@@ -1,4 +1,5 @@
 #include "genopt.h"
+#include "genexe.h"
 #include "pony_section_names.h"
 #include "../../common/lto_metadata.h"
 
@@ -1054,25 +1055,45 @@ bool target_is_littleendian(char* t)
   return triple.isLittleEndian();
 }
 
-bool is_cross_compiling(pass_opt_t* opt)
+bool is_cross_target(const char* target_triple, const char* host_triple)
 {
-  char* default_triple_str = LLVMGetDefaultTargetTriple();
-  Triple target(opt->triple);
-  Triple host(default_triple_str);
-  LLVMDisposeMessage(default_triple_str);
+  Triple target(Triple::normalize(target_triple));
+  Triple host(Triple::normalize(host_triple));
 
   if(target.getArch() != host.getArch())
     return true;
 
-  // Darwin and MacOSX are different Triple::OSType enum values but the same
-  // platform. The target triple uses "macosx" (after ponyc normalization)
-  // while LLVMGetDefaultTargetTriple returns "darwin"; comparing OS enums
-  // directly misidentifies every native macOS build as cross-compilation.
+  // A triple names macOS as "darwin" or "macosx". They are different
+  // Triple::OSType values but one platform.
   if(target.isMacOSX() && host.isMacOSX())
     return false;
 
   return target.getOS() != host.getOS()
     || target.getEnvironment() != host.getEnvironment();
+}
+
+bool is_cross_build(const char* target_triple, bool user_triple,
+  const char* own_runtime_triple, const char* default_triple)
+{
+  // A default target is on the platform of LLVM's default triple, so compare
+  // it with that. LLVM's default names glibc on most musl hosts, so compare a
+  // --triple target with the recorded runtime triple, which has to name the
+  // runtime's C library. cmake/RuntimeTriple.cmake adds it to a triple the
+  // compiler reports without one.
+  bool own_is_host = user_triple && (own_runtime_triple != NULL) &&
+    (own_runtime_triple[0] != '\0');
+
+  return is_cross_target(target_triple,
+    own_is_host ? own_runtime_triple : default_triple);
+}
+
+bool is_cross_compiling(pass_opt_t* opt)
+{
+  char* default_triple = LLVMGetDefaultTargetTriple();
+  bool cross = is_cross_build(opt->triple, opt->user_triple,
+    ponyc_own_runtime_triple(), default_triple);
+  LLVMDisposeMessage(default_triple);
+  return cross;
 }
 
 // The architecture component of a Debian multiarch tuple. LLVM reports 32-bit

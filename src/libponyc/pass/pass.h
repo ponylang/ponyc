@@ -325,6 +325,8 @@ typedef struct pass_opt_t
   // programmatically) rather than defaulted from the host. An explicit triple
   // is authoritative for libc detection and must never be overridden by a
   // host probe. See target_libc_is_musl (genexe).
+  // is_cross_build (genopt) compares an explicit triple with the triple
+  // recorded for ponyc's own runtime, and a default one with LLVM's default.
   bool user_triple;
 
   strlist_t* module_search_paths;
