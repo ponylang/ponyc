@@ -3721,11 +3721,11 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
 
   refer_consolidate_branches(opt, ast, branch_count);
 
-  // The body's end goes back to the condition, and the condition and a break
-  // without a value go to the else clause. When the else clause jumps away,
-  // every path past the loop is a break with a value.
-  value_break_statuses(opt, ast, cond, body,
-    ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY));
+  // When the body reaches its end, the loop evaluates the condition and exits
+  // directly past the loop on false without running the else clause. Only when
+  // both the body and the else clause jump away is every path past the loop a
+  // break with a value.
+  value_break_statuses(opt, ast, cond, body, branch_count == 0);
 
   // A break without a value in the condition leaves the loop through the else
   // clause, which started from the break's statuses. Merging the else
