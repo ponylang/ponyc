@@ -330,6 +330,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Restrict capabilities of destructive reads of `ref` and `trn` fields through `iso` and `trn` receivers ([PR #7805](https://github.com/ponylang/ponyc/pull/7805))
 - Check tuple and parenthesized field assignments against declared field types ([PR #7815](https://github.com/ponylang/ponyc/pull/7815))
 - Fix `is` and `isnt` on bare lambda values ([PR #7819](https://github.com/ponylang/ponyc/pull/7819))
+- Fix compiler crash when a generic iftype branch jumps away ([PR #7838](https://github.com/ponylang/ponyc/pull/7838))
 
 ### Added
 
