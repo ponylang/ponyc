@@ -1,0 +1,41 @@
+-- sequential --
+make 1
+make 2
+make 3
+body 123
+dispose 3
+dispose 2
+dispose 1
+result body 123
+-- nested tuple --
+make 1
+make 2
+make 3
+make 4
+make 5
+body 12345
+dispose 5
+dispose 4
+dispose 3
+dispose 2
+dispose 1
+-- error in init --
+make 1
+fail
+caught
+-- break in init --
+make 1
+after break
+-- continue in init --
+make 1
+make 1
+make 2
+make 3
+body
+dispose 3
+dispose 2
+dispose 1
+after continue
+-- return in init --
+make 1
+after return

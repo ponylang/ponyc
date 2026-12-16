@@ -418,3 +418,322 @@ TEST_F(WithTest, TwoElementTupleWithCompiles)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(WithTest, MultipleDontcareBindingsAreAllRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with _ = D, _ = D do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "_ isn't allowed for a variable in a with block",
+    "_ isn't allowed for a variable in a with block");
+}
+
+TEST_F(WithTest, AnnotatedDontcareBindingIsRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with \\a\\ _ = D do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "_ isn't allowed for a variable in a with block");
+}
+
+TEST_F(WithTest, AnnotatedValidThenDontcareBindingIsRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with \\a\\ a = D, _ = D do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "_ isn't allowed for a variable in a with block");
+}
+
+TEST_F(WithTest, AnnotatedDontcareThenValidBindingIsRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with \\a\\ _ = D, a = D do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "_ isn't allowed for a variable in a with block");
+}
+
+TEST_F(WithTest, MultiBindingAnnotationAttachesToDisposingBlock)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with \\a\\ a = D, b = D do\n"
+    "      None\n"
+    "    end";
+
+  DO(test_compile(src, "scope"));
+
+  ast_t* main_type = lookup_type("Main");
+  ast_t* create_fn = lookup_in(main_type, "create");
+  ast_t* replace = ast_child(ast_childidx(create_fn, 7));
+
+  ASSERT_EQ(TK_SEQ, ast_id(replace));
+  ASSERT_FALSE(ast_has_annotation(replace, "a", opt.strtab));
+  ASSERT_EQ(TK_ASSIGN, ast_id(ast_childidx(replace, 0)));
+  ASSERT_FALSE(ast_has_annotation(ast_childidx(replace, 0), "a", opt.strtab));
+  ASSERT_EQ(TK_ASSIGN, ast_id(ast_childidx(replace, 1)));
+  ASSERT_FALSE(ast_has_annotation(ast_childidx(replace, 1), "a", opt.strtab));
+  ASSERT_EQ(TK_DISPOSING_BLOCK, ast_id(ast_childidx(replace, 2)));
+  ASSERT_TRUE(ast_has_annotation(ast_childidx(replace, 2), "a", opt.strtab));
+}
+
+TEST_F(WithTest, InitialiserConsumeReachesLaterInitialiser)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun take(s: String iso): D => D\n"
+    "  fun peek(s: String tag): D => D\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    with a = P.take(consume x), b = P.peek(x) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(WithTest, InitialiserReadBeforeLaterInitialiserConsumeCompiles)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun take(s: String iso): D => D\n"
+    "  fun peek(s: String tag): D => D\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    with a = P.peek(x), b = P.take(consume x) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(WithTest, InitialiserDefinitionReachesLaterInitialiser)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U8\n"
+    "    with a = (s = 1; D), b = (let t: U8 = s; D) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(WithTest, LaterInitialiserDefinitionDoesNotReachEarlierInitialiser)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var s: U8\n"
+    "    with a = (let t: U8 = s; D), b = (s = 1; D) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(WithTest, InitialiserConsumeBeforeLaterInitialiserErrorReachesElse)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun take(s: String iso): D => D\n"
+    "  fun peek(s: String tag) => None\n"
+    "  fun fail(): D ? => error\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    try\n"
+    "      with a = P.take(consume x), b = P.fail()? do\n"
+    "        None\n"
+    "      end\n"
+    "    else\n"
+    "      P.peek(x)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(WithTest, InitialiserErrorBeforeLaterInitialiserConsumeLeavesElseDefined)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun take(s: String iso): D => D\n"
+    "  fun peek(s: String tag) => None\n"
+    "  fun fail(): D ? => error\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: String iso = recover String end\n"
+    "    try\n"
+    "      with a = P.fail()?, b = P.take(consume x) do\n"
+    "        None\n"
+    "      end\n"
+    "    else\n"
+    "      P.peek(x)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(WithTest, DuplicateWithBindingReportsSecondAtFirst)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with a = D, a = D do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_2(src, "can't reuse name 'a'", "can't reuse name 'a'");
+
+  errormsg_t* first = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, first);
+  ASSERT_NE(nullptr, first->frame);
+  ASSERT_EQ(6u, first->line);
+  ASSERT_EQ(17u, first->pos);
+  ASSERT_EQ(6u, first->frame->line);
+  ASSERT_EQ(10u, first->frame->pos);
+
+  errormsg_t* second = first->next;
+  ASSERT_NE(nullptr, second);
+  ASSERT_NE(nullptr, second->frame);
+  ASSERT_EQ(6u, second->line);
+  ASSERT_EQ(17u, second->pos);
+  ASSERT_EQ(6u, second->frame->line);
+  ASSERT_EQ(10u, second->frame->pos);
+}
+
+TEST_F(WithTest, EndedLocalInTwoInitialisersPointsToSecond)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with a = (let x: U8 = 1; D), b = (let x: U8 = 2; D) do\n"
+    "      x\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't find declaration of 'x'");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, e);
+  ASSERT_NE(nullptr, e->frame);
+  ASSERT_EQ(6u, e->frame->line);
+  ASSERT_GT(e->frame->pos, 30u);
+}
+
+TEST_F(WithTest, CrossInitialiserEndedLocalPointsBackward)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with a = (let x: U8 = 1; D), b = (let y: U8 = x; D) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't find declaration of 'x'");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, e);
+  ASSERT_NE(nullptr, e->frame);
+  ASSERT_EQ(6u, e->frame->line);
+  ASSERT_LT(e->frame->pos, 25u);
+}
+
+TEST_F(WithTest, CrossInitialiserEndedLocalDoesNotPointForward)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with a = (let y: U8 = x; D), b = (let x: U8 = 1; D) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't find declaration of 'x'");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, e);
+  ASSERT_EQ(nullptr, e->frame);
+}
+
+TEST_F(WithTest, EarlierWithBindingNotInScopeInLaterInitialiser)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    with a = D, b = (a; D) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't find declaration of 'a'");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, e);
+  ASSERT_EQ(nullptr, e->frame);
+}
