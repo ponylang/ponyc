@@ -5,6 +5,7 @@
 #include "../expr/call.h"
 #include "../expr/control.h"
 #include "../pass/expr.h"
+#include "../pass/refer.h"
 #include "../pass/sugar.h"
 #include "../pass/traits.h"
 #include "../type/alias.h"
@@ -42,6 +43,27 @@ typedef enum sc_frame_kind_t
   SC_FRAME_LOOP
 } sc_frame_kind_t;
 
+typedef struct sc_ast_set_t
+{
+  ast_t** items;
+  size_t count;
+  size_t cap;
+} sc_ast_set_t;
+
+typedef struct sc_exit_states_t
+{
+  sc_state_t error_state;
+  sc_state_t else_error_state;
+  sc_state_t return_state;
+  sc_state_t break_value_state;
+  sc_state_t break_novalue_state;
+  sc_state_t continue_state;
+  // Uninitialized TK_WHILE-owned TK_VAR nodes reached by value breaks after
+  // declaration (`seen`) and any left undefined at such a break (`undef`).
+  sc_ast_set_t while_break_seen;
+  sc_ast_set_t while_break_undef;
+} sc_exit_states_t;
+
 typedef struct sc_frame_t
 {
   sc_frame_kind_t kind;
@@ -49,13 +71,13 @@ typedef struct sc_frame_t
   size_t loop_depth;
   bool in_body;
   bool return_has_undef;
-  sc_state_t error_state;
-  sc_state_t else_error_state;
-  sc_state_t return_state;
   ast_t* return_site;
-  sc_state_t break_value_state;
-  sc_state_t break_novalue_state;
-  sc_state_t continue_state;
+  sc_exit_states_t live;
+  // Error, return, and loop-jump states routed from dead clauses to enclosing
+  // frames below dead_frame_floor. Separating `dead` from `live` keeps
+  // dead-clause states out of live paths while matching PASS_REFER when no
+  // live path reaches a construct exit.
+  sc_exit_states_t dead;
 } sc_frame_t;
 
 typedef struct sc_ctx_t
@@ -72,11 +94,15 @@ typedef struct sc_ctx_t
   size_t loop_depth;
   bool in_dead_code;
   size_t dead_frame_floor;
+  // Enclosing TK_WHILE during backedge condition re-walks; prevents resetting
+  // TK_WHILE-owned TK_VAR declarations to SYM_UNDEFINED.
+  ast_t* rewalk_while_scope;
   // Incomplete `this` nodes seen during sc_walk, checked once the walk ends so
   // sibling subexpressions know which `this` occurrences were incomplete.
-  ast_t** incomplete_this;
-  size_t incomplete_this_count;
-  size_t incomplete_this_cap;
+  sc_ast_set_t incomplete_this;
+  // TK_VAR nodes already reported as not assigned in all code paths, so
+  // repeated cleanup or loop walks emit at most one error per declaration.
+  sc_ast_set_t reported_undef_vars;
 } sc_ctx_t;
 
 static bool subtree_has_short_circuit(ast_t* ast, strtable_t* strtab)
@@ -112,13 +138,10 @@ static sym_status_t default_status_for_key(ast_t* def, const char* path)
 
 static sym_status_t status_meet(sym_status_t a, sym_status_t b)
 {
-  if((a == SYM_CONSUMED) || (b == SYM_CONSUMED))
-    return SYM_CONSUMED;
-
-  if((a == SYM_UNDEFINED) || (b == SYM_UNDEFINED))
-    return SYM_UNDEFINED;
-
-  return SYM_DEFINED;
+  bool undefined = sym_status_is_undefined(a) || sym_status_is_undefined(b);
+  bool consumed = sym_status_is_consumed(a) || sym_status_is_consumed(b);
+  return sym_status_make(undefined,
+    consumed ? SYM_CONSUME_FULL : SYM_CONSUME_NONE);
 }
 
 static int sc_key_cmp(const ast_t* def_a, const char* path_a,
@@ -443,6 +466,125 @@ static void sc_accum_merge(sc_state_t* accum, const sc_state_t* snapshot)
   *accum = merged;
 }
 
+static void sc_state_mark_jumping(sc_state_t* dst, const sc_state_t* fallback)
+{
+  if(dst != fallback)
+  {
+    sc_state_free(dst);
+    *dst = sc_state_clone(fallback);
+  }
+
+  dst->jumps_away = true;
+}
+
+static bool sc_ast_set_contains(const sc_ast_set_t* set, ast_t* node)
+{
+  for(size_t i = 0; i < set->count; i++)
+  {
+    if(set->items[i] == node)
+      return true;
+  }
+
+  return false;
+}
+
+static bool sc_ast_set_insert(sc_ast_set_t* set, ast_t* node)
+{
+  if(sc_ast_set_contains(set, node))
+    return false;
+
+  if(set->count == set->cap)
+  {
+    size_t new_cap = (set->cap == 0) ? 4 : (set->cap * 2);
+    ast_t** next = (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*));
+
+    if(set->count > 0)
+      memcpy(next, set->items, set->count * sizeof(ast_t*));
+
+    if(set->items != NULL)
+      ponyint_pool_free_size(set->cap * sizeof(ast_t*), set->items);
+
+    set->items = next;
+    set->cap = new_cap;
+  }
+
+  set->items[set->count++] = node;
+  return true;
+}
+
+static void sc_ast_set_init(sc_ast_set_t* set)
+{
+  set->items = NULL;
+  set->count = 0;
+  set->cap = 0;
+}
+
+static void sc_ast_set_merge(sc_ast_set_t* dst, const sc_ast_set_t* src)
+{
+  for(size_t i = 0; i < src->count; i++)
+    sc_ast_set_insert(dst, src->items[i]);
+}
+
+static void sc_ast_set_free(sc_ast_set_t* set)
+{
+  if(set->items != NULL)
+  {
+    ponyint_pool_free_size(set->cap * sizeof(ast_t*), set->items);
+    set->items = NULL;
+  }
+
+  set->count = 0;
+  set->cap = 0;
+}
+
+static void sc_ctx_free(sc_ctx_t* ctx)
+{
+  sc_ast_set_free(&ctx->reported_undef_vars);
+  sc_ast_set_free(&ctx->incomplete_this);
+
+  if(ctx->frames != NULL)
+  {
+    ponyint_pool_free_size(ctx->frame_cap * sizeof(sc_frame_t), ctx->frames);
+    ctx->frames = NULL;
+    ctx->frame_count = 0;
+    ctx->frame_cap = 0;
+  }
+
+  if(ctx->fields != NULL)
+  {
+    ponyint_pool_free_size(ctx->field_count * sizeof(ast_t*), ctx->fields);
+    ponyint_pool_free_size(ctx->field_count * sizeof(const char*),
+      ctx->field_names);
+    ctx->fields = NULL;
+    ctx->field_names = NULL;
+    ctx->field_count = 0;
+  }
+}
+
+static void sc_exit_states_init(sc_exit_states_t* e)
+{
+  e->error_state = sc_state_empty(false);
+  e->else_error_state = sc_state_empty(false);
+  e->return_state = sc_state_empty(false);
+  e->break_value_state = sc_state_empty(false);
+  e->break_novalue_state = sc_state_empty(false);
+  e->continue_state = sc_state_empty(false);
+  sc_ast_set_init(&e->while_break_seen);
+  sc_ast_set_init(&e->while_break_undef);
+}
+
+static void sc_exit_states_free(sc_exit_states_t* e)
+{
+  sc_state_free(&e->error_state);
+  sc_state_free(&e->else_error_state);
+  sc_state_free(&e->return_state);
+  sc_state_free(&e->break_value_state);
+  sc_state_free(&e->break_novalue_state);
+  sc_state_free(&e->continue_state);
+  sc_ast_set_free(&e->while_break_seen);
+  sc_ast_set_free(&e->while_break_undef);
+}
+
 static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
   size_t loop_depth)
 {
@@ -451,23 +593,15 @@ static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
   f->loop_depth = loop_depth;
   f->in_body = true;
   f->return_has_undef = false;
-  f->error_state = sc_state_empty(false);
-  f->else_error_state = sc_state_empty(false);
-  f->return_state = sc_state_empty(false);
   f->return_site = NULL;
-  f->break_value_state = sc_state_empty(false);
-  f->break_novalue_state = sc_state_empty(false);
-  f->continue_state = sc_state_empty(false);
+  sc_exit_states_init(&f->live);
+  sc_exit_states_init(&f->dead);
 }
 
 static void sc_frame_free(sc_frame_t* f)
 {
-  sc_state_free(&f->error_state);
-  sc_state_free(&f->else_error_state);
-  sc_state_free(&f->return_state);
-  sc_state_free(&f->break_value_state);
-  sc_state_free(&f->break_novalue_state);
-  sc_state_free(&f->continue_state);
+  sc_exit_states_free(&f->live);
+  sc_exit_states_free(&f->dead);
 }
 
 static size_t sc_push_frame(sc_ctx_t* ctx, sc_frame_kind_t kind, ast_t* ast,
@@ -548,26 +682,41 @@ static bool sc_check_constructor_fields(sc_ctx_t* ctx, const sc_state_t* state,
   return ok;
 }
 
+static sc_exit_states_t* sc_frame_exits(sc_ctx_t* ctx, size_t frame_idx)
+{
+  sc_frame_t* f = &ctx->frames[frame_idx];
+
+  if(ctx->in_dead_code && (frame_idx < ctx->dead_frame_floor))
+    return &f->dead;
+
+  return &f->live;
+}
+
+static void sc_route_error_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
+  const sc_state_t* state)
+{
+  if(f->kind == SC_FRAME_TRY)
+  {
+    if(f->in_body)
+      sc_accum_merge(&exits->error_state, state);
+    else
+      sc_accum_merge(&exits->else_error_state, state);
+    return;
+  }
+
+  pony_assert(f->kind == SC_FRAME_DISPOSING);
+  sc_accum_merge(&exits->error_state, state);
+}
+
 static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state)
 {
-  size_t floor = ctx->in_dead_code ? ctx->dead_frame_floor : 0;
-
-  for(size_t i = ctx->frame_count; i > floor; i--)
+  for(size_t i = ctx->frame_count; i > 0; i--)
   {
     sc_frame_t* f = &ctx->frames[i - 1];
 
-    if(f->kind == SC_FRAME_TRY)
+    if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
     {
-      if(f->in_body)
-        sc_accum_merge(&f->error_state, state);
-      else
-        sc_accum_merge(&f->else_error_state, state);
-      return;
-    }
-
-    if(f->kind == SC_FRAME_DISPOSING)
-    {
-      sc_accum_merge(&f->error_state, state);
+      sc_route_error_to_frame(f, sc_frame_exits(ctx, i - 1), state);
       return;
     }
   }
@@ -575,22 +724,25 @@ static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state)
 
 static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state, ast_t* site)
 {
-  size_t floor = ctx->in_dead_code ? ctx->dead_frame_floor : 0;
-
-  for(size_t i = ctx->frame_count; i > floor; i--)
+  for(size_t i = ctx->frame_count; i > 0; i--)
   {
     sc_frame_t* f = &ctx->frames[i - 1];
 
     if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
     {
-      bool has_undef = ctx->is_constructor &&
-        !sc_all_fields_defined(ctx, state);
-      sc_accum_merge(&f->return_state, state);
+      sc_exit_states_t* exits = sc_frame_exits(ctx, i - 1);
+      sc_accum_merge(&exits->return_state, state);
 
-      if((f->return_site == NULL) || (has_undef && !f->return_has_undef))
+      if(exits == &f->live)
       {
-        f->return_site = site;
-        f->return_has_undef = has_undef;
+        bool has_undef = ctx->is_constructor &&
+          !sc_all_fields_defined(ctx, state);
+
+        if((f->return_site == NULL) || (has_undef && !f->return_has_undef))
+        {
+          f->return_site = site;
+          f->return_has_undef = has_undef;
+        }
       }
 
       return true;
@@ -603,26 +755,209 @@ static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state, ast_t* site)
   return sc_check_constructor_fields(ctx, state, site);
 }
 
-static void sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
-  bool is_continue, bool has_break_value, size_t target_loop_depth)
+static bool sc_is_assign_left(ast_t* ast)
 {
-  size_t floor = ctx->in_dead_code ? ctx->dead_frame_floor : 0;
+  ast_t* child = ast;
+  ast_t* p = ast_parent(child);
 
-  for(size_t i = ctx->frame_count; i > floor; i--)
+  while((p != NULL) && ((ast_id(p) == TK_TUPLE) ||
+    ((ast_id(p) == TK_SEQ) && (ast_childcount(p) == 1))))
+  {
+    child = p;
+    p = ast_parent(child);
+  }
+
+  return (p != NULL) && (ast_id(p) == TK_ASSIGN) && (ast_child(p) == child);
+}
+
+static bool sc_is_uninit_var_sym(const symbol_t* sym)
+{
+  return (sym->def != NULL) && (ast_id(sym->def) == TK_VAR) &&
+    !sc_is_assign_left(sym->def);
+}
+
+static void sc_report_undef_var(sc_ctx_t* ctx, ast_t* def, const char* name)
+{
+  if(!sc_ast_set_insert(&ctx->reported_undef_vars, def))
+    return;
+
+  ast_error(ctx->opt->check.errors, def,
+    "Local variable %s is not assigned a value in all code paths", name);
+}
+
+static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
+  const sc_state_t* state)
+{
+  symtab_t* symtab = ast_get_symtab(scope_ast);
+
+  if(symtab == NULL)
+    return true;
+
+  bool ok = true;
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
+  {
+    if(!sc_is_uninit_var_sym(sym))
+      continue;
+
+    if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
+    {
+      sc_report_undef_var(ctx, sym->def, sym->name);
+      ok = false;
+    }
+  }
+
+  return ok;
+}
+
+static bool sc_is_rewalk_while_var(const sc_ctx_t* ctx, ast_t* decl)
+{
+  if((ctx->rewalk_while_scope == NULL) || (ast_id(decl) != TK_VAR))
+    return false;
+
+  symtab_t* tab = ast_get_symtab(ctx->rewalk_while_scope);
+
+  if(tab == NULL)
+    return false;
+
+  ast_t* id = ast_child(decl);
+
+  if((id == NULL) || (ast_id(id) != TK_ID))
+    return false;
+
+  return symtab_find(tab, ast_name(id), NULL) == decl;
+}
+
+static bool sc_declared_after(ast_t* def, ast_t* use)
+{
+  return (ast_line(def) > ast_line(use)) ||
+    ((ast_line(def) == ast_line(use)) && (ast_pos(def) > ast_pos(use)));
+}
+
+// Check definite assignment for uninitialized TK_WHILE-owned vars, matching
+// pass/refer.c (refer_while_statuses, apply_break_statuses,
+// set_break_statuses): every live body/else exit and every value break after
+// the variable's declaration must assign it; when neither body nor else exits
+// normally and no value break follows the declaration, `after_cond` decides.
+// Diverging causes false positives or missed definite-assignment errors.
+static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
+  const sc_state_t* after_cond, const sc_state_t* body_then_cond,
+  const sc_state_t* else_exit, const sc_exit_states_t* live_exits,
+  const sc_exit_states_t* dead_exits)
+{
+  symtab_t* symtab = ast_get_symtab(while_ast);
+
+  if(symtab == NULL)
+    return true;
+
+  bool body_live = body_then_cond->reachable && !body_then_cond->jumps_away;
+  bool else_live = else_exit->reachable && !else_exit->jumps_away;
+
+  bool ok = true;
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
+  {
+    if(!sc_is_uninit_var_sym(sym))
+      continue;
+
+    bool has_break =
+      sc_ast_set_contains(&live_exits->while_break_seen, sym->def) ||
+      sc_ast_set_contains(&dead_exits->while_break_seen, sym->def);
+    bool break_undef =
+      sc_ast_set_contains(&live_exits->while_break_undef, sym->def) ||
+      sc_ast_set_contains(&dead_exits->while_break_undef, sym->def);
+    bool undef = false;
+
+    if(body_live &&
+      sym_status_is_undefined(sc_state_get(body_then_cond, sym->def, NULL)))
+      undef = true;
+
+    if(!undef && else_live &&
+      sym_status_is_undefined(sc_state_get(else_exit, sym->def, NULL)))
+      undef = true;
+
+    if(!undef && break_undef)
+      undef = true;
+
+    if(!undef && !body_live && !else_live && !has_break &&
+      sym_status_is_undefined(sc_state_get(after_cond, sym->def, NULL)))
+      undef = true;
+
+    if(undef)
+    {
+      sc_report_undef_var(ctx, sym->def, sym->name);
+      ok = false;
+    }
+  }
+
+  return ok;
+}
+
+static void sc_record_while_value_break(sc_frame_t* f,
+  sc_exit_states_t* exits, const sc_state_t* state, ast_t* jump_site)
+{
+  if((f->kind != SC_FRAME_LOOP) || (ast_id(f->ast) != TK_WHILE) ||
+    !ast_has_scope(f->ast) || (jump_site == NULL))
+    return;
+
+  symtab_t* symtab = ast_get_symtab(f->ast);
+
+  if(symtab == NULL)
+    return;
+
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
+  {
+    if(!sc_is_uninit_var_sym(sym) || sc_declared_after(sym->def, jump_site))
+      continue;
+
+    sc_ast_set_insert(&exits->while_break_seen, sym->def);
+
+    if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
+      sc_ast_set_insert(&exits->while_break_undef, sym->def);
+  }
+}
+
+static void sc_route_loop_jump_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
+  const sc_state_t* state, bool is_continue, bool has_break_value,
+  ast_t* jump_site)
+{
+  pony_assert((f->kind == SC_FRAME_TRY) ||
+    (f->kind == SC_FRAME_DISPOSING) || (f->kind == SC_FRAME_LOOP));
+
+  if(is_continue)
+  {
+    sc_accum_merge(&exits->continue_state, state);
+  }
+  else if(has_break_value)
+  {
+    sc_accum_merge(&exits->break_value_state, state);
+    sc_record_while_value_break(f, exits, state, jump_site);
+  }
+  else
+  {
+    sc_accum_merge(&exits->break_novalue_state, state);
+  }
+}
+
+static void sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
+  bool is_continue, bool has_break_value, size_t target_loop_depth,
+  ast_t* jump_site)
+{
+  for(size_t i = ctx->frame_count; i > 0; i--)
   {
     sc_frame_t* f = &ctx->frames[i - 1];
 
     if(f->loop_depth == target_loop_depth)
     {
-      pony_assert((f->kind == SC_FRAME_TRY) ||
-        (f->kind == SC_FRAME_DISPOSING) || (f->kind == SC_FRAME_LOOP));
-
-      if(is_continue)
-        sc_accum_merge(&f->continue_state, state);
-      else if(has_break_value)
-        sc_accum_merge(&f->break_value_state, state);
-      else
-        sc_accum_merge(&f->break_novalue_state, state);
+      sc_route_loop_jump_to_frame(f, sc_frame_exits(ctx, i - 1), state,
+        is_continue, has_break_value, jump_site);
       return;
     }
   }
@@ -705,6 +1040,10 @@ static bool sc_field_key(pass_opt_t* opt, ast_t* ast, ast_t** out_def,
 }
 
 static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state);
+static bool sc_walk_dead_clause_state(sc_ctx_t* ctx, ast_t* clause,
+  sc_state_t* state);
+static bool sc_walk_dead_clause(sc_ctx_t* ctx, ast_t* clause,
+  const sc_state_t* seed);
 
 // Mirrors pass/refer.c (is_constructed_from) and codegen/gencall.c
 // (receiver_has_no_effects): a direct type, local, or leaf field constructor
@@ -737,12 +1076,12 @@ static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
   }
 }
 
-static bool sc_is_noop_cleanup(ast_t* cleanup)
+static bool sc_is_noop_clause(ast_t* clause)
 {
-  if((cleanup == NULL) || (ast_id(cleanup) == TK_NONE))
+  if((clause == NULL) || (ast_id(clause) == TK_NONE))
     return true;
 
-  ast_t* child = unwrap_single_seq_expr(cleanup);
+  ast_t* child = unwrap_single_seq_expr(clause);
 
   if(child == NULL)
     return true;
@@ -775,7 +1114,20 @@ static bool sc_is_noop_cleanup(ast_t* cleanup)
   }
 }
 
-enum { SC_CLEANUP_EXITS = 6 };
+enum
+{
+  SC_JUMP_ELSE_ERROR = 0,
+  SC_JUMP_RETURN,
+  SC_JUMP_BREAK_VALUE,
+  SC_JUMP_BREAK_NOVALUE,
+  SC_JUMP_CONTINUE,
+  SC_CLEANUP_JUMP_EXITS
+};
+
+enum
+{
+  SC_CLEANUP_EXITS = SC_CLEANUP_JUMP_EXITS * 2 + 1
+};
 
 typedef struct sc_cleanup_cache_t
 {
@@ -804,7 +1156,7 @@ static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
   if(!state->reachable || state->jumps_away)
     return true;
 
-  if(sc_is_noop_cleanup(cleanup))
+  if(sc_is_noop_clause(cleanup))
   {
     *still_live = true;
     return true;
@@ -831,49 +1183,194 @@ static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
   return ok;
 }
 
+static void sc_collect_jump_exits(sc_exit_states_t* exits,
+  sc_state_t* out_states[SC_CLEANUP_JUMP_EXITS],
+  bool out_had[SC_CLEANUP_JUMP_EXITS])
+{
+  out_states[SC_JUMP_ELSE_ERROR] = &exits->else_error_state;
+  out_states[SC_JUMP_RETURN] = &exits->return_state;
+  out_states[SC_JUMP_BREAK_VALUE] = &exits->break_value_state;
+  out_states[SC_JUMP_BREAK_NOVALUE] = &exits->break_novalue_state;
+  out_states[SC_JUMP_CONTINUE] = &exits->continue_state;
+
+  for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
+    out_had[i] = out_states[i]->reachable && !out_states[i]->jumps_away;
+}
+
+static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
+  ast_t* cleanup, sc_cleanup_cache_t* cache, bool is_live)
+{
+  pony_assert(is_live ||
+    (ctx->in_dead_code && (ctx->dead_frame_floor == ctx->frame_count)));
+  sc_exit_states_t* exits = is_live ? &saved->live : &saved->dead;
+  bool ok = true;
+  bool live = false;
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->else_error_state, cache,
+    &live))
+    ok = false;
+  else if(live)
+    sc_route_error(ctx, &exits->else_error_state);
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->return_state, cache, &live))
+    ok = false;
+  else if(live && !sc_route_return(ctx, &exits->return_state,
+    is_live ? saved->return_site : NULL))
+    ok = false;
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->break_value_state, cache,
+    &live))
+    ok = false;
+  else if(live)
+    sc_route_loop_jump(ctx, &exits->break_value_state, false, true,
+      saved->loop_depth, saved->ast);
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->break_novalue_state, cache,
+    &live))
+    ok = false;
+  else if(live)
+    sc_route_loop_jump(ctx, &exits->break_novalue_state, false, false,
+      saved->loop_depth, NULL);
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->continue_state, cache, &live))
+    ok = false;
+  else if(live)
+    sc_route_loop_jump(ctx, &exits->continue_state, true, false,
+      saved->loop_depth, NULL);
+
+  return ok;
+}
+
 static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
-  ast_t* cleanup, sc_state_t* normal_exit)
+  ast_t* cleanup, sc_state_t* normal_exit, const sc_state_t* fallback)
 {
   bool ok = true;
   bool live = false;
+  bool had_normal_exit = normal_exit->reachable && !normal_exit->jumps_away;
+  sc_state_t* live_jumps[SC_CLEANUP_JUMP_EXITS];
+  bool had_live_jump[SC_CLEANUP_JUMP_EXITS];
+  sc_state_t* dead_jumps[SC_CLEANUP_JUMP_EXITS];
+  bool had_dead_jump[SC_CLEANUP_JUMP_EXITS];
+  sc_collect_jump_exits(&saved->live, live_jumps, had_live_jump);
+  sc_collect_jump_exits(&saved->dead, dead_jumps, had_dead_jump);
+
   sc_cleanup_cache_t cache;
   cache.count = 0;
 
   if(!sc_run_cleanup_cached(ctx, cleanup, normal_exit, &cache, &live))
     ok = false;
 
-  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->else_error_state, &cache,
-    &live))
-    ok = false;
-  else if(live)
-    sc_route_error(ctx, &saved->else_error_state);
-
-  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->return_state, &cache, &live))
-    ok = false;
-  else if(live && !sc_route_return(ctx, &saved->return_state,
-    saved->return_site))
+  if(!sc_forward_cleanup_exits(ctx, saved, cleanup, &cache, true))
     ok = false;
 
-  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->break_value_state, &cache,
-    &live))
-    ok = false;
-  else if(live)
-    sc_route_loop_jump(ctx, &saved->break_value_state, false, true,
-      saved->loop_depth);
+  // Forward dead-clause errors, returns, and loop jumps through cleanup with
+  // `in_dead_code` set so outer frames record cleanup effects without
+  // modifying live paths. Share `cache` only when `in_dead_code` is already
+  // true with the same `dead_frame_floor`. When that holds, the earlier cached
+  // walk routed exits to the same `live` or `dead` buckets on outer frames.
+  bool prev_dead = ctx->in_dead_code;
+  size_t prev_floor = ctx->dead_frame_floor;
+  bool share_cache = prev_dead && (prev_floor == ctx->frame_count);
+  sc_cleanup_cache_t dead_cache;
+  dead_cache.count = 0;
 
-  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->break_novalue_state, &cache,
-    &live))
-    ok = false;
-  else if(live)
-    sc_route_loop_jump(ctx, &saved->break_novalue_state, false, false,
-      saved->loop_depth);
+  ctx->in_dead_code = true;
+  ctx->dead_frame_floor = ctx->frame_count;
 
-  if(!sc_run_cleanup_cached(ctx, cleanup, &saved->continue_state, &cache,
-    &live))
+  if(!sc_forward_cleanup_exits(ctx, saved, cleanup,
+    share_cache ? &cache : &dead_cache, false))
     ok = false;
-  else if(live)
-    sc_route_loop_jump(ctx, &saved->continue_state, true, false,
-      saved->loop_depth);
+
+  ctx->in_dead_code = prev_dead;
+  ctx->dead_frame_floor = prev_floor;
+  sc_cleanup_cache_free(&dead_cache);
+
+  if(!had_normal_exit)
+  {
+    // Match pass/refer.c (next_crossed_try, refer_try_statuses,
+    // refer_disposing_block): TK_TRY/TK_TRY_NO_CHECK merges only
+    // SC_JUMP_ELSE_ERROR when `cleanup` carries SYNTHETIC_THEN_ANNOTATION and
+    // all SC_CLEANUP_JUMP_EXITS otherwise; TK_DISPOSING_BLOCK merges none.
+    // Diverging can leak jump consumes or drop pre-jump definitions on
+    // all-jumping blocks.
+    bool merge_else_error = (saved->kind == SC_FRAME_TRY);
+    bool merge_other_jumps = merge_else_error &&
+      !ast_has_annotation(cleanup, SYNTHETIC_THEN_ANNOTATION, ctx->opt->strtab);
+
+    bool any_jump = false;
+    sc_state_t jump_merged = sc_state_empty(false);
+
+    for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
+    {
+      if(had_live_jump[i] || had_dead_jump[i])
+        any_jump = true;
+    }
+
+    for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
+    {
+      if((i == SC_JUMP_ELSE_ERROR) ? !merge_else_error : !merge_other_jumps)
+        continue;
+
+      if(had_live_jump[i])
+        sc_accum_merge(&jump_merged, live_jumps[i]);
+    }
+
+    if(!jump_merged.reachable)
+    {
+      for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
+      {
+        if((i == SC_JUMP_ELSE_ERROR) ? !merge_else_error : !merge_other_jumps)
+          continue;
+
+        if(had_dead_jump[i])
+          sc_accum_merge(&jump_merged, dead_jumps[i]);
+      }
+    }
+
+    if(jump_merged.reachable)
+    {
+      sc_state_free(normal_exit);
+      *normal_exit = jump_merged;
+      normal_exit->jumps_away = true;
+    }
+    else
+    {
+      sc_state_free(&jump_merged);
+
+      if(!any_jump && !sc_is_noop_clause(cleanup))
+      {
+        // Match pass/refer.c (refer_seq + refer_disposing_block): seed a
+        // dead cleanup walk for an all-jumping `with` block from `normal_exit`
+        // so direct top-level consumes and definitions from `body` survive.
+        const sc_state_t* dead_seed =
+          ((saved->kind == SC_FRAME_DISPOSING) && normal_exit->reachable) ?
+          normal_exit : fallback;
+        sc_state_t dead = sc_state_clone(dead_seed);
+        dead.reachable = true;
+        dead.jumps_away = false;
+
+        if(!sc_walk_dead_clause_state(ctx, cleanup, &dead))
+          ok = false;
+
+        dead.reachable = fallback->reachable;
+        dead.jumps_away = true;
+        sc_state_free(normal_exit);
+        *normal_exit = dead;
+      }
+      else if((saved->kind == SC_FRAME_DISPOSING) && normal_exit->reachable)
+      {
+        // Match pass/refer.c (refer_seq + refer_disposing_block): keep
+        // `normal_exit`, which holds direct top-level consumes and definitions
+        // from `body` without sub-branch jump consumes. Diverging drops direct
+        // top-level consumes or definitions on an all-jumping `with` block.
+        normal_exit->jumps_away = true;
+      }
+      else
+      {
+        sc_state_mark_jumping(normal_exit, fallback);
+      }
+    }
+  }
 
   sc_cleanup_cache_free(&cache);
   return ok;
@@ -897,39 +1394,12 @@ static ast_t* sc_unwrap_parent_seq(ast_t* expr, ast_t** out_cur)
 
 static bool sc_is_incomplete_this(const sc_ctx_t* ctx, ast_t* ast)
 {
-  for(size_t i = 0; i < ctx->incomplete_this_count; i++)
-  {
-    if(ctx->incomplete_this[i] == ast)
-      return true;
-  }
-
-  return false;
+  return sc_ast_set_contains(&ctx->incomplete_this, ast);
 }
 
 static void sc_record_incomplete_this(sc_ctx_t* ctx, ast_t* ast)
 {
-  if(sc_is_incomplete_this(ctx, ast))
-    return;
-
-  if(ctx->incomplete_this_count == ctx->incomplete_this_cap)
-  {
-    size_t new_cap = (ctx->incomplete_this_cap == 0) ? 4 :
-      ctx->incomplete_this_cap * 2;
-    ast_t** next = (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*));
-
-    if(ctx->incomplete_this_count > 0)
-      memcpy(next, ctx->incomplete_this,
-        ctx->incomplete_this_count * sizeof(ast_t*));
-
-    if(ctx->incomplete_this != NULL)
-      ponyint_pool_free_size(ctx->incomplete_this_cap * sizeof(ast_t*),
-        ctx->incomplete_this);
-
-    ctx->incomplete_this = next;
-    ctx->incomplete_this_cap = new_cap;
-  }
-
-  ctx->incomplete_this[ctx->incomplete_this_count++] = ast;
+  sc_ast_set_insert(&ctx->incomplete_this, ast);
 }
 
 static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
@@ -1104,6 +1574,7 @@ static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
     }
 
     case TK_IF:
+    case TK_IFDEF:
     {
       ast_t* acc = NULL;
       bool any_changed = false;
@@ -1531,6 +2002,7 @@ static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
       break;
 
     case TK_IF:
+    case TK_IFDEF:
     {
       AST_GET_CHILDREN(parent, cond, then_clause, else_clause);
       (void)cond;
@@ -1767,7 +2239,7 @@ static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
 static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
   const sc_state_t* state)
 {
-  if(state->this_status == SYM_CONSUMED)
+  if(sym_status_is_consumed(state->this_status))
   {
     ast_error(ctx->opt->check.errors, ast,
       "can't use a consumed 'this' in an expression");
@@ -1797,24 +2269,25 @@ static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
 
 static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast, sym_status_t st)
 {
-  if(st == SYM_UNDEFINED)
-  {
-    ast_error(ctx->opt->check.errors, ast,
-      "can't use an undefined variable in an expression");
-    return false;
-  }
-
-  if(st == SYM_CONSUMED)
+  if(sym_status_is_consumed(st))
   {
     ast_error(ctx->opt->check.errors, ast,
       "can't use a consumed local or field in an expression");
     return false;
   }
 
+  if(sym_status_is_undefined(st))
+  {
+    ast_error(ctx->opt->check.errors, ast,
+      "can't use an undefined variable in an expression");
+    return false;
+  }
+
   return true;
 }
 
-static void sc_preregister_assign_decls(ast_t* node, sc_state_t* state)
+static void sc_preregister_assign_decls(const sc_ctx_t* ctx, ast_t* node,
+  sc_state_t* state)
 {
   if(node == NULL)
     return;
@@ -1823,14 +2296,15 @@ static void sc_preregister_assign_decls(ast_t* node, sc_state_t* state)
   {
     case TK_VAR:
     case TK_LET:
-      sc_state_set(state, node, NULL, SYM_UNDEFINED);
+      if(!sc_is_rewalk_while_var(ctx, node))
+        sc_state_set(state, node, NULL, SYM_UNDEFINED);
       return;
 
     case TK_SEQ:
     case TK_TUPLE:
       for(ast_t* child = ast_child(node); child != NULL;
         child = ast_sibling(child))
-        sc_preregister_assign_decls(child, state);
+        sc_preregister_assign_decls(ctx, child, state);
       return;
 
     default:
@@ -1875,6 +2349,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
     case TK_VAR:
     case TK_LET:
       sc_state_set(state, node, NULL, SYM_DEFINED);
+      sc_state_reset_subfields(state, node, NULL);
       return true;
 
     case TK_VARREF:
@@ -1942,6 +2417,7 @@ static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
 
     case TK_MATCH_CAPTURE:
       sc_state_set(state, pattern, NULL, SYM_DEFINED);
+      sc_state_reset_subfields(state, pattern, NULL);
       return true;
 
     case TK_TUPLE:
@@ -2005,8 +2481,6 @@ static const char* sc_entry_display_name(ast_t* def, const char* path)
   return "variable";
 }
 
-// Report outer variables that became SYM_CONSUMED inside scope_ast (not
-// already consumed in pre_loop).
 static bool sc_check_loop_consumes(sc_ctx_t* ctx, ast_t* error_site,
   ast_t* scope_ast, const sc_state_t* pre_loop, const sc_state_t* exit_state)
 {
@@ -2015,8 +2489,8 @@ static bool sc_check_loop_consumes(sc_ctx_t* ctx, ast_t* error_site,
 
   bool ok = true;
 
-  if((exit_state->this_status == SYM_CONSUMED) &&
-    (pre_loop->this_status != SYM_CONSUMED))
+  if(sym_status_is_consumed(exit_state->this_status) &&
+    !sym_status_is_consumed(pre_loop->this_status))
   {
     ast_error(ctx->opt->check.errors, error_site,
       "identifier 'this' is consumed when the loop exits");
@@ -2027,13 +2501,13 @@ static bool sc_check_loop_consumes(sc_ctx_t* ctx, ast_t* error_site,
   {
     const sc_entry_t* e = &exit_state->entries[i];
 
-    if(e->status != SYM_CONSUMED)
+    if(!sym_status_is_consumed(e->status))
       continue;
 
     if((e->def != NULL) && ast_is_within(e->def, scope_ast))
       continue;
 
-    if(sc_state_get(pre_loop, e->def, e->path) == SYM_CONSUMED)
+    if(sym_status_is_consumed(sc_state_get(pre_loop, e->def, e->path)))
       continue;
 
     ast_error(ctx->opt->check.errors, error_site,
@@ -2262,8 +2736,17 @@ static bool sc_walk_branch_pair(sc_ctx_t* ctx, ast_t* then_clause,
   sc_state_t merged = sc_state_meet(&then_state, &else_state);
   sc_state_free(&then_state);
   sc_state_free(&else_state);
-  sc_state_free(state);
-  *state = merged;
+
+  if(merged.reachable)
+  {
+    sc_state_free(state);
+    *state = merged;
+  }
+  else
+  {
+    sc_state_free(&merged);
+    state->jumps_away = true;
+  }
   return ok;
 }
 
@@ -2272,65 +2755,86 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   AST_GET_CHILDREN(ast, operand, cases, else_clause);
   bool ok = sc_walk(ctx, operand, state);
 
-  if(state->jumps_away)
-    return ok;
-
-  sc_state_t fallthrough = sc_state_clone(state);
-  sc_state_t acc = sc_state_empty(false);
-
-  if(ast_id(cases) != TK_NONE)
+  if(!state->jumps_away)
   {
-    for(ast_t* the_case = ast_child(cases); the_case != NULL;
-      the_case = ast_sibling(the_case))
-    {
-      AST_GET_CHILDREN(the_case, pattern, guard, body);
-      sc_state_t cs = sc_state_clone(&fallthrough);
+    sc_state_t fallthrough = sc_state_clone(state);
+    sc_state_t acc = sc_state_empty(false);
 
-      if(!sc_walk_pattern(ctx, pattern, &cs))
+    if(ast_id(cases) != TK_NONE)
+    {
+      for(ast_t* the_case = ast_child(cases); the_case != NULL;
+        the_case = ast_sibling(the_case))
+      {
+        AST_GET_CHILDREN(the_case, pattern, guard, body);
+        sc_state_t cs = sc_state_clone(&fallthrough);
+        bool case_ok = true;
+
+        if(!sc_walk_pattern(ctx, pattern, &cs))
+          case_ok = false;
+
+        if(!cs.jumps_away && (ast_id(guard) != TK_NONE))
+        {
+          if(!sc_walk(ctx, guard, &cs))
+            case_ok = false;
+        }
+
+        // A failing pattern or guard falls through to later cases and
+        // else_clause; meet propagates consumes without retaining definitions
+        // from skipped subexpressions.
+        sc_state_t next_ft = sc_state_meet(&fallthrough, &cs);
+        sc_state_free(&fallthrough);
+        fallthrough = next_ft;
+
+        if(!cs.jumps_away && (ast_id(body) != TK_NONE))
+        {
+          if(!sc_walk(ctx, body, &cs))
+            case_ok = false;
+        }
+
+        if(case_ok && ast_has_scope(the_case) &&
+          !sc_check_scope_vars_defined(ctx, the_case, &cs))
+          case_ok = false;
+
+        if(!case_ok)
+          ok = false;
+
+        if(!cs.jumps_away)
+          sc_accum_merge(&acc, &cs);
+
+        sc_state_free(&cs);
+      }
+    }
+
+    if(ast_id(else_clause) != TK_NONE)
+    {
+      sc_state_t es = sc_state_clone(&fallthrough);
+
+      if(!sc_walk(ctx, else_clause, &es))
         ok = false;
 
-      if(!cs.jumps_away && (ast_id(guard) != TK_NONE))
-      {
-        if(!sc_walk(ctx, guard, &cs))
-          ok = false;
-      }
+      if(!es.jumps_away)
+        sc_accum_merge(&acc, &es);
 
-      // A failing pattern or guard falls through to later cases and
-      // else_clause; meet propagates consumes without retaining definitions
-      // from skipped subexpressions.
-      sc_state_t next_ft = sc_state_meet(&fallthrough, &cs);
-      sc_state_free(&fallthrough);
-      fallthrough = next_ft;
+      sc_state_free(&es);
+    }
 
-      if(!cs.jumps_away && (ast_id(body) != TK_NONE))
-      {
-        if(!sc_walk(ctx, body, &cs))
-          ok = false;
-      }
+    sc_state_free(&fallthrough);
 
-      if(!cs.jumps_away)
-        sc_accum_merge(&acc, &cs);
-
-      sc_state_free(&cs);
+    if(acc.reachable)
+    {
+      sc_state_free(state);
+      *state = acc;
+    }
+    else
+    {
+      sc_state_free(&acc);
+      state->jumps_away = true;
     }
   }
 
-  if(ast_id(else_clause) != TK_NONE)
-  {
-    sc_state_t es = sc_state_clone(&fallthrough);
+  if(ok && ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
+    ok = false;
 
-    if(!sc_walk(ctx, else_clause, &es))
-      ok = false;
-
-    if(!es.jumps_away)
-      sc_accum_merge(&acc, &es);
-
-    sc_state_free(&es);
-  }
-
-  sc_state_free(&fallthrough);
-  sc_state_free(state);
-  *state = acc;
   return ok;
 }
 
@@ -2350,7 +2854,10 @@ static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   // Route errors raised in else_clause to else_error_state rather than
   // re-entering else_clause.
   ctx->frames[frame_idx].in_body = false;
-  sc_state_t err_entry = sc_state_clone(&ctx->frames[frame_idx].error_state);
+  sc_state_t err_entry = sc_state_clone(
+    &ctx->frames[frame_idx].live.error_state);
+  sc_state_t dead_err = sc_state_clone(
+    &ctx->frames[frame_idx].dead.error_state);
   sc_state_t else_exit = sc_state_empty(false);
 
   if(err_entry.reachable)
@@ -2360,7 +2867,29 @@ static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     if(!sc_walk(ctx, else_clause, &else_exit))
       ok = false;
   }
+  else
+  {
+    const sc_state_t* else_seed = dead_err.reachable ? &dead_err : state;
 
+    if(body_exit.jumps_away && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+    {
+      // PASS_REFER kept this try live (e.g., TK_TRY_NO_CHECK with a synthetic
+      // `else None`, or a body whose only error is in a dead clause). Walk
+      // `else_clause` live so `sc_walk` verifies trailing statements in the
+      // enclosing sequence.
+      else_exit = sc_state_clone(else_seed);
+
+      if(!sc_walk(ctx, else_clause, &else_exit))
+        ok = false;
+    }
+    else if(!sc_is_noop_clause(else_clause))
+    {
+      if(!sc_walk_dead_clause(ctx, else_clause, else_seed))
+        ok = false;
+    }
+  }
+
+  sc_state_free(&dead_err);
   sc_state_free(&err_entry);
 
   sc_state_t normal_exit = sc_state_meet(&body_exit, &else_exit);
@@ -2372,7 +2901,7 @@ static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_frame_t saved = sc_pop_frame(ctx);
   pony_assert(saved.kind == SC_FRAME_TRY);
 
-  if(!sc_finish_cleanup_frame(ctx, &saved, then_clause, &normal_exit))
+  if(!sc_finish_cleanup_frame(ctx, &saved, then_clause, &normal_exit, state))
     ok = false;
 
   sc_frame_free(&saved);
@@ -2400,10 +2929,13 @@ static bool sc_walk_disposing(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   // Copy error_state into else_error_state so sc_finish_cleanup_frame runs
   // dispose on it and forwards it outward.
-  if(saved.error_state.reachable)
-    sc_accum_merge(&saved.else_error_state, &saved.error_state);
+  if(saved.live.error_state.reachable)
+    sc_accum_merge(&saved.live.else_error_state, &saved.live.error_state);
 
-  if(!sc_finish_cleanup_frame(ctx, &saved, dispose, &normal_exit))
+  if(saved.dead.error_state.reachable)
+    sc_accum_merge(&saved.dead.else_error_state, &saved.dead.error_state);
+
+  if(!sc_finish_cleanup_frame(ctx, &saved, dispose, &normal_exit, state))
     ok = false;
 
   sc_frame_free(&saved);
@@ -2412,60 +2944,150 @@ static bool sc_walk_disposing(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   return ok;
 }
 
+static bool sc_walk_loop_backedge_cond(sc_ctx_t* ctx, ast_t* loop_ast,
+  ast_t* cond, sc_state_t* state)
+{
+  ast_t* prev = ctx->rewalk_while_scope;
+  ctx->rewalk_while_scope = (ast_id(loop_ast) == TK_WHILE) ? loop_ast : NULL;
+  bool ok = sc_walk(ctx, cond, state);
+  ctx->rewalk_while_scope = prev;
+  return ok;
+}
+
+static sc_exit_states_t sc_loop_exits_take(sc_exit_states_t* src)
+{
+  sc_exit_states_t out;
+  sc_exit_states_init(&out);
+  out.continue_state = src->continue_state;
+  out.break_value_state = src->break_value_state;
+  out.break_novalue_state = src->break_novalue_state;
+  out.while_break_seen = src->while_break_seen;
+  out.while_break_undef = src->while_break_undef;
+  src->continue_state = sc_state_empty(false);
+  src->break_value_state = sc_state_empty(false);
+  src->break_novalue_state = sc_state_empty(false);
+  sc_ast_set_init(&src->while_break_seen);
+  sc_ast_set_init(&src->while_break_undef);
+  return out;
+}
+
+static void sc_loop_exits_merge(sc_exit_states_t* dst,
+  const sc_exit_states_t* src)
+{
+  if(src->continue_state.reachable)
+    sc_accum_merge(&dst->continue_state, &src->continue_state);
+
+  if(src->break_value_state.reachable)
+    sc_accum_merge(&dst->break_value_state, &src->break_value_state);
+
+  if(src->break_novalue_state.reachable)
+    sc_accum_merge(&dst->break_novalue_state, &src->break_novalue_state);
+
+  sc_ast_set_merge(&dst->while_break_seen, &src->while_break_seen);
+  sc_ast_set_merge(&dst->while_break_undef, &src->while_break_undef);
+}
+
+static bool sc_check_loop_exit_consumes(sc_ctx_t* ctx, ast_t* error_site,
+  ast_t* scope_ast, const sc_state_t* entry, const sc_state_t* primary,
+  const sc_exit_states_t* exits)
+{
+  sc_state_t e1 = (primary != NULL) ?
+    sc_state_meet(primary, &exits->continue_state) :
+    sc_state_clone(&exits->continue_state);
+  sc_state_t e2 = sc_state_meet(&e1, &exits->break_value_state);
+  sc_state_t merged = sc_state_meet(&e2, &exits->break_novalue_state);
+  sc_state_free(&e1);
+  sc_state_free(&e2);
+
+  bool ok = sc_check_loop_consumes(ctx, error_site, scope_ast, entry, &merged);
+  sc_state_free(&merged);
+  return ok;
+}
+
+// Walk a TK_REPEAT condition from `entry`, isolating its live and dead jumps
+// from prior body jumps so all condition exits are checked against `entry` in
+// `cond` scope before merging back into the loop frame.
+static void sc_walk_repeat_cond_entry(sc_ctx_t* ctx, ast_t* loop_ast,
+  ast_t* cond, size_t frame_idx, const sc_state_t* entry,
+  sc_state_t* out_cond_exit, bool* ok)
+{
+  sc_state_t entry_copy = sc_state_clone(entry);
+  sc_exit_states_t saved_live = sc_loop_exits_take(
+    &ctx->frames[frame_idx].live);
+  sc_exit_states_t saved_dead = sc_loop_exits_take(
+    &ctx->frames[frame_idx].dead);
+
+  *out_cond_exit = sc_state_clone(&entry_copy);
+
+  if(!sc_walk_loop_backedge_cond(ctx, loop_ast, cond, out_cond_exit))
+    *ok = false;
+
+  if(*ok && !sc_check_loop_exit_consumes(ctx, loop_ast, cond, &entry_copy,
+    out_cond_exit, &ctx->frames[frame_idx].live))
+    *ok = false;
+
+  if(*ok && !sc_check_loop_exit_consumes(ctx, loop_ast, cond, &entry_copy, NULL,
+    &ctx->frames[frame_idx].dead))
+    *ok = false;
+
+  sc_loop_exits_merge(&ctx->frames[frame_idx].live, &saved_live);
+  sc_loop_exits_merge(&ctx->frames[frame_idx].dead, &saved_dead);
+  sc_exit_states_free(&saved_live);
+  sc_exit_states_free(&saved_dead);
+  sc_state_free(&entry_copy);
+}
+
 static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
   ast_t* cond, ast_t* body_scope, size_t frame_idx, const sc_state_t* pre_loop,
   const sc_state_t* body_entry, const sc_state_t* body_exit,
   sc_state_t* out_body_then_cond, sc_state_t* out_continue_then_cond, bool* ok)
 {
-  sc_state_t e1 = sc_state_meet(body_exit,
-    &ctx->frames[frame_idx].continue_state);
-  sc_state_t e2 = sc_state_meet(&e1,
-    &ctx->frames[frame_idx].break_value_state);
-  sc_state_t body_exits = sc_state_meet(&e2,
-    &ctx->frames[frame_idx].break_novalue_state);
-  sc_state_free(&e1);
-  sc_state_free(&e2);
-
-  if(!sc_check_loop_consumes(ctx, loop_ast, body_scope, body_entry,
-    &body_exits))
-    *ok = false;
-
-  sc_state_free(&body_exits);
+  bool is_repeat = (ast_id(loop_ast) == TK_REPEAT);
 
   // Normal exit from body runs cond (skips else_clause on loop exit).
   sc_state_t body_then_cond = sc_state_empty(false);
 
   if(*ok && body_exit->reachable && !body_exit->jumps_away)
   {
-    body_then_cond = sc_state_clone(body_exit);
+    if(is_repeat)
+    {
+      sc_walk_repeat_cond_entry(ctx, loop_ast, cond, frame_idx, body_exit,
+        &body_then_cond, ok);
+    }
+    else
+    {
+      body_then_cond = sc_state_clone(body_exit);
 
-    if(!sc_walk(ctx, cond, &body_then_cond))
-      *ok = false;
+      if(!sc_walk_loop_backedge_cond(ctx, loop_ast, cond, &body_then_cond))
+        *ok = false;
+    }
   }
 
   // continue path runs cond (enters else_clause on loop exit).
   sc_state_t continue_then_cond = sc_state_empty(false);
 
-  if(*ok && ctx->frames[frame_idx].continue_state.reachable)
+  if(*ok && ctx->frames[frame_idx].live.continue_state.reachable)
   {
-    continue_then_cond = sc_state_clone(
-      &ctx->frames[frame_idx].continue_state);
+    if(is_repeat)
+    {
+      sc_walk_repeat_cond_entry(ctx, loop_ast, cond, frame_idx,
+        &ctx->frames[frame_idx].live.continue_state, &continue_then_cond, ok);
+    }
+    else
+    {
+      continue_then_cond = sc_state_clone(
+        &ctx->frames[frame_idx].live.continue_state);
 
-    if(!sc_walk(ctx, cond, &continue_then_cond))
-      *ok = false;
+      if(!sc_walk_loop_backedge_cond(ctx, loop_ast, cond, &continue_then_cond))
+        *ok = false;
+    }
   }
 
   sc_state_t b1 = sc_state_meet(&body_then_cond, &continue_then_cond);
-  sc_state_t b2 = sc_state_meet(&b1, &ctx->frames[frame_idx].break_value_state);
-  sc_state_t post_cond_exits = sc_state_meet(&b2,
-    &ctx->frames[frame_idx].break_novalue_state);
-  sc_state_free(&b2);
 
-  if(*ok && !sc_check_loop_consumes(ctx, loop_ast, loop_ast, pre_loop,
-    &post_cond_exits))
+  if(*ok && !sc_check_loop_exit_consumes(ctx, loop_ast, loop_ast, pre_loop,
+    &b1, &ctx->frames[frame_idx].live))
     *ok = false;
-
-  sc_state_free(&post_cond_exits);
 
   if(*ok && sc_outer_state_degraded(body_scope, body_entry, &b1))
   {
@@ -2479,7 +3101,7 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
     {
       sc_state_t p2_cond = sc_state_clone(&pass2);
 
-      if(!sc_walk(ctx, cond, &p2_cond))
+      if(!sc_walk_loop_backedge_cond(ctx, loop_ast, cond, &p2_cond))
         *ok = false;
 
       if(!p2_cond.jumps_away)
@@ -2496,24 +3118,56 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
   *out_continue_then_cond = continue_then_cond;
 }
 
-static bool sc_walk_dead_else(sc_ctx_t* ctx, ast_t* else_clause,
-  const sc_state_t* seed)
+static bool sc_walk_dead_clause_state(sc_ctx_t* ctx, ast_t* clause,
+  sc_state_t* state)
 {
-  sc_state_t dead_else = sc_state_clone(seed);
-  dead_else.reachable = true;
-  dead_else.jumps_away = false;
-
   bool prev_dead = ctx->in_dead_code;
   size_t prev_floor = ctx->dead_frame_floor;
   ctx->in_dead_code = true;
   ctx->dead_frame_floor = ctx->frame_count;
 
-  bool ok = sc_walk(ctx, else_clause, &dead_else);
+  bool ok = sc_walk(ctx, clause, state);
 
   ctx->in_dead_code = prev_dead;
   ctx->dead_frame_floor = prev_floor;
-  sc_state_free(&dead_else);
   return ok;
+}
+
+static bool sc_walk_dead_clause(sc_ctx_t* ctx, ast_t* clause,
+  const sc_state_t* seed)
+{
+  sc_state_t dead = sc_state_clone(seed);
+  dead.reachable = true;
+  dead.jumps_away = false;
+
+  bool ok = sc_walk_dead_clause_state(ctx, clause, &dead);
+  sc_state_free(&dead);
+  return ok;
+}
+
+static void sc_finish_loop_exit(ast_t* ast, const sc_state_t* fallback,
+  const sc_state_t* dead_break_value, sc_state_t* final_exit)
+{
+  if(final_exit->reachable)
+    return;
+
+  if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+  {
+    // PASS_REFER kept this loop live even though no live path reaches loop exit
+    // (for example, via a value break in a dead clause). Keep the post-loop
+    // state live so `sc_walk` verifies trailing statements.
+    const sc_state_t* seed = dead_break_value->reachable ?
+      dead_break_value : fallback;
+
+    sc_state_free(final_exit);
+    *final_exit = sc_state_clone(seed);
+    final_exit->reachable = true;
+    final_exit->jumps_away = false;
+  }
+  else
+  {
+    sc_state_mark_jumping(final_exit, fallback);
+  }
 }
 
 static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
@@ -2530,7 +3184,18 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   if(!sc_walk(ctx, cond, &after_cond))
     ok = false;
 
-  if(!sc_check_loop_consumes(ctx, ast, ast, &pre_loop, &after_cond))
+  // Separate condition-originated jumps (live and dead) from body jumps so
+  // condition jumps are checked against `pre_loop` in `TK_WHILE` scope while
+  // body exits and jumps are checked against `after_cond` in `body` scope.
+  sc_exit_states_t cond_live = sc_loop_exits_take(&ctx->frames[frame_idx].live);
+  sc_exit_states_t cond_dead = sc_loop_exits_take(&ctx->frames[frame_idx].dead);
+
+  if(!sc_check_loop_exit_consumes(ctx, ast, ast, &pre_loop, &after_cond,
+    &cond_live))
+    ok = false;
+
+  if(ok && !sc_check_loop_exit_consumes(ctx, ast, ast, &pre_loop, NULL,
+    &cond_dead))
     ok = false;
 
   sc_state_t body_exit = sc_state_clone(&after_cond);
@@ -2538,9 +3203,22 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   if(!body_exit.jumps_away && !sc_walk(ctx, body, &body_exit))
     ok = false;
 
+  if(!sc_check_loop_exit_consumes(ctx, ast, body, &after_cond, &body_exit,
+    &ctx->frames[frame_idx].live))
+    ok = false;
+
+  if(ok && !sc_check_loop_exit_consumes(ctx, ast, body, &after_cond, NULL,
+    &ctx->frames[frame_idx].dead))
+    ok = false;
+
+  sc_loop_exits_merge(&ctx->frames[frame_idx].live, &cond_live);
+  sc_loop_exits_merge(&ctx->frames[frame_idx].dead, &cond_dead);
+  sc_exit_states_free(&cond_live);
+  sc_exit_states_free(&cond_dead);
+
   sc_state_t body_then_cond;
   sc_state_t continue_then_cond;
-  sc_walk_loop_backedge(ctx, ast, body, cond, ast, frame_idx, &pre_loop,
+  sc_walk_loop_backedge(ctx, ast, body, cond, body, frame_idx, &pre_loop,
     &after_cond, &body_exit, &body_then_cond, &continue_then_cond, &ok);
 
   // Pop the loop frame before walking else_clause so break/continue inside
@@ -2551,16 +3229,16 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   // else_clause runs on initial cond==false, continue->cond==false, or
   // valueless break (not body->cond==false or value break).
-  sc_state_t else_entry = sc_state_meet(&after_cond, &continue_then_cond);
-  sc_state_t else_entry2 = sc_state_meet(&else_entry,
-    &saved.break_novalue_state);
-  sc_state_free(&else_entry);
+  sc_state_t else_cond_entry = sc_state_meet(&after_cond, &continue_then_cond);
+  sc_state_t else_entry = sc_state_meet(&else_cond_entry,
+    &saved.live.break_novalue_state);
+  sc_state_free(&else_cond_entry);
 
   sc_state_t else_exit = sc_state_empty(false);
 
-  if(else_entry2.reachable && !else_entry2.jumps_away)
+  if(else_entry.reachable && !else_entry.jumps_away)
   {
-    else_exit = sc_state_clone(&else_entry2);
+    else_exit = sc_state_clone(&else_entry);
 
     if((ast_id(else_clause) != TK_NONE) &&
       !sc_walk(ctx, else_clause, &else_exit))
@@ -2568,27 +3246,31 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   }
   else if(ast_id(else_clause) != TK_NONE)
   {
-    const sc_state_t* seed = after_cond.reachable ? &after_cond : &pre_loop;
-
-    if(!sc_walk_dead_else(ctx, else_clause, seed))
+    if(!sc_walk_dead_clause(ctx, else_clause, &after_cond))
       ok = false;
   }
 
   sc_state_t exit1 = sc_state_meet(&body_then_cond, &else_exit);
-  sc_state_t final_exit = sc_state_meet(&exit1, &saved.break_value_state);
+  sc_state_t final_exit = sc_state_meet(&exit1, &saved.live.break_value_state);
+
+  sc_finish_loop_exit(ast, &after_cond, &saved.dead.break_value_state,
+    &final_exit);
+  sc_state_free(state);
+  *state = final_exit;
+
+  if(ok && ast_has_scope(ast) && !sc_check_while_vars_defined(ctx, ast,
+    &after_cond, &body_then_cond, &else_exit, &saved.live, &saved.dead))
+    ok = false;
 
   sc_state_free(&exit1);
   sc_state_free(&else_exit);
-  sc_state_free(&else_entry2);
+  sc_state_free(&else_entry);
   sc_state_free(&continue_then_cond);
   sc_state_free(&body_then_cond);
   sc_state_free(&body_exit);
   sc_state_free(&after_cond);
   sc_state_free(&pre_loop);
   sc_frame_free(&saved);
-
-  sc_state_free(state);
-  *state = final_exit;
   return ok;
 }
 
@@ -2606,10 +3288,65 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   if(!sc_walk(ctx, body, &body_exit))
     ok = false;
 
+  if(!sc_check_loop_exit_consumes(ctx, ast, ast, &pre_loop, &body_exit,
+    &ctx->frames[frame_idx].live))
+    ok = false;
+
   sc_state_t normal_exit;
   sc_state_t continue_then_cond;
   sc_walk_loop_backedge(ctx, ast, body, cond, ast, frame_idx, &pre_loop,
     &pre_loop, &body_exit, &normal_exit, &continue_then_cond, &ok);
+
+  // Walk dead `cond` while this loop frame is still active so any break or
+  // continue in `cond` targets this loop rather than an enclosing loop. When
+  // `repeat_cond_reached(ast)` is false, PASS_REFER does not route exits from
+  // `cond` to the loop; absorb `cond`'s breaks and continues in a temporary
+  // frame so they do not enter this loop frame's `dead` exits.
+  sc_state_t dead_cond_exit = sc_state_empty(false);
+
+  if((!body_exit.reachable || body_exit.jumps_away) &&
+    !ctx->frames[frame_idx].live.continue_state.reachable)
+  {
+    dead_cond_exit = sc_state_clone(&body_exit);
+    dead_cond_exit.reachable = true;
+    dead_cond_exit.jumps_away = false;
+
+    bool unreached_cond = !repeat_cond_reached(ast);
+    sc_exit_states_t saved_dead;
+    sc_exit_states_init(&saved_dead);
+
+    if(unreached_cond)
+      sc_push_frame(ctx, SC_FRAME_LOOP, ast, ctx->loop_depth);
+    else
+      saved_dead = sc_loop_exits_take(&ctx->frames[frame_idx].dead);
+
+    if(!sc_walk_dead_clause_state(ctx, cond, &dead_cond_exit))
+      ok = false;
+
+    if(unreached_cond)
+    {
+      sc_frame_t absorb = sc_pop_frame(ctx);
+
+      if(ok && !sc_check_loop_exit_consumes(ctx, ast, cond, &body_exit,
+        &dead_cond_exit, &absorb.dead))
+        ok = false;
+
+      if(ok && !sc_check_loop_exit_consumes(ctx, ast, ast, &pre_loop, NULL,
+        &absorb.dead))
+        ok = false;
+
+      sc_frame_free(&absorb);
+    }
+    else
+    {
+      if(ok && !sc_check_loop_exit_consumes(ctx, ast, cond, &body_exit,
+        &dead_cond_exit, &ctx->frames[frame_idx].dead))
+        ok = false;
+
+      sc_loop_exits_merge(&ctx->frames[frame_idx].dead, &saved_dead);
+      sc_exit_states_free(&saved_dead);
+    }
+  }
 
   // Pop the loop frame before walking else_clause so break/continue inside
   // else_clause targets an enclosing loop.
@@ -2617,9 +3354,14 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   pony_assert(saved.kind == SC_FRAME_LOOP);
   ctx->loop_depth--;
 
+  if(ok && !sc_check_loop_exit_consumes(ctx, ast, ast, &pre_loop,
+    &dead_cond_exit, &saved.dead))
+    ok = false;
+
   sc_state_t else_entry = sc_state_meet(&continue_then_cond,
-    &saved.break_novalue_state);
+    &saved.live.break_novalue_state);
   sc_state_t reachable_else_exit = sc_state_empty(false);
+  bool promoted_dead_else = false;
 
   if(else_entry.reachable && !else_entry.jumps_away)
   {
@@ -2631,24 +3373,72 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   }
   else if(ast_id(else_clause) != TK_NONE)
   {
-    if(!sc_walk_dead_else(ctx, else_clause, &pre_loop))
+    sc_state_t dead_else_seed = sc_state_empty(false);
+
+    if(saved.dead.continue_state.reachable)
+    {
+      const sc_state_t* cond_state = dead_cond_exit.reachable ?
+        &dead_cond_exit : &normal_exit;
+      sc_state_t dead_cont_else = sc_state_meet(&pre_loop, cond_state);
+      dead_else_seed = sc_state_meet(&dead_cont_else,
+        &saved.dead.break_novalue_state);
+      sc_state_free(&dead_cont_else);
+    }
+    else if(saved.dead.break_novalue_state.reachable)
+    {
+      dead_else_seed = sc_state_clone(&saved.dead.break_novalue_state);
+    }
+
+    const sc_state_t* else_seed = dead_else_seed.reachable ?
+      &dead_else_seed : &pre_loop;
+    bool normal_live = normal_exit.reachable && !normal_exit.jumps_away;
+
+    if(!normal_live && !saved.live.break_value_state.reachable &&
+      !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) &&
+      !ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) &&
+      (saved.dead.break_novalue_state.reachable ||
+        saved.dead.continue_state.reachable))
+    {
+      // PASS_REFER kept this repeat live via a valueless break or continue in
+      // a dead clause reaching `else_clause`. Walk `else_clause` live so its
+      // assignments carry forward and `sc_walk` verifies trailing statements.
+      promoted_dead_else = true;
+      reachable_else_exit = sc_state_clone(else_seed);
+
+      if(!sc_walk(ctx, else_clause, &reachable_else_exit))
+        ok = false;
+    }
+    else if(!sc_walk_dead_clause(ctx, else_clause, else_seed))
+    {
       ok = false;
+    }
+
+    sc_state_free(&dead_else_seed);
   }
 
   sc_state_t exit1 = sc_state_meet(&normal_exit, &reachable_else_exit);
-  sc_state_t final_exit = sc_state_meet(&exit1, &saved.break_value_state);
+  const sc_state_t* exit_break_value =
+    (promoted_dead_else && saved.dead.break_value_state.reachable) ?
+    &saved.dead.break_value_state : &saved.live.break_value_state;
+  sc_state_t final_exit = sc_state_meet(&exit1, exit_break_value);
+
+  sc_finish_loop_exit(ast, &pre_loop, &saved.dead.break_value_state,
+    &final_exit);
+  sc_state_free(state);
+  *state = final_exit;
+
+  if(ok && ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
+    ok = false;
 
   sc_state_free(&exit1);
   sc_state_free(&reachable_else_exit);
   sc_state_free(&else_entry);
+  sc_state_free(&dead_cond_exit);
   sc_state_free(&continue_then_cond);
   sc_state_free(&normal_exit);
   sc_state_free(&body_exit);
   sc_state_free(&pre_loop);
   sc_frame_free(&saved);
-
-  sc_state_free(state);
-  *state = final_exit;
   return ok;
 }
 
@@ -2683,7 +3473,11 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_VAR:
     case TK_LET:
-      sc_state_set(state, ast, NULL, SYM_UNDEFINED);
+      if(!sc_is_rewalk_while_var(ctx, ast))
+      {
+        sc_state_set(state, ast, NULL, SYM_UNDEFINED);
+        sc_state_reset_subfields(state, ast, NULL);
+      }
       return true;
 
     case TK_VARREF:
@@ -2741,9 +3535,9 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         if(def == NULL)
           return true;
 
-        bool ok = sc_check_status_read(ctx, term,
-          sc_state_get(state, def, NULL));
-        sc_state_set(state, def, NULL, SYM_CONSUMED);
+        sym_status_t prev = sc_state_get(state, def, NULL);
+        bool ok = sc_check_status_read(ctx, term, prev);
+        sc_state_set(state, def, NULL, status_meet(prev, SYM_CONSUMED));
         return ok;
       }
 
@@ -2759,11 +3553,12 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
         if(sc_field_key(ctx->opt, term, &root_def, &path))
         {
-          if(!sc_check_status_read(ctx, term,
-            sc_state_get(state, root_def, path)))
+          sym_status_t prev = sc_state_get(state, root_def, path);
+
+          if(!sc_check_status_read(ctx, term, prev))
             ok = false;
 
-          sc_state_set(state, root_def, path, SYM_CONSUMED);
+          sc_state_set(state, root_def, path, status_meet(prev, SYM_CONSUMED));
         }
 
         return ok;
@@ -2775,7 +3570,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_ASSIGN:
     {
       AST_GET_CHILDREN(ast, left, right);
-      sc_preregister_assign_decls(left, state);
+      sc_preregister_assign_decls(ctx, left, state);
 
       bool ok = sc_walk(ctx, right, state);
 
@@ -2864,7 +3659,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
       if(!state->jumps_away)
       {
-        sc_route_loop_jump(ctx, state, false, has_value, ctx->loop_depth);
+        sc_route_loop_jump(ctx, state, false, has_value, ctx->loop_depth, ast);
         state->jumps_away = true;
       }
 
@@ -2873,7 +3668,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_CONTINUE:
     {
-      sc_route_loop_jump(ctx, state, true, false, ctx->loop_depth);
+      sc_route_loop_jump(ctx, state, true, false, ctx->loop_depth, NULL);
       state->jumps_away = true;
       return true;
     }
@@ -2892,6 +3687,10 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           break;
       }
 
+      if(ok && ast_has_scope(ast) &&
+        !sc_check_scope_vars_defined(ctx, ast, state))
+        ok = false;
+
       return ok;
     }
 
@@ -2900,10 +3699,17 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       AST_GET_CHILDREN(ast, cond, then_clause, else_clause);
       bool ok = sc_walk(ctx, cond, state);
 
-      if(state->jumps_away)
-        return ok;
+      if(!state->jumps_away)
+      {
+        if(!sc_walk_branch_pair(ctx, then_clause, else_clause, state))
+          ok = false;
+      }
 
-      return sc_walk_branch_pair(ctx, then_clause, else_clause, state) && ok;
+      if(ok && ast_has_scope(ast) &&
+        !sc_check_scope_vars_defined(ctx, ast, state))
+        ok = false;
+
+      return ok;
     }
 
     case TK_IFDEF:
@@ -2911,7 +3717,13 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       AST_GET_CHILDREN(ast, then_cond, then_clause, else_clause, else_cond);
       (void)then_cond;
       (void)else_cond;
-      return sc_walk_branch_pair(ctx, then_clause, else_clause, state);
+      bool ok = sc_walk_branch_pair(ctx, then_clause, else_clause, state);
+
+      if(ok && ast_has_scope(ast) &&
+        !sc_check_scope_vars_defined(ctx, ast, state))
+        ok = false;
+
+      return ok;
     }
 
     case TK_IFTYPE_SET:
@@ -2920,7 +3732,13 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       AST_GET_CHILDREN(left_clause, sub, super, then_clause);
       (void)sub;
       (void)super;
-      return sc_walk_branch_pair(ctx, then_clause, else_clause, state);
+      bool ok = sc_walk_branch_pair(ctx, then_clause, else_clause, state);
+
+      if(ok && ast_has_scope(ast) &&
+        !sc_check_scope_vars_defined(ctx, ast, state))
+        ok = false;
+
+      return ok;
     }
 
     case TK_MATCH:
@@ -3040,10 +3858,14 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
 
   bool ok = sc_walk(&ctx, body, &state);
 
-  for(size_t i = 0; i < ctx.incomplete_this_count; i++)
+  if(ok && ast_has_scope(ast) &&
+    !sc_check_scope_vars_defined(&ctx, ast, &state))
+    ok = false;
+
+  for(size_t i = 0; i < ctx.incomplete_this.count; i++)
   {
-    if(!sc_incomplete_this_expr_ok(&ctx, ctx.incomplete_this[i],
-      ctx.incomplete_this[i], true))
+    if(!sc_incomplete_this_expr_ok(&ctx, ctx.incomplete_this.items[i],
+      ctx.incomplete_this.items[i], true))
       ok = false;
   }
 
@@ -3056,20 +3878,7 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
   pony_assert(ctx.frame_count == 0);
   pony_assert(ctx.loop_depth == 0);
 
-  if(ctx.incomplete_this != NULL)
-    ponyint_pool_free_size(ctx.incomplete_this_cap * sizeof(ast_t*),
-      ctx.incomplete_this);
-
-  if(ctx.frames != NULL)
-    ponyint_pool_free_size(ctx.frame_cap * sizeof(sc_frame_t), ctx.frames);
-
-  if(ctx.fields != NULL)
-  {
-    ponyint_pool_free_size(ctx.field_count * sizeof(ast_t*), ctx.fields);
-    ponyint_pool_free_size(ctx.field_count * sizeof(const char*),
-      ctx.field_names);
-  }
-
+  sc_ctx_free(&ctx);
   sc_state_free(&state);
   return ok;
 }
@@ -3092,9 +3901,7 @@ bool verify_short_circuit_param(pass_opt_t* opt, ast_t* def_arg)
   pony_assert(ctx.frame_count == 0);
   pony_assert(ctx.loop_depth == 0);
 
-  if(ctx.frames != NULL)
-    ponyint_pool_free_size(ctx.frame_cap * sizeof(sc_frame_t), ctx.frames);
-
+  sc_ctx_free(&ctx);
   sc_state_free(&state);
   return ok;
 }
