@@ -5,8 +5,19 @@
 #include "viewpoint.h"
 #include "ponyassert.h"
 
+static token_id alias_cap(token_id cap, token_id eph)
+{
+  if(eph == TK_EPHEMERAL)
+    eph = TK_NONE;
+  else if(eph == TK_NONE)
+    eph = TK_ALIASED;
+
+  cap_aliasing(&cap, &eph);
+  return cap;
+}
+
 static bool safe_field_move(token_id cap, ast_t* type, direction direction,
-  pass_opt_t* opt)
+  bool alias_type, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -19,7 +30,7 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
       while(child != NULL)
       {
-        if(!safe_field_move(cap, child, direction, opt))
+        if(!safe_field_move(cap, child, direction, alias_type, opt))
           return false;
 
         child = ast_sibling(child);
@@ -42,7 +53,9 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
       for(int i = 0; i < count; i++)
       {
-        if(!cap_safetomove(cap, caps[i], direction))
+        token_id c = alias_type ? alias_cap(caps[i], ephs[i]) : caps[i];
+
+        if(!cap_safetomove(cap, c, direction))
           return false;
       }
 
@@ -51,7 +64,11 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return cap_safetomove(cap, cap_single(type), direction);
+    {
+      token_id c = alias_type ? alias_cap(type_cap(type), type_eph(type)) :
+        cap_single(type);
+      return cap_safetomove(cap, c, direction);
+    }
 
     case TK_TYPEALIASREF:
     {
@@ -60,7 +77,7 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
       if(unfolded == NULL)
         return false;
 
-      bool ok = safe_field_move(cap, unfolded, direction, opt);
+      bool ok = safe_field_move(cap, unfolded, direction, alias_type, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -116,8 +133,7 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
 
       token_id l_cap = cap_single(l_type);
 
-      // If the RHS is safe to write, we're done.
-      if(safe_field_move(l_cap, type, direction, opt))
+      if(safe_field_move(l_cap, type, direction, direction == WRITE, opt))
       {
         if(unfolded != NULL)
           ast_free_unattached(unfolded);
@@ -127,7 +143,7 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
       // If the field type (without adaptation) is safe, then it's ok as
       // well. So iso.tag = ref should be allowed.
       ast_t* r_type = ast_type(right);
-      bool ok = safe_field_move(l_cap, r_type, direction, opt);
+      bool ok = safe_field_move(l_cap, r_type, direction, false, opt);
       if(unfolded != NULL)
         ast_free_unattached(unfolded);
       return ok;
@@ -169,8 +185,10 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
 }
 
 bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
-  pass_opt_t* opt)
+  bool alias_type, pass_opt_t* opt)
 {
+  pony_assert(!alias_type || (direction == WRITE));
+
   switch(ast_id(receiver_type))
   {
     case TK_ISECTTYPE:
@@ -179,7 +197,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
       while(child != NULL)
       {
-        if(safe_to_autorecover(child, type, direction, opt))
+        if(safe_to_autorecover(child, type, direction, alias_type, opt))
           return true;
 
         child = ast_sibling(child);
@@ -194,7 +212,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
       while(child != NULL)
       {
-        if(!safe_to_autorecover(child, type, direction, opt))
+        if(!safe_to_autorecover(child, type, direction, alias_type, opt))
           return false;
 
         child = ast_sibling(child);
@@ -205,11 +223,8 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
-      // An argument or result is safe for autorecover if it would be safe to
-      // move into/out of the receiver, respectively.
-      return safe_field_move(cap_single(receiver_type), type, direction, opt);
-    }
+      return safe_field_move(cap_single(receiver_type), type, direction,
+        alias_type, opt);
 
     case TK_TUPLETYPE:
       // A tuple has no methods.
@@ -222,7 +237,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
       if(unfolded == NULL)
         return false;
 
-      bool ok = safe_to_autorecover(unfolded, type, direction, opt);
+      bool ok = safe_to_autorecover(unfolded, type, direction, alias_type, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -237,7 +252,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
       if(upper == NULL)
         return false;
 
-      bool ok = safe_to_autorecover(upper, type, direction, opt);
+      bool ok = safe_to_autorecover(upper, type, direction, alias_type, opt);
 
       if(upper != receiver_type)
         ast_free_unattached(upper);

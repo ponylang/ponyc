@@ -1044,7 +1044,6 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  // Assignment is based on the alias of the right hand side.
   bool retyped = false;
   errorframe_t info = NULL;
   errorframe_t frame = NULL;
@@ -1154,12 +1153,12 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   {
     ast_error(opt->check.errors, ast,
       "not safe to write right side to left side");
-    ast_error_continue(opt->check.errors, wl_type, "right side type: %s",
-      ast_print_type(wl_type, opt->strtab));
-    if(ast_child(left) != NULL)
+    ast_error_continue(opt->check.errors, right, "right side type: %s",
+      ast_print_type(r_type, opt->strtab));
+    if((ast_child(left) != NULL) && (ast_type(ast_child(left)) != NULL))
     {
       ast_error_continue(opt->check.errors, ast_child(left), "left side type: %s",
-      ast_print_type(ast_type(ast_child(left)), opt->strtab));
+        ast_print_type(ast_type(ast_child(left)), opt->strtab));
     }
     ast_free_unattached(wl_type);
     ast_free_unattached(recovered_left_type);

@@ -2865,10 +2865,16 @@ TEST_F(BadPonyTest, NotSafeToWrite)
       const char* errs[] =
         {"not safe to write right side to left side", NULL};
       const char* frame1[] = {
-        "right side type: Foo ref^",
+        "right side type: Foo ref",
         "left side type: X iso", NULL};
       const char** frames[] = {frame1, NULL};
       DO(test_expected_error_frames(src, "badpony", errs, frames));
+
+      errormsg_t* err = errors_get_first(opt.check.errors);
+      ASSERT_NE(err, nullptr);
+      ASSERT_NE(err->frame, nullptr);
+      ASSERT_STREQ("right side type: Foo ref", err->frame->msg);
+      EXPECT_EQ(8u, err->frame->line);
   }
 }
 

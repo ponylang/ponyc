@@ -1465,3 +1465,1069 @@ TEST_F(CapSafetyTest, HeterogeneousSelfAliasingArrayLiteralCompiles)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, t: String trn) =>\n"
+    "    i.f = t\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  const char* frame0[] = {
+    "right side type: String trn",
+    "left side type: Boxed trn",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ("right side type: String trn", err->frame->msg);
+  EXPECT_EQ(5u, err->frame->line);
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn, t: String trn) =>\n"
+    "    i.f = consume t\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, WriteUnconsumedTrnToTrnTagField)
+{
+  // The unadapted field type (tag) is safe to write into a trn receiver.
+  const char* src =
+    "class Boxed\n"
+    "  var f: String tag = \"\"\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn, t: String trn) =>\n"
+    "    i.f = t\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnToNestedTrnBoxField)
+{
+  const char* src =
+    "class Inner\n"
+    "  var f: String box = \"\"\n"
+    "class Outer\n"
+    "  var a: Inner ref = Inner\n"
+    "class C\n"
+    "  fun bad(i: Outer trn, t: String trn) =>\n"
+    "    i.a.f = t\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnToNestedTrnBoxField)
+{
+  const char* src =
+    "class Inner\n"
+    "  var f: String box = \"\"\n"
+    "class Outer\n"
+    "  var a: Inner ref = Inner\n"
+    "class C\n"
+    "  fun ok(i: Outer trn, t: String trn) =>\n"
+    "    i.a.f = consume t\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnViaTupleLiteralToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, j: Boxed trn, t: String trn) =>\n"
+    "    (i.f, j.f) = (t, \"\")\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnTupleToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, j: Boxed trn, tup: (String val, String trn)) =>\n"
+    "    (i.f, j.f) = tup\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnUnionTupleToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, j: Boxed trn,\n"
+    "    tup: ((String trn, String val) | (String val, String val)))\n"
+    "  =>\n"
+    "    (i.f, j.f) = tup\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnTuplesToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok1(i: Boxed trn, j: Boxed trn, t: String trn) =>\n"
+    "    (i.f, j.f) = (consume t, \"\")\n"
+    "  fun ok2(i: Boxed trn, j: Boxed trn, tup: (String trn, String val)) =>\n"
+    "    (i.f, j.f) = consume tup\n"
+    "  fun ok3(i: Boxed trn, j: Boxed trn,\n"
+    "    tup: ((String trn, String val) | (String val, String val)))\n"
+    "  =>\n"
+    "    (i.f, j.f) = consume tup\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnUnionToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, u: (String trn | String val)) =>\n"
+    "    i.f = u\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnUnionToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn, u: (String trn | String val)) =>\n"
+    "    i.f = consume u\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnIntersectionToTrnBoxField)
+{
+  const char* src =
+    "trait I\n"
+    "trait J\n"
+    "class Boxed\n"
+    "  var f: (I box | None) = None\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, t: (I trn & J trn)) =>\n"
+    "    i.f = t\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnIntersectionToTrnBoxField)
+{
+  const char* src =
+    "trait I\n"
+    "trait J\n"
+    "class Boxed\n"
+    "  var f: (I box | None) = None\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn, t: (I trn & J trn)) =>\n"
+    "    i.f = consume t\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnTypeAliasToTrnBoxField)
+{
+  const char* src =
+    "type MyTrn is String trn\n"
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, t: MyTrn) =>\n"
+    "    i.f = t\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnTypeAliasToTrnBoxField)
+{
+  const char* src =
+    "type MyTrn is String trn\n"
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn, t: MyTrn) =>\n"
+    "    i.f = consume t\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnTypeParamToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad[T: String trn](i: Boxed trn, t: T) =>\n"
+    "    i.f = t\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnTypeParamToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[T: String trn](i: Boxed trn, t: T) =>\n"
+    "    i.f = consume t\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnArrowToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "    i.f = x\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedRefTrnArrowToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad[A: Any ref, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "    i.f = x\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedRefTrnArrowToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[A: Any ref, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "    i.f = consume x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnArrowToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[A: Any trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "    i.f = consume x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, WriteAutoRecoveredCtorToIsoAndTrnFields)
+{
+  const char* src =
+    "class Item\n"
+    "  new ref create() => None\n"
+    "class ValItem\n"
+    "  new val create() => None\n"
+    "class TrnItem\n"
+    "  new trn create() => None\n"
+    "class IsoItem\n"
+    "  new iso create() => None\n"
+    "class Boxed\n"
+    "  var fv: Item val = Item\n"
+    "  var fi: Item iso = Item\n"
+    "  var ft: Item trn = Item\n"
+    "  var fbv: (ValItem box | None) = None\n"
+    "  var fbt: (TrnItem box | None) = None\n"
+    "  var fbi: (IsoItem box | None) = None\n"
+    "class C\n"
+    "  fun ok(i: Boxed iso, t: Boxed trn) =>\n"
+    "    i.fv = Item\n"
+    "    i.fi = Item\n"
+    "    i.fbv = ValItem\n"
+    "    i.fbi = IsoItem\n"
+    "    t.fv = Item\n"
+    "    t.ft = Item\n"
+    "    t.fbv = ValItem\n"
+    "    t.fbt = TrnItem\n"
+    "    t.fbi = IsoItem\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteAutoRecoveredNewRefToTrnBoxField)
+{
+  const char* src =
+    "trait Base\n"
+    "class Item is Base\n"
+    "  new ref create() => None\n"
+    "class Boxed\n"
+    "  var f: Base box = Item\n"
+    "class C\n"
+    "  fun bad(t: Boxed trn) =>\n"
+    "    t.f = Item\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  const char* frame0[] = {
+    "right side type: Item box^",
+    "left side type: Boxed trn",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ("right side type: Item box^", err->frame->msg);
+  EXPECT_EQ(8u, err->frame->line);
+}
+
+TEST_F(CapSafetyTest, NoWriteEphemeralTrnArrowToIsoRefField)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class Boxed\n"
+    "  var f: String ref = recover ref String end\n"
+    "class C\n"
+    "  fun bad[B: String trn, A: Holder[B] trn](i: Boxed iso, a: A) =>\n"
+    "    i.f = (consume a).b\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  const char* frame0[] = {
+    "right side type: A trn ^->B trn",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ("right side type: A trn ^->B trn", err->frame->msg);
+  EXPECT_EQ(8u, err->frame->line);
+}
+
+TEST_F(CapSafetyTest, NoWriteEphemeralTrnArrowToIsoTrnField)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class Boxed\n"
+    "  var f: String trn = recover trn String end\n"
+    "class C\n"
+    "  fun bad[B: String trn, A: Holder[B] trn](i: Boxed iso, a: A) =>\n"
+    "    i.f = (consume a).b\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  const char* frame0[] = {
+    "right side type: A trn ^->B trn",
+    "left side type: Boxed iso",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ("right side type: A trn ^->B trn", err->frame->msg);
+  EXPECT_EQ(8u, err->frame->line);
+}
+
+TEST_F(CapSafetyTest, WriteEphemeralTrnArrowToTrnBoxField)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[B: String trn, A: Holder[B] trn](i: Boxed trn, a: A) =>\n"
+    "    i.f = (consume a).b\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnRefArrowToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: String ref](i: Boxed trn, x: A->B) =>\n"
+    "    i.f = x\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnRefFieldReadToTrnBoxField)
+{
+  const char* src =
+    "class Holder[B: String ref]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = b'\n"
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad[B: String ref, A: Holder[B] trn](i: Boxed trn, a: A) =>\n"
+    "    i.f = a.b\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteEphemeralTrnRefFieldReadToTrnBoxField)
+{
+  const char* src =
+    "class Holder[B: String ref]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = b'\n"
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[B: String ref, A: Holder[B] trn](i: Boxed trn, a: A) =>\n"
+    "    i.f = (consume a).b\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteEphemeralTrnRefFieldReadToIsoRefField)
+{
+  const char* src =
+    "class Holder[B: String ref]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = b'\n"
+    "class Boxed\n"
+    "  var f: String ref = recover ref String end\n"
+    "class C\n"
+    "  fun bad[B: String ref, A: Holder[B] trn](i: Boxed iso, a: A) =>\n"
+    "    i.f = (consume a).b\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedNestedTrnArrowToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: Any trn, X: String trn](\n"
+    "    i: Boxed trn, x: A->B->X)\n"
+    "  =>\n"
+    "    i.f = x\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedNestedTrnArrowToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[A: Any trn, B: Any trn, X: String trn](\n"
+    "    i: Boxed trn, x: A->B->X)\n"
+    "  =>\n"
+    "    i.f = consume x\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, NoWriteConsumedNestedTrnArrowToIsoRefField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String ref = recover ref String end\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: Any trn, X: String trn](\n"
+    "    i: Boxed iso, x: A->B->X)\n"
+    "  =>\n"
+    "    i.f = consume x\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralTrnArrowParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun bad[A: Any trn, B: String trn](s: A^->B) => None\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralNestedTrnArrowParam)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: Any trn, X: String trn](\n"
+    "    i: Boxed trn, x: A->B^->X)\n"
+    "  =>\n"
+    "    i.f = x\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralIsoArrowParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun dup[A: Any iso, X: String iso](\n"
+    "    x: A^->X): (String iso^, String iso^)\n"
+    "  =>\n"
+    "    (x, x)\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralNestedIsoArrowParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun dup[A: Any iso, B: Any iso, X: String iso](\n"
+    "    x: A->B^->X): (String iso^, String iso^)\n"
+    "  =>\n"
+    "    (x, x)\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralSendArrowParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun bad[A: Any #send, X: String iso](x: A^->X) => None\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralAnyArrowParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun bad[A, X: String iso](x: A^->X) => None\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralNestedSendArrowParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun bad[A: Any iso, B: Any #send, X: String iso](\n"
+    "    x: A->B^->X)\n"
+    "  =>\n"
+    "    None\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralTrnArrowLocal)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class C\n"
+    "  fun bad[B: String trn, A: Holder[B] trn](a: A) =>\n"
+    "    let x: A^->B = (consume a).b\n";
+
+  const char* errs[] = { "Invalid type for field of assignment", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralTrnArrowField)
+{
+  const char* src =
+    "class Boxed[A: Any trn, B: String trn]\n"
+    "  var f: (A^->B | None) = None\n";
+
+  const char* errs[] = { "Invalid type for field of assignment", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralIsoArrowToBoxParamAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun ok[A: Any iso, B: String box](x: A^->B) => None\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, RefArrowToAnyEphemeralParamAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun ok[T: Any #any](x: ref->T^) => None\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, PrimitiveThisArrowToAnyEphemeralParamAllowed)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun box take[T: Any #any](x: this->T^) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.take[String iso](recover String end)\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, NoEphemeralOuterArrowOverSendParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun bad[A: Any iso, B: Any #send, X: String iso](x: A^->B->X) => None\n";
+
+  const char* errs[] = { "illegal type for parameter", NULL };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralOuterArrowOverShareParamAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun ok[A: Any iso, B: Any #share, X: String iso](x: A^->B->X) => None\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, EphemeralOuterArrowOverValSendParamAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun ok[A: Any iso, D: Any #send, X: String iso](\n"
+    "    x: A^->val->D->X)\n"
+    "  =>\n"
+    "    None\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverCallEphemeralTrnArrowOnIso)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class Boxed\n"
+    "  var f: String ref = recover ref String end\n"
+    "  fun ref store(s: String ref) => f = s\n"
+    "class C\n"
+    "  fun bad[B: String trn, A: Holder[B] trn](i: Boxed iso, a: A) =>\n"
+    "    i.store((consume a).b)\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverCallTrnRefArrowOnTrn)
+{
+  const char* src =
+    "class Holder[B: String ref]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = b'\n"
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "  fun ref store(s: String box) => f = s\n"
+    "class C\n"
+    "  fun bad[B: String ref, A: Holder[B] trn](i: Boxed trn, a: A) =>\n"
+    "    i.store(a.b)\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AutoRecoverCallEphemeralTrnArrowOnTrn)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "  fun ref store(s: String box) => f = s\n"
+    "class C\n"
+    "  fun ok[B: String trn, A: Holder[B] trn](i: Boxed trn, a: A) =>\n"
+    "    i.store((consume a).b)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, AutoRecoverCallConsumedTrnArrowOnTrn)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "  fun ref store(s: String box) => f = s\n"
+    "class C\n"
+    "  fun ok[A: Any trn, B: String trn](i: Boxed trn, x: A->B) =>\n"
+    "    i.store(consume x)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverCallExtractTrnFromTrn)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String trn\n"
+    "  new create(f': String trn) => f = consume f'\n"
+    "  fun ref get(): String trn => f\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn) =>\n"
+    "    let x = i.get()\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverCallExtractTrnRefArrowFromTrn)
+{
+  const char* src =
+    "class Boxed[A: Any trn, B: String ref]\n"
+    "  var f: A->B\n"
+    "  new create(f': A->B) => f = consume f'\n"
+    "  fun ref get(): A->B => f\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: String ref](i: Boxed[A, B] trn) =>\n"
+    "    let x = i.get()\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverNewRefEphemeralTrnArrowToIso)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class Boxed\n"
+    "  var f: String ref\n"
+    "  new ref create(s: String ref) => f = s\n"
+    "class C\n"
+    "  fun bad[B: String trn, A: Holder[B] trn](a: A): Boxed iso^ =>\n"
+    "    let i: Boxed iso = Boxed((consume a).b)\n"
+    "    consume i\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverNewRefTrnRefArrowToTrn)
+{
+  const char* src =
+    "class Holder[B: String ref]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = b'\n"
+    "class Boxed\n"
+    "  var f: String box\n"
+    "  new ref create(s: String box) => f = s\n"
+    "class C\n"
+    "  fun bad[B: String ref, A: Holder[B] trn](a: A): Boxed trn^ =>\n"
+    "    let i: Boxed trn = Boxed(a.b)\n"
+    "    consume i\n";
+
+  const char* errs[] = { "right side must be a subtype of left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AutoRecoverNewRefEphemeralTrnArrowToTrn)
+{
+  const char* src =
+    "class Holder[B: String trn]\n"
+    "  var b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "class Boxed\n"
+    "  var f: String box\n"
+    "  new ref create(s: String box) => f = s\n"
+    "class C\n"
+    "  fun ok[B: String trn, A: Holder[B] trn](a: A): Boxed trn^ =>\n"
+    "    let i: Boxed trn = Boxed((consume a).b)\n"
+    "    consume i\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, AutoRecoverNewRefConsumedTrnArrowToTrn)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box\n"
+    "  new ref create(s: String box) => f = s\n"
+    "class C\n"
+    "  fun ok[A: Any trn, B: String trn](x: A->B): Boxed trn^ =>\n"
+    "    let i: Boxed trn = Boxed(consume x)\n"
+    "    consume i\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverMethodRefTrnArrowOnIso)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+    "class Boxed[A: Any trn, B: String trn]\n"
+    "  var f: String ref = recover ref String end\n"
+    "  fun ref store(s: A->B) => f = consume s\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: String trn](i: Boxed[A, B] iso) =>\n"
+    "    @foo(addressof i.store)\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnArrowOnTrn)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+    "class Boxed[A: Any trn, B: String trn]\n"
+    "  var f: String box = \"\"\n"
+    "  fun ref store(s: A->B) => f = consume s\n"
+    "class C\n"
+    "  fun ok[A: Any trn, B: String trn](i: Boxed[A, B] trn) =>\n"
+    "    @foo(addressof i.store)\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnRefArrowOnTrn)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+    "class Boxed[A: Any trn, B: String ref]\n"
+    "  var f: String box = \"\"\n"
+    "  fun ref store(s: A->B) => f = s\n"
+    "class C\n"
+    "  fun ok[A: Any trn, B: String ref](i: Boxed[A, B] trn) =>\n"
+    "    @foo(addressof i.store)\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, AutoRecoverMethodRefTrnParamOnTrn)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+    "class Boxed\n"
+    "  var f: (String trn | None) = None\n"
+    "  fun ref store(s: String trn) => f = consume s\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn) =>\n"
+    "    @foo(addressof i.store)\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverMethodRefExtractTrnFromTrn)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+    "class Boxed\n"
+    "  var f: String trn\n"
+    "  new create(f': String trn) => f = consume f'\n"
+    "  fun ref get(): String trn => f\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn) =>\n"
+    "    @foo(addressof i.get)\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoAutoRecoverMethodRefExtractTrnRefArrowFromTrn)
+{
+  const char* src =
+    "use @foo[None](fn: Pointer[None] tag)\n"
+    "class Boxed[A: Any trn, B: String ref]\n"
+    "  var f: A->B\n"
+    "  new create(f': A->B) => f = consume f'\n"
+    "  fun ref get(): A->B => f\n"
+    "class C\n"
+    "  fun bad[A: Any trn, B: String ref](i: Boxed[A, B] trn) =>\n"
+    "    @foo(addressof i.get)\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type", NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoWriteAliasedTrnToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, t: String trn!) =>\n"
+    "    i.f = consume t\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnAndRefToTrnTupleField)
+{
+  // Because `r` is `ref`, the RHS alone is not safe to write into `Boxed trn`;
+  // compilation relies on checking the declared field type without aliasing.
+  const char* src =
+    "class Boxed\n"
+    "  var f: (String trn, String tag)\n"
+    "  new create(s: String trn) => f = (consume s, \"\")\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn, t: String trn, r: String ref) =>\n"
+    "    i.f = (consume t, r)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnInTupleFieldToTrnReceiver)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: (String box, String val) = (\"\", \"\")\n"
+    "class C\n"
+    "  fun bad(i: Boxed trn, t: String trn) =>\n"
+    "    i.f = (t, \"\")\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnInTupleFieldToTrnReceiver)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: (String box, String val) = (\"\", \"\")\n"
+    "class C\n"
+    "  fun ok(i: Boxed trn, t: String trn) =>\n"
+    "    i.f = (consume t, \"\")\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, WriteUnconsumedTrnToRefBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok(r: Boxed ref, t: String trn) =>\n"
+    "    r.f = t\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, WriteValArrowOfTrnToTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "class C\n"
+    "  fun ok[B: String trn](i: Boxed trn, x: val->B) =>\n"
+    "    i.f = x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoWriteUnconsumedTrnToImplicitThisTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "  fun trn bad(t: String trn) =>\n"
+    "    f = t\n";
+
+  const char* errs[] = { "not safe to write right side to left side", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, WriteConsumedTrnToImplicitThisTrnBoxField)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var f: String box = \"\"\n"
+    "  fun trn ok(t: String trn) =>\n"
+    "    f = consume t\n";
+
+  TEST_COMPILE(src);
+}
