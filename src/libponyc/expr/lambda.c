@@ -416,7 +416,7 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
       if(!def_before_use(opt, def, use_ast, name))
         return false;
 
-      if(!is_literal_field_def(def) && (status == SYM_UNDEFINED))
+      if(!is_literal_field_def(def) && sym_status_is_undefined(status))
       {
         ast_error(opt->check.errors, err_ast,
           "can't capture field \"%s\" before it's initialized", name);

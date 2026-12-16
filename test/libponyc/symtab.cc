@@ -355,7 +355,7 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   symtab_inherit_branch(dst_branch, src_both);
   status = SYM_ERROR;
   ASSERT_EQ((ast_t*)NULL, symtab_find(dst_branch, lower, &status));
-  ASSERT_EQ(SYM_CONSUMED, status);
+  ASSERT_EQ(SYM_UNDEFINED_CONSUMED, status);
   ASSERT_EQ((ast_t*)NULL, symtab_find_case(dst_branch, lower, NULL, tab));
 
   symtab_free(src_both);
@@ -363,7 +363,7 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   symtab_free(dst_branch);
 
   // symtab_inherit_branch with SYM_CONSUMED into a nocase_def-only dst entry
-  // preserves nocase_def and sets SYM_CONSUMED without incrementing branches.
+  // preserves nocase_def and records SYM_UNDEFINED_CONSUMED (branch_count 1).
   symtab_t* dst_cons = symtab_new();
   symtab_t* src_cons = symtab_new();
   ASSERT_TRUE(symtab_add(dst_cons, mixed, outside, SYM_DEFINED, tab));
@@ -371,8 +371,16 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   symtab_inherit_branch(dst_cons, src_cons);
   status = SYM_ERROR;
   ASSERT_EQ((ast_t*)NULL, symtab_find(dst_cons, lower, &status));
-  ASSERT_EQ(SYM_CONSUMED, status);
+  ASSERT_EQ(SYM_UNDEFINED_CONSUMED, status);
   ASSERT_EQ(outside, symtab_find_case(dst_cons, lower, NULL, tab));
+  symbol_t cons_probe = {lower, NULL, NULL, SYM_NONE, 0};
+  size_t cons_idx = HASHMAP_UNKNOWN;
+  symbol_t* cons_sym = symtab_get(dst_cons, &cons_probe, &cons_idx);
+  ASSERT_NE((symbol_t*)NULL, cons_sym);
+  ASSERT_EQ((size_t)1, cons_sym->branch_count);
+  symtab_consolidate_branch(cons_sym, 2, SYM_DEFINED);
+  ASSERT_EQ(SYM_CONSUMED, cons_sym->status);
+  ASSERT_EQ((size_t)0, cons_sym->branch_count);
   symtab_free(dst_cons);
   symtab_free(src_cons);
 
@@ -423,4 +431,309 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   ast_free_unattached(root);
   ast_free_unattached(outside);
   symtab_free(symtab);
+}
+
+TEST_F(SymtabTest, BranchConsolidateUndefinedAndConsumed)
+{
+  const char* k = stringtab(tab, "k");
+
+  // Partial consume on outer SYM_UNDEFINED.
+  {
+    symtab_t* dst = symtab_new();
+    symtab_t* br = symtab_new();
+    symtab_set_status(br, k, SYM_CONSUMED);
+    symtab_inherit_branch(dst, br);
+
+    symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+    symbol_t* sym = symtab_get(dst, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym->status);
+    ASSERT_EQ((size_t)1, sym->branch_count);
+
+    symtab_consolidate_branch(sym, 2, SYM_UNDEFINED);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym->status);
+    ASSERT_EQ((size_t)0, sym->branch_count);
+
+    symtab_free(br);
+    symtab_free(dst);
+  }
+
+  // Partial consume on outer SYM_DEFINED or SYM_NONE.
+  {
+    sym_status_t outers[] = {SYM_DEFINED, SYM_NONE};
+
+    for(size_t j = 0; j < 2; j++)
+    {
+      symtab_t* dst = symtab_new();
+      symtab_t* br = symtab_new();
+      symtab_set_status(br, k, SYM_CONSUMED);
+      symtab_inherit_branch(dst, br);
+
+      symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+      size_t idx = HASHMAP_UNKNOWN;
+      symbol_t* sym = symtab_get(dst, &probe, &idx);
+      ASSERT_NE((symbol_t*)NULL, sym);
+
+      symtab_consolidate_branch(sym, 2, outers[j]);
+      ASSERT_EQ(SYM_CONSUMED, sym->status);
+      ASSERT_EQ((size_t)0, sym->branch_count);
+
+      symtab_free(br);
+      symtab_free(dst);
+    }
+  }
+
+  // All branches assign with one consuming on outer SYM_UNDEFINED.
+  {
+    symtab_t* dst = symtab_new();
+    symtab_t* br1 = symtab_new();
+    symtab_t* br2 = symtab_new();
+    symtab_set_status(br1, k, SYM_CONSUMED);
+    symtab_set_status(br2, k, SYM_DEFINED);
+    symtab_inherit_branch(dst, br1);
+    symtab_inherit_branch(dst, br2);
+
+    symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+    symbol_t* sym = symtab_get(dst, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym->status);
+    ASSERT_EQ((size_t)2, sym->branch_count);
+
+    symtab_consolidate_branch(sym, 2, SYM_UNDEFINED);
+    ASSERT_EQ(SYM_CONSUMED, sym->status);
+    ASSERT_EQ((size_t)0, sym->branch_count);
+
+    symtab_free(br1);
+    symtab_free(br2);
+    symtab_free(dst);
+  }
+
+  // SYM_CONSUMED_SAME_EXPR merged first, then combined and consolidated.
+  {
+    symtab_t* dst = symtab_new();
+    symtab_t* br1 = symtab_new();
+    symtab_t* br2 = symtab_new();
+    symtab_set_status(br1, k, SYM_CONSUMED_SAME_EXPR);
+    symtab_set_status(br2, k, SYM_CONSUMED);
+    symtab_inherit_branch(dst, br1);
+
+    symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+    symbol_t* sym = symtab_get(dst, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED_SAME_EXPR, sym->status);
+    ASSERT_TRUE(sym_status_is_undefined(sym->status));
+    ASSERT_TRUE(sym_status_is_consumed(sym->status));
+    ASSERT_FALSE(sym_status_is_consumed_full(sym->status));
+    ASSERT_EQ(SYM_CONSUME_SAME_EXPR, sym_status_consume_level(sym->status));
+    ASSERT_EQ((size_t)1, sym->branch_count);
+
+    symtab_inherit_branch(dst, br2);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym->status);
+    ASSERT_TRUE(sym_status_is_consumed_full(sym->status));
+    ASSERT_EQ(SYM_CONSUME_FULL, sym_status_consume_level(sym->status));
+    ASSERT_EQ((size_t)2, sym->branch_count);
+
+    symtab_consolidate_branch(sym, 2, SYM_UNDEFINED);
+    ASSERT_EQ(SYM_CONSUMED, sym->status);
+    ASSERT_EQ((size_t)0, sym->branch_count);
+
+    symtab_free(br1);
+    symtab_free(br2);
+    symtab_free(dst);
+  }
+
+  // Partial SYM_UNDEFINED_CONSUMED_SAME_EXPR against outer statuses.
+  {
+    sym_status_t outers[] = {
+      SYM_UNDEFINED, SYM_UNDEFINED_CONSUMED, SYM_CONSUMED
+    };
+    sym_status_t expected[] = {
+      SYM_UNDEFINED_CONSUMED_SAME_EXPR, SYM_UNDEFINED_CONSUMED, SYM_CONSUMED
+    };
+
+    for(size_t j = 0; j < 3; j++)
+    {
+      symtab_t* dst = symtab_new();
+      symtab_t* br = symtab_new();
+      symtab_set_status(br, k, SYM_CONSUMED_SAME_EXPR);
+      symtab_inherit_branch(dst, br);
+
+      symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+      size_t idx = HASHMAP_UNKNOWN;
+      symbol_t* sym = symtab_get(dst, &probe, &idx);
+      ASSERT_NE((symbol_t*)NULL, sym);
+      ASSERT_EQ(SYM_UNDEFINED_CONSUMED_SAME_EXPR, sym->status);
+
+      symtab_consolidate_branch(sym, 2, outers[j]);
+      ASSERT_EQ(expected[j], sym->status);
+      ASSERT_EQ((size_t)0, sym->branch_count);
+
+      symtab_free(br);
+      symtab_free(dst);
+    }
+
+    // All branches assign with same-expr consume: outer full consume must not
+    // leak into merged_cons when all_branches is true.
+    {
+      symtab_t* dst = symtab_new();
+      symtab_t* br1 = symtab_new();
+      symtab_t* br2 = symtab_new();
+      symtab_set_status(br1, k, SYM_CONSUMED_SAME_EXPR);
+      symtab_set_status(br2, k, SYM_DEFINED);
+      symtab_inherit_branch(dst, br1);
+      symtab_inherit_branch(dst, br2);
+
+      symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+      size_t idx = HASHMAP_UNKNOWN;
+      symbol_t* sym = symtab_get(dst, &probe, &idx);
+      ASSERT_NE((symbol_t*)NULL, sym);
+      ASSERT_EQ(SYM_UNDEFINED_CONSUMED_SAME_EXPR, sym->status);
+      ASSERT_EQ((size_t)2, sym->branch_count);
+
+      symtab_consolidate_branch(sym, 2, SYM_UNDEFINED_CONSUMED);
+      ASSERT_EQ(SYM_CONSUMED_SAME_EXPR, sym->status);
+      ASSERT_EQ((size_t)0, sym->branch_count);
+
+      symtab_free(br1);
+      symtab_free(br2);
+      symtab_free(dst);
+    }
+  }
+
+  // Partial assign with outer SYM_UNDEFINED_CONSUMED preserves consume level.
+  {
+    symtab_t* dst = symtab_new();
+    symtab_t* br = symtab_new();
+    symtab_set_status(br, k, SYM_DEFINED);
+    symtab_inherit_branch(dst, br);
+
+    symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+    symbol_t* sym = symtab_get(dst, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym);
+
+    symtab_consolidate_branch(sym, 2, SYM_UNDEFINED_CONSUMED);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym->status);
+    ASSERT_EQ((size_t)0, sym->branch_count);
+
+    symtab_free(br);
+    symtab_free(dst);
+  }
+
+  // Incoming undefined branch statuses do not increment branch_count.
+  {
+    symtab_t* dst = symtab_new();
+    const char* mixed = stringtab(tab, "K");
+    ast_t* nocase_def = ast_blank(TK_LET);
+    ASSERT_TRUE(symtab_add(dst, mixed, nocase_def, SYM_DEFINED, tab));
+
+    symtab_merge_branch_status(dst, k, SYM_UNDEFINED);
+    symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+    symbol_t* sym = symtab_get(dst, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym);
+    ASSERT_EQ(SYM_UNDEFINED, sym->status);
+    ASSERT_EQ((size_t)0, sym->branch_count);
+
+    symtab_merge_branch_status(dst, k, SYM_UNDEFINED_CONSUMED);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym->status);
+    ASSERT_EQ((size_t)0, sym->branch_count);
+
+    symtab_t* dst_empty = symtab_new();
+    symtab_merge_branch_status(dst_empty, k, SYM_UNDEFINED_CONSUMED);
+    idx = HASHMAP_UNKNOWN;
+    symbol_t* sym_empty = symtab_get(dst_empty, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym_empty);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym_empty->status);
+    ASSERT_EQ((size_t)0, sym_empty->branch_count);
+
+    symtab_free(dst_empty);
+    symtab_free(dst);
+    ast_free_unattached(nocase_def);
+  }
+
+  // Local (def != NULL) consolidation for pre-branch defined vs undefined.
+  {
+    ast_t* local_def = ast_blank(TK_VAR);
+    symtab_t* dst_def = symtab_new();
+    symtab_t* br_cons = symtab_new();
+    symtab_t* br_def = symtab_new();
+    ASSERT_TRUE(symtab_add(dst_def, k, local_def, SYM_DEFINED, tab));
+    symtab_set_status(br_cons, k, SYM_CONSUMED);
+    symtab_set_status(br_def, k, SYM_DEFINED);
+    symtab_inherit_branch(dst_def, br_cons);
+
+    symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+    symbol_t* sym_def = symtab_get(dst_def, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym_def);
+    ASSERT_EQ(SYM_CONSUMED, sym_def->status);
+    ASSERT_EQ((size_t)0, sym_def->branch_count);
+
+    symtab_t* dst_undef = symtab_new();
+    ASSERT_TRUE(symtab_add(dst_undef, k, local_def, SYM_UNDEFINED, tab));
+    symtab_inherit_branch(dst_undef, br_cons);
+    idx = HASHMAP_UNKNOWN;
+    symbol_t* sym_undef = symtab_get(dst_undef, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym_undef);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym_undef->status);
+    ASSERT_EQ((size_t)1, sym_undef->branch_count);
+    symtab_consolidate_branch(sym_undef, 2, SYM_NONE);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym_undef->status);
+    ASSERT_EQ((size_t)0, sym_undef->branch_count);
+
+    symtab_consolidate_branch(sym_undef, 0, SYM_NONE);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym_undef->status);
+    ASSERT_EQ((size_t)0, sym_undef->branch_count);
+
+    symtab_t* dst_all = symtab_new();
+    ASSERT_TRUE(symtab_add(dst_all, k, local_def, SYM_UNDEFINED, tab));
+    symtab_inherit_branch(dst_all, br_cons);
+    symtab_inherit_branch(dst_all, br_def);
+    idx = HASHMAP_UNKNOWN;
+    symbol_t* sym_all = symtab_get(dst_all, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, sym_all);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym_all->status);
+    ASSERT_EQ((size_t)2, sym_all->branch_count);
+    symtab_consolidate_branch(sym_all, 2, SYM_NONE);
+    ASSERT_EQ(SYM_CONSUMED, sym_all->status);
+    ASSERT_EQ((size_t)0, sym_all->branch_count);
+
+    symtab_free(br_cons);
+    symtab_free(br_def);
+    symtab_free(dst_def);
+    symtab_free(dst_undef);
+    symtab_free(dst_all);
+    ast_free_unattached(local_def);
+  }
+
+  // symtab_inherit_status zeroes branch_count on insert and update.
+  {
+    symtab_t* src = symtab_new();
+    symtab_t* dst = symtab_new();
+    symtab_merge_branch_status(src, k, SYM_DEFINED);
+
+    symbol_t probe = {k, NULL, NULL, SYM_NONE, 0};
+    size_t idx = HASHMAP_UNKNOWN;
+    symbol_t* src_sym = symtab_get(src, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, src_sym);
+    ASSERT_EQ((size_t)1, src_sym->branch_count);
+
+    symtab_inherit_status(dst, src);
+    idx = HASHMAP_UNKNOWN;
+    symbol_t* dst_sym = symtab_get(dst, &probe, &idx);
+    ASSERT_NE((symbol_t*)NULL, dst_sym);
+    ASSERT_EQ((size_t)0, dst_sym->branch_count);
+
+    symtab_merge_branch_status(dst, k, SYM_DEFINED);
+    ASSERT_EQ((size_t)1, dst_sym->branch_count);
+    symtab_inherit_status(dst, src);
+    ASSERT_EQ((size_t)0, dst_sym->branch_count);
+
+    symtab_free(src);
+    symtab_free(dst);
+  }
 }
