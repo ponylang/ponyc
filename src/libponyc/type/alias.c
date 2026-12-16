@@ -385,13 +385,9 @@ ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt)
   return alias_impl(type, true, opt);
 }
 
-// Whether an intersection's members have compatible capabilities: every
-// pair of members must be compatible, and so must the members of each
-// member that is a type alias of an intersection. `is_compat_type` on an
-// aliased intersection compares each of its members with the other
-// argument, not those members with each other.
-static bool isect_compatible(ast_t* isect, bool allow_ephemeral,
-  pass_opt_t* opt)
+// `is_compat_type` on an aliased intersection compares each of its members
+// with the other argument, not those members with each other.
+bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt)
 {
   for(ast_t* a = ast_child(isect); a != NULL; a = ast_sibling(a))
   {
@@ -402,7 +398,7 @@ static bool isect_compatible(ast_t* isect, bool allow_ephemeral,
       if(unfolded != NULL)
       {
         bool ok = (ast_id(unfolded) != TK_ISECTTYPE) ||
-          isect_compatible(unfolded, allow_ephemeral, opt);
+          is_isect_compatible(unfolded, allow_ephemeral, opt);
         ast_free_unattached(unfolded);
 
         if(!ok)
@@ -578,7 +574,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 
     case TK_ISECTTYPE:
     {
-      if(!isect_compatible(type, allow_ephemeral, opt))
+      if(!is_isect_compatible(type, allow_ephemeral, opt))
         return NULL;
     }
     // fall-through
@@ -771,8 +767,6 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
 
     case TK_ARROW:
     {
-      // recover just the right side. the left side is either 'this' or a type
-      // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
 
       // The value's capability is what the viewpoint gives, not the right
@@ -793,13 +787,37 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       ast_t* r_upper = recover_type_inner(upper, cap, pos, opt,
         (tuple_elem_recover != NULL) ? &state : NULL);
 
-      if((r_upper != NULL) && (r_upper != upper))
+      if(r_upper == NULL)
+      {
+        ast_free_unattached(upper);
+        return NULL;
+      }
+
+      token_id right_cap = cap;
+
+      // Bare `recover` on `box->(A: String ref)` recovers the upper bound to
+      // `val`; recursing with `TK_NONE` would recover the right side to `iso^`
+      // (`box->iso^` = `tag`).
+      if((cap == TK_NONE) &&
+        ((ast_id(r_upper) == TK_NOMINAL) ||
+          (ast_id(r_upper) == TK_TYPEPARAMREF)) &&
+        (type_cap(r_upper) == TK_VAL))
+      {
+        right_cap = TK_VAL;
+      }
+
+      if(r_upper != upper)
         ast_free_unattached(r_upper);
 
       ast_free_unattached(upper);
 
-      if(r_upper == NULL)
-        return NULL;
+      // A sendable arrow (`iso`, `iso^`, `val`, `tag`) is unchanged under bare
+      // `recover` or `recover iso` (for `recover iso`, `val` and `tag` fail
+      // the `r_upper` check above). Recursing into `right` would recover the
+      // unadapted right side (turning `iso->(box->A #read)` into `val` or
+      // `iso->A ref` into `iso^`).
+      if(((cap == TK_NONE) || (cap == TK_ISO)) && sendable(type, opt))
+        return ast_dup(type);
 
       // A sendable viewpoint, such as val->T, is safe beside a lifted element,
       // whatever its right side is.
@@ -809,7 +827,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       if((right_recover != NULL) && sendable(type, opt))
         right_recover = &scratch;
 
-      ast_t* r_right = recover_type_inner(right, cap, pos, opt,
+      ast_t* r_right = recover_type_inner(right, right_cap, pos, opt,
         right_recover);
 
       if(r_right == NULL)
