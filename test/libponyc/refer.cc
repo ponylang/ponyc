@@ -8176,3 +8176,588 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfdefBranchRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
+TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var k: U8; (if c then break end); k = 1; false do\n"
+    "      None\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakAssignConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var k: K iso; (if c then break end); k = K; Sink(consume k); false do\n"
+    "      None\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakPartialElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool): U8 =>\n"
+    "    while var k: U8; (if c then break end); k = 1; false do\n"
+    "      k\n"
+    "    else\n"
+    "      if d then k = 2 end\n"
+    "      0\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakBodyJumpsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: U8; (if c then break end); k = 1; false do\n"
+    "      return 1\n"
+    "    else\n"
+    "      2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarAfterValuelessBreakRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while if c then break end; var k: U8; k = 1; false do\n"
+    "      k\n"
+    "    else\n"
+    "      2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarBeforeValuelessBreakInObjectLiteralFieldInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    let k: U8 = 0\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        while var k: U8; (if c then break end); k = 1; false do\n"
+    "          0\n"
+    "        else\n"
+    "          0\n"
+    "        end\n"
+    "    end\n"
+    "    k + o.a";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarBeforeValuelessBreakInTryWithoutThenAssignRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while\n"
+    "      var k: U8\n"
+    "      try\n"
+    "        if c then break end\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      k = 1\n"
+    "      false\n"
+    "    do\n"
+    "      1\n"
+    "    else\n"
+    "      2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarBeforeValuelessBreakInTryWithThenAssignAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while\n"
+    "      var k: U8\n"
+    "      try\n"
+    "        if c then break end\n"
+    "      then\n"
+    "        k = 1\n"
+    "      end\n"
+    "      false\n"
+    "    do\n"
+    "      k\n"
+    "    else\n"
+    "      k\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakAssignedInElseAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: U8; (if c then break end); k = 1; false do\n"
+    "      k\n"
+    "    else\n"
+    "      k = 2\n"
+    "      k\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarBeforeValuelessBreakAssignConsumeInElseAllowed)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var k: K iso; (if c then break end); k = K; false do\n"
+    "      None\n"
+    "    else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakElseJumpsAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: U8; (if c then break end); k = 1; false do\n"
+    "      1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondInitializedVarAcrossValuelessBreakAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    while if c then break end; var s: String = \"x\"; false do\n"
+    "      s\n"
+    "    else\n"
+    "      \"fallback\"\n"
+    "    end\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while var s: String = if c then break else \"x\" end; false do\n"
+    "      s\n"
+    "    else\n"
+    "      \"fallback\"\n"
+    "    end\n"
+    "  fun h(c: Bool): U8 =>\n"
+    "    while if c then break end; (var a: U8, var b: U8) = (1, 2); false do\n"
+    "      a + b\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBodyValueBreakElseAssignsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: U8; c do\n"
+    "      break 1\n"
+    "    else\n"
+    "      k = 2\n"
+    "      2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarBodyConditionalValueBreakElseAssignsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool): U8 =>\n"
+    "    while var k: U8; c do\n"
+    "      if d then break 1 end\n"
+    "      k = 1\n"
+    "      k\n"
+    "    else\n"
+    "      k = 2\n"
+    "      2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarBeforeCondValueBreakFallthroughRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: U8; (if c then break 0 end); k = 1; false do\n"
+    "      1\n"
+    "    else\n"
+    "      2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBodyValueBreakAssignConsumeElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: K iso; c do\n"
+    "      break U8(1)\n"
+    "    else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "      U8(2)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarValueBreakInObjectLiteralFieldInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    let k: U8 = 0\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        while var k: U8; c do\n"
+    "          break 1\n"
+    "        else\n"
+    "          k = 2\n"
+    "          2\n"
+    "        end\n"
+    "    end\n"
+    "    k + o.a";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarValueBreakAssignedAllowed)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: U8; c do\n"
+    "      k = 1\n"
+    "      break k\n"
+    "    else\n"
+    "      k = 2\n"
+    "      2\n"
+    "    end\n"
+    "  fun g(c: Bool): U8 =>\n"
+    "    while var k: K iso; (if c then k = K; Sink(consume k); break U8(1) end); k = K; false do\n"
+    "      U8(2)\n"
+    "    else\n"
+    "      U8(3)\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondInitializedVarAcrossValueBreakAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    while if c then break \"early\" end; var s: String = \"x\"; false do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while var s: String = if c then break \"early\" else \"x\" end; false do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end\n"
+    "  fun h(c: Bool): U8 =>\n"
+    "    while if c then break 0 end; (var a: U8, var b: U8) = (1, 2); false do\n"
+    "      a + b\n"
+    "    else\n"
+    "      a + b\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarBeforeCondValueBreakOnlyExitsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: U8; (if c then break 0 end); k = 1; false do\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarBeforeCondValueBreakAssignConsumeOnlyExitsRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: K iso; (if c then break U8(0) end); k = K; Sink(consume k); false do\n"
+    "      return U8(1)\n"
+    "    else\n"
+    "      return U8(2)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarMixedCondValueBreaksOnlyExitsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool): U8 =>\n"
+    "    while var k: U8; (if c then break 0 end); k = 1; (if d then break 3 end); false do\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarValueBreakOnlyExitsInObjectLiteralFieldInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    let k: U8 = 0\n"
+    "    let o = object\n"
+    "      let a: U8 =\n"
+    "        try\n"
+    "          while var k: U8; (if c then break U8(0) end); k = 1; false do\n"
+    "            error\n"
+    "          else\n"
+    "            error\n"
+    "          end\n"
+    "        else\n"
+    "          0\n"
+    "        end\n"
+    "    end\n"
+    "    k + o.a";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondInitializedVarAcrossValueBreakOnlyExitsAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    while if c then break \"early\" end; var s: String = \"x\"; false do\n"
+    "      return s\n"
+    "    else\n"
+    "      return \"none\"\n"
+    "    end\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while var s: String = if c then break \"early\" else \"x\" end; false do\n"
+    "      return s\n"
+    "    else\n"
+    "      return \"none\"\n"
+    "    end\n"
+    "  fun h(c: Bool): U8 =>\n"
+    "    while if c then break 0 end; (var a: U8, var b: U8) = (1, 2); false do\n"
+    "      return a + b\n"
+    "    else\n"
+    "      return a + b\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondUninitVarAfterCondValueBreakAssignedAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool): String =>\n"
+    "    while\n"
+    "      if c then break \"early\" end\n"
+    "      var s: String\n"
+    "      if d then s = \"a\" else s = \"b\" end\n"
+    "      false\n"
+    "    do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
+    "    while\n"
+    "      if c then break \"early\" end\n"
+    "      var s: String\n"
+    "      if d then s = \"a\" else s = \"b\" end\n"
+    "      false\n"
+    "    do\n"
+    "      return s\n"
+    "    else\n"
+    "      return s\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest,
+  WhileCondUninitVarAfterCondValueBreakUnassignedOnlyExitsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): String =>\n"
+    "    while if c then break \"early\" end; var s: String; true do\n"
+    "      return \"a\"\n"
+    "    else\n"
+    "      return \"b\"\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable s is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileInnerScopeUninitVarBeforeValueBreakAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while (var k: U8; if c then break 0 end; k = 1; false) do\n"
+    "      1\n"
+    "    else\n"
+    "      2\n"
+    "    end\n"
+    "  fun g(c: Bool, d: Bool): U8 =>\n"
+    "    while c do\n"
+    "      var k: U8\n"
+    "      if d then break 1 end\n"
+    "      k = 2\n"
+    "      k\n"
+    "    else\n"
+    "      3\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
