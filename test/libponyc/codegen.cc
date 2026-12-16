@@ -335,6 +335,205 @@ TEST_F(CodegenTest, TupleAssignTypedDontCare)
   TEST_COMPILE(src);
 }
 
+TEST_F(CodegenTest, CoerceTuplePropagatesToOuterTupleAndNestedSeqs)
+{
+  const char* src =
+    "class Boxed\n"
+    "  var a: ((U64, ((U8, U8) | String val)) | None) = None\n"
+    "actor Main\n"
+    "  fun tag take_direct(x: ((U64, ((U8, U8) | String val)) | None)) =>\n"
+    "    None\n"
+    "  fun tag take_nested(\n"
+    "    p: (((U64, ((U8, U8) | String val)) | None), U64)) =>\n"
+    "    None\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Boxed ref = Boxed\n"
+    "    (b.a, _) = ((U64(1), (U8(2), U8(3))), \"\")\n"
+    "    let p: (((U64, ((U8, U8) | String val)) | None), U64) =\n"
+    "      ((U64(1), (U8(2), U8(3))), U64(0))\n"
+    "    let p3: ((((U64, ((U8, U8) | String val)) | None), U64), U64) =\n"
+    "      (((U64(1), (U8(2), U8(3))), U64(0)), U64(0))\n"
+    "    b.a = ((((U64(1), (U8(2), U8(3))))))\n"
+    "    take_direct(((U64(1), (U8(2), U8(3)))))\n"
+    "    take_nested(((U64(1), (U8(2), U8(3))), U64(0)))\n"
+    "    let pp: (((U64, ((U8, U8) | String val)) | None), U64) =\n"
+    "      ((((U64(1), (U8(2), U8(3))))), U64(0))\n"
+    "    b.a = (let k: U64 = 1; (k, (U8(2), U8(3))))\n"
+    "    take_direct((let k: U64 = 1; (k, (U8(2), U8(3)))))\n"
+    "    match b.a\n"
+    "    | (let n: U64, (let x: U8, let y: U8)) =>\n"
+    "      let _: (U64, U8, U8) = (n, x, y)\n"
+    "    | (let n: U64, let s: String val) =>\n"
+    "      let _: (U64, String val) = (n, s)\n"
+    "    end\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* create = lookup_member("Main", "create");
+  ASSERT_ID(TK_NEW, create);
+  ast_t* body = ast_childidx(create, 7);
+  ASSERT_ID(TK_SEQ, body);
+
+  auto assign_rhs = [&](size_t idx) -> ast_t* {
+    ast_t* stmt = ast_childidx(body, idx);
+    EXPECT_EQ(TK_ASSIGN, ast_id(stmt));
+    return ast_childidx(stmt, 1);
+  };
+
+  auto assign_rhs_type = [&](size_t idx) -> const char* {
+    return ast_print_type(ast_type(assign_rhs(idx)), opt.strtab);
+  };
+
+  auto call_arg0 = [&](size_t idx) -> ast_t* {
+    ast_t* stmt = ast_childidx(body, idx);
+    EXPECT_EQ(TK_CALL, ast_id(stmt));
+    ast_t* pos = ast_childidx(stmt, 1);
+    return ast_child(pos);
+  };
+
+  auto call_arg0_type = [&](size_t idx) -> const char* {
+    return ast_print_type(ast_type(call_arg0(idx)), opt.strtab);
+  };
+
+  const char* destr = assign_rhs_type(1);
+  ASSERT_NE(nullptr, strstr(destr, "((U8 val, U8 val) | String val)"))
+    << destr;
+  ASSERT_EQ(nullptr, strstr(destr, "None val")) << destr;
+
+  const char* plain = assign_rhs_type(2);
+  ASSERT_NE(nullptr, strstr(plain, "((U8 val, U8 val) | String val)"))
+    << plain;
+  ASSERT_EQ(nullptr, strstr(plain, "None val")) << plain;
+
+  const char* deep3 = assign_rhs_type(3);
+  ASSERT_NE(nullptr, strstr(deep3, "((U8 val, U8 val) | String val)"))
+    << deep3;
+  ASSERT_EQ(nullptr, strstr(deep3, "None val")) << deep3;
+
+  ast_t* seq = assign_rhs(4);
+  size_t seq_depth = 0;
+  while(ast_id(seq) == TK_SEQ)
+  {
+    const char* t = ast_print_type(ast_type(seq), opt.strtab);
+    ASSERT_NE(nullptr, strstr(t, "((U8 val, U8 val) | String val)")) << t;
+    seq = ast_childlast(seq);
+    seq_depth++;
+  }
+  ASSERT_GE(seq_depth, 3u);
+  ASSERT_ID(TK_TUPLE, seq);
+
+  const char* parens_call = call_arg0_type(5);
+  ASSERT_NE(nullptr, strstr(parens_call, "((U8 val, U8 val) | String val)"))
+    << parens_call;
+
+  const char* nested_call = call_arg0_type(6);
+  ASSERT_NE(nullptr, strstr(nested_call, "((U8 val, U8 val) | String val)"))
+    << nested_call;
+  ASSERT_EQ(nullptr, strstr(nested_call, "None val")) << nested_call;
+
+  const char* pp_type = assign_rhs_type(7);
+  ASSERT_NE(nullptr, strstr(pp_type, "((U8 val, U8 val) | String val)"))
+    << pp_type;
+  ASSERT_EQ(nullptr, strstr(pp_type, "None val")) << pp_type;
+
+  const char* multi_seq_assign = assign_rhs_type(8);
+  ASSERT_NE(nullptr,
+    strstr(multi_seq_assign, "((U8 val, U8 val) | String val)"))
+    << multi_seq_assign;
+
+  const char* multi_seq_call = call_arg0_type(9);
+  ASSERT_NE(nullptr,
+    strstr(multi_seq_call, "((U8 val, U8 val) | String val)"))
+    << multi_seq_call;
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, CoerceTupleNestedUnionAliasAndMixedSiblings)
+{
+  const char* src =
+    "interface Empty\n"
+    "type Pair is (U8, U8)\n"
+    "type Op is (Pair | String val)\n"
+    "type Inner is ((U64, Op) | Bool)\n"
+    "type Outer is (Inner | None)\n"
+    "type Deep is ((U64, Inner) | None)\n"
+    "type Mixed is (((((U64, Op) | None), U64), Op) | None)\n"
+    "type Wrap is (((U64, Op), U64) | None)\n"
+    "type KeepWithSibling is ((Op, Op) | None)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Outer = (U64(1), (U8(2), U8(3)))\n"
+    "    let y: Deep = (U64(1), (U64(2), (U8(3), U8(4))))\n"
+    "    let z: Mixed = (((U64(1), (U8(2), U8(3))), U64(0)), (U8(4), U8(5)))\n"
+    "    let op: Op = (U8(2), U8(3))\n"
+    "    let keep: Inner = (U64(1), op)\n"
+    "    let keep_sib: KeepWithSibling = (op, (U8(4), U8(5)))\n"
+    "    let pair: Pair = (U8(2), U8(3))\n"
+    "    let from_pair: Inner = (U64(1), pair)\n"
+    "    let w: Wrap = ((U64(1), (U8(2), U8(3))), U64(0))\n"
+    "    let inner: (U64, (U8, U8)) = (U64(1), (U8(2), U8(3)))\n"
+    "    let wvar: Wrap = (inner, U64(0))\n"
+    "    let emp: (Empty | (U64, Op)) = (U64(1), (U8(2), U8(3)))\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* create = lookup_member("Main", "create");
+  ASSERT_ID(TK_NEW, create);
+  ast_t* body = ast_childidx(create, 7);
+  ASSERT_ID(TK_SEQ, body);
+
+  auto assign_rhs = [&](size_t idx) -> ast_t* {
+    ast_t* stmt = ast_childidx(body, idx);
+    EXPECT_EQ(TK_ASSIGN, ast_id(stmt));
+    return ast_childidx(stmt, 1);
+  };
+
+  const char* x_type = ast_print_type(ast_type(assign_rhs(0)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(x_type, "(Pair | String val)")) << x_type;
+
+  ast_t* y_rhs = assign_rhs(1);
+  const char* y_type = ast_print_type(ast_type(y_rhs), opt.strtab);
+  ASSERT_NE(nullptr, strstr(y_type, "Bool val")) << y_type;
+  ast_t* y_elem1 = ast_childidx(y_rhs, 1);
+  const char* y_inner = ast_print_type(ast_type(y_elem1), opt.strtab);
+  ASSERT_NE(nullptr, strstr(y_inner, "(Pair | String val)")) << y_inner;
+
+  ast_t* z_rhs = assign_rhs(2);
+  const char* z_type = ast_print_type(ast_type(z_rhs), opt.strtab);
+  ASSERT_NE(nullptr,
+    strstr(z_type, "((((U64 val, Op) | None val), U64 val^)"))
+    << z_type;
+  ASSERT_NE(nullptr, strstr(z_type, ", (Pair | String val))")) << z_type;
+  const char* z_elem0 = ast_print_type(ast_type(ast_child(z_rhs)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(z_elem0, "((U64 val, Op) | None val)")) << z_elem0;
+
+  const char* keep_type = ast_print_type(ast_type(assign_rhs(4)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(keep_type, "Op")) << keep_type;
+  ASSERT_EQ(nullptr, strstr(keep_type, "String val")) << keep_type;
+
+  const char* keep_sib = ast_print_type(ast_type(assign_rhs(5)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(keep_sib, "(Op, (Pair | String val))"))
+    << keep_sib;
+
+  const char* from_pair = ast_print_type(ast_type(assign_rhs(7)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(from_pair, "(Pair | String val)")) << from_pair;
+
+  ast_t* w_rhs = assign_rhs(8);
+  const char* w_type = ast_print_type(ast_type(w_rhs), opt.strtab);
+  ASSERT_NE(nullptr, strstr(w_type, "(Pair | String val)")) << w_type;
+  const char* w_elem0 = ast_print_type(ast_type(ast_child(w_rhs)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(w_elem0, "(Pair | String val)")) << w_elem0;
+
+  const char* wvar_type = ast_print_type(ast_type(assign_rhs(10)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(wvar_type, "(Pair | String val)")) << wvar_type;
+
+  const char* emp_type = ast_print_type(ast_type(assign_rhs(11)), opt.strtab);
+  ASSERT_NE(nullptr, strstr(emp_type, "(Pair | String val)")) << emp_type;
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(CodegenTest, RedundantUnionInForLoopIteratorValueType)
 {
   // From issue #2736

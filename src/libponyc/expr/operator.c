@@ -506,8 +506,210 @@ static bool mark_embed_constructor_results(pass_opt_t* opt, ast_t* target,
     "the assigned expression is here");
 }
 
-void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
-  ast_t* target_type)
+static ast_t* unfold_typealias_if_needed(ast_t* type, ast_t** unfolded_out)
+{
+  *unfolded_out = NULL;
+
+  if((type != NULL) && (ast_id(type) == TK_TYPEALIASREF))
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+    {
+      *unfolded_out = unfolded;
+      return unfolded;
+    }
+  }
+
+  return type;
+}
+
+// Return a fresh unattached TK_TUPLETYPE matching `expr_type` inside
+// `target_type`, or NULL. Set `*widen_unions` to true if resolution passes
+// through a union; leave it unchanged otherwise.
+static ast_t* find_tuple_target(pass_opt_t* opt, ast_t* expr_type,
+  ast_t* target_type, bool* widen_unions)
+{
+  if(target_type == NULL)
+    return NULL;
+
+  switch(ast_id(target_type))
+  {
+    case TK_ARROW:
+      return find_tuple_target(opt, expr_type, ast_childidx(target_type, 1),
+        widen_unions);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(target_type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* found = find_tuple_target(opt, expr_type, unfolded, widen_unions);
+
+      if(found != NULL)
+        ast_set_scope(found, NULL);
+
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* member = ast_child(target_type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(!is_subtype(expr_type, member, NULL, opt))
+          continue;
+
+        bool sub_widen = true;
+        ast_t* found = find_tuple_target(opt, expr_type, member, &sub_widen);
+
+        if(found != NULL)
+        {
+          *widen_unions = true;
+          return found;
+        }
+      }
+
+      return NULL;
+    }
+
+    case TK_TUPLETYPE:
+      return ast_dup(target_type);
+
+    default:
+      return NULL;
+  }
+}
+
+typedef struct partial_widen_ctx_t
+{
+  bool preserve_sendable;
+  bool preserve_box;
+} partial_widen_ctx_t;
+
+// True if widening a bound partial-application element to union `vc_resolved`
+// preserves capture aliasing and the whole-argument sendability and box apply
+// invariants recorded in `partial`. Paired with `partial_application_cap` in
+// `call.c`, which tests `box->arg <: param` to pick `box` vs `ref` apply.
+static bool can_widen_partial_capture(pass_opt_t* opt, ast_t* vc_resolved,
+  const partial_widen_ctx_t* partial)
+{
+  ast_t* aliased = alias(vc_resolved, opt);
+
+  if(aliased == NULL)
+    return false;
+
+  bool ok = is_subtype(aliased, vc_resolved, NULL, opt);
+
+  if(ok && partial->preserve_sendable && !sendable(aliased, opt))
+    ok = false;
+
+  if(ok && partial->preserve_box)
+  {
+    ast_t* box_cap = ast_from(vc_resolved, TK_BOX);
+    ast_t* box_aliased = viewpoint_type(box_cap, aliased, opt);
+    ast_free_unattached(box_cap);
+
+    if((box_aliased == NULL) ||
+      !is_subtype(box_aliased, vc_resolved, NULL, opt))
+      ok = false;
+
+    if(box_aliased != aliased)
+      ast_free_unattached(box_aliased);
+  }
+
+  if(aliased != vc_resolved)
+    ast_free_unattached(aliased);
+
+  return ok;
+}
+
+// Return a fresh unattached widened element type when `elem_type` has a
+// concrete type (or nested tuple containing one) at a position where
+// `target_elem` is a union, or NULL when no widening applies. Codegen handles
+// capability and ephemeral differences.
+static ast_t* widen_tuple_element_type(pass_opt_t* opt, ast_t* elem_type,
+  ast_t* target_elem, const partial_widen_ctx_t* partial)
+{
+  ast_t* elem_unfolded = NULL;
+  ast_t* vc_unfolded = NULL;
+  ast_t* elem_resolved = unfold_typealias_if_needed(elem_type, &elem_unfolded);
+  ast_t* vc_resolved = unfold_typealias_if_needed(target_elem, &vc_unfolded);
+  ast_t* result = NULL;
+
+  if((ast_id(vc_resolved) == TK_UNIONTYPE) &&
+    (ast_id(elem_resolved) != TK_UNIONTYPE))
+  {
+    if((partial == NULL) ||
+      can_widen_partial_capture(opt, vc_resolved, partial))
+      result = ast_dup(vc_resolved);
+  }
+  else if((ast_id(elem_resolved) == TK_TUPLETYPE) &&
+    (ast_id(vc_resolved) == TK_TUPLETYPE) &&
+    (ast_childcount(elem_resolved) == ast_childcount(vc_resolved)))
+  {
+    ast_t* rebuilt = ast_from(elem_resolved, TK_TUPLETYPE);
+    bool changed = false;
+    ast_t* ec = ast_child(elem_resolved);
+    ast_t* vc = ast_child(vc_resolved);
+
+    while((ec != NULL) && (vc != NULL))
+    {
+      ast_t* widened = widen_tuple_element_type(opt, ec, vc, partial);
+
+      if(widened != NULL)
+      {
+        ast_append(rebuilt, widened);
+        changed = true;
+      }
+      else
+      {
+        ast_append(rebuilt, ast_dup(ec));
+      }
+
+      ec = ast_sibling(ec);
+      vc = ast_sibling(vc);
+    }
+
+    if(changed)
+      result = rebuilt;
+    else
+      ast_free_unattached(rebuilt);
+  }
+
+  if(result != NULL)
+    ast_set_scope(result, NULL);
+
+  ast_free_unattached(elem_unfolded);
+  ast_free_unattached(vc_unfolded);
+  return result;
+}
+
+ast_t* unwrap_tuple_seq(ast_t* expr)
+{
+  while((expr != NULL) && (ast_id(expr) == TK_SEQ))
+  {
+    ast_t* seq_type = ast_type(expr);
+
+    if((seq_type == NULL) || (ast_id(seq_type) != TK_TUPLETYPE))
+      break;
+
+    ast_t* last = ast_childlast(expr);
+
+    if(last == NULL)
+      break;
+
+    expr = last;
+  }
+
+  return expr;
+}
+
+static bool coerce_tuple_to_target_impl(pass_opt_t* opt, ast_t* expr,
+  ast_t* target_type, bool widen_unions, const partial_widen_ctx_t* partial)
 {
   // When a tuple literal is used where a union-of-tuples type is expected,
   // the literal's bottom-up type may be narrower than the target variant.
@@ -516,189 +718,150 @@ void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
   // ((I64,I64), String, Dep, DependencyOp) where DependencyOp is a union.
   // The narrow type stores inner tuples inline, but the match code expects
   // boxed union pointers. Fix by widening the tuple's type to the variant.
-  if(target_type == NULL)
-    return;
+  if((expr == NULL) || (target_type == NULL))
+    return false;
 
-  // Save the original expression so we can propagate type changes back
-  // through any SEQ wrappers. gen_call uses the SEQ's type, so it must
-  // stay in sync with the inner tuple's type.
+  // Codegen reads types from enclosing TK_SEQ wrappers, so every unwrapped
+  // wrapper must stay in sync with the inner tuple's type.
   ast_t* original_expr = expr;
+  expr = unwrap_tuple_seq(expr);
 
-  // Unwrap SEQ wrappers.
-  while(ast_id(expr) == TK_SEQ)
-  {
-    if(ast_childcount(expr) != 1)
-      return;
-    expr = ast_child(expr);
-  }
-
-  if(ast_id(expr) != TK_TUPLE)
-    return;
+  if((expr == NULL) || (ast_id(expr) != TK_TUPLE))
+    return false;
 
   ast_t* expr_type = ast_type(expr);
-  if(expr_type == NULL || ast_id(expr_type) != TK_TUPLETYPE)
-    return;
 
-  // Resolve arrow types and type aliases.
-  ast_t* target = target_type;
-  ast_t* target_unfolded = NULL;
+  if((expr_type == NULL) || (ast_id(expr_type) != TK_TUPLETYPE))
+    return false;
 
-  while(ast_id(target) == TK_ARROW)
-    target = ast_childidx(target, 1);
+  // Widen concrete elements to union elements only when this target or an
+  // enclosing target resolves through a union; otherwise (such as plain
+  // tuple destructuring) only propagate widened child types upward.
+  ast_t* target = find_tuple_target(opt, expr_type, target_type, &widen_unions);
 
-  if(ast_id(target) == TK_TYPEALIASREF)
+  if((target == NULL) ||
+    (ast_childcount(expr_type) != ast_childcount(target)) ||
+    (ast_childcount(expr) != ast_childcount(expr_type)))
   {
-    target_unfolded = typealias_unfold(target);
-
-    if(target_unfolded != NULL)
-      target = target_unfolded;
+    ast_free_unattached(target);
+    return false;
   }
 
-  // Only act when the target is a union of tuples. When the target is a
-  // plain tuple (e.g., destructuring assignment), there is no representation
-  // mismatch to fix, so just recurse into children for nested unions.
-  if(ast_id(target) == TK_UNIONTYPE)
-  {
-    // Find the first union variant that is a supertype of the literal's type.
-    ast_t* member = ast_child(target);
-    ast_t* variant = NULL;
-    while(member != NULL)
-    {
-      if(is_subtype(expr_type, member, NULL, opt))
-      {
-        variant = member;
-        break;
-      }
-      member = ast_sibling(member);
-    }
-    if(variant == NULL)
-    {
-      if(target_unfolded != NULL) ast_free_unattached(target_unfolded);
-      return;
-    }
-    target = variant;
-
-    if(ast_id(target) != TK_TUPLETYPE)
-    {
-      if(target_unfolded != NULL) ast_free_unattached(target_unfolded);
-      return;
-    }
-
-    if(ast_childcount(expr_type) != ast_childcount(target))
-    {
-      if(target_unfolded != NULL) ast_free_unattached(target_unfolded);
-      return;
-    }
-
-    // Check if any element has a structural type mismatch: the literal's
-    // element type is a concrete type (e.g., a tuple) but the target
-    // variant wants a union. Only widen in that case — capability and
-    // ephemeral differences are handled correctly by codegen already.
-    // Type aliases wrapping unions must also be detected.
-    bool needs_change = false;
-    ast_t* tc = ast_child(expr_type);
-    ast_t* vc = ast_child(target);
-    while(tc != NULL && vc != NULL)
-    {
-      token_id vc_id = ast_id(vc);
-
-      // Check for TK_TYPEALIASREF wrapping a union.
-      if(vc_id == TK_TYPEALIASREF)
-      {
-        ast_t* vc_unfolded = typealias_unfold(vc);
-
-        if(vc_unfolded != NULL)
-        {
-          vc_id = ast_id(vc_unfolded);
-          ast_free_unattached(vc_unfolded);
-        }
-      }
-
-      if(vc_id == TK_UNIONTYPE && ast_id(tc) != TK_UNIONTYPE)
-      {
-        needs_change = true;
-        break;
-      }
-      tc = ast_sibling(tc);
-      vc = ast_sibling(vc);
-    }
-
-    if(needs_change)
-    {
-      // Build a new tuple type, using the target element type where the
-      // literal has a concrete type but the target wants a union.
-      // Unfold alias elements so the widened type has concrete union types.
-      ast_t* new_type = ast_from(expr, TK_TUPLETYPE);
-      tc = ast_child(expr_type);
-      vc = ast_child(target);
-      while(tc != NULL && vc != NULL)
-      {
-        token_id vc_id = ast_id(vc);
-        ast_t* vc_concrete = vc;
-        ast_t* vc_unfolded = NULL;
-
-        if(vc_id == TK_TYPEALIASREF)
-        {
-          vc_unfolded = typealias_unfold(vc);
-
-          if(vc_unfolded != NULL)
-          {
-            vc_id = ast_id(vc_unfolded);
-            vc_concrete = vc_unfolded;
-          }
-        }
-
-        if(vc_id == TK_UNIONTYPE && ast_id(tc) != TK_UNIONTYPE)
-          ast_append(new_type, ast_dup(vc_concrete));
-        else
-          ast_append(new_type, ast_dup(tc));
-
-        if(vc_unfolded != NULL)
-          ast_free_unattached(vc_unfolded);
-
-        tc = ast_sibling(tc);
-        vc = ast_sibling(vc);
-      }
-      ast_settype(expr, new_type);
-      expr_type = new_type;
-    }
-  }
-  else if(ast_id(target) != TK_TUPLETYPE)
-  {
-    if(target_unfolded != NULL) ast_free_unattached(target_unfolded);
-    return;
-  }
-
-  if(ast_childcount(expr_type) != ast_childcount(target))
-  {
-    if(target_unfolded != NULL) ast_free_unattached(target_unfolded);
-    return;
-  }
-
-  // Recursively coerce inner tuple elements for nested union cases.
+  // Recurse into inner tuple elements before rebuilding this tuple's type so
+  // any widened child types propagate upward through enclosing tuples.
+  bool child_changed = false;
   ast_t* child_expr = ast_child(expr);
   ast_t* child_target = ast_child(target);
-  while(child_expr != NULL && child_target != NULL)
+
+  while((child_expr != NULL) && (child_target != NULL))
   {
-    coerce_tuple_to_target(opt, child_expr, child_target);
+    if(coerce_tuple_to_target_impl(opt, child_expr, child_target,
+      widen_unions, partial))
+      child_changed = true;
+
     child_expr = ast_sibling(child_expr);
     child_target = ast_sibling(child_target);
   }
 
-  // Propagate the tuple's (possibly widened) type back through any SEQ
-  // wrappers we unwrapped. Codegen (gen_call, gen_tuple) reads types from
-  // SEQ nodes, so they must reflect the widened type for the reach set
-  // lookup and boxing to work correctly.
-  ast_t* seq = original_expr;
-  while(seq != expr)
+  bool changed = child_changed;
+
+  if(changed || widen_unions)
   {
-    pony_assert(ast_id(seq) == TK_SEQ);
-    ast_settype(seq, ast_type(ast_child(seq)));
-    seq = ast_child(seq);
+    ast_t* new_type = ast_from(expr, TK_TUPLETYPE);
+    ast_t* ce = ast_child(expr);
+    ast_t* tc = ast_child(expr_type);
+    ast_t* vc = ast_child(target);
+
+    while((ce != NULL) && (tc != NULL) && (vc != NULL))
+    {
+      ast_t* elem_type = ast_type(ce);
+
+      if(elem_type == NULL)
+        elem_type = tc;
+
+      ast_t* widened = widen_unions ?
+        widen_tuple_element_type(opt, elem_type, vc, partial) : NULL;
+
+      if(widened != NULL)
+      {
+        ast_append(new_type, widened);
+        changed = true;
+      }
+      else
+      {
+        ast_append(new_type, ast_dup(elem_type));
+      }
+
+      ce = ast_sibling(ce);
+      tc = ast_sibling(tc);
+      vc = ast_sibling(vc);
+    }
+
+    if(changed)
+    {
+      ast_settype(expr, new_type);
+
+      ast_t* seq = original_expr;
+
+      while(seq != expr)
+      {
+        pony_assert(ast_id(seq) == TK_SEQ);
+        ast_settype(seq, new_type);
+        seq = ast_childlast(seq);
+      }
+    }
+    else
+    {
+      ast_free_unattached(new_type);
+    }
   }
 
-  if(target_unfolded != NULL)
-    ast_free_unattached(target_unfolded);
+  ast_free_unattached(target);
+  return changed;
+}
+
+void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
+  ast_t* target_type)
+{
+  coerce_tuple_to_target_impl(opt, expr, target_type, false, NULL);
+}
+
+void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
+  ast_t* target_type)
+{
+  if((expr == NULL) || (target_type == NULL))
+    return;
+
+  ast_t* orig_type = ast_type(expr);
+
+  if((orig_type == NULL) || (ast_id(orig_type) != TK_TUPLETYPE))
+    return;
+
+  partial_widen_ctx_t partial;
+  partial.preserve_sendable = sendable(orig_type, opt);
+  partial.preserve_box = false;
+
+  if(!partial.preserve_sendable)
+  {
+    ast_t* val_type = type_builtin(opt, expr, "None");
+    partial.preserve_sendable =
+      safe_to_autorecover(val_type, orig_type, WRITE, true, opt);
+    ast_free_unattached(val_type);
+  }
+
+  ast_t* box_cap = ast_from(orig_type, TK_BOX);
+  ast_t* box_orig = viewpoint_type(box_cap, orig_type, opt);
+  ast_free_unattached(box_cap);
+
+  if(box_orig != NULL)
+  {
+    partial.preserve_box = is_subtype(box_orig, target_type, NULL, opt);
+
+    if(box_orig != orig_type)
+      ast_free_unattached(box_orig);
+  }
+
+  coerce_tuple_to_target_impl(opt, expr, target_type, false, &partial);
 }
 
 // Check whether viewpoint adaptation actually changed the type. For fields,
