@@ -31,6 +31,13 @@ typedef struct PONY_DIR { HANDLE ptr; WIN32_FIND_DATA info; } PONY_DIR;
 
 PONY_EXTERN_C_BEGIN
 
+// Whether an snprintf call that returned n wrote its whole result into a
+// buffer of this size. A path that was cut short names a different file.
+static inline bool pony_snprintf_fits(int n, size_t size)
+{
+  return (n >= 0) && ((size_t)n < size);
+}
+
 PONY_DIR* pony_opendir(const char* path, PONY_ERRNO* err);
 
 char* pony_realpath(const char* path, char* resolved);

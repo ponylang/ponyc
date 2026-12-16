@@ -184,23 +184,22 @@ static const char* clang_resource_dir(pass_opt_t* opt, errors_t* errors)
   char buf[FILENAME_MAX];
 
   // Installed layout: <ponydir>/bin/ponyc + <ponydir>/lib/clang/<major>.
-  snprintf(buf, sizeof(buf), "%s..%clib%cclang%c%d", exec_dir,
-    PATH_SLASH, PATH_SLASH, PATH_SLASH, CLANG_VERSION_MAJOR);
-
-  if(dir_exists(buf))
+  if(pony_snprintf_fits(snprintf(buf, sizeof(buf), "%s..%clib%cclang%c%d",
+    exec_dir, PATH_SLASH, PATH_SLASH, PATH_SLASH, CLANG_VERSION_MAJOR),
+    sizeof(buf)) && dir_exists(buf))
     return stringtab(opt->strtab, buf);
 
   // Build tree: build/<config>/ponyc + build/libs/lib/clang/<major>.
-  snprintf(buf, sizeof(buf), "%s..%clibs%clib%cclang%c%d", exec_dir,
-    PATH_SLASH, PATH_SLASH, PATH_SLASH, PATH_SLASH, CLANG_VERSION_MAJOR);
-
-  if(dir_exists(buf))
+  if(pony_snprintf_fits(snprintf(buf, sizeof(buf),
+    "%s..%clibs%clib%cclang%c%d", exec_dir, PATH_SLASH, PATH_SLASH,
+    PATH_SLASH, PATH_SLASH, CLANG_VERSION_MAJOR), sizeof(buf)) &&
+    dir_exists(buf))
     return stringtab(opt->strtab, buf);
 
-  snprintf(buf, sizeof(buf), "%s..%clibs%clib64%cclang%c%d", exec_dir,
-    PATH_SLASH, PATH_SLASH, PATH_SLASH, PATH_SLASH, CLANG_VERSION_MAJOR);
-
-  if(dir_exists(buf))
+  if(pony_snprintf_fits(snprintf(buf, sizeof(buf),
+    "%s..%clibs%clib64%cclang%c%d", exec_dir, PATH_SLASH, PATH_SLASH,
+    PATH_SLASH, PATH_SLASH, CLANG_VERSION_MAJOR), sizeof(buf)) &&
+    dir_exists(buf))
     return stringtab(opt->strtab, buf);
 
   errorf(errors, NULL, "unable to find clang's resource directory "

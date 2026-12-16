@@ -1538,15 +1538,19 @@ const char* find_gcc_lib_dir(const char* sysroot,
           continue;
 
         char candidate[PATH_MAX];
-        snprintf(candidate, sizeof(candidate), "%s/%s/libgcc.a",
-          triple_dir, ver_entry->d_name);
+        if(!pony_snprintf_fits(snprintf(candidate, sizeof(candidate),
+          "%s/%s/libgcc.a", triple_dir, ver_entry->d_name),
+          sizeof(candidate)))
+          continue;
 
         if(file_exists(candidate) && version > *dir_version)
         {
-          *dir_version = version;
           char result[PATH_MAX];
-          snprintf(result, sizeof(result), "%s/%s",
-            triple_dir, ver_entry->d_name);
+          if(!pony_snprintf_fits(snprintf(result, sizeof(result), "%s/%s",
+            triple_dir, ver_entry->d_name), sizeof(result)))
+            continue;
+
+          *dir_version = version;
           *dir = stringtab(opt->strtab, result);
         }
       }
@@ -2025,8 +2029,8 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
       const char* gcc_root_dir = realpath(gcc_root_buf, gcc_root_canonical)
         != NULL ? gcc_root_canonical : gcc_root_buf;
       char check[PATH_MAX];
-      snprintf(check, sizeof(check), "%s/libgcc_s.so", gcc_root_dir);
-      if(file_exists(check))
+      if(pony_snprintf_fits(snprintf(check, sizeof(check), "%s/libgcc_s.so",
+        gcc_root_dir), sizeof(check)) && file_exists(check))
       {
         system_rpath = stringtab(c->opt->strtab, gcc_root_dir);
         system_dirs.push_back(system_rpath);
@@ -2292,8 +2296,9 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
       if(stat(buf, &st) == 0 && S_ISDIR(st.st_mode))
       {
         char lbuf[PATH_MAX];
-        snprintf(lbuf, sizeof(lbuf), "-L%s", buf);
-        args.push_back(stringtab(c->opt->strtab, lbuf));
+        if(pony_snprintf_fits(snprintf(lbuf, sizeof(lbuf), "-L%s", buf),
+          sizeof(lbuf)))
+          args.push_back(stringtab(c->opt->strtab, lbuf));
       }
     }
   }

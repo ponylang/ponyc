@@ -46,7 +46,7 @@ static std::string make_temp_dir()
   return std::string(dir_path);
 #else
   char tmpdir[] = "/tmp/genmutate_test_XXXXXX";
-  mkdtemp(tmpdir);
+  EXPECT_NE(mkdtemp(tmpdir), (char*)NULL);
   return std::string(tmpdir);
 #endif
 }
