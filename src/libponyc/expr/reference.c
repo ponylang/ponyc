@@ -563,7 +563,8 @@ ast_t* final_field_read_type(pass_opt_t* opt, ast_t* pos, const char* name,
   if((underlying != NULL) && (ast_id(underlying) == TK_NOMINAL))
   {
     ast_t* def = (ast_t*)ast_data(underlying);
-    primitive = (def != NULL) && (ast_id(def) == TK_PRIMITIVE);
+    primitive = (def != NULL) && (ast_id(def) == TK_PRIMITIVE) &&
+      !is_bare(underlying, opt);
     pointer = is_pointer(underlying);
   }
 
