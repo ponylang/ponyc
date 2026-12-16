@@ -86,6 +86,14 @@ void symtab_inherit_status(symtab_t* dst, symtab_t* src);
 
 void symtab_inherit_branch(symtab_t* dst, symtab_t* src);
 
+/** Consolidate a SYM_UNDEFINED symbol after merging `count` non-jumping
+ * branches (`sym->branch_count <= count`). For locals declared in this scope
+ * (`sym->def != NULL`), ignores `outer_status` and requires `count > 0` so
+ * all-jumping branches do not mark an unassigned local defined.
+ */
+void symtab_consolidate_branch(symbol_t* sym, size_t count,
+  sym_status_t outer_status);
+
 bool symtab_can_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab);
 
 bool symtab_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab);

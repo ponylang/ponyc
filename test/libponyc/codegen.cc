@@ -1007,6 +1007,616 @@ TEST_F(CodegenTest, UnionTupleDestructurePreviouslyConsumedVarLifetimeStart)
   EXPECT_FALSE(b_audit.end_while_dead);
 }
 
+TEST_F(CodegenTest, WhileConditionLocalUsedInElse)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(3)\n"
+    "  fun run(init: U64): U64 =>\n"
+    "    var n: U64 = init\n"
+    "    while let x: U64 = n; x > 0 do\n"
+    "      let b: U64 = x\n"
+    "      n = n - 1\n"
+    "      b\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  const auto* b = find_entry_alloca(*fn, "b");
+  ASSERT_NE(x, nullptr);
+  ASSERT_NE(b, nullptr);
+
+  auto x_audit = audit_alloca_lifetime(*fn, x);
+  EXPECT_EQ(x_audit.start_count, 0u);
+  EXPECT_EQ(x_audit.end_count, 0u);
+
+  auto b_audit = audit_alloca_lifetime(*fn, b);
+  EXPECT_EQ(b_audit.start_count, 1u);
+  EXPECT_EQ(b_audit.end_count, 1u);
+  EXPECT_FALSE(b_audit.access_while_dead);
+  EXPECT_FALSE(b_audit.start_while_alive);
+  EXPECT_FALSE(b_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, WhileConditionLocalUsedInElseAfterBreak)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(3)\n"
+    "  fun run(init: U64): U64 =>\n"
+    "    var n: U64 = init\n"
+    "    while let x: U64 = n; if x == 1 then break end; x > 0 do\n"
+    "      n = n - 1\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  ASSERT_NE(x, nullptr);
+
+  auto audit = audit_alloca_lifetime(*fn, x);
+  EXPECT_EQ(audit.start_count, 0u);
+  EXPECT_EQ(audit.end_count, 0u);
+}
+
+TEST_F(CodegenTest, WhileConditionLocalWithTryUsedInElse)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun _check(v: U64): Bool ? =>\n"
+    "    if v == 0 then error end\n"
+    "    v > 1\n"
+    "  new create(env: Env) =>\n"
+    "    run(3)\n"
+    "  fun run(init: U64): U64 =>\n"
+    "    var n: U64 = init\n"
+    "    try\n"
+    "      while let x: U64 = n; try _check(x)? else _check(0)? end do\n"
+    "        n = n - 1\n"
+    "        x\n"
+    "      else\n"
+    "        x\n"
+    "      end\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  ASSERT_NE(x, nullptr);
+
+  auto audit = audit_alloca_lifetime(*fn, x);
+  EXPECT_EQ(audit.start_count, 0u);
+  EXPECT_EQ(audit.end_count, 0u);
+}
+
+TEST_F(CodegenTest, WhileConditionLocalWithPartialCallUsedInElse)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun _check(v: U64): Bool ? =>\n"
+    "    if v == 0 then error end\n"
+    "    v > 1\n"
+    "  new create(env: Env) =>\n"
+    "    run(3)\n"
+    "  fun run(init: U64): U64 =>\n"
+    "    var n: U64 = init\n"
+    "    try\n"
+    "      while let x: U64 = n; _check(x)? do\n"
+    "        n = n - 1\n"
+    "        x\n"
+    "      else\n"
+    "        x\n"
+    "      end\n"
+    "    else\n"
+    "      n\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  const auto* n = find_entry_alloca(*fn, "n");
+  ASSERT_NE(x, nullptr);
+  ASSERT_NE(n, nullptr);
+
+  auto x_audit = audit_alloca_lifetime(*fn, x);
+  EXPECT_EQ(x_audit.start_count, 0u);
+  EXPECT_EQ(x_audit.end_count, 0u);
+
+  auto n_audit = audit_alloca_lifetime(*fn, n);
+  EXPECT_EQ(n_audit.start_count, 1u);
+  EXPECT_EQ(n_audit.end_count, 1u);
+  EXPECT_FALSE(n_audit.access_while_dead);
+  EXPECT_FALSE(n_audit.start_while_alive);
+  EXPECT_FALSE(n_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, WhileConditionLocalWithContinueLifetimes)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(3)\n"
+    "  fun run(init: U64): U64 =>\n"
+    "    var n: U64 = init\n"
+    "    while let x: U64 = n; x > 0 do\n"
+    "      n = n - 1\n"
+    "      if x == 2 then continue end\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  ASSERT_NE(x, nullptr);
+
+  auto audit = audit_alloca_lifetime(*fn, x);
+  EXPECT_EQ(audit.start_count, 0u);
+  EXPECT_EQ(audit.end_count, 0u);
+}
+
+TEST_F(CodegenTest, WhileConditionUninitializedVarLifetimes)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(3)\n"
+    "  fun run(init: U64): U64 =>\n"
+    "    var n: U64 = init\n"
+    "    while var x: U64; n > 0 do\n"
+    "      n = n - 1\n"
+    "      x = n\n"
+    "      x\n"
+    "    else\n"
+    "      x = 9\n"
+    "      x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  ASSERT_NE(x, nullptr);
+
+  auto audit = audit_alloca_lifetime(*fn, x);
+  EXPECT_EQ(audit.start_count, 0u);
+  EXPECT_EQ(audit.end_count, 0u);
+}
+
+TEST_F(CodegenTest, WhileConditionLocalConsumedBeforeValueBreakLifetimes)
+{
+  const char* src =
+    "class K\n"
+    "  var v: U64 = 1\n"
+    "primitive P\n"
+    "  fun k(a: K iso): U64 => a.v\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(false, true)\n"
+    "  fun run(c: Bool, d: Bool): U64 =>\n"
+    "    while let a: K iso = K; if c then break P.k(consume a) end; d do\n"
+    "      0\n"
+    "    else\n"
+    "      P.k(consume a)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* a = find_entry_alloca(*fn, "a");
+  ASSERT_NE(a, nullptr);
+
+  auto audit = audit_alloca_lifetime(*fn, a);
+  EXPECT_EQ(audit.start_count, 0u);
+  EXPECT_EQ(audit.end_count, 0u);
+}
+
+TEST_F(CodegenTest, WhileConditionLocalAfterConditionalBreakLifetimes)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+    "  fun run(c: Bool): U64 =>\n"
+    "    while if c then break end; let x: U64 = 1; false do\n"
+    "      x\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  ASSERT_NE(x, nullptr);
+
+  auto audit = audit_alloca_lifetime(*fn, x);
+  EXPECT_EQ(audit.start_count, 0u);
+  EXPECT_EQ(audit.end_count, 0u);
+}
+
+TEST_F(CodegenTest, WhileConditionArrayLiteralAfterConditionalBreakLifetimes)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+    "  fun run(c: Bool) =>\n"
+    "    while if c then break end; [as U8: 1] is [as U8: 2] do\n"
+    "      None\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  size_t array_allocas = 0;
+  for(const auto& inst : fn->getEntryBlock())
+  {
+    const auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(&inst);
+    if((alloca == nullptr) || !alloca->getName().starts_with("$"))
+      continue;
+
+    auto audit = audit_alloca_lifetime(*fn, alloca);
+    EXPECT_EQ(audit.start_count, 0u);
+    EXPECT_EQ(audit.end_count, 0u);
+    array_allocas++;
+  }
+  ASSERT_EQ(array_allocas, 2u);
+}
+
+TEST_F(CodegenTest, IfConditionUninitializedVarAndConsumeLifetimes)
+{
+  const char* src =
+    "class K\n"
+    "  var v: U64 = 1\n"
+    "primitive P\n"
+    "  fun k(a: K iso): U64 => a.v\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+    "  fun run(c: Bool): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    var acc: U64 = 0\n"
+    "    while i < 2 do\n"
+    "      i = i + 1\n"
+    "      let r1: U64 = if var x: U64; c then x = 1; x else x = 2; x end\n"
+    "      let r2: U64 =\n"
+    "        if let a: K iso = K; c then\n"
+    "          let tb: U64 = P.k(consume a)\n"
+    "          tb\n"
+    "        else\n"
+    "          P.k(consume a)\n"
+    "        end\n"
+    "      let r3: U64 =\n"
+    "        if let b: K iso = K; c then\n"
+    "          P.k(consume b)\n"
+    "        else\n"
+    "          0\n"
+    "        end\n"
+    "      acc = acc + r1 + r2 + r3\n"
+    "    end\n"
+    "    acc";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  const auto* a = find_entry_alloca(*fn, "a");
+  const auto* b = find_entry_alloca(*fn, "b");
+  const auto* tb = find_entry_alloca(*fn, "tb");
+  ASSERT_NE(x, nullptr);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(tb, nullptr);
+
+  for(const auto* local : {x, a, b})
+  {
+    auto audit = audit_alloca_lifetime(*fn, local);
+    EXPECT_EQ(audit.start_count, 0u);
+    EXPECT_EQ(audit.end_count, 0u);
+  }
+
+  auto tb_audit = audit_alloca_lifetime(*fn, tb);
+  EXPECT_EQ(tb_audit.start_count, 1u);
+  EXPECT_EQ(tb_audit.end_count, 1u);
+  EXPECT_FALSE(tb_audit.access_while_dead);
+  EXPECT_FALSE(tb_audit.start_while_alive);
+  EXPECT_FALSE(tb_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, IfConditionShortCircuitTryElseIfAndConstantLifetimes)
+{
+  const char* src =
+    "class K\n"
+    "  var v: U64 = 1\n"
+    "primitive P\n"
+    "  fun k(a: K iso): U64 => a.v\n"
+    "actor Main\n"
+    "  fun _ok(c: Bool): Bool ? =>\n"
+    "    if c then true else error end\n"
+    "  new create(env: Env) =>\n"
+    "    run(true, false)\n"
+    "  fun run(c: Bool, d: Bool): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    var acc: U64 = 0\n"
+    "    while i < 2 do\n"
+    "      i = i + 1\n"
+    "      let r1: U64 =\n"
+    "        if var x: U64; c and (x = 1; true) then x else x = 2; x end\n"
+    "      let r2: U64 =\n"
+    "        try\n"
+    "          if\n"
+    "            let a: K iso = K\n"
+    "            try _ok(c)? else _ok(d)? end\n"
+    "            let y: U64 = 2\n"
+    "            y == 2\n"
+    "          then\n"
+    "            P.k(consume a) + y\n"
+    "          elseif let e: U64 = 4; d then\n"
+    "            P.k(consume a) + e\n"
+    "          else\n"
+    "            P.k(consume a)\n"
+    "          end\n"
+    "        else\n"
+    "          0\n"
+    "        end\n"
+    "      let r3: U64 =\n"
+    "        if let z: U64 = 7; true then z else z end\n"
+    "      acc = acc + r1 + r2 + r3\n"
+    "    end\n"
+    "    acc";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* x = find_entry_alloca(*fn, "x");
+  const auto* a = find_entry_alloca(*fn, "a");
+  const auto* y = find_entry_alloca(*fn, "y");
+  const auto* e = find_entry_alloca(*fn, "e");
+  const auto* z = find_entry_alloca(*fn, "z");
+  ASSERT_NE(x, nullptr);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(y, nullptr);
+  ASSERT_NE(e, nullptr);
+  ASSERT_NE(z, nullptr);
+
+  for(const auto* local : {x, a, y, e, z})
+  {
+    auto audit = audit_alloca_lifetime(*fn, local);
+    EXPECT_EQ(audit.start_count, 0u);
+    EXPECT_EQ(audit.end_count, 0u);
+  }
+}
+
+TEST_F(CodegenTest, ParenthesizedSubExprInConditionKeepsLocalStorage)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(true)\n"
+    "  fun run(c: Bool): U64 =>\n"
+    "    if (var s: U64 = 0; if c then s = 1 end; s == 1) then\n"
+    "      1\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* s = find_entry_alloca(*fn, "s");
+  ASSERT_NE(s, nullptr);
+
+  auto s_audit = audit_alloca_lifetime(*fn, s);
+  EXPECT_EQ(s_audit.start_count, 1u);
+  EXPECT_EQ(s_audit.end_count, 0u);
+  EXPECT_FALSE(s_audit.access_while_dead);
+  EXPECT_FALSE(s_audit.start_while_alive);
+  EXPECT_FALSE(s_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, ConditionUnionTupleDestructureLifetimes)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run((U32(1), U32(2)), false)\n"
+    "  fun run(u: ((U32, U32) | (U64, U64)), cond: Bool): U64 =>\n"
+    "    let r1: U64 =\n"
+    "      if (let a: (U32 | U64), let b: (U32 | U64)) = u; cond then\n"
+    "        match a\n"
+    "        | let x: U32 => U64(1)\n"
+    "        | let x: U64 => x\n"
+    "        end\n"
+    "      else\n"
+    "        match b\n"
+    "        | let x: U32 => U64(2)\n"
+    "        | let x: U64 => x\n"
+    "        end\n"
+    "      end\n"
+    "    let r2: U64 =\n"
+    "      while (let wa: (U32 | U64), let wb: (U32 | U64)) = u; cond do\n"
+    "        match wa\n"
+    "        | let x: U32 => U64(3)\n"
+    "        | let x: U64 => x\n"
+    "        end\n"
+    "      else\n"
+    "        match wb\n"
+    "        | let x: U32 => U64(4)\n"
+    "        | let x: U64 => x\n"
+    "        end\n"
+    "      end\n"
+    "    let r3: U64 =\n"
+    "      match U64(1)\n"
+    "      | let v: U64 if\n"
+    "        (let ma: (U32 | U64), let mb: (U32 | U64)) = u; cond\n"
+    "      =>\n"
+    "        match ma\n"
+    "        | let x: U32 => v + 1\n"
+    "        | let x: U64 => x + v\n"
+    "        end\n"
+    "      else\n"
+    "        0\n"
+    "      end\n"
+    "    r1 + r2 + r3";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* a = find_entry_alloca(*fn, "a");
+  const auto* b = find_entry_alloca(*fn, "b");
+  const auto* wa = find_entry_alloca(*fn, "wa");
+  const auto* wb = find_entry_alloca(*fn, "wb");
+  const auto* ma = find_entry_alloca(*fn, "ma");
+  const auto* mb = find_entry_alloca(*fn, "mb");
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(wa, nullptr);
+  ASSERT_NE(wb, nullptr);
+  ASSERT_NE(ma, nullptr);
+  ASSERT_NE(mb, nullptr);
+
+  for(const auto* local : {a, b, wa, wb, ma, mb})
+  {
+    auto audit = audit_alloca_lifetime(*fn, local);
+    EXPECT_EQ(audit.start_count, 0u);
+    EXPECT_EQ(audit.end_count, 0u);
+  }
+}
+
+TEST_F(CodegenTest, MatchGuardLocalLifetimes)
+{
+  const char* src =
+    "class K\n"
+    "  var v: U64 = 1\n"
+    "primitive P\n"
+    "  fun k(a: K iso): U64 => a.v\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(false, 5)\n"
+    "  fun run(c: Bool, n: U64): U64 =>\n"
+    "    let r1: U64 =\n"
+    "      match n\n"
+    "      | let v1: U64 if\n"
+    "        var gx: U64\n"
+    "        if c then gx = v1 else gx = 2 end\n"
+    "        gx == 5\n"
+    "      =>\n"
+    "        let body_local: U64 = gx + 1\n"
+    "        body_local\n"
+    "      else\n"
+    "        0\n"
+    "      end\n"
+    "    let r2: U64 =\n"
+    "      match n\n"
+    "      | let v2: U64 if var ga: K iso = K; v2 == 5 =>\n"
+    "        if c then P.k(consume ga) else ga = K; ga.v end\n"
+    "      else\n"
+    "        0\n"
+    "      end\n"
+    "    var i: U64 = 0\n"
+    "    var r3: U64 = 0\n"
+    "    while i < 2 do\n"
+    "      i = i + 1\n"
+    "      r3 = r3 +\n"
+    "        match i\n"
+    "        | let v3: U64 if let gl: U64 = v3 + 2; gl == 100 => gl\n"
+    "        else 0 end\n"
+    "    end\n"
+    "    r1 + r2 + r3";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(fn, nullptr);
+
+  const auto* gx = find_entry_alloca(*fn, "gx");
+  const auto* ga = find_entry_alloca(*fn, "ga");
+  const auto* gl = find_entry_alloca(*fn, "gl");
+  const auto* v1 = find_entry_alloca(*fn, "v1");
+  const auto* body_local = find_entry_alloca(*fn, "body_local");
+  ASSERT_NE(gx, nullptr);
+  ASSERT_NE(ga, nullptr);
+  ASSERT_NE(gl, nullptr);
+  ASSERT_NE(v1, nullptr);
+  ASSERT_NE(body_local, nullptr);
+
+  for(const auto* local : {gx, ga, gl})
+  {
+    auto audit = audit_alloca_lifetime(*fn, local);
+    EXPECT_EQ(audit.start_count, 0u);
+    EXPECT_EQ(audit.end_count, 0u);
+  }
+
+  for(const auto* local : {v1, body_local})
+  {
+    auto audit = audit_alloca_lifetime(*fn, local);
+    EXPECT_EQ(audit.start_count, 1u);
+    EXPECT_EQ(audit.end_count, 1u);
+    EXPECT_FALSE(audit.access_while_dead);
+    EXPECT_FALSE(audit.start_while_alive);
+    EXPECT_FALSE(audit.end_while_dead);
+  }
+}
+
 TEST_F(CodegenTest,
   UnionTupleDestructureRepeatedTargetAndReceiverConsumeLifetime)
 {

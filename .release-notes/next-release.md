@@ -1,3 +1,45 @@
+## Fix crash when a while loop else clause uses a condition local
+
+The compiler crashed when the `else` clause of a `while` loop used a local declared in the loop's unparenthesized condition.
+
+For example, this program crashed the compiler instead of compiling:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let result: U64 =
+      while let x: U64 = 1; false do
+        x
+      else
+        x
+      end
+    env.out.print(result.string())
+```
+
+Programs that use a local declared in an unparenthesized `while` condition inside the loop's `else` clause now compile.
+
+## Fix definite assignment check for variables assigned only in elseif and else branches
+
+When an `if`, `ifdef`, or `iftype` expression had an `elseif` clause, a variable assigned in the `elseif` and `else` branches was treated as defined after the expression even when the first branch did not assign it.
+
+For example, this program compiled even though `x` had no value when `c` was `true`:
+
+```pony
+actor Main
+  fun run(c: Bool, d: Bool): U8 =>
+    var x: U8
+    if c then
+      0
+    elseif d then
+      x = 2
+    else
+      x = 3
+    end
+    x
+```
+
+The compiler now rejects reading `x` after the `if` with `can't use an undefined variable in an expression`. Assign the variable in every branch or give it an initial value before the `if`.
+
 ## Fix a tuple of unions being accepted as the union of its combinations
 
 `ponyc` treated a tuple of unions, such as `((U8 | None), Bool)`, as a subtype of the union of its combinations, `((U8, Bool) | (None, Bool))`. The two types were then equal for the type checker, but a tuple and a union have different layouts in memory. A generic type that takes one as its type argument was accepted where the other was required, and the program read memory with the wrong layout:
@@ -6338,7 +6380,7 @@ ponyc now normalizes the triple first, so `x86_64-linux-musl` means the same as 
 
 A local declared in a sub-expression is now visible only in that sub-expression. Before, it stayed visible in the rest of the enclosing block.
 
-A sub-expression is a parenthesized sequence, a call argument or a named argument, a tuple element, a field initialiser, the condition of an `if` or a `while`, the operand or a guard of a `match`, a sequence in a `match` value pattern, the iterator of a `for`, or the initialiser of a `with`. A sub-expression inside a default argument, a lambda's capture value or an object literal's field initialiser follows the same rule.
+A sub-expression is a parenthesized sequence, a call argument or a named argument, a tuple element, a field initialiser, the operand of a `match`, a sequence in a `match` value pattern, the iterator of a `for`, or the initialiser of a `with`. A sub-expression inside a default argument, a lambda's capture value or an object literal's field initialiser follows the same rule.
 
 For example:
 
@@ -6361,7 +6403,7 @@ actor Main
     env.out.print((x + y).string())
 ```
 
-A local declared in a condition is not visible in the body:
+A local declared in a parenthesized condition is not visible in the body:
 
 ```pony
 actor Main
@@ -6371,7 +6413,7 @@ actor Main
     end
 ```
 
-Before, this compiled. It is now an error: `can't find declaration of 'n'`. Declare `n` before the `if`:
+Before, this compiled. It is now an error: `can't find declaration of 'n'`. Remove the parentheses to keep `n` in scope for the `if`, or declare `n` before the `if`:
 
 ```pony
 actor Main

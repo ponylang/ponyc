@@ -3035,19 +3035,19 @@ static void refer_consolidate_branches(pass_opt_t* opt, ast_t* ast,
 
   while((sym = symtab_next(tab, &i)) != NULL)
   {
-    if((sym->def != NULL) || (sym->status != SYM_UNDEFINED))
+    if(sym->status != SYM_UNDEFINED)
       continue;
 
-    ast_t* rdef = NULL;
-    const char* key = canonical_key_for_sym(opt, ast, sym->name, &rdef);
-    sym_status_t status = status_at_scope(opt, parent, key, rdef);
+    sym_status_t status = SYM_NONE;
 
-    pony_assert(sym->branch_count <= count);
+    if(sym->def == NULL)
+    {
+      ast_t* rdef = NULL;
+      const char* key = canonical_key_for_sym(opt, ast, sym->name, &rdef);
+      status = status_at_scope(opt, parent, key, rdef);
+    }
 
-    if((status == SYM_DEFINED) || (sym->branch_count == count))
-      sym->status = SYM_DEFINED;
-    else
-      sym->branch_count = 0;
+    symtab_consolidate_branch(sym, count, status);
   }
 }
 
@@ -3199,6 +3199,11 @@ static refer_point_t* record_point(pass_opt_t* opt, ast_t* point,
 static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
+  // When updating post-loop statuses on `loop` itself, skip locals declared in
+  // `loop` (e.g. an unparenthesized while condition): they are not visible
+  // after `loop` and must not be downgraded to SYM_UNDEFINED.
+  ast_t* visible_at = (target == loop) ? ast_parent(loop) : target;
+
   for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
     p = p->next)
   {
@@ -3212,6 +3217,10 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 
     while((sym = symtab_next(rec->snapshot, &i)) != NULL)
     {
+      if((visible_at != target) &&
+        !canonical_applies_at(opt, visible_at, sym->name, sym->def))
+        continue;
+
       bool applies = false;
       sym_status_t at_break = status_on_path(opt, rec, target, sym->name,
         sym->def, &applies);
@@ -3233,6 +3242,7 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
+  ast_t* visible_at = (target == loop) ? ast_parent(loop) : target;
   symtab_t* names = symtab_new();
 
   for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
@@ -3253,6 +3263,9 @@ static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 
   while((sym = symtab_next(names, &i)) != NULL)
   {
+    bool loop_local = (visible_at != target) &&
+      !canonical_applies_at(opt, visible_at, sym->name, sym->def);
+
     bool applies = false;
     sym_status_t worst = SYM_NONE;
 
@@ -3267,7 +3280,13 @@ static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
     }
 
     if(applies && (worst != SYM_NONE))
-      set_status_at_scope(opt, target, sym->name, sym->def, worst);
+    {
+      // A local declared in `loop` itself (e.g. an unparenthesized while
+      // condition) ends with the loop: promote SYM_UNDEFINED -> SYM_DEFINED
+      // when every value break defined it, without downgrading it.
+      if(!loop_local || (worst == SYM_DEFINED))
+        set_status_at_scope(opt, target, sym->name, sym->def, worst);
+    }
   }
 
   symtab_free(names);
@@ -3627,8 +3646,14 @@ static bool refer_if(pass_opt_t* opt, ast_t* ast)
   if(branch_count == 0)
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
-  // Push our symbol status to our parent scope.
-  refer_inherit_status(opt, ast_parent(ast), ast);
+  // Push our symbol status to our parent scope, unless this is an `elseif`
+  // child of an enclosing `if`/`ifdef`, which merges us via
+  // refer_inherit_branch.
+  ast_t* parent = ast_parent(ast);
+
+  if(((ast_id(parent) != TK_IF) && (ast_id(parent) != TK_IFDEF)) ||
+    (ast_childidx(parent, 2) != ast))
+    refer_inherit_status(opt, parent, ast);
 
   return true;
 }
@@ -3660,8 +3685,12 @@ static bool refer_iftype(pass_opt_t* opt, ast_t* ast)
   if(branch_count == 0)
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
-  // Push our symbol status to our parent scope.
-  refer_inherit_status(opt, ast_parent(ast), ast);
+  // Push our symbol status to our parent scope, unless this is an `elseif`
+  // child of an enclosing `iftype`, which merges us via refer_inherit_branch.
+  ast_t* parent = ast_parent(ast);
+
+  if((ast_id(parent) != TK_IFTYPE_SET) || (ast_childidx(parent, 1) != ast))
+    refer_inherit_status(opt, parent, ast);
 
   return true;
 }
@@ -3719,7 +3748,7 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
       const char* key = canonical_key_for_sym(opt, else_clause, sym->name,
         &rdef);
 
-      if(!canonical_applies_at(opt, ast, key, rdef))
+      if(!canonical_applies_at(opt, ast_parent(ast), key, rdef))
         continue;
 
       sym_status_t current = status_at_scope(opt, ast, key, rdef);
@@ -4090,8 +4119,8 @@ static bool fields_incomplete_on_path(pass_opt_t* opt, refer_point_t* rec)
 }
 
 // The scope in which every consume must be restored before a jump out of
-// `loop_part`. A while loop's condition is a scope only when it declares a
-// local; otherwise its statuses are the loop's.
+// `loop_part`. A while loop's condition has no scope of its own; its statuses
+// are the loop's.
 static ast_t* loop_part_scope(ast_t* loop_part)
 {
   if(ast_has_scope(loop_part))

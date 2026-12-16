@@ -1588,26 +1588,15 @@ void ast_consolidate_branches(ast_t* ast, size_t count)
 
   while((sym = symtab_next(ast->symtab, &i)) != NULL)
   {
-    if(sym->def != NULL)
+    if(sym->status != SYM_UNDEFINED)
       continue;
 
-    sym_status_t status;
-    ast_get(ast->parent, sym->name, &status);
+    sym_status_t status = SYM_NONE;
 
-    if(sym->status == SYM_UNDEFINED)
-    {
-      pony_assert(sym->branch_count <= count);
+    if(sym->def == NULL)
+      ast_get(ast->parent, sym->name, &status);
 
-      if((status == SYM_DEFINED) || (sym->branch_count == count))
-      {
-        // If we see it as defined from a parent scope, always end up defined.
-        // If we it's defined in all the branched, it's also defined.
-        sym->status = SYM_DEFINED;
-      } else {
-        // It wasn't defined in all branches. Stay undefined.
-        sym->branch_count = 0;
-      }
-    }
+    symtab_consolidate_branch(sym, count, status);
   }
 }
 

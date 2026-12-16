@@ -332,7 +332,7 @@ RULE(iftype,
 RULE(if_expr,
   IS_SCOPE
   HAS_TYPE(type)
-  CHILD(seq_or_rawseq)  // Condition
+  CHILD(rawseq)  // Condition
   CHILD(seq)  // Then body
   CHILD(seq, if_expr, none), // Else body
   TK_IF);
@@ -340,9 +340,9 @@ RULE(if_expr,
 RULE(whileloop,
   IS_SCOPE
   HAS_TYPE(type)
-  CHILD(seq_or_rawseq)  // Condition
-  CHILD(seq)            // Loop body
-  CHILD(seq, none),     // Else body
+  CHILD(rawseq)     // Condition
+  CHILD(seq)        // Loop body
+  CHILD(seq, none), // Else body
   TK_WHILE);
 
 RULE(repeat,
@@ -391,7 +391,7 @@ RULE(match_case,
   IS_SCOPE
   HAS_TYPE(type)
   CHILD(expr, no_case_expr)
-  CHILD(seq_or_rawseq, none)  // Guard
+  CHILD(rawseq, none)   // Guard
   CHILD(rawseq, none),  // Body
   TK_CASE);
 

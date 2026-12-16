@@ -1412,7 +1412,10 @@ static bool is_assign_left(ast_t* seq)
 // Whether `seq` is a sub-expression sequence: a local declared in `seq` ends
 // where `seq` ends ("A local declared in a sub-expression is visible only in
 // that sub-expression", design/PONY_LANGUAGE_DESIGN.md). A branch or a body is
-// a block, and the parser gives it a scope.
+// a block, and the parser gives it a scope. Unparenthesized `if`/`elseif`
+// conditions, `while` conditions, and `match` guards bind in their construct's
+// scope (`TK_IF`, `TK_WHILE`, `TK_CASE`) and end where that construct ends.
+// Parenthesized ones are sub-expressions.
 static bool is_subexpr_seq(pass_opt_t* opt, ast_t* seq)
 {
   pony_assert(ast_id(seq) == TK_SEQ);
@@ -1432,17 +1435,9 @@ static bool is_subexpr_seq(pass_opt_t* opt, ast_t* seq)
     case TK_TUPLE:
       return true;
 
-    case TK_IF:
-    case TK_WHILE:
     case TK_MATCH:
-      // The condition or the operand.
+      // The operand.
       if(ast_child(parent) == seq)
-        return true;
-      break;
-
-    case TK_CASE:
-      // The guard.
-      if(ast_childidx(parent, 1) == seq)
         return true;
       break;
 

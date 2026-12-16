@@ -2028,7 +2028,7 @@ TEST_F(ReferTest, BreakInWhileConditionBeforeReassigningConsume)
   TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
 }
 
-TEST_F(ReferTest, LocalDeclaredInWhileConditionAfterBreakEndsBeforeElse)
+TEST_F(ReferTest, ParenthesizedWhileConditionLocalAfterBreakEndsBeforeElse)
 {
   const char* src =
     "class H\n"
@@ -2040,6 +2040,334 @@ TEST_F(ReferTest, LocalDeclaredInWhileConditionAfterBreakEndsBeforeElse)
     "    end";
 
   TEST_ERRORS_1(src, "can't find declaration of 's'");
+}
+
+TEST_F(ReferTest, BreakInWhileConditionSkipsLocalDeclaredLater)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while if c then break end; let s: String = \"x\"; false do\n"
+    "      \"\"\n"
+    "    else\n"
+    "      s\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, BreakInWhileConditionSkipsLocalUnusedInElse)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while if c then break end; let s: String = \"x\"; false do\n"
+    "      s\n"
+    "    else\n"
+    "      \"fallback\"\n"
+    "    end";
+
+  // The expr pass reports a local left undefined in its scope.
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, ValueBreakInWhileConditionSkipsLocalAllowsElse)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while if c then break \"early\" end; let s: String = \"x\"; false do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, ValueBreakInWhileConditionInitializerAllowsElse)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while\n"
+    "      let s: String = if c then break \"early\" else \"x\" end\n"
+    "      false\n"
+    "    do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, ValueBreakInWhileConditionWithJumpingElseKeepsLocalDefined)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while if c then break \"early\" end; let s: String = \"x\"; false do\n"
+    "      s\n"
+    "    else\n"
+    "      return \"none\"\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest,
+  ValueBreakInWhileConditionWithJumpingBodyAndElseKeepsLocalDefined)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while if c then break \"early\" end; let s: String = \"x\"; false do\n"
+    "      return s\n"
+    "    else\n"
+    "      return \"none\"\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitializedWhileConditionVarDefinedBeforeValueBreak)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): U8 =>\n"
+    "    while var x: U8; c do\n"
+    "      x = 1\n"
+    "      break x\n"
+    "    else\n"
+    "      return 0\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitializedWhileConditionVarMissingOnOneValueBreakPath)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool, d: Bool): U8 =>\n"
+    "    while var x: U8; c do\n"
+    "      if d then\n"
+    "        x = 1\n"
+    "        break x\n"
+    "      else\n"
+    "        break 0\n"
+    "      end\n"
+    "    else\n"
+    "      return 0\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable x is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, BreakInWhileConditionAfterLocalAllowsElse)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(c: Bool): String =>\n"
+    "    while let s: String = \"x\"; if c then break end; false do\n"
+    "      s\n"
+    "    else\n"
+    "      s\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, OuterVarConsumedInElseIfBranchPropagatesPastIf)
+{
+  const char* src =
+    "class K\n"
+    "class H\n"
+    "  fun sink(k: K iso) => None\n"
+    "  fun g(a: Bool, b: Bool, k: K iso) =>\n"
+    "    if a then\n"
+    "      None\n"
+    "    elseif b then\n"
+    "      sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    sink(consume k)";
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(ReferTest, OuterVarConsumedInElseIfConditionPropagatesPastIf)
+{
+  const char* src =
+    "class K\n"
+    "class H\n"
+    "  fun check(k: K iso): Bool => true\n"
+    "  fun sink(k: K iso) => None\n"
+    "  fun g(a: Bool, k: K iso) =>\n"
+    "    if a then\n"
+    "      None\n"
+    "    elseif check(consume k) then\n"
+    "      None\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    sink(consume k)";
+
+  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(ReferTest, OuterVarConsumedInJumpingElseIfConditionStaysLiveAfterIf)
+{
+  const char* src =
+    "class K\n"
+    "class H\n"
+    "  fun check(k: K iso): Bool => true\n"
+    "  fun sink(k: K iso) => None\n"
+    "  fun g(a: Bool, k: K iso) =>\n"
+    "    if a then\n"
+    "      None\n"
+    "    elseif check(consume k) then\n"
+    "      return\n"
+    "    else\n"
+    "      return\n"
+    "    end\n"
+    "    sink(consume k)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OuterVarUnassignedInThenAssignedInElseIfAndElse)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(a: Bool, b: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    if a then\n"
+    "      0\n"
+    "    elseif b then\n"
+    "      x = 2\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, OuterVarAssignedInAllIfElseIfBranches)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(a: Bool, b: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    if a then\n"
+    "      x = 1\n"
+    "    elseif b then\n"
+    "      x = 2\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OuterVarAssignedInElseIfAndElseWhenThenReturns)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(a: Bool, b: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    if a then\n"
+    "      return 0\n"
+    "    elseif b then\n"
+    "      x = 2\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OuterVarUnassignedInIfdefThenAssignedInElseIfAndElse)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(): U8 =>\n"
+    "    var x: U8\n"
+    "    ifdef linux then\n"
+    "      0\n"
+    "    elseif osx then\n"
+    "      x = 2\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, OuterVarAssignedInAllIfdefElseIfBranches)
+{
+  const char* src =
+    "class H\n"
+    "  fun g(): U8 =>\n"
+    "    var x: U8\n"
+    "    ifdef linux then\n"
+    "      x = 1\n"
+    "    elseif osx then\n"
+    "      x = 2\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, OuterVarUnassignedInIftypeThenAssignedInElseIfAndElse)
+{
+  const char* src =
+    "class H\n"
+    "  fun g[A: Any val](a: A): U8 =>\n"
+    "    var x: U8\n"
+    "    iftype A <: U8 then\n"
+    "      0\n"
+    "    elseif A <: U16 then\n"
+    "      x = 2\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, OuterVarAssignedInAllIftypeElseIfBranches)
+{
+  const char* src =
+    "class H\n"
+    "  fun g[A: Any val](a: A): U8 =>\n"
+    "    var x: U8\n"
+    "    iftype A <: U8 then\n"
+    "      x = a\n"
+    "    elseif A <: U16 then\n"
+    "      x = 2\n"
+    "    else\n"
+    "      x = 3\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakInWhileConditionLeavesVariableUndefinedAfterLoop)

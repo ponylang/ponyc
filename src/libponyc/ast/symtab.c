@@ -396,6 +396,31 @@ void symtab_inherit_branch(symtab_t* dst, symtab_t* src)
   }
 }
 
+void symtab_consolidate_branch(symbol_t* sym, size_t count,
+  sym_status_t outer_status)
+{
+  pony_assert(sym != NULL);
+  pony_assert(sym->status == SYM_UNDEFINED);
+  pony_assert(sym->branch_count <= count);
+
+  if(sym->def != NULL)
+  {
+    // Require count > 0 so an unassigned local declared in this scope stays
+    // SYM_UNDEFINED when all branches jump away.
+    if((count > 0) && (sym->branch_count == count))
+      sym->status = SYM_DEFINED;
+    else
+      sym->branch_count = 0;
+
+    return;
+  }
+
+  if((outer_status == SYM_DEFINED) || (sym->branch_count == count))
+    sym->status = SYM_DEFINED;
+  else
+    sym->branch_count = 0;
+}
+
 bool symtab_can_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab)
 {
   size_t i = HASHMAP_BEGIN;

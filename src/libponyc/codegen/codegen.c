@@ -38,6 +38,7 @@ struct compile_local_t
   LLVMValueRef alloca;
   ast_t* decl;
   bool alive;
+  bool no_lifetime_markers;
 };
 
 static size_t compile_local_hash(compile_local_t* p)
@@ -1988,6 +1989,7 @@ void codegen_startfun(compile_t* c, LLVMValueRef fun, LLVMMetadataRef file,
 
   frame->fun = fun;
   frame->is_function = true;
+  frame->is_scope = true;
   frame->function = frame;
   frame->reify = reify;
   if(c->opt->mutate && (reify != NULL) &&
@@ -2020,6 +2022,7 @@ static void push_scope(compile_t* c, ast_t* ast, LLVMMetadataRef file)
   compile_frame_t* frame = push_frame(c);
 
   frame->fun = frame->prev->fun;
+  frame->is_scope = true;
   frame->reify = frame->prev->reify;
   frame->bare_function = frame->prev->bare_function;
   frame->is_partial = frame->prev->is_partial;
@@ -2090,7 +2093,7 @@ void codegen_local_lifetime_start(compile_t* c, const char* name, ast_t* decl)
 {
   compile_local_t* p = find_local(c, name, decl);
 
-  if((p != NULL) && !p->alive)
+  if((p != NULL) && !p->alive && !p->no_lifetime_markers)
   {
     gencall_lifetime_start(c, p->alloca);
     p->alive = true;
@@ -2110,6 +2113,8 @@ void codegen_local_lifetime_end(compile_t* c, const char* name, ast_t* decl)
 
 void codegen_scope_lifetime_end(compile_t* c)
 {
+  // Inspect only c->frame, without walking is_scope, so a jump inside a loop
+  // or try frame does not end an enclosing scope's locals early.
   if(c->frame->keeps_local_storage)
     return;
 
@@ -2310,18 +2315,26 @@ LLVMValueRef codegen_getlocal(compile_t* c, const char* name, ast_t* decl)
 void codegen_setlocal(compile_t* c, const char* name, LLVMValueRef alloca,
   ast_t* decl)
 {
+  compile_frame_t* frame = c->frame;
+
+  while((frame != NULL) && !frame->is_scope)
+    frame = frame->prev;
+
+  pony_assert(frame != NULL);
+
   compile_local_t k;
   k.name = name;
   size_t index = HASHMAP_UNKNOWN;
-  pony_assert(compile_locals_get(&c->frame->locals, &k, &index) == NULL);
+  pony_assert(compile_locals_get(&frame->locals, &k, &index) == NULL);
 
   compile_local_t* p = POOL_ALLOC(compile_local_t);
   p->name = name;
   p->alloca = alloca;
   p->decl = decl;
   p->alive = false;
+  p->no_lifetime_markers = frame->omit_new_local_lifetimes;
 
-  compile_locals_put(&c->frame->locals, p);
+  compile_locals_put(&frame->locals, p);
 }
 
 LLVMValueRef codegen_ctx(compile_t* c)
