@@ -345,9 +345,38 @@ static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
   return phi;
 }
 
+// Compares a bare element with the element at r_field_ptr in a boxed tuple.
+// r_bare is the test of whether that element is bare, or NULL if no reachable
+// tuple has a bare element there.
+static LLVMValueRef bare_is_box_element(compile_t* c, LLVMValueRef l_field,
+  LLVMValueRef r_field_ptr, LLVMValueRef r_bare)
+{
+  LLVMValueRef zero = LLVMConstInt(c->i1, 0, false);
+
+  if(r_bare == NULL)
+    return zero;
+
+  LLVMBasicBlockRef this_block = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef bare_block = codegen_block(c, "is_tuple_bare");
+  LLVMBasicBlockRef post_block = codegen_block(c, "is_tuple_bare_post");
+  LLVMBuildCondBr(c->builder, r_bare, bare_block, post_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, bare_block);
+  LLVMValueRef r_field = LLVMBuildLoad2(c->builder, c->ptr, r_field_ptr, "");
+  LLVMValueRef same = LLVMBuildICmp(c->builder, LLVMIntEQ, l_field, r_field,
+    "");
+  LLVMBuildBr(c->builder, post_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  LLVMAddIncoming(phi, &zero, &this_block, 1);
+  LLVMAddIncoming(phi, &same, &bare_block, 1);
+  return phi;
+}
+
 static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
-  LLVMValueRef l_field, LLVMValueRef r_fields, LLVMValueRef r_desc,
-  unsigned int field_index)
+  bool l_bare, LLVMValueRef l_field, LLVMValueRef r_fields,
+  LLVMValueRef r_desc, size_t cardinality, unsigned int field_index)
 {
   // Unfold type alias to determine field kind.
   ast_t* check_field = l_field_type;
@@ -373,16 +402,41 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
 
   LLVMValueRef r_field_info = gendesc_fieldinfo(c, r_desc, field_index);
   LLVMValueRef r_field_ptr = gendesc_fieldptr(c, r_fields, r_field_info);
-  LLVMValueRef r_field_desc = gendesc_fielddesc(c, r_field_info);
 
+  // A bare value is a function address. It is the same as another bare value
+  // at the same address, and as nothing else. Test the tuple's descriptor for
+  // a bare element here, before any code reads the element as an object.
+  LLVMValueRef r_bare = gendesc_tuple_field_is_bare(c, r_desc, cardinality,
+    field_index);
+
+  if(l_bare)
+    return bare_is_box_element(c, l_field, r_field_ptr, r_bare);
+
+  LLVMValueRef r_field_desc = gendesc_fielddesc(c, r_field_info);
+  LLVMBasicBlockRef entry_block = LLVMGetInsertBlock(c->builder);
   LLVMBasicBlockRef null_block = codegen_block(c, "is_tuple_null_desc");
   LLVMBasicBlockRef nonnull_block = codegen_block(c, "is_tuple_nonnull_desc");
   LLVMBasicBlockRef continue_block = codegen_block(c, "is_tuple_merge_desc");
-  LLVMValueRef test = LLVMBuildIsNull(c->builder, r_field_desc, "");
-  LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
 
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
   LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  LLVMPositionBuilderAtEnd(c->builder, entry_block);
+
+  if(r_bare != NULL)
+  {
+    // When the right element is bare, the result is false: the left element
+    // isn't bare.
+    LLVMBasicBlockRef not_bare_block = codegen_block(c, "is_tuple_not_bare");
+    LLVMValueRef zero = LLVMConstInt(c->i1, 0, false);
+    LLVMBuildCondBr(c->builder, r_bare, continue_block, not_bare_block);
+    LLVMAddIncoming(phi, &zero, &entry_block, 1);
+
+    LLVMMoveBasicBlockAfter(not_bare_block, entry_block);
+    LLVMPositionBuilderAtEnd(c->builder, not_bare_block);
+  }
+
+  LLVMValueRef test = LLVMBuildIsNull(c->builder, r_field_desc, "");
+  LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
 
   LLVMPositionBuilderAtEnd(c->builder, null_block);
   LLVMValueRef r_field = LLVMBuildLoad2(c->builder, c->ptr, r_field_ptr,
@@ -541,8 +595,8 @@ static LLVMValueRef tuple_is_box(compile_t* c, ast_t* left_type,
 
     LLVMValueRef l_elem = LLVMBuildExtractValue(c->builder, l_value, i, "");
     l_elem = gen_assign_cast(c, c_t->use_type, l_elem, l_child);
-    LLVMValueRef elem_test = tuple_is_box_element(c, l_child, l_elem, r_fields,
-      r_desc, i);
+    LLVMValueRef elem_test = tuple_is_box_element(c, l_child,
+      t->bare_method != NULL, l_elem, r_fields, r_desc, cardinality, i);
     next_block = codegen_block(c, "is_tuple_next");
     LLVMBuildCondBr(c->builder, elem_test, next_block, post_block);
     LLVMBasicBlockRef cur_block = LLVMGetInsertBlock(c->builder);
@@ -929,15 +983,15 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
       reach_type_t* r_right = !right_null ?
         reach_type(c->reach, right_type, c->opt) : NULL;
 
+      pony_assert(!right_null || (r_left == NULL) ||
+        (r_left->bare_method == NULL));
+
       // A bare value is a function address. Compare the addresses before the
       // checks below: a bare lambda type with no literal in the program has no
       // reachable subtype, and the checks then give false. C can supply a value
-      // of such a type. With no right type, the right value is a boxed tuple
-      // element whose static type is not concrete: a bare value, an object or
-      // a tagged value. Of these, only a bare value holds a function address.
+      // of such a type.
       if((r_left != NULL) && (r_left->bare_method != NULL) &&
-        (right_null ||
-          ((r_right != NULL) && (r_right->bare_method != NULL))))
+        (r_right != NULL) && (r_right->bare_method != NULL))
         return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
 
       if(!left_known && !right_known)

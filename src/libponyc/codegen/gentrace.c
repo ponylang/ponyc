@@ -1181,39 +1181,6 @@ static LLVMValueRef is_struct_desc(compile_t* c, LLVMValueRef desc,
   return result;
 }
 
-// Returns a test of whether desc is the descriptor of a tuple of cardinality
-// elements whose element at index has a bare type, or NULL if no such tuple
-// is reachable.
-static LLVMValueRef tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
-  size_t cardinality, size_t index)
-{
-  LLVMValueRef result = NULL;
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* t;
-
-  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
-  {
-    if((t->underlying != TK_TUPLETYPE) || (t->field_count != cardinality) ||
-      (t->fields[index].type->bare_method == NULL))
-      continue;
-
-    compile_type_t* c_t = (compile_type_t*)t->c_type;
-
-    if(c_t->desc == NULL)
-      continue;
-
-    LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
-      codegen_resolve_global(c, c_t->desc), "");
-
-    if(result == NULL)
-      result = test;
-    else
-      result = LLVMBuildOr(c->builder, result, test, "");
-  }
-
-  return result;
-}
-
 static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* orig, ast_t* tuple)
 {
@@ -1294,8 +1261,8 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
 
         // A bare element holds a function pointer, which has no descriptor,
         // so skip it.
-        LLVMValueRef is_bare_field = tuple_field_is_bare(c, desc, cardinality,
-          index);
+        LLVMValueRef is_bare_field = gendesc_tuple_field_is_bare(c, desc,
+          cardinality, index);
 
         if(is_bare_field != NULL)
         {

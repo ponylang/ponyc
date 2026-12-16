@@ -641,3 +641,33 @@ LLVMValueRef gendesc_isentity(compile_t* c, LLVMValueRef desc, ast_t* type)
   return LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
     codegen_resolve_global(c, c_t->desc), "");
 }
+
+LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,
+  size_t cardinality, size_t index)
+{
+  LLVMValueRef result = NULL;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if((t->underlying != TK_TUPLETYPE) || (t->field_count != cardinality) ||
+      (t->fields[index].type->bare_method == NULL))
+      continue;
+
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+    if(c_t->desc == NULL)
+      continue;
+
+    LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
+      codegen_resolve_global(c, c_t->desc), "");
+
+    if(result == NULL)
+      result = test;
+    else
+      result = LLVMBuildOr(c->builder, result, test, "");
+  }
+
+  return result;
+}
