@@ -4824,3 +4824,1165 @@ TEST_F(MatchTypeTest, ExtractablePreservesDiscriminatedNosupertypeTracing)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_extractable(type_of("iso_u"), foo_dc, &opt));
 }
+
+TEST_F(MatchTypeTest, CantCaptureRefTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "  var n: U64 = 1\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo ref, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCastRefTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo ref, Bool) | F32)): Any val ? =>\n"
+    "    x as Any val";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantValueMatchRefTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive CheckAnyVal\n"
+    "  fun eq(that: Any val): Bool => true\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo ref, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | CheckAnyVal => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureBoxTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo box, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureBoxTupleInUnionAsAnyRef)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo box, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureTagTupleInUnionAsAnyBox)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo tag, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any box => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureValTupleInUnionAsAnyRef)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo val, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureNestedRefTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (((Foo ref, U32), Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureTupleOfUnionWithRefInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (((U32 | Foo ref), Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureRefTupleInUnionAsEmptyInterface)
+{
+  const char* src =
+    "class Foo\n"
+    "interface Empty\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo ref, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Empty val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureRefTupleInUnionAsEmptyInterfaceIsect)
+{
+  const char* src =
+    "class Foo\n"
+    "interface EmptyA\n"
+    "interface EmptyB\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo ref, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: (EmptyA val & EmptyB val) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureRefTupleInUnionAsTopAlias)
+{
+  const char* src =
+    "class Foo\n"
+    "type TopVal is Any val\n"
+    "primitive P\n"
+    "  fun f(x: ((Foo ref, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: TopVal => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureRefTupleInUnionAsThisArrowAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "class P\n"
+    "  fun box f(x: ((Foo ref, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: this->Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureRefTupleInUnionAsAnyValTypeParam)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any val](x: ((Foo ref, Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: A => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, StandaloneRefTupleVsAnyValReportsCapDenial)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: (Foo ref, Bool)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureTupleIsectWithAnyBoxAsAnyVal)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: ((U8, Bool) & Any box)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, DirectTupleVsNonEmptyInterfaceReportsRejectHint)
+{
+  const char* src =
+    "interface HasX\n"
+    "  fun x(): U8\n"
+    "primitive P\n"
+    "  fun f(t: (U8, Bool)) =>\n"
+    "    match t\n"
+    "    | let a: HasX val => None\n"
+    "    end";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+  bool saw_tuple_msg = false;
+  bool saw_hint = false;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, "the match type is a tuple") != NULL)
+      saw_tuple_msg = true;
+    if(strstr(f->msg, "pattern type were an empty interface") != NULL)
+      saw_hint = true;
+  }
+
+  ASSERT_TRUE(saw_tuple_msg);
+  ASSERT_TRUE(saw_hint);
+}
+
+TEST_F(MatchTypeTest, CantCaptureNonEphemeralIsoTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(u: ((Foo iso, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCastNonEphemeralIsoTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(u: ((Foo iso, Bool) | F32)): Any val ? =>\n"
+    "    u as Any val";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureNonEphemeralTrnTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(u: ((Foo trn, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCastNonEphemeralTrnTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(u: ((Foo trn, Bool) | F32)): Any val ? =>\n"
+    "    u as Any val";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureAliasedIsoTupleDirectlyAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(a: Foo iso) =>\n"
+    "    match (a, true)\n"
+    "    | let x: Any val => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+  bool saw_eph_hint = false;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, "subcap were more ephemeral") != NULL)
+      saw_eph_hint = true;
+  }
+
+  ASSERT_TRUE(saw_eph_hint);
+}
+
+TEST_F(MatchTypeTest, CantCastAliasedIsoTupleDirectlyAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(a: Foo iso): Any val ? =>\n"
+    "    (a, true) as Any val";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantValueMatchAliasedIsoTupleDirectlyAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive CheckAnyVal\n"
+    "  fun eq(that: Any val): Bool => true\n"
+    "primitive P\n"
+    "  fun f(a: Foo iso) =>\n"
+    "    match (a, true)\n"
+    "    | CheckAnyVal => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureMixedEphemeralIsoTupleAsAnyIso)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "primitive P\n"
+    "  fun f(a: Foo iso, b: Bar iso) =>\n"
+    "    match (a, consume b)\n"
+    "    | let x: Any iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureMixedEphemeralTrnTupleAsAnyTrn)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "primitive P\n"
+    "  fun f(a: Foo trn, b: Bar trn) =>\n"
+    "    match (a, consume b)\n"
+    "    | let x: Any trn => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureMixedEphemeralIsoTupleInUnionAsAnyIso)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "primitive P\n"
+    "  fun f(cond: Bool, a: Foo iso, b: Bar iso, c: Foo iso) =>\n"
+    "    match if cond then (a, consume b) else consume c end\n"
+    "    | let x: Any iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantAsCastAnyIsoToPairwiseIncompatibleTuple)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: Any iso): (Foo iso^, Foo iso^) ? =>\n"
+    "    (consume x) as (Foo iso, Foo iso)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantAsCastAnyIsoToRefValTuple)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: Any iso): (Foo ref, Foo val) ? =>\n"
+    "    (consume x) as (Foo ref, Foo val)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantAsCastAnyTrnToTwoTrnTuple)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(x: Any trn): (Foo trn^, Foo trn^) ? =>\n"
+    "    (consume x) as (Foo trn, Foo trn)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, BareLambdaRejectedAgainstAnyValInMatchType)
+{
+  const char* src =
+    "class Foo\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    bare_fn: @{(): None},\n"
+    "    bare_tup: (@{(): None}, Bool),\n"
+    "    bare_ref_tup: (Foo ref, @{(): None}),\n"
+    "    bare_union: ((@{(): None}, Bool) | F32),\n"
+    "    bare_ref_union: ((Foo ref, @{(): None}) | F32),\n"
+    "    any_val: Any val)";
+
+  TEST_COMPILE(src);
+
+  errorframe_t errf = NULL;
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("bare_fn"), type_of("any_val"), &errf, &opt));
+  ASSERT_NE(errf, nullptr);
+  errorframe_discard(&errf);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("any_val"), type_of("bare_fn"), NULL, &opt));
+
+  errf = NULL;
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("bare_tup"), type_of("any_val"), &errf, &opt));
+  ASSERT_NE(errf, nullptr);
+  errorframe_discard(&errf);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("bare_ref_tup"), type_of("any_val"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("bare_union"), type_of("any_val"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("bare_ref_union"), type_of("any_val"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, CanMatchCapabilitySafeTuplesAgainstEmptyInterfaces)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "struct PairStruct\n"
+    "trait EmptyTrait\n"
+    "class ImplEmptyTrait is EmptyTrait\n"
+    "trait SomeTrait\n"
+    "  fun m()\n"
+    "interface SomeInterface\n"
+    "  fun m()\n"
+    "interface Empty\n"
+    "interface EmptyA\n"
+    "interface EmptyB\n"
+    "type MyAnyRef is Any ref\n"
+    "type MyAnyIsoAliased is MyAnyRef iso!\n"
+    "type AliasedT[T] is T!\n"
+    "type PairMixed[T] is (T!, Foo iso^)\n"
+    "type NestedPairMixed[T] is PairMixed[T]\n"
+    "primitive CheckAnyVal\n"
+    "  fun eq(that: Any val): Bool => true\n"
+    "trait OtherTrait\n"
+    "  fun other()\n"
+    "class SendGenericHolder[T: SomeTrait iso]\n"
+    "  fun as_aliased_tp_isect(x: ((T! & OtherTrait tag) | NoSup))\n"
+    "    : (T! & OtherTrait tag) ?\n"
+    "  =>\n"
+    "    x as (T! & OtherTrait tag)\n"
+    "class SelfAliasGenericHolder[T: SomeTrait ref]\n"
+    "  fun as_self_aliased_tp(x: (T! | NoSup)): T ? =>\n"
+    "    x as T!\n"
+    "class DualGenericHolder[T: SomeTrait iso, U: OtherTrait tag]\n"
+    "  fun as_mixed_tp_eph(x: (T! | U | NoSup)): (T! | U^) ? =>\n"
+    "    (consume x) as (T! | U^)\n"
+    "class GenericHolder[T: SomeTrait #any]\n"
+    "  fun as_aliased_tp(x: (T! | NoSup)): T! ? =>\n"
+    "    x as T!\n"
+    "  fun as_aliased_tp_alias(x: (T! | NoSup)): T! ? =>\n"
+    "    x as AliasedT[T]\n"
+    "  fun as_aliased_tp_union(x: (T! | U32 | NoSup)): (T! | U32) ? =>\n"
+    "    x as (T! | U32)\n"
+    "  fun box as_this_aliased_tp(x: (this->T! | NoSup)): this->T! ? =>\n"
+    "    x as this->T!\n"
+    "  fun as_mixed_union_iso(x: (T! | Foo iso | NoSup)): (T! | Foo iso) ? =>\n"
+    "    (consume x) as (T! | Foo iso)\n"
+    "  fun as_mixed_union_iso_eph(x: (T! | Foo iso | NoSup))\n"
+    "    : (T! | Foo iso^) ?\n"
+    "  =>\n"
+    "    (consume x) as (T! | Foo iso^)\n"
+    "  fun as_mixed_pair_alias(x: ((T!, Foo iso) | NoSup))\n"
+    "    : (T!, Foo iso^) ?\n"
+    "  =>\n"
+    "    (consume x) as NestedPairMixed[T]\n"
+    "class ValGenericHolder[T: Any val]\n"
+    "  fun match_val_tp_tuple(u: ((T, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "class IsoGenericHolder[T: Any iso]\n"
+    "  fun match_eph_tp_tuple(t: T) =>\n"
+    "    match (consume t, true)\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "class BoxView\n"
+    "  fun box consumed_tuple_this_iso(a: Foo iso, b: Bar iso)\n"
+    "    : (this->Any iso^ | None)\n"
+    "  =>\n"
+    "    match (consume a, consume b)\n"
+    "    | let x: this->Any iso => consume x\n"
+    "    end\n"
+    "  fun box consumed_tuple_this_trn(a: Foo trn, b: Bar trn)\n"
+    "    : (this->Any trn^ | None)\n"
+    "  =>\n"
+    "    match (consume a, consume b)\n"
+    "    | let x: this->Any trn => consume x\n"
+    "    end\n"
+    "  fun box cast_this_aliased_any_iso(x: ((Foo ref, Bool) | NoSup val))\n"
+    "    : this->Any tag ?\n"
+    "  =>\n"
+    "    x as this->Any iso!\n"
+    "primitive P\n"
+    "  fun direct_val(t: (U8, Bool)): Any val =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: Any val => a\n"
+    "    end\n"
+    "  fun direct_bool(b: Bool): Any val =>\n"
+    "    match \\exhaustive\\ b\n"
+    "    | let a: Any val => a\n"
+    "    end\n"
+    "  fun direct_bool_isect(b: Bool): (EmptyA val & EmptyB val) =>\n"
+    "    match \\exhaustive\\ b\n"
+    "    | let a: (EmptyA val & EmptyB val) => a\n"
+    "    end\n"
+    "  fun direct_tuple_bool_isect(t: (U8, Bool))\n"
+    "    : (EmptyA val & EmptyB val)\n"
+    "  =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: (EmptyA val & EmptyB val) => a\n"
+    "    end\n"
+    "  fun direct_empty(t: (U8, Bool)): Empty val =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: Empty val => a\n"
+    "    end\n"
+    "  fun direct_box(t: (Foo ref, Bar val)): Any box =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: Any box => a\n"
+    "    end\n"
+    "  fun direct_tag(t: (Foo ref, Bar val)): Any tag =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: Any tag => a\n"
+    "    end\n"
+    "  fun consumed_iso_as_val(a: Foo iso) =>\n"
+    "    match (consume a, true)\n"
+    "    | let x: Any val => None\n"
+    "    end\n"
+    "  fun consumed_trait_iso_as_val(a: SomeTrait iso) =>\n"
+    "    match (consume a, true)\n"
+    "    | let x: Any val => None\n"
+    "    end\n"
+    "  fun trait_val_tuple_as_val(t: (SomeTrait val, Bool)): Any val =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let x: Any val => x\n"
+    "    end\n"
+    "  fun consumed_iface_trn_as_val(a: SomeInterface trn) =>\n"
+    "    match (consume a, true)\n"
+    "    | let x: Any val => None\n"
+    "    end\n"
+    "  fun aliased_trn_as_box(a: Foo trn) =>\n"
+    "    match (a, true)\n"
+    "    | let x: Any box => None\n"
+    "    end\n"
+    "  fun aliased_iso_as_tag(a: Foo iso) =>\n"
+    "    match (a, true)\n"
+    "    | let x: Any tag => None\n"
+    "    end\n"
+    "  fun consumed_iso_tuple(a: Foo iso, b: Bar iso): Any iso^ =>\n"
+    "    match \\exhaustive\\ (consume a, consume b)\n"
+    "    | let x: Any iso => consume x\n"
+    "    end\n"
+    "  fun consumed_trn_tuple(a: Foo trn, b: Bar trn): Any trn^ =>\n"
+    "    match \\exhaustive\\ (consume a, consume b)\n"
+    "    | let x: Any trn => consume x\n"
+    "    end\n"
+    "  fun nested_val(t: ((U8, Bool), String)): Any val =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: Any val => a\n"
+    "    end\n"
+    "  fun tuple_of_union(t: ((U8 | String), Bool)): Any val =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: Any val => a\n"
+    "    end\n"
+    "  fun tuple_isect(t: ((U8, Bool) & Any val)): Any val =>\n"
+    "    match \\exhaustive\\ t\n"
+    "    | let a: Any val => a\n"
+    "    end\n"
+    "  fun union_with_nosup(x: ((U8, Bool) | NoSup val)): (Any val | None) =>\n"
+    "    match x\n"
+    "    | let a: Any val => a\n"
+    "    end\n"
+    "  fun cast_union_with_nosup(x: ((U8, Bool) | NoSup val)): Any val ? =>\n"
+    "    x as Any val\n"
+    "  fun cast_aliased_any_iso(x: ((Foo ref, Bool) | NoSup val))\n"
+    "    : Any tag ?\n"
+    "  =>\n"
+    "    x as Any iso!\n"
+    "  fun cast_aliased_any_trn(x: ((Foo ref, Bool) | NoSup val))\n"
+    "    : Any box ?\n"
+    "  =>\n"
+    "    x as Any trn!\n"
+    "  fun cast_cap_override_alias(x: ((Foo ref, Bool) | NoSup val))\n"
+    "    : Any tag ?\n"
+    "  =>\n"
+    "    x as MyAnyIsoAliased\n"
+    "  fun cast_union_backfill(x: ((Foo ref, Bool) | F32 | NoSup val))\n"
+    "    : (F32 | Any tag) ?\n"
+    "  =>\n"
+    "    x as (F32 | Any iso!)\n"
+    "  fun cast_union_trailing(x: ((Foo ref, Bool) | F32 | NoSup val))\n"
+    "    : (Any tag | F32) ?\n"
+    "  =>\n"
+    "    x as (Any iso! | F32)\n"
+    "  fun cast_isect_aliased(x: ((Foo ref, Bool) | NoSup val))\n"
+    "    : (EmptyA tag & EmptyB tag) ?\n"
+    "  =>\n"
+    "    x as (EmptyA tag & EmptyB iso!)\n"
+    "  fun cast_tuple_in_union_aliased(x: ((Foo trn, Foo val) | NoSup val))\n"
+    "    : ((Foo box, Foo val) | None) ?\n"
+    "  =>\n"
+    "    x as ((Foo trn!, Foo val) | None)\n"
+    "  fun empty_trait_rejects_ref_tuple(\n"
+    "    x: ((Foo ref, Bool) | ImplEmptyTrait val))\n"
+    "  =>\n"
+    "    match x\n"
+    "    | let a: EmptyTrait val => None\n"
+    "    end\n"
+    "  fun value_pat_direct(t: (U8, Bool)) =>\n"
+    "    match t\n"
+    "    | CheckAnyVal => None\n"
+    "    end\n"
+    "  fun nosup_tuple_in_union(x: ((Foo ref, NoSup ref) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun struct_tuple_in_union(x: ((Foo ref, PairStruct ref) | F32)) =>\n"
+    "    match x\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun as_tuple_with_any(x: ((Foo ref, Any val) | None))\n"
+    "    : (Foo ref, Any val) ?\n"
+    "  =>\n"
+    "    x as (Foo ref, Any val)\n"
+    "  fun as_tuple_widening_to_any(x: ((Foo ref, U8) | None))\n"
+    "    : (Foo ref, Any val) ?\n"
+    "  =>\n"
+    "    x as (Foo ref, Any val)\n"
+    "  fun as_any_iso_compat_iso_tag(x: Any iso): (Foo iso^, Bar tag) ? =>\n"
+    "    (consume x) as (Foo iso^, Bar tag)\n"
+    "  fun as_any_iso_compat_val_val(x: Any iso): (Foo val, Bar val) ? =>\n"
+    "    (consume x) as (Foo val, Bar val)\n"
+    "  fun as_any_iso_compat_dontcare(x: Any iso): Foo iso^ ? =>\n"
+    "    (consume x) as (Foo iso^, _)\n"
+    "  fun as_any_trn_compat_ref_ref(x: Any trn): (Foo ref, Bar ref) ? =>\n"
+    "    (consume x) as (Foo ref, Bar ref)\n"
+    "  fun non_ephemeral_val_and_consumed_iso(u: U8, a: Foo iso) =>\n"
+    "    match (u, consume a)\n"
+    "    | let x: Any val => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCaptureNonEphemeralTraitTupleAsAnyVal)
+{
+  const char* src =
+    "trait SomeTrait\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f(a: SomeTrait iso) =>\n"
+    "    match (a, true)\n"
+    "    | let x: Any val => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+  bool saw_eph_hint = false;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, "subcap were more ephemeral") != NULL)
+      saw_eph_hint = true;
+  }
+
+  ASSERT_TRUE(saw_eph_hint);
+}
+
+TEST_F(MatchTypeTest, CantCaptureNonEphemeralInterfaceTrnTupleAsAnyVal)
+{
+  const char* src =
+    "interface SomeInterface\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f(u: ((SomeInterface trn, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let x: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureInterfaceRefTupleInUnionAsAnyVal)
+{
+  const char* src =
+    "interface SomeInterface\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f(u: ((SomeInterface ref, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let x: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureMixedEphemeralTraitIsoTupleAsAnyIso)
+{
+  const char* src =
+    "trait SomeTrait\n"
+    "  fun m()\n"
+    "primitive P\n"
+    "  fun f(a: SomeTrait iso, b: SomeTrait iso) =>\n"
+    "    match (a, consume b)\n"
+    "    | let x: Any iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureNestedTupleFollowedByNonEphemeralIsoAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(a: Foo iso) =>\n"
+    "    match ((U8(1), true), a)\n"
+    "    | let x: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, StandaloneNosupTupleVsAnyValReportsElementRejectFrame)
+{
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(t: (Foo ref, NoSup ref)) =>\n"
+    "    match t\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+  bool saw_elem_reject = false;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, "the element NoSup ref cannot match Any val") != NULL)
+      saw_elem_reject = true;
+  }
+
+  ASSERT_TRUE(saw_elem_reject);
+}
+
+TEST_F(MatchTypeTest, CantAsCastAnyTagToTupleWithStruct)
+{
+  const char* src =
+    "class Foo\n"
+    "struct PairStruct\n"
+    "primitive P\n"
+    "  fun f(x: Any tag): (Foo ref, PairStruct ref) ? =>\n"
+    "    x as (Foo ref, PairStruct ref)";
+
+  TEST_ERRORS_1(src, "since a struct lacks a type descriptor");
+}
+
+TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyIso)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class Box\n"
+    "  fun box steal_ref(a: Foo ref, b: Bar iso): (this->Any iso^ | None) =>\n"
+    "    match (a, consume b)\n"
+    "    | let x: this->Any iso => consume x\n"
+    "    end\n"
+    "  fun box steal_iso(a: Foo iso, b: Bar iso): (this->Any iso^ | None) =>\n"
+    "    match (a, consume b)\n"
+    "    | let x: this->Any iso => consume x\n"
+    "    end\n"
+    "  fun box steal_slot1(a: Foo iso, b: Bar iso)\n"
+    "    : (this->Any iso^ | None)\n"
+    "  =>\n"
+    "    match (consume a, b)\n"
+    "    | let x: this->Any iso => consume x\n"
+    "    end\n"
+    "  fun box steal_nested(a: Foo iso, b: Bar iso, c: Bar iso)\n"
+    "    : (this->Any iso^ | None)\n"
+    "  =>\n"
+    "    match ((a, consume b), consume c)\n"
+    "    | let x: this->Any iso => consume x\n"
+    "    end";
+
+  const char* errs[] = {
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyTrn)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class Box\n"
+    "  fun box steal(a: Foo trn, b: Bar trn): (this->Any trn^ | None) =>\n"
+    "    match (a, consume b)\n"
+    "    | let x: this->Any trn => consume x\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(MatchTypeTest, CantAsCastAliasedAnyIsoToForgeAnyVal)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "primitive P\n"
+    "  fun via_iso(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as Any iso!\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun via_trn(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as Any trn!\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, CantAsCastAliasedTupleToForgeIncompatibleRefs)
+{
+  const char* src =
+    "trait Mut\n"
+    "  fun ref m()\n"
+    "class Foo is Mut\n"
+    "  fun ref m() => None\n"
+    "primitive P\n"
+    "  fun via_trn(a: Any iso) ? =>\n"
+    "    match (consume a) as (Foo trn!, Foo val)\n"
+    "    | (let m: Mut ref, let v: Foo val) => None\n"
+    "    end\n"
+    "  fun via_iso(a: Any iso) ? =>\n"
+    "    match (consume a) as (Foo iso!, Foo iso!)\n"
+    "    | (let m: Mut ref, let v: Foo val) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, CantAsCastTypeAliasOfAnyIsoAliasedToForgeAnyVal)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "type AliasedAnyIso is Any iso!\n"
+    "primitive P\n"
+    "  fun f(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as AliasedAnyIso\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantAsCastAliasedTypeParamToUnaliased)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "trait SomeTrait\n"
+    "  fun m()\n"
+    "trait OtherTrait\n"
+    "  fun other()\n"
+    "type AliasedT[T] is T!\n"
+    "class SendC[T: SomeTrait iso]\n"
+    "  fun forge_isect(x: ((T! & OtherTrait tag) | NoSup))\n"
+    "    : (T & OtherTrait tag) ?\n"
+    "  =>\n"
+    "    x as (T! & OtherTrait tag)\n"
+    "class TrnC[T: SomeTrait trn]\n"
+    "  fun forge_trn(x: (T! | NoSup)): T ? =>\n"
+    "    x as T!\n"
+    "class SendCapC[T: SomeTrait #send]\n"
+    "  fun forge_send(x: (T! | NoSup)): T ? =>\n"
+    "    x as T!\n"
+    "class C[T: SomeTrait #any]\n"
+    "  fun forge(x: (T! | NoSup)): T ? =>\n"
+    "    x as T!\n"
+    "  fun forge_alias(x: (T! | NoSup)): T ? =>\n"
+    "    x as AliasedT[T]\n"
+    "  fun forge_union(x: (T! | U32 | NoSup)): (T | U32) ? =>\n"
+    "    x as (T! | U32)\n"
+    "  fun box forge_arrow(x: (this->T! | NoSup)): this->T ? =>\n"
+    "    x as this->T!";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, CantAsCastCompoundAliasedNominalsToForgeAnyVal)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "class Foo\n"
+    "interface EmptyA\n"
+    "interface EmptyB\n"
+    "type MyAnyRef is Any ref\n"
+    "type MyAnyIsoAliased is MyAnyRef iso!\n"
+    "class Box\n"
+    "  fun box via_arrow(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as this->Any iso!\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "primitive P\n"
+    "  fun via_union_backfill(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as (F32 | Any iso!)\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun via_union_trailing(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as (Any iso! | F32)\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun via_isect(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as (EmptyA tag & EmptyB iso!)\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun via_cap_override_alias(u: ((Foo ref, Bool) | NoSup val)) ? =>\n"
+    "    match u as MyAnyIsoAliased\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun via_tuple_in_union(u: ((Foo trn, Foo val) | NoSup val)) ? =>\n"
+    "    match u as ((Foo trn!, Foo val) | None)\n"
+    "    | (let m: Foo ref, let v: Foo val) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, CantCaptureUnconstrainedGenericUnionWithTupleAsT)
+{
+  const char* src =
+    "class Container[T: Any #any]\n"
+    "  fun pick(): (T^ | (T^, U32)) ? => error\n"
+    "  fun take() ? =>\n"
+    "    match pick()?\n"
+    "    | let v: T => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCaptureNonNominalTupleElementsInUnionAsAnyVal)
+{
+  const char* src =
+    "class Foo\n"
+    "type RefFoo is Foo ref\n"
+    "class ReadHolder[T: Any #read]\n"
+    "  fun f(u: ((T, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "class IsoHolder[T: Any iso]\n"
+    "  fun f(t: T) =>\n"
+    "    match (t, true)\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "class BoxHolder\n"
+    "  fun box f(u: ((this->Foo, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "primitive P\n"
+    "  fun via_alias(u: ((RefFoo, Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end\n"
+    "  fun via_isect(u: (((Foo ref & Any box), Bool) | F32)) =>\n"
+    "    match u\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, ExhaustiveBoolAgainstNonSupertypeFails)
+{
+  const char* src =
+    "interface EmptyA\n"
+    "interface HasX\n"
+    "  fun x(): U8\n"
+    "class Foo is HasX\n"
+    "  fun x(): U8 => 0\n"
+    "primitive P\n"
+    "  fun against_iface(x: (Bool | Foo val)) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | let a: HasX val => None\n"
+    "    end\n"
+    "  fun against_isect(x: (Bool | Foo val)) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | let a: (EmptyA val & HasX val) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "match marked \\exhaustive\\ is not exhaustive",
+    "match marked \\exhaustive\\ is not exhaustive",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, DirectTupleVsEmptyTraitReportsRejectHint)
+{
+  const char* src =
+    "trait EmptyTrait\n"
+    "primitive P\n"
+    "  fun f(t: (U8, Bool)) =>\n"
+    "    match t\n"
+    "    | let a: EmptyTrait val => None\n"
+    "    end";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(e, nullptr);
+  bool saw_hint = false;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, "pattern type were an empty interface") != NULL)
+      saw_hint = true;
+  }
+
+  ASSERT_TRUE(saw_hint);
+}
+
+TEST_F(MatchTypeTest, TupleOfUnionWithNosupRejectedByLayoutCheckAgainstAnyVal)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(t: ((U8 | NoSup val), Bool)) =>\n"
+    "    match t\n"
+    "    | let a: Any val => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "the compiler can't yet match a whole tuple against a type");
+}
+
+TEST_F(MatchTypeTest, ExtractableIgnoresWeakerTupleNextToAnyUnionMember)
+{
+  const char* src =
+    "class Foo\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    top_u: ((Foo tag, Bool) | Any val),\n"
+    "    any_val: Any val,\n"
+    "    nested_u: (((Foo tag, Bool), U8) | (Any val, U8)),\n"
+    "    any_val_dc: (Any val, U8))";
+
+  TEST_COMPILE(src);
+
+  ast_t* any_val_dc = type_of("any_val_dc");
+  ast_t* dc_slot = ast_childidx(any_val_dc, 1);
+  REPLACE(&dc_slot, NODE(TK_DONTCARETYPE));
+
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("top_u"), type_of("any_val"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("top_u"), type_of("any_val"), &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("nested_u"), any_val_dc, NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("nested_u"), any_val_dc, &opt));
+}

@@ -4172,7 +4172,18 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
         return true;
       if(ast_id(super) == TK_UNIONTYPE)
         return is_x_sub_union(sub, super, check_cap, errorf, opt);
-      return false;
+      if(ast_id(super) == TK_ISECTTYPE)
+        return is_x_sub_isect(sub, super, check_cap, errorf, opt);
+
+      ast_t* bool_def = (ast_t*)ast_data(sub);
+      if(bool_def == NULL)
+        return false;
+
+      ast_t* bool_type = type_for_class(opt, bool_def, sub, TK_VAL, TK_NONE,
+        true);
+      bool ok = is_x_sub_x(bool_type, super, check_cap, errorf, opt);
+      ast_free_unattached(bool_type);
+      return ok;
     }
 
     case TK_DONTCARETYPE:

@@ -637,7 +637,7 @@ actor Main
 
 This printed `imm=immutable-MUTATED`. It's now a compile error, because `String val` isn't an `Any ref`. Splitting a tuple held as `Any iso` into two `iso` references with a `match` is also a compile error now. So is a tuple type argument whose viewpoint element, such as `K->String trn`, can give a capability that the constraint doesn't allow.
 
-Two routes to the same bugs remain, and #7657 tracks them: binding a union member such as `(U8, String tag)` as `Any val` and then taking it apart, and taking a tuple out of an `iso` or `trn` with `as`.
+Issue #7657 tracks remaining cases where a match pattern uses a type parameter or an intersection, or where the matched value is an intersection of a tuple and an empty interface.
 
 ## Check each tuple element against an empty interface's capability
 

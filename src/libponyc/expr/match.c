@@ -136,6 +136,14 @@ bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr)
   return true;
 }
 
+static ast_t* make_bool_singleton_type(ast_t* bool_type, token_id id)
+{
+  ast_t* node = ast_from(bool_type, id);
+  if(is_bool(bool_type))
+    ast_setdata(node, ast_data(bool_type));
+  return node;
+}
+
 // Recursively walk a type AST and replace every Bool nominal with a
 // (TK_BOOL_TRUE | TK_BOOL_FALSE) union. Returns a new AST (caller owns it).
 static ast_t* expand_bool_in_type(ast_t* type)
@@ -147,8 +155,8 @@ static ast_t* expand_bool_in_type(ast_t* type)
       if(is_bool(type))
       {
         ast_t* union_type = ast_from(type, TK_UNIONTYPE);
-        ast_add(union_type, ast_from(type, TK_BOOL_FALSE));
-        ast_add(union_type, ast_from(type, TK_BOOL_TRUE));
+        ast_add(union_type, make_bool_singleton_type(type, TK_BOOL_FALSE));
+        ast_add(union_type, make_bool_singleton_type(type, TK_BOOL_TRUE));
         return union_type;
       }
       return ast_dup(type);
@@ -232,10 +240,10 @@ static ast_t* substitute_bool_singleton_type(ast_t* case_expr,
   switch(ast_id(case_expr))
   {
     case TK_TRUE:
-      return ast_from(case_type, TK_BOOL_TRUE);
+      return make_bool_singleton_type(case_type, TK_BOOL_TRUE);
 
     case TK_FALSE:
-      return ast_from(case_type, TK_BOOL_FALSE);
+      return make_bool_singleton_type(case_type, TK_BOOL_FALSE);
 
     case TK_TUPLE:
     {
@@ -967,10 +975,8 @@ static bool capture_needs_ephemeral(ast_t* type)
   }
 }
 
-// Check if a type has any ephemeral component.
-// For unions/intersections, "any" is correct: a match capture binds a
-// single member, so it's sound if the matched member is ephemeral.
-// Tuples are handled position-by-position in check_capture_soundness.
+// Return true for a union or intersection when any member is ephemeral, and
+// for a tuple only when every element is ephemeral.
 static bool type_is_ephemeral(ast_t* type)
 {
   switch(ast_id(type))
@@ -983,7 +989,6 @@ static bool type_is_ephemeral(ast_t* type)
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
     {
       ast_t* child = ast_child(type);
 
@@ -996,6 +1001,24 @@ static bool type_is_ephemeral(ast_t* type)
       }
 
       return false;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      ast_t* child = ast_child(type);
+
+      if(child == NULL)
+        return false;
+
+      while(child != NULL)
+      {
+        if(!type_is_ephemeral(child))
+          return false;
+
+        child = ast_sibling(child);
+      }
+
+      return true;
     }
 
     case TK_ARROW:

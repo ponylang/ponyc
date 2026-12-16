@@ -899,10 +899,10 @@ TEST_F(MatchFallthroughTest, ReverseParamCaseConflictsWithCompatibleTuple)
     "primitive Hold\n"
     "  fun apply[T](x: T!): Bool => false\n"
     "primitive P\n"
-    "  fun f[A: Any iso](x: (C iso | (C iso, U32))) =>\n"
+    "  fun f[A: Any iso](x: (C iso | (C iso, D iso))) =>\n"
     "    match consume x\n"
-    "    | let p: ((C box, U32) | None)\n"
-    "      if Hold[((C box, U32) | None)](p) => None\n"
+    "    | let p: ((C box, D box) | None)\n"
+    "      if Hold[((C box, D box) | None)](p) => None\n"
     "    | let a: A => None\n"
     "    end");
 

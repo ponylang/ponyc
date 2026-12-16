@@ -6428,3 +6428,71 @@ TEST_F(CodegenTest, IftypeJumpInReturnBreakTryWithAndBehaviors)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
+{
+  const char* src =
+    "class Foo\n"
+    "  var x: U32 = 1\n"
+    "actor RecvVal\n"
+    "  be recv(m: ((Foo tag, Bool) | Any val)) =>\n"
+    "    match m\n"
+    "    | let s: String val => let _ = s\n"
+    "    end\n"
+    "actor RecvIso\n"
+    "  be recv(m: ((Foo tag, Bool) | Any iso)) =>\n"
+    "    match consume m\n"
+    "    | let f: Foo iso => let _ = consume f\n"
+    "    end\n"
+    "actor RecvNested\n"
+    "  be recv(m: (((Foo tag, Bool), U8) | (Any val, U8))) =>\n"
+    "    match m\n"
+    "    | (let s: String val, let u: U8) => let _ = (s, u)\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let m1: ((Foo tag, Bool) | Any val) = \"hello\"\n"
+    "    RecvVal.recv(m1)\n"
+    "    let m2: ((Foo tag, Bool) | Any iso) = recover iso Foo end\n"
+    "    RecvIso.recv(consume m2)\n"
+    "    let m3: (((Foo tag, Bool), U8) | (Any val, U8)) = (\"hi\", U8(1))\n"
+    "    RecvNested.recv(m3)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto traces_unknown = [](llvm::Function* fn, uint64_t expected_mode) -> bool
+  {
+    for(auto& bb : *fn)
+    {
+      for(auto& inst : bb)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+          (call->getCalledFunction()->getName() != "pony_traceunknown") ||
+          (call->arg_size() < 3))
+          continue;
+
+        auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(2));
+        if((mode != nullptr) && (mode->getZExtValue() == expected_mode))
+          return true;
+      }
+    }
+    return false;
+  };
+
+  auto* val_dispatch = find_defined_function_with_prefix(*module,
+    "RecvVal_Dispatch");
+  ASSERT_NE(val_dispatch, nullptr);
+  EXPECT_TRUE(traces_unknown(val_dispatch, PONY_TRACE_IMMUTABLE));
+
+  auto* iso_dispatch = find_defined_function_with_prefix(*module,
+    "RecvIso_Dispatch");
+  ASSERT_NE(iso_dispatch, nullptr);
+  EXPECT_TRUE(traces_unknown(iso_dispatch, PONY_TRACE_MUTABLE));
+
+  auto* nested_dispatch = find_defined_function_with_prefix(*module,
+    "RecvNested_Dispatch");
+  ASSERT_NE(nested_dispatch, nullptr);
+  EXPECT_TRUE(traces_unknown(nested_dispatch, PONY_TRACE_IMMUTABLE));
+}

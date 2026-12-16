@@ -686,6 +686,10 @@ bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt)
 
 static __pony_thread_local bool in_extractable = false;
 
+// Defaults to false so non-tuple matches keep using TK_EPHEMERAL (see #7012).
+// When true, trait and interface capability checks use operand ephemerality.
+static __pony_thread_local bool check_operand_eph = false;
+
 // #send and #any contain iso or trn, but they also contain tag, so
 // cap_can_be_tag rejects them before the caller reaches this check. Check the
 // raw capability without resolving `!`: is_trait_match_trait treats trn! as
@@ -2710,6 +2714,39 @@ static bool structural_could_match_pattern(ast_t* operand, ast_t* pattern,
   return true;
 }
 
+static matchtype_t check_nominal_match_trait_cap(ast_t* operand,
+  ast_t* pattern, token_id o_cap, token_id o_eph, token_id p_cap,
+  token_id p_eph, errorframe_t* errorf, pass_opt_t* opt)
+{
+  token_id check_eph = check_operand_eph ? o_eph : TK_EPHEMERAL;
+
+  if(!is_cap_sub_cap(o_cap, check_eph, p_cap, p_eph))
+  {
+    if(errorf != NULL)
+    {
+      ast_error_frame(errorf, pattern,
+        "matching %s with %s could violate capabilities: "
+        "%s%s isn't a subcap of %s%s",
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab),
+        cap_print(o_cap), cap_print(o_eph),
+        cap_print(p_cap), cap_print(p_eph));
+
+      if(check_operand_eph &&
+        is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
+      {
+        ast_error_frame(errorf, type_cap_pos(operand),
+          "this would be possible if the subcap were more ephemeral. "
+          "Perhaps you meant to consume this variable");
+      }
+    }
+
+    return MATCHTYPE_DENY_CAP;
+  }
+
+  return MATCHTYPE_ACCEPT;
+}
+
 static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -2766,31 +2803,28 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
 
   // If the operand does provide the pattern, but the operand refcap can't
   // match the pattern refcap, deny the match.
-  if(!is_cap_sub_cap(o_cap, TK_EPHEMERAL,
-    p_cap, p_eph))
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s could violate capabilities: "
-        "%s%s isn't a subcap of %s%s",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
-        cap_print(o_cap), cap_print(o_eph),
-        cap_print(p_cap), cap_print(p_eph));
-    }
-
-    return MATCHTYPE_DENY_CAP;
-  }
-
-  // Otherwise, accept the match.
-  return MATCHTYPE_ACCEPT;
+  return check_nominal_match_trait_cap(operand, pattern, o_cap, o_eph,
+    p_cap, p_eph, errorf, opt);
 }
 
 static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  (void)report_reject;
-  (void)opt;
+  if(is_bare(operand, opt) != is_bare(pattern, opt))
+  {
+    if((errorf != NULL) && report_reject)
+    {
+      ast_error_frame(errorf, pattern,
+        "%s cannot match %s: %s isn't a subtype of %s",
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab),
+        ast_print_type_no_cap(operand, opt->strtab),
+        ast_print_type_no_cap(pattern, opt->strtab));
+    }
+
+    return MATCHTYPE_REJECT;
+  }
+
   AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
   token_id o_cap = type_cap(operand);
   token_id o_eph = type_eph(operand);
@@ -2799,24 +2833,8 @@ static matchtype_t is_trait_match_trait(ast_t* operand, ast_t* pattern,
   token_id p_eph = type_eph(pattern);
 
   // If the operand refcap can't match the pattern refcap, deny the match.
-  if(!is_cap_sub_cap(o_cap, TK_EPHEMERAL,
-    p_cap, p_eph))
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s could violate capabilities: "
-        "%s%s isn't a subcap of %s%s",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
-        cap_print(o_cap), cap_print(o_eph),
-        cap_print(p_cap), cap_print(p_eph));
-    }
-
-    return MATCHTYPE_DENY_CAP;
-  }
-
-  // Otherwise, accept the match.
-  return MATCHTYPE_ACCEPT;
+  return check_nominal_match_trait_cap(operand, pattern, o_cap, o_eph,
+    p_cap, p_eph, errorf, opt);
 }
 
 static matchtype_t is_nominal_match_trait(ast_t* operand, ast_t* pattern,
@@ -2874,19 +2892,91 @@ static matchtype_t is_nominal_match_nominal(ast_t* operand, ast_t* pattern,
   return MATCHTYPE_DENY_CAP;
 }
 
+static matchtype_t is_tuple_match_top_type(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  // A tuple matches an empty interface only when every element does. Unlike
+  // matching a tuple pattern, runtime matching tests one whole-tuple
+  // descriptor against the empty interface, so a rejecting element (such as a
+  // \nosupertype\ class, struct, or bare type) prevents any runtime match and
+  // beats a capability denial on another element.
+  ast_t* deny_child = NULL;
+
+  for(ast_t* child = ast_child(operand); child != NULL;
+    child = ast_sibling(child))
+  {
+    matchtype_t r = is_x_match_x(child, pattern, NULL, false, opt);
+
+    if(r == MATCHTYPE_REJECT)
+    {
+      if((errorf != NULL) && report_reject)
+      {
+        ast_error_frame(errorf, pattern,
+          "%s cannot match %s: the element %s cannot match %s",
+          ast_print_type(operand, opt->strtab),
+          ast_print_type(pattern, opt->strtab),
+          ast_print_type(child, opt->strtab),
+          ast_print_type(pattern, opt->strtab));
+        is_x_match_x(child, pattern, errorf, true, opt);
+      }
+
+      return MATCHTYPE_REJECT;
+    }
+
+    pony_assert(r != MATCHTYPE_DENY_NODESC);
+
+    if((r == MATCHTYPE_DENY_CAP) && (deny_child == NULL))
+      deny_child = child;
+  }
+
+  if(deny_child != NULL)
+  {
+    if(errorf != NULL)
+    {
+      is_x_match_x(deny_child, pattern, errorf, false, opt);
+      ast_error_frame(errorf, pattern,
+        "matching %s with %s could violate capabilities",
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab));
+    }
+
+    return MATCHTYPE_DENY_CAP;
+  }
+
+  return MATCHTYPE_ACCEPT;
+}
+
 static matchtype_t is_tuple_match_nominal(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
-  (void)opt;
+  // Prevent a tuple union member from overriding an accepting nominal member
+  // with MATCHTYPE_DENY_CAP during extraction.
+  if(in_extractable)
+    return MATCHTYPE_REJECT;
 
-  if((errorf != NULL) && report_reject)
+  if(!is_top_type(pattern, true, opt))
   {
-    ast_error_frame(errorf, pattern,
-      "%s cannot match %s: the match type is a tuple",
-      ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+    if((errorf != NULL) && report_reject)
+    {
+      ast_t* pattern_def = (ast_t*)ast_data(pattern);
+
+      ast_error_frame(errorf, pattern,
+        "%s cannot match %s: the match type is a tuple",
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab));
+      ast_error_frame(errorf, pattern_def, "this might be possible if the "
+        "pattern type were an empty interface, such as the Any type");
+    }
+
+    return MATCHTYPE_REJECT;
   }
 
-  return MATCHTYPE_REJECT;
+  bool saved = check_operand_eph;
+  check_operand_eph = true;
+  matchtype_t r = is_tuple_match_top_type(operand, pattern, errorf,
+    report_reject, opt);
+  check_operand_eph = saved;
+  return r;
 }
 
 static matchtype_t is_x_match_nominal(ast_t* operand, ast_t* pattern,
