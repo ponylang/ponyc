@@ -1,0 +1,19 @@
+-- rhs then lhs order --
+rhs1
+rhs2
+rhs3
+lhs1
+lhs2
+lhs3
+-- earlier target defines local --
+x=10
+w=30
+-- earlier target consumes and later reassigns --
+steal: old
+after reassign: new
+-- earlier target restores consumed local --
+taken: first
+peek: restored
+after restore: restored
+-- earlier target initializes constructor field --
+ctor f=10

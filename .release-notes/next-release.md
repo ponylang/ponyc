@@ -2808,7 +2808,7 @@ let p: (U32, U32) = ((let _: U32, x) = (U32(1), U32(2)))
 let w: U32 = (var _: U32)
 ```
 
-`ponyc` now rejects don't-care local declarations in value position at compile time with `can't read from '_'` (or `left side must be something that can be assigned to` inside a tuple assignment), matching `_ = ...`.
+`ponyc` now rejects don't-care local declarations in value position at compile time with `can't read from '_'`, matching `_ = ...`.
 
 ## Fix compiler crash on consumed-field check with parameter or expression receiver
 

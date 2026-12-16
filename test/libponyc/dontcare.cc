@@ -242,7 +242,7 @@ TEST_F(DontcareTest, CannotReadTypedLetDontcareInTupleAssign)
     "    var x: U32 = 0\n"
     "    let p: (U32, U32) = ((let _: U32, x) = (U32(1), U32(2)))";
 
-  TEST_ERRORS_1(src, "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src, "can't read from '_'");
 }
 
 
@@ -555,7 +555,7 @@ TEST_F(DontcareTest, CannotReadDontcareTupleFromRecoverInValuePosition)
     "  new create(env: Env) =>\n"
     "    let y = recover var a: U32 = 0; (_, a) = (U32(1), U32(2)) end";
 
-  TEST_ERRORS_1(src, "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src, "can't read from '_'");
 }
 
 

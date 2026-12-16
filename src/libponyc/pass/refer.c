@@ -1815,6 +1815,16 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let,
   return NOT_LVALUE;
 }
 
+static bool refer_seq(pass_opt_t* opt, ast_t* ast);
+
+static ast_t* unwrap_single_seq(ast_t* ast)
+{
+  while((ast_id(ast) == TK_SEQ) && (ast_childcount(ast) == 1))
+    ast = ast_child(ast);
+
+  return ast;
+}
+
 static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
 {
   switch(ast_id(ast))
@@ -1878,30 +1888,12 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
         }
         case TK_VARREF:
         case TK_LETREF:
+        case TK_PARAMREF:
         case TK_DOT:
         {
           return assign_multi_dot(opt, ast, need_value);
         }
         default: {}
-      }
-
-      return LVALUE;
-    }
-
-    case TK_TUPLE:
-    {
-      // A tuple is an lvalue if every component expression is an lvalue.
-      ast_t* child = ast_child(ast);
-
-      while(child != NULL)
-      {
-        switch (is_lvalue(opt, child, need_value)) {
-          case LVALUE: break;
-          case ERR_LVALUE: return ERR_LVALUE;
-          case NOT_LVALUE: return NOT_LVALUE;
-        }
-
-        child = ast_sibling(child);
       }
 
       return LVALUE;
@@ -1939,41 +1931,94 @@ static bool refer_pre_call(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+static bool refer_assign_lhs(pass_opt_t* opt, ast_t* assign_ast, ast_t** nodep,
+  bool need_value, bool* reported_not_lvalue)
+{
+  if(ast_id(*nodep) == TK_TUPLE)
+  {
+    bool ok = true;
+    ast_t* child = ast_child(*nodep);
+
+    while(child != NULL)
+    {
+      ast_t* next = ast_sibling(child);
+
+      if(!refer_assign_lhs(opt, assign_ast, &child, need_value,
+        reported_not_lvalue))
+        ok = false;
+
+      child = next;
+    }
+
+    ast_pass_record(*nodep, PASS_REFER);
+    return ok;
+  }
+
+  if((ast_id(*nodep) == TK_SEQ) && (ast_childcount(*nodep) == 1) &&
+    (ast_id(unwrap_single_seq(*nodep)) == TK_TUPLE))
+  {
+    ast_t* child = ast_child(*nodep);
+    bool ok = refer_assign_lhs(opt, assign_ast, &child, need_value,
+      reported_not_lvalue);
+
+    if(!refer_seq(opt, *nodep))
+      ok = false;
+
+    ast_pass_record(*nodep, PASS_REFER);
+    return ok;
+  }
+
+  bool ok = ast_passes_subtree(nodep, opt, PASS_REFER);
+  ast_t* node = *nodep;
+
+  switch(is_lvalue(opt, node, need_value))
+  {
+    case LVALUE:
+      break;
+
+    case ERR_LVALUE:
+      ok = false;
+      break;
+
+    case NOT_LVALUE:
+    {
+      ast_t* inner = unwrap_single_seq(node);
+
+      if((ast_id(inner) == TK_DONTCARE) || (ast_id(inner) == TK_DONTCAREREF))
+      {
+        ast_error(opt->check.errors, inner, "can't read from '_'");
+      }
+      else if(!*reported_not_lvalue)
+      {
+        *reported_not_lvalue = true;
+        ast_error(opt->check.errors, assign_ast,
+          "left side must be something that can be assigned to");
+      }
+
+      ok = false;
+      break;
+    }
+  }
+
+  return ok;
+}
+
 static bool refer_pre_assign(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_ASSIGN);
   AST_GET_CHILDREN(ast, left, right);
 
-  // Run the right side before the left side, so that symbol status tracking
-  // will see things like consumes in the right side first.
-  if(!ast_passes_subtree(&right, opt, PASS_REFER))
-    return false;
+  // Check the right side before left-hand targets, and targets left to right,
+  // matching codegen/genoperator.c (assign_tuple); diverging breaks consume
+  // and definite-assignment tracking.
+  bool ok = ast_passes_subtree(&right, opt, PASS_REFER);
+  bool reported_not_lvalue = false;
 
-  return true;
-}
+  if(!refer_assign_lhs(opt, ast, &left, is_result_needed(ast, opt),
+    &reported_not_lvalue))
+    ok = false;
 
-static bool refer_assign(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_ASSIGN);
-  AST_GET_CHILDREN(ast, left, right);
-
-  switch(is_lvalue(opt, left, is_result_needed(ast, opt)))
-  {
-    case NOT_LVALUE:
-      if((ast_id(left) == TK_DONTCARE) || (ast_id(left) == TK_DONTCAREREF))
-      {
-        ast_error(opt->check.errors, left,
-          "can't read from '_'");
-      } else {
-        ast_error(opt->check.errors, ast,
-          "left side must be something that can be assigned to");
-      }
-      return false;
-    case ERR_LVALUE: return false;
-    case LVALUE: break;
-  }
-
-  return true;
+  return ok;
 }
 
 static bool is_this_dot(ast_t* ast)
@@ -2020,6 +2065,7 @@ static bool ast_get_child(pass_opt_t* opt, ast_t* ast, ast_t* term,
   ast_t* term_def, const char* name)
 {
   pony_assert(name != NULL);
+  ast = unwrap_single_seq(ast);
 
   switch(ast_id(ast))
   {
@@ -2083,21 +2129,55 @@ static bool ast_get_child(pass_opt_t* opt, ast_t* ast, ast_t* term,
       return (lhs_root != NULL) && (lhs_root == term_def);
     }
 
-    default: {}
+    case TK_TUPLE:
+    {
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(ast_get_child(opt, child, term, term_def, name))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
   }
+}
 
-  ast_t* child = ast_child(ast);
+// Descend from `lhs` rather than walking up from `term`, so value tuples
+// inside LHS receivers are never treated as reassignment targets.
+static bool assign_lhs_reassigned_after(pass_opt_t* opt, ast_t* lhs,
+  ast_t* term, ast_t* term_def, const char* name)
+{
+  ast_t* cur = unwrap_single_seq(lhs);
 
-  while(child != NULL)
+  while(ast_id(cur) == TK_TUPLE)
   {
-    // Don't recurse into children that introduce their own scope (e.g., a match
-    // from `as` desugaring). Variables defined in those scopes are not
-    // assignment targets of the outer expression.
-    if(!ast_has_scope(child) &&
-      ast_get_child(opt, child, term, term_def, name))
-      return true;
+    ast_t* containing = NULL;
 
-    child = ast_sibling(child);
+    for(ast_t* child = ast_child(cur); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(ast_is_within(term, child))
+      {
+        containing = child;
+        break;
+      }
+    }
+
+    if(containing == NULL)
+      return false;
+
+    for(ast_t* sib = ast_sibling(containing); sib != NULL;
+      sib = ast_sibling(sib))
+    {
+      if(ast_get_child(opt, sib, term, term_def, name))
+        return true;
+    }
+
+    cur = unwrap_single_seq(containing);
   }
 
   return false;
@@ -2133,6 +2213,7 @@ static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
   }
 
   ast_t* assign_ast = term;
+  ast_t* assign_branch = NULL;
 
   while((assign_ast != NULL) && (ast_id(assign_ast) != TK_ASSIGN))
   {
@@ -2142,6 +2223,7 @@ static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
       break;
     }
 
+    assign_branch = assign_ast;
     assign_ast = ast_parent(assign_ast);
   }
 
@@ -2151,6 +2233,10 @@ static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
     return false;
 
   ast_t* assign_left = ast_child(assign_ast);
+
+  if(assign_branch == assign_left)
+    return assign_lhs_reassigned_after(opt, assign_left, term, term_def, name);
+
   return ast_get_child(opt, assign_left, term, term_def, name);
 }
 
@@ -5695,7 +5781,6 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     case TK_DOT:       r = refer_dot(options, ast); break;
     case TK_QUALIFY:   r = refer_qualify(options, ast); break;
 
-    case TK_ASSIGN:    r = refer_assign(options, ast); break;
     case TK_CONSUME:   r = refer_consume(options, ast); break;
 
     case TK_THIS:      r = refer_this(options, ast); break;
