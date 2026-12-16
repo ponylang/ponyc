@@ -2531,3 +2531,1352 @@ TEST_F(CapSafetyTest, WriteConsumedTrnToImplicitThisTrnBoxField)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(CapSafetyTest, NoDestructiveReadIsoRefFieldStrongerThanTag)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "class C\n"
+    "  fun bad_iso(p: Pair iso): String iso =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_trn(p: Pair iso): String trn =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_ref(p: Pair iso): String ref =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_val(p: Pair iso): String val =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_box(p: Pair iso): String box =>\n"
+    "    p.a = recover iso String end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadIsoRefFieldAsTag)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "class C\n"
+    "  fun ok(p: Pair iso): String tag =>\n"
+    "    p.a = recover iso String end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadTrnRefFieldStrongerThanBox)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "class C\n"
+    "  fun bad_iso(p: Pair trn): String iso =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_trn(p: Pair trn): String trn =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_ref(p: Pair trn): String ref =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_val(p: Pair trn): String val =>\n"
+    "    p.a = recover iso String end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadTrnRefFieldAsBoxOrTag)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "class C\n"
+    "  fun ok_box(p: Pair trn): String box =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun ok_tag(p: Pair trn): String tag =>\n"
+    "    p.a = recover iso String end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadIsoTrnFieldMutable)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String trn = recover trn String end\n"
+    "class C\n"
+    "  fun bad_iso(p: Pair iso): String iso =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_trn(p: Pair iso): String trn =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_ref(p: Pair iso): String ref =>\n"
+    "    p.a = recover iso String end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadIsoTrnFieldAsValBoxTag)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String trn = recover trn String end\n"
+    "class C\n"
+    "  fun ok_val(p: Pair iso): String val =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun ok_box(p: Pair iso): String box =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun ok_tag(p: Pair iso): String tag =>\n"
+    "    p.a = recover iso String end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadTrnTrnFieldMutable)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String trn = recover trn String end\n"
+    "class C\n"
+    "  fun bad_iso(p: Pair trn): String iso =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_trn(p: Pair trn): String trn =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun bad_ref(p: Pair trn): String ref =>\n"
+    "    p.a = recover iso String end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadTrnTrnFieldAsValBoxTag)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String trn = recover trn String end\n"
+    "class C\n"
+    "  fun ok_val(p: Pair trn): String val =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun ok_box(p: Pair trn): String box =>\n"
+    "    p.a = recover iso String end\n"
+    "  fun ok_tag(p: Pair trn): String tag =>\n"
+    "    p.a = recover iso String end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, DestructiveReadPreservedTableCells)
+{
+  const char* src =
+    "class Holder\n"
+    "  var fi: String iso = recover iso String end\n"
+    "  var ft: String trn = recover trn String end\n"
+    "  var fr: String ref = String\n"
+    "  var fv: String val = \"\"\n"
+    "  var fb: String box = \"\"\n"
+    "  var fg: String tag = \"\"\n"
+    "class C\n"
+    "  fun iso_iso(h: Holder iso): String iso^ =>\n"
+    "    h.fi = recover iso String end\n"
+    "  fun iso_iso_to_val(h: Holder iso): String val =>\n"
+    "    h.fi = recover iso String end\n"
+    "  fun iso_val(h: Holder iso): String val =>\n"
+    "    h.fv = \"\"\n"
+    "  fun iso_box(h: Holder iso): String tag =>\n"
+    "    h.fb = \"\"\n"
+    "  fun iso_tag(h: Holder iso): String tag =>\n"
+    "    h.fg = \"\"\n"
+    "  fun trn_iso(h: Holder trn): String iso^ =>\n"
+    "    h.fi = recover iso String end\n"
+    "  fun trn_iso_to_val(h: Holder trn): String val =>\n"
+    "    h.fi = recover iso String end\n"
+    "  fun trn_val(h: Holder trn): String val =>\n"
+    "    h.fv = \"\"\n"
+    "  fun trn_box(h: Holder trn): String box =>\n"
+    "    h.fb = \"\"\n"
+    "  fun trn_tag(h: Holder trn): String tag =>\n"
+    "    h.fg = \"\"\n"
+    "  fun iso_eph_iso(h: Holder iso): String iso^ =>\n"
+    "    (consume h).fi = recover iso String end\n"
+    "  fun iso_eph_trn(h: Holder iso): String iso^ =>\n"
+    "    (consume h).ft = recover iso String end\n"
+    "  fun iso_eph_ref(h: Holder iso): String iso^ =>\n"
+    "    (consume h).fr = recover iso String end\n"
+    "  fun iso_eph_val(h: Holder iso): String val =>\n"
+    "    (consume h).fv = \"\"\n"
+    "  fun iso_eph_box(h: Holder iso): String val =>\n"
+    "    (consume h).fb = \"\"\n"
+    "  fun iso_eph_tag(h: Holder iso): String tag =>\n"
+    "    (consume h).fg = \"\"\n"
+    "  fun trn_eph_iso(h: Holder trn): String iso^ =>\n"
+    "    (consume h).fi = recover iso String end\n"
+    "  fun trn_eph_trn(h: Holder trn): String trn^ =>\n"
+    "    (consume h).ft = recover iso String end\n"
+    "  fun trn_eph_ref(h: Holder trn): String trn^ =>\n"
+    "    (consume h).fr = recover iso String end\n"
+    "  fun trn_eph_val(h: Holder trn): String val =>\n"
+    "    (consume h).fv = \"\"\n"
+    "  fun trn_eph_box(h: Holder trn): String val =>\n"
+    "    (consume h).fb = \"\"\n"
+    "  fun trn_eph_tag(h: Holder trn): String tag =>\n"
+    "    (consume h).fg = \"\"\n"
+    "  fun ref_iso(h: Holder ref): String iso^ =>\n"
+    "    h.fi = recover iso String end\n"
+    "  fun ref_trn(h: Holder ref): String trn^ =>\n"
+    "    h.ft = recover trn String end\n"
+    "  fun ref_ref(h: Holder ref): String ref =>\n"
+    "    h.fr = String\n"
+    "  fun ref_val(h: Holder ref): String val =>\n"
+    "    h.fv = \"\"\n"
+    "  fun ref_box(h: Holder ref): String box =>\n"
+    "    h.fb = \"\"\n"
+    "  fun ref_tag(h: Holder ref): String tag =>\n"
+    "    h.fg = \"\"\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadBoxFieldTooStrong)
+{
+  const char* src =
+    "class Holder\n"
+    "  var fb: String box = \"\"\n"
+    "class C\n"
+    "  fun bad_iso_box(h: Holder iso): String box =>\n"
+    "    h.fb = \"\"\n"
+    "  fun bad_iso_val(h: Holder iso): String val =>\n"
+    "    h.fb = \"\"\n"
+    "  fun bad_trn_val(h: Holder trn): String val =>\n"
+    "    h.fb = \"\"\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadImplicitThisIsoAndTrnAsMutable)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "  var t: String trn = recover trn String end\n"
+    "  fun iso bad_iso_ref(): String iso =>\n"
+    "    a = recover iso String end\n"
+    "  fun iso bad_iso_trn(): String iso =>\n"
+    "    t = recover iso String end\n"
+    "  fun trn bad_trn_ref(): String trn =>\n"
+    "    a = recover iso String end\n"
+    "  fun trn bad_trn_trn(): String trn =>\n"
+    "    t = recover iso String end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadImplicitThisIsoAndTrn)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "  var t: String trn = recover trn String end\n"
+    "  fun iso ok_ref(): String tag =>\n"
+    "    a = recover iso String end\n"
+    "  fun iso ok_trn(): String val =>\n"
+    "    t = recover iso String end\n"
+    "  fun trn ok_trn_ref(): String box =>\n"
+    "    a = recover iso String end\n"
+    "  fun trn ok_trn_trn(): String val =>\n"
+    "    t = recover iso String end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadTupleAndParenLhsAsIso)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "class C\n"
+    "  fun bad_tuple(p: Pair iso): (String iso, USize) =>\n"
+    "    var n: USize = 0\n"
+    "    (p.a, n) = (recover iso String end, 1)\n"
+    "  fun bad_nested_tuple(p: Pair iso): ((String iso, USize), U8) =>\n"
+    "    var n: USize = 0\n"
+    "    var k: U8 = 0\n"
+    "    ((p.a, n), k) = ((recover iso String end, 1), 2)\n"
+    "  fun bad_paren(p: Pair iso): String iso =>\n"
+    "    (p.a) = recover iso String end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadTupleAndParenLhs)
+{
+  const char* src =
+    "class Pair\n"
+    "  var a: String ref = String\n"
+    "class C\n"
+    "  fun ok_tuple(p: Pair iso): (String tag, USize) =>\n"
+    "    var n: USize = 0\n"
+    "    (p.a, n) = (recover iso String end, 1)\n"
+    "  fun ok_nested(p: Pair iso): ((String tag, USize), U8) =>\n"
+    "    var n: USize = 0\n"
+    "    var k: U8 = 0\n"
+    "    ((p.a, n), k) = ((recover iso String end, 1), 2)\n"
+    "  fun ok_dontcare(p: Pair iso) =>\n"
+    "    (p.a, _) = (recover iso String end, USize(1))\n"
+    "  fun ok_paren(p: Pair iso): String tag =>\n"
+    "    (p.a) = recover iso String end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadNestedFieldAndTypeAliasOriginAsIso)
+{
+  const char* src =
+    "class Inner\n"
+    "  var a: String ref = String\n"
+    "class Outer\n"
+    "  var inner: Inner ref = Inner\n"
+    "  var iso_inner: Inner iso = recover iso Inner end\n"
+    "type OuterIso is Outer iso\n"
+    "type OuterTrn is Outer trn\n"
+    "class C\n"
+    "  fun bad_iso_ref_chain(o: Outer iso): String iso =>\n"
+    "    o.inner.a = recover iso String end\n"
+    "  fun bad_ref_iso_chain(o: Outer ref): String iso =>\n"
+    "    o.iso_inner.a = recover iso String end\n"
+    "  fun bad_alias_iso_direct_iso(o: OuterIso): Inner iso =>\n"
+    "    o.inner = recover iso Inner end\n"
+    "  fun bad_alias_iso_direct_box(o: OuterIso): Inner box =>\n"
+    "    o.inner = recover iso Inner end\n"
+    "  fun bad_alias_trn_direct_trn(o: OuterTrn): Inner trn =>\n"
+    "    o.inner = recover iso Inner end\n"
+    "  fun bad_alias_trn_direct_val(o: OuterTrn): Inner val =>\n"
+    "    o.inner = recover iso Inner end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadNestedFieldAndTypeAliasOrigin)
+{
+  const char* src =
+    "class Inner\n"
+    "  var a: String ref = String\n"
+    "class Outer\n"
+    "  var inner: Inner ref = Inner\n"
+    "  var iso_inner: Inner iso = recover iso Inner end\n"
+    "type OuterIso is Outer iso\n"
+    "type OuterTrn is Outer trn\n"
+    "class C\n"
+    "  fun take_tag(i: Inner tag): Inner iso^ => recover iso Inner end\n"
+    "  fun ok_chain(o: Outer iso): String tag =>\n"
+    "    o.inner.a = recover iso String end\n"
+    "  fun ok_ref_iso_chain(o: Outer ref): String tag =>\n"
+    "    o.iso_inner.a = recover iso String end\n"
+    "  fun ok_consumed_chain(o: Outer iso): String iso^ =>\n"
+    "    (consume o).inner.a = recover iso String end\n"
+    "  fun ok_alias_iso_direct(o: OuterIso): Inner tag =>\n"
+    "    o.inner = recover iso Inner end\n"
+    "  fun ok_alias_trn_direct(o: OuterTrn): Inner box =>\n"
+    "    o.inner = recover iso Inner end\n"
+    "  fun ok_alias_iso_consume(o: OuterIso) =>\n"
+    "    o.inner = take_tag(consume o.inner)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadCompoundAndAliasedFieldsAsIso)
+{
+  const char* src =
+    "interface I1\n"
+    "interface I2\n"
+    "class Impl\n"
+    "type StrRef is String ref\n"
+    "type StrIsoAlias is String iso!\n"
+    "type StrTrnAlias is String trn!\n"
+    "class UBox\n"
+    "  var f: (String ref | U32) = U32(0)\n"
+    "class TBox\n"
+    "  var f: (String ref, String trn, String iso) =\n"
+    "    (String, recover trn String end, recover iso String end)\n"
+    "class IBox\n"
+    "  var f: (I1 ref & I2 ref) = Impl\n"
+    "class ABox\n"
+    "  var f: StrRef = String\n"
+    "class MBox\n"
+    "  var f: StrIsoAlias = \"\"\n"
+    "class MTrnBox\n"
+    "  var f: StrTrnAlias = \"\"\n"
+    "class MSendBox[A: Any #send]\n"
+    "  var f: (A! | None) = None\n"
+    "class C\n"
+    "  fun bad_union(u: UBox iso): (String iso | U32) =>\n"
+    "    u.f = U32(1)\n"
+    "  fun bad_tuple_field(b: TBox iso): (String iso, String val, String iso) =>\n"
+    "    b.f = (recover iso String end, recover iso String end,\n"
+    "      recover iso String end)\n"
+    "  fun bad_isect_field(b: IBox iso): (I1 iso & I2 iso) =>\n"
+    "    b.f = recover iso Impl end\n"
+    "  fun bad_alias_field(b: ABox iso): String iso =>\n"
+    "    b.f = recover iso String end\n"
+    "  fun bad_aliased_mod_box(b: MBox iso): String box =>\n"
+    "    b.f = \"\"\n"
+    "  fun bad_aliased_mod_val(b: MBox iso): String val =>\n"
+    "    b.f = \"\"\n"
+    "  fun bad_trn_aliased_iso_box(b: MTrnBox iso): String box =>\n"
+    "    b.f = \"\"\n"
+    "  fun bad_trn_aliased_iso_val(b: MTrnBox iso): String val =>\n"
+    "    b.f = \"\"\n"
+    "  fun bad_trn_aliased_trn_val(b: MTrnBox trn): String val =>\n"
+    "    b.f = \"\"\n"
+    "  fun bad_send_aliased_iso[A: Any #send](b: MSendBox[A] iso): (A | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_send_aliased_trn[A: Any #send](b: MSendBox[A] trn): (A | None) =>\n"
+    "    b.f = None\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadCompoundAndAliasedFields)
+{
+  const char* src =
+    "interface I1\n"
+    "interface I2\n"
+    "class Impl\n"
+    "type StrRef is String ref\n"
+    "type StrIsoAlias is String iso!\n"
+    "type StrTrnAlias is String trn!\n"
+    "class UBox\n"
+    "  var f: (String ref | U32) = U32(0)\n"
+    "class TBox\n"
+    "  var f: (String ref, String trn, String iso) =\n"
+    "    (String, recover trn String end, recover iso String end)\n"
+    "class IBox\n"
+    "  var f: (I1 ref & I2 ref) = Impl\n"
+    "class IMixTrnBox\n"
+    "  var f: (I1 trn & I2 box) = recover trn Impl end\n"
+    "class IMixIsoTag\n"
+    "  var f: (I1 iso & I2 tag) = recover iso Impl end\n"
+    "class ABox\n"
+    "  var f: StrRef = String\n"
+    "class MBox\n"
+    "  var f: StrIsoAlias = \"\"\n"
+    "class MTrnBox\n"
+    "  var f: StrTrnAlias = \"\"\n"
+    "class MSendBox[A: Any #send]\n"
+    "  var f: (A! | None) = None\n"
+    "class C\n"
+    "  fun ok_union(u: UBox iso): (String tag | U32) =>\n"
+    "    u.f = U32(1)\n"
+    "  fun ok_tuple_iso(b: TBox iso): (String tag, String val, String iso^) =>\n"
+    "    b.f = (recover iso String end, recover iso String end,\n"
+    "      recover iso String end)\n"
+    "  fun ok_tuple_trn(b: TBox trn): (String box, String val, String iso^) =>\n"
+    "    b.f = (recover iso String end, recover iso String end,\n"
+    "      recover iso String end)\n"
+    "  fun ok_isect_iso(b: IBox iso): (I1 tag & I2 tag) =>\n"
+    "    b.f = recover iso Impl end\n"
+    "  fun ok_isect_trn(b: IBox trn): (I1 box & I2 box) =>\n"
+    "    b.f = recover iso Impl end\n"
+    "  fun ok_mix_trn_box_iso(b: IMixTrnBox iso): (I1 val & I2 tag) =>\n"
+    "    b.f = recover iso Impl end\n"
+    "  fun ok_mix_trn_box_trn(b: IMixTrnBox trn): (I1 val & I2 box) =>\n"
+    "    b.f = recover iso Impl end\n"
+    "  fun ok_mix_iso_tag_iso(b: IMixIsoTag iso): (I1 iso^ & I2 tag) =>\n"
+    "    b.f = recover iso Impl end\n"
+    "  fun ok_alias(b: ABox iso): String tag =>\n"
+    "    b.f = recover iso String end\n"
+    "  fun ok_aliased_mod(b: MBox iso): String tag =>\n"
+    "    b.f = \"\"\n"
+    "  fun ok_trn_aliased_iso(b: MTrnBox iso): String tag =>\n"
+    "    b.f = \"\"\n"
+    "  fun ok_trn_aliased_trn(b: MTrnBox trn): String box =>\n"
+    "    b.f = \"\"\n"
+    "  fun ok_send_aliased_iso[A: Any #send](b: MSendBox[A] iso)\n"
+    "    : (A! | None)\n"
+    "  =>\n"
+    "    b.f = None\n"
+    "  fun ok_send_aliased_trn[A: Any #send](b: MSendBox[A] trn)\n"
+    "    : (A! | None)\n"
+    "  =>\n"
+    "    b.f = None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadGenericTypeParamFieldsUnsound)
+{
+  const char* src =
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class C\n"
+    "  fun bad_ref_iso[A: String ref](b: BoxOpt[A] iso): (String iso | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_ref_trn[A: String ref](b: BoxOpt[A] trn): (String trn | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_trn_iso[A: String trn](b: BoxOpt[A] iso): (String iso | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_trn_trn[A: String trn](b: BoxOpt[A] trn): (String trn | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_any_iso[A: Any #any](b: BoxOpt[A] iso): (iso->A^ | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_any_trn[A: Any #any](b: BoxOpt[A] trn): (trn->A^ | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_read_iso[A: Any #read](b: BoxOpt[A] iso): (iso->A^ | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_read_trn[A: Any #read](b: BoxOpt[A] trn): (trn->A^ | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_alias_iso[A: Any #alias](b: BoxOpt[A] iso): (iso->A^ | None) =>\n"
+    "    b.f = None\n"
+    "  fun bad_alias_trn[A: Any #alias](b: BoxOpt[A] trn): (trn->A^ | None) =>\n"
+    "    b.f = None\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadTrnAnyFieldIsSendable)
+{
+  const char* src =
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class IsoSink\n"
+    "  fun ref store[T](x: T) => None\n"
+    "class C\n"
+    "  fun bad[A: Any #any](s: IsoSink iso, b: BoxOpt[A] trn) =>\n"
+    "    let x = (b.f = None)\n"
+    "    s.store(x)\n";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadGenericTypeParamFields)
+{
+  const char* src =
+    "class Box[A]\n"
+    "  var f: A\n"
+    "  new create(x: A) => f = consume x\n"
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class IsoSink\n"
+    "  fun ref store[T](x: T) => None\n"
+    "class C\n"
+    "  fun ok_ref_iso[A: String ref](b: BoxOpt[A] iso): (String tag | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_ref_trn[A: String ref](b: BoxOpt[A] trn): (String box | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_trn_iso[A: String trn](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_trn_trn[A: String trn](b: BoxOpt[A] trn): (String val | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_iso_iso[A: String iso](b: BoxOpt[A] iso): (String iso^ | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_iso_trn[A: String iso](b: BoxOpt[A] trn): (String iso^ | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_send_iso[A: Any #send](b: Box[A] iso, x: A): A^ =>\n"
+    "    b.f = consume x\n"
+    "  fun ok_send_trn[A: Any #send](b: Box[A] trn, x: A): A^ =>\n"
+    "    b.f = consume x\n"
+    "  fun ok_share_iso[A: Any #share](b: Box[A] iso, x: A): A =>\n"
+    "    b.f = x\n"
+    "  fun ok_share_trn[A: Any #share](b: Box[A] trn, x: A): A =>\n"
+    "    b.f = x\n"
+    "  fun ok_read_iso[A: Any #read](b: BoxOpt[A] iso): (Any tag | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_read_trn[A: Any #read](b: BoxOpt[A] trn): (Any box | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_alias_iso[A: Any #alias](b: BoxOpt[A] iso): (Any tag | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_alias_trn[A: Any #alias](b: BoxOpt[A] trn): (Any tag | None) =>\n"
+    "    b.f = None\n"
+    "  fun ok_any_iso_sendable[A: Any #any](s: IsoSink iso, b: BoxOpt[A] iso) =>\n"
+    "    let x = (b.f = None)\n"
+    "    s.store(x)\n"
+    "  fun ok_match_read[A: Any #read](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "    match (b.f = None)\n"
+    "    | let s: String val => s\n"
+    "    else None\n"
+    "    end\n"
+    "  fun ok_match_any_val[A: Any #any](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "    match (b.f = None)\n"
+    "    | let s: String val => s\n"
+    "    else None\n"
+    "    end\n"
+    "  fun ok_iftype_any_trn[A: Any #any](b: BoxOpt[A] trn): (String box | None) =>\n"
+    "    iftype A <: String ref then\n"
+    "      b.f = None\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, DestructiveReadGenericCodegen)
+{
+  const char* src =
+    "class BoxOpt[A]\n"
+    "  var f: (A | None)\n"
+    "  new create(f': (A | None) = None) => f = consume f'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let bi: BoxOpt[String iso] iso =\n"
+    "      recover iso BoxOpt[String iso](recover iso String end) end\n"
+    "    let got_iso: (String iso | None) = (bi.f = None)\n"
+    "    let br: BoxOpt[String ref] iso =\n"
+    "      recover iso BoxOpt[String ref](String) end\n"
+    "    match_val[String ref](consume br)\n"
+    "    let bv: BoxOpt[String val] iso =\n"
+    "      recover iso BoxOpt[String val](\"ok\") end\n"
+    "    match_val[String val](consume bv)\n"
+    "    let bt: BoxOpt[String ref] trn =\n"
+    "      recover trn BoxOpt[String ref](String) end\n"
+    "    read_trn[String ref](consume bt)\n"
+    "  fun match_val[A: Any #any](b: BoxOpt[A] iso): (String val | None) =>\n"
+    "    match (b.f = None)\n"
+    "    | let s: String val => s\n"
+    "    else None\n"
+    "    end\n"
+    "  fun read_trn[A: Any #read](b: BoxOpt[A] trn): (Any box | None) =>\n"
+    "    b.f = None\n";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(CapSafetyTest, NoDestructiveReadUncompactedArrowFieldsUnsound)
+{
+  const char* src =
+    "class HTrnRef[A: Any trn, B: Any ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HIsoRef[A: Any iso, B: Any ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HReadRef[A: Any #read, B: Any ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HTrnRead[A: Any trn, B: Any #read]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HEphReadIso[A: Any #read, B: Any iso]\n"
+    "  var f: (A^->B | None) = None\n"
+    "class C\n"
+    "  fun bad_trn_ref_iso[A: Any trn, B: Any ref](h: HTrnRef[A, B] iso)\n"
+    "    : (A->B | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun bad_trn_ref_trn[A: Any trn, B: Any ref](h: HTrnRef[A, B] trn)\n"
+    "    : (A->B | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun bad_iso_ref_dup[A: Any iso, B: Any ref](h: HIsoRef[A, B] iso)\n"
+    "    : ((A->B | None), (A->B | None))\n"
+    "  =>\n"
+    "    let x = (h.f = None)\n"
+    "    (x, x)\n"
+    "  fun bad_read_ref_iso[A: Any #read, B: Any ref](h: HReadRef[A, B] iso)\n"
+    "    : (iso->(A->B^) | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun bad_read_ref_trn[A: Any #read, B: Any ref](h: HReadRef[A, B] trn)\n"
+    "    : (trn->(A->B^) | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun bad_trn_read_iso[A: Any trn, B: Any #read](h: HTrnRead[A, B] iso)\n"
+    "    : (iso->(A->B^) | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun bad_trn_read_trn[A: Any trn, B: Any #read](h: HTrnRead[A, B] trn)\n"
+    "    : (trn->(A->B^) | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun bad_eph_read_iso_iso[A: Any #read, B: Any iso]\n"
+    "    (h: HEphReadIso[A, B] iso): (A^->B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun bad_eph_read_iso_trn[A: Any #read, B: Any iso]\n"
+    "    (h: HEphReadIso[A, B] trn): (A^->B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, DestructiveReadUncompactedArrowFields)
+{
+  const char* src =
+    "class HTrnRef[A: Any trn, B: Any ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HReadIso[A: Any #read, B: Any iso]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HIsoSend[A: Any iso, B: Any #send]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HIsoRef[A: Any iso, B: Any ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HReadRef[A: Any #read, B: Any ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HTrnRead[A: Any trn, B: Any #read]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HAnyRef[A: Any #any, B: Any ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HValAny[A: Any val, B: Any #any]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HReadShare[A: Any #read, B: Any #share]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HMultiIso[A: Any #read, B: Any ref, D: Any iso]\n"
+    "  var f: (A->(B->D) | None) = None\n"
+    "class HMultiRef[A: Any iso, B: Any ref, D: Any ref]\n"
+    "  var f: (A->(B->D) | None) = None\n"
+    "type AliasArrow[B: Any ref, D: Any iso] is B->D\n"
+    "class HAliasArrow[A: Any #read, B: Any ref, D: Any iso]\n"
+    "  var f: (A->AliasArrow[B, D] | None) = None\n"
+    "type LeftAlias[A: Any #read] is A\n"
+    "class HLeftAliasIso[A: Any #read, B: Any iso]\n"
+    "  var f: (LeftAlias[A]->B | None) = None\n"
+    "class HCapLeftIso[B: Any iso]\n"
+    "  var f: (iso->B | None) = None\n"
+    "class HEphReadIso[A: Any #read, B: Any iso]\n"
+    "  var f: (A^->B | None) = None\n"
+    "class HReadNomIso[A: Any #read]\n"
+    "  var f: (A->String iso | None) = None\n"
+    "class HGenArrow[A, B]\n"
+    "  var f: (A->B | None) = None\n"
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class C\n"
+    "  fun ok_trn_ref_iso[A: Any trn, B: Any ref](h: HTrnRef[A, B] iso)\n"
+    "    : (Any val | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_trn_ref_trn[A: Any trn, B: Any ref](h: HTrnRef[A, B] trn)\n"
+    "    : (Any val | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_read_iso_leaf_iso[A: Any #read, B: Any iso](h: HReadIso[A, B] iso)\n"
+    "    : (A->B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_read_iso_leaf_trn[A: Any #read, B: Any iso](h: HReadIso[A, B] trn)\n"
+    "    : (A->B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_iso_send_leaf_iso[A: Any iso, B: Any #send](h: HIsoSend[A, B] iso)\n"
+    "    : (B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_iso_send_leaf_trn[A: Any iso, B: Any #send](h: HIsoSend[A, B] trn)\n"
+    "    : (B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_iso_ref_iso[A: Any iso, B: Any ref](h: HIsoRef[A, B] iso)\n"
+    "    : (Any tag | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_iso_ref_trn[A: Any iso, B: Any ref](h: HIsoRef[A, B] trn)\n"
+    "    : (Any tag | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_read_ref_iso[A: Any #read, B: Any ref](h: HReadRef[A, B] iso)\n"
+    "    : (Any tag | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_read_ref_trn[A: Any #read, B: Any ref](h: HReadRef[A, B] trn)\n"
+    "    : (Any box | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_trn_read_iso[A: Any trn, B: Any #read](h: HTrnRead[A, B] iso)\n"
+    "    : (Any tag | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_trn_read_trn[A: Any trn, B: Any #read](h: HTrnRead[A, B] trn)\n"
+    "    : (Any box | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_any_ref_iso[A: Any #any, B: Any ref](h: HAnyRef[A, B] iso) =>\n"
+    "    h.f = None\n"
+    "  fun ok_any_ref_trn[A: Any #any, B: Any ref](h: HAnyRef[A, B] trn) =>\n"
+    "    h.f = None\n"
+    "  fun ok_val_any_iso[A: Any val, B: Any #any](h: HValAny[A, B] iso)\n"
+    "    : (A->B | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_val_any_trn[A: Any val, B: Any #any](h: HValAny[A, B] trn)\n"
+    "    : (A->B | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_read_share_iso[A: Any #read, B: Any #share](h: HReadShare[A, B] iso)\n"
+    "    : (A->B | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_multi_iso[A: Any #read, B: Any ref, D: Any iso]\n"
+    "    (h: HMultiIso[A, B, D] iso): (A->(B->D^) | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_multi_ref[A: Any iso, B: Any ref, D: Any ref]\n"
+    "    (h: HMultiRef[A, B, D] iso): (Any tag | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_alias_arrow[A: Any #read, B: Any ref, D: Any iso]\n"
+    "    (h: HAliasArrow[A, B, D] iso): (A->(B->D^) | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_left_alias_iso[A: Any #read, B: Any iso]\n"
+    "    (h: HLeftAliasIso[A, B] iso): (A->B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_cap_left_iso[B: Any iso](h: HCapLeftIso[B] iso): (B^ | None) =>\n"
+    "    h.f = None\n"
+    "  fun box ok_this_left_iso[B: Any iso](h: BoxOpt[this->B] iso)\n"
+    "    : (this->B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_eph_read_iso_iso[A: Any #read, B: Any iso]\n"
+    "    (h: HEphReadIso[A, B] iso): (Any tag | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_eph_read_iso_trn[A: Any #read, B: Any iso]\n"
+    "    (h: HEphReadIso[A, B] trn): (Any tag | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_read_nom_iso[A: Any #read](h: HReadNomIso[A] iso)\n"
+    "    : (A->String iso^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n"
+    "  fun ok_nom_left_iso[B: Any iso](h: HGenArrow[String iso, B] iso)\n"
+    "    : (B^ | None)\n"
+    "  =>\n"
+    "    h.f = None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoRecoverLiftExtractedIsoReadOrBoxFieldToVal)
+{
+  const char* src =
+    "class BoxRead[A: String #read]\n"
+    "  var f: (A | None) = None\n"
+    "class BoxBox[A: String box]\n"
+    "  var f: (A | None) = None\n"
+    "class Stash[T]\n"
+    "  var v: (T | None) = None\n"
+    "  fun ref put(x: (T | None)): None =>\n"
+    "    v = consume x\n"
+    "    None\n"
+    "class C\n"
+    "  fun bad_read[A: String #read](b: BoxRead[A] iso)\n"
+    "    : (BoxRead[A] iso^, (String val | None))\n"
+    "  =>\n"
+    "    recover\n"
+    "      let b': BoxRead[A] iso = consume b\n"
+    "      let x = (b'.f = None)\n"
+    "      (consume b', x)\n"
+    "    end\n"
+    "  fun bad_box[A: String box](b: BoxBox[A] iso)\n"
+    "    : (BoxBox[A] iso^, (String val | None))\n"
+    "  =>\n"
+    "    recover\n"
+    "      let b': BoxBox[A] iso = consume b\n"
+    "      let x = (b'.f = None)\n"
+    "      (consume b', x)\n"
+    "    end\n"
+    "  fun bad_consume_read[A: String #read](b: BoxRead[A] iso)\n"
+    "    : (BoxRead[A] iso^, (String val | None))\n"
+    "  =>\n"
+    "    recover\n"
+    "      let b': BoxRead[A] iso = consume b\n"
+    "      let s = Stash[iso->(box->A)]\n"
+    "      b'.f = s.put(consume b'.f)\n"
+    "      (consume b', s.v)\n"
+    "    end\n"
+    "  fun box bad_this_box(b: BoxRead[this->String box] iso)\n"
+    "    : (BoxRead[this->String box] iso^, (String val | None))\n"
+    "  =>\n"
+    "    recover\n"
+    "      let b': BoxRead[this->String box] iso = consume b\n"
+    "      let x = (b'.f = None)\n"
+    "      (consume b', x)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoRecoverIsoLiftNonEphemeralArrowToEphemeral)
+{
+  const char* src =
+    "class Pair[A]\n"
+    "  var a: A\n"
+    "  new ref create(s: A) => a = consume s\n"
+    "class C\n"
+    "  fun bad_ref[A: String ref](p: Pair[A] iso)\n"
+    "    : (String iso^, Pair[A] iso^)\n"
+    "  =>\n"
+    "    recover iso\n"
+    "      let p': Pair[A] iso = consume p\n"
+    "      (p'.a, consume p')\n"
+    "    end\n"
+    "  fun bad_trn[A: String trn](p: Pair[A] iso)\n"
+    "    : (String iso^, Pair[A] iso^)\n"
+    "  =>\n"
+    "    recover iso\n"
+    "      let p': Pair[A] iso = consume p\n"
+    "      (p'.a, consume p')\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, RecoverExtractedTrnReadFieldLiftsToValWhenOriginDoesNotEscape)
+{
+  const char* src =
+    "class BoxRead[A: String #read]\n"
+    "  var f: (A | None) = None\n"
+    "class BoxRef[A: String ref]\n"
+    "  var f: (A | None) = None\n"
+    "class BoxTrn[A: String trn]\n"
+    "  var f: (A | None) = None\n"
+    "class HReadRef[A: Any #read, B: String ref]\n"
+    "  var f: (A->B | None) = None\n"
+    "class HReadNom[A: Any #read]\n"
+    "  var f: (A->String ref | None) = None\n"
+    "class C\n"
+    "  fun ok_explicit_val[A: String #read](): (String val | None) =>\n"
+    "    recover val\n"
+    "      let b: BoxRead[A] trn = BoxRead[A]\n"
+    "      b.f = None\n"
+    "    end\n"
+    "  fun ok_bare_read[A: String #read](): (String val | None) =>\n"
+    "    recover\n"
+    "      let b: BoxRead[A] trn = BoxRead[A]\n"
+    "      b.f = None\n"
+    "    end\n"
+    "  fun ok_bare_ref_val[A: String ref](): (String val | None) =>\n"
+    "    recover\n"
+    "      let b: BoxRef[A] trn = BoxRef[A]\n"
+    "      b.f = None\n"
+    "    end\n"
+    "  fun ok_bare_ref_box[A: String ref](): (String box | None) =>\n"
+    "    recover\n"
+    "      let b: BoxRef[A] trn = BoxRef[A]\n"
+    "      b.f = None\n"
+    "    end\n"
+    "  fun ok_bare_trn[A: String trn](): (String val | None) =>\n"
+    "    recover\n"
+    "      let b: BoxTrn[A] trn = BoxTrn[A]\n"
+    "      b.f = None\n"
+    "    end\n"
+    "  fun ok_bare_arrow[A: Any #read, B: String ref](): (String val | None) =>\n"
+    "    recover\n"
+    "      let h: HReadRef[A, B] trn = HReadRef[A, B]\n"
+    "      h.f = None\n"
+    "    end\n"
+    "  fun ok_bare_nom_arrow[A: Any #read](): (String val | None) =>\n"
+    "    recover\n"
+    "      let h: HReadNom[A] trn = HReadNom[A]\n"
+    "      h.f = None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NoRecoverTrnOriginEscapingWithExtractedBoxField)
+{
+  const char* src =
+    "class BoxRef[A: String ref]\n"
+    "  var f: (A | None) = None\n"
+    "class C\n"
+    "  fun bad_field_first[A: String ref]()\n"
+    "    : ((String val | None), BoxRef[A] iso^)\n"
+    "  =>\n"
+    "    recover\n"
+    "      let b: BoxRef[A] trn = BoxRef[A]\n"
+    "      let x = (b.f = None)\n"
+    "      (x, consume b)\n"
+    "    end\n"
+    "  fun bad_origin_first[A: String ref]()\n"
+    "    : (BoxRef[A] iso^, (String val | None))\n"
+    "  =>\n"
+    "    recover\n"
+    "      let b: BoxRef[A] trn = BoxRef[A]\n"
+    "      let x = (b.f = None)\n"
+    "      (consume b, x)\n"
+    "    end\n";
+
+  const char* errs[] = {
+    "can't recover to this capability",
+    "can't recover to this capability",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoAssignIncompatibleIsectFieldThroughIsoOrTrn)
+{
+  const char* src =
+    "interface I1\n"
+    "interface I2\n"
+    "class BadTrnRef\n"
+    "  var u: ((I1 trn & I2 ref) | None)\n"
+    "  new create() ? => error\n"
+    "class C\n"
+    "  fun bad_direct(b: BadTrnRef iso) =>\n"
+    "    b.u = None\n"
+    "  fun bad_tuple(b: BadTrnRef iso) =>\n"
+    "    var n: U32 = 0\n"
+    "    (b.u, n) = (None, U32(1))\n"
+    "  fun bad_direct_trn(b: BadTrnRef trn) =>\n"
+    "    b.u = None\n"
+    "  fun bad_tuple_trn(b: BadTrnRef trn) =>\n"
+    "    var n: U32 = 0\n"
+    "    (b.u, n) = (None, U32(1))\n";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment",
+    "Invalid result type for assignment",
+    "Invalid type for field of assignment",
+    "Invalid result type for assignment",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoConsumeIncompatibleIsectFieldThroughIsoOrTrn)
+{
+  const char* src =
+    "interface I1\n"
+    "interface I2\n"
+    "class BadIsect\n"
+    "  var f: (I1 ref & I2 val)\n"
+    "  var u: ((I1 ref & I2 val) | None)\n"
+    "  new create() ? => error\n"
+    "class C\n"
+    "  fun drop_u(x: Any tag): None => None\n"
+    "  fun bad_iso(b: BadIsect iso) =>\n"
+    "    b.u = drop_u(consume b.u)\n"
+    "  fun bad_trn(b: BadIsect trn) =>\n"
+    "    b.u = drop_u(consume b.u)\n"
+    "  fun bad_iso_direct(b: BadIsect iso) =>\n"
+    "    b.f = consume b.f\n"
+    "  fun bad_trn_direct(b: BadIsect trn) =>\n"
+    "    b.f = consume b.f\n";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoConsumeFieldIsoOrTrnReceiverAsMutable)
+{
+  const char* src =
+    "class Pair\n"
+    "  var r: String ref = String\n"
+    "  var t: String trn = recover trn String end\n"
+    "  var b: String box = \"\"\n"
+    "  fun iso bad_this_iso_ref(c: C) =>\n"
+    "    r = c.take_box(consume r)\n"
+    "  fun trn bad_this_trn_ref(c: C) =>\n"
+    "    r = c.stash_trn(consume r)\n"
+    "class Inner\n"
+    "  var a: String ref = String\n"
+    "class Outer\n"
+    "  var inner: Inner ref = Inner\n"
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class C\n"
+    "  fun stash_iso(s: String iso): String iso^ => recover iso String end\n"
+    "  fun stash_trn(s: String trn): String iso^ => recover iso String end\n"
+    "  fun take_box(s: String box): String iso^ => recover iso String end\n"
+    "  fun take_val(s: String val): String iso^ => recover iso String end\n"
+    "  fun take_opt_iso(s: (String iso | None)): None => None\n"
+    "  fun take_opt_iso_arrow[A](s: (iso->A^ | None)): None => None\n"
+    "  fun take_opt_trn_arrow[A](s: (trn->A^ | None)): None => None\n"
+    "  fun bad_iso_ref(p: Pair iso) =>\n"
+    "    p.r = stash_iso(consume p.r)\n"
+    "  fun bad_iso_ref_box(p: Pair iso) =>\n"
+    "    p.r = take_box(consume p.r)\n"
+    "  fun bad_iso_box_box(p: Pair iso) =>\n"
+    "    p.b = take_box(consume p.b)\n"
+    "  fun bad_trn_ref(p: Pair trn) =>\n"
+    "    p.r = stash_trn(consume p.r)\n"
+    "  fun bad_trn_box_val(p: Pair trn) =>\n"
+    "    p.b = take_val(consume p.b)\n"
+    "  fun bad_iso_trn(p: Pair iso) =>\n"
+    "    p.t = stash_iso(consume p.t)\n"
+    "  fun bad_trn_trn(p: Pair trn) =>\n"
+    "    p.t = stash_trn(consume p.t)\n"
+    "  fun bad_nested_iso(o: Outer iso) =>\n"
+    "    o.inner.a = stash_iso(consume o.inner.a)\n"
+    "  fun bad_generic_ref_iso[A: String ref](b: BoxOpt[A] iso) =>\n"
+    "    b.f = take_opt_iso(consume b.f)\n"
+    "  fun bad_generic_read_iso[A: Any #read](b: BoxOpt[A] iso) =>\n"
+    "    b.f = take_opt_iso_arrow[A](consume b.f)\n"
+    "  fun bad_generic_read_trn[A: Any #read](b: BoxOpt[A] trn) =>\n"
+    "    b.f = take_opt_trn_arrow[A](consume b.f)\n";
+
+  const char* errs[] = {
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    "argument not assignable to parameter",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoConsumeFieldWithStrongerExplicitCap)
+{
+  const char* src =
+    "class Pair\n"
+    "  var r: String ref = String\n"
+    "  var t: String trn = recover trn String end\n"
+    "  var b: String box = \"\"\n"
+    "  fun iso bad_this_iso_ref_box(c: C) =>\n"
+    "    r = c.take_box(consume box r)\n"
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class C\n"
+    "  fun take_box(s: String box): String iso^ => recover iso String end\n"
+    "  fun take_val(s: String val): String iso^ => recover iso String end\n"
+    "  fun take_trn(s: String trn): String iso^ => recover iso String end\n"
+    "  fun take_opt_box(s: (Any box | None)): None => None\n"
+    "  fun bad_iso_ref_val(p: Pair iso) =>\n"
+    "    p.r = take_val(consume val p.r)\n"
+    "  fun bad_iso_ref_box(p: Pair iso) =>\n"
+    "    p.r = take_box(consume box p.r)\n"
+    "  fun bad_iso_box_box(p: Pair iso) =>\n"
+    "    p.b = take_box(consume box p.b)\n"
+    "  fun bad_trn_ref_val(p: Pair trn) =>\n"
+    "    p.r = take_val(consume val p.r)\n"
+    "  fun bad_iso_trn_trn(p: Pair iso) =>\n"
+    "    p.t = take_trn(consume trn p.t)\n"
+    "  fun bad_trn_trn_trn(p: Pair trn) =>\n"
+    "    p.t = take_trn(consume trn p.t)\n"
+    "  fun bad_generic_ref_iso_box[A: String ref](b: BoxOpt[A] iso) =>\n"
+    "    b.f = take_opt_box(consume box b.f)\n"
+    "  fun bad_generic_ref_trn_val[A: String ref](b: BoxOpt[A] trn) =>\n"
+    "    b.f = take_opt_box(consume val b.f)\n"
+    "  fun bad_typeparam_iso[P: Pair iso](p: P) =>\n"
+    "    p.r = take_box(consume box p.r)\n"
+    "  fun bad_typeparam_trn[P: Pair trn](p: P) =>\n"
+    "    p.r = take_val(consume val p.r)\n";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, NoConsumeFieldExplicitCapReportsExtractedType)
+{
+  const char* src =
+    "class Pair\n"
+    "  var r: String ref = String\n"
+    "class C\n"
+    "  fun take_box(s: String box): String iso^ => recover iso String end\n"
+    "  fun bad(p: Pair iso) =>\n"
+    "    p.r = take_box(consume box p.r)\n";
+
+  const char* errs[] = { "can't consume to this capability", NULL };
+  const char* frame0[] = { "expression type is String tag", NULL };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, ConsumeFieldUsesExtractingViewpoint)
+{
+  const char* src =
+    "class Pair\n"
+    "  var fi: String iso = recover iso String end\n"
+    "  var ft: String trn = recover trn String end\n"
+    "  var fr: String ref = String\n"
+    "  var fb: String box = \"\"\n"
+    "  fun iso ok_this_iso(c: C) =>\n"
+    "    fr = c.take_tag(consume fr)\n"
+    "  fun trn ok_this_trn(c: C) =>\n"
+    "    fr = c.take_box(consume fr)\n"
+    "class Inner\n"
+    "  var a: String ref = String\n"
+    "class Outer\n"
+    "  var inner: Inner ref = Inner\n"
+    "class BoxOpt[A]\n"
+    "  var f: (A | None) = None\n"
+    "class C\n"
+    "  fun swap_iso(s: String iso): String iso^ => consume s\n"
+    "  fun swap_trn(s: String trn): String trn^ => consume s\n"
+    "  fun take_ref(s: String ref): String ref => s\n"
+    "  fun take_val(s: String val): String iso^ => recover iso String end\n"
+    "  fun take_box(s: String box): String iso^ => recover iso String end\n"
+    "  fun take_tag(s: String tag): String iso^ => recover iso String end\n"
+    "  fun take_opt_tag(s: (Any tag | None)): None => None\n"
+    "  fun take_opt_box(s: (Any box | None)): None => None\n"
+    "  fun ok_iso_iso(p: Pair iso) =>\n"
+    "    p.fi = swap_iso(consume p.fi)\n"
+    "  fun ok_iso_iso_to_val(p: Pair iso) =>\n"
+    "    p.fi = take_val(consume val p.fi)\n"
+    "  fun ok_trn_iso(p: Pair trn) =>\n"
+    "    p.fi = swap_iso(consume p.fi)\n"
+    "  fun ok_trn_iso_to_val(p: Pair trn) =>\n"
+    "    p.fi = take_val(consume val p.fi)\n"
+    "  fun ok_iso_ref_tag(p: Pair iso) =>\n"
+    "    p.fr = take_tag(consume p.fr)\n"
+    "  fun ok_iso_ref_consume_tag(p: Pair iso) =>\n"
+    "    p.fr = take_tag(consume tag p.fr)\n"
+    "  fun ok_iso_box_tag(p: Pair iso) =>\n"
+    "    p.fb = take_tag(consume p.fb)\n"
+    "  fun ok_trn_ref_box(p: Pair trn) =>\n"
+    "    p.fr = take_box(consume p.fr)\n"
+    "  fun ok_trn_ref_consume_box(p: Pair trn) =>\n"
+    "    p.fr = take_box(consume box p.fr)\n"
+    "  fun ok_trn_box_box(p: Pair trn) =>\n"
+    "    p.fb = take_box(consume p.fb)\n"
+    "  fun ok_iso_trn_val(p: Pair iso) =>\n"
+    "    p.ft = take_val(consume p.ft)\n"
+    "  fun ok_iso_trn_consume_val(p: Pair iso) =>\n"
+    "    p.ft = take_val(consume val p.ft)\n"
+    "  fun ok_trn_trn_val(p: Pair trn) =>\n"
+    "    p.ft = take_val(consume p.ft)\n"
+    "  fun ok_trn_trn_consume_val(p: Pair trn) =>\n"
+    "    p.ft = take_val(consume val p.ft)\n"
+    "  fun ok_ref_iso(p: Pair ref) =>\n"
+    "    p.fi = swap_iso(consume p.fi)\n"
+    "  fun ok_ref_trn(p: Pair ref) =>\n"
+    "    p.ft = swap_trn(consume p.ft)\n"
+    "  fun ok_ref_trn_to_val(p: Pair ref) =>\n"
+    "    p.ft = take_val(consume val p.ft)\n"
+    "  fun ok_ref_ref(p: Pair ref) =>\n"
+    "    p.fr = take_ref(consume p.fr)\n"
+    "  fun ok_nested_iso(o: Outer iso) =>\n"
+    "    o.inner.a = take_tag(consume o.inner.a)\n"
+    "  fun ok_generic_read_iso[A: Any #read](b: BoxOpt[A] iso) =>\n"
+    "    b.f = take_opt_tag(consume b.f)\n"
+    "  fun ok_generic_read_trn[A: Any #read](b: BoxOpt[A] trn) =>\n"
+    "    b.f = take_opt_box(consume b.f)\n"
+    "  fun ok_generic_read_trn_box[A: Any #read](b: BoxOpt[A] trn) =>\n"
+    "    b.f = take_opt_box(consume box b.f)\n"
+    "  fun ok_generic_read_trn_tag[A: Any #read](b: BoxOpt[A] trn) =>\n"
+    "    b.f = take_opt_tag(consume tag b.f)\n";
+
+  TEST_COMPILE(src);
+}

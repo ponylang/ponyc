@@ -189,6 +189,362 @@ ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
   return result;
 }
 
+static ast_t* consume_type_owned(ast_t* r_type, pass_opt_t* opt)
+{
+  ast_t* res = consume_type(r_type, TK_NONE, true, NULL, opt);
+  return (res == r_type) ? ast_dup(res) : res;
+}
+
+static ast_t* viewpoint_extract_with_cap(token_id cap, ast_t* r_type,
+  pass_opt_t* opt)
+{
+  ast_t* cap_node = ast_from(r_type, cap);
+  ast_t* res = viewpoint_type(cap_node, r_type, opt);
+  ast_free_unattached(cap_node);
+  return res;
+}
+
+// Encode non-ephemeral extracting viewpoint adaptation through existing
+// viewpoint nodes: `box->R` matches `trn ▷ R` on {ref, val, box, tag}, and
+// `iso->(box->R)` matches `iso ▷ R` on {ref, val, box, tag}. On `#any` and
+// mixed arrows both remain sound upper approximations (never yielding `iso`
+// or `trn` when `R` could be `ref` or `box`).
+static ast_t* viewpoint_extract_iso_box(token_id l_cap, ast_t* r_type,
+  pass_opt_t* opt)
+{
+  ast_t* box_r = viewpoint_extract_with_cap(TK_BOX, r_type, opt);
+
+  if((l_cap == TK_TRN) || (box_r == NULL))
+    return box_r;
+
+  ast_t* res = viewpoint_extract_with_cap(TK_ISO, box_r, opt);
+  ast_free_unattached(box_r);
+  return res;
+}
+
+static bool arrow_left_is_simple_non_ephemeral(ast_t* left)
+{
+  ast_t* unfolded = NULL;
+
+  if(ast_id(left) == TK_TYPEALIASREF)
+  {
+    unfolded = typealias_unfold(left);
+
+    if(unfolded == NULL)
+      return false;
+
+    left = unfolded;
+  }
+
+  bool ok = false;
+
+  switch(ast_id(left))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_THISTYPE:
+      ok = true;
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      ok = (type_eph(left) != TK_EPHEMERAL);
+      break;
+
+    default: {}
+  }
+
+  if(unfolded != NULL)
+    ast_free_unattached(unfolded);
+
+  return ok;
+}
+
+// `consume_type(TK_ARROW)` places `^` on the rightmost leaf, and `alias()`
+// only aliases that leaf. Consuming a sendable arrow is therefore sound only
+// when every left origin is simple and non-ephemeral and the rightmost leaf
+// is `iso` or `#send`; otherwise `alias()` would leave an ephemeral or
+// isolated left side unaliased and allow duplicating an `iso`.
+static bool arrow_rightmost_is_iso_or_send(ast_t* type)
+{
+  ast_t* cur = type;
+  ast_t* owned = NULL;
+
+  while(true)
+  {
+    if(ast_id(cur) == TK_TYPEALIASREF)
+    {
+      ast_t* unfolded = typealias_unfold(cur);
+      ast_free_unattached(owned);
+
+      if(unfolded == NULL)
+        return false;
+
+      cur = unfolded;
+      owned = unfolded;
+      continue;
+    }
+
+    if(ast_id(cur) == TK_ARROW)
+    {
+      AST_GET_CHILDREN(cur, left, right);
+
+      if(!arrow_left_is_simple_non_ephemeral(left))
+      {
+        ast_free_unattached(owned);
+        return false;
+      }
+
+      cur = right;
+      continue;
+    }
+
+    break;
+  }
+
+  bool ok = false;
+
+  if((ast_id(cur) == TK_NOMINAL) || (ast_id(cur) == TK_TYPEPARAMREF))
+  {
+    token_id cap = type_cap(cur);
+    token_id eph = type_eph(cur);
+    cap_aliasing(&cap, &eph);
+    ok = (cap == TK_ISO) || (cap == TK_CAP_SEND);
+  }
+
+  ast_free_unattached(owned);
+  return ok;
+}
+
+static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
+  pass_opt_t* opt)
+{
+  pony_assert((l_cap == TK_ISO) || (l_cap == TK_TRN));
+
+  switch(ast_id(r_type))
+  {
+    case TK_ISECTTYPE:
+      // Reject incompatible input intersections (matching `consume_type`)
+      // before adapting, because extracting adaptation can weaken incompatible
+      // pairs such as `(I1 ref & I2 val)` into compatible capabilities.
+      if(!is_isect_compatible(r_type, true, opt))
+        return NULL;
+      // fall-through
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* res = ast_from(r_type, ast_id(r_type));
+
+      for(ast_t* child = ast_child(r_type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* elem = viewpoint_extract_isolated(l_cap, child, opt);
+
+        if(elem == NULL)
+        {
+          ast_free_unattached(res);
+          return NULL;
+        }
+
+        ast_append(res, elem);
+      }
+
+      if((ast_id(r_type) == TK_ISECTTYPE) &&
+        !is_isect_compatible(res, true, opt))
+      {
+        ast_free_unattached(res);
+        return NULL;
+      }
+
+      return res;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(r_type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* res = viewpoint_extract_isolated(l_cap, unfolded, opt);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      token_id r_cap = type_cap(r_type);
+      token_id r_eph = type_eph(r_type);
+      cap_aliasing(&r_cap, &r_eph);
+
+      switch(r_cap)
+      {
+        case TK_ISO:
+        case TK_CAP_SEND:
+          return consume_type_owned(r_type, opt);
+
+        case TK_VAL:
+        case TK_TAG:
+        case TK_CAP_SHARE:
+          if(type_eph(r_type) == TK_NONE)
+            return ast_dup(r_type);
+
+          // Adapt modified capabilities (`iso!`, `#send!`, `val^`) through
+          // `val->` so `!` adapts as `tag`/`#share` and `^` drops.
+          return viewpoint_extract_with_cap(TK_VAL, r_type, opt);
+
+        case TK_TRN:
+          // `iso ▷ trn` and `trn ▷ trn` both yield `val`.
+          return viewpoint_extract_with_cap(TK_VAL, r_type, opt);
+
+        case TK_REF:
+        case TK_BOX:
+        case TK_CAP_READ:
+        case TK_CAP_ALIAS:
+        case TK_CAP_ANY:
+          return viewpoint_extract_iso_box(l_cap, r_type, opt);
+
+        default: {}
+      }
+
+      pony_assert(0);
+      return NULL;
+    }
+
+    case TK_ARROW:
+    {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(viewpoint_possible_caps(r_type, caps, ephs, &count) && (count > 0))
+      {
+        bool has_iso = false;
+        bool has_trn = false;
+        bool has_ref_or_box = false;
+
+        for(int i = 0; i < count; i++)
+        {
+          token_id c = caps[i];
+          token_id e = ephs[i];
+          cap_aliasing(&c, &e);
+
+          switch(c)
+          {
+            case TK_ISO:
+              has_iso = true;
+              break;
+
+            case TK_TRN:
+              has_trn = true;
+              break;
+
+            case TK_REF:
+            case TK_BOX:
+              has_ref_or_box = true;
+              break;
+
+            case TK_VAL:
+            case TK_TAG:
+              break;
+
+            default:
+              has_ref_or_box = true;
+              break;
+          }
+        }
+
+        if(!has_trn && !has_ref_or_box)
+        {
+          if(!has_iso)
+            return ast_dup(r_type);
+
+          if(arrow_rightmost_is_iso_or_send(r_type))
+            return consume_type_owned(r_type, opt);
+        }
+        else if(!has_iso && !has_ref_or_box)
+        {
+          return viewpoint_extract_with_cap(TK_VAL, r_type, opt);
+        }
+      }
+
+      return viewpoint_extract_iso_box(l_cap, r_type, opt);
+    }
+
+    case TK_FUNTYPE:
+    case TK_LAMBDATYPE:
+    case TK_BARELAMBDATYPE:
+    case TK_INFERTYPE:
+    case TK_ERRORTYPE:
+    case TK_DONTCARETYPE:
+      return ast_dup(r_type);
+
+    default: {}
+  }
+
+  pony_assert(0);
+  return NULL;
+}
+
+ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
+{
+  switch(ast_id(l_type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(l_type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = viewpoint_extract(unfolded, r_type, opt);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    case TK_ISO:
+    case TK_TRN:
+      return viewpoint_extract_isolated(ast_id(l_type), r_type, opt);
+
+    case TK_REF:
+      return consume_type_owned(r_type, opt);
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      token_id l_cap = type_cap(l_type);
+      token_id l_eph = type_eph(l_type);
+      cap_aliasing(&l_cap, &l_eph);
+
+      if(((l_cap == TK_ISO) || (l_cap == TK_TRN)) && (l_eph == TK_NONE))
+        return viewpoint_extract_isolated(l_cap, r_type, opt);
+
+      if(l_cap == TK_REF)
+        return consume_type_owned(r_type, opt);
+      break;
+    }
+
+    default: {}
+  }
+
+  ast_t* adapted = viewpoint_type(l_type, r_type, opt);
+
+  if(adapted == NULL)
+    return NULL;
+
+  ast_t* res = consume_type(adapted, TK_NONE, true, NULL, opt);
+
+  if(res != adapted)
+    ast_free_unattached(adapted);
+
+  return res;
+}
+
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
 {
   // T = N | A

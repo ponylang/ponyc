@@ -965,6 +965,49 @@ static bool check_destructure(pass_opt_t* opt, ast_t* ast, ast_t* left,
   return true;
 }
 
+static ast_t* assign_result_type(ast_t* left, pass_opt_t* opt)
+{
+  left = unwrap_pattern(left);
+
+  switch(ast_id(left))
+  {
+    case TK_TUPLE:
+    {
+      ast_t* r_type = ast_from(left, TK_TUPLETYPE);
+
+      for(ast_t* child = ast_child(left); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* elem = assign_result_type(child, opt);
+
+        if(elem == NULL)
+        {
+          ast_free_unattached(r_type);
+          return NULL;
+        }
+
+        ast_append(r_type, elem);
+      }
+
+      return r_type;
+    }
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      AST_GET_CHILDREN(left, origin, field);
+      return viewpoint_extract(ast_type(origin), ast_type(field), opt);
+    }
+
+    default: {}
+  }
+
+  ast_t* l_type = ast_type(left);
+  ast_t* r_type = consume_type(l_type, TK_NONE, true, NULL, opt);
+  return (r_type == l_type) ? ast_dup(r_type) : r_type;
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
   // Left and right are swapped in the AST to make sure we type check the
@@ -1172,7 +1215,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     !mark_embed_constructor_results(opt, left, right))
     return false;
 
-  ast_t* r_l_type = consume_type(l_type, TK_NONE, true, NULL, opt);
+  ast_t* r_l_type = assign_result_type(left, opt);
 
   if(r_l_type == NULL)
   {
@@ -1402,15 +1445,42 @@ bool expr_consume(pass_opt_t* opt, ast_t* ast)
     return false;
 
   token_id tcap = ast_id(cap);
-  ast_t* c_type = consume_type(type, tcap, false, ast, opt);
+  ast_t* extracted = NULL;
+  ast_t* c_type = NULL;
+
+  if(ast_id(term) == TK_FVARREF)
+  {
+    AST_GET_CHILDREN(term, origin, field);
+    extracted = viewpoint_extract(ast_type(origin), ast_type(field), opt);
+
+    if(extracted != NULL)
+    {
+      if(tcap == TK_NONE)
+        c_type = extracted;
+      else
+        c_type = consume_type(extracted, tcap, true, ast, opt);
+    }
+  }
+  else
+  {
+    c_type = consume_type(type, tcap, false, ast, opt);
+  }
 
   if(c_type == NULL)
   {
+    ast_t* err_type = (extracted != NULL) ? extracted : type;
     ast_error(opt->check.errors, ast, "can't consume to this capability");
     ast_error_continue(opt->check.errors, term, "expression type is %s",
-      ast_print_type(type, opt->strtab));
+      ast_print_type(err_type, opt->strtab));
+
+    if(extracted != NULL)
+      ast_free_unattached(extracted);
+
     return false;
   }
+
+  if((extracted != NULL) && (c_type != extracted))
+    ast_free_unattached(extracted);
 
   ast_settype(ast, c_type);
   return true;

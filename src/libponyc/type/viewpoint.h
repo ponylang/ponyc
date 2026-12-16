@@ -13,6 +13,15 @@ PONY_EXTERN_C_BEGIN
 ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 
 /**
+ * Returns the extracting viewpoint adaptation `l_type ▷ r_type` for
+ * destructive field reads when `l_type` has capability `iso`, `trn`, `iso^`,
+ * `trn^`, or `ref` (including through type aliases and concrete-cap type
+ * parameters), and the consumed `l_type->r_type` for other origins. Returns a
+ * newly allocated, unattached AST node, or NULL on failure.
+ */
+ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
+
+/**
  * Returns the upper bounds of an arrow type.
  */
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
