@@ -172,7 +172,8 @@ bool mutate_vcr_begin(compile_t* c, ast_t* ast,
   LLVMBasicBlockRef* skip_bb, LLVMBasicBlockRef* merge_bb);
 
 // Finish a void-call-removal mutation. Returns a phi merging call_result
-// with a None instance so the caller avoids a dominance violation.
+// with a None instance so the caller avoids a dominance violation, or
+// returns the None instance directly when call_result is GEN_NOVALUE.
 LLVMValueRef mutate_vcr_end(compile_t* c, LLVMValueRef call_result,
   LLVMBasicBlockRef skip_bb, LLVMBasicBlockRef merge_bb);
 
