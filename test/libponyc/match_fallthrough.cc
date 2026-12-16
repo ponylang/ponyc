@@ -671,3 +671,240 @@ TEST_F(MatchFallthroughTest, MixedIsectOperandCaseCheckedAgainstTupleMember)
 
   TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
 }
+
+TEST_F(MatchFallthroughTest, AnyCaseDisjointFromNosupertypeTupleAlternative)
+{
+  // A tuple containing a \nosupertype\ element cannot match Any at runtime,
+  // so an earlier Any box case cannot expose an ephemeral (C iso, NoSup val)
+  // alternative.
+  std::string src = with_prelude(
+    "class \\nosupertype\\ NoSup\n"
+    "  new create() => None\n"
+    "trait HasId\n"
+    "class H is HasId\n"
+    "  new create() => None\n"
+    "type TopAlias is Any box\n"
+    "primitive CheckAny\n"
+    "  fun eq(that: Any box): Bool => false\n"
+    "primitive Hold\n"
+    "  fun apply[T](x: T!): Bool => false\n"
+    "class P\n"
+    "  fun eq_case(x: (U32 | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | CheckAny => None\n"
+    "    | (let c: C iso, let n: NoSup val) => None\n"
+    "    end\n"
+    "  fun guard_case(x: (U32 | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let a: Any box if Steal(a) => None\n"
+    "    | (let c: C iso, let n: NoSup val) => None\n"
+    "    end\n"
+    "  fun nested_case(x: (U32 | ((C iso, NoSup val), U32))) =>\n"
+    "    match consume x\n"
+    "    | CheckAny => None\n"
+    "    | ((let c: C iso, let n: NoSup val), let u: U32) => None\n"
+    "    end\n"
+    "  fun generic_case[A: Any box](x: (U32 | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | (let c: C iso, let n: NoSup val) => None\n"
+    "    end\n"
+    "  fun alias_param_case[A: TopAlias](x: (U32 | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | (let c: C iso, let n: NoSup val) => None\n"
+    "    end\n"
+    "  fun union_param_case[A: (Any box | String)](\n"
+    "    x: (U32 | (C iso, NoSup val)))\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | (let c: C iso, let n: NoSup val) => None\n"
+    "    end\n"
+    "  fun isect_case(x: (H | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let a: (TopAlias & HasId box) if Steal(a) => None\n"
+    "    | let p: ((C iso, NoSup val) | None) => None\n"
+    "    end\n"
+    "  fun box arrow_case(x: (U32 | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let a: this->TopAlias if Steal(a) => None\n"
+    "    | let p: ((C iso, NoSup val) | None) => None\n"
+    "    end\n"
+    "  fun tuple_case(x: ((U32, U32) | ((C iso, NoSup val), U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: ((Any box, U32) | None)\n"
+    "      if Hold[((Any box, U32) | None)](a) => None\n"
+    "    | let p: (((C iso, NoSup val), U32) | None) => None\n"
+    "    end\n"
+    "  fun tuple_arity_case(x: ((U32, U32) | (C iso, NoSup val, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: ((Any box, U32) | None)\n"
+    "      if Hold[((Any box, U32) | None)](a) => None\n"
+    "    | let p: ((C iso, NoSup val, U32) | None) => None\n"
+    "    end\n"
+    "  fun generic_whole_tuple_case[A: Any box](\n"
+    "    x: (U32 | (C iso, NoSup val)))\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | let p: ((C iso, NoSup val) | None) => None\n"
+    "    end\n"
+    "  fun reverse_param_case[A: Any iso](x: (C iso | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let p: ((C box, NoSup val) | None)\n"
+    "      if Hold[((C box, NoSup val) | None)](p) => None\n"
+    "    | let a: A => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchFallthroughTest, AnyEqCaseConflictsWithCompatibleTupleAlternative)
+{
+  std::string src = with_prelude(
+    "primitive CheckAny\n"
+    "  fun eq(that: Any box): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: (U32 | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | CheckAny => None\n"
+    "    | (let c: C iso, let u: U32) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, AnyGuardCaseConflictsWithCompatibleTuple)
+{
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f(x: (U32 | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: Any box if Steal(a) => None\n"
+    "    | (let c: C iso, let u: U32) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, AnyEqCaseConflictsWithNestedCompatibleTuple)
+{
+  std::string src = with_prelude(
+    "primitive CheckAny\n"
+    "  fun eq(that: Any box): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: (U32 | ((C iso, U32), U32))) =>\n"
+    "    match consume x\n"
+    "    | CheckAny => None\n"
+    "    | ((let c: C iso, let u1: U32), let u2: U32) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ConstrainedTypeParamConflictsWithCompatibleTuple)
+{
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f[A: Any box](x: (U32 | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | (let c: C iso, let u: U32) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, UnconstrainedTypeParamConflictsWithNosupTuple)
+{
+  std::string src = with_prelude(
+    "class \\nosupertype\\ NoSup\n"
+    "  new create() => None\n"
+    "primitive Hold\n"
+    "  fun apply[T](x: T!): Bool => false\n"
+    "primitive P\n"
+    "  fun f[A](x: (U32 | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let a: A if Hold[A](a) => None\n"
+    "    | (let c: C iso, let n: NoSup val) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, UnionWithOverlappingNosupertypeTupleConflicts)
+{
+  std::string src = with_prelude(
+    "class \\nosupertype\\ NoSup\n"
+    "  new create() => None\n"
+    "primitive Hold\n"
+    "  fun apply[T](x: T!): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: (U32 | (C iso, NoSup val))) =>\n"
+    "    match consume x\n"
+    "    | let a: (Any box | (C box, NoSup val))\n"
+    "      if Hold[(Any box | (C box, NoSup val))](a) => None\n"
+    "    | (let c: C iso, let n: NoSup val) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, UnionParamConflictsWithCompatibleTuple)
+{
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f[A: (Any box | String)](x: (U32 | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | (let c: C iso, let u: U32) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, WholeTuplePairConflictsWithCompatibleTuple)
+{
+  std::string src = with_prelude(
+    "primitive Hold\n"
+    "  fun apply[T](x: T!): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: ((U32, U32) | ((C iso, U32), U32))) =>\n"
+    "    match consume x\n"
+    "    | let a: ((Any box, U32) | None)\n"
+    "      if Hold[((Any box, U32) | None)](a) => None\n"
+    "    | let p: (((C iso, U32), U32) | None) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, TwoTypeParamsConflictOnSharedRuntimeType)
+{
+  std::string src = with_prelude(
+    "primitive P\n"
+    "  fun f[A: Any box, B: Any iso](x: C iso) =>\n"
+    "    match consume x\n"
+    "    | let a: A if Steal(a) => None\n"
+    "    | let b: B => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ReverseParamCaseConflictsWithCompatibleTuple)
+{
+  std::string src = with_prelude(
+    "primitive Hold\n"
+    "  fun apply[T](x: T!): Bool => false\n"
+    "primitive P\n"
+    "  fun f[A: Any iso](x: (C iso | (C iso, U32))) =>\n"
+    "    match consume x\n"
+    "    | let p: ((C box, U32) | None)\n"
+    "      if Hold[((C box, U32) | None)](p) => None\n"
+    "    | let a: A => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}

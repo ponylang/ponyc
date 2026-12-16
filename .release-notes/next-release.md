@@ -3375,7 +3375,7 @@ We've updated the LLVM version used to build Pony from 23.1.3 to 23.1.7.
 
 A tuple is now a subtype of `Any`, or of another interface with no methods, only when each of its elements is a subtype of that interface on its own. Before, the compiler checked only the tuple's capability and accepted any elements. A struct, a bare lambda, a `\nosupertype\` type and an unconstrained type parameter are not subtypes of `Any` on their own, but a tuple that held one was accepted as a subtype of `Any`.
 
-That caused crashes. Matching a tuple with a bare lambda element out of `Any val` segfaulted. Sending a tuple with a struct element to an `Any val` parameter hung, or segfaulted in the garbage collector. A tuple pattern with a `\nosupertype\` element, matched against `Any`, made `ponyc` abort with an assertion failure. That pattern now gets "this pattern can never match".
+That caused crashes. Matching a tuple with a bare lambda element out of `Any val` segfaulted. Sending a tuple with a struct element to an `Any val` parameter hung, or segfaulted in the garbage collector. A tuple pattern with a `\nosupertype\` element, matched against `Any`, made `ponyc` abort with an assertion failure. That pattern now fails to compile with a capability error when capabilities do not allow the match, a missing-descriptor error when an element lacks a descriptor, and "this pattern can never match" otherwise.
 
 Some programs that still compile now behave differently at run time. An `iftype` that tests a type parameter against `Any` now takes its `else` branch when the type argument is such a tuple. A match whose operand is a union that holds such a tuple no longer takes an `Any` case for that tuple. It takes another case that matches, or its `else` branch.
 

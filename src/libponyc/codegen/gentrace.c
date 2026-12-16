@@ -682,18 +682,18 @@ static ast_t* find_dup(ast_t* original, ast_t* duplicate, ast_t* target)
   return NULL;
 }
 
-// A value of an intersection has each member's type. While a member is
-// traced, it stands in for the intersection in the tuple pattern.
-static ast_t* isect_standin_begin(ast_t* isect, ast_t* member)
+// While a union or intersection member is traced or probed, it stands in for
+// the compound type in the tuple pattern.
+static ast_t* member_standin_begin(ast_t* compound, ast_t* member)
 {
   ast_t* standin = ast_dup(member);
-  ast_swap(isect, standin);
+  ast_swap(compound, standin);
   return standin;
 }
 
-static void isect_standin_end(ast_t* isect, ast_t* standin)
+static void member_standin_end(ast_t* compound, ast_t* standin)
 {
-  ast_swap(standin, isect);
+  ast_swap(standin, compound);
   ast_free_unattached(standin);
 }
 
@@ -854,11 +854,11 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
     if(is_struct_type(child))
       continue;
 
-    if((tuple != NULL) && (ast_id(type) == TK_ISECTTYPE))
+    if(tuple != NULL)
     {
-      ast_t* standin = isect_standin_begin(type, child);
+      ast_t* standin = member_standin_begin(type, child);
       trace_dynamic(c, ctx, object, standin, orig, tuple, next_block);
-      isect_standin_end(type, standin);
+      member_standin_end(type, standin);
     } else {
       trace_dynamic(c, ctx, object, child, orig, tuple, next_block);
     }
@@ -1024,16 +1024,9 @@ static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
         child != NULL;
         child = ast_sibling(child))
       {
-        bool r;
-
-        if(ast_id(type) == TK_ISECTTYPE)
-        {
-          ast_t* standin = isect_standin_begin(type, child);
-          r = inline_tuple_readable(opt, standin, orig, tuple);
-          isect_standin_end(type, standin);
-        } else {
-          r = inline_tuple_readable(opt, child, orig, tuple);
-        }
+        ast_t* standin = member_standin_begin(type, child);
+        bool r = inline_tuple_readable(opt, standin, orig, tuple);
+        member_standin_end(type, standin);
 
         if(r)
           return true;
@@ -1114,14 +1107,9 @@ static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
         if(!has_tuple_member(child))
           continue;
 
-        if(ast_id(type) == TK_ISECTTYPE)
-        {
-          ast_t* standin = isect_standin_begin(type, child);
-          trace_inline_tuple_members(c, ctx, ptr, desc, standin, orig, tuple);
-          isect_standin_end(type, standin);
-        } else {
-          trace_inline_tuple_members(c, ctx, ptr, desc, child, orig, tuple);
-        }
+        ast_t* standin = member_standin_begin(type, child);
+        trace_inline_tuple_members(c, ctx, ptr, desc, standin, orig, tuple);
+        member_standin_end(type, standin);
       }
       return;
 
@@ -1244,11 +1232,9 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
   else
     tuple = dontcare;
 
-  // If the original type is a subtype of the test type, then we are always
-  // the correct cardinality. Otherwise, we need to dynamically check
-  // cardinality. Inside a containing tuple, the test type keeps the other
-  // members of any union on the path to this tuple, so the original type can
-  // be a subtype of it through one of those, and we always check.
+  // Inside a containing tuple, always check cardinality dynamically. Otherwise,
+  // skip the check when orig is a subtype of tuple, because the runtime value
+  // always has this cardinality.
   LLVMBasicBlockRef is_true = codegen_block(c, "");
   LLVMBasicBlockRef is_false = codegen_block(c, "");
 

@@ -10,6 +10,7 @@
 #include <codegen/genopt.h>
 #include <pkg/package.h>
 #include <ast/error.h>
+#include <../libponyrt/pony.h>
 
 #ifdef PLATFORM_IS_POSIX_BASED
 #include <llvm-c/Core.h>
@@ -5502,4 +5503,290 @@ TEST_F(CodegenTest, MatchUnconvertibleTupleValuePatternEndsEarlierLifetime)
   EXPECT_FALSE(audit.access_while_dead);
   EXPECT_FALSE(audit.start_while_alive);
   EXPECT_FALSE(audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, TraceNosupertypeInDiscriminatedTupleUnions)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "  var x: U32 = 1\n"
+    "trait T\n"
+    "class val A is T\n"
+    "class val B is T\n"
+    "actor RecvNominal\n"
+    "  be recv(v: ((U32, Any tag) | (String, (U32, NoSup iso)))) =>\n"
+    "    match consume v\n"
+    "    | (let s: String, (_, let n: NoSup iso)) =>\n"
+    "      let _ = (s, consume n)\n"
+    "    end\n"
+    "actor RecvUnion\n"
+    "  be recv(v: ((U32, Any tag) | ((String | U32), (U32, NoSup iso)))) =>\n"
+    "    match consume v\n"
+    "    | (let s: String, (_, let n: NoSup iso)) =>\n"
+    "      let _ = (s, consume n)\n"
+    "    end\n"
+    "actor RecvTrait\n"
+    "  be recv(v: ((A val, Any tag) | (T val, (U32, NoSup iso)))) =>\n"
+    "    match consume v\n"
+    "    | (let b: B val, (_, let n: NoSup iso)) =>\n"
+    "      let _ = (b, consume n)\n"
+    "    end\n"
+    "actor RecvNested\n"
+    "  be recv(v: (((Any tag, U32), Any tag) |\n"
+    "    (((U32, U32), String), (U32, NoSup iso))))\n"
+    "  =>\n"
+    "    match consume v\n"
+    "    | ((_, let s: String), (_, let n: NoSup iso)) =>\n"
+    "      let _ = (s, consume n)\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let v1: ((U32, Any tag) | (String, (U32, NoSup iso))) =\n"
+    "      (\"a\", (U32(1), recover iso NoSup end))\n"
+    "    RecvNominal.recv(consume v1)\n"
+    "    let v2: ((U32, Any tag) | ((String | U32), (U32, NoSup iso))) =\n"
+    "      (\"b\", (U32(2), recover iso NoSup end))\n"
+    "    RecvUnion.recv(consume v2)\n"
+    "    let v3: ((A val, Any tag) | (T val, (U32, NoSup iso))) =\n"
+    "      (B, (U32(3), recover iso NoSup end))\n"
+    "    RecvTrait.recv(consume v3)\n"
+    "    let v4: (((Any tag, U32), Any tag) |\n"
+    "      (((U32, U32), String), (U32, NoSup iso))) =\n"
+    "      (((U32(1), U32(2)), \"c\"), (U32(4), recover iso NoSup end))\n"
+    "    RecvNested.recv(consume v4)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto traces_nosup_mutable = [](llvm::Function* fn) -> bool {
+    for(auto& bb : *fn)
+    {
+      for(auto& inst : bb)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+          (call->getCalledFunction()->getName() != "pony_traceknown") ||
+          (call->arg_size() < 4))
+          continue;
+
+        auto* desc = call->getArgOperand(2)->stripPointerCasts();
+        auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
+        if((desc->getName() == "NoSup_Desc") && (mode != nullptr) &&
+          (mode->getZExtValue() == PONY_TRACE_MUTABLE))
+          return true;
+      }
+    }
+    return false;
+  };
+
+  const char* actors[] = {
+    "RecvNominal", "RecvUnion", "RecvTrait", "RecvNested"
+  };
+
+  for(const char* name : actors)
+  {
+    std::string dispatch_prefix = std::string(name) + "_Dispatch";
+    auto* dispatch_fn = find_defined_function_with_prefix(*module,
+      dispatch_prefix.c_str());
+    ASSERT_NE(dispatch_fn, nullptr) << dispatch_prefix;
+    EXPECT_TRUE(traces_nosup_mutable(dispatch_fn)) << dispatch_prefix;
+
+    std::string send_prefix = std::string(name) + "_tag_recv_";
+    llvm::Function* send_fn = nullptr;
+    for(auto& fn : *module)
+    {
+      if(!fn.isDeclaration() && fn.getName().starts_with(send_prefix) &&
+        fn.getName().ends_with("__send"))
+      {
+        send_fn = &fn;
+        break;
+      }
+    }
+    ASSERT_NE(send_fn, nullptr) << send_prefix;
+    EXPECT_TRUE(traces_nosup_mutable(send_fn)) << send_fn->getName().str();
+  }
+}
+
+TEST_F(CodegenTest, TraceInlineTupleReadableIsolatesUnionMembers)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "  var v: U32 = 1\n"
+    "struct PairStruct\n"
+    "  var n: U32 = 42\n"
+    "class Foo\n"
+    "interface val Empty\n"
+    "type TupAlias is (Foo iso, NoSup val)\n"
+    "type MsgStruct is\n"
+    "  (Any val |\n"
+    "    (U32, (Empty val | (PairStruct val, NoSup val)), NoSup val))\n"
+    "type MsgAlias is\n"
+    "  (Any val | (U32, (Empty val | TupAlias), NoSup val))\n"
+    "actor RecvStruct\n"
+    "  be recv(m: MsgStruct) =>\n"
+    "    let _ = m\n"
+    "actor RecvAlias\n"
+    "  be recv(m: MsgAlias) =>\n"
+    "    let _ = m\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let m1: (U32, (String, String), NoSup val) =\n"
+    "      (U32(1), (\"a\", \"b\"), recover val NoSup end)\n"
+    "    RecvStruct.recv(m1)\n"
+    "    let m2: (U32, (String, String), NoSup val) =\n"
+    "      (U32(2), (\"c\", \"d\"), recover val NoSup end)\n"
+    "    RecvAlias.recv(m2)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  // trace_inline_tuple_fields invokes the descriptor's trace function
+  // indirectly with (ctx, box).
+  auto has_indirect_trace_call = [](llvm::Function* fn) -> bool {
+    for(auto& bb : *fn)
+    {
+      for(auto& inst : bb)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if((call != nullptr) && (call->getCalledFunction() == nullptr) &&
+          (call->arg_size() == 2) &&
+          call->getType()->isVoidTy() &&
+          call->getArgOperand(0)->getType()->isPointerTy() &&
+          call->getArgOperand(1)->getType()->isPointerTy())
+          return true;
+      }
+    }
+    return false;
+  };
+
+  auto* struct_dispatch = find_defined_function_with_prefix(*module,
+    "RecvStruct_Dispatch");
+  ASSERT_NE(struct_dispatch, nullptr);
+  EXPECT_TRUE(has_indirect_trace_call(struct_dispatch));
+
+  auto* alias_dispatch = find_defined_function_with_prefix(*module,
+    "RecvAlias_Dispatch");
+  ASSERT_NE(alias_dispatch, nullptr);
+  EXPECT_TRUE(has_indirect_trace_call(alias_dispatch));
+}
+
+TEST_F(CodegenTest, TraceUnionMembersIsolatedInNestedTuples)
+{
+  const char* src =
+    "class \\nosupertype\\ NoSup\n"
+    "  var v: U32 = 1\n"
+    "struct PairStruct\n"
+    "  var n: U32 = 42\n"
+    "class Foo\n"
+    "  var x: U32 = 2\n"
+    "class Bar\n"
+    "  var y: U32 = 3\n"
+    "type MsgStructTuple is\n"
+    "  (Any val |\n"
+    "    (U32, ((PairStruct val, NoSup val) | (U32, Foo val)), NoSup val))\n"
+    "type MsgCapTuple is\n"
+    "  (Any val |\n"
+    "    (U32, ((Bar iso, NoSup val) | (U32, Foo val)), NoSup val))\n"
+    "type MsgDynVal is\n"
+    "  ((U32, Any tag) | (String, (U32, (NoSup iso | Foo val))))\n"
+    "type MsgDynTag is\n"
+    "  ((U32, Any tag) | (String, (U32, (NoSup iso | Foo tag))))\n"
+    "type MsgInlineNosup is\n"
+    "  ((U32, Any tag) |\n"
+    "    (String, (U32, ((U32, NoSup iso) | (U32, Foo val)))))\n"
+    "actor RecvStructTuple\n"
+    "  be recv(m: MsgStructTuple) =>\n"
+    "    match m\n"
+    "    | (let u1: U32, (let u2: U32, let f: Foo val), let n: NoSup val) =>\n"
+    "      let _ = (u1, u2, f, n)\n"
+    "    end\n"
+    "actor RecvCapTuple\n"
+    "  be recv(m: MsgCapTuple) =>\n"
+    "    match m\n"
+    "    | (let u1: U32, (let u2: U32, let f: Foo val), let n: NoSup val) =>\n"
+    "      let _ = (u1, u2, f, n)\n"
+    "    end\n"
+    "actor RecvDynVal\n"
+    "  be recv(m: MsgDynVal) =>\n"
+    "    match consume m\n"
+    "    | (let s: String, (_, let n: NoSup iso)) =>\n"
+    "      let _ = (s, consume n)\n"
+    "    end\n"
+    "actor RecvDynTag\n"
+    "  be recv(m: MsgDynTag) =>\n"
+    "    match consume m\n"
+    "    | (let s: String, (_, let n: NoSup iso)) =>\n"
+    "      let _ = (s, consume n)\n"
+    "    end\n"
+    "actor RecvInlineNosup\n"
+    "  be recv(m: MsgInlineNosup) =>\n"
+    "    match consume m\n"
+    "    | (let s: String, (_, (_, let n: NoSup iso))) =>\n"
+    "      let _ = (s, consume n)\n"
+    "    end\n"
+    "actor Main\n"
+    "  fun send_cap(m: MsgCapTuple) =>\n"
+    "    RecvCapTuple.recv(consume m)\n"
+    "  new create(env: Env) =>\n"
+    "    let m1: MsgStructTuple =\n"
+    "      (U32(1), (U32(2), recover val Foo end), recover val NoSup end)\n"
+    "    RecvStructTuple.recv(m1)\n"
+    "    let m2: (U32, (U32, Foo val), NoSup val) =\n"
+    "      (U32(1), (U32(2), recover val Foo end), recover val NoSup end)\n"
+    "    send_cap(m2)\n"
+    "    let m3: MsgDynVal = (\"a\", (U32(1), recover iso NoSup end))\n"
+    "    RecvDynVal.recv(consume m3)\n"
+    "    let m4: MsgDynTag = (\"b\", (U32(2), recover iso NoSup end))\n"
+    "    RecvDynTag.recv(consume m4)\n"
+    "    let m5: MsgInlineNosup =\n"
+    "      (\"c\", (U32(3), (U32(4), recover iso NoSup end)))\n"
+    "    RecvInlineNosup.recv(consume m5)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto traces_known = [](llvm::Function* fn, const char* desc_name,
+    uint64_t expected_mode) -> bool
+  {
+    for(auto& bb : *fn)
+    {
+      for(auto& inst : bb)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+          (call->getCalledFunction()->getName() != "pony_traceknown") ||
+          (call->arg_size() < 4))
+          continue;
+
+        auto* desc = call->getArgOperand(2)->stripPointerCasts();
+        auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
+        if((desc->getName() == desc_name) && (mode != nullptr) &&
+          (mode->getZExtValue() == expected_mode))
+          return true;
+      }
+    }
+    return false;
+  };
+
+  struct ExpectTrace
+  {
+    const char* actor;
+    const char* desc;
+    uint64_t mode;
+  };
+
+  const ExpectTrace cases[] = {
+    {"RecvStructTuple_Dispatch", "Foo_Desc", PONY_TRACE_IMMUTABLE},
+    {"RecvCapTuple_Dispatch", "Foo_Desc", PONY_TRACE_IMMUTABLE},
+    {"RecvDynVal_Dispatch", "NoSup_Desc", PONY_TRACE_MUTABLE},
+    {"RecvDynTag_Dispatch", "NoSup_Desc", PONY_TRACE_MUTABLE},
+    {"RecvInlineNosup_Dispatch", "NoSup_Desc", PONY_TRACE_MUTABLE},
+  };
+
+  for(const auto& tc : cases)
+  {
+    auto* fn = find_defined_function_with_prefix(*module, tc.actor);
+    ASSERT_NE(fn, nullptr) << tc.actor;
+    EXPECT_TRUE(traces_known(fn, tc.desc, tc.mode)) << tc.actor;
+  }
 }
