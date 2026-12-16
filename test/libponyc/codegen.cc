@@ -5344,3 +5344,162 @@ TEST_F(CodegenTest, TargetLibcMuslFollowsExplicitTriple)
     EXPECT_EQ(c.is_musl, target_libc_is_musl(&opt)) << c.triple;
   }
 }
+
+TEST_F(CodegenTest, MatchTuplePartialPrefixMatchNeverLifetimesAndOmitsBody)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    _direct[Bool]((1, true))\n"
+    "    _nested[Bool]((1, (2, true)))\n"
+    "  fun _direct[A: Any val](x: (U32, A)): U32 =>\n"
+    "    match x\n"
+    "    | (let a: U32, let s: String) =>\n"
+    "      let _ = s\n"
+    "      a\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun _nested[A: Any val](x: ((U32, (U32, A)) | None)): U32 =>\n"
+    "    match x\n"
+    "    | (let a: U32, (let b: U32, let s: String)) =>\n"
+    "      let _ = (a, s)\n"
+    "      b\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto* direct_fn = find_defined_function_with_prefix(*module,
+    "Main_box__direct");
+  ASSERT_NE(direct_fn, nullptr);
+  const auto* direct_a = find_entry_alloca(*direct_fn, "a");
+  ASSERT_NE(direct_a, nullptr);
+  EXPECT_EQ(find_entry_alloca(*direct_fn, "s"), nullptr);
+  auto direct_audit = audit_alloca_lifetime(*direct_fn, direct_a);
+  EXPECT_EQ(direct_audit.start_count, 1u);
+  EXPECT_EQ(direct_audit.end_count, 1u);
+  EXPECT_FALSE(direct_audit.access_while_dead);
+  EXPECT_FALSE(direct_audit.start_while_alive);
+  EXPECT_FALSE(direct_audit.end_while_dead);
+
+  auto* nested_fn = find_defined_function_with_prefix(*module,
+    "Main_box__nested");
+  ASSERT_NE(nested_fn, nullptr);
+  const auto* nested_a = find_entry_alloca(*nested_fn, "a");
+  const auto* nested_b = find_entry_alloca(*nested_fn, "b");
+  ASSERT_NE(nested_a, nullptr);
+  ASSERT_NE(nested_b, nullptr);
+  EXPECT_EQ(find_entry_alloca(*nested_fn, "s"), nullptr);
+  auto nested_a_audit = audit_alloca_lifetime(*nested_fn, nested_a);
+  EXPECT_EQ(nested_a_audit.start_count, 2u);
+  EXPECT_EQ(nested_a_audit.end_count, 2u);
+  EXPECT_FALSE(nested_a_audit.access_while_dead);
+  EXPECT_FALSE(nested_a_audit.start_while_alive);
+  EXPECT_FALSE(nested_a_audit.end_while_dead);
+  auto nested_b_audit = audit_alloca_lifetime(*nested_fn, nested_b);
+  EXPECT_EQ(nested_b_audit.start_count, 4u);
+  EXPECT_EQ(nested_b_audit.end_count, 2u);
+  EXPECT_FALSE(nested_b_audit.access_while_dead);
+  EXPECT_FALSE(nested_b_audit.start_while_alive);
+  EXPECT_FALSE(nested_b_audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, MatchExhaustiveLastCaseMatchNeverEmitsUnreachable)
+{
+  const char* src =
+    "primitive Tag\n"
+    "trait ExSrc\n"
+    "  fun make(): (Tag, (U32 | String))\n"
+    "class ExU32 is ExSrc\n"
+    "  fun make(): (Tag, U32) => (Tag, 9)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    _run[ExU32](ExU32)\n"
+    "  fun _run[T: ExSrc](src: T): U32 =>\n"
+    "    match \\exhaustive\\ src.make()\n"
+    "    | (let t: Tag, let u: U32) => u\n"
+    "    | (Tag, let s: String) =>\n"
+    "      let _ = s\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box__run");
+  ASSERT_NE(fn, nullptr);
+  EXPECT_EQ(find_entry_alloca(*fn, "s"), nullptr);
+
+  bool has_unreachable = false;
+  for(const auto& bb : *fn)
+  {
+    if(llvm::isa<llvm::UnreachableInst>(bb.getTerminator()))
+      has_unreachable = true;
+  }
+  EXPECT_TRUE(has_unreachable);
+}
+
+TEST_F(CodegenTest, MatchUnconvertibleTupleSkipsAllocaAndBody)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u: ((U64 | None), Bool) = (U64(1), true)\n"
+    "    _run[((U64 | None), Bool)]((1, u))\n"
+    "  fun _run[A: Any val](x: (U32, A)): U32 =>\n"
+    "    match x\n"
+    "    | (let a: U32, let p: ((U64, Bool) | (None, Bool))) => a\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box__run");
+  ASSERT_NE(fn, nullptr);
+  const auto* a = find_entry_alloca(*fn, "a");
+  ASSERT_NE(a, nullptr);
+  EXPECT_EQ(find_entry_alloca(*fn, "p"), nullptr);
+  auto audit = audit_alloca_lifetime(*fn, a);
+  EXPECT_EQ(audit.start_count, 1u);
+  EXPECT_EQ(audit.end_count, 1u);
+  EXPECT_FALSE(audit.access_while_dead);
+  EXPECT_FALSE(audit.start_while_alive);
+  EXPECT_FALSE(audit.end_while_dead);
+}
+
+TEST_F(CodegenTest, MatchUnconvertibleTupleValuePatternEndsEarlierLifetime)
+{
+  const char* src =
+    "class Probe\n"
+    "  fun box eq(that: ((U64, Bool) | (None, Bool))): Bool => true\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u: ((U64 | None), Bool) = (U64(1), true)\n"
+    "    _run[((U64 | None), Bool)]((1, u))\n"
+    "  fun _run[A: Any val](x: (U32, A)): U32 =>\n"
+    "    match x\n"
+    "    | (let a: U32, Probe) => a\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Main_box__run");
+  ASSERT_NE(fn, nullptr);
+  const auto* a = find_entry_alloca(*fn, "a");
+  ASSERT_NE(a, nullptr);
+  auto audit = audit_alloca_lifetime(*fn, a);
+  EXPECT_EQ(audit.start_count, 1u);
+  EXPECT_EQ(audit.end_count, 1u);
+  EXPECT_FALSE(audit.access_while_dead);
+  EXPECT_FALSE(audit.start_while_alive);
+  EXPECT_FALSE(audit.end_while_dead);
+}
