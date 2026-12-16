@@ -446,6 +446,128 @@ ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)
   return r_type;
 }
 
+static bool cap_can_be_mutable(token_id cap, token_id eph)
+{
+  cap_aliasing(&cap, &eph);
+
+  token_id members[6];
+  int n = cap_set_members(cap, members);
+
+  for(int i = 0; i < n; i++)
+  {
+    if(cap_mutable(members[i]))
+      return true;
+  }
+
+  return false;
+}
+
+static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+      return true;
+
+    case TK_THISTYPE:
+      return viewpoint_this_can_be_ref(opt);
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      return cap_can_be_mutable(type_cap(type), type_eph(type));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = type_can_be_mutable(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_can_be_mutable(child, opt))
+          return true;
+      }
+      return false;
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      return type_can_be_mutable(left, opt) &&
+        type_can_be_mutable(right, opt);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool left_can_be_ephemeral_origin(ast_t* left, pass_opt_t* opt)
+{
+  switch(ast_id(left))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      if(type_eph(left) != TK_EPHEMERAL)
+        return false;
+
+      token_id members[6];
+      int n = cap_set_members(type_cap(left), members);
+
+      for(int i = 0; i < n; i++)
+      {
+        if((members[i] == TK_ISO) || (members[i] == TK_TRN))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(left);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = left_can_be_ephemeral_origin(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(left); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(left_can_be_ephemeral_origin(child, opt))
+          return true;
+      }
+      return false;
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(left, inner_left, inner_right);
+      return left_can_be_ephemeral_origin(inner_left, opt) &&
+        type_can_be_mutable(inner_right, opt);
+    }
+
+    default:
+      return false;
+  }
+}
+
 ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt)
 {
@@ -510,6 +632,11 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
       // Consume just the right side. The left side is either 'this' or a type
       // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
+
+      if(!allow_ephemeral &&
+        left_can_be_ephemeral_origin(left, opt) &&
+        type_can_be_mutable(right, opt))
+        return NULL;
 
       // The value's capability is what the viewpoint gives, not the right
       // side's, so a capability can only be consumed to if the viewpoint's

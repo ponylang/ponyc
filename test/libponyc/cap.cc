@@ -1414,3 +1414,42 @@ TEST_F(CapTest, ViewpointNonEphemeralGenericFieldsUnchanged)
   EXPECT_VP(lower_viewpoint_full, ref, none, read, none, read, none);
   EXPECT_VP(lower_viewpoint_full, ref, none, send, none, send, none);
 }
+
+TEST_F(CapTest, ViewpointRightEphemeral)
+{
+  // Non-ephemeral L with iso^ or trn^ on the right keeps ^ only when L does
+  // not change R's capability.
+  EXPECT_VP(upper_viewpoint_full, iso, none, iso, hat, iso, hat);
+  EXPECT_VP(upper_viewpoint_full, trn, none, iso, hat, iso, hat);
+  EXPECT_VP(upper_viewpoint_full, ref, none, iso, hat, iso, hat);
+  EXPECT_VP(upper_viewpoint_full, trn, none, trn, hat, trn, hat);
+  EXPECT_VP(upper_viewpoint_full, ref, none, trn, hat, trn, hat);
+
+  EXPECT_VP(upper_viewpoint_full, iso, none, trn, hat, iso, none);
+  EXPECT_VP(upper_viewpoint_full, val, none, iso, hat, val, none);
+  EXPECT_VP(upper_viewpoint_full, val, none, trn, hat, val, none);
+  EXPECT_VP(upper_viewpoint_full, box, none, iso, hat, tag, none);
+  EXPECT_VP(upper_viewpoint_full, box, none, trn, hat, box, none);
+
+  EXPECT_VP(upper_viewpoint_full, iso, hat, iso, hat, iso, hat);
+  EXPECT_VP(upper_viewpoint_full, iso, hat, trn, hat, iso, hat);
+  EXPECT_VP(upper_viewpoint_full, trn, hat, iso, hat, iso, hat);
+  EXPECT_VP(upper_viewpoint_full, trn, hat, trn, hat, trn, hat);
+
+  EXPECT_VP(lower_viewpoint_full, iso, none, iso, hat, iso, hat);
+  EXPECT_VP(lower_viewpoint_full, trn, none, iso, hat, iso, hat);
+  EXPECT_VP(lower_viewpoint_full, ref, none, iso, hat, iso, hat);
+  EXPECT_VP(lower_viewpoint_full, trn, none, trn, hat, trn, hat);
+  EXPECT_VP(lower_viewpoint_full, ref, none, trn, hat, trn, hat);
+
+  EXPECT_VP(lower_viewpoint_full, iso, none, trn, hat, iso, none);
+  EXPECT_VP(lower_viewpoint_full, val, none, iso, hat, val, none);
+  EXPECT_VP(lower_viewpoint_full, val, none, trn, hat, val, none);
+  EXPECT_VP(lower_viewpoint_full, box, none, iso, hat, tag, none);
+  EXPECT_VP(lower_viewpoint_full, box, none, trn, hat, box, none);
+
+  EXPECT_VP(lower_viewpoint_full, iso, hat, iso, hat, iso, hat);
+  EXPECT_VP(lower_viewpoint_full, iso, hat, trn, hat, iso, hat);
+  EXPECT_VP(lower_viewpoint_full, trn, hat, iso, hat, iso, hat);
+  EXPECT_VP(lower_viewpoint_full, trn, hat, trn, hat, trn, hat);
+}

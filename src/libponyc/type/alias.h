@@ -31,8 +31,9 @@ ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
  *
  * Returns NULL if an intersection has incompatible members or if a capability
  * cannot convert to cap. When allow_ephemeral is false, returns NULL for iso^,
- * trn^, or an intersection containing iso^, trn^, #send^, or #any^. When
- * allow_ephemeral is true, preserves already-ephemeral capabilities.
+ * trn^, an intersection containing iso^, trn^, #send^, or #any^, or an arrow
+ * that can yield iso^ or trn^ from an ephemeral left side. When allow_ephemeral
+ * is true, preserves already-ephemeral capabilities.
  * When cap is a capability, `pos` is the `consume` expression, and the
  * recorded change keeps its position. Otherwise `pos` may be NULL.
  */

@@ -458,11 +458,7 @@ bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
     if (is_typecheck_error(arg_type))
       return false;
 
-    ast_t* arg_type_aliased = alias(arg_type, opt);
-    bool ok = safe_to_autorecover(dest_type, arg_type_aliased, WRITE, opt);
-    ast_free_unattached(arg_type_aliased);
-
-    if (!ok)
+    if (!safe_to_autorecover(dest_type, arg_type, WRITE, true, opt))
       return false;
 
     arg = ast_sibling(arg);
@@ -608,7 +604,8 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
   // arguments are safe and the result is either safe or unused.
   // The result of a chained method is always unused.
   ast_t* call = ast_parent(ast);
-  if(is_result_needed(call, opt) && !safe_to_autorecover(receiver_type, result, EXTRACT, opt))
+  if(is_result_needed(call, opt) &&
+    !safe_to_autorecover(receiver_type, result, EXTRACT, false, opt))
     return false;
 
   ast_t* arg = ast_child(positional);
@@ -622,11 +619,7 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
       if(is_typecheck_error(arg_type))
         return false;
 
-      ast_t* a_type = alias(arg_type, opt);
-      bool ok = safe_to_autorecover(receiver_type, a_type, WRITE, opt);
-      ast_free_unattached(a_type);
-
-      if(!ok)
+      if(!safe_to_autorecover(receiver_type, arg_type, WRITE, true, opt))
         return false;
     }
 
@@ -1060,14 +1053,13 @@ bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref)
   // Code can call the function with any values of its parameter types, and
   // it gets the result, so recovery needs them all to be safe to move into or
   // out of the receiver.
-  bool can_recover = safe_to_autorecover(r_type, result, EXTRACT, opt);
+  bool can_recover = safe_to_autorecover(r_type, result, EXTRACT, false, opt);
 
   for(ast_t* param = ast_child(params); can_recover && (param != NULL);
     param = ast_sibling(param))
   {
-    ast_t* a_type = alias(ast_childidx(param, 1), opt);
-    can_recover = safe_to_autorecover(r_type, a_type, WRITE, opt);
-    ast_free_unattached(a_type);
+    can_recover = safe_to_autorecover(r_type, ast_childidx(param, 1), WRITE,
+      false, opt);
   }
 
   return check_receiver_subtype(opt, ast, ref, r_type, cap, can_recover, NULL,
