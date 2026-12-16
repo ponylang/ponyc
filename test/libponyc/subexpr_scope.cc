@@ -478,110 +478,98 @@ TEST_F(SubExprScopeTest, TuplePatternWithACaptureAndAValue)
   TEST_COMPILE(src);
 }
 
-// A local in the value of a declaration can't have the name of the local that
-// the declaration declares: the value is nested in the scope of that local.
-#define IN_VALUE_OF(name) \
-  "'" name "' is declared here, and the new name is in the value of this " \
-  "declaration"
-
-#define EXPECT_VALUE_SHADOW(src, name) \
-  { const char* errs[] = {"can't reuse name '" name "'", NULL}; \
-    const char* frame1[] = {IN_VALUE_OF(name), NULL}; \
-    const char** frames[] = {frame1, NULL}; \
-    DO(test_expected_error_frames(src, "verify", errs, frames)); }
-
+// A nested scope inside a local's initialiser ends before the local enters the
+// enclosing scope and may reuse the local's name. Same-scope declarations and
+// names already declared in enclosing scopes still clash.
 #define EXPECT_PREVIOUS_USE(src, name) \
   { const char* errs[] = {"can't reuse name '" name "'", NULL}; \
     const char* frame1[] = {"previous use of '" name "'", NULL}; \
     const char** frames[] = {frame1, NULL}; \
     DO(test_expected_error_frames(src, "verify", errs, frames)); }
 
-#define SHADOW_TEST(name, body) \
-  TEST_F(SubExprScopeTest, ValueCantShadowTheDeclaredLocalIn##name) \
+#define INITIALISER_REUSE_TEST(name, body) \
+  TEST_F(SubExprScopeTest, InitialiserNestedScopeCanReuseLocalNameIn##name) \
   { \
     const char* src = IN_METHOD(body); \
-    const char* errs[] = {"can't reuse name 'x'", NULL}; \
-    const char* frame1[] = { \
-      IN_VALUE_OF("x"), NULL}; \
-    const char** frames[] = {frame1, NULL}; \
-    DO(test_expected_error_frames(src, "verify", errs, frames)); \
+    TEST_COMPILE(src); \
   }
 
-SHADOW_TEST(AParenthesizedSequence,
+INITIALISER_REUSE_TEST(AParenthesizedSequence,
   "    let x: U8 = (let x: U8 = 1; x)\n"
   "    x")
 
-SHADOW_TEST(AnArgument,
+INITIALISER_REUSE_TEST(AnArgument,
   "    let x: U8 = P.f(let x: U8 = 1; x)\n"
   "    x")
 
-SHADOW_TEST(AnIfBlock,
+INITIALISER_REUSE_TEST(AnIfBlock,
   "    let x: U8 = if c then let x: U8 = 1; x else 2 end\n"
   "    x")
 
-SHADOW_TEST(ATryBlock,
+INITIALISER_REUSE_TEST(ATryBlock,
   "    let x: U8 = try let x: U8 = 1; if c then error end; x else 2 end\n"
   "    x")
 
-SHADOW_TEST(ARecoverBlock,
+INITIALISER_REUSE_TEST(ARecoverBlock,
   "    let x: U8 = recover let x: U8 = 1; x end\n"
   "    x")
 
-SHADOW_TEST(AMatchCapture,
+INITIALISER_REUSE_TEST(AMatchCapture,
   "    let x: U8 =\n"
   "      match n\n"
   "      | let x: U8 => x\n"
   "      end\n"
   "    x")
 
-SHADOW_TEST(ADestructuringAssignment,
+INITIALISER_REUSE_TEST(ADestructuringAssignment,
   "    (let x: U8, let y: U8) = (let x: U8 = 1; (x, x))\n"
   "    x + y")
 
-SHADOW_TEST(AVarDeclaration,
+INITIALISER_REUSE_TEST(AVarDeclaration,
   "    var x: U8 = (let x: U8 = 1; x)\n"
   "    x")
 
-SHADOW_TEST(AnElseBranch,
+INITIALISER_REUSE_TEST(AnElseBranch,
   "    let x: U8 = if c then 1 else let x: U8 = 2; x end\n"
   "    x")
 
-SHADOW_TEST(ATryElseBlock,
+INITIALISER_REUSE_TEST(ATryElseBlock,
   "    let x: U8 = try if c then error end; 1 else let x: U8 = 2; x end\n"
   "    x")
 
-SHADOW_TEST(ARepeatBody,
+INITIALISER_REUSE_TEST(ARepeatBody,
   "    let x: U8 = repeat let x: U8 = 1; x until c else 2 end\n"
   "    x")
 
-SHADOW_TEST(ATuplePatternCapture,
+INITIALISER_REUSE_TEST(ATuplePatternCapture,
   "    let x: U8 =\n"
   "      match (n, n)\n"
   "      | (let x: U8, 1) => x\n"
   "      else 0 end\n"
   "    x")
 
-SHADOW_TEST(AMatchGuard,
+INITIALISER_REUSE_TEST(AMatchGuard,
   "    let x: U8 =\n"
   "      match n\n"
   "      | let v: U8 if (let x: U8 = 1; v == x) => v\n"
   "      else 0 end\n"
   "    x")
 
-SHADOW_TEST(AMatchCaseBody,
+INITIALISER_REUSE_TEST(AMatchCaseBody,
   "    let x: U8 =\n"
   "      match n\n"
   "      | 1 => let x: U8 = 2; x\n"
   "      else 0 end\n"
   "    x")
 
-SHADOW_TEST(ALocalOfALambdaBody,
+INITIALISER_REUSE_TEST(ALocalOfALambdaBody,
   "    let l = {(c': Bool): U8 =>\n"
   "      let x: U8 = if c' then let x: U8 = 1; x else 2 end\n"
   "      x}\n"
   "    l(c)")
 
-TEST_F(SubExprScopeTest, ValueCantShadowTheDeclaredLocalInAnIftypeBranch)
+TEST_F(SubExprScopeTest,
+  InitialiserNestedScopeCanReuseLocalNameInAnIftypeBranch)
 {
   const char* src =
     PRELUDE
@@ -590,22 +578,20 @@ TEST_F(SubExprScopeTest, ValueCantShadowTheDeclaredLocalInAnIftypeBranch)
     "    let x: U8 = iftype A <: U8 then let x: U8 = a; x else 2 end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't reuse name 'x'");
+  TEST_COMPILE(src);
 }
 
-TEST_F(SubExprScopeTest, ValueShadowIsRejectedInsideAFieldInitialiser)
+TEST_F(SubExprScopeTest, InitialiserReuseIsAllowedInsideAFieldInitialiser)
 {
-  // Each constructor gets a copy of the initialiser. The class has one
-  // constructor, so there is one error.
   const char* src =
     "class T\n"
     "  let f: U8 = (let x: U8 = if true then let x: U8 = 1; x else 2 end; x)\n"
     "  new create() => None";
 
-  EXPECT_VALUE_SHADOW(src, "x");
+  TEST_COMPILE(src);
 }
 
-TEST_F(SubExprScopeTest, ValueShadowIsRejectedInsideALiteralInitialiser)
+TEST_F(SubExprScopeTest, InitialiserReuseIsAllowedInsideALiteralInitialiser)
 {
   const char* src = IN_METHOD(
     "    let o = object\n"
@@ -613,29 +599,30 @@ TEST_F(SubExprScopeTest, ValueShadowIsRejectedInsideALiteralInitialiser)
     "    end\n"
     "    o.f");
 
-  EXPECT_VALUE_SHADOW(src, "x");
+  TEST_COMPILE(src);
 }
 
-TEST_F(SubExprScopeTest, ValueShadowIsRejectedInsideACaptureValue)
+TEST_F(SubExprScopeTest, InitialiserReuseIsAllowedInsideACaptureValue)
 {
   const char* src = IN_METHOD(
     "    let l = {()(a: U8 = (let x: U8 = (let x: U8 = 1; x); x)): U8 => a}\n"
     "    l()");
 
-  EXPECT_VALUE_SHADOW(src, "x");
+  TEST_COMPILE(src);
 }
 
-TEST_F(SubExprScopeTest, ValueShadowIsRejectedInsideADefaultArgument)
+TEST_F(SubExprScopeTest, InitialiserReuseIsAllowedInsideADefaultArgument)
 {
   const char* src =
     PRELUDE
     "class T\n"
     "  fun t(a: U8 = (let x: U8 = (let x: U8 = 1; x); x)): U8 => a";
 
-  EXPECT_VALUE_SHADOW(src, "x");
+  TEST_COMPILE(src);
 }
 
-TEST_F(SubExprScopeTest, ValueShadowInAFieldInitialiserThatDiffersOnlyByCase)
+TEST_F(SubExprScopeTest,
+  InitialiserReuseInAFieldInitialiserThatDiffersOnlyByCase)
 {
   const char* src =
     "class T\n"
@@ -643,12 +630,89 @@ TEST_F(SubExprScopeTest, ValueShadowInAFieldInitialiserThatDiffersOnlyByCase)
     "    (let xY: U8 = if true then let xy: U8 = 1; xy else 2 end; xY)\n"
     "  new create() => None";
 
-  const char* errs[] = {"can't reuse name 'xy'", NULL};
-  const char* frame1[] = {
-    "'xY' is declared here and differs only by case, and the new name is in "
-    "the value of this declaration", NULL};
-  const char** frames[] = {frame1, NULL};
-  DO(test_expected_error_frames(src, "verify", errs, frames));
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, FieldInitialiserCantReuseTheFieldsOwnName)
+{
+  const char* src =
+    "class T\n"
+    "  let f: U8 = (let f: U8 = 1; f)\n"
+    "  new create() => None";
+
+  EXPECT_PREVIOUS_USE(src, "f");
+}
+
+TEST_F(SubExprScopeTest, SameScopeReuseInInitialiserWithoutNestedScope)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = let x: U8 = 1\n"
+    "    x");
+
+  EXPECT_PREVIOUS_USE(src, "x");
+}
+
+TEST_F(SubExprScopeTest, ChainedSameScopeReuseInInitialiser)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = let y: U8 = let x: U8 = 1\n"
+    "    x + y");
+
+  EXPECT_PREVIOUS_USE(src, "x");
+}
+
+TEST_F(SubExprScopeTest, ArrayLiteralInitialiserCantReuseDeclaredLocalName)
+{
+  const char* src =
+    "class T\n"
+    "  fun t(): U8 ? =>\n"
+    "    let x: U8 = [let x: U8 = 1; x](0)?\n"
+    "    x";
+
+  EXPECT_PREVIOUS_USE(src, "x");
+}
+
+TEST_F(SubExprScopeTest, InitialiserCantShadowEnclosingLocal)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = 1\n"
+    "    let y: U8 = (let x: U8 = 2; x)\n"
+    "    x + y");
+
+  EXPECT_PREVIOUS_USE(src, "x");
+}
+
+TEST_F(SubExprScopeTest, InitialiserCantShadowParameter)
+{
+  const char* src = IN_METHOD(
+    "    let y: U8 = (let n: U8 = 1; n)\n"
+    "    y");
+
+  EXPECT_PREVIOUS_USE(src, "n");
+}
+
+TEST_F(SubExprScopeTest, InitialiserCantShadowClassField)
+{
+  const char* src =
+    "class T\n"
+    "  let f: U8 = 1\n"
+    "  fun t(): U8 =>\n"
+    "    let y: U8 = (let f: U8 = 2; f)\n"
+    "    y";
+
+  EXPECT_PREVIOUS_USE(src, "f");
+}
+
+TEST_F(SubExprScopeTest, InitialiserCantShadowUseAlias)
+{
+  const char* src =
+    "use b = \"builtin\"\n"
+    "class T\n"
+    "  fun t(): U8 =>\n"
+    "    let y: U8 = (let b: U8 = 2; b)\n"
+    "    y";
+
+  EXPECT_PREVIOUS_USE(src, "b");
 }
 
 TEST_F(SubExprScopeTest, ClashWithAnEarlierLocalOfAFieldInitialiser)
@@ -704,7 +768,23 @@ TEST_F(SubExprScopeTest, ReceiverLocalCantBeShadowedInANamedArgument)
 
 TEST_F(SubExprScopeTest, ClashWithALocalOnALeftSideThatIsNotADeclaration)
 {
-  // The right side is the value of the field, not of `x`.
+  // Without a nested scope on the right, both declarations enter the enclosing
+  // scope and clash.
+  const char* src =
+    "class F\n"
+    "  var f: U8 = 0\n"
+    "class T\n"
+    "  fun t() ? =>\n"
+    "    [let x: F = F; x](0)?.f = let x: U8 = 2";
+
+  EXPECT_PREVIOUS_USE(src, "x");
+}
+
+TEST_F(SubExprScopeTest,
+  NestedRightSideEndsBeforeLeftSideArrayLiteralDeclaresName)
+{
+  // PASS_REFER rejects using the declaration's value as an array element, so
+  // check PASS_SCOPE directly.
   const char* src =
     "class F\n"
     "  var f: U8 = 0\n"
@@ -712,99 +792,43 @@ TEST_F(SubExprScopeTest, ClashWithALocalOnALeftSideThatIsNotADeclaration)
     "  fun t() ? =>\n"
     "    [let x: F = F; x](0)?.f = (let x: U8 = 2; x)";
 
-  EXPECT_PREVIOUS_USE(src, "x");
+  DO(test_compile(src, "scope"));
+  TEST_ERRORS_2(src, "the left side is undefined but its value is used",
+    "can't use an undefined variable in an expression");
 }
 
-SHADOW_TEST(AnIfCondition,
+INITIALISER_REUSE_TEST(AnIfCondition,
   "    let x: U8 = if (let x: Bool = c; x) then 1 else 2 end\n"
   "    x")
 
-SHADOW_TEST(AMatchOperand,
+INITIALISER_REUSE_TEST(AMatchOperand,
   "    let x: U8 = match (let x: U8 = n; x) | 1 => 1 else 2 end\n"
   "    x")
 
-SHADOW_TEST(AWhileBody,
+INITIALISER_REUSE_TEST(AWhileBody,
   "    let x: U8 = while c do let x: U8 = 1; x else 2 end\n"
   "    x")
 
-SHADOW_TEST(AForVariable,
-  "    let x: None = for x in D.pairs() do None end\n"
-  "    0")
+INITIALISER_REUSE_TEST(AForVariable,
+  "    let x: U8 = for x in D.pairs() do x._1 else 0 end\n"
+  "    x")
 
-TEST_F(SubExprScopeTest, ValueCantShadowTheDeclaredLocalInAWithVariable)
-{
-  // A with variable is declared once for the body and once for the code that
-  // disposes of it, and each declaration is an error.
-  const char* src = IN_METHOD(
-    "    let x: None = with x = D do None end\n"
-    "    0");
+INITIALISER_REUSE_TEST(AWithVariable,
+  "    let x: U8 = with x = D do x.next()._1 end\n"
+  "    x")
 
-  TEST_ERRORS_2(src, "can't reuse name 'x'", "can't reuse name 'x'");
-}
-
-SHADOW_TEST(ANestedValue,
+INITIALISER_REUSE_TEST(ANestedValue,
   "    let x: U8 = (let y: U8 = (let x: U8 = 1; x); y)\n"
   "    x")
 
-SHADOW_TEST(AChainedAssignment,
+INITIALISER_REUSE_TEST(AChainedAssignment,
   "    var y: U8 = 0\n"
   "    let x: U8 = y = (let x: U8 = 1; x)\n"
   "    x")
 
-SHADOW_TEST(ANestedTupleOnTheLeft,
+INITIALISER_REUSE_TEST(ANestedTupleOnTheLeft,
   "    (let y: U8, (let z: U8, let x: U8)) = (1, (let x: U8 = 2; (x, x)))\n"
   "    x + y + z")
-
-TEST_F(SubExprScopeTest, ValueShadowErrorIsAtTheDeclarationInTheValue)
-{
-  const char* src = IN_METHOD(
-    "    let x: U8 = (let x: U8 = 1; x)\n"
-    "    x");
-
-  const char* errs[] = {"can't reuse name 'x'", NULL};
-  DO(test_expected_errors(src, "verify", errs));
-
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE(nullptr, e);
-  ASSERT_NE(nullptr, e->frame);
-  // The error is at the name in the value, and the info line at the `let` of
-  // the declaration.
-  ASSERT_EQ(22u, e->pos);
-  ASSERT_EQ(5u, e->frame->pos);
-  ASSERT_EQ(e->line, e->frame->line);
-}
-
-TEST_F(SubExprScopeTest, ValueShadowErrorIsAtTheCaptureInTheValue)
-{
-  const char* src = IN_METHOD(
-    "    let x: U8 =\n"
-    "      match n\n"
-    "      | let x: U8 => x\n"
-    "      end\n"
-    "    x");
-
-  const char* errs[] = {"can't reuse name 'x'", NULL};
-  DO(test_expected_errors(src, "verify", errs));
-
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE(nullptr, e);
-  ASSERT_NE(nullptr, e->frame);
-  // The capture is two lines after the declaration.
-  ASSERT_EQ(e->frame->line + 2, e->line);
-}
-
-TEST_F(SubExprScopeTest, ClashOutsideAValueNamesThePreviousUse)
-{
-  const char* src = IN_METHOD(
-    "    let x: U8 = 1\n"
-    "    let y: U8 = (let x: U8 = 2; x)\n"
-    "    x + y");
-
-  const char* errs[] = {"can't reuse name 'x'", NULL};
-  const char* frame1[] = {"previous use of 'x'", NULL};
-  const char** frames[] = {frame1, NULL};
-  DO(test_expected_error_frames(src, "verify", errs, frames));
-}
 
 // A lambda or an object literal in the value follows the rules that it follows
 // after an earlier declaration of the name.
@@ -834,24 +858,28 @@ LITERAL_NAME_TEST(ObjectFieldInitialiserLocal,
 LITERAL_NAME_TEST(ObjectMethodLocal,
   "object fun m(): U8 => let x: U8 = 2; x end")
 
-TEST_F(SubExprScopeTest, ValueCantDeclareANameThatDiffersOnlyByCase)
+TEST_F(SubExprScopeTest, InitialiserCanDeclareANameThatDiffersOnlyByCase)
 {
   const char* src = IN_METHOD(
     "    let xY: U8 = (let xy: U8 = 1; xy)\n"
     "    xY");
 
-  const char* errs[] = {"can't reuse name 'xy'", NULL};
-  const char* frame1[] = {
-    "'xY' is declared here and differs only by case, and the new name is in "
-    "the value of this declaration", NULL};
-  const char** frames[] = {frame1, NULL};
-  DO(test_expected_error_frames(src, "verify", errs, frames));
+  TEST_COMPILE(src);
 }
 
 TEST_F(SubExprScopeTest, ValueCantUseTheDeclaredLocal)
 {
   const char* src = IN_METHOD(
     "    let x: U8 = x + 1\n"
+    "    x");
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, NestedInitialiserCantUseTheDeclaredLocal)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = (let y: U8 = 1; x + y)\n"
     "    x");
 
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
@@ -1631,15 +1659,15 @@ TEST_F(SubExprScopeTest, UnparenthesizedConditionCantShadowOuterLocal)
   TEST_ERRORS_1(src, "can't reuse name 'x'");
 }
 
-SHADOW_TEST(AnUnparenthesizedIfCondition,
+INITIALISER_REUSE_TEST(AnUnparenthesizedIfCondition,
   "    let x: U8 = if let x: Bool = c; x then 1 else 2 end\n"
   "    x")
 
-SHADOW_TEST(AnUnparenthesizedWhileCondition,
+INITIALISER_REUSE_TEST(AnUnparenthesizedWhileCondition,
   "    let x: U8 = while let x: Bool = c; x do 1 else 2 end\n"
   "    x")
 
-SHADOW_TEST(AnUnparenthesizedMatchGuard,
+INITIALISER_REUSE_TEST(AnUnparenthesizedMatchGuard,
   "    let x: U8 =\n"
   "      match n\n"
   "      | let v: U8 if let x: U8 = 1; v == x => x\n"
@@ -2037,6 +2065,31 @@ TEST_F(SubExprScopeTest,
     "      | let v: U8 if let a = [as U8: 1]; a is a => a\n"
     "      else [as U8: 0] end\n"
     "    (r1, r2, r3)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(SubExprScopeTest, InitialiserNestedScopeReuseCompilesToIR)
+{
+  const char* src =
+    PRELUDE
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: U8 = (let a: Bool = true; if a then 1 else 2 end)\n"
+    "    let b: U8 = if let b: Bool = true; b then 3 else 4 end\n"
+    "    let c: U8 = while let c: Bool = false; c do 5 else 6 end\n"
+    "    let d: U8 =\n"
+    "      match a\n"
+    "      | let d: U8 => d\n"
+    "      end\n"
+    "    let e: U8 =\n"
+    "      match b\n"
+    "      | let v: U8 if let e: U8 = 3; v == e => e\n"
+    "      else 0 end\n"
+    "    let f: U8 = for f in D.pairs() do f._1 else 7 end\n"
+    "    let g: U8 = with g = D do g.next()._1 end\n"
+    "    (let h: U8, let i: U8) = (let h: U8 = 8; (h, h))\n"
+    "    (a, b, c, d, e, f, g, h, i)";
 
   DO(test_compile(src, "ir"));
 }
