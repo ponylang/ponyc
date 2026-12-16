@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 class NixenvTest: public testing::Test
@@ -91,9 +92,8 @@ protected:
 
   void create_nix_support()
   {
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/nix-support", tmpdir);
-    ASSERT_EQ(mkdir(path, 0755), 0);
+    std::string path = std::string(tmpdir) + "/nix-support";
+    ASSERT_EQ(mkdir(path.c_str(), 0755), 0);
   }
 
   void write_nix_support_bytes(const std::string& content)
@@ -109,9 +109,8 @@ protected:
 
   void create_dynamic_linker(const char* content)
   {
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/nix-support/dynamic-linker", tmpdir);
-    FILE* f = fopen(path, "w");
+    std::string path = std::string(tmpdir) + "/nix-support/dynamic-linker";
+    FILE* f = fopen(path.c_str(), "w");
     ASSERT_NE(f, (FILE*)NULL);
     fprintf(f, "%s\n", content);
     fclose(f);
@@ -119,9 +118,8 @@ protected:
 
   void write_nix_support_file(const char* filename, const char* content)
   {
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/nix-support/%s", tmpdir, filename);
-    FILE* f = fopen(path, "w");
+    std::string path = std::string(tmpdir) + "/nix-support/" + filename;
+    FILE* f = fopen(path.c_str(), "w");
     ASSERT_NE(f, (FILE*)NULL);
     fprintf(f, "%s\n", content);
     fclose(f);
@@ -131,11 +129,12 @@ protected:
   // succeeds.  Returns the prefix path (inside tmpdir).
   void create_fake_libc_prefix(char* prefix_out, size_t prefix_size)
   {
-    snprintf(prefix_out, prefix_size, "%s/fake-glibc", tmpdir);
-    mkdir(prefix_out, 0755);
-    char libdir[PATH_MAX];
-    snprintf(libdir, sizeof(libdir), "%s/lib", prefix_out);
-    mkdir(libdir, 0755);
+    int n = snprintf(prefix_out, prefix_size, "%s/fake-glibc", tmpdir);
+    ASSERT_GE(n, 0);
+    ASSERT_LT((size_t)n, prefix_size);
+    ASSERT_EQ(mkdir(prefix_out, 0755), 0);
+    std::string libdir = std::string(prefix_out) + "/lib";
+    ASSERT_EQ(mkdir(libdir.c_str(), 0755), 0);
   }
 };
 
@@ -198,9 +197,8 @@ TEST_F(NixenvTest, DynamicLinkerEmptyFile)
 {
   create_nix_support();
   // Write an empty file.
-  char path[PATH_MAX];
-  snprintf(path, sizeof(path), "%s/nix-support/dynamic-linker", tmpdir);
-  FILE* f = fopen(path, "w");
+  std::string path = std::string(tmpdir) + "/nix-support/dynamic-linker";
+  FILE* f = fopen(path.c_str(), "w");
   ASSERT_NE(f, (FILE*)NULL);
   fclose(f);
 
@@ -363,9 +361,8 @@ TEST_F(NixenvTest, OrigLibcAddsLibDir)
   ASSERT_TRUE(nixenv_probe(&nix, strtab));
   ASSERT_EQ(nix.lib_dir_count, (size_t)1);
 
-  char expected[PATH_MAX];
-  snprintf(expected, sizeof(expected), "%s/lib", prefix);
-  ASSERT_STREQ(nix.lib_dirs[0], expected);
+  std::string expected = std::string(prefix) + "/lib";
+  ASSERT_STREQ(nix.lib_dirs[0], expected.c_str());
 }
 
 TEST_F(NixenvTest, CcLdflagsAddsLibDirs)
@@ -405,9 +402,8 @@ TEST_F(NixenvTest, AllLibDirSourcesCombined)
   ASSERT_STREQ(nix.lib_dirs[0], "/nix/store/zlib/lib");
   ASSERT_STREQ(nix.lib_dirs[1], "/nix/store/openssl/lib");
 
-  char expected_libc[PATH_MAX];
-  snprintf(expected_libc, sizeof(expected_libc), "%s/lib", prefix);
-  ASSERT_STREQ(nix.lib_dirs[2], expected_libc);
+  std::string expected_libc = std::string(prefix) + "/lib";
+  ASSERT_STREQ(nix.lib_dirs[2], expected_libc.c_str());
 
   ASSERT_STREQ(nix.lib_dirs[3], "/nix/store/gcc/lib");
 }
