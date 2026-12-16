@@ -1,0 +1,15 @@
+direct:7:true
+valpat:matched
+valpat:else
+nested:3:false:ok
+union:5:true
+union:nosup:9
+cast:6:false
+cast:error
+nosupref:else
+nosupref:f32:2.5
+structref:else
+structref:f32:3.5
+as_aliased_iso:ok
+as_aliased_tp:ok
+as_iso_tuple:6

@@ -56,6 +56,10 @@ matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
  *    element rejects, and no element denies (so is_extractable() returns
  *    MATCHTYPE_ACCEPT when operand is a union of that top type and an
  *    accepting tuple member).
+ * 3. Matching a tuple against a nominal pattern returns MATCHTYPE_REJECT (so
+ *    is_extractable() returns MATCHTYPE_ACCEPT when operand is a union of a
+ *    tuple with incompatible element capabilities and an accepting nominal
+ *    member).
  * Other results have the same meaning as for is_matchtype(). Reports no errors.
  */
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt);

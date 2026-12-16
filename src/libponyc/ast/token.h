@@ -204,8 +204,8 @@ typedef enum token_id
   TK_LAMBDATYPE,
   TK_BARELAMBDATYPE,
   TK_DONTCARETYPE,
-  TK_BOOL_TRUE,
-  TK_BOOL_FALSE,
+  TK_BOOL_TRUE,  // Singleton Bool true type; ast_data holds the Bool def
+  TK_BOOL_FALSE, // Singleton Bool false type; ast_data holds the Bool def
   TK_INFERTYPE,
   TK_ERRORTYPE,
 

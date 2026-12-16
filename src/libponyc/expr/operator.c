@@ -1283,8 +1283,187 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static bool add_as_type(pass_opt_t* opt, ast_t* ast, ast_t* expr,
-  ast_t* type, ast_t* pattern, ast_t* body)
+typedef enum
+{
+  AS_LEAF_RESOLVE_ALIASED,
+  AS_LEAF_STRIP_EPHEMERAL
+} as_leaf_rewrite_t;
+
+// For AS_LEAF_RESOLVE_ALIASED, resolve TK_ALIASED on concrete nominals and
+// self-aliasing type parameters so `consume !` cannot strip `!` to iso or trn.
+// For AS_LEAF_STRIP_EPHEMERAL, strip TK_EPHEMERAL while preserving `!`.
+// Returns `type` unchanged if no leaf changes.
+static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
+{
+  bool strip_eph = (mode == AS_LEAF_STRIP_EPHEMERAL);
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      if(strip_eph)
+      {
+        if(type_eph(type) != TK_EPHEMERAL)
+          return type;
+
+        ast_t* r_type = ast_dup(type);
+        type_set_eph(r_type, TK_NONE);
+        return r_type;
+      }
+
+      if(type_eph(type) != TK_ALIASED)
+        return type;
+
+      ast_t* r_type = ast_dup(type);
+      token_id cap = type_cap(r_type);
+      token_id eph = TK_ALIASED;
+      cap_aliasing(&cap, &eph);
+      type_convert(r_type, CAPENTRY_ALIAS, cap, cap, TK_NONE, TK_ALIASED,
+        type);
+      type_set_eph(r_type, eph);
+      return r_type;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(strip_eph)
+      {
+        if(type_eph(type) != TK_EPHEMERAL)
+          return type;
+
+        ast_t* r_type = ast_dup(type);
+        type_set_eph(r_type, TK_NONE);
+        return r_type;
+      }
+
+      if(type_eph(type) != TK_ALIASED)
+        return type;
+
+      switch(type_cap(type))
+      {
+        case TK_ISO:
+        case TK_TRN:
+        case TK_CAP_SEND:
+        case TK_CAP_ANY:
+        case TK_NONE:
+          return type;
+
+        default:
+        {
+          ast_t* r_type = ast_dup(type);
+          type_set_eph(r_type, TK_NONE);
+          return r_type;
+        }
+      }
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* r_type = NULL;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* rewritten = rewrite_as_type_leaves(child, mode);
+
+        if((r_type == NULL) && (rewritten != child))
+        {
+          r_type = ast_from(type, ast_id(type));
+
+          for(ast_t* prev = ast_child(type); prev != child;
+            prev = ast_sibling(prev))
+            ast_append(r_type, ast_dup(prev));
+        }
+
+        if(r_type != NULL)
+          ast_append(r_type, (rewritten == child) ? ast_dup(child) : rewritten);
+      }
+
+      return (r_type != NULL) ? r_type : type;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      ast_t* rewritten = rewrite_as_type_leaves(right, mode);
+
+      if(rewritten == right)
+        return type;
+
+      BUILD(r_type, type,
+        NODE(TK_ARROW,
+          TREE(ast_dup(left))
+          TREE(rewritten)));
+      return r_type;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return type;
+
+      ast_t* rewritten = rewrite_as_type_leaves(unfolded, mode);
+
+      if(rewritten == unfolded)
+      {
+        ast_free_unattached(unfolded);
+        return type;
+      }
+
+      ast_free_unattached(unfolded);
+      return rewritten;
+    }
+
+    default:
+      return type;
+  }
+}
+
+static bool type_has_aliased(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      return type_eph(type) == TK_ALIASED;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_aliased(child))
+          return true;
+      }
+      return false;
+
+    case TK_ARROW:
+      return type_has_aliased(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = type_has_aliased(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static void add_as_type(pass_opt_t* opt, ast_t* type, ast_t* pattern,
+  ast_t* body)
 {
   pony_assert(type != NULL);
 
@@ -1300,10 +1479,7 @@ static bool add_as_type(pass_opt_t* opt, ast_t* ast, ast_t* expr,
       ast_t* body_child = ast_child(tuple_body);
 
       for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
-      {
-        if(!add_as_type(opt, ast, expr, p, pattern_child, body_child))
-          return false;
-      }
+        add_as_type(opt, p, pattern_child, body_child);
 
       switch(ast_childcount(body_child))
       {
@@ -1311,7 +1487,7 @@ static bool add_as_type(pass_opt_t* opt, ast_t* ast, ast_t* expr,
           // Every element is "don't care": add nothing to the body, so
           // expr_as reports that the cast keeps no value.
           ast_free(tuple_body);
-          return true;
+          return;
 
         case 1:
         {
@@ -1338,60 +1514,59 @@ static bool add_as_type(pass_opt_t* opt, ast_t* ast, ast_t* expr,
       break;
     }
 
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if((unfolded != NULL) && ((ast_id(unfolded) == TK_TUPLETYPE) ||
+        (ast_id(unfolded) == TK_TYPEALIASREF)))
+      {
+        add_as_type(opt, unfolded, pattern, body);
+        ast_free_unattached(unfolded);
+        break;
+      }
+
+      if(unfolded != NULL)
+        ast_free_unattached(unfolded);
+    }
+    /* fall through */
+
     default:
     {
       const char* name = module_hygienic_id(&opt->check, opt);
+      ast_t* norm_type = rewrite_as_type_leaves(type, AS_LEAF_RESOLVE_ALIASED);
+      bool keep_aliased = type_has_aliased(norm_type);
+      ast_t* a_type = keep_aliased ?
+        rewrite_as_type_leaves(norm_type, AS_LEAF_STRIP_EPHEMERAL) :
+        alias(norm_type, opt);
 
-      ast_t* expr_type = ast_type(expr);
-      errorframe_t info = NULL;
-      matchtype_t is_match = is_matchtype(expr_type, type, &info, opt);
-      if(is_match == MATCHTYPE_DENY_CAP)
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, ast,
-          "this capture violates capabilities");
-        ast_error_frame(&frame, type,
-          "match type: %s", ast_print_type(type, opt->strtab));
-        ast_error_frame(&frame, expr,
-          "pattern type: %s", ast_print_type(expr_type, opt->strtab));
-        errorframe_append(&frame, &info);
-        errorframe_report(&frame, opt->check.errors);
-
-        return false;
-      } else if(is_match == MATCHTYPE_DENY_NODESC){
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, ast,
-          "matching variable of type %s with %s is not possible, "
-          "since a struct lacks a type descriptor",
-          ast_print_type(expr_type, opt->strtab), ast_print_type(type, opt->strtab));
-        ast_error_frame(&frame, type,
-          "match type: %s", ast_print_type(type, opt->strtab));
-        ast_error_frame(&frame, expr,
-          "a struct cannot be part of a union type. "
-          "pattern type: %s", ast_print_type(expr_type, opt->strtab));
-        errorframe_append(&frame, &info);
-        errorframe_report(&frame, opt->check.errors);
-
-        return false;
-      }
-
-      ast_t* a_type = alias(type, opt);
+      if((norm_type != type) && (a_type != norm_type))
+        ast_free_unattached(norm_type);
 
       BUILD(pattern_elem, pattern,
         NODE(TK_SEQ,
           NODE(TK_LET, ID(name) TREE(a_type))));
 
-      BUILD(body_elem, body,
-        NODE(TK_SEQ,
-          NODE(TK_CONSUME, NODE(TK_ALIASED) NODE(TK_REFERENCE, ID(name)))));
+      ast_t* body_elem;
+
+      if(keep_aliased)
+      {
+        BUILD(elem, body,
+          NODE(TK_SEQ,
+            NODE(TK_CONSUME, NONE NODE(TK_REFERENCE, ID(name)))));
+        body_elem = elem;
+      } else {
+        BUILD(elem, body,
+          NODE(TK_SEQ,
+            NODE(TK_CONSUME, NODE(TK_ALIASED) NODE(TK_REFERENCE, ID(name)))));
+        body_elem = elem;
+      }
 
       ast_append(pattern, pattern_elem);
       ast_append(body, body_elem);
       break;
     }
   }
-
-  return true;
 }
 
 bool expr_as(pass_opt_t* opt, ast_t** astp)
@@ -1435,8 +1610,7 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
 
   ast_t* pattern_root = ast_from(type, TK_LEX_ERROR);
   ast_t* body_root = ast_from(type, TK_LEX_ERROR);
-  if(!add_as_type(opt, ast, expr, type, pattern_root, body_root))
-    return false;
+  add_as_type(opt, type, pattern_root, body_root);
 
   ast_t* body = ast_pop(body_root);
   ast_free(body_root);
@@ -1448,6 +1622,43 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
     ast_free(pattern_root);
     return false;
   }
+
+  errorframe_t info = NULL;
+  matchtype_t is_match = is_matchtype(expr_type, type, &info, opt);
+
+  if(is_match == MATCHTYPE_DENY_CAP)
+  {
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ast, "this capture violates capabilities");
+    ast_error_frame(&frame, type,
+      "match type: %s", ast_print_type(type, opt->strtab));
+    ast_error_frame(&frame, expr,
+      "pattern type: %s", ast_print_type(expr_type, opt->strtab));
+    errorframe_append(&frame, &info);
+    errorframe_report(&frame, opt->check.errors);
+    ast_free(pattern_root);
+    ast_free(body);
+    return false;
+  } else if(is_match == MATCHTYPE_DENY_NODESC) {
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ast,
+      "matching variable of type %s with %s is not possible, "
+      "since a struct lacks a type descriptor",
+      ast_print_type(expr_type, opt->strtab),
+      ast_print_type(type, opt->strtab));
+    ast_error_frame(&frame, type,
+      "match type: %s", ast_print_type(type, opt->strtab));
+    ast_error_frame(&frame, expr,
+      "a struct cannot be part of a union type. "
+      "pattern type: %s", ast_print_type(expr_type, opt->strtab));
+    errorframe_append(&frame, &info);
+    errorframe_report(&frame, opt->check.errors);
+    ast_free(pattern_root);
+    ast_free(body);
+    return false;
+  }
+
+  errorframe_discard(&info);
 
   // Don't need top sequence in pattern
   pony_assert(ast_id(ast_child(pattern_root)) == TK_SEQ);

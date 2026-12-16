@@ -3177,12 +3177,16 @@ TEST_F(BadPonyTest, MatchGenericCaptureFromAliasedUnion)
   // expanding type aliases during name resolution. The discriminee's
   // type is now seen as a TK_TYPEALIASREF rather than its expanded form,
   // and the soundness check must unfold the alias to find the ephemeral
-  // member that makes the generic capture sound. This mirrors the failing
-  // pattern in pony_test's Generator.value_iter.
+  // member that makes the generic capture sound. Use a non-empty trait
+  // constraint so the tuple member (T^, U32) cannot match T (with Any #any,
+  // instantiating T with Any iso would let (T^, U32) violate capabilities).
   const char* src =
+    "trait NonEmpty\n"
+    "  fun f()\n"
+
     "type AliasedResult[T2] is (T2^ | (T2^, U32))\n"
 
-    "class Container[T: Any #any]\n"
+    "class Container[T: NonEmpty #any]\n"
     "  fun pick(): AliasedResult[T] ? => error\n"
 
     "  fun take() ? =>\n"
