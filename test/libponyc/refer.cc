@@ -6795,7 +6795,6 @@ TEST_F(ReferTest, RepeatReachableCondContinueReachesElseConsume)
   TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
-
 TEST_F(ReferTest, InfixBinopDefinesLeftBeforeRight)
 {
   const char* src =
@@ -6838,5 +6837,1342 @@ TEST_F(ReferTest, ExplicitOperatorCallRejectsReceiverAssignReadInArg)
     "    (x = 1; U64(2)).add(x)";
 
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfThenRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if c then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if c then\n"
+    "      None\n"
+    "    else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeInElseIfMissingFirstBranchRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if a then\n"
+    "      None\n"
+    "    elseif b then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeInNestedIfPartialRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if a then\n"
+    "      if b then\n"
+    "        k = K\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIftypeBranchRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C[A]\n"
+    "  fun f() =>\n"
+    "    var k: K iso\n"
+    "    iftype A <: U8 then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeOnlyInMatchCaseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(n: U8) =>\n"
+    "    var k: K iso\n"
+    "    match n\n"
+    "    | 0 =>\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeInMatchNoElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(n: U8) =>\n"
+    "    var k: K iso\n"
+    "    match n\n"
+    "    | 0 =>\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    | 1 =>\n"
+    "      k = K\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeAfterPartialInTryBodyRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(a: Bool) =>\n"
+    "    var k: K iso\n"
+    "    try\n"
+    "      _maybe(a)?\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeBetweenPartialsInTryBodyRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var k: K iso\n"
+    "    try\n"
+    "      _maybe(a)?\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "      _maybe(b)?\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeOnlyInTryElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(a: Bool) =>\n"
+    "    var k: K iso\n"
+    "    try\n"
+    "      _maybe(a)?\n"
+    "    else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeConditionallyInTryThenRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(a: Bool, c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    try\n"
+    "      _maybe(a)?\n"
+    "    then\n"
+    "      if c then\n"
+    "        k = K\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitIfCondVarAssignConsumeOnlyInThenRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    if var k: K iso; c then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitWhileCondVarAssignConsumeOnlyInElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var k: K iso; c do\n"
+    "      None\n"
+    "    else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitWhileCondVarAssignConsumeOnlyInCondIfRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var k: K iso; if c then k = K; Sink(consume k); false else false end do\n"
+    "      None\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeOnlyInRepeatElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    repeat\n"
+    "      if c then break end\n"
+    "    until true else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeInFieldInitBranchRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  let a: U8 = (var k: K iso; if true then k = K; Sink(consume k) end; 1)\n"
+    "  new create() => None";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeInObjectLiteralFieldInitBranchRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    let o = object\n"
+    "      let a: U8 = (var k: K iso; if c then k = K; Sink(consume k) end; 1)\n"
+    "    end\n"
+    "    o.a";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, OuterUninitVarAssignConsumeInObjectLiteralFieldInitBranchRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let o = object\n"
+    "      let a: U8 = (if c then k = K; Sink(consume k) end; 1)\n"
+    "    end\n"
+    "    o.a";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, ConstructorFieldUndefinedConsumedCapturedInLambdaRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var f: K iso\n"
+    "  new create(a: Bool, b: Bool) =>\n"
+    "    try\n"
+    "      if a then error end\n"
+    "      if b then\n"
+    "        f = K\n"
+    "        f = (Sink(consume f); error)\n"
+    "      end\n"
+    "    else\n"
+    "      let fn = {(): K tag => f }\n"
+    "      None\n"
+    "    end\n"
+    "    f = K";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, ConstructorFieldUndefinedConsumedShadowedCapturedInLambdaRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(b: Bool) ? => if b then error end\n"
+    "class C\n"
+    "  var f: K iso\n"
+    "  new create(a: Bool, b: Bool) =>\n"
+    "    try\n"
+    "      if a then error end\n"
+    "      if b then\n"
+    "        f = K\n"
+    "        f = (Sink(consume f); Q(b)?; K)\n"
+    "      end\n"
+    "    else\n"
+    "      let fn = {(): K tag => if a then let f: U8 = 0; f end; f }\n"
+    "      None\n"
+    "    end\n"
+    "    f = K";
+
+  const char* errs[] = {
+    "can't capture field \"f\" before it's initialized",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, RepeatContinueAfterPartialAssignConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "  fun box ok(): Bool => true\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var x: K iso\n"
+    "    repeat\n"
+    "      if c1 then\n"
+    "        if c2 then\n"
+    "          x = K\n"
+    "          Sink(consume x)\n"
+    "        end\n"
+    "        continue\n"
+    "      end\n"
+    "      x = K\n"
+    "    until x.ok()\n"
+    "    else\n"
+    "      x = K\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, RepeatContinueThroughThenPartialAssignConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "  fun box ok(): Bool => true\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var x: K iso\n"
+    "    repeat\n"
+    "      try\n"
+    "        if c1 then\n"
+    "          x = K\n"
+    "          continue\n"
+    "        end\n"
+    "      then\n"
+    "        if c2 then\n"
+    "          x = K\n"
+    "          Sink(consume x)\n"
+    "        end\n"
+    "      end\n"
+    "      x = K\n"
+    "    until x.ok()\n"
+    "    else\n"
+    "      x = K\n"
+    "    end";
+
+  const char* errs[] = {
+    "a then clause that this continue passes through consumes 'x'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileBodyPartialAssignConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(cond: Bool, c: Bool) =>\n"
+    "    var x: K iso\n"
+    "    while cond do\n"
+    "      if c then\n"
+    "        x = K\n"
+    "        Sink(consume x)\n"
+    "      end\n"
+    "    end\n"
+    "    x = K";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileBodyPartialAssignConsumeThenPartialAssignRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(cond: Bool, a: Bool, b: Bool) =>\n"
+    "    var x: K iso\n"
+    "    while cond do\n"
+    "      if a then\n"
+    "        x = K\n"
+    "        Sink(consume x)\n"
+    "      end\n"
+    "      if b then\n"
+    "        x = K\n"
+    "      end\n"
+    "    end\n"
+    "    x = K";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileTryReassignRestrictedAfterPartialAssignConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(cond: Bool, c: Bool) =>\n"
+    "    var x: K iso\n"
+    "    while cond do\n"
+    "      try\n"
+    "        if c then\n"
+    "          x = K\n"
+    "          Sink(consume x)\n"
+    "        end\n"
+    "        _maybe(c)?\n"
+    "        x = K\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    end\n"
+    "    x = K";
+
+  const char* errs[] = {
+    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
+    "left side must be something that can be assigned to",
+    "identifier 'x' is consumed when the loop exits",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, TryThenPartialReassignAfterBodyConsumeDoesNotAllowSecondConsume)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      Sink(consume k)\n"
+    "      _maybe(c)?\n"
+    "    else\n"
+    "      None\n"
+    "    then\n"
+    "      if d then k = K end\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, NestedTryThenPartialReassignOnErrorPathDoesNotAllowSecondConsume)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      try\n"
+    "        Sink(consume k)\n"
+    "        error\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        if d then k = K end\n"
+    "      end\n"
+    "    else\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "consume must take 'this', a local, or a parameter",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, TryThenConsumeThenPartialReassignDoesNotAllowSecondConsume)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      _maybe(c)?\n"
+    "    else\n"
+    "      None\n"
+    "    then\n"
+    "      Sink(consume k)\n"
+    "      if d then k = K end\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    "consume must take 'this', a local, or a parameter",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, ConsumeThisInOneIfBranchStillRejectedOnLaterUse)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply(c: C iso) => None\n"
+    "class iso C\n"
+    "  fun iso f(b: Bool) =>\n"
+    "    if b then\n"
+    "      Sink(consume this)\n"
+    "    end\n"
+    "    this";
+
+  const char* errs[] = {
+    "can't use a consumed 'this' in an expression",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignedInBothBranchesOneConsumedValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if c then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeInOneBranchReassignedAfterIfValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if c then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    k = K";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, InitIfCondVarConsumedInOneBranchValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    if var k: K iso = K; c then\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, OuterDefinedVarConsumedInOneBranchValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    if c then\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeBeforePartialInTryValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(a: Bool) =>\n"
+    "    var k: K iso\n"
+    "    try\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "      _maybe(a)?\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeUnconditionallyInTryThenValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(a: Bool) =>\n"
+    "    var k: K iso\n"
+    "    try\n"
+    "      _maybe(a)?\n"
+    "    then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, TryAssignedBeforeFallthroughWithJumpAndPartialConsumeInThenValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var x: K iso\n"
+    "    try\n"
+    "      if c1 then return end\n"
+    "      x = K\n"
+    "      _maybe(c2)?\n"
+    "    else\n"
+    "      None\n"
+    "    then\n"
+    "      if c2 then\n"
+    "        x = K\n"
+    "        Sink(consume x)\n"
+    "      end\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeInWithBodyValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class D\n"
+    "  new ref create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    var k: K iso\n"
+    "    with d = D do\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeAndReturnInWithBodyValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class D\n"
+    "  new ref create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    with d = D do\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "      if c then return else return end\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileCondVarAssignConsumeBeforeValueBreakValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while var k: K iso; if c then k = K; Sink(consume k); break U8(1) else true end do\n"
+    "      return U8(2)\n"
+    "    else\n"
+    "      return U8(3)\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitIfCondVarAssignedBothBranchesOneConsumedValid)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    if var k: K iso; c then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      k = K\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, RepeatContinueUnassignedThroughThenPartialAssignConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "  fun box ok(): Bool => true\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c1: Bool, c2: Bool) =>\n"
+    "    var x: K iso\n"
+    "    repeat\n"
+    "      try\n"
+    "        if c1 then\n"
+    "          continue\n"
+    "        end\n"
+    "      then\n"
+    "        if c2 then\n"
+    "          x = K\n"
+    "          Sink(consume x)\n"
+    "        end\n"
+    "      end\n"
+    "      x = K\n"
+    "    until x.ok()\n"
+    "    else\n"
+    "      x = K\n"
+    "    end";
+
+  const char* errs[] = {
+    "a then clause that this continue passes through consumes 'x'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarSameExprPartialConsumeInWhileTryAllowed)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(cond: Bool, c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    while cond do\n"
+    "      try\n"
+    "        k = if c then k = K; Sink(consume k); K else K end\n"
+    "        error\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, UninitVarSameExprPartialConsumeErrorPathReassignRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun _maybe(b: Bool) ? => if b then error end\n"
+    "  fun f(cond: Bool, c: Bool, d: Bool) =>\n"
+    "    var k: K iso\n"
+    "    while cond do\n"
+    "      try\n"
+    "        k = (if c then k = K; Sink(consume k) end; _maybe(d)?; K)\n"
+    "      else\n"
+    "        k = K\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  const char* errs[] = {
+    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
+    "left side must be something that can be assigned to",
+    "identifier 'k' is consumed when the loop exits",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, SubExprExhaustiveMatchPreservesLaterUndefinedConsumeOnField)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(b: Bool) ? => if b then error end\n"
+    "class C\n"
+    "  var f: K iso\n"
+    "  new create(p: (P1 | P2), a: Bool, b: Bool) =>\n"
+    "    let t: U8 = (let u: U8 = 1; match p | P1 => f = K | P2 => f = K end; u)\n"
+    "    try\n"
+    "      if a then error end\n"
+    "      if b then\n"
+    "        f = K\n"
+    "        f = (Sink(consume f); Q(b)?; K)\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  DO(test_compile(src, "completeness"));
+  ast_t* method = lookup_member("C", "create");
+  ASSERT_NE((ast_t*)NULL, method);
+  sym_status_t status = SYM_NONE;
+  ast_get(ast_childidx(method, 6), stringtab(opt.strtab, "f"), &status);
+  ASSERT_EQ(SYM_CONSUMED, status);
+
+  const char* errs[] = {
+    "can't reassign to a consumed field in an expression if there is a partial call involved",
+    "field left undefined in constructor",
+    "constructor with undefined fields is here",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(ReferTest, ObjectFieldInitExhaustiveMatchPreservesLaterUndefinedConsumeOnField)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(b: Bool) ? => if b then error end\n"
+    "class C\n"
+    "  var f: K iso\n"
+    "  new create(p: (P1 | P2), a: Bool, b: Bool) =>\n"
+    "    let o = object\n"
+    "      let u: U8 = match p | P1 => f = K; 1 | P2 => f = K; 2 end\n"
+    "    end\n"
+    "    try\n"
+    "      if a then error end\n"
+    "      if b then\n"
+    "        f = K\n"
+    "        f = (Sink(consume f); Q(b)?; K)\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  DO(test_compile(src, "completeness"));
+  ast_t* method = lookup_member("C", "create");
+  ASSERT_NE((ast_t*)NULL, method);
+  sym_status_t status = SYM_NONE;
+  ast_get(ast_childidx(method, 6), stringtab(opt.strtab, "f"), &status);
+  ASSERT_EQ(SYM_CONSUMED, status);
+
+  const char* errs[] = {
+    "can't reassign to a consumed field in an expression if there is a partial call involved",
+    "field left undefined in constructor",
+    "constructor with undefined fields is here",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(ReferTest, ReadUndefinedConsumedLocalRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "  fun box touch() => None\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    if c then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    k.touch()\n"
+    "    k = K";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, DestructiveReadOfUndefinedConsumedLocalRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool): K iso^ =>\n"
+    "    var k: K iso = (if c then k = K; Sink(consume k) end; K)";
+
+  const char* errs[] = {
+    "the left side is consumed but its value is used",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MultiDotUndefinedConsumedReassignInWhileTryRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "class Boxed\n"
+    "  var k: K iso = K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(b: Bool) ? => if b then error end\n"
+    "class C\n"
+    "  fun f(cond: Bool, a: Bool, b: Bool) =>\n"
+    "    let bx = Boxed\n"
+    "    try\n"
+    "      bx.k = (Sink(consume bx.k); Q(a)?; K)\n"
+    "    else\n"
+    "      if b then bx.k = K end\n"
+    "    end\n"
+    "    try\n"
+    "      if a then\n"
+    "        bx.k = K\n"
+    "        bx.k = (Sink(consume bx.k); Q(a)?; K)\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    while cond do\n"
+    "      try\n"
+    "        bx.k = K\n"
+    "        Q(b)?\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    end\n"
+    "    bx.k = K";
+
+  const char* errs[] = {
+    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
+    "left side must be something that can be assigned to",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MultiDotSameExprPartialConsumeInWhileTryAllowed)
+{
+  const char* src =
+    "class iso K\n"
+    "class Boxed\n"
+    "  var k: K iso = K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(b: Bool) ? => if b then error end\n"
+    "class C\n"
+    "  fun f(cond: Bool, a: Bool, b: Bool) =>\n"
+    "    let bx = Boxed\n"
+    "    try\n"
+    "      bx.k = (Sink(consume bx.k); Q(a)?; K)\n"
+    "    else\n"
+    "      if b then bx.k = K end\n"
+    "    end\n"
+    "    while cond do\n"
+    "      try\n"
+    "        bx.k = (if a then bx.k = K; Sink(consume bx.k) end; K)\n"
+    "        Q(b)?\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    end\n"
+    "    bx.k = K";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(ReferTest, WhileMixedValueBreaksKeepUndefinedConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(a: Bool, b: Bool): U8 =>\n"
+    "    while var k: K iso; if a then k = K; Sink(consume k); break U8(1) elseif b then break U8(2) else true end do\n"
+    "      return U8(3)\n"
+    "    else\n"
+    "      return U8(4)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileValueBreakAndFallthroughKeepUndefinedConsumedRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var k: K iso\n"
+    "    let r: U8 = while if a then break U8(1) else b end do\n"
+    "      k = K\n"
+    "      U8(2)\n"
+    "    else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "      U8(3)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, WhileCondValuelessBreakElseConsumesOuterUninitVarRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var k: K iso\n"
+    "    while if a then break else k = K; b end do\n"
+    "      None\n"
+    "    else\n"
+    "      if b then\n"
+    "        k = K\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, OuterUninitVarAssignConsumeOnlyInWhileElseRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso\n"
+    "    while c do\n"
+    "      None\n"
+    "    else\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfdefBranchRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    var k: K iso\n"
+    "    ifdef debug then\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
 }
 

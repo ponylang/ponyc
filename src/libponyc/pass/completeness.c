@@ -47,9 +47,9 @@ static bool completeness_match(pass_opt_t* opt, ast_t* ast)
 // named type or an actor literal (scope_is_subexpr_scope). The refer pass
 // counts a match with no else as a branch that sets nothing. If the match is
 // exhaustive, a name from outside that every case sets, such as a field,
-// stays undefined in the enclosing scope. Mark it defined there. Change no
-// other status: the enclosing scope already holds the statuses of the code
-// after the scope.
+// stays undefined in the enclosing scope. Clear its undefinedness there while
+// preserving any consume level, and change no other status: the enclosing
+// scope already holds the statuses of the code after the scope.
 static void completeness_ended_scope(pass_opt_t* opt, ast_t* ast)
 {
   if(!scope_is_subexpr_scope(opt, ast) &&

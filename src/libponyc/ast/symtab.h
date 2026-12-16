@@ -10,6 +10,9 @@ typedef struct ast_t ast_t;
 typedef struct errors_t errors_t;
 typedef struct strtable_t strtable_t;
 
+// Values mirrored by `primitive SymStati` in
+// tools/lib/ponylang/pony_compiler/pony_compiler/_symtab.pony; keep values
+// in sync or FFI reads in tools will misreport symbol status.
 typedef enum
 {
   SYM_NONE,
@@ -19,7 +22,9 @@ typedef enum
   SYM_CONSUMED,
   SYM_CONSUMED_SAME_EXPR,
   SYM_FFIDECL,
-  SYM_ERROR
+  SYM_ERROR,
+  SYM_UNDEFINED_CONSUMED,
+  SYM_UNDEFINED_CONSUMED_SAME_EXPR
 } sym_status_t;
 
 // Layout mirrored by `struct _Symbol` in
@@ -36,7 +41,26 @@ typedef struct symbol_t
 
 DECLARE_HASHMAP(symtab, symtab_t, symbol_t);
 
+// Ordered from least to most restrictive; callers compare levels with >.
+typedef enum
+{
+  SYM_CONSUME_NONE = 0,
+  SYM_CONSUME_SAME_EXPR = 1,
+  SYM_CONSUME_FULL = 2
+} sym_consume_level_t;
+
 bool is_type_name(const char* name);
+
+bool sym_status_is_undefined(sym_status_t status);
+
+bool sym_status_is_consumed(sym_status_t status);
+
+bool sym_status_is_consumed_full(sym_status_t status);
+
+sym_consume_level_t sym_status_consume_level(sym_status_t status);
+
+sym_status_t sym_status_make(bool undefined,
+  sym_consume_level_t consume_level);
 
 symtab_t* symtab_new();
 
@@ -84,12 +108,22 @@ void symtab_set_status_def(symtab_t* symtab, const char* name, ast_t* def,
 
 void symtab_inherit_status(symtab_t* dst, symtab_t* src);
 
+/** Merge one branch's status for `name` into `dst` during branch accumulation.
+ * Preserves any existing `nocase_def` entry on `dst`.
+ */
+void symtab_merge_branch_status(symtab_t* dst, const char* name,
+  sym_status_t status);
+
 void symtab_inherit_branch(symtab_t* dst, symtab_t* src);
 
-/** Consolidate a SYM_UNDEFINED symbol after merging `count` non-jumping
- * branches (`sym->branch_count <= count`). For locals declared in this scope
- * (`sym->def != NULL`), ignores `outer_status` and requires `count > 0` so
- * all-jumping branches do not mark an unassigned local defined.
+/** Consolidate an undefined symbol (`sym_status_is_undefined(sym->status)`)
+ * after merging `count` non-jumping branches (`sym->branch_count <= count`).
+ * For locals declared in this scope (`sym->def != NULL`), ignores
+ * `outer_status` and requires `count > 0` so all-jumping branches do not mark
+ * an unassigned local defined. For consumed outer-scope entries
+ * (`sym->def == NULL` with `sym_status_is_consumed(sym->status)`), `SYM_NONE`
+ * in `outer_status` represents an implicitly defined name (such as `this` or a
+ * multi-dot field path).
  */
 void symtab_consolidate_branch(symbol_t* sym, size_t count,
   sym_status_t outer_status);

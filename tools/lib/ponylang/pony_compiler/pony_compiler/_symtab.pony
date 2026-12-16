@@ -80,13 +80,17 @@ struct SymStatus
       "CONSUMED_SAME_EXPR"
     | SymStati.ffidecl() => "FFIDECL"
     | SymStati.err() => "ERROR"
+    | SymStati.undefined_consumed() => "UNDEFINED_CONSUMED"
+    | SymStati.undefined_consumed_same_expr() => "UNDEFINED_CONSUMED_SAME_EXPR"
     else
       "IMPOSSIBLE"
     end
 
+// Values mirror `sym_status_t` in `src/libponyc/ast/symtab.h`; keep values in
+// sync or FFI reads will misreport symbol status.
 primitive SymStati
   """
-  Maps C-level sym_status_t enum values to Pony.
+  Symbol status constants for `SymStatus`.
   """
   fun none(): I32 => 0
   fun nocase(): I32 => 1
@@ -96,6 +100,8 @@ primitive SymStati
   fun consumed_same_expr(): I32 => 5
   fun ffidecl(): I32 => 6
   fun err(): I32 => 7
+  fun undefined_consumed(): I32 => 8
+  fun undefined_consumed_same_expr(): I32 => 9
 
 class ref SymbolTable
   """

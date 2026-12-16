@@ -358,11 +358,20 @@ void refer_propagate_defined_from_scope(pass_opt_t* opt, ast_t* ast)
     {
       sym_status_t outer = outer_this_field_status(opt, parent, sym->name);
 
-      if(outer == SYM_UNDEFINED)
+      if(sym_status_is_undefined(outer))
       {
+        sym_status_t target_outer = outer;
+
+        if(parent_in_init)
+        {
+          target_outer = SYM_NONE;
+          ast_get(parent, sym->name, &target_outer);
+        }
+
         const char* dst_name = parent_in_init ?
           sym->name : this_field_name(opt->strtab, sym->name);
-        ast_setstatus(parent, dst_name, SYM_DEFINED);
+        ast_setstatus(parent, dst_name,
+          sym_status_make(false, sym_status_consume_level(target_outer)));
       }
       continue;
     }
@@ -370,8 +379,9 @@ void refer_propagate_defined_from_scope(pass_opt_t* opt, ast_t* ast)
     sym_status_t outer;
     ast_get(parent, sym->name, &outer);
 
-    if(outer == SYM_UNDEFINED)
-      ast_setstatus(parent, sym->name, SYM_DEFINED);
+    if(sym_status_is_undefined(outer))
+      ast_setstatus(parent, sym->name,
+        sym_status_make(false, sym_status_consume_level(outer)));
   }
 }
 
@@ -536,8 +546,7 @@ static bool all_consumes_in_scope(pass_opt_t* opt, ast_t* outer, ast_t* inner,
       {
         // If it's consumed, and has a null def, it's from outside of this
         // scope. We need to know if it's outside the loop scope.
-        if(((sym->status == SYM_CONSUMED) ||
-          (sym->status == SYM_CONSUMED_SAME_EXPR)) && (sym->def == NULL))
+        if(sym_status_is_consumed(sym->status) && (sym->def == NULL))
         {
           const char* display_name = sym->name;
           ast_t* def = NULL;
@@ -1003,6 +1012,8 @@ static bool valid_reference(pass_opt_t* opt, ast_t* ast, sym_status_t status)
 
     case SYM_CONSUMED:
     case SYM_CONSUMED_SAME_EXPR:
+    case SYM_UNDEFINED_CONSUMED:
+    case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
       if(is_assigned_to(opt, ast, true))
         return true;
 
@@ -1101,7 +1112,7 @@ static bool refer_this(pass_opt_t* opt, ast_t* ast)
   sym_status_t status;
   ast_get(ast, stringtab(opt->strtab, "this"), &status);
 
-  if((status == SYM_CONSUMED) || (status == SYM_CONSUMED_SAME_EXPR))
+  if(sym_status_is_consumed(status))
   {
     ast_error(opt->check.errors, ast,
       "can't use a consumed 'this' in an expression");
@@ -1694,6 +1705,8 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast, bool need_value)
 
     case SYM_CONSUMED:
     case SYM_CONSUMED_SAME_EXPR:
+    case SYM_UNDEFINED_CONSUMED:
+    case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
     {
       lvalue_t ok = LVALUE;
 
@@ -1705,15 +1718,15 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast, bool need_value)
 
       if(refer_try_reassign_restricted(&opt->check))
       {
-        if(status == SYM_CONSUMED)
+        if(sym_status_is_consumed_full(status))
         {
           ast_error(opt->check.errors, ast,
             "can't reassign to a consumed identifier in a try expression unless"
             " it is reassigned in the same expression");
           ok = ok == ERR_LVALUE ? ERR_LVALUE : NOT_LVALUE;
         }
-        // SYM_CONSUMED_SAME_EXPR is allowed to pass; verify pass will check if
-        // there are any partial calls/errors and throw an error if necessary
+        // Same-expression consumes are allowed to pass; verify pass will check
+        // if there are any partial calls/errors and throw an error if needed.
       }
 
       if(ok == LVALUE)
@@ -1773,6 +1786,8 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let,
 
     case SYM_CONSUMED:
     case SYM_CONSUMED_SAME_EXPR:
+    case SYM_UNDEFINED_CONSUMED:
+    case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
     {
       lvalue_t ok = LVALUE;
 
@@ -1791,15 +1806,15 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let,
 
       if(refer_try_reassign_restricted(&opt->check))
       {
-        if(status == SYM_CONSUMED)
+        if(sym_status_is_consumed_full(status))
         {
           ast_error(opt->check.errors, ast,
             "can't reassign to a consumed identifier in a try expression unless"
             " it is reassigned in the same expression");
           ok = ok == ERR_LVALUE ? ERR_LVALUE : NOT_LVALUE;
         }
-        // SYM_CONSUMED_SAME_EXPR is allowed to pass; verify pass will check if
-        // there are any partial calls/errors and throw an error if necessary
+        // Same-expression consumes are allowed to pass; verify pass will check
+        // if there are any partial calls/errors and throw an error if needed.
       }
 
       if(ok == LVALUE)
@@ -2522,46 +2537,54 @@ static bool refer_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// How far a status is from defined: a path merge takes the worst of them.
-static int status_rank(sym_status_t status)
-{
-  switch(status)
-  {
-    case SYM_CONSUMED: return 3;
-    case SYM_CONSUMED_SAME_EXPR: return 2;
-    case SYM_UNDEFINED: return 1;
-    default: {}
-  }
-
-  return 0;
-}
-
-// The worse of two statuses on paths that merge. SYM_NONE means that a path
-// gives a name no status, so any other status of the same rank replaces it.
+// Merge statuses from two paths: undefined if either is, with the higher
+// consume level. SYM_NONE means a path records no status for a name.
 static sym_status_t status_worse(sym_status_t a, sym_status_t b)
 {
-  if((status_rank(b) > status_rank(a)) ||
-    ((status_rank(b) == status_rank(a)) && (a == SYM_NONE)))
+  if(a == SYM_NONE)
     return b;
 
-  return a;
+  if(b == SYM_NONE)
+    return a;
+
+  bool undefined = sym_status_is_undefined(a) || sym_status_is_undefined(b);
+  sym_consume_level_t cons_a = sym_status_consume_level(a);
+  sym_consume_level_t cons_b = sym_status_consume_level(b);
+  return sym_status_make(undefined, (cons_a > cons_b) ? cons_a : cons_b);
 }
 
-// The better of two statuses, for a name that a `then` clause doesn't consume.
-static sym_status_t status_better(sym_status_t a, sym_status_t b)
+// Status after a `then` clause runs on a path with status `before`. A
+// non-consuming `then` overrides `before` only on unconditional assignment
+// (`SYM_DEFINED`). A consuming `then` returns `then_end`, clearing the
+// undefined state of a consumed `then_end` when `before` is already assigned.
+static sym_status_t status_after_then(sym_status_t then_end,
+  sym_status_t before, bool consumed_in_then)
 {
-  if((status_rank(b) < status_rank(a)) ||
-    ((status_rank(b) == status_rank(a)) && (a == SYM_NONE)))
-    return b;
+  if(!consumed_in_then)
+    return (then_end == SYM_DEFINED) ? SYM_DEFINED : before;
 
-  return a;
+  if(before == SYM_NONE)
+    return then_end;
+
+  if(sym_status_is_consumed(then_end))
+    return sym_status_make(
+      sym_status_is_undefined(before) && sym_status_is_undefined(then_end),
+      sym_status_consume_level(then_end));
+
+  return then_end;
 }
 
 // A path that leaves an assignment before it finishes leaves its consume in
 // place.
 static sym_status_t path_status(sym_status_t status)
 {
-  return (status == SYM_CONSUMED_SAME_EXPR) ? SYM_CONSUMED : status;
+  if(status == SYM_CONSUMED_SAME_EXPR)
+    return SYM_CONSUMED;
+
+  if(status == SYM_UNDEFINED_CONSUMED_SAME_EXPR)
+    return SYM_UNDEFINED_CONSUMED;
+
+  return status;
 }
 
 typedef enum
@@ -3000,42 +3023,7 @@ static void refer_inherit_branch(pass_opt_t* opt, ast_t* dst, ast_t* src)
       seed_field_init_ancestors(opt, dst, dst_key,
         this_field_name(opt->strtab, key));
 
-    symbol_t probe = {dst_key, NULL, NULL, SYM_NONE, 0};
-    size_t idx = HASHMAP_UNKNOWN;
-    symbol_t* dsym = symtab_get(dst_tab, &probe, &idx);
-
-    if((dsym != NULL) && (dsym->status != SYM_NONE))
-    {
-      if(sym->status == SYM_DEFINED)
-      {
-        if(dsym->status == SYM_UNDEFINED)
-          dsym->branch_count++;
-      } else if((sym->status == SYM_CONSUMED) ||
-        (sym->status == SYM_CONSUMED_SAME_EXPR)) {
-        dsym->status = sym->status;
-        dsym->branch_count = 0;
-      }
-    } else if(dsym != NULL) {
-      if(sym->status == SYM_DEFINED)
-      {
-        dsym->status = SYM_UNDEFINED;
-        dsym->branch_count = 1;
-      } else {
-        dsym->status = sym->status;
-        dsym->branch_count = 0;
-      }
-    } else {
-      sym_status_t st = (sym->status == SYM_DEFINED) ?
-        SYM_UNDEFINED : sym->status;
-      symtab_set_status(dst_tab, dst_key, st);
-
-      if(sym->status == SYM_DEFINED)
-      {
-        size_t added_idx = HASHMAP_UNKNOWN;
-        symbol_t* added = symtab_get(dst_tab, &probe, &added_idx);
-        added->branch_count = 1;
-      }
-    }
+    symtab_merge_branch_status(dst_tab, dst_key, sym->status);
   }
 }
 
@@ -3056,7 +3044,7 @@ static void refer_consolidate_branches(pass_opt_t* opt, ast_t* ast,
 
   while((sym = symtab_next(tab, &i)) != NULL)
   {
-    if(sym->status != SYM_UNDEFINED)
+    if(!sym_status_is_undefined(sym->status))
       continue;
 
     sym_status_t status = SYM_NONE;
@@ -3222,7 +3210,7 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 {
   // When updating post-loop statuses on `loop` itself, skip locals declared in
   // `loop` (e.g. an unparenthesized while condition): they are not visible
-  // after `loop` and must not be downgraded to SYM_UNDEFINED.
+  // after `loop` and must not have their status downgraded.
   ast_t* visible_at = (target == loop) ? ast_parent(loop) : target;
 
   for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
@@ -3250,9 +3238,10 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
         continue;
 
       sym_status_t current = status_at_scope(opt, target, sym->name, sym->def);
+      sym_status_t merged = status_worse(current, at_break);
 
-      if(status_rank(at_break) > status_rank(current))
-        set_status_at_scope(opt, target, sym->name, sym->def, at_break);
+      if(merged != current)
+        set_status_at_scope(opt, target, sym->name, sym->def, merged);
     }
   }
 }
@@ -3303,9 +3292,9 @@ static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
     if(applies && (worst != SYM_NONE))
     {
       // A local declared in `loop` itself (e.g. an unparenthesized while
-      // condition) ends with the loop: promote SYM_UNDEFINED -> SYM_DEFINED
-      // when every value break defined it, without downgrading it.
-      if(!loop_local || (worst == SYM_DEFINED))
+      // condition) ends with the loop: promote an undefined status when every
+      // value break assigned it, without downgrading an assigned status.
+      if(!loop_local || !sym_status_is_undefined(worst))
         set_status_at_scope(opt, target, sym->name, sym->def, worst);
     }
   }
@@ -3770,9 +3759,10 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
         continue;
 
       sym_status_t current = status_at_scope(opt, ast, key, rdef);
+      sym_status_t merged = status_worse(current, sym->status);
 
-      if(status_rank(sym->status) > status_rank(current))
-        set_status_at_scope(opt, ast, key, rdef, sym->status);
+      if(merged != current)
+        set_status_at_scope(opt, ast, key, rdef, merged);
     }
   }
 
@@ -4077,7 +4067,7 @@ static bool jump_reaches_target(pass_opt_t* opt, refer_point_t* rec)
     sym_status_t status = SYM_NONE;
     ast_t* def = symtab_find(rec->snapshot, c->name, &status);
 
-    if(status != SYM_CONSUMED)
+    if(!sym_status_is_consumed(status))
       continue;
 
     bool in_loop = false;
@@ -4274,10 +4264,7 @@ static bool then_end_applies(pass_opt_t* opt, ast_t* then_clause,
   return false;
 }
 
-// Run the `then` clause of `try_ast` on the path of `rec`. A name that the
-// clause consumes has its status at the end of the clause. Any other name has
-// the better of its status on the path and at the end of the clause: the
-// clause only reads it or assigns it.
+// Apply `try_ast`'s `then` clause to the path statuses in `rec`.
 static void pass_through_then(pass_opt_t* opt, refer_point_t* rec,
   ast_t* try_ast, then_consume_t* consumes)
 {
@@ -4304,16 +4291,19 @@ static void pass_through_then(pass_opt_t* opt, refer_point_t* rec,
       continue;
 
     sym_status_t at_end = path_status(sym->status);
+    bool consumed = then_consumes(consumes, key);
 
-    if(then_consumes(consumes, key))
+    if(consumed)
     {
+      sym_status_t after = status_after_then(at_end, on_path, true);
+
       if(found)
-        symtab_set_status(rec->snapshot, key, at_end);
+        symtab_set_status(rec->snapshot, key, after);
       else
-        symtab_set_status_def(rec->snapshot, key, root_def, at_end);
+        symtab_set_status_def(rec->snapshot, key, root_def, after);
     } else if(found) {
       symtab_set_status(rec->snapshot, key,
-        status_better(at_end, on_path));
+        status_after_then(at_end, on_path, false));
     }
   }
 
@@ -4411,8 +4401,8 @@ static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
     else
       symtab_set_status(ends, key, SYM_NONE);
 
-    sym_status_t after = then_consumes(consumes, key) ? sym->status :
-      status_better(sym->status, before);
+    sym_status_t after = status_after_then(sym->status, before,
+      then_consumes(consumes, key));
 
     sym_status_t current = status_at_scope(opt, parent, key, rdef);
 
@@ -4771,7 +4761,7 @@ static bool check_enclosing_field_defined(pass_opt_t* opt, ast_t* lambda,
       // For lambda captures, we only check if the field is undefined.
       // Unlike valid_reference(), we don't need to check is_constructed_from
       // or is_assigned_to because those don't apply to capture contexts.
-      if(status == SYM_UNDEFINED)
+      if(sym_status_is_undefined(status))
       {
         ast_error(opt->check.errors, err_ast,
           "can't use an undefined variable in an expression");

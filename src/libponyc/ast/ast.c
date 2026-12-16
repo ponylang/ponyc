@@ -1588,7 +1588,7 @@ void ast_consolidate_branches(ast_t* ast, size_t count)
 
   while((sym = symtab_next(ast->symtab, &i)) != NULL)
   {
-    if(sym->status != SYM_UNDEFINED)
+    if(!sym_status_is_undefined(sym->status))
       continue;
 
     sym_status_t status = SYM_NONE;

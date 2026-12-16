@@ -312,6 +312,66 @@ void symtab_set_status_def(symtab_t* symtab, const char* name, ast_t* def,
   }
 }
 
+bool sym_status_is_undefined(sym_status_t status)
+{
+  return (status == SYM_UNDEFINED) ||
+    (status == SYM_UNDEFINED_CONSUMED) ||
+    (status == SYM_UNDEFINED_CONSUMED_SAME_EXPR);
+}
+
+bool sym_status_is_consumed(sym_status_t status)
+{
+  return (status == SYM_CONSUMED) ||
+    (status == SYM_CONSUMED_SAME_EXPR) ||
+    (status == SYM_UNDEFINED_CONSUMED) ||
+    (status == SYM_UNDEFINED_CONSUMED_SAME_EXPR);
+}
+
+bool sym_status_is_consumed_full(sym_status_t status)
+{
+  return (status == SYM_CONSUMED) || (status == SYM_UNDEFINED_CONSUMED);
+}
+
+sym_consume_level_t sym_status_consume_level(sym_status_t status)
+{
+  switch(status)
+  {
+    case SYM_CONSUMED:
+    case SYM_UNDEFINED_CONSUMED:
+      return SYM_CONSUME_FULL;
+
+    case SYM_CONSUMED_SAME_EXPR:
+    case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
+      return SYM_CONSUME_SAME_EXPR;
+
+    default:
+      return SYM_CONSUME_NONE;
+  }
+}
+
+sym_status_t sym_status_make(bool undefined, sym_consume_level_t consume_level)
+{
+  if(undefined)
+  {
+    switch(consume_level)
+    {
+      case SYM_CONSUME_FULL: return SYM_UNDEFINED_CONSUMED;
+      case SYM_CONSUME_SAME_EXPR: return SYM_UNDEFINED_CONSUMED_SAME_EXPR;
+      case SYM_CONSUME_NONE: return SYM_UNDEFINED;
+    }
+  } else {
+    switch(consume_level)
+    {
+      case SYM_CONSUME_FULL: return SYM_CONSUMED;
+      case SYM_CONSUME_SAME_EXPR: return SYM_CONSUMED_SAME_EXPR;
+      case SYM_CONSUME_NONE: return SYM_DEFINED;
+    }
+  }
+
+  pony_assert(0);
+  return SYM_ERROR;
+}
+
 void symtab_inherit_status(symtab_t* dst, symtab_t* src)
 {
   size_t i = HASHMAP_BEGIN;
@@ -333,8 +393,54 @@ void symtab_inherit_status(symtab_t* dst, symtab_t* src)
     } else {
       dsym = sym_dup(sym);
       dsym->nocase_def = NULL;
+      dsym->branch_count = 0;
       symtab_putindex(dst, dsym, index);
     }
+  }
+}
+
+void symtab_merge_branch_status(symtab_t* dst, const char* name,
+  sym_status_t status)
+{
+  pony_assert(dst != NULL);
+  pony_assert(name != NULL);
+  pony_assert((status == SYM_DEFINED) || sym_status_is_undefined(status) ||
+    sym_status_is_consumed(status));
+
+  bool in_assigned = !sym_status_is_undefined(status);
+  sym_consume_level_t in_cons = sym_status_consume_level(status);
+
+  symbol_t probe = {name, NULL, NULL, SYM_NONE, 0};
+  size_t index = HASHMAP_UNKNOWN;
+  symbol_t* dsym = symtab_get(dst, &probe, &index);
+
+  if((dsym != NULL) && (dsym->status != SYM_NONE))
+  {
+    sym_consume_level_t cur_cons = sym_status_consume_level(dsym->status);
+    sym_consume_level_t merged_cons = (in_cons > cur_cons) ? in_cons : cur_cons;
+
+    if(sym_status_is_undefined(dsym->status))
+    {
+      dsym->status = sym_status_make(true, merged_cons);
+
+      if(in_assigned)
+        dsym->branch_count++;
+    } else {
+      // Already assigned before branches began; only consume level can worsen.
+      dsym->status = sym_status_make(false, merged_cons);
+      dsym->branch_count = 0;
+    }
+  } else if(dsym != NULL) {
+    // Existing nocase_def-only entry with no status yet.
+    dsym->status = sym_status_make(true, in_cons);
+    dsym->branch_count = in_assigned ? 1 : 0;
+  } else {
+    symbol_t entry = {
+      name, NULL, NULL,
+      sym_status_make(true, in_cons),
+      in_assigned ? 1 : 0
+    };
+    symtab_putindex(dst, sym_dup(&entry), index);
   }
 }
 
@@ -342,7 +448,6 @@ void symtab_inherit_branch(symtab_t* dst, symtab_t* src)
 {
   size_t i = HASHMAP_BEGIN;
   symbol_t* sym;
-  size_t index = HASHMAP_UNKNOWN;
 
   while((sym = symtab_next(src, &i)) != NULL)
   {
@@ -350,49 +455,7 @@ void symtab_inherit_branch(symtab_t* dst, symtab_t* src)
     if((sym->def != NULL) || (sym->status == SYM_NONE))
       continue;
 
-    symbol_t* dsym = symtab_get(dst, sym, &index);
-
-    if((dsym != NULL) && (dsym->status != SYM_NONE))
-    {
-      if(sym->status == SYM_DEFINED)
-      {
-        // Treat defined as adding one to the undefined branch count.
-        if(dsym->status == SYM_UNDEFINED)
-          dsym->branch_count++;
-      } else if(sym->status == SYM_CONSUMED) {
-        // Consumed overrides everything.
-        dsym->status = SYM_CONSUMED;
-        dsym->branch_count = 0;
-      } else if(sym->status == SYM_CONSUMED_SAME_EXPR) {
-        // Consumed overrides everything.
-        dsym->status = SYM_CONSUMED_SAME_EXPR;
-        dsym->branch_count = 0;
-      }
-    } else if(dsym != NULL) {
-      // Existing nocase_def-only entry with no status yet.
-      if(sym->status == SYM_DEFINED)
-      {
-        dsym->status = SYM_UNDEFINED;
-        dsym->branch_count = 1;
-      } else {
-        dsym->status = sym->status;
-        dsym->branch_count = 0;
-      }
-    } else {
-      dsym = sym_dup(sym);
-      dsym->nocase_def = NULL;
-
-      if(dsym->status == SYM_DEFINED)
-      {
-        // Treat defined as undefined with a branch count of one.
-        dsym->status = SYM_UNDEFINED;
-        dsym->branch_count = 1;
-      }
-
-      // didn't find it in the map but index is where we can put the
-      // new one without another search
-      symtab_putindex(dst, dsym, index);
-    }
+    symtab_merge_branch_status(dst, sym->name, sym->status);
   }
 }
 
@@ -400,25 +463,45 @@ void symtab_consolidate_branch(symbol_t* sym, size_t count,
   sym_status_t outer_status)
 {
   pony_assert(sym != NULL);
-  pony_assert(sym->status == SYM_UNDEFINED);
+  pony_assert(sym_status_is_undefined(sym->status));
   pony_assert(sym->branch_count <= count);
+
+  sym_consume_level_t cons = sym_status_consume_level(sym->status);
 
   if(sym->def != NULL)
   {
     // Require count > 0 so an unassigned local declared in this scope stays
-    // SYM_UNDEFINED when all branches jump away.
-    if((count > 0) && (sym->branch_count == count))
-      sym->status = SYM_DEFINED;
-    else
-      sym->branch_count = 0;
-
+    // undefined when all branches jump away.
+    bool assigned = (count > 0) && (sym->branch_count == count);
+    sym->status = sym_status_make(!assigned, cons);
+    sym->branch_count = 0;
     return;
   }
 
-  if((outer_status == SYM_DEFINED) || (sym->branch_count == count))
+  if(cons != SYM_CONSUME_NONE)
+  {
+    bool all_branches = (sym->branch_count == count);
+    bool assigned = all_branches || !sym_status_is_undefined(outer_status);
+    sym_consume_level_t merged_cons = cons;
+
+    if(!all_branches)
+    {
+      sym_consume_level_t outer_cons = sym_status_consume_level(outer_status);
+
+      if(outer_cons > merged_cons)
+        merged_cons = outer_cons;
+    }
+
+    sym->status = sym_status_make(!assigned, merged_cons);
+  } else if((outer_status == SYM_DEFINED) || (sym->branch_count == count)) {
     sym->status = SYM_DEFINED;
-  else
-    sym->branch_count = 0;
+  } else if(sym_status_is_undefined(outer_status)) {
+    // Copy an outer undefined status to preserve its consume level; leave
+    // SYM_CONSUMED as SYM_UNDEFINED on partial assignment (#7261).
+    sym->status = outer_status;
+  }
+
+  sym->branch_count = 0;
 }
 
 bool symtab_can_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab)
@@ -469,7 +552,7 @@ bool symtab_check_all_defined(symtab_t* symtab, errors_t* errors)
   {
     // Ignore entries with a NULL def field, that means it was not declared in
     // this scope
-    if(sym->def != NULL && sym->status == SYM_UNDEFINED)
+    if((sym->def != NULL) && sym_status_is_undefined(sym->status))
     {
       ast_error(errors, sym->def,
         "Local variable %s is not assigned a value in all code paths", sym->name);
@@ -505,6 +588,14 @@ void symtab_print(symtab_t* symtab)
 
       case SYM_CONSUMED_SAME_EXPR:
         printf(": consumed same expression\n");
+        break;
+
+      case SYM_UNDEFINED_CONSUMED:
+        printf(": undefined consumed\n");
+        break;
+
+      case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
+        printf(": undefined consumed same expression\n");
         break;
 
       default:
