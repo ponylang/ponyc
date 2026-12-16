@@ -262,6 +262,186 @@ static ast_t* substitute_bool_singleton_type(ast_t* case_expr,
   }
 }
 
+// Expand a type by distributing tuples over unions into a union of tuples.
+// Returns a TK_UNIONTYPE containing all expanded alternatives, or NULL if
+// the expansion would exceed max_alternatives.
+//
+// For TK_UNIONTYPE: collects alternatives from all members.
+// For TK_TUPLETYPE: computes the cross-product of each element's alternatives.
+// For TK_TYPEALIASREF: unfolds the alias and recurses.
+// For anything else: returns a 1-element union containing a copy of the type.
+static ast_t* expand_type_alternatives(ast_t* type, size_t max_alternatives)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      ast_t* result = ast_from(type, TK_UNIONTYPE);
+
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* child_alts = expand_type_alternatives(child, max_alternatives);
+
+        if(child_alts == NULL)
+        {
+          ast_free_unattached(result);
+          return NULL;
+        }
+
+        for(ast_t* alt = ast_child(child_alts);
+          alt != NULL;
+          alt = ast_sibling(alt))
+        {
+          ast_append(result, ast_dup(alt));
+        }
+
+        ast_free_unattached(child_alts);
+
+        if(ast_childcount(result) > max_alternatives)
+        {
+          ast_free_unattached(result);
+          return NULL;
+        }
+      }
+
+      return result;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      // Start with a single empty tuple.
+      ast_t* result = ast_from(type, TK_UNIONTYPE);
+      ast_append(result, ast_from(type, TK_TUPLETYPE));
+
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* child_alts = expand_type_alternatives(child, max_alternatives);
+
+        if(child_alts == NULL)
+        {
+          ast_free_unattached(result);
+          return NULL;
+        }
+
+        ast_t* new_result = ast_from(type, TK_UNIONTYPE);
+
+        for(ast_t* partial = ast_child(result);
+          partial != NULL;
+          partial = ast_sibling(partial))
+        {
+          for(ast_t* alt = ast_child(child_alts);
+            alt != NULL;
+            alt = ast_sibling(alt))
+          {
+            ast_t* new_tuple = ast_dup(partial);
+            ast_append(new_tuple, ast_dup(alt));
+            ast_append(new_result, new_tuple);
+          }
+        }
+
+        ast_free_unattached(result);
+        ast_free_unattached(child_alts);
+        result = new_result;
+
+        if(ast_childcount(result) > max_alternatives)
+        {
+          ast_free_unattached(result);
+          return NULL;
+        }
+      }
+
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+      {
+        ast_t* result = ast_from(type, TK_UNIONTYPE);
+        ast_append(result, ast_dup(type));
+        return result;
+      }
+
+      ast_t* result = expand_type_alternatives(unfolded, max_alternatives);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default:
+    {
+      ast_t* result = ast_from(type, TK_UNIONTYPE);
+      ast_append(result, ast_dup(type));
+      return result;
+    }
+  }
+}
+
+// Whether the cases cover type. Subtyping doesn't distribute a tuple over the
+// unions in its elements, but a match covers a tuple of unions when its cases
+// cover each combination of the element types' members.
+static bool cases_cover(ast_t* type, ast_t* cases_type, pass_opt_t* opt)
+{
+  if(is_subtype(type, cases_type, NULL, opt))
+    return true;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      // Each member is covered on its own, so the limit on the number of
+      // combinations is for each tuple.
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!cases_cover(child, cases_type, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = cases_cover(unfolded, cases_type, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TUPLETYPE:
+      break;
+
+    default:
+      return false;
+  }
+
+  ast_t* alternatives = expand_type_alternatives(type, 256);
+
+  if(alternatives == NULL)
+    return false;
+
+  bool covered = ast_childcount(alternatives) > 1;
+
+  for(ast_t* alt = ast_child(alternatives); covered && (alt != NULL);
+    alt = ast_sibling(alt))
+  {
+    covered = is_subtype(alt, cases_type, NULL, opt);
+  }
+
+  ast_free_unattached(alternatives);
+  return covered;
+}
+
 /**
  * return a pointer to the case expr at which the match can be considered
  * exhaustive or NULL if it is not exhaustive.
@@ -279,7 +459,7 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
 
   // Expand Bool in the discriminee type to (TK_BOOL_TRUE | TK_BOOL_FALSE).
   // This lets Bool literals in tuple patterns participate in exhaustiveness
-  // checking through the existing tuple-of-union distribution machinery.
+  // checking through cases_cover.
   ast_t* expanded_expr_type = expand_bool_in_type(expr_type);
 
   // Construct a union of all pattern types that count toward exhaustive match.
@@ -335,9 +515,7 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
     ast_free_unattached(substituted_type);
     ast_add(cases_union_type, effective_type);
 
-    // If our cases types union is a supertype of the match expression type,
-    // then the match must be exhaustive, because all types are covered by cases.
-    if(is_subtype(expanded_expr_type, cases_union_type, NULL, opt))
+    if(cases_cover(expanded_expr_type, cases_union_type, opt))
     {
       result = c;
       break;
@@ -345,7 +523,7 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
   }
 
   // Fallback: if the cases include both `true` and `false` literals (without
-  // guards) and the expanded-type subtype check did not declare the match
+  // guards) and the cover check on the expanded type did not declare the match
   // exhaustive, add Bool nominal to the cases union and recheck against the
   // original expr_type. This catches discriminees where the Bool nominal is
   // hidden behind a viewpoint adapter or a typeparamref constraint, which
@@ -355,7 +533,7 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
     ast_t* bool_type = type_builtin(opt, cases, "Bool");
     ast_add(cases_union_type, bool_type);
 
-    if(is_subtype(expr_type, cases_union_type, NULL, opt))
+    if(cases_cover(expr_type, cases_union_type, opt))
       result = ast_childlast(cases);
   }
 
@@ -930,6 +1108,249 @@ static bool check_capture_soundness(pass_opt_t* opt, ast_t* pattern,
   }
 }
 
+// Whether every element of the tuple type is a concrete type: a class, an
+// actor, a primitive, a struct, or a tuple of such types.
+static bool tuple_is_concrete(ast_t* tuple)
+{
+  for(ast_t* child = ast_child(tuple); child != NULL;
+    child = ast_sibling(child))
+  {
+    switch(ast_id(child))
+    {
+      case TK_TUPLETYPE:
+        if(!tuple_is_concrete(child))
+          return false;
+
+        break;
+
+      case TK_TYPEALIASREF:
+      case TK_ARROW:
+      {
+        // An alias means its body, and a viewpoint doesn't change what kind
+        // of type its right side is. Look at them as a one-element tuple.
+        ast_t* inner = (ast_id(child) == TK_ARROW) ?
+          ast_dup(ast_childidx(child, 1)) : typealias_unfold(child);
+
+        if(inner == NULL)
+          return false;
+
+        ast_t* wrapper = ast_from(child, TK_TUPLETYPE);
+        ast_append(wrapper, inner);
+        bool concrete = tuple_is_concrete(wrapper);
+        ast_free_unattached(wrapper);
+
+        if(!concrete)
+          return false;
+
+        break;
+      }
+
+      case TK_NOMINAL:
+        switch(ast_id((ast_t*)ast_data(child)))
+        {
+          case TK_CLASS:
+          case TK_ACTOR:
+          case TK_PRIMITIVE:
+          case TK_STRUCT:
+            break;
+
+          default:
+            return false;
+        }
+
+        break;
+
+      default:
+        return false;
+    }
+  }
+
+  return true;
+}
+
+// Whether a type parameter is an element of a tuple in `type`, or `type`
+// itself. A type argument of a nominal type doesn't count: it doesn't change
+// the layout of a value of that type.
+static bool has_typeparam_element(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_typeparam_element(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_ARROW:
+      return has_typeparam_element(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = has_typeparam_element(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether a pattern can bind the tuple type `tuple` of the match type as
+// `bind_type`, the type of the capture or of the eq parameter at `pattern`.
+// Reports an error when it can't.
+static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
+  ast_t* bind_type, ast_t* tuple, ast_t* match_expr)
+{
+  // A tuple of concrete types is a subtype of every type it can match,
+  // except through a type parameter, whose type argument isn't known here.
+  if((bind_type == NULL) || is_typecheck_error(bind_type) ||
+    tuple_is_concrete(tuple) ||
+    (is_matchtype(tuple, bind_type, NULL, opt) == MATCHTYPE_REJECT))
+    return true;
+
+  // The subtype test accepts a type parameter in `bind_type` through its
+  // constraint, but a type argument can make the layouts differ.
+  if(!has_typeparam_element(bind_type) &&
+    is_subtype_ignore_cap(tuple, bind_type, NULL, opt))
+    return true;
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, pattern,
+    "the compiler can't yet match a whole tuple against a type that the "
+    "tuple isn't a subtype of for every type argument; match the tuple's "
+    "elements");
+  ast_error_frame(&frame, pattern, "type to match: %s",
+    ast_print_type(bind_type, opt->strtab));
+  ast_error_frame(&frame, match_expr, "tuple type in the match type: %s",
+    ast_print_type(tuple, opt->strtab));
+  errorframe_report(&frame, opt->check.errors);
+  return false;
+}
+
+// Code generation converts the value a pattern binds the same way it
+// converts an assigned value: from a subtype to a supertype. A tuple that
+// matches the pattern's type through its elements, but isn't a subtype of
+// it, needs a conversion to another layout that code generation doesn't have
+// (ponylang/ponyc#7112): for example, a tuple of unions against a union of
+// tuples, or against a narrower tuple. Reject a capture, a typed don't-care
+// or a value pattern that would bind such a tuple. For an unboxed tuple that
+// only a type argument supplies, static_capture and static_value in
+// codegen/genmatch.c make the case not match. `type` is the match type, or
+// the part of it that `pattern` is matched against.
+static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
+  ast_t* type, ast_t* match_expr)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool r = check_capture_tuple_layout(opt, pattern, unfolded, match_expr);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        // One report for a pattern is enough.
+        if(!check_capture_tuple_layout(opt, pattern, child, match_expr))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_ARROW:
+      return check_capture_tuple_layout(opt, pattern, ast_childidx(type, 1),
+        match_expr);
+
+    case TK_TUPLETYPE:
+      break;
+
+    default:
+      return true;
+  }
+
+  switch(ast_id(pattern))
+  {
+    case TK_NONE:
+    case TK_DONTCAREREF:
+      return true;
+
+    case TK_MATCH_CAPTURE:
+    case TK_MATCH_DONTCARE:
+      return check_tuple_binding(opt, pattern, ast_type(pattern), type,
+        match_expr);
+
+    case TK_SEQ:
+    {
+      ast_t* element = pattern_unwrap_seq(pattern);
+
+      if(element != pattern)
+        return check_capture_tuple_layout(opt, element, type, match_expr);
+
+      break;
+    }
+
+    case TK_TUPLE:
+    {
+      if(ast_childcount(pattern) != ast_childcount(type))
+        return true;
+
+      ast_t* pattern_child = ast_child(pattern);
+      ast_t* type_child = ast_child(type);
+      bool ok = true;
+
+      while(pattern_child != NULL)
+      {
+        if(!check_capture_tuple_layout(opt, pattern_child, type_child,
+          match_expr))
+          ok = false;
+
+        pattern_child = ast_sibling(pattern_child);
+        type_child = ast_sibling(type_child);
+      }
+
+      return ok;
+    }
+
+    default: {}
+  }
+
+  // A value pattern binds the value as the parameter of its eq.
+  ast_t* param_type = make_pattern_type(opt, pattern);
+
+  if(param_type == NULL)
+    return true;
+
+  bool r = check_tuple_binding(opt, pattern, param_type, type, match_expr);
+  ast_free_unattached(param_type);
+  return r;
+}
+
 bool expr_case(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(opt != NULL);
@@ -983,6 +1404,10 @@ bool expr_case(pass_opt_t* opt, ast_t* ast)
     case MATCHTYPE_ACCEPT:
       if(!check_capture_soundness(opt, pattern, match_type, match_expr))
         ok = false;
+
+      if(!check_capture_tuple_layout(opt, pattern, match_type, match_expr))
+        ok = false;
+
       break;
 
     case MATCHTYPE_REJECT:

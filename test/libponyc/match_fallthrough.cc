@@ -528,7 +528,7 @@ TEST_F(MatchFallthroughTest, ValueExposureThenWholeTupleCapture)
 {
   // Elements after the value pattern are unchecked, so (c, 5) reaches both.
   std::string src = with_prelude(
-    "type Pair is (C iso, U8)\n"
+    "type Pair is (C iso, (D val | U8))\n"
     "class Probe\n"
     "  fun eq(that: C box): Bool => false\n"
     "primitive P\n"
@@ -544,7 +544,7 @@ TEST_F(MatchFallthroughTest, ValueExposureThenWholeTupleCapture)
 TEST_F(MatchFallthroughTest, WholeTupleExposureThenValuePattern)
 {
   std::string src = with_prelude(
-    "type Pair is (C ref, U8)\n"
+    "type Pair is (C ref, (D val | U8))\n"
     "class Probe\n"
     "  fun eq(that: C val): Bool => false\n"
     "primitive P\n"
