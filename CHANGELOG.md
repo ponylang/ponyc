@@ -320,6 +320,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
 - Evaluate call arguments, defaults, and partial applications in defined order ([PR #7779](https://github.com/ponylang/ponyc/pull/7779))
 - Fix variable state tracking for `repeat` loop breaks and `else` clauses ([PR #7783](https://github.com/ponylang/ponyc/pull/7783))
+- Evaluate infix binary operators left to right, check short-circuiting and/or, and fix aliased iso/trn auto-recovery ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 
 ### Added
 
@@ -400,6 +401,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Evaluate `with` initialisers left to right ([PR #7765](https://github.com/ponylang/ponyc/pull/7765))
 - Reject non-sendable parameters in iso, trn, and val struct constructors ([PR #7766](https://github.com/ponylang/ponyc/pull/7766))
 - Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
+- Evaluate infix binary operators left to right, check short-circuiting and/or, and fix aliased iso/trn auto-recovery ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 
 ## [0.78.2] - 2026-11-12
 
