@@ -757,11 +757,14 @@ static void add_os_path(const char* path, pass_opt_t* opt)
 // False if they don't fit.
 static bool join_path(char* buf, const char* path, const char* relpath)
 {
-  if(strlen(path) + strlen(relpath) >= FILENAME_MAX)
+  size_t path_len = strlen(path);
+  size_t relpath_len = strlen(relpath);
+
+  if(path_len + relpath_len >= FILENAME_MAX)
     return false;
 
-  strcpy(buf, path);
-  strcat(buf, relpath);
+  memcpy(buf, path, path_len);
+  memcpy(buf + path_len, relpath, relpath_len + 1);
   return true;
 }
 
