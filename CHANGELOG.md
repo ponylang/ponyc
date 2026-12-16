@@ -328,6 +328,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix automatic constructor recovery accepting non-constructor expressions ([PR #7777](https://github.com/ponylang/ponyc/pull/7777))
 - Restrict capabilities of destructive reads of `ref` and `trn` fields through `iso` and `trn` receivers ([PR #7805](https://github.com/ponylang/ponyc/pull/7805))
 - Check tuple and parenthesized field assignments against declared field types ([PR #7815](https://github.com/ponylang/ponyc/pull/7815))
+- Fix `is` and `isnt` on bare lambda values ([PR #7819](https://github.com/ponylang/ponyc/pull/7819))
 
 ### Added
 
