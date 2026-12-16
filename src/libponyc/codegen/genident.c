@@ -904,10 +904,14 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
         if(ast_childcount(left_type) == ast_childcount(right_type))
           return tuple_is(c, left_type, right_type, l_value, r_value);
       } else if(right_null || !is_known(right_type)) {
-        // If right_type is an abstract type, check if r_value is a boxed tuple.
         reach_type_t* r_right = reach_type(c->reach, right_type, c->opt);
-        return tuple_is_box(c, left_type, r_right, l_value, r_value, NULL,
-          true, true);
+
+        // If right_type is an abstract type, check if r_value is a boxed tuple.
+        // A bare lambda type is abstract too, but its value is a function
+        // address: the value is never a tuple and has no descriptor to read.
+        if((r_right == NULL) || (r_right->bare_method == NULL))
+          return tuple_is_box(c, left_type, r_right, l_value, r_value, NULL,
+            true, true);
       }
 
       // It can't have the same identity.
@@ -924,6 +928,17 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
       reach_type_t* r_left = reach_type(c->reach, left_type, c->opt);
       reach_type_t* r_right = !right_null ?
         reach_type(c->reach, right_type, c->opt) : NULL;
+
+      // A bare value is a function address. Compare the addresses before the
+      // checks below: a bare lambda type with no literal in the program has no
+      // reachable subtype, and the checks then give false. C can supply a value
+      // of such a type. With no right type, the right value is a boxed tuple
+      // element whose static type is not concrete: a bare value, an object or
+      // a tagged value. Of these, only a bare value holds a function address.
+      if((r_left != NULL) && (r_left->bare_method != NULL) &&
+        (right_null ||
+          ((r_right != NULL) && (r_right->bare_method != NULL))))
+        return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
 
       if(!left_known && !right_known)
       {
