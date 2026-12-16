@@ -13773,17 +13773,6 @@ TEST_F(VerifyTest, ShortCircuitConstructorIncompleteThisTagCallAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ShortCircuitSelfReferentialVarInitRejected)
-{
-  const char* src =
-    "class C\n"
-    "  fun f(cond: Bool): U32 =>\n"
-    "    var x: U32 = (cond and (x = 1; true); x)\n"
-    "    x";
-
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
-}
-
 TEST_F(VerifyTest, ShortCircuitIfdefAndDisposingBlock)
 {
   const char* src =
@@ -14254,15 +14243,34 @@ TEST_F(VerifyTest, ShortCircuitNamedArgOrderWrittenDefCompiles)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ShortCircuitSelfRefVarInitInWhileCondRejected)
+TEST_F(VerifyTest, ShortCircuitUninitVarInWhileCondRejected)
 {
   const char* src =
     "class C\n"
     "  fun f(cond: Bool) =>\n"
-    "    while var x: U32 = (cond and (x = 1; true); x); cond do\n"
+    "    while var x: U32; cond and (x = 1; true); x == 1 do\n"
     "      None\n"
     "    end";
 
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitWhileCondInitBreakLeavesVarUndefinedInElse)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(cond: Bool, c2: Bool): U32 =>\n"
+    "    while\n"
+    "      var x: U32 = if c2 then break else 1 end\n"
+    "      cond\n"
+    "    do\n"
+    "      x\n"
+    "    else\n"
+    "      cond and (x = 2; true)\n"
+    "      x\n"
+    "    end";
+
+  DO(test_compile(src, "completeness"));
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 

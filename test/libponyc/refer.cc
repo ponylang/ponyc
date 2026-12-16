@@ -7975,10 +7975,13 @@ TEST_F(ReferTest, DestructiveReadOfUndefinedConsumedLocalRejected)
     "  fun apply(k: K iso) => None\n"
     "class C\n"
     "  fun f(c: Bool): K iso^ =>\n"
-    "    var k: K iso = (if c then k = K; Sink(consume k) end; K)";
+    "    var k: K iso\n"
+    "    if c then k = K; Sink(consume k) end\n"
+    "    k = K";
 
   const char* errs[] = {
-    "the left side is consumed but its value is used",
+    "can't use a consumed local or field in an expression",
+    "left side must be something that can be assigned to",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));

@@ -2093,3 +2093,544 @@ TEST_F(SubExprScopeTest, InitialiserNestedScopeReuseCompilesToIR)
 
   DO(test_compile(src, "ir"));
 }
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignDiscardedRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (x = 1; 2)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignAndReadRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (x = 1; x)\n"
+    "    x");
+
+  TEST_ERRORS_2(src,
+    "can't assign to a local variable inside its own initialiser",
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignValueNeededRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (x = 1)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitLetAssignValueNeededRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = (x = 1)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignUsedInLetRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (let y: U8 = (x = 1); 2)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitLetAssignDiscardedRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = (x = 1; 2)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarMultiDotAssignRejected)
+{
+  const char* src =
+    "class F\n"
+    "  var f: U8 = 0\n"
+    "class T\n"
+    "  fun t() =>\n"
+    "    var x: F = (x.f = 1; F)";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarNestedTupleLhsAssignRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = ((x, let y: U8) = (1, 2); 3)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarLiveShadowingRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (x = 1\n"
+    "      let y: U8 = (let x: Bool = true; if x then 2 else 3 end)\n"
+    "      x + y)\n"
+    "    x");
+
+  TEST_ERRORS_2(src,
+    "can't assign to a local variable inside its own initialiser",
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarInCtorReceiverRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let n: U8\n"
+    "  new create(n': U8 = 0) => n = n'\n"
+    "class T\n"
+    "  fun t(): U8 =>\n"
+    "    var y: C = (y = C(3); C).create(4)\n"
+    "    y.n";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitTupleVarAssignRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let n: U8\n"
+    "  new create(n': U8 = 0) => n = n'\n"
+    "class T\n"
+    "  fun t(): U8 =>\n"
+    "    (var a: C, var b: C) = (a = C(5); (C(6), C(7)))\n"
+    "    a.n + b.n";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitParenthesizedVarAssignRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let n: U8\n"
+    "  new create(n': U8 = 0) => n = n'\n"
+    "class T\n"
+    "  fun t(): U8 =>\n"
+    "    (var z: C) = (z = C(8); C(9))\n"
+    "    z.n";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignInIfBranchRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (if c then x = 1 end; 2)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignInWhileCondRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (while (x = 1; false) do None end; 2)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignInTryRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (try x = 1 end; 2)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignInObjectFieldInitRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (let o = object let y: U8 = (x = 1; 2) end; o.y)\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarAssignInLambdaCaptureValueRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (let f = {()(y: U8 = (x = 1; 2)): U8 => y}; f())\n"
+    "    x");
+
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
+}
+
+TEST_F(SubExprScopeTest, SelfInitAddressOfRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (let p = addressof x; 1)\n"
+    "    x");
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitConsumeRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: U8 = (let y = consume x; 1)\n"
+    "    x");
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "consume must take 'this', a local, or a parameter");
+}
+
+TEST_F(SubExprScopeTest, SelfInitDigestOfRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (let d = digestof x; D)\n"
+    "    0");
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitLambdaCaptureRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = (let f = {(): U8 => x}; 1)\n"
+    "    x");
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitObjectCaptureRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = (let o = object fun f(): U8 => x end; 1)\n"
+    "    x");
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclBeforeRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (let y: U8 = (let x: U8 = 1; x); x.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ(err->frame->msg, "nested declaration of 'x'");
+}
+
+TEST_F(SubExprScopeTest, SelfInitVarCtorShorthandNestedRedeclBeforeRejected)
+{
+  const char* src = IN_METHOD(
+    "    var x: D = (let y: U8 = (let x: U8 = 1; x); x.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclAfterRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (let y: D = x.create(); (let x: U8 = 1; x); y)\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclInArgRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new create(v: U8) => None\n"
+    "class T\n"
+    "  fun t() =>\n"
+    "    let x: C = x.create((let x: U8 = 1; x))";
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclInIfBranchRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = if c then let x: U8 = 1; D else x.create() end\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclInRecoverRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D iso =\n"
+    "      recover (let y: U8 = (let x: U8 = 1; x); x.create()) end\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest,
+  SelfInitCtorShorthandNestedRedeclInUnparenIfCondRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (if let x: U8 = 1; c then None end; x.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest,
+  SelfInitCtorShorthandNestedRedeclInUnparenWhileCondRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (while let x: U8 = 1; false do None end; x.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest,
+  SelfInitCtorShorthandNestedRedeclInMatchCaptureRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D =\n"
+    "      match n\n"
+    "      | let x: U8 if x == 0 => D\n"
+    "      else x.create() end\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclInForRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (for x in D.pairs() do None end; x.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclInWithRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (with x = D do None end; x.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclInTupleInitRejected)
+{
+  const char* src = IN_METHOD(
+    "    (let x: D, let y: U8) = (x.create(), (let x: U8 = 1; x))\n"
+    "    y");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandCaseOnlyNestedRedeclRejected)
+{
+  const char* src = IN_METHOD(
+    "    let foo: D = (let y: U8 = (let fOo: U8 = 1; fOo); foo.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'foo' to call a constructor in its own initialiser when a "
+    "nested scope redeclares it");
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ(err->frame->msg,
+    "nested declaration of 'fOo' differs only by case");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandCaseOnlyRootParenRedeclRejected)
+{
+  const char* src = IN_METHOD(
+    "    let foo: D = (let fOo: U8 = 1; foo.create())\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'foo' to call a constructor in its own initialiser when a "
+    "nested scope redeclares it");
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_NE(err, nullptr);
+  ASSERT_NE(err->frame, nullptr);
+  ASSERT_STREQ(err->frame->msg,
+    "nested declaration of 'fOo' differs only by case");
+}
+
+TEST_F(SubExprScopeTest,
+  SelfInitCtorShorthandInObjectFieldInitWithOuterRedeclRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D =\n"
+    "      (let y: U8 = (let x: U8 = 1; x)\n"
+    "       let o = object let a: D = x.create() end\n"
+    "       o.a)\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest,
+  SelfInitCtorShorthandInLambdaCaptureValueWithOuterRedeclRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: D =\n"
+    "      (let y: U8 = (let x: U8 = 1; x)\n"
+    "       let f = {()(a: D = x.create()): D box => a}\n"
+    "       D)\n"
+    "    0");
+
+  TEST_ERRORS_1(src,
+    "can't use 'x' to call a constructor in its own initialiser when a nested "
+    "scope redeclares it");
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandAllowed)
+{
+  const char* src =
+    PRELUDE
+    "type MyD is D\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: D = a.create()\n"
+    "    var b: D = b.create()\n"
+    "    let c: D iso = recover c.create() end\n"
+    "    (let d: D, let e: D) = (d.create(), e.create())\n"
+    "    let f: Array[U8] ref = f.create(4)\n"
+    "    let g: MyD = g.create()\n"
+    "    var h: D\n"
+    "    h = h.create()\n"
+    "    (a, b, consume c, d, e, f, g, h)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandDifferentNestedNameAllowed)
+{
+  const char* src = IN_METHOD(
+    "    let x: D = (let y: U8 = (let x': U8 = 1; x'); x.create())\n"
+    "    0");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandInnerOwnNameAllowed)
+{
+  const char* src =
+    PRELUDE
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: D = (let x: D = x.create(); x)\n"
+    "    let y: D = (let y: D = D; y.create())\n"
+    "    (x, y)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(SubExprScopeTest, SelfInitCtorShorthandSeparateNamespaceLiteralsAllowed)
+{
+  const char* src =
+    PRELUDE
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: D = (let o = object let a: U8 = 1 end; a.create())\n"
+    "    let b: D =\n"
+    "      (let o = object let y: U8 = (let b: U8 = 1; b) end; b.create())\n"
+    "    let d: D = (let f = {(d: U8): U8 => d}; d.create())\n"
+    "    let e: D = (let f = {()(e: U8 = 1): U8 => e}; e.create())\n"
+    "    let g: D =\n"
+    "      (let f = {()(y: U8 = (let g: U8 = 1; g)): U8 => y}; g.create())\n"
+    "    let h: D = (let f = @{(h: U8): U8 => h}; h.create())\n"
+    "    let i: D = (let f = @{(): U8 => let i: U8 = 1; i}; i.create())\n"
+    "    let j: D =\n"
+    "      (let o = object\n"
+    "        let v: D = (let y: U8 = (let j: U8 = 1; j); j.create())\n"
+    "      end; o.v)\n"
+    "    let k: D =\n"
+    "      (let f = {()(v: D = (let y: U8 = (let k: U8 = 1; k); k.create())):\n"
+    "        D box => v}; D)\n"
+    "    (a, b, d, e, g, h, i, j, k)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(SubExprScopeTest, UninitVarAssignedInLaterAssignmentAllowed)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: U8\n"
+    "    x = (x = 1; 2)\n"
+    "    var a: U8\n"
+    "    var b: U8\n"
+    "    (a, b) = (a = 1; (2, 3))\n"
+    "    (x, a, b)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(SubExprScopeTest, SelfInitNestedVarReassignSameNameAllowed)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: U8 = (var x: U8 = 1; x = 2; x)\n"
+    "    x";
+
+  DO(test_compile(src, "ir"));
+}

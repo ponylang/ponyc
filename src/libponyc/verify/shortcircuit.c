@@ -102,9 +102,8 @@ static bool subtree_has_short_circuit(ast_t* ast, strtable_t* strtab)
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
 {
-  // Unseeded direct declarations default to SYM_UNDEFINED (so self-referential
-  // initializers fail as undefined). verify_short_circuit_fun seeds parameters
-  // to SYM_DEFINED and constructor fields to SYM_UNDEFINED.
+  // Direct declarations default to SYM_UNDEFINED; verify_short_circuit_fun
+  // seeds parameters to SYM_DEFINED and constructor fields to SYM_UNDEFINED.
   if((def != NULL) && (path == NULL))
     return SYM_UNDEFINED;
 
