@@ -59,6 +59,459 @@ TEST_F(MatchTypeTest, SimpleTypes)
 }
 
 
+// A pattern can't bind a whole tuple as a type that the tuple matches through
+// its elements but isn't a subtype of (ponylang/ponyc#7775).
+TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsUnionOfTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: ((U64 | None), Bool)) =>\n"
+    "    match x\n"
+    "    | let p: ((U64, Bool) | (None, Bool)) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, BoxedTupleOfUnionsCapturedAsUnionOfTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U64 | None), Bool) | String)) =>\n"
+    "    match x\n"
+    "    | let p: ((U64, Bool) | (None, Bool)) => None\n"
+    "    | let s: String => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// The capture covers one combination of the tuple. The exhaustiveness check
+// counts it, so without the error the last case would run unchecked for a
+// value the capture's runtime test doesn't match.
+TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsPartOfItsCombinations)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U8 | String), Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let p: ((U8, Bool) | F32) => None\n"
+    "    | (let s: String, let b: Bool) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, TupleOfUnionsCapturedWithNarrowerElementUnion)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U8 | String), Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let p: (((U8 | I8), Bool) | F32) => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsNarrowerTuple)
+{
+  const char* src =
+    "type Pair is (U64, Bool)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: ((U64 | None), Bool)) =>\n"
+    "    match x\n"
+    "    | let p: Pair => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// `let _: T` tests the type as a capture does.
+TEST_F(MatchTypeTest, TupleOfUnionsMatchedByTypeAsUnionOfTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U8 | String), Bool) | F32)) =>\n"
+    "    match x\n"
+    "    | let _: ((U8, Bool) | F32) => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, NestedTupleOfUnionsCapturedAsUnionOfTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U64 | None), Bool), U8)) =>\n"
+    "    match x\n"
+    "    | (let p: ((U64, Bool) | (None, Bool)), _) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// `as` with a type that isn't a tuple is a match with one capture.
+TEST_F(MatchTypeTest, TupleOfUnionsAsUnionOfTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: ((U64 | None), Bool)) ? =>\n"
+    "    x as ((U64, Bool) | String)";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A capture type that the tuple is a subtype of is valid.
+TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsItsSupertypes)
+{
+  const char* src =
+    "type Wide is ((U64 | None | String), Bool)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: ((U64 | None), Bool)) =>\n"
+    "    match x\n"
+    "    | let a: Wide => None\n"
+    "    end\n"
+    "    match x\n"
+    "    | let b: (((U64 | None), Bool) | String) => None\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+// Tuple patterns that cover every combination of the element unions make the
+// match exhaustive, though the tuple isn't a subtype of the union of tuples.
+TEST_F(MatchTypeTest, TupleOfUnionsMatchedByElementsIsExhaustive)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: ((U64 | None), Bool)): U8 =>\n"
+    "    match x\n"
+    "    | (let u: U64, let b: Bool) => 1\n"
+    "    | (None, let b: Bool) => 2\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+// A tuple of unions and the union of its combinations are different types
+// with different layouts, so one can't stand in for the other as a type
+// argument.
+TEST_F(MatchTypeTest, GenericOfTupleOfUnionsIsNotGenericOfUnionOfTuples)
+{
+  const char* src =
+    "class Cell[A: Any val]\n"
+    "  var v: A\n"
+    "  new create(v': A) => v = v'\n"
+    "\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let c: Cell[((U8, Bool) | (None, Bool))] =\n"
+    "      Cell[((U8 | None), Bool)]((U8(42), true))";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A value pattern binds the tuple as the parameter of its eq.
+TEST_F(MatchTypeTest, TupleOfUnionsMatchedByValuePatternWithUnionOfTuplesEq)
+{
+  const char* src =
+    "class val Probe\n"
+    "  fun eq(that: ((U64, Bool) | (None, Bool))): Bool => true\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: ((U64 | None), Bool), k: Probe) =>\n"
+    "    match x\n"
+    "    | k => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, TupleWithInterfaceElementCapturedAsNarrowerTuple)
+{
+  const char* src =
+    "type Pair is (U64, Bool)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: (Any val, Bool)) =>\n"
+    "    match x\n"
+    "    | let p: Pair => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// The type argument could be a union, so this is an error for every type
+// argument.
+TEST_F(MatchTypeTest, TupleWithTypeParameterElementCapturedAsNarrowerTuple)
+{
+  const char* src =
+    "type Pair is (U64, Bool)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[A: Any val](x: (A, Bool)) =>\n"
+    "    match x\n"
+    "    | let p: Pair => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, NestedTupleOfUnionsMatchedByTypeAsUnionOfTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U64 | None), Bool), U8)) =>\n"
+    "    match x\n"
+    "    | (let _: ((U64, Bool) | (None, Bool)), _) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, TupleOfUnionsAsNarrowerTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: ((U64 | None), Bool)): (U64, Bool) ? =>\n"
+    "    x as (U64, Bool)";
+
+  DO(test_compile(src, "expr"));
+}
+
+// A tuple of concrete types matches only a type it is a subtype of, or a
+// type parameter, so no layout can be wrong at definition.
+TEST_F(MatchTypeTest, ConcreteTupleCapturedAsTypeParameter)
+{
+  const char* src =
+    "class G[A: Any val]\n"
+    "  fun f(x: (A | (U64, Bool))) =>\n"
+    "    match x\n"
+    "    | let a: A => None\n"
+    "    | (let u: U64, let b: Bool) => None\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(MatchTypeTest, AliasedTupleOfUnionsMatchedByElementsIsExhaustive)
+{
+  const char* src =
+    "type T is ((U64 | None), Bool)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: (T | String)): U8 =>\n"
+    "    match x\n"
+    "    | (let u: U64, let b: Bool) => 1\n"
+    "    | (None, let b: Bool) => 2\n"
+    "    | let s: String => 3\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(MatchTypeTest, TupleOfUnionsMatchedByElementsWithMissingCombination)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U64 | None), Bool) | String)): U8 =>\n"
+    "    match x\n"
+    "    | (let u: U64, let b: Bool) => 1\n"
+    "    | let s: String => 3\n"
+    "    end";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// The cases split the first element into true and false, so the check needs
+// the tuple's combinations. Eight Bools give 256, which is the limit for one
+// tuple. The other member of the union doesn't count against it.
+TEST_F(MatchTypeTest, ExhaustivenessLimitIsPerTuple)
+{
+  const char* src =
+    "type B8 is\n"
+    "  (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: (B8 | None)): U8 =>\n"
+    "    match x\n"
+    "    | (true,\n"
+    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
+    "      let b6: Bool, let b7: Bool, let b8: Bool) => 1\n"
+    "    | (false,\n"
+    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
+    "      let b6: Bool, let b7: Bool, let b8: Bool) => 2\n"
+    "    | None => 3\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(MatchTypeTest, ExhaustivenessOverTheLimitIsNotExhaustive)
+{
+  const char* src =
+    "type B9 is\n"
+    "  (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: B9): U8 =>\n"
+    "    match x\n"
+    "    | (true,\n"
+    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
+    "      let b6: Bool, let b7: Bool, let b8: Bool, let b9: Bool) => 1\n"
+    "    | (false,\n"
+    "      let b2: Bool, let b3: Bool, let b4: Bool, let b5: Bool,\n"
+    "      let b6: Bool, let b7: Bool, let b8: Bool, let b9: Bool) => 2\n"
+    "    end";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest,
+  NestedTupleOfUnionsMatchedByValuePatternWithUnionOfTuplesEq)
+{
+  const char* src =
+    "class val Probe\n"
+    "  fun eq(that: ((U64, Bool) | (None, Bool))): Bool => true\n"
+    "\n"
+    "primitive P\n"
+    "  fun f(x: (((U64 | None), Bool), U8), k: Probe) =>\n"
+    "    match x\n"
+    "    | (k, _) => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// The subtype test accepts a type parameter in the capture type through its
+// constraint. A type argument can make the layouts differ, so this is an
+// error for every type argument.
+TEST_F(MatchTypeTest, TupleOfUnionsCapturedAsTupleWithTypeParameterElement)
+{
+  const char* src =
+    "type Trio[A] is (A, A, String)\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[A: Any val](x: (((U8 | None), (U8 | None), String) | F32)) =>\n"
+    "    match x\n"
+    "    | let p: Trio[A] => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IntersectionWithTupleOfUnionsCapturedAsUnionOfTuples)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U64 | None), Bool) & Any val)) =>\n"
+    "    match x\n"
+    "    | let p: ((U64, Bool) | (None, Bool)) => None\n"
+    "    else None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, TwoWholeTupleErrorsInOneTuplePattern)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (((U64 | None), Bool), ((U8 | None), Bool))) =>\n"
+    "    match x\n"
+    "    | (let p: ((U64, Bool) | (None, Bool)),\n"
+    "      let q: ((U8, Bool) | (None, Bool))) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "the compiler can't yet match a whole tuple against a type",
+    "the compiler can't yet match a whole tuple against a type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// An alias of a concrete type is a concrete element.
+TEST_F(MatchTypeTest, TupleWithAliasedConcreteElementCapturedAsTypeParameter)
+{
+  const char* src =
+    "type Id is U64\n"
+    "\n"
+    "class G[A: Any val]\n"
+    "  fun f(x: (A | (Id, Bool))) =>\n"
+    "    match x\n"
+    "    | let a: A => None\n"
+    "    | (let u: U64, let b: Bool) => None\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
 TEST_F(MatchTypeTest, Structs)
 {
   const char* src =

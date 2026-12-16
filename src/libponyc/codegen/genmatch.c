@@ -39,6 +39,24 @@ static bool dynamic_match_object(compile_t* c, LLVMValueRef object,
 static bool static_match(compile_t* c, LLVMValueRef value, ast_t* type,
   ast_t* pattern, LLVMBasicBlockRef next_block);
 
+// An unboxed tuple that isn't a subtype of the type a pattern binds it as
+// would need a conversion to another layout. Code generation has no such
+// conversion (ponylang/ponyc#7775). The type checker rejects such a pattern
+// (check_capture_tuple_layout in expr/match.c), except where only a type
+// argument, or the narrowed result type of a call, makes the match type that
+// tuple. There the pattern doesn't match.
+static bool unconvertible_tuple_doesnt_match(compile_t* c,
+  LLVMBasicBlockRef next_block)
+{
+  // The pattern can't be the one that makes the match exhaustive: for that,
+  // the match type would have to be a subtype of the pattern's type.
+  pony_assert(next_block != NULL);
+  LLVMBuildBr(c->builder, next_block);
+  LLVMPositionBuilderAtEnd(c->builder,
+    codegen_block(c, "unconvertible_tuple"));
+  return true;
+}
+
 static void make_branchweights(compile_t* c, LLVMValueRef br,
   match_weight_t weight)
 {
@@ -766,8 +784,13 @@ static bool static_value(compile_t* c, LLVMValueRef value, ast_t* type,
 
   if(!is_subtype_ignore_cap(type, param_type, NULL, c->opt))
   {
+    if(LLVMTypeOf(value) != c->ptr)
+    {
+      ast_free_unattached(param_type);
+      return unconvertible_tuple_doesnt_match(c, next_block);
+    }
+
     // Switch to dynamic value checking.
-    pony_assert(LLVMTypeOf(value) == c->ptr);
 
     reach_type_t* t = reach_type(c->reach, type, c->opt);
     LLVMValueRef desc;
@@ -804,8 +827,10 @@ static bool static_capture(compile_t* c, LLVMValueRef value, ast_t* type,
 
   if(!is_sub)
   {
+    if(LLVMTypeOf(value) != c->ptr)
+      return unconvertible_tuple_doesnt_match(c, next_block);
+
     // Switch to dynamic capture.
-    pony_assert(LLVMTypeOf(value) == c->ptr);
 
     reach_type_t* t = reach_type(c->reach, type, c->opt);
     LLVMValueRef desc;

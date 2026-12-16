@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix a tuple of unions being accepted as the union of its combinations ([PR #7774](https://github.com/ponylang/ponyc/pull/7774))
 - Fix object literals that are actors rejecting `embed` fields and fields that aren't sendable ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
 - Fix `iftype` narrowing in a field initialiser of an object literal inside another object literal ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
 - Fix the type of a `repeat` loop without an `else` clause ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
@@ -329,6 +330,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- A tuple of unions is no longer a subtype of the union of its combinations ([PR #7774](https://github.com/ponylang/ponyc/pull/7774))
 - Run the field initialisers of an object literal that is an actor in the new actor ([PR #7751](https://github.com/ponylang/ponyc/pull/7751))
 - Report code that handles the `None` a `repeat` loop without `else` can't produce ([PR #7701](https://github.com/ponylang/ponyc/pull/7701))
 - Report unneeded `else` clauses, cases and casts on classes that are an interface through the types they list after `is` ([PR #7696](https://github.com/ponylang/ponyc/pull/7696))

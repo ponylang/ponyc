@@ -764,8 +764,9 @@ TEST_F(SubTypeTest, IsSubTypeUnionOfTuple)
   // ((C1, C1) | (C1, C2) | (C2, C1)) <: ((C1 | C2), (C1 | C2))
   ASSERT_TRUE(is_subtype(type_of("uoft3"), type_of("tofu"), NULL, &opt));
 
-  // ((C1 | C2), (C1 | C2)) <: ((C1, C1) | (C1, C2) | (C2, C1) | (C2, C2))
-  ASSERT_TRUE(is_subtype(type_of("tofu"), type_of("uoft4"), NULL, &opt));
+  // Subtyping doesn't distribute a tuple over the unions in its elements, so
+  // ((C1 | C2), (C1 | C2)) <!: ((C1, C1) | (C1, C2) | (C2, C1) | (C2, C2))
+  ASSERT_FALSE(is_subtype(type_of("tofu"), type_of("uoft4"), NULL, &opt));
 
   // ((C1 | C2), (C1 | C2)) <!: ((C1, C1) | (C1, C2) | (C2, C1))
   ASSERT_FALSE(is_subtype(type_of("tofu"), type_of("uoft3"), NULL, &opt));
@@ -4016,69 +4017,19 @@ TEST_F(SubTypeTest, MutuallyRecursiveInterfacesCompile)
 }
 
 
-TEST_F(SubTypeTest, TupleUnionExpansionAtLimit)
+TEST_F(SubTypeTest, TupleOfUnionsIsNotSubtypeOfUnionOfTuples)
 {
-  // 4 classes x 4 tuple positions = 4^4 = 256 alternatives, exactly at the
-  // cap. The expansion should succeed — the only error is the type mismatch,
-  // not the limit error.
+  // Subtyping doesn't distribute a tuple over the unions in its elements, so
+  // a tuple of unions isn't a subtype of the union of its combinations.
   const char* src =
     "class C1\n"
     "class C2\n"
-    "class C3\n"
-    "class C4\n"
-
-    "type Big is\n"
-    "  ( (C1 | C2 | C3 | C4)\n"
-    "  , (C1 | C2 | C3 | C4)\n"
-    "  , (C1 | C2 | C3 | C4)\n"
-    "  , (C1 | C2 | C3 | C4) )\n"
-
-    "type Target is\n"
-    "  ( (C1, C1, C1, C1)\n"
-    "  | (C2, C2, C2, C2) )\n"
 
     "primitive P\n"
-    "  fun apply(x: Big): Target =>\n"
+    "  fun apply(x: ((C1 | C2), C1)): ((C1, C1) | (C2, C1)) =>\n"
     "    x";
 
-  const char* errs[] = {
-    "function body isn't the result type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-
-TEST_F(SubTypeTest, TupleUnionExpansionExceedsLimit)
-{
-  // 4 classes x 5 tuple positions = 4^5 = 1024 alternatives, exceeding the
-  // 256-alternative cap. The compiler should report an error rather than
-  // silently falling back.
-  const char* src =
-    "class C1\n"
-    "class C2\n"
-    "class C3\n"
-    "class C4\n"
-
-    "type Big is\n"
-    "  ( (C1 | C2 | C3 | C4)\n"
-    "  , (C1 | C2 | C3 | C4)\n"
-    "  , (C1 | C2 | C3 | C4)\n"
-    "  , (C1 | C2 | C3 | C4)\n"
-    "  , (C1 | C2 | C3 | C4) )\n"
-
-    "type Target is\n"
-    "  ( (C1, C1, C1, C1, C1)\n"
-    "  | (C2, C2, C2, C2, C2) )\n"
-
-    "primitive P\n"
-    "  fun apply(x: Big): Target =>\n"
-    "    x";
-
-  const char* errs[] = {
-    "tuple-of-unions subtype check exceeded the 256-alternative limit",
-    "function body isn't the result type",
-    NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
 
