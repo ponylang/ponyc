@@ -761,8 +761,8 @@ static LLVMValueRef assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
       // Recurse, assigning pairwise.
       LLVMValueRef old_val = assign_rvalue(c, expr, rtype_child, rvalue_child);
 
-      if(old_val == NULL)
-        return NULL;
+      if((old_val == NULL) || (old_val == GEN_NOVALUE))
+        return old_val;
 
       if(result_type != NULL)
       {
@@ -824,6 +824,10 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
     {
       // The result is the previous value of the field.
       LLVMValueRef l_value = gen_fieldptr(c, left);
+
+      if((l_value == NULL) || (l_value == GEN_NOVALUE))
+        return l_value;
+
       ast_t* p_type = deferred_reify(reify, ast_type(ast_child(left)), c->opt);
       ast_t* l_type = deferred_reify(reify, ast_type(left), c->opt);
 
@@ -843,6 +847,10 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
     {
       // The result is the previous value of the tuple element.
       LLVMValueRef l_value = gen_tupleelemptr(c, left);
+
+      if((l_value == NULL) || (l_value == GEN_NOVALUE))
+        return l_value;
+
       ast_t* p_type = deferred_reify(reify, ast_type(ast_child(left)), c->opt);
       ast_t* l_type = deferred_reify(reify, ast_type(left), c->opt);
 
@@ -950,7 +958,10 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
         codegen_local_lifetime_state_t lifetime_state;
         codegen_local_lifetime_save(c, &lifetime_state);
+        bool saved_early_term = c->frame->early_termination;
         bool first_variant = true;
+        bool any_fallthrough = false;
+        bool any_jumped = false;
 
         reach_type_t* sub;
         size_t si = HASHMAP_BEGIN;
@@ -961,7 +972,10 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
             continue;
 
           if(!first_variant)
+          {
             codegen_local_lifetime_restore(c, &lifetime_state);
+            c->frame->early_termination = saved_early_term;
+          }
 
           first_variant = false;
 
@@ -985,6 +999,14 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
             return NULL;
           }
 
+          if(sub_result == GEN_NOVALUE)
+          {
+            any_jumped = true;
+            continue;
+          }
+
+          any_fallthrough = true;
+
           // Capture the current block after assign_tuple because it may split
           // control flow (e.g. receiver control flow, unboxing, or nested
           // union destructuring).
@@ -1001,29 +1023,43 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
 
         codegen_local_lifetime_free(&lifetime_state);
 
+        if(any_fallthrough)
+          c->frame->early_termination = saved_early_term;
+
         LLVMMoveBasicBlockAfter(unreachable_block,
           LLVMGetInsertBlock(c->builder));
         LLVMPositionBuilderAtEnd(c->builder, unreachable_block);
         LLVMBuildUnreachable(c->builder);
 
-        LLVMMoveBasicBlockAfter(post_block, unreachable_block);
-        LLVMPositionBuilderAtEnd(c->builder, post_block);
-
-        if(phi != NULL)
+        if(!any_fallthrough && any_jumped)
         {
-          if(LLVMCountIncoming(phi) == 0)
-          {
+          if(phi != NULL)
             LLVMInstructionEraseFromParent(phi);
-            result = LLVMGetUndef(result_type);
-          }
-          else
-          {
-            result = phi;
-          }
+
+          LLVMDeleteBasicBlock(post_block);
+          result = GEN_NOVALUE;
         }
         else
         {
-          result = GEN_NOTNEEDED;
+          LLVMMoveBasicBlockAfter(post_block, unreachable_block);
+          LLVMPositionBuilderAtEnd(c->builder, post_block);
+
+          if(phi != NULL)
+          {
+            if(LLVMCountIncoming(phi) == 0)
+            {
+              LLVMInstructionEraseFromParent(phi);
+              result = LLVMGetUndef(result_type);
+            }
+            else
+            {
+              result = phi;
+            }
+          }
+          else
+          {
+            result = GEN_NOTNEEDED;
+          }
         }
       }
       else
@@ -1332,8 +1368,8 @@ LLVMValueRef gen_neg(compile_t* c, ast_t* ast, bool safe)
   ast_t* mutate_ast = c->frame->mutate_ast;
   LLVMValueRef value = gen_expr(c, ast);
 
-  if(value == NULL)
-    return NULL;
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
 
   LLVMValueRef neg_result;
 
@@ -1901,8 +1937,8 @@ LLVMValueRef gen_not(compile_t* c, ast_t* ast)
   ast_t* mutate_ast = c->frame->mutate_ast;
   LLVMValueRef value = gen_expr(c, ast);
 
-  if(value == NULL)
-    return NULL;
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
 
   ast_t* type = deferred_reify(c->frame->reify, ast_type(ast), c->opt);
   bool bool_type = is_bool(type);
@@ -2066,8 +2102,10 @@ LLVMValueRef gen_eq_rvalue(compile_t* c, ast_t* left, LLVMValueRef r_value,
   ast_free_unattached(type);
   LLVMValueRef l_value = gen_expr(c, left);
 
-  if(c->opt->mutate && (l_value != NULL)
-      && (mutate_ast != NULL)
+  if((l_value == NULL) || (l_value == GEN_NOVALUE))
+    return l_value;
+
+  if(c->opt->mutate && (mutate_ast != NULL)
       && mutate_site_enabled(c, "ror", mutate_ast))
   {
     mutate_cmp_variant_t bool_variants[] = {

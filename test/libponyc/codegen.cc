@@ -5790,3 +5790,442 @@ TEST_F(CodegenTest, TraceUnionMembersIsolatedInNestedTuples)
     EXPECT_TRUE(traces_known(fn, tc.desc, tc.mode)) << tc.actor;
   }
 }
+
+TEST_F(CodegenTest, IftypeJumpInIfConditionAndBranches)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun cond_return[A](): USize =>\n"
+    "    if (iftype A <: U32 then return USize(2) else true end) then\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_and_const_left[A](): USize =>\n"
+    "    if true and (iftype A <: U32 then return USize(2) else true end) then\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_and_var_left[A](b: Bool): USize =>\n"
+    "    if b and (iftype A <: U32 then return USize(2) else true end) then\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_or_var_left[A](b: Bool): USize =>\n"
+    "    if b or (iftype A <: U32 then return USize(2) else false end) then\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun both_branches_jump[A](c: Bool): USize =>\n"
+    "    let x = if c then\n"
+    "      (iftype A <: U32 then return USize(1) else USize(2) end)\n"
+    "    else\n"
+    "      (iftype A <: U32 then return USize(3) else USize(4) end)\n"
+    "    end\n"
+    "    x\n"
+    "  new create(env: Env) =>\n"
+    "    cond_return[U32]()\n"
+    "    cond_return[String]()\n"
+    "    cond_and_const_left[U32]()\n"
+    "    cond_and_const_left[String]()\n"
+    "    cond_and_var_left[U32](true)\n"
+    "    cond_and_var_left[String](true)\n"
+    "    cond_or_var_left[U32](false)\n"
+    "    cond_or_var_left[String](false)\n"
+    "    both_branches_jump[U32](true)\n"
+    "    both_branches_jump[String](false)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, IftypeJumpInWhileConditionAndBranches)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun cond_return[A](): USize =>\n"
+    "    while (iftype A <: U32 then return USize(2) else false end) do\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_break_val[A](): USize =>\n"
+    "    while (iftype A <: U32 then break USize(2) else false end) do\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_break_noval[A](): USize =>\n"
+    "    while (iftype A <: U32 then break else false end) do\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_continue[A](): USize =>\n"
+    "    while (iftype A <: U32 then continue else false end) do\n"
+    "      USize(0)\n"
+    "    else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_break_val_else_jumps[A](): USize =>\n"
+    "    while (iftype A <: U32 then break USize(2) else false end) do\n"
+    "      return USize(0)\n"
+    "    else\n"
+    "      return USize(1)\n"
+    "    end\n"
+    "  fun all_exits_jump[A](c: Bool): USize =>\n"
+    "    let x = while c do\n"
+    "      iftype A <: U32 then return USize(1) else USize(2) end\n"
+    "    else\n"
+    "      iftype A <: U32 then return USize(3) else USize(4) end\n"
+    "    end\n"
+    "    x\n"
+    "  new create(env: Env) =>\n"
+    "    cond_return[U32](); cond_return[String]()\n"
+    "    cond_break_val[U32](); cond_break_val[String]()\n"
+    "    cond_break_noval[U32](); cond_break_noval[String]()\n"
+    "    cond_continue[U32](); cond_continue[String]()\n"
+    "    cond_break_val_else_jumps[U32](); cond_break_val_else_jumps[String]()\n"
+    "    all_exits_jump[U32](true); all_exits_jump[String](false)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, IftypeJumpInRepeatCondition)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun cond_inline_no_else[A](): USize =>\n"
+    "    repeat\n"
+    "      USize(0)\n"
+    "    until (iftype A <: U32 then return USize(2) else true end) end\n"
+    "  fun cond_inline_else_jumps[A](): USize =>\n"
+    "    let x = repeat\n"
+    "      USize(0)\n"
+    "    until (iftype A <: U32 then return USize(2) else true end) else\n"
+    "      return USize(3)\n"
+    "    end\n"
+    "    x\n"
+    "  fun cond_after_continue[A](c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      return USize(0)\n"
+    "    until (iftype A <: U32 then break USize(2) else true end) else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun cond_after_continue_else_jumps[A](c: Bool): USize =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      return USize(0)\n"
+    "    until (iftype A <: U32 then break USize(2) else true end) else\n"
+    "      return USize(1)\n"
+    "    end\n"
+    "  new create(env: Env) =>\n"
+    "    cond_inline_no_else[U32](); cond_inline_no_else[String]()\n"
+    "    cond_inline_else_jumps[U32](); cond_inline_else_jumps[String]()\n"
+    "    cond_after_continue[U32](true); cond_after_continue[String](true)\n"
+    "    cond_after_continue_else_jumps[U32](true)\n"
+    "    cond_after_continue_else_jumps[String](true)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, IftypeJumpInMatchScrutineePatternGuardAndBodies)
+{
+  const char* src =
+    "class val EqBox\n"
+    "  fun eq(other: EqBox): Bool => true\n"
+    "actor Main\n"
+    "  fun scrutinee_jump[A](): USize =>\n"
+    "    match (iftype A <: U32 then return USize(2) else U32(1) end)\n"
+    "    | U32(1) => USize(0)\n"
+    "    else USize(1)\n"
+    "    end\n"
+    "  fun guard_jump[A](x: U32): USize =>\n"
+    "    match x\n"
+    "    | let y: U32 if (iftype A <: U32 then return USize(2) else true end) =>\n"
+    "      USize(0)\n"
+    "    else USize(1)\n"
+    "    end\n"
+    "  fun prim_pattern_jump[A](x: U32): USize =>\n"
+    "    match x\n"
+    "    | (iftype A <: U32 then return USize(2) else U32(1) end) => USize(0)\n"
+    "    else USize(1)\n"
+    "    end\n"
+    "  fun class_pattern_jump[A](x: EqBox): USize =>\n"
+    "    match x\n"
+    "    | (iftype A <: U32 then return USize(2) else EqBox end) => USize(0)\n"
+    "    else USize(1)\n"
+    "    end\n"
+    "  fun tuple_pattern_jump[A](x: (U32, U32)): USize =>\n"
+    "    match x\n"
+    "    | (let a: U32, (iftype A <: U32 then return USize(2) else U32(1) end)) =>\n"
+    "      USize(0)\n"
+    "    else USize(1)\n"
+    "    end\n"
+    "  fun union_pattern_jump[A](x: (U32 | String)): USize =>\n"
+    "    match x\n"
+    "    | (iftype A <: U32 then return USize(2) else U32(1) end) => USize(0)\n"
+    "    | let _: String => USize(3)\n"
+    "    else USize(1)\n"
+    "    end\n"
+    "  fun union_tuple_pattern_jump[A](x: ((U32, U32) | String)): USize =>\n"
+    "    match x\n"
+    "    | (let a: U32, (iftype A <: U32 then return USize(2) else U32(1) end)) =>\n"
+    "      USize(0)\n"
+    "    | let _: String => USize(3)\n"
+    "    else USize(1)\n"
+    "    end\n"
+    "  fun all_cases_jump[A](x: U32): USize =>\n"
+    "    let r = match x\n"
+    "    | U32(1) => iftype A <: U32 then return USize(1) else USize(2) end\n"
+    "    else iftype A <: U32 then return USize(3) else USize(4) end\n"
+    "    end\n"
+    "    r\n"
+    "  fun exhaustive_all_jump[A](x: (U32 | U64)): USize =>\n"
+    "    let r = match x\n"
+    "    | let _: U32 => iftype A <: U32 then return USize(1) else USize(2) end\n"
+    "    | let _: U64 => iftype A <: U32 then return USize(3) else USize(4) end\n"
+    "    end\n"
+    "    r\n"
+    "  new create(env: Env) =>\n"
+    "    scrutinee_jump[U32](); scrutinee_jump[String]()\n"
+    "    guard_jump[U32](1); guard_jump[String](1)\n"
+    "    prim_pattern_jump[U32](1); prim_pattern_jump[String](1)\n"
+    "    class_pattern_jump[U32](EqBox); class_pattern_jump[String](EqBox)\n"
+    "    tuple_pattern_jump[U32]((1, 1)); tuple_pattern_jump[String]((1, 1))\n"
+    "    union_pattern_jump[U32](U32(1)); union_pattern_jump[String](\"a\")\n"
+    "    union_tuple_pattern_jump[U32]((U32(1), U32(1)))\n"
+    "    union_tuple_pattern_jump[String](\"a\")\n"
+    "    all_cases_jump[U32](1); all_cases_jump[String](2)\n"
+    "    exhaustive_all_jump[U32](U32(1)); exhaustive_all_jump[String](U64(2))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, IftypeJumpInOperatorsReferencesAndAssignments)
+{
+  const char* src =
+    "class Holder\n"
+    "  var x: U32 = 1\n"
+    "actor Main\n"
+    "  fun unary_not[A](): Bool =>\n"
+    "    not (iftype A <: U32 then return true else false end)\n"
+    "  fun unary_neg[A](): I32 =>\n"
+    "    -(iftype A <: U32 then return 0 else I32(1) end)\n"
+    "  fun op_is[A](x: U32): Bool =>\n"
+    "    (iftype A <: U32 then return true else x end) is x\n"
+    "  fun op_is_rhs[A](x: U32): Bool =>\n"
+    "    x is (iftype A <: U32 then return true else x end)\n"
+    "  fun op_isnt_lhs[A](x: U32): Bool =>\n"
+    "    (iftype A <: U32 then return true else x end) isnt x\n"
+    "  fun op_isnt[A](x: U32): Bool =>\n"
+    "    x isnt (iftype A <: U32 then return true else x end)\n"
+    "  fun prim_binop_infix_lhs[A](): U64 =>\n"
+    "    (iftype A <: U32 then return 0 else U64(1) end) + U64(2)\n"
+    "  fun prim_binop_infix_rhs[A](): U64 =>\n"
+    "    U64(1) + (iftype A <: U32 then return 0 else U64(2) end)\n"
+    "  fun prim_binop_call_rhs[A](): U64 =>\n"
+    "    U64(1).add(iftype A <: U32 then return 0 else U64(2) end)\n"
+    "  fun op_digestof[A](x: U32): USize =>\n"
+    "    digestof (iftype A <: U32 then return 0 else x end)\n"
+    "  fun field_load[A](h: Holder): U32 =>\n"
+    "    (iftype A <: U32 then return 0 else h end).x\n"
+    "  fun field_assign[A](h: Holder): U32 =>\n"
+    "    (iftype A <: U32 then return 0 else h end).x = 2\n"
+    "  fun tuple_elem[A](): U32 =>\n"
+    "    (iftype A <: U32 then return 0 else (U32(1), U32(2)) end)._1\n"
+    "  fun tuple_assign[A](h: Holder): (U32, U32) =>\n"
+    "    var y: U32 = 2\n"
+    "    ((iftype A <: U32 then return (0, 0) else h end).x, y) = (3, 4)\n"
+    "  fun union_tuple_assign_used[A](h: Holder,\n"
+    "    t: ((U32, U32) | (U32, U64))): (U32, (U32 | U64)) =>\n"
+    "    var y: (U32 | U64) = U32(2)\n"
+    "    ((iftype A <: U32 then return (U32(0), U32(0)) else h end).x, y) = t\n"
+    "  fun union_tuple_assign_discarded[A](h: Holder,\n"
+    "    t: ((U32, U32) | (U32, U64))): U32 =>\n"
+    "    ((iftype A <: U32 then return U32(0) else h end).x, _) = t\n"
+    "    h.x\n"
+    "  new create(env: Env) =>\n"
+    "    let h: Holder ref = Holder\n"
+    "    unary_not[U32](); unary_not[String]()\n"
+    "    unary_neg[U32](); unary_neg[String]()\n"
+    "    op_is[U32](1); op_is[String](1)\n"
+    "    op_is_rhs[U32](1); op_is_rhs[String](1)\n"
+    "    op_isnt_lhs[U32](1); op_isnt_lhs[String](1)\n"
+    "    op_isnt[U32](1); op_isnt[String](1)\n"
+    "    prim_binop_infix_lhs[U32](); prim_binop_infix_lhs[String]()\n"
+    "    prim_binop_infix_rhs[U32](); prim_binop_infix_rhs[String]()\n"
+    "    prim_binop_call_rhs[U32](); prim_binop_call_rhs[String]()\n"
+    "    op_digestof[U32](1); op_digestof[String](1)\n"
+    "    field_load[U32](h); field_load[String](h)\n"
+    "    field_assign[U32](h); field_assign[String](h)\n"
+    "    tuple_elem[U32](); tuple_elem[String]()\n"
+    "    tuple_assign[U32](h); tuple_assign[String](h)\n"
+    "    union_tuple_assign_used[U32](h, (U32(1), U32(2)))\n"
+    "    union_tuple_assign_used[String](h, (U32(1), U64(2)))\n"
+    "    union_tuple_assign_discarded[U32](h, (U32(1), U32(2)))\n"
+    "    union_tuple_assign_discarded[String](h, (U32(1), U64(2)))";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn_jump = find_defined_function_with_prefix(
+    *module, "Main_box_union_tuple_assign_used_U32");
+  ASSERT_NE(fn_jump, nullptr);
+  const auto* y_jump = find_entry_alloca(*fn_jump, "y");
+  ASSERT_NE(y_jump, nullptr);
+  auto audit_jump = audit_alloca_lifetime(*fn_jump, y_jump);
+  EXPECT_EQ(audit_jump.start_count, 1u);
+  EXPECT_FALSE(audit_jump.access_while_dead);
+  EXPECT_FALSE(audit_jump.start_while_alive);
+  EXPECT_FALSE(audit_jump.end_while_dead);
+
+  auto* fn_ok = find_defined_function_with_prefix(
+    *module, "Main_box_union_tuple_assign_used_String");
+  ASSERT_NE(fn_ok, nullptr);
+  const auto* y_ok = find_entry_alloca(*fn_ok, "y");
+  ASSERT_NE(y_ok, nullptr);
+  auto audit_ok = audit_alloca_lifetime(*fn_ok, y_ok);
+  EXPECT_EQ(audit_ok.start_count, 1u);
+  EXPECT_EQ(audit_ok.end_count, 1u);
+  EXPECT_FALSE(audit_ok.access_while_dead);
+  EXPECT_FALSE(audit_ok.start_while_alive);
+  EXPECT_FALSE(audit_ok.end_while_dead);
+}
+
+TEST_F(CodegenTest, IftypeJumpInCallsFfiAndAddressOf)
+{
+  std::string builtin = std::string(default_builtin()) +
+    "\nprimitive Platform\n  fun linux(): Bool => compile_intrinsic\n";
+  set_builtin(builtin.c_str());
+
+  const char* src =
+    "use @exit[None](status: I32)\n"
+    "use @use_cb[None](p: Pointer[None])\n"
+    "use @vararg_fn[None](x: I32, ...)\n"
+    "class Callee\n"
+    "  new ref create() => None\n"
+    "  fun g(): U32 => 1\n"
+    "  fun add(x: U32): U32 => x\n"
+    "  fun cb() => None\n"
+    "actor Main\n"
+    "  fun take(a: U32, b: U32): U32 => a\n"
+    "  fun pos_arg[A](): U32 =>\n"
+    "    take(iftype A <: U32 then return 0 else U32(1) end, 2)\n"
+    "  fun named_arg[A](): U32 =>\n"
+    "    take(where b = (iftype A <: U32 then return 0 else U32(1) end), a = 2)\n"
+    "  fun infix_lhs[A](c: Callee): U32 =>\n"
+    "    (iftype A <: U32 then return 0 else c end) + U32(1)\n"
+    "  fun infix_rhs[A](c: Callee): U32 =>\n"
+    "    c + (iftype A <: U32 then return 0 else U32(1) end)\n"
+    "  fun receiver_jump[A](c: Callee): U32 =>\n"
+    "    (iftype A <: U32 then return 0 else c end).g()\n"
+    "  fun ctor_receiver_jump[A](c: Callee): Callee =>\n"
+    "    (iftype A <: U32 then return c else c end).create()\n"
+    "  fun platform_receiver_jump[A](): Bool =>\n"
+    "    let x = (iftype A <: U32 then return true else Platform end).linux()\n"
+    "    not x\n"
+    "  fun pointer_receiver_jump[A](): Pointer[U8] =>\n"
+    "    let p = (iftype A <: U32 then return Pointer[U8] else Pointer[U8] end)"
+    "      .create()\n"
+    "    p\n"
+    "  fun addressof_receiver_jump[A](c: Callee) =>\n"
+    "    @use_cb(addressof (iftype A <: U32 then return else c end).cb)\n"
+    "  fun ffi_arg_jump[A]() =>\n"
+    "    @exit(iftype A <: U32 then return else I32(0) end)\n"
+    "  fun ffi_vararg_jump[A]() =>\n"
+    "    @vararg_fn(I32(0), iftype A <: U32 then return else I32(1) end)\n"
+    "  new create(env: Env) =>\n"
+    "    let c: Callee ref = Callee\n"
+    "    pos_arg[U32](); pos_arg[String]()\n"
+    "    named_arg[U32](); named_arg[String]()\n"
+    "    infix_lhs[U32](c); infix_lhs[String](c)\n"
+    "    infix_rhs[U32](c); infix_rhs[String](c)\n"
+    "    receiver_jump[U32](c); receiver_jump[String](c)\n"
+    "    ctor_receiver_jump[U32](c); ctor_receiver_jump[String](c)\n"
+    "    platform_receiver_jump[U32](); platform_receiver_jump[String]()\n"
+    "    pointer_receiver_jump[U32](); pointer_receiver_jump[String]()\n"
+    "    addressof_receiver_jump[U32](c); addressof_receiver_jump[String](c)\n"
+    "    ffi_arg_jump[U32](); ffi_arg_jump[String]()\n"
+    "    ffi_vararg_jump[U32](); ffi_vararg_jump[String]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CodegenTest, IftypeJumpInReturnBreakTryWithAndBehaviors)
+{
+  const char* src =
+    "class Resource\n"
+    "  new ref create() => None\n"
+    "  fun ref dispose() => None\n"
+    "class Boxed[A]\n"
+    "  new create() ? =>\n"
+    "    var x: U32 = 1\n"
+    "    iftype A <: U32 then error else x = 2 end\n"
+    "actor Worker[A]\n"
+    "  new create() =>\n"
+    "    var x: U32 = 1\n"
+    "    iftype A <: U32 then return else x = 2 end\n"
+    "  be run() =>\n"
+    "    var x: U32 = 1\n"
+    "    iftype A <: U32 then return else x = 2 end\n"
+    "actor Main\n"
+    "  fun partial_return[A](b: Bool): U32 ? =>\n"
+    "    if b then\n"
+    "      return (iftype A <: U32 then error else U32(1) end)\n"
+    "    end\n"
+    "    U32(2)\n"
+    "  fun break_value[A](): U32 =>\n"
+    "    while true do\n"
+    "      break (iftype A <: U32 then return 0 else U32(1) end)\n"
+    "    else\n"
+    "      U32(2)\n"
+    "    end\n"
+    "  fun try_then_jump[A](b: Bool): USize =>\n"
+    "    try\n"
+    "      if b then error end\n"
+    "      USize(1)\n"
+    "    else\n"
+    "      USize(2)\n"
+    "    then\n"
+    "      iftype A <: U32 then return USize(3) else None end\n"
+    "    end\n"
+    "  fun try_else_error_then_jump[A](b: Bool): USize ? =>\n"
+    "    try\n"
+    "      if b then error end\n"
+    "      USize(1)\n"
+    "    else\n"
+    "      if b then error end\n"
+    "      USize(2)\n"
+    "    then\n"
+    "      iftype A <: U32 then return USize(3) else None end\n"
+    "    end\n"
+    "  fun with_body_jump[A](): USize =>\n"
+    "    let r = with res = Resource do\n"
+    "      iftype A <: U32 then return USize(1) else USize(2) end\n"
+    "    end\n"
+    "    r\n"
+    "  fun with_can_error_body_jump[A](b: Bool): USize ? =>\n"
+    "    let r = with res = Resource do\n"
+    "      if b then error end\n"
+    "      iftype A <: U32 then return USize(1) else USize(2) end\n"
+    "    end\n"
+    "    r\n"
+    "  new create(env: Env) =>\n"
+    "    try Boxed[U32].create()? end; try Boxed[String].create()? end\n"
+    "    Worker[U32].run(); Worker[String].run()\n"
+    "    try partial_return[U32](true)? end\n"
+    "    try partial_return[String](true)? end\n"
+    "    break_value[U32](); break_value[String]()\n"
+    "    try_then_jump[U32](true); try_then_jump[String](false)\n"
+    "    try try_else_error_then_jump[U32](true)? end\n"
+    "    try try_else_error_then_jump[String](true)? end\n"
+    "    with_body_jump[U32](); with_body_jump[String]()\n"
+    "    try with_can_error_body_jump[U32](false)? end\n"
+    "    try with_can_error_body_jump[String](false)? end";
+
+  TEST_COMPILE(src);
+}

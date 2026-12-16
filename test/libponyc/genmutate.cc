@@ -7709,3 +7709,61 @@ TEST_F(GenMutateCodegenTest, MutationSelectorCategoryListsAreSets)
     EXPECT_GT(count_category_at_file("", line, "cr"), 0u);
   }
 }
+
+TEST_F(GenMutateCodegenTest, VcrWithJumpingIftypeArgument)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun sink(x: U32) => None\n"
+    "  fun f[A]() =>\n"
+    "    sink(iftype A <: U32 then return else U32(1) end)\n"
+    "  new create(env: Env) =>\n"
+    "    f[U32]()\n"
+    "    f[String]()\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_VCR;
+  DO(test_compile(src, "ir"));
+
+  EXPECT_GT(count_category_at_file("", 4, "vcr"), 0u);
+}
+
+TEST_F(GenMutateCodegenTest, BorWithJumpingIftypeOperand)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun and_var[A](b: Bool): Bool =>\n"
+    "    b and (iftype A <: U32 then return true else false end)\n"
+    "  fun and_const[A](): Bool =>\n"
+    "    true and (iftype A <: U32 then return true else false end)\n"
+    "  fun or_var[A](b: Bool): Bool =>\n"
+    "    b or (iftype A <: U32 then return false else true end)\n"
+    "  fun xor_var[A](b: Bool): Bool =>\n"
+    "    b xor (iftype A <: U32 then return true else false end)\n"
+    "  new create(env: Env) =>\n"
+    "    and_var[U32](true); and_var[String](true)\n"
+    "    and_const[U32](); and_const[String]()\n"
+    "    or_var[U32](false); or_var[String](false)\n"
+    "    xor_var[U32](true); xor_var[String](true)\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_BOR;
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(GenMutateCodegenTest, AorRorWithJumpingIftypeOperand)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun add_rhs[A](x: U64): U64 =>\n"
+    "    x + (iftype A <: U32 then return 0 else U64(1) end)\n"
+    "  fun lt_lhs[A](x: U64): Bool =>\n"
+    "    (iftype A <: U32 then return false else x end) < U64(5)\n"
+    "  new create(env: Env) =>\n"
+    "    add_rhs[U32](1); add_rhs[String](1)\n"
+    "    lt_lhs[U32](1); lt_lhs[String](1)\n";
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_ROR;
+  DO(test_compile(src, "ir"));
+}

@@ -48,8 +48,8 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   LLVMValueRef c_value = gen_expr(c, cond);
   c->frame->omit_new_local_lifetimes = false;
 
-  if(c_value == NULL)
-    return NULL;
+  if((c_value == NULL) || (c_value == GEN_NOVALUE))
+    return c_value;
 
   deferred_reification_t* reify = c->frame->reify;
 
@@ -173,6 +173,14 @@ LLVMValueRef gen_if(compile_t* c, ast_t* ast)
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     return GEN_NOVALUE;
 
+  // Reifying an iftype can make both branches jump away even when
+  // AST_FLAG_JUMPS_AWAY is unset, leaving post_block unused.
+  if((l_value == GEN_NOVALUE) && (r_value == GEN_NOVALUE))
+  {
+    LLVMDeleteBasicBlock(post_block);
+    return GEN_NOVALUE;
+  }
+
   // Continue in the post block.
   LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, post_block);
@@ -279,46 +287,58 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
   if(i_value == NULL)
     return NULL;
 
-  LLVMValueRef br = LLVMBuildCondBr(c->builder, i_value, body_block, else_block);
+  LLVMValueRef l_value = GEN_NOVALUE;
+  LLVMBasicBlockRef body_from = NULL;
 
-  handle_branch_prediction_default(c->context, br, ast, c);
-
-  // Body.
-  LLVMPositionBuilderAtEnd(c->builder, body_block);
-  c->frame->gc_loop_poll = gengc_poll(c, ast);
-  LLVMValueRef l_value = gen_expr(c, body);
-  c->frame->gc_loop_poll = false;
-
-  if(l_value == NULL)
-    return NULL;
-
-  if(needed && (l_value != GEN_NOVALUE) && (ast_type(body) != NULL))
+  if(i_value == GEN_NOVALUE)
   {
-    ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
-    l_value = gen_assign_cast(c, phi_type->use_type, l_value, body_type);
-    ast_free_unattached(body_type);
+    LLVMDeleteBasicBlock(body_block);
+  } else {
+    LLVMValueRef br = LLVMBuildCondBr(c->builder, i_value, body_block,
+      else_block);
+
+    handle_branch_prediction_default(c->context, br, ast, c);
+
+    // Body.
+    LLVMPositionBuilderAtEnd(c->builder, body_block);
+    c->frame->gc_loop_poll = gengc_poll(c, ast);
+    l_value = gen_expr(c, body);
+    c->frame->gc_loop_poll = false;
 
     if(l_value == NULL)
       return NULL;
-  }
 
-  LLVMBasicBlockRef body_from = NULL;
+    if(needed && (l_value != GEN_NOVALUE) && (ast_type(body) != NULL))
+    {
+      ast_t* body_type = deferred_reify(reify, ast_type(body), c->opt);
+      l_value = gen_assign_cast(c, phi_type->use_type, l_value, body_type);
+      ast_free_unattached(body_type);
 
-  // If the body can't result in a value, don't generate the conditional
-  // evaluation. This basic block for the body already has a terminator.
-  if(l_value != GEN_NOVALUE)
-  {
-    // The body evaluates the condition itself, jumping either back to the body
-    // or directly to the post block.
-    LLVMValueRef c_value = gen_expr(c, cond);
+      if(l_value == NULL)
+        return NULL;
+    }
 
-    if(c_value == NULL)
-      return NULL;
+    // If the body can't result in a value, don't generate the conditional
+    // evaluation. This basic block for the body already has a terminator.
+    if(l_value != GEN_NOVALUE)
+    {
+      // The body evaluates the condition itself, jumping either back to the
+      // body or directly to the post block.
+      LLVMValueRef c_value = gen_expr(c, cond);
 
-    body_from = LLVMGetInsertBlock(c->builder);
-    br = LLVMBuildCondBr(c->builder, c_value, body_block, post_block);
+      if(c_value == NULL)
+        return NULL;
 
-    handle_branch_prediction_default(c->context, br, ast, c);
+      if(c_value == GEN_NOVALUE)
+      {
+        l_value = GEN_NOVALUE;
+      } else {
+        body_from = LLVMGetInsertBlock(c->builder);
+        br = LLVMBuildCondBr(c->builder, c_value, body_block, post_block);
+
+        handle_branch_prediction_default(c->context, br, ast, c);
+      }
+    }
   }
 
   // Don't need loop status for the else block.
@@ -354,15 +374,14 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
   }
 
   // post
-  LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
-  LLVMPositionBuilderAtEnd(c->builder, post_block);
-
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
   {
     // The loop produces no value and control never resumes past it, so the post
     // block is dead. A dead else clause may still branch into it, so terminate
     // it as unreachable rather than leaving it dangling, which would produce
     // invalid IR. (Same handling as gen_repeat.)
+    LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
+    LLVMPositionBuilderAtEnd(c->builder, post_block);
     LLVMBuildUnreachable(c->builder);
     return GEN_NOVALUE;
   }
@@ -374,9 +393,25 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
 
     if(r_value != GEN_NOVALUE)
       LLVMAddIncoming(phi, &r_value, &else_from, 1);
-
-    return phi;
   }
+
+  if(LLVMGetFirstUse(LLVMBasicBlockAsValue(post_block)) == NULL)
+  {
+    if(needed)
+    {
+      pony_assert(LLVMCountIncoming(phi) == 0);
+      LLVMInstructionEraseFromParent(phi);
+    }
+
+    LLVMDeleteBasicBlock(post_block);
+    return GEN_NOVALUE;
+  }
+
+  LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+
+  if(needed)
+    return phi;
 
   return GEN_NOTNEEDED;
 }
@@ -446,11 +481,16 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
     if(c_value == NULL)
       return NULL;
 
-    body_from = LLVMGetInsertBlock(c->builder);
-    LLVMValueRef br = LLVMBuildCondBr(c->builder, c_value, post_block,
-      body_block);
+    if(c_value == GEN_NOVALUE)
+    {
+      value = GEN_NOVALUE;
+    } else {
+      body_from = LLVMGetInsertBlock(c->builder);
+      LLVMValueRef br = LLVMBuildCondBr(c->builder, c_value, post_block,
+        body_block);
 
-    handle_branch_prediction_default(c->context, br, cond, c);
+      handle_branch_prediction_default(c->context, br, cond, c);
+    }
   }
 
   // cond block
@@ -469,9 +509,12 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
     if(i_value == NULL)
       return NULL;
 
-    LLVMValueRef br = LLVMBuildCondBr(c->builder, i_value, else_block,
-      body_block);
-    handle_branch_prediction_default(c->context, br, cond, c);
+    if(i_value != GEN_NOVALUE)
+    {
+      LLVMValueRef br = LLVMBuildCondBr(c->builder, i_value, else_block,
+        body_block);
+      handle_branch_prediction_default(c->context, br, cond, c);
+    }
   } else {
     LLVMBuildUnreachable(c->builder);
   }
@@ -521,13 +564,12 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
   }
 
   // post
-  LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
-  LLVMPositionBuilderAtEnd(c->builder, post_block);
-
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
   {
     // No statically reachable exit produces a value, so the post block needs an
     // explicit terminator even if an unreachable else clause branches into it.
+    LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
+    LLVMPositionBuilderAtEnd(c->builder, post_block);
     LLVMBuildUnreachable(c->builder);
     return GEN_NOVALUE;
   }
@@ -539,9 +581,25 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
 
     if(else_value != GEN_NOVALUE)
       LLVMAddIncoming(phi, &else_value, &else_from, 1);
-
-    return phi;
   }
+
+  if(LLVMGetFirstUse(LLVMBasicBlockAsValue(post_block)) == NULL)
+  {
+    if(needed)
+    {
+      pony_assert(LLVMCountIncoming(phi) == 0);
+      LLVMInstructionEraseFromParent(phi);
+    }
+
+    LLVMDeleteBasicBlock(post_block);
+    return GEN_NOVALUE;
+  }
+
+  LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+
+  if(needed)
+    return phi;
 
   return GEN_NOTNEEDED;
 }
@@ -668,6 +726,9 @@ LLVMValueRef gen_break(compile_t* c, ast_t* ast)
     // can't change what the value reads.
     value = gen_expr(c, body);
 
+    if((value == NULL) || (value == GEN_NOVALUE))
+      return value;
+
     if(needed)
     {
       // Cast it to the phi type if we need to.
@@ -719,6 +780,9 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
 {
   ast_t* expr = ast_child(ast);
   LLVMValueRef value = gen_expr(c, expr);
+
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
 
   if(!gen_then_clauses(c, ast))
     return GEN_NOVALUE;
@@ -830,9 +894,18 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
 
   if(body_value != GEN_NOVALUE)
   {
-    gen_expr(c, then_clause);
-    block = LLVMGetInsertBlock(c->builder);
-    LLVMBuildBr(c->builder, post_block);
+    LLVMValueRef then_value = gen_expr(c, then_clause);
+
+    if(then_value == NULL)
+      return NULL;
+
+    if(then_value == GEN_NOVALUE)
+    {
+      body_value = GEN_NOVALUE;
+    } else {
+      block = LLVMGetInsertBlock(c->builder);
+      LLVMBuildBr(c->builder, post_block);
+    }
   }
 
   // Else block. Error-flag branches land here directly. An error in the else
@@ -873,28 +946,48 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
 
   if(else_value != GEN_NOVALUE)
   {
-    gen_expr(c, then_clause);
+    LLVMValueRef then_value = gen_expr(c, then_clause);
 
-    else_block = LLVMGetInsertBlock(c->builder);
-    LLVMBuildBr(c->builder, post_block);
+    if(then_value == NULL)
+      return NULL;
+
+    if(then_value == GEN_NOVALUE)
+    {
+      else_value = GEN_NOVALUE;
+    } else {
+      else_block = LLVMGetInsertBlock(c->builder);
+      LLVMBuildBr(c->builder, post_block);
+    }
   }
 
   if(else_error_block != NULL)
   {
     LLVMMoveBasicBlockAfter(else_error_block, LLVMGetInsertBlock(c->builder));
     LLVMPositionBuilderAtEnd(c->builder, else_error_block);
-    gen_expr(c, then_clause);
+    LLVMValueRef then_value = gen_expr(c, then_clause);
 
-    // Ending lifetimes on this path must not stop the path after the try
-    // from ending them.
-    bool early_termination = c->frame->early_termination;
-    gen_error(c, ast);
-    c->frame->early_termination = early_termination;
+    if(then_value == NULL)
+      return NULL;
+
+    if(then_value != GEN_NOVALUE)
+    {
+      // Ending lifetimes on this path must not stop the path after the try
+      // from ending them.
+      bool early_termination = c->frame->early_termination;
+      gen_error(c, ast);
+      c->frame->early_termination = early_termination;
+    }
   }
 
   // If both sides return, we return a sentinel value.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     return GEN_NOVALUE;
+
+  if((body_value == GEN_NOVALUE) && (else_value == GEN_NOVALUE))
+  {
+    LLVMDeleteBasicBlock(post_block);
+    return GEN_NOVALUE;
+  }
 
   // Continue in the post block.
   LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
@@ -970,9 +1063,18 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
 
   if(body_value != GEN_NOVALUE)
   {
-    gen_expr(c, dispose_clause);
-    block = LLVMGetInsertBlock(c->builder);
-    LLVMBuildBr(c->builder, post_block);
+    LLVMValueRef disp_value = gen_expr(c, dispose_clause);
+
+    if(disp_value == NULL)
+      return NULL;
+
+    if(disp_value == GEN_NOVALUE)
+    {
+      body_value = GEN_NOVALUE;
+    } else {
+      block = LLVMGetInsertBlock(c->builder);
+      LLVMBuildBr(c->builder, post_block);
+    }
   }
 
   // Else block. Error-flag branches land here directly.
@@ -980,17 +1082,29 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
   LLVMMoveBasicBlockAfter(else_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, else_block);
 
-  gen_expr(c, dispose_clause);
+  LLVMValueRef else_disp = gen_expr(c, dispose_clause);
 
-  // Ending lifetimes on this path must not stop the path after the block from
-  // ending them.
-  bool early_termination = c->frame->early_termination;
-  gen_error(c, ast);
-  c->frame->early_termination = early_termination;
+  if(else_disp == NULL)
+    return NULL;
+
+  if(else_disp != GEN_NOVALUE)
+  {
+    // Ending lifetimes on this path must not stop the path after the block from
+    // ending them.
+    bool early_termination = c->frame->early_termination;
+    gen_error(c, ast);
+    c->frame->early_termination = early_termination;
+  }
 
   // If we jump away, we return a sentinel value.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     return GEN_NOVALUE;
+
+  if(body_value == GEN_NOVALUE)
+  {
+    LLVMDeleteBasicBlock(post_block);
+    return GEN_NOVALUE;
+  }
 
   LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, post_block);
@@ -998,10 +1112,7 @@ LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)
   if(needed)
   {
     LLVMValueRef phi = LLVMBuildPhi(c->builder, phi_type->use_type, "");
-
-    if(body_value != GEN_NOVALUE)
-      LLVMAddIncoming(phi, &body_value, &block, 1);
-
+    LLVMAddIncoming(phi, &body_value, &block, 1);
     return phi;
   }
 
@@ -1060,14 +1171,29 @@ LLVMValueRef gen_disposing_block_cant_error(compile_t* c, ast_t* ast)
 
   if(body_value != GEN_NOVALUE)
   {
-    gen_expr(c, dispose_clause);
-    block = LLVMGetInsertBlock(c->builder);
-    LLVMBuildBr(c->builder, post_block);
+    LLVMValueRef disp_value = gen_expr(c, dispose_clause);
+
+    if(disp_value == NULL)
+      return NULL;
+
+    if(disp_value == GEN_NOVALUE)
+    {
+      body_value = GEN_NOVALUE;
+    } else {
+      block = LLVMGetInsertBlock(c->builder);
+      LLVMBuildBr(c->builder, post_block);
+    }
   }
 
   // If we jump away, we return a sentinel value.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
     return GEN_NOVALUE;
+
+  if(body_value == GEN_NOVALUE)
+  {
+    LLVMDeleteBasicBlock(post_block);
+    return GEN_NOVALUE;
+  }
 
   LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, post_block);
@@ -1075,10 +1201,7 @@ LLVMValueRef gen_disposing_block_cant_error(compile_t* c, ast_t* ast)
   if(needed)
   {
     LLVMValueRef phi = LLVMBuildPhi(c->builder, phi_type->use_type, "");
-
-    if(body_value != GEN_NOVALUE)
-      LLVMAddIncoming(phi, &body_value, &block, 1);
-
+    LLVMAddIncoming(phi, &body_value, &block, 1);
     return phi;
   }
 

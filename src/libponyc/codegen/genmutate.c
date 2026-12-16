@@ -1690,6 +1690,16 @@ bool mutate_vcr_begin(compile_t* c, ast_t* ast,
 LLVMValueRef mutate_vcr_end(compile_t* c, LLVMValueRef call_result,
   LLVMBasicBlockRef skip_bb, LLVMBasicBlockRef merge_bb)
 {
+  if(call_result == GEN_NOVALUE)
+  {
+    LLVMPositionBuilderAtEnd(c->builder, skip_bb);
+    LLVMValueRef none_val = codegen_resolve_global(c, c->none_instance);
+    LLVMBuildBr(c->builder, merge_bb);
+
+    LLVMPositionBuilderAtEnd(c->builder, merge_bb);
+    return none_val;
+  }
+
   LLVMBasicBlockRef call_bb = LLVMGetInsertBlock(c->builder);
   LLVMBuildBr(c->builder, merge_bb);
 

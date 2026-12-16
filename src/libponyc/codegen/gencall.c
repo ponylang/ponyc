@@ -517,14 +517,35 @@ static bool receiver_has_no_effects(ast_t* receiver)
   }
 }
 
+typedef enum
+{
+  CALL_EVAL_OK,
+  CALL_EVAL_NOVALUE,
+  CALL_EVAL_ERR
+} call_eval_t;
+
+static LLVMValueRef call_eval_abort_value(call_eval_t status)
+{
+  pony_assert(status != CALL_EVAL_OK);
+  return (status == CALL_EVAL_NOVALUE) ? GEN_NOVALUE : NULL;
+}
+
 // Generates a receiver that the call doesn't use, so that its side effects
 // happen. Skips a receiver that only names something.
-static bool gen_unused_receiver(compile_t* c, ast_t* receiver)
+static call_eval_t gen_unused_receiver(compile_t* c, ast_t* receiver)
 {
   if(receiver_has_no_effects(receiver))
-    return true;
+    return CALL_EVAL_OK;
 
-  return gen_expr(c, receiver) != NULL;
+  LLVMValueRef value = gen_expr(c, receiver);
+
+  if(value == NULL)
+    return CALL_EVAL_ERR;
+
+  if(value == GEN_NOVALUE)
+    return CALL_EVAL_NOVALUE;
+
+  return CALL_EVAL_OK;
 }
 
 static LLVMValueRef special_case_platform(compile_t* c, ast_t* ast)
@@ -532,8 +553,10 @@ static LLVMValueRef special_case_platform(compile_t* c, ast_t* ast)
   AST_GET_CHILDREN(ast, postfix, positional, named, question);
   AST_GET_CHILDREN(postfix, receiver, method);
 
-  if(!gen_unused_receiver(c, receiver))
-    return NULL;
+  call_eval_t recv_status = gen_unused_receiver(c, receiver);
+
+  if(recv_status != CALL_EVAL_OK)
+    return call_eval_abort_value(recv_status);
 
   const char* method_name = ast_name(method);
   bool is_target;
@@ -1115,8 +1138,8 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* ast)
   // Generate the receiver.
   LLVMValueRef value = gen_expr(c, receiver);
 
-  if(value == NULL)
-    return NULL;
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
 
   // Get the receiver type.
   ast_t* type = deferred_reify(c->frame->reify, ast_type(receiver), c->opt);
@@ -1363,8 +1386,8 @@ LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg,
   return value;
 }
 
-static bool gen_call_receiver(compile_t* c, ast_t* postfix, ast_t* receiver,
-  bool is_constructor, LLVMValueRef* out)
+static call_eval_t gen_call_receiver(compile_t* c, ast_t* postfix,
+  ast_t* receiver, bool is_constructor, LLVMValueRef* out)
 {
   if(is_constructor)
     return gen_unused_receiver(c, receiver);
@@ -1374,12 +1397,21 @@ static bool gen_call_receiver(compile_t* c, ast_t* postfix, ast_t* receiver,
     (ast_id(postfix) == TK_BECHAIN) ||
     (ast_id(postfix) == TK_FUNCHAIN));
 
-  *out = gen_expr(c, receiver);
-  return *out != NULL;
+  LLVMValueRef value = gen_expr(c, receiver);
+
+  if(value == NULL)
+    return CALL_EVAL_ERR;
+
+  if(value == GEN_NOVALUE)
+    return CALL_EVAL_NOVALUE;
+
+  *out = value;
+  return CALL_EVAL_OK;
 }
 
-static bool gen_call_provided_args(compile_t* c, ast_t* ast, ast_t** arg_nodes,
-  size_t param_count, LLVMValueRef* args, bool allow_gc_first)
+static call_eval_t gen_call_provided_args(compile_t* c, ast_t* ast,
+  ast_t** arg_nodes, size_t param_count, LLVMValueRef* args,
+  bool allow_gc_first)
 {
   bool is_first_arg = allow_gc_first;
 
@@ -1396,12 +1428,15 @@ static bool gen_call_provided_args(compile_t* c, ast_t* ast, ast_t** arg_nodes,
     is_first_arg = false;
 
     if(value == NULL)
-      return false;
+      return CALL_EVAL_ERR;
+
+    if(value == GEN_NOVALUE)
+      return CALL_EVAL_NOVALUE;
 
     args[idx + 1] = value;
   }
 
-  return true;
+  return CALL_EVAL_OK;
 }
 
 // See gen_call_narrow for `narrow`.
@@ -1466,8 +1501,10 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     if((name == c->str_Pointer && method_name == c->str_create) ||
       (name == c->str_NullablePointer && strcmp(method_name, "none") == 0))
     {
-      if(!gen_unused_receiver(c, receiver))
-        return NULL;
+      call_eval_t recv_status = gen_unused_receiver(c, receiver);
+
+      if(recv_status != CALL_EVAL_OK)
+        return call_eval_abort_value(recv_status);
 
       return LLVMConstNull(c->ptr);
     }
@@ -1524,6 +1561,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   bool is_message;
   bool bare;
   LLVMValueRef r;
+  call_eval_t status;
 
   // Call evaluation order must match pass/refer.c (refer_pre_call),
   // verify/shortcircuit.c (sc_walk_call), and special_case_operator above:
@@ -1537,12 +1575,15 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   {
     pony_assert(ast_id(named) == TK_NONE);
 
-    if(!gen_call_receiver(c, postfix, receiver, is_constructor, &args[0]))
-      goto error;
+    status = gen_call_receiver(c, postfix, receiver, is_constructor, &args[0]);
+    if(status != CALL_EVAL_OK)
+      goto abort_call;
 
     // Never push c->gc_arguments here: the receiver is already live.
-    if(!gen_call_provided_args(c, ast, arg_nodes, m->param_count, args, false))
-      goto error;
+    status = gen_call_provided_args(c, ast, arg_nodes, m->param_count, args,
+      false);
+    if(status != CALL_EVAL_OK)
+      goto abort_call;
   }
   else
   {
@@ -1562,7 +1603,16 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
         is_first_arg = false;
 
         if(value == NULL)
-          goto error;
+        {
+          status = CALL_EVAL_ERR;
+          goto abort_call;
+        }
+
+        if(value == GEN_NOVALUE)
+        {
+          status = CALL_EVAL_NOVALUE;
+          goto abort_call;
+        }
 
         args[idx + 1] = value;
       }
@@ -1571,12 +1621,15 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     {
       pony_assert(ast_id(named) == TK_NONE);
 
-      if(!gen_call_provided_args(c, ast, arg_nodes, m->param_count, args, true))
-        goto error;
+      status = gen_call_provided_args(c, ast, arg_nodes, m->param_count, args,
+        true);
+      if(status != CALL_EVAL_OK)
+        goto abort_call;
     }
 
-    if(!gen_call_receiver(c, postfix, receiver, is_constructor, &args[0]))
-      goto error;
+    status = gen_call_receiver(c, postfix, receiver, is_constructor, &args[0]);
+    if(status != CALL_EVAL_OK)
+      goto abort_call;
   }
 
   // Evaluate omitted callee default arguments in parameter order.
@@ -1588,7 +1641,16 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     LLVMValueRef value = gencall_arg(c, ast, arg_nodes[idx], false);
 
     if(value == NULL)
-      goto error;
+    {
+      status = CALL_EVAL_ERR;
+      goto abort_call;
+    }
+
+    if(value == GEN_NOVALUE)
+    {
+      status = CALL_EVAL_NOVALUE;
+      goto abort_call;
+    }
 
     args[idx + 1] = value;
   }
@@ -1800,11 +1862,13 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   ponyint_pool_free_size(buf_size, args);
   return r;
 
-error:
+abort_call:
   if(arg_nodes != NULL)
     ponyint_pool_free_size(arg_nodes_size, arg_nodes);
   ponyint_pool_free_size(buf_size, args);
-  return NULL;
+  if(vcr_active && (status == CALL_EVAL_NOVALUE))
+    return mutate_vcr_end(c, GEN_NOVALUE, vcr_skip, vcr_merge);
+  return call_eval_abort_value(status);
 }
 
 LLVMValueRef gen_call(compile_t* c, ast_t* ast)
@@ -1879,10 +1943,10 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   // Generate the receiver.
   LLVMValueRef l_value = gen_expr(c, pattern);
 
-  if(l_value == NULL)
+  if((l_value == NULL) || (l_value == GEN_NOVALUE))
   {
     ast_free_unattached(pattern_type);
-    return NULL;
+    return l_value;
   }
 
   reach_type_t* t = reach_type(c->reach, pattern_type, c->opt);
@@ -2256,13 +2320,7 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
     size_t buf_size = (size_t)thunk_count * sizeof(LLVMValueRef);
     LLVMValueRef* f_args = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
 
-    int arg_offset = 0;
-
-    if(ret_is_struct)
-    {
-      f_args[0] = gencall_allocstruct(c, t);
-      arg_offset = 1;
-    }
+    int arg_offset = ret_is_struct ? 1 : 0;
 
     ast_t* arg = ast_child(args);
 
@@ -2274,10 +2332,17 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
     for(int i = 0; i < count; i++)
     {
-      f_args[i + arg_offset] = gen_expr(c, arg);
+      LLVMValueRef val = gen_expr(c, arg);
+
+      if((val == NULL) || (val == GEN_NOVALUE))
+      {
+        ponyint_pool_free_size(params_size, f_params);
+        ponyint_pool_free_size(buf_size, f_args);
+        return val;
+      }
 
       f_args[i + arg_offset] = cast_ffi_arg(c, NULL, ast,
-        f_args[i + arg_offset], f_params[i + arg_offset], "parameters");
+        val, f_params[i + arg_offset], "parameters");
 
       if(f_args[i + arg_offset] == NULL)
       {
@@ -2289,7 +2354,13 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
       arg = ast_sibling(arg);
     }
 
-    LLVMValueRef ret_ptr = ret_is_struct ? f_args[0] : NULL;
+    LLVMValueRef ret_ptr = NULL;
+
+    if(ret_is_struct)
+    {
+      ret_ptr = gencall_allocstruct(c, t);
+      f_args[0] = ret_ptr;
+    }
 
     LLVMValueRef result;
     codegen_debugloc(c, ast);
@@ -2520,7 +2591,17 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
   for(int i = 0; i < count; i++)
   {
-    f_args[i] = gen_expr(c, arg);
+    LLVMValueRef val = gen_expr(c, arg);
+
+    if((val == NULL) || (val == GEN_NOVALUE))
+    {
+      ponyint_pool_free_size(buf_size, f_args);
+      if(!vararg)
+        ponyint_pool_free_size(buf_size, f_params);
+      return val;
+    }
+
+    f_args[i] = val;
 
     if(!vararg)
       f_args[i] = cast_ffi_arg(c, ffi_decl, ast, f_args[i], f_params[i],
@@ -2529,6 +2610,8 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
     if(f_args[i] == NULL)
     {
       ponyint_pool_free_size(buf_size, f_args);
+      if(!vararg)
+        ponyint_pool_free_size(buf_size, f_params);
       return NULL;
     }
 

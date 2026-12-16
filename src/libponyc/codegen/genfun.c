@@ -793,9 +793,11 @@ static bool genfun_be(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(value == NULL)
     return false;
 
-  codegen_scope_lifetime_end(c);
   if(value != GEN_NOVALUE)
+  {
+    codegen_scope_lifetime_end(c);
     genfun_build_ret_void(c);
+  }
 
   codegen_finishfun(c);
 
@@ -903,8 +905,11 @@ static bool genfun_newbe(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(value == NULL)
     return false;
 
-  codegen_scope_lifetime_end(c);
-  genfun_build_ret_void(c);
+  if(value != GEN_NOVALUE)
+  {
+    codegen_scope_lifetime_end(c);
+    genfun_build_ret_void(c);
+  }
   codegen_finishfun(c);
 
   // Generate the sender.

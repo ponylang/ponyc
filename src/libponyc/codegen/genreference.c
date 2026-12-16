@@ -88,8 +88,8 @@ LLVMValueRef gen_fieldptr(compile_t* c, ast_t* ast)
 
   LLVMValueRef l_value = gen_expr(c, left);
 
-  if(l_value == NULL)
-    return NULL;
+  if((l_value == NULL) || (l_value == GEN_NOVALUE))
+    return l_value;
 
   ast_t* l_type = deferred_reify(c->frame->reify, ast_type(left), c->opt);
 
@@ -125,8 +125,8 @@ LLVMValueRef gen_fieldload(compile_t* c, ast_t* ast)
 
   LLVMValueRef field = gen_fieldptr(c, ast);
 
-  if(field == NULL)
-    return NULL;
+  if((field == NULL) || (field == GEN_NOVALUE))
+    return field;
 
   deferred_reification_t* reify = c->frame->reify;
 
@@ -144,12 +144,7 @@ LLVMValueRef gen_fieldload(compile_t* c, ast_t* ast)
 
 LLVMValueRef gen_fieldembed(compile_t* c, ast_t* ast)
 {
-  LLVMValueRef field = gen_fieldptr(c, ast);
-
-  if(field == NULL)
-    return NULL;
-
-  return field;
+  return gen_fieldptr(c, ast);
 }
 
 static LLVMValueRef make_tupleelemptr(compile_t* c, LLVMValueRef l_value,
@@ -168,8 +163,8 @@ LLVMValueRef gen_tupleelemptr(compile_t* c, ast_t* ast)
 
   LLVMValueRef l_value = gen_expr(c, left);
 
-  if(l_value == NULL)
-    return NULL;
+  if((l_value == NULL) || (l_value == GEN_NOVALUE))
+    return l_value;
 
   deferred_reification_t* reify = c->frame->reify;
 
@@ -516,8 +511,8 @@ LLVMValueRef gen_digestof(compile_t* c, ast_t* ast)
   ast_t* expr = ast_child(ast);
   LLVMValueRef value = gen_expr(c, expr);
 
-  if(value == NULL)
-    return NULL;
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
 
   ast_t* type = deferred_reify(c->frame->reify, ast_type(expr), c->opt);
   LLVMValueRef ret = gen_digestof_value(c, type, value);

@@ -29,7 +29,7 @@ typedef enum
 typedef enum
 {
   MATCH_OK,     // Fall-through block continues with pattern matched.
-  MATCH_NEVER,  // Statically impossible; current block already terminated.
+  MATCH_NEVER,  // Statically impossible or jumped away; block terminated.
   MATCH_ERR     // Codegen failure.
 } match_result_t;
 
@@ -373,21 +373,25 @@ static bool check_type(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
   return false;
 }
 
-static bool check_value(compile_t* c, ast_t* pattern, ast_t* param_type,
-  ast_t* value_type, LLVMValueRef value, LLVMBasicBlockRef next_block)
+static match_result_t check_value(compile_t* c, ast_t* pattern,
+  ast_t* param_type, ast_t* value_type, LLVMValueRef value,
+  LLVMBasicBlockRef next_block)
 {
   reach_type_t* t = reach_type(c->reach, param_type, c->opt);
   LLVMValueRef r_value = gen_assign_cast(c,
     ((compile_type_t*)t->c_type)->use_type, value, value_type);
 
   if(r_value == NULL)
-    return false;
+    return MATCH_ERR;
 
   LLVMValueRef result = gen_pattern_eq(c, pattern, r_value,
     next_block != NULL);
 
   if(result == NULL)
-    return false;
+    return MATCH_ERR;
+
+  if(result == GEN_NOVALUE)
+    return MATCH_NEVER;
 
   LLVMBasicBlockRef continue_block = codegen_block(c, "pattern_continue");
   if(next_block == NULL)
@@ -399,7 +403,7 @@ static bool check_value(compile_t* c, ast_t* pattern, ast_t* param_type,
   handle_branch_prediction_default(c->context, br, ast_parent(pattern), c);
 
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
-  return true;
+  return MATCH_OK;
 }
 
 // Box a raw unboxed value (numeric primitive or inline tuple) into a heap-
@@ -672,8 +676,7 @@ static match_result_t dynamic_value_ptr(compile_t* c, LLVMValueRef ptr,
 
   LLVMValueRef value = load_tuple_field_value(c, ptr, desc, param_type);
 
-  return check_value(c, pattern, param_type, param_type, value, next_block) ?
-    MATCH_OK : MATCH_ERR;
+  return check_value(c, pattern, param_type, param_type, value, next_block);
 }
 
 static match_result_t dynamic_capture_ptr(compile_t* c, LLVMValueRef ptr,
@@ -745,8 +748,7 @@ static match_result_t dynamic_value_object(compile_t* c, LLVMValueRef object,
   if(!check_type(c, ptr, desc, param_type, next_block, weight))
     return MATCH_ERR;
 
-  return check_value(c, pattern, param_type, param_type, object, next_block) ?
-    MATCH_OK : MATCH_ERR;
+  return check_value(c, pattern, param_type, param_type, object, next_block);
 }
 
 static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
@@ -949,9 +951,10 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
     return res;
   }
 
-  bool ok = check_value(c, pattern, param_type, type, value, next_block);
+  match_result_t res = check_value(c, pattern, param_type, type, value,
+    next_block);
   ast_free_unattached(param_type);
-  return ok ? MATCH_OK : MATCH_ERR;
+  return res;
 }
 
 static match_result_t static_capture(compile_t* c, LLVMValueRef value,
@@ -1038,16 +1041,19 @@ static match_result_t static_match(compile_t* c, LLVMValueRef value,
   }
 }
 
-static bool guard_match(compile_t* c, ast_t* guard,
+static match_result_t guard_match(compile_t* c, ast_t* guard,
   LLVMBasicBlockRef next_block)
 {
   if(ast_id(guard) == TK_NONE)
-    return true;
+    return MATCH_OK;
 
   LLVMValueRef value = gen_expr(c, guard);
 
   if(value == NULL)
-    return false;
+    return MATCH_ERR;
+
+  if(value == GEN_NOVALUE)
+    return MATCH_NEVER;
 
   LLVMBasicBlockRef continue_block = codegen_block(c, "pattern_continue");
   if(next_block == NULL)
@@ -1055,7 +1061,7 @@ static bool guard_match(compile_t* c, ast_t* guard,
 
   LLVMBuildCondBr(c->builder, value, continue_block, next_block);
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
-  return true;
+  return MATCH_OK;
 }
 
 static bool case_body(compile_t* c, ast_t* match, bool polls_branches,
@@ -1135,6 +1141,12 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     match_value = gen_expr(c, match_expr);
   }
 
+  if((match_value == NULL) || (match_value == GEN_NOVALUE))
+  {
+    ast_free_unattached(match_type);
+    return match_value;
+  }
+
   LLVMBasicBlockRef pattern_block = codegen_block(c, "case_pattern");
   LLVMBasicBlockRef else_block = NULL;
   LLVMBasicBlockRef post_block = NULL;
@@ -1207,16 +1219,21 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     switch(res)
     {
       case MATCH_OK:
+      {
         // Check the guard. Omit lifetime markers for guard locals because
         // guard_match branches to next_block without ending lifetimes.
         c->frame->omit_new_local_lifetimes = true;
-        ok = guard_match(c, guard, next_block);
+        match_result_t guard_res = guard_match(c, guard, next_block);
         c->frame->omit_new_local_lifetimes = false;
 
         // Case body.
-        ok = ok && case_body(c, ast, polls_branches, body, post_block, phi,
-          phi_type);
+        if(guard_res == MATCH_OK)
+          ok = case_body(c, ast, polls_branches, body, post_block, phi,
+            phi_type);
+        else if(guard_res == MATCH_ERR)
+          ok = false;
         break;
+      }
 
       case MATCH_NEVER:
         // Pattern already terminated the block; skip guard and case body.
@@ -1252,7 +1269,8 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     codegen_pushscope(c, else_expr);
     bool ok = case_body(c, ast, polls_branches, else_expr,
       post_block, phi, phi_type);
-    codegen_scope_lifetime_end(c);
+    if(LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) == NULL)
+      codegen_scope_lifetime_end(c);
     codegen_popscope(c);
 
     if(!ok)
@@ -1261,6 +1279,18 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
 
   if(post_block != NULL)
   {
+    if(LLVMGetFirstUse(LLVMBasicBlockAsValue(post_block)) == NULL)
+    {
+      if(needed)
+      {
+        pony_assert(LLVMCountIncoming(phi) == 0);
+        LLVMInstructionEraseFromParent(phi);
+      }
+
+      LLVMDeleteBasicBlock(post_block);
+      return GEN_NOVALUE;
+    }
+
     LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
     LLVMPositionBuilderAtEnd(c->builder, post_block);
   }

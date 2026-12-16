@@ -988,10 +988,14 @@ LLVMValueRef gen_is(compile_t* c, ast_t* ast)
   AST_GET_CHILDREN(ast, left, right);
 
   LLVMValueRef l_value = gen_expr(c, left);
+
+  if((l_value == NULL) || (l_value == GEN_NOVALUE))
+    return l_value;
+
   LLVMValueRef r_value = gen_expr(c, right);
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if((r_value == NULL) || (r_value == GEN_NOVALUE))
+    return r_value;
 
   deferred_reification_t* reify = c->frame->reify;
   ast_t* left_type = deferred_reify(reify, ast_type(left), c->opt);
@@ -1012,10 +1016,14 @@ LLVMValueRef gen_isnt(compile_t* c, ast_t* ast)
   AST_GET_CHILDREN(ast, left, right);
 
   LLVMValueRef l_value = gen_expr(c, left);
+
+  if((l_value == NULL) || (l_value == GEN_NOVALUE))
+    return l_value;
+
   LLVMValueRef r_value = gen_expr(c, right);
 
-  if((l_value == NULL) || (r_value == NULL))
-    return NULL;
+  if((r_value == NULL) || (r_value == GEN_NOVALUE))
+    return r_value;
 
   deferred_reification_t* reify = c->frame->reify;
   ast_t* left_type = deferred_reify(reify, ast_type(left), c->opt);
