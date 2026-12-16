@@ -316,6 +316,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a variable assigned before a loop's only exit being reported as undefined after the loop ([PR #7762](https://github.com/ponylang/ponyc/pull/7762))
 - Fix `--triple` builds failing on a musl host for the host's own target ([PR #7767](https://github.com/ponylang/ponyc/pull/7767))
 - Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
+- Evaluate call arguments, defaults, and partial applications in defined order ([PR #7779](https://github.com/ponylang/ponyc/pull/7779))
 
 ### Added
 
