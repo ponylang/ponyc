@@ -163,7 +163,7 @@ char* remove_ext(const char* path, char dot, char sep, size_t* allocated_size)
     retstr = (char*) ponyint_pool_alloc_size(*allocated_size);
 
     // Make a copy and find the relevant characters.
-    strcpy(retstr, path);
+    memcpy(retstr, path, *allocated_size);
     lastdot = strrchr(retstr, dot);
     lastsep = (sep == 0) ? NULL : strrchr(retstr, sep);
 

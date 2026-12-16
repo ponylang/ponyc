@@ -46,9 +46,9 @@ namespace
     TracingConfig(bool has_categories, bool flight_recorder)
     {
       if(has_categories)
-        std::strcpy(categories, "actor");
+        std::snprintf(categories, sizeof(categories), "actor");
       if(flight_recorder)
-        std::strcpy(mode, "flight_recorder");
+        std::snprintf(mode, sizeof(mode), "flight_recorder");
       ponyint_tracing_init(format, output, categories, mode, 16, false);
     }
   };

@@ -9,6 +9,19 @@
 #include <mem/pool.h>
 #include <iostream>
 
+// The benchmarks use their own generator, and not rand(), so that they get
+// the same keys on every platform. SplitMix64.
+static uint64_t random_state = 0;
+
+static uint64_t next_random()
+{
+  random_state += UINT64_C(0x9E3779B97F4A7C15);
+  uint64_t z = random_state;
+  z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+  z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+  return z ^ (z >> 31);
+}
+
 #define INITIAL_SIZE 8
 #define BELOW_HALF (INITIAL_SIZE + (2 - 1)) / 2
 
@@ -51,7 +64,7 @@ void HashMapBench::SetUp(const ::benchmark::State& st)
     testmap_init(&_map, static_cast<size_t>(st.range(0)));
     // range(1) == # of items to insert
     put_elements(static_cast<size_t>(st.range(1)));
-    srand(635356);
+    random_state = 635356;
   }
 }
 
@@ -84,7 +97,7 @@ void HashMapBench::delete_elements(size_t del_pct, size_t count)
   // delete random items until map size is as small as required
   while(testmap_size(&_map) > final_count)
   {
-    e1->key = (size_t)rand() % count;
+    e1->key = (size_t)next_random() % count;
 
     hash_elem_t* d = testmap_remove(&_map, e1);
     if(d != NULL)
@@ -314,14 +327,14 @@ BENCHMARK_DEFINE_F(HashMapBench, HashSearch)(benchmark::State& st) {
     size_t t = 0;
     size_t r = 0;
     for(size_t i = 0; i < map_count; i++) {
-      r = (size_t)rand() & map_count_mask;
+      r = (size_t)next_random() & map_count_mask;
       t = a[r];
       a[r] = a[i];
       a[i] = t;
     }
   } else {
     for(size_t i = 0; i < map_count; i++) {
-      a[i] = (size_t)rand() + incr;
+      a[i] = (size_t)next_random() + incr;
     }
   }
 
@@ -378,20 +391,20 @@ BENCHMARK_DEFINE_F(HashMapBench, HashSearchDeletes)(benchmark::State& st) {
           a[i] = n->key;
         }
       } else {
-        a[i] = a[(size_t)rand() % map_count];
+        a[i] = a[(size_t)next_random() % map_count];
       }
     }
     size_t t = 0;
     size_t r = 0;
     for(size_t i = 0; i < array_size; i++) {
-      r = (size_t)rand() & array_size_mask;
+      r = (size_t)next_random() & array_size_mask;
       t = a[r];
       a[r] = a[i];
       a[i] = t;
     }
   } else {
     for(size_t i = 0; i < array_size; i++) {
-      a[i] = (size_t)rand() + count;
+      a[i] = (size_t)next_random() + count;
     }
   }
 

@@ -186,9 +186,9 @@ static void log_startup(const char* role, int argc, char* argv[])
 
     if(sigismember(&mask, sig))
     {
-      if(blocked[0] != '\0')
-        strcat(blocked, ",");
-      strcat(blocked, test_signal_name(sig));
+      size_t used = strlen(blocked);
+      snprintf(blocked + used, sizeof(blocked) - used, "%s%s",
+        (used > 0) ? "," : "", test_signal_name(sig));
     }
   }
 

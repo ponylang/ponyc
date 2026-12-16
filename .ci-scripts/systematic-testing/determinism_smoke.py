@@ -36,9 +36,9 @@ build/libs:
        - reproducible: one seed, many runs, all the same ORDER_SIG;
        - still exploring: several seeds produce more than one distinct ORDER_SIG.
 
-It asserts the *property*, never a specific ORDER_SIG value. The value is
-platform-dependent (the scheduler draws from rand()/srand(), whose stream differs
-by platform), so a hardcoded value would false-fail off this machine; the
+It asserts the *property*, never a specific ORDER_SIG value. The value differs
+between machines: it depends at least on the thread count, which is the host's
+physical core count. A hardcoded value would false-fail off this machine; the
 property holds on any platform with more than one scheduler thread.
 
 Scope and limits:

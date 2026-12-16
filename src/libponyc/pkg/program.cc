@@ -167,7 +167,7 @@ static void append_to_args(program_t* program, const char* text)
     program->lib_args_alloced = new_alloc;
   }
 
-  strcat(program->lib_args, text);
+  memcpy(program->lib_args + program->lib_args_size, text, text_len + 1);
   program->lib_args_size = new_len - 1; // Don't add terminator to length
 }
 

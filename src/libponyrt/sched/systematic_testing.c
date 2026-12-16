@@ -32,7 +32,7 @@ static PONY_ATOMIC(uint32_t) waiting_to_start_count;
 // to send SCHED_BLOCK, when a thread becomes eligible to go passive, the cycle
 // detector cadence) must therefore run off this deterministic step counter
 // instead of ponyint_cpu_tick(), or the spin where a threshold trips moves run
-// to run and desyncs the seeded rand() stream that picks the next thread.
+// to run and desyncs the seeded generator that picks the next thread.
 //
 // The clock advances by a fixed number of pseudo-cycles once per yield (one
 // "scheduling step"). The increment scales logical steps onto the existing
@@ -52,6 +52,23 @@ static PONY_ATOMIC(uint32_t) waiting_to_start_count;
 // until the waker is genuinely waiting.
 #define SYSTEMATIC_TESTING_TICK_PER_YIELD 20000
 static uint64_t logical_clock = 0;
+
+// The state of the generator that picks the next thread. The runtime has its
+// own generator, and does not use rand(), so that a seed replays the same
+// interleaving on every platform: the C library's generators differ, and
+// OpenBSD's rand() ignores the seed. Only the thread that holds the right to
+// run reads or writes the state.
+static uint64_t random_state = 0;
+
+// SplitMix64.
+static uint64_t next_random()
+{
+  random_state += UINT64_C(0x9E3779B97F4A7C15);
+  uint64_t z = random_state;
+  z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+  z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+  return z ^ (z >> 31);
+}
 
 #if defined(PLATFORM_IS_WINDOWS)
 // The Windows arm gets the native analogue of the pthreads mutex +
@@ -164,11 +181,7 @@ void ponyint_systematic_testing_init(uint64_t random_seed, uint32_t max_threads)
   SYSTEMATIC_TESTING_PRINTF("(rerun with `<app> --ponysystematictestingseed %" PRIu64 "` to reproduce)\n", random_seed);
   TRACING_SYSTEMATIC_TESTING_CONFIG(random_seed);
 
-  // TODO systematic testing: maybe replace with better RNG?
-  // probably best to replace this with a RNG that has the exact same behavior
-  // on all platform so we can deterministically reproduce the same thread
-  // interleaving everywhere if needed
-  srand((int)random_seed);
+  random_state = random_seed;
 
   // initialize thread tracking array (max_threads + 1 to account for the pinned
   // actor thread; the ASIO thread is not run under systematic testing)
@@ -263,7 +276,7 @@ static uint32_t get_next_index()
 
   do
   {
-    next_index = (uint32_t)rand() % total_threads;
+    next_index = (uint32_t)(next_random() % total_threads);
   }
   while (threads_to_track[next_index].stopped);
 
