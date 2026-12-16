@@ -438,7 +438,7 @@ void symtab_merge_branch_status(symtab_t* dst, const char* name,
     symbol_t entry = {
       name, NULL, NULL,
       sym_status_make(true, in_cons),
-      in_assigned ? 1 : 0
+      (size_t)(in_assigned ? 1 : 0)
     };
     symtab_putindex(dst, sym_dup(&entry), index);
   }
