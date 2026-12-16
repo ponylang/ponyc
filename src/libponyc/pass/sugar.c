@@ -769,26 +769,41 @@ static bool build_with_dispose(pass_opt_t* opt, ast_t* dispose_clause, ast_t* id
 
 static ast_result_t sugar_with(pass_opt_t* opt, ast_t** astp)
 {
+  // Initialisers and bindings run in written order; dispose() calls run in
+  // reverse written order.
+  ast_t* withexpr_check = ast_child(*astp);
+  BUILD(disposes, *astp, NODE(TK_SEQ));
+  bool ok = true;
+
+  for(ast_t* p = ast_child(withexpr_check); p != NULL; p = ast_sibling(p))
+  {
+    pony_assert(ast_id(p) == TK_SEQ);
+    ast_t* idseq = ast_child(p);
+
+    if(!build_with_dispose(opt, disposes, idseq))
+      ok = false;
+  }
+
+  if(!ok)
+  {
+    ast_free_unattached(disposes);
+    return AST_ERROR;
+  }
+
   AST_EXTRACT_CHILDREN(*astp, withexpr, body);
   ast_t* main_annotation = ast_consumeannotation(*astp);
 
-  // First build a skeleton disposing block without the "with" variables
-  BUILD(replace, *astp,
-    NODE(TK_SEQ,
-      NODE(TK_DISPOSING_BLOCK,
-        ANNOTATE(main_annotation)
-        NODE(TK_SEQ, AST_SCOPE
-          TREE(body))
-        NODE(TK_SEQ, AST_SCOPE))));
+  BUILD(replace, *astp, NODE(TK_SEQ));
+  BUILD(dbody, *astp, NODE(TK_SEQ, AST_SCOPE));
+  BUILD(dexit, *astp, NODE(TK_SEQ, AST_SCOPE));
 
-  ast_t* dblock = ast_child(replace);
-  AST_GET_CHILDREN(dblock, dbody, dexit);
+  ast_t* replace_tail = NULL;
+  ast_t* dbody_tail = NULL;
+  ast_t* dexit_tail = NULL;
 
-  // Add the "with" variables from each with element
   for(ast_t* p = ast_child(withexpr); p != NULL; p = ast_sibling(p))
   {
-    pony_assert(ast_id(p) == TK_SEQ);
-    AST_GET_CHILDREN(p, idseq, init);
+    AST_EXTRACT_CHILDREN(p, idseq, init);
     const char* init_name = module_hygienic_id(&opt->check, opt);
 
     ast_add_internal_annotation(init, MOVED_SUBEXPR_ANNOTATION, opt->strtab);
@@ -803,12 +818,25 @@ static ast_result_t sugar_with(pass_opt_t* opt, ast_t** astp)
         TREE(idseq)
         NODE(TK_REFERENCE, ID(init_name))));
 
-    ast_add(replace, assign);
-    ast_add(dbody, local);
-    if (!build_with_dispose(opt, dexit, idseq))
-      return AST_ERROR;
-    ast_add(dexit, local);
+    ast_list_append(replace, &replace_tail, assign);
+    ast_list_append(dbody, &dbody_tail, local);
+    ast_list_append(dexit, &dexit_tail, ast_dup(local));
   }
+
+  ast_free_unattached(withexpr);
+  ast_list_append(dbody, &dbody_tail, body);
+
+  while(ast_child(disposes) != NULL)
+    ast_list_append(dexit, &dexit_tail, ast_pop(disposes));
+
+  ast_free_unattached(disposes);
+
+  BUILD(dblock, *astp,
+    NODE(TK_DISPOSING_BLOCK,
+      ANNOTATE(main_annotation)
+      TREE(dbody)
+      TREE(dexit)));
+  ast_list_append(replace, &replace_tail, dblock);
 
   ast_replace(astp, replace);
   return AST_OK;
