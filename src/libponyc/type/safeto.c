@@ -48,8 +48,8 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
           cap_single(type);
         return cap_safetomove(cap, c, direction);
       }
-      /* fall through */
     }
+    /* fall through */
 
     case TK_ARROW:
     {
