@@ -39,6 +39,18 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
       return true;
     }
 
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      if(!cap_series_ends_in_view(type))
+      {
+        token_id c = alias_type ? alias_cap(type_cap(type), type_eph(type)) :
+          cap_single(type);
+        return cap_safetomove(cap, c, direction);
+      }
+      /* fall through */
+    }
+
     case TK_ARROW:
     {
       // Safe to move only if every capability the viewpoint can give is safe
@@ -53,21 +65,19 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
 
       for(int i = 0; i < count; i++)
       {
-        token_id c = alias_type ? alias_cap(caps[i], ephs[i]) : caps[i];
+        token_id c = caps[i];
+        token_id e = ephs[i];
+
+        if(alias_type)
+          c = alias_cap(c, e);
+        else
+          cap_aliasing(&c, &e);
 
         if(!cap_safetomove(cap, c, direction))
           return false;
       }
 
       return true;
-    }
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    {
-      token_id c = alias_type ? alias_cap(type_cap(type), type_eph(type)) :
-        cap_single(type);
-      return cap_safetomove(cap, c, direction);
     }
 
     case TK_TYPEALIASREF:
@@ -223,8 +233,33 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return safe_field_move(cap_single(receiver_type), type, direction,
-        alias_type, opt);
+      if(!cap_series_ends_in_view(receiver_type))
+        return safe_field_move(cap_single(receiver_type), type, direction,
+          alias_type, opt);
+      /* fall through */
+
+    case TK_ARROW:
+    {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(!viewpoint_possible_caps(receiver_type, caps, ephs, &count) ||
+        (count == 0))
+        return false;
+
+      for(int i = 0; i < count; i++)
+      {
+        token_id c = caps[i];
+        token_id e = ephs[i];
+        cap_aliasing(&c, &e);
+
+        if(!safe_field_move(c, type, direction, alias_type, opt))
+          return false;
+      }
+
+      return true;
+    }
 
     case TK_TUPLETYPE:
       // A tuple has no methods.
@@ -239,24 +274,6 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
 
       bool ok = safe_to_autorecover(unfolded, type, direction, alias_type, opt);
       ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    case TK_ARROW:
-    {
-      // If the receiver is an arrow type, it's safe to autorecover if the
-      // type being considered is safe to move into/out of the upper bounds of the
-      // receiver.
-      ast_t* upper = viewpoint_upper(receiver_type, opt);
-
-      if(upper == NULL)
-        return false;
-
-      bool ok = safe_to_autorecover(upper, type, direction, alias_type, opt);
-
-      if(upper != receiver_type)
-        ast_free_unattached(upper);
-
       return ok;
     }
 

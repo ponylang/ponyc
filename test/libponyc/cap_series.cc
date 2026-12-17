@@ -1,8 +1,14 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <type/alias.h>
 #include <type/cap.h>
+#include <type/reify.h>
+#include <type/safeto.h>
+#include <type/sanitise.h>
 #include <type/subtype.h>
+#include <type/typeparam.h>
+#include <type/viewpoint.h>
 #include <codegen/genname.h>
 
 #include "util.h"
@@ -22,6 +28,10 @@
 
 #define TEST_ERRORS_2(src, err1, err2) \
   { const char* errs[] = {err1, err2, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
+#define TEST_ERRORS_3(src, err1, err2, err3) \
+  { const char* errs[] = {err1, err2, err3, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
 
@@ -2198,3 +2208,1968 @@ TEST_F(CapSeriesTest, FieldReadThroughIsoFieldInBoxMethodRejected)
   TEST_ERRORS_1(src, "can't read a field through this->Foo iso");
 }
 
+
+// ponylang/ponyc#7865: aliasing and ephemerality changes between chained
+// viewpoint adaptations must be preserved when replaying recorded changes.
+
+// Aliased[iso->A ref] is A tag, so viewing it through iso^ stays A tag.
+TEST_F(CapSeriesTest, ChainedViewAliasedIsoRejected)
+{
+  std::string src = std::string(class_a) +
+    "type Aliased[X: Any #any] is X!\n"
+    "class Outer\n"
+    "  var f: Aliased[iso->A ref]\n"
+    "  new create(t: A tag) => f = t\n"
+    "primitive P\n"
+    "  fun mutate_val[T: Outer iso](o: T) =>\n"
+    "    ((consume o).f).set(1)\n";
+
+  TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+}
+
+// Aliased[trn->A ref] is A box, so T^-> yields val, iso-> yields tag, and
+// trn-> yields box.
+TEST_F(CapSeriesTest, ChainedViewAliasedTrnAdaptsAsBox)
+{
+  std::string ok_src = std::string(class_a) +
+    "type Aliased[X: Any #any] is X!\n"
+    "class Outer\n"
+    "  var f: Aliased[trn->A ref]\n"
+    "  new create(b: A box) => f = b\n"
+    "primitive P\n"
+    "  fun eph_iso[T: Outer iso](o: T): A val => (consume o).f\n"
+    "  fun eph_trn[T: Outer trn](o: T): A val => (consume o).f\n"
+    "  fun non_eph_iso[T: Outer iso](o: T): A tag => o.f\n"
+    "  fun non_eph_trn[T: Outer trn](o: T): A box => o.f\n";
+
+  TEST_COMPILE(ok_src.c_str());
+
+  std::string bad_src = std::string(class_a) +
+    "type Aliased[X: Any #any] is X!\n"
+    "class Outer\n"
+    "  var f: Aliased[trn->A ref]\n"
+    "  new create(b: A box) => f = b\n"
+    "primitive P\n"
+    "  fun bad_iso[T: Outer iso](o: T): A iso^ => (consume o).f\n"
+    "  fun bad_trn[T: Outer trn](o: T): A trn^ => (consume o).f\n"
+    "  fun bad_non_eph_iso[T: Outer iso](o: T): A box => o.f\n";
+
+  TEST_ERRORS_3(bad_src.c_str(),
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type");
+}
+
+// Non-generic alias IsoA! viewed through T^-> stays A tag.
+TEST_F(CapSeriesTest, ChainedViewDirectAliasIsoARejected)
+{
+  std::string src = std::string(class_a) +
+    "type IsoA is iso->A ref\n"
+    "class Outer\n"
+    "  var f: IsoA!\n"
+    "  new create(t: A tag) => f = t\n"
+    "primitive P\n"
+    "  fun bad[T: Outer iso](o: T): A iso^ => (consume o).f\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+// A same-cap conversion on a concrete nominal with a trailing view terminates
+// the trailing view run so later ephemerality updates apply to the conversion.
+TEST_F(CapSeriesTest, ConcreteSameCapConversionTerminatesTrailingView)
+{
+  const char* base =
+    "class Box1\n"
+    "  var s: String ref = String\n"
+    "primitive P\n"
+    "  fun f(b: Box1 iso) =>\n"
+    "    let x = b.s\n"
+    "    None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* s_type = ast_dup(type_of("x"));
+  ASSERT_NE((void*)NULL, s_type);
+  ASSERT_EQ(TK_NOMINAL, ast_id(s_type));
+  type_replace_cap(s_type, TK_REF);
+  type_set_eph(s_type, TK_NONE);
+  type_view(s_type, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, s_type);
+  ASSERT_TRUE(cap_series_ends_in_view(s_type));
+  ASSERT_EQ(TK_ISO, type_cap(s_type));
+
+  type_convert(s_type, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
+    s_type);
+  ASSERT_FALSE(cap_series_ends_in_view(s_type));
+  ASSERT_EQ(TK_ISO, type_cap(s_type));
+  type_set_eph(s_type, TK_ALIASED);
+
+  type_view(s_type, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_EPHEMERAL,
+    TK_ALIASED, s_type);
+  ASSERT_EQ(TK_TAG, type_cap(s_type));
+  ASSERT_EQ(TK_NONE, type_eph(s_type));
+  ast_free_unattached(s_type);
+}
+
+// Aliasing an ephemeral viewed nominal drops ^ before a subsequent iso-> view.
+TEST_F(CapSeriesTest, StripEphemeralBetweenViewsStaysNonEphemeral)
+{
+  const char* ok_src =
+    "type Eph[X: Any #any] is X^\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "class Outer\n"
+    "  var f: Aliased[Eph[iso->String ref]]\n"
+    "  new create(s: String iso) => f = consume s\n"
+    "primitive P\n"
+    "  fun ok[T: Outer iso](o: T): String tag => o.f\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* base =
+    "primitive P\n"
+    "  fun f(s: String ref) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t = ast_dup(type_of("s"));
+  ASSERT_NE((void*)NULL, t);
+  type_view(t, CAPENTRY_VIEW_UPPER, TK_ISO, TK_EPHEMERAL, TK_ISO, TK_EPHEMERAL,
+    TK_NONE, t);
+  ast_t* ta = alias(t, &opt);
+  ASSERT_NE(t, ta);
+  ASSERT_EQ(TK_NONE, type_eph(ta));
+  type_view(ta, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, ta);
+  token_id r_cap = TK_NONE, r_eph = TK_NONE;
+  ASSERT_TRUE(cap_series_replay(ta, TK_REF, TK_NONE, &r_cap, &r_eph));
+  ASSERT_EQ(TK_ISO, r_cap);
+  ASSERT_EQ(TK_NONE, r_eph);
+  ast_free_unattached(ta);
+  ast_free_unattached(t);
+
+  const char* bad_src =
+    "type Eph[X: Any #any] is X^\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "class Outer\n"
+    "  var f: Aliased[Eph[iso->String ref]]\n"
+    "  new create(s: String iso) => f = consume s\n"
+    "primitive P\n"
+    "  fun bad[T: Outer iso](o: T): String iso^ => o.f\n";
+
+  TEST_ERRORS_1(bad_src, "function body isn't the result type");
+}
+
+// Consuming between views preserves ^ across a subsequent non-ephemeral iso->.
+TEST_F(CapSeriesTest, ConsumeBetweenViewsPreservesEphemeral)
+{
+  const char* base =
+    "primitive P\n"
+    "  fun f(s: String ref) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t = ast_dup(type_of("s"));
+  ASSERT_NE((void*)NULL, t);
+  type_view(t, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, t);
+  ast_t* c = consume_type(t, TK_NONE, true, t, &opt);
+  ASSERT_NE((void*)NULL, c);
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(c));
+
+  type_view(c, CAPENTRY_VIEW_UPPER, TK_ISO, TK_EPHEMERAL, TK_ISO, TK_NONE,
+    TK_EPHEMERAL, c);
+  token_id r_cap = TK_NONE;
+  token_id r_eph = TK_NONE;
+  ASSERT_TRUE(cap_series_replay(c, TK_REF, TK_NONE, &r_cap, &r_eph));
+  ASSERT_EQ(TK_ISO, r_cap);
+  ASSERT_EQ(TK_EPHEMERAL, r_eph);
+
+  ast_free_unattached(c);
+  ast_free_unattached(t);
+}
+
+// An aliased constraint union member under a viewpoint preserves its starting
+// aliasing and cannot become String iso^.
+TEST_F(CapSeriesTest, ConstraintUnionAliasedIsoMemberUnderViewRejected)
+{
+  const char* ok_src =
+    "type Aliased[Y: Any #any] is Y!\n"
+    "class Outer[X: (Aliased[String iso] | String iso)]\n"
+    "  var f: X\n"
+    "  new create(x: X) => f = consume x\n"
+    "primitive P\n"
+    "  fun ok[X: (Aliased[String iso] | String iso),\n"
+    "    T: Outer[X] iso](o: T): String tag =>\n"
+    "    (consume o).f\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "type Aliased[Y: Any #any] is Y!\n"
+    "class Outer[X: (Aliased[String iso] | String iso)]\n"
+    "  var f: X\n"
+    "  new create(x: X) => f = consume x\n"
+    "primitive P\n"
+    "  fun forge[X: (Aliased[String iso] | String iso),\n"
+    "    T: Outer[X] iso](o: T): String iso^ =>\n"
+    "    (consume o).f\n";
+
+  TEST_ERRORS_1(bad_src, "function body isn't the result type");
+}
+
+// An aliased type parameter with a union constraint viewed through T^->
+// preserves ! on its iso member.
+TEST_F(CapSeriesTest, ConstraintUnionWithAliasedTypeParamUnderViewRejected)
+{
+  const char* ok_src =
+    "class Outer[X: (String iso | U64)]\n"
+    "  var f: X!\n"
+    "  new create(x: X!) => f = x\n"
+    "primitive P\n"
+    "  fun ok[X: (String iso | U64),\n"
+    "    T: Outer[X] iso](o: T): (String tag | U64) =>\n"
+    "    (consume o).f\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class Outer[X: (String iso | U64)]\n"
+    "  var f: X!\n"
+    "  new create(x: X!) => f = x\n"
+    "primitive P\n"
+    "  fun bad[X: (String iso | U64),\n"
+    "    T: Outer[X] iso](o: T): (String iso^ | U64) =>\n"
+    "    (consume o).f\n";
+
+  TEST_ERRORS_1(bad_src, "function body isn't the result type");
+}
+
+// Split replay applies intermediate ephemerality between capability-set views.
+TEST_F(CapSeriesTest, ReplaySplitHonorsIntermediateEphemerality)
+{
+  const char* base =
+    "class X\n"
+    "primitive P\n"
+    "  fun f(x: X trn) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t = ast_dup(type_of("x"));
+  ASSERT_NE((void*)NULL, t);
+  type_view(t, CAPENTRY_VIEW_LOWER, TK_BOX, TK_NONE, TK_CAP_READ, TK_NONE,
+    TK_NONE, t);
+  type_apply_eph(t, CAP_EPH_ALIAS, t);
+  type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+    TK_ALIASED, t);
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  ASSERT_TRUE(cap_series_replay_split(t, TK_TRN, TK_NONE, caps, ephs, &count));
+  ASSERT_EQ(1, count);
+  ASSERT_EQ(TK_VAL, caps[0]);
+  ASSERT_EQ(TK_NONE, ephs[0]);
+
+  ast_free_unattached(t);
+}
+
+// Verify every cap_eph_op_t transition across all three input ephemeralities
+// and a non-tracking cap, cap_entry_snprint output, and canonical fixed point.
+TEST_F(CapSeriesTest, CapSeriesEphOpsCanonicalAndPrint)
+{
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_ISO, TK_EPHEMERAL, CAP_EPH_ALIAS));
+  ASSERT_EQ(TK_ALIASED, cap_apply_eph(TK_ISO, TK_NONE, CAP_EPH_ALIAS));
+  ASSERT_EQ(TK_ALIASED, cap_apply_eph(TK_ISO, TK_ALIASED, CAP_EPH_ALIAS));
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_VAL, TK_NONE, CAP_EPH_ALIAS));
+
+  ASSERT_EQ(TK_EPHEMERAL,
+    cap_apply_eph(TK_ISO, TK_EPHEMERAL, CAP_EPH_ALIAS_KEEP_EPH));
+  ASSERT_EQ(TK_ALIASED,
+    cap_apply_eph(TK_ISO, TK_NONE, CAP_EPH_ALIAS_KEEP_EPH));
+  ASSERT_EQ(TK_ALIASED,
+    cap_apply_eph(TK_ISO, TK_ALIASED, CAP_EPH_ALIAS_KEEP_EPH));
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_VAL, TK_NONE, CAP_EPH_ALIAS_KEEP_EPH));
+
+  ASSERT_EQ(TK_EPHEMERAL, cap_apply_eph(TK_ISO, TK_EPHEMERAL, CAP_EPH_CONSUME));
+  ASSERT_EQ(TK_EPHEMERAL, cap_apply_eph(TK_ISO, TK_NONE, CAP_EPH_CONSUME));
+  ASSERT_EQ(TK_ALIASED, cap_apply_eph(TK_ISO, TK_ALIASED, CAP_EPH_CONSUME));
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_VAL, TK_NONE, CAP_EPH_CONSUME));
+
+  ASSERT_EQ(TK_EPHEMERAL, cap_apply_eph(TK_ISO, TK_EPHEMERAL, CAP_EPH_UNALIAS));
+  ASSERT_EQ(TK_EPHEMERAL, cap_apply_eph(TK_ISO, TK_NONE, CAP_EPH_UNALIAS));
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_ISO, TK_ALIASED, CAP_EPH_UNALIAS));
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_VAL, TK_NONE, CAP_EPH_UNALIAS));
+
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_ISO, TK_EPHEMERAL, CAP_EPH_STRIP));
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_ISO, TK_NONE, CAP_EPH_STRIP));
+  ASSERT_EQ(TK_ALIASED, cap_apply_eph(TK_ISO, TK_ALIASED, CAP_EPH_STRIP));
+  ASSERT_EQ(TK_NONE, cap_apply_eph(TK_VAL, TK_NONE, CAP_EPH_STRIP));
+
+  const char* base =
+    "primitive P\n"
+    "  fun f[T: Any #send](a: T) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* tp_a = type_of("a");
+  ASSERT_NE((void*)NULL, tp_a);
+
+  const struct
+  {
+    cap_eph_op_t op;
+    const char* printed;
+  } ops[] = {
+    { CAP_EPH_ALIAS, "(capentry eph alias)" },
+    { CAP_EPH_ALIAS_KEEP_EPH, "(capentry eph alias-keep-eph)" },
+    { CAP_EPH_CONSUME, "(capentry eph consume)" },
+    { CAP_EPH_UNALIAS, "(capentry eph unalias)" },
+    { CAP_EPH_STRIP, "(capentry eph strip)" }
+  };
+
+  for(size_t i = 0; i < (sizeof(ops) / sizeof(ops[0])); i++)
+  {
+    ast_t* t = ast_dup(tp_a);
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_EPHEMERAL, TK_ISO,
+      TK_EPHEMERAL, TK_NONE, t);
+    type_apply_eph(t, ops[i].op, t);
+    ast_t* cap = ast_childidx(t, 1);
+    ast_t* ent = ast_sibling(ast_sibling(ast_child(cap)));
+    ASSERT_NE((void*)NULL, ent);
+    char buf[128];
+    cap_entry_snprint(buf, sizeof(buf), ent);
+    ASSERT_STREQ(ops[i].printed, buf);
+    ast_free_unattached(t);
+  }
+
+  // Check all 1- to 3-op sequences against step-by-step replay.
+  {
+    const cap_eph_op_t all_ops[] = {
+      CAP_EPH_ALIAS, CAP_EPH_ALIAS_KEEP_EPH, CAP_EPH_CONSUME,
+      CAP_EPH_UNALIAS, CAP_EPH_STRIP
+    };
+    const size_t n_ops = sizeof(all_ops) / sizeof(all_ops[0]);
+
+    for(size_t len = 1; len <= 3; len++)
+    {
+      size_t total = 1;
+      for(size_t k = 0; k < len; k++)
+        total *= n_ops;
+
+      for(size_t idx = 0; idx < total; idx++)
+      {
+        token_id expected[3] = { TK_EPHEMERAL, TK_NONE, TK_ALIASED };
+        cap_eph_op_t seq_ops[3];
+        size_t tmp = idx;
+
+        for(size_t k = 0; k < len; k++)
+        {
+          seq_ops[k] = all_ops[tmp % n_ops];
+          tmp /= n_ops;
+
+          for(size_t s = 0; s < 3; s++)
+            expected[s] = cap_apply_eph(TK_ISO, expected[s], seq_ops[k]);
+        }
+
+        const token_id view_ephs[2] = { TK_EPHEMERAL, TK_NONE };
+
+        for(size_t v = 0; v < 2; v++)
+        {
+          ast_t* seq = ast_dup(tp_a);
+          type_view(seq, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, view_ephs[v],
+            TK_ISO, view_ephs[v], TK_NONE, seq);
+
+          for(size_t k = 0; k < len; k++)
+            type_apply_eph(seq, seq_ops[k], seq);
+
+          ast_t* cap = ast_childidx(seq, 1);
+          size_t eph_count = 0;
+          for(ast_t* e = ast_sibling(ast_sibling(ast_child(cap))); e != NULL;
+            e = ast_sibling(e))
+            eph_count++;
+          ASSERT_LE(eph_count, 2u);
+
+          token_id rc = TK_NONE, re = TK_NONE;
+          ASSERT_TRUE(cap_series_replay(seq, TK_ISO, TK_NONE, &rc, &re));
+          ASSERT_EQ(TK_ISO, rc);
+          ASSERT_EQ(expected[v], re);
+
+          if(v == 0)
+          {
+            for(size_t next = 0; next < n_ops; next++)
+            {
+              bool changes = false;
+              for(size_t s = 0; s < 3; s++)
+              {
+                if(cap_apply_eph(TK_ISO, expected[s], all_ops[next]) !=
+                  expected[s])
+                  changes = true;
+              }
+              ASSERT_EQ(!changes, cap_series_eph_is_noop(seq, all_ops[next]));
+            }
+          }
+
+          ast_free_unattached(seq);
+        }
+
+        // Check `!` input by starting from iso->iso + CAP_EPH_ALIAS.
+        ast_t* seq_a = ast_dup(tp_a);
+        type_view(seq_a, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_NONE, TK_ISO,
+          TK_NONE, TK_NONE, seq_a);
+        type_apply_eph(seq_a, CAP_EPH_ALIAS, seq_a);
+        for(size_t k = 0; k < len; k++)
+          type_apply_eph(seq_a, seq_ops[k], seq_a);
+
+        token_id rc = TK_NONE, re = TK_NONE;
+        ASSERT_TRUE(cap_series_replay(seq_a, TK_ISO, TK_NONE, &rc, &re));
+        ASSERT_EQ(TK_ISO, rc);
+        ASSERT_EQ(expected[2], re);
+        ast_free_unattached(seq_a);
+      }
+    }
+  }
+
+  // Repeated aliasing reaches a canonical fixed point without growing the AST.
+  ast_t* t = ast_dup(tp_a);
+  type_view(t, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_EPHEMERAL, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, t);
+  ast_t* a1 = alias(t, &opt);
+  ast_t* a2 = alias(a1, &opt);
+  ast_t* a3 = alias(a2, &opt);
+  ASSERT_EQ(a2, a3);
+  ASSERT_TRUE(cap_series_equal(a2, a3));
+  ast_free_unattached(a2);
+  ast_free_unattached(a1);
+  ast_free_unattached(t);
+
+  // Recursive generic type alias Rec[X!] terminates on a trailing-view type.
+  const char* rec_src =
+    "class Holder\n"
+    "type IsoHolder is iso->Holder ref\n"
+    "type Rec[X: Any #any] is (X! | Array[Rec[X!]] box)\n"
+    "primitive P\n"
+    "  fun wrap[U: Any #any](u: U): Rec[U] => u\n"
+    "  fun ok(x: IsoHolder): Bool =>\n"
+    "    let r = wrap[IsoHolder](consume x)\n"
+    "    match r | let _: Holder tag => true else false end\n";
+
+  TEST_COMPILE(rec_src);
+}
+
+static std::vector<uint32_t>* g_fp_sink = NULL;
+static void collect_fp_u32(uint32_t v)
+{
+  g_fp_sink->push_back(v);
+}
+
+// Appending a series preserves starting ephemerality across conversion-ending
+// and non-conversion destinations, and distinct start ephemeralities compare
+// unequal and fingerprint distinctly.
+TEST_F(CapSeriesTest, CapSeriesAppendStartEphEqualAndFingerprint)
+{
+  const char* base =
+    "primitive P\n"
+    "  fun f[T: Any #send](a: T, b: T!, c: T^) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* tp_a = type_of("a");
+  ast_t* tp_b = type_of("b");
+  ast_t* tp_c = type_of("c");
+  ASSERT_NE((void*)NULL, tp_a);
+  ASSERT_NE((void*)NULL, tp_b);
+  ASSERT_NE((void*)NULL, tp_c);
+
+  // Conversion-ending dst with TK_NONE start_eph keeps ^ on dst.
+  {
+    ast_t* dst = ast_dup(tp_a);
+    type_convert(dst, CAPENTRY_RECOVER, TK_ISO, TK_ISO, TK_NONE, TK_NONE, dst);
+    type_set_eph(dst, TK_EPHEMERAL);
+
+    ast_t* src_v = ast_dup(tp_a);
+    type_view(src_v, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_NONE, TK_ISO,
+      TK_NONE, TK_NONE, src_v);
+
+    ASSERT_TRUE(cap_series_append(dst, src_v));
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(dst, TK_VAL, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_EPHEMERAL, e);
+
+    ast_free_unattached(dst);
+    ast_free_unattached(src_v);
+  }
+
+  // Conversion-ending dst with TK_ALIASED start_eph folds ! onto dst's ^.
+  {
+    ast_t* dst = ast_dup(tp_a);
+    type_convert(dst, CAPENTRY_RECOVER, TK_ISO, TK_ISO, TK_NONE, TK_NONE, dst);
+    type_set_eph(dst, TK_EPHEMERAL);
+
+    ast_t* src_v = ast_dup(tp_b);
+    type_view(src_v, CAPENTRY_VIEW_UPPER, TK_CAP_SHARE, TK_NONE, TK_ISO,
+      TK_NONE, TK_ALIASED, src_v);
+
+    ASSERT_TRUE(cap_series_append(dst, src_v));
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(dst, TK_VAL, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_NONE, e);
+
+    ast_free_unattached(dst);
+    ast_free_unattached(src_v);
+  }
+
+  // Conversion-ending dst with TK_EPHEMERAL start_eph lifts _ to ^.
+  {
+    ast_t* dst = ast_dup(tp_a);
+    type_convert(dst, CAPENTRY_RECOVER, TK_ISO, TK_ISO, TK_NONE, TK_NONE, dst);
+    type_set_eph(dst, TK_NONE);
+
+    ast_t* src_v = ast_dup(tp_c);
+    type_view(src_v, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_EPHEMERAL, TK_ISO,
+      TK_NONE, TK_EPHEMERAL, src_v);
+
+    ASSERT_TRUE(cap_series_append(dst, src_v));
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(dst, TK_VAL, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_EPHEMERAL, e);
+
+    ast_free_unattached(dst);
+    ast_free_unattached(src_v);
+  }
+
+  // Conversion-ending dst with a src that carries leading CAPENTRY_EPH entries.
+  {
+    ast_t* src_v = ast_dup(tp_b);
+    type_view(src_v, CAPENTRY_VIEW_UPPER, TK_CAP_SHARE, TK_NONE, TK_ISO,
+      TK_NONE, TK_ALIASED, src_v);
+    ast_t* src_leading = ast_dup(tp_a);
+    ASSERT_TRUE(cap_series_append(src_leading, src_v));
+
+    ast_t* dst = ast_dup(tp_a);
+    type_convert(dst, CAPENTRY_RECOVER, TK_ISO, TK_ISO, TK_NONE, TK_NONE, dst);
+    type_set_eph(dst, TK_EPHEMERAL);
+
+    ASSERT_TRUE(cap_series_append(dst, src_leading));
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(dst, TK_VAL, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_NONE, e);
+
+    ast_free_unattached(dst);
+    ast_free_unattached(src_leading);
+    ast_free_unattached(src_v);
+  }
+
+  // Non-conversion dst with TK_EPHEMERAL start_eph records CAP_EPH_CONSUME.
+  {
+    ast_t* src_v = ast_dup(tp_c);
+    type_view(src_v, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_EPHEMERAL, TK_ISO,
+      TK_NONE, TK_EPHEMERAL, src_v);
+
+    ast_t* dst = ast_dup(tp_a);
+    ASSERT_TRUE(cap_series_append(dst, src_v));
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(dst, TK_ISO, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_EPHEMERAL, e);
+
+    ast_free_unattached(dst);
+    ast_free_unattached(src_v);
+  }
+
+  // Trailing-view dst receiving a src with leading CAPENTRY_EPH entries folds
+  // them canonically onto dst's trailing CAPENTRY_EPH run.
+  {
+    ast_t* src_v = ast_dup(tp_b);
+    type_view(src_v, CAPENTRY_VIEW_UPPER, TK_CAP_SHARE, TK_NONE, TK_REF,
+      TK_NONE, TK_ALIASED, src_v);
+    ast_t* src_leading = ast_dup(tp_a);
+    ASSERT_TRUE(cap_series_append(src_leading, src_v));
+
+    ast_t* dst = ast_dup(tp_a);
+    type_view(dst, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_EPHEMERAL, TK_ISO,
+      TK_EPHEMERAL, TK_NONE, dst);
+    type_apply_eph(dst, CAP_EPH_ALIAS, dst);
+
+    ASSERT_TRUE(cap_series_append(dst, src_leading));
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(dst, TK_ISO, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_TAG, c);
+    ASSERT_EQ(TK_NONE, e);
+
+    ast_free_unattached(dst);
+    ast_free_unattached(src_leading);
+    ast_free_unattached(src_v);
+  }
+
+  // Two series differing only in CAPENTRY_START's start_eph compare unequal,
+  // fingerprint distinctly, and format start_eph in cap_entry_snprint.
+  {
+    ast_t* view_src = ast_dup(tp_a);
+    type_view(view_src, CAPENTRY_VIEW_UPPER, TK_CAP_SHARE, TK_NONE, TK_VAL,
+      TK_NONE, TK_NONE, view_src);
+
+    ast_t* s_plain = ast_dup(tp_a);
+    ast_t* s_aliased = ast_dup(tp_b);
+    ASSERT_TRUE(cap_series_append(s_plain, view_src));
+    ASSERT_TRUE(cap_series_append(s_aliased, view_src));
+
+    ASSERT_EQ(TK_NONE, type_start_eph(s_plain));
+    ASSERT_EQ(TK_ALIASED, type_start_eph(s_aliased));
+    ASSERT_FALSE(cap_series_equal(s_plain, s_aliased));
+
+    std::vector<uint32_t> fp_plain;
+    std::vector<uint32_t> fp_aliased;
+    g_fp_sink = &fp_plain;
+    cap_series_fingerprint(s_plain, collect_fp_u32);
+    g_fp_sink = &fp_aliased;
+    cap_series_fingerprint(s_aliased, collect_fp_u32);
+    g_fp_sink = NULL;
+    ASSERT_NE(fp_plain, fp_aliased);
+
+    char buf[128];
+    cap_entry_snprint(buf, sizeof(buf), ast_child(ast_childidx(s_plain, 1)));
+    ASSERT_STREQ("(capentry start ->#send)", buf);
+    cap_entry_snprint(buf, sizeof(buf), ast_child(ast_childidx(s_aliased, 1)));
+    ASSERT_STREQ("(capentry start ->#send!)", buf);
+
+    ast_free_unattached(view_src);
+    ast_free_unattached(s_plain);
+    ast_free_unattached(s_aliased);
+  }
+}
+
+// Consuming an iso->T! parameter cannot satisfy iso->T, while iso->T can.
+TEST_F(CapSeriesTest, CapSeriesCompareStartEphAliased)
+{
+  const char* ok_src =
+    "primitive P\n"
+    "  fun ok[T: Any #any](x: iso->T): iso->T => consume x\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "primitive P\n"
+    "  fun bad[T: Any #any](x: iso->T!): iso->T => consume x\n";
+
+  TEST_ERRORS_1(bad_src, "function body isn't the result type");
+}
+
+// Narrowing a trailing-view aliased T via type_set_start_cap synchronizes
+// type_eph so consume val cannot bypass the recorded aliasing.
+TEST_F(CapSeriesTest, IftypeNarrowingSynchronizesAliasedTrailingViewEph)
+{
+  const char* base =
+    "class Holder\n"
+    "primitive P\n"
+    "  fun f[T: Holder #any](a: T) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t = ast_dup(type_of("a"));
+  type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_EPHEMERAL,
+    TK_NONE, t);
+  type_apply_eph(t, CAP_EPH_ALIAS, t);
+  type_apply_eph(t, CAP_EPH_ALIAS, t);
+
+  type_set_start_cap(t, TK_REF);
+  ASSERT_EQ(TK_ISO, type_cap(t));
+  ASSERT_EQ(TK_ALIASED, type_eph(t));
+  ASSERT_EQ((void*)NULL, consume_type(t, TK_VAL, false, t, &opt));
+
+  ast_free_unattached(t);
+}
+
+// Narrowing a viewed type parameter with start_eph == ! preserves start_eph
+// in CAPENTRY_START across type_set_start_cap.
+TEST_F(CapSeriesTest, IftypePreservesStartEphOnAliasedViewedTypeParam)
+{
+  const char* base =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #send](a: T) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t = ast_dup(type_of("a"));
+  type_set_eph(t, TK_ALIASED);
+  type_view(t, CAPENTRY_VIEW_UPPER, TK_CAP_SHARE, TK_NONE, TK_ISO, TK_NONE,
+    TK_ALIASED, t);
+  ASSERT_EQ(TK_ALIASED, type_start_eph(t));
+
+  type_set_start_cap(t, TK_ISO);
+  ASSERT_EQ(TK_ALIASED, type_start_eph(t));
+  ASSERT_EQ(TK_TAG, type_cap(t));
+  ASSERT_EQ(TK_NONE, type_eph(t));
+
+  ast_free_unattached(t);
+}
+
+// Case-splitting a viewed type parameter preserves post-view ephemerality on
+// each split without pre-aliasing the split capability before the view.
+TEST_F(CapSeriesTest, CaseSplitViewedTypeParamPreservesPostViewEph)
+{
+  const char* base =
+    "class Holder\n"
+    "primitive P\n"
+    "  fun f[T: Holder #send, U: (Holder ref | Holder val)](\n"
+    "    a: T, u: U, hv: Holder val, ht: Holder tag, hi: Holder iso^) =>\n"
+    "    None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t_plain = ast_dup(type_of("a"));
+  ast_t* t_target = type_of("a");
+  ASSERT_NE((void*)NULL, t_plain);
+  ASSERT_NE((void*)NULL, t_target);
+
+  type_view(t_plain, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_NONE, TK_REF,
+    TK_NONE, TK_NONE, t_plain);
+  ast_t* viewed_aliased = alias(t_plain, &opt);
+  ASSERT_NE(t_plain, viewed_aliased);
+  ASSERT_EQ(TK_ALIASED, type_eph(viewed_aliased));
+
+  ast_t* split = viewpoint_reifytypeparam(viewed_aliased, t_target, &opt);
+  ASSERT_NE((void*)NULL, split);
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(split));
+  ast_t* iso_elem = ast_child(split);
+  ASSERT_NE((void*)NULL, iso_elem);
+  ASSERT_EQ(TK_ISO, type_cap(iso_elem));
+  ASSERT_EQ(TK_ALIASED, type_eph(iso_elem));
+  ast_t* val_elem = ast_sibling(iso_elem);
+  ASSERT_NE((void*)NULL, val_elem);
+  ASSERT_EQ(TK_VAL, type_cap(val_elem));
+  ASSERT_EQ(TK_NONE, type_eph(val_elem));
+
+  ast_free_unattached(split);
+  ast_free_unattached(viewed_aliased);
+  ast_free_unattached(t_plain);
+
+  // Union-constrained U: (Holder ref | Holder val) with iso^-> + alias splits
+  // into (Holder iso, Holder val), not (Holder iso^, Holder val).
+  ast_t* u_target = type_of("u");
+  ast_t* u_viewed = ast_dup(u_target);
+  type_view(u_viewed, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, u_viewed);
+  ast_t* u_aliased = alias(u_viewed, &opt);
+  ASSERT_NE(u_viewed, u_aliased);
+
+  ast_t* u_split = viewpoint_reifytypeparam(u_aliased, u_target, &opt);
+  ASSERT_NE((void*)NULL, u_split);
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(u_split));
+  ast_t* u_ref_elem = ast_child(u_split);
+  ASSERT_EQ(TK_ISO, type_cap(u_ref_elem));
+  ASSERT_EQ(TK_NONE, type_eph(u_ref_elem));
+  ASSERT_FALSE(is_subtype(u_ref_elem, type_of("hi"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(u_ref_elem, type_of("ht"), NULL, &opt));
+  ast_t* u_val_elem = ast_sibling(u_ref_elem);
+  ASSERT_EQ(TK_VAL, type_cap(u_val_elem));
+  ASSERT_EQ(TK_NONE, type_eph(u_val_elem));
+  ASSERT_TRUE(is_subtype(u_val_elem, type_of("hv"), NULL, &opt));
+
+  ast_free_unattached(u_split);
+  ast_free_unattached(u_aliased);
+  ast_free_unattached(u_viewed);
+}
+
+// Case-splitting a conversion-ending aliased or ephemeral type parameter
+// applies ! / ^ after the conversion rather than before it.
+TEST_F(CapSeriesTest, CaseSplitConversionEndingAliasedTypeParamRejected)
+{
+  const char* base =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #read](a: T) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t_target = type_of("a");
+  ASSERT_NE((void*)NULL, t_target);
+
+  const token_id mods[] = { TK_ALIASED, TK_EPHEMERAL };
+  for(size_t m = 0; m < 2; m++)
+  {
+    ast_t* t = ast_dup(t_target);
+    type_convert(t, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE, t);
+    type_set_eph(t, mods[m]);
+
+    ast_t* split = viewpoint_reifytypeparam(t, t_target, &opt);
+    ASSERT_NE((void*)NULL, split);
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(split));
+    for(ast_t* elem = ast_child(split); elem != NULL; elem = ast_sibling(elem))
+    {
+      ASSERT_EQ(TK_ISO, type_cap(elem));
+      ASSERT_EQ(mods[m], type_eph(elem));
+    }
+
+    ast_free_unattached(split);
+    ast_free_unattached(t);
+  }
+
+  std::string src = std::string(class_a) +
+    "type Id[X: Any #any] is X\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "class Outer[T: A #read]\n"
+    "  var f: Aliased[Id[T] iso]\n"
+    "  new create(x: Aliased[Id[T] iso]) => f = x\n"
+    "primitive P\n"
+    "  fun bad[T: A #read](o: Outer[T] iso): T =>\n"
+    "    (consume o).f\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+// Applying ! or ^ from a constraint to a trailing-view type parameter member
+// keeps type_eph synchronized with replay before and after narrowing.
+TEST_F(CapSeriesTest, ApplyCapToSingleKeepsTrailingViewSynchronized)
+{
+  const char* base =
+    "class Holder\n"
+    "  var n: U64 = 0\n"
+    "primitive P\n"
+    "  fun f[T: Holder #any, U: Holder #any, V: Holder #send](\n"
+    "    t: T, x: U!, y: V^) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* u_param = type_of("x");
+  ast_t* v_param = type_of("y");
+  ast_t* t_param = type_of("t");
+  ASSERT_NE((void*)NULL, u_param);
+  ASSERT_NE((void*)NULL, v_param);
+  ASSERT_NE((void*)NULL, t_param);
+
+  ast_t* u_def = (ast_t*)ast_data(u_param);
+  ast_t* v_def = (ast_t*)ast_data(v_param);
+  ASSERT_NE((void*)NULL, u_def);
+  ASSERT_NE((void*)NULL, v_def);
+
+  // Applying TK_ALIASED to a trailing-view member with non-tracking summary
+  // cap TK_TAG keeps type_eph == TK_NONE and strips ^ on ref replay.
+  ast_t* t_viewed = ast_dup(t_param);
+  type_view(t_viewed, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, t_viewed);
+  ast_t* u_constraint = ast_childidx(u_def, 1);
+  ast_t* orig_u = ast_dup(u_constraint);
+  ast_replace(&u_constraint, t_viewed);
+
+  ast_t* resolved = typeparam_upper(u_param);
+  ASSERT_NE((void*)NULL, resolved);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(resolved));
+  ASSERT_EQ(TK_TAG, type_cap(resolved));
+  ASSERT_EQ(TK_NONE, type_eph(resolved));
+
+  type_set_start_cap(resolved, TK_REF);
+  ASSERT_EQ(TK_ISO, type_cap(resolved));
+  ASSERT_EQ(TK_NONE, type_eph(resolved));
+  ast_free_unattached(resolved);
+
+  u_constraint = ast_childidx(u_def, 1);
+  ast_replace(&u_constraint, orig_u);
+
+  // Applying TK_EPHEMERAL to an already-aliased trailing-view member preserves
+  // TK_ALIASED in both the series and type_eph.
+  ast_t* t_send = ast_dup(t_param);
+  type_set_start_cap(t_send, TK_CAP_SEND);
+  type_view(t_send, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_NONE, TK_REF,
+    TK_NONE, TK_NONE, t_send);
+  ast_t* t_send_aliased = alias(t_send, &opt);
+  ASSERT_EQ(TK_ALIASED, type_eph(t_send_aliased));
+
+  ast_t* v_constraint = ast_childidx(v_def, 1);
+  ast_t* orig_v = ast_dup(v_constraint);
+  ast_replace(&v_constraint, t_send_aliased);
+
+  ast_t* resolved_v = typeparam_upper(v_param);
+  ASSERT_NE((void*)NULL, resolved_v);
+  ASSERT_EQ(TK_CAP_SEND, type_cap(resolved_v));
+  ASSERT_EQ(TK_ALIASED, type_eph(resolved_v));
+
+  type_set_start_cap(resolved_v, TK_ISO);
+  ASSERT_EQ(TK_ISO, type_cap(resolved_v));
+  ASSERT_EQ(TK_ALIASED, type_eph(resolved_v));
+  ast_free_unattached(resolved_v);
+  ast_free_unattached(t_send);
+
+  v_constraint = ast_childidx(v_def, 1);
+  ast_replace(&v_constraint, orig_v);
+}
+
+// Casting with `as` preserves aliasing on trailing-view types and strips
+// ephemeral in the cap series.
+TEST_F(CapSeriesTest, AsCastPreservesAliasedTrailingViewAndStripsEph)
+{
+  const char* ok_src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun strip_nom[T: A #any](x: (T! | B iso | None)): (T! | B iso^) ? =>\n"
+    "    consume x as (T! | Eph[iso->B ref])\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "class A\n"
+    "class B\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun unalias_nom(x: (Aliased[iso->B ref] | None)): B iso^ ? =>\n"
+    "    consume x as Aliased[iso->B ref]\n"
+    "  fun unalias_send[T: A #send](x: (Aliased[iso->T] | None)): iso->T ? =>\n"
+    "    consume x as Aliased[iso->T]\n";
+
+  TEST_ERRORS_2(bad_src,
+    "function body isn't the result type",
+    "function body isn't the result type");
+
+  // Concrete-start TK_NOMINAL with a cap-set view (#read->B iso / iso^)
+  // still records CAP_EPH_ALIAS and CAP_EPH_STRIP via cap_series_needs_eph_op.
+  const char* base =
+    "class B\n"
+    "primitive P\n"
+    "  fun f(b: B iso) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* b_read = ast_dup(type_of("b"));
+  type_view(b_read, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_CAP_READ, TK_NONE,
+    TK_NONE, b_read);
+  ASSERT_TRUE(cap_series_needs_eph_op(b_read, CAP_EPH_ALIAS));
+  ast_t* b_read_a = alias(b_read, &opt);
+  ASSERT_NE(b_read, b_read_a);
+  ASSERT_TRUE(cap_series_can_be_aliased(b_read_a));
+  ast_free_unattached(b_read_a);
+  ast_free_unattached(b_read);
+
+  ast_t* be_read = ast_dup(type_of("b"));
+  type_set_eph(be_read, TK_EPHEMERAL);
+  type_view(be_read, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_CAP_READ,
+    TK_NONE, TK_EPHEMERAL, be_read);
+  ASSERT_TRUE(cap_series_needs_eph_op(be_read, CAP_EPH_STRIP));
+  type_apply_eph(be_read, CAP_EPH_STRIP, be_read);
+  ASSERT_FALSE(cap_series_needs_eph_op(be_read, CAP_EPH_STRIP));
+  ast_free_unattached(be_read);
+}
+
+// Casting an unconsumed value to a union containing an aliased type parameter
+// branch and Eph[iso->Holder ref] runs AS_LEAF_STRIP_EPHEMERAL and rejects the
+// capture.
+TEST_F(CapSeriesTest, AsCastStripEphTrailingViewUnconsumedRejected)
+{
+  const char* bad_strip =
+    "class A\n"
+    "class B\n"
+    "class Holder\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun unconsumed_strip_nom[T: A #any](x: (T! | B box | None)):\n"
+    "    (T! | B box | Eph[iso->Holder ref]) ? =>\n"
+    "    x as (T! | B box | Eph[iso->Holder ref])\n";
+
+  TEST_ERRORS_1(bad_strip, "this capture is unsound");
+}
+
+// Aliasing a trailing-view type parameter records the alias even when its
+// summary ephemerality does not change, on both unflattened and flattened
+// instances.
+TEST_F(CapSeriesTest, AliasSingleOnAliasedTrailingViewTypeParam)
+{
+  const char* base =
+    "primitive P\n"
+    "  fun f[T: Any #any, U: Any #any](a: T, b: U^) => None\n";
+
+  TEST_COMPILE(base);
+
+  // Unflattened U^ receiving (ref->T)!, then aliased again and narrowed to iso.
+  {
+    ast_t* from = ast_dup(type_of("a"));
+    type_view(from, CAPENTRY_VIEW_UPPER, TK_CAP_ANY, TK_NONE, TK_REF, TK_NONE,
+      TK_NONE, from);
+    ast_t* from_a = alias(from, &opt);
+    ASSERT_NE(from, from_a);
+    ASSERT_EQ(TK_ALIASED, type_eph(from_a));
+
+    ast_t* u_unflat = ast_dup(type_of("b"));
+    type_set_start_cap(u_unflat, TK_NONE);
+    ASSERT_EQ(TK_NONE, type_start_cap(u_unflat));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(u_unflat));
+
+    ast_t* applied = typeparam_apply_series(u_unflat, from_a);
+    ASSERT_EQ(TK_ALIASED, type_eph(applied));
+
+    ast_t* aliased2 = alias(applied, &opt);
+    ASSERT_NE(applied, aliased2);
+    type_set_start_cap(aliased2, TK_ISO);
+    ASSERT_EQ(TK_ISO, type_cap(aliased2));
+    ASSERT_EQ(TK_ALIASED, type_eph(aliased2));
+
+    ast_free_unattached(aliased2);
+    ast_free_unattached(applied);
+    ast_free_unattached(u_unflat);
+    ast_free_unattached(from_a);
+    ast_free_unattached(from);
+  }
+
+  // Flattened iso^->(T: Any #any) aliased twice replays ref to (iso, !).
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_EPHEMERAL,
+      TK_NONE, t);
+    ast_t* t1 = alias(t, &opt);
+    ast_t* t2 = alias(t1, &opt);
+    ASSERT_NE(t1, t2);
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(t2, TK_REF, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_ALIASED, e);
+
+    ast_free_unattached(t2);
+    ast_free_unattached(t1);
+    ast_free_unattached(t);
+  }
+}
+
+// alias_keep_ephemeral and consume_type (with TK_NONE and TK_ALIASED) record
+// the corresponding ephemerality operations on trailing-view type parameters.
+TEST_F(CapSeriesTest, AliasKeepEphemeralAndConsumeUnaliasTrailingView)
+{
+  const char* base =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #read, S: A #send](r: T, s: S) => None\n";
+
+  TEST_COMPILE(base);
+
+  // alias_keep_ephemeral preserves ^ on iso^->iso and aliases _ on iso->ref.
+  {
+    ast_t* t = ast_dup(type_of("s"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_EPHEMERAL, TK_ISO,
+      TK_EPHEMERAL, TK_NONE, t);
+    ast_t* tk = alias_keep_ephemeral(t, &opt);
+    ASSERT_NE(t, tk);
+    ASSERT_EQ(TK_CAP_SEND, type_cap(tk));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(tk));
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(tk, TK_ISO, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_EPHEMERAL, e);
+    ast_free_unattached(tk);
+    ast_free_unattached(t);
+  }
+
+  {
+    ast_t* t = ast_dup(type_of("r"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, t);
+    ast_t* tk = alias_keep_ephemeral(t, &opt);
+    ASSERT_NE(t, tk);
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(tk, TK_REF, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_ALIASED, e);
+
+    // consume_type with TK_ALIASED unaliases iso! back to iso (TK_NONE).
+    ast_t* un = consume_type(tk, TK_ALIASED, true, tk, &opt);
+    ASSERT_NE((void*)NULL, un);
+    ASSERT_TRUE(cap_series_replay(un, TK_REF, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_NONE, e);
+
+    // consume_type with TK_NONE on non-aliased iso->T (summary tag) yields ^.
+    ast_t* co = consume_type(t, TK_NONE, true, t, &opt);
+    ASSERT_NE((void*)NULL, co);
+    ASSERT_TRUE(cap_series_replay(co, TK_REF, TK_NONE, &c, &e));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_EPHEMERAL, e);
+
+    ast_free_unattached(co);
+    ast_free_unattached(un);
+    ast_free_unattached(tk);
+    ast_free_unattached(t);
+  }
+}
+
+// cap_series_can_be_aliased returns true for aliased states across single
+// views, unflattened starts, and capability-set viewpoints (upper and lower).
+TEST_F(CapSeriesTest, CapSeriesCanBeAliasedCases)
+{
+  const char* base =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #any, V: A val](a: T, v: V) => None\n";
+
+  TEST_COMPILE(base);
+
+  // Aliased trailing-view type parameter with summary (tag, _).
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, t);
+    ast_t* ta = alias(t, &opt);
+    ASSERT_EQ(TK_TAG, type_cap(ta));
+    ASSERT_EQ(TK_NONE, type_eph(ta));
+    ASSERT_TRUE(cap_series_can_be_aliased(ta));
+    ast_free_unattached(ta);
+    ast_free_unattached(t);
+  }
+
+  // Non-aliased trailing-view type parameter.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, t);
+    ASSERT_FALSE(cap_series_can_be_aliased(t));
+    ast_free_unattached(t);
+  }
+
+  // Self-aliasing constraint iso->(V: A val) stays non-aliased.
+  {
+    ast_t* v = ast_dup(type_of("v"));
+    type_view(v, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, v);
+    ast_t* va = alias(v, &opt);
+    ASSERT_EQ(v, va);
+    ASSERT_FALSE(cap_series_can_be_aliased(va));
+    ast_free_unattached(v);
+  }
+
+  // Unflattened start_cap == TK_NONE trailing-view type parameter.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, t);
+    type_set_start_cap(t, TK_NONE);
+    ASSERT_TRUE(cap_series_can_be_aliased(t));
+    ast_free_unattached(t);
+  }
+
+  // Lower view by #read on trn where single replay fails and split finds trn!.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_set_start_cap(t, TK_TRN);
+    type_view(t, CAPENTRY_VIEW_LOWER, TK_BOX, TK_NONE, TK_CAP_READ, TK_NONE,
+      TK_NONE, t);
+    type_apply_eph(t, CAP_EPH_ALIAS, t);
+    ASSERT_EQ(TK_BOX, type_cap(t));
+    ASSERT_EQ(TK_NONE, type_eph(t));
+    ASSERT_TRUE(cap_series_can_be_aliased(t));
+
+    // Recomputing on TK_TRN after trailing CAPENTRY_EPH keeps TK_BOX.
+    type_set_start_cap(t, TK_TRN);
+    ASSERT_EQ(TK_BOX, type_cap(t));
+    ast_free_unattached(t);
+  }
+
+  // Upper view by #read on iso where single replay succeeds with tag but
+  // splitting #read finds ref->iso = iso -> iso!.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_set_start_cap(t, TK_ISO);
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_CAP_READ, TK_NONE,
+      TK_NONE, t);
+    type_apply_eph(t, CAP_EPH_ALIAS, t);
+    ASSERT_EQ(TK_TAG, type_cap(t));
+    ASSERT_TRUE(cap_series_can_be_aliased(t));
+    ast_free_unattached(t);
+  }
+}
+
+// Replaying CAPENTRY_EPH or chained views on a capability-set start falls back
+// to the lattice lub (for upper views) or glb (for lower views), including on
+// capability-set intermediate results and conversions.
+TEST_F(CapSeriesTest, CapSetReplayAliasedReadUnderIsoAndTrnViews)
+{
+  const char* base =
+    "class Holder\n"
+    "primitive P\n"
+    "  fun f[T: Holder #read, U: Holder #any](\n"
+    "    a: T, u: U, hv: Holder val, hb: Holder box, hr: Holder ref) => None\n";
+
+  TEST_COMPILE(base);
+
+  // Neither iso^->#read + alias (tag) nor trn^->#read + alias (box) is a
+  // subtype of Holder val, while trn^->#read + alias is a subtype of box.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+      TK_NONE, t);
+    ast_t* ta = alias(t, &opt);
+    ASSERT_EQ(TK_TAG, type_cap(ta));
+    ASSERT_EQ(TK_NONE, type_eph(ta));
+    ASSERT_FALSE(is_subtype(ta, type_of("hv"), NULL, &opt));
+    ast_free_unattached(ta);
+    ast_free_unattached(t);
+  }
+
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_TRN, TK_EPHEMERAL,
+      TK_NONE, t);
+    ast_t* ta = alias(t, &opt);
+    ASSERT_EQ(TK_BOX, type_cap(ta));
+    ASSERT_EQ(TK_NONE, type_eph(ta));
+    ASSERT_FALSE(is_subtype(ta, type_of("hv"), NULL, &opt));
+    ASSERT_TRUE(is_subtype(ta, type_of("hb"), NULL, &opt));
+    ast_free_unattached(ta);
+    ast_free_unattached(t);
+  }
+
+  // Lower view trn->#read + alias gives glb(box, val) = val.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_LOWER, TK_TRN, TK_EPHEMERAL, TK_TRN, TK_NONE,
+      TK_NONE, t);
+    type_apply_eph(t, CAP_EPH_ALIAS, t);
+    ASSERT_EQ(TK_VAL, type_cap(t));
+    ASSERT_EQ(TK_NONE, type_eph(t));
+    ast_free_unattached(t);
+  }
+
+  // Lower view iso->(trn->#read) updates type_eph to TK_EPHEMERAL even when
+  // type_view's summary result_eph is TK_NONE.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_LOWER, TK_TRN, TK_EPHEMERAL, TK_TRN, TK_NONE,
+      TK_NONE, t);
+    type_view(t, CAPENTRY_VIEW_LOWER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+      TK_EPHEMERAL, t);
+    ASSERT_EQ(TK_ISO, type_cap(t));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(t));
+    ast_free_unattached(t);
+  }
+
+  // cap_series_replay returns false when a chained view has an unreadable
+  // tag-> viewpoint.
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, t);
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_TAG, TK_NONE,
+      TK_NONE, t);
+    token_id c = TK_NONE, e = TK_NONE;
+    ASSERT_FALSE(cap_series_replay(t, TK_CAP_READ, TK_NONE, &c, &e));
+    ast_free_unattached(t);
+  }
+
+  // Chained views without CAPENTRY_EPH: box->(iso^->#read) = tag,
+  // #read->(iso^->#read) = tag, box->(trn^->#read) = box, and
+  // iso->(iso^->#read) stays val (iso->iso^ = iso^ <: val).
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+      TK_NONE, t);
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_BOX, TK_NONE,
+      TK_NONE, t);
+    ASSERT_EQ(TK_TAG, type_cap(t));
+    ASSERT_EQ(TK_NONE, type_eph(t));
+    ast_free_unattached(t);
+  }
+
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+      TK_NONE, t);
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_CAP_READ, TK_NONE,
+      TK_NONE, t);
+    ASSERT_EQ(TK_TAG, type_cap(t));
+    ASSERT_EQ(TK_NONE, type_eph(t));
+    ast_free_unattached(t);
+  }
+
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+      TK_NONE, t);
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, t);
+    ASSERT_EQ(TK_VAL, type_cap(t));
+    ASSERT_EQ(TK_NONE, type_eph(t));
+    ast_free_unattached(t);
+  }
+
+  {
+    ast_t* t = ast_dup(type_of("a"));
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_TRN, TK_EPHEMERAL,
+      TK_NONE, t);
+    type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_BOX, TK_NONE,
+      TK_NONE, t);
+    ASSERT_EQ(TK_BOX, type_cap(t));
+    ASSERT_EQ(TK_NONE, type_eph(t));
+    ast_free_unattached(t);
+  }
+
+  // type_view on a trailing-view TK_NOMINAL records a second view even when
+  // its summary matches, and cap_series_replay_split expands cap-set
+  // conversion results before subsequent views.
+  {
+    ast_t* n = ast_dup(type_of("hr"));
+    type_convert(n, CAPENTRY_ALIAS, TK_CAP_READ, TK_CAP_READ, TK_NONE, TK_NONE,
+      n);
+    type_view(n, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+      TK_NONE, n);
+    ASSERT_EQ(TK_VAL, type_cap(n));
+
+    // Applying box-> must record the view and recompute to TK_TAG.
+    ast_t* n_box = ast_dup(n);
+    type_view(n_box, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_BOX, TK_NONE,
+      TK_NONE, n_box);
+    ASSERT_EQ(TK_TAG, type_cap(n_box));
+    ast_free_unattached(n_box);
+
+    // Aliasing after conversion-to-#read + iso^-> must split #read into
+    // {iso, val} and recompute summary to TK_TAG.
+    type_apply_eph(n, CAP_EPH_ALIAS, n);
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    ASSERT_TRUE(cap_series_replay_split(n, TK_REF, TK_NONE, caps, ephs,
+      &count));
+    ASSERT_EQ(2, count);
+    ASSERT_EQ(TK_TAG, type_cap(n));
+    ast_free_unattached(n);
+  }
+
+  // Direct checks on cap_glb / cap_lub including cap-set inputs.
+  {
+    token_id c = TK_CAP_SEND, e = TK_NONE;
+    ASSERT_TRUE(cap_glb(&c, &e, TK_VAL, TK_NONE));
+    ASSERT_EQ(TK_ISO, c);
+    ASSERT_EQ(TK_EPHEMERAL, e);
+
+    c = TK_TRN;
+    e = TK_NONE;
+    ASSERT_TRUE(cap_glb(&c, &e, TK_VAL, TK_NONE));
+    ASSERT_EQ(TK_TRN, c);
+    ASSERT_EQ(TK_EPHEMERAL, e);
+
+    c = TK_CAP_SHARE;
+    e = TK_NONE;
+    cap_lub(&c, &e, TK_CAP_READ, TK_NONE);
+    ASSERT_EQ(TK_TAG, c);
+    ASSERT_EQ(TK_NONE, e);
+
+    c = TK_REF;
+    e = TK_NONE;
+    cap_lub(&c, &e, TK_VAL, TK_NONE);
+    ASSERT_EQ(TK_BOX, c);
+    ASSERT_EQ(TK_NONE, e);
+  }
+}
+
+// Consuming a trailing-view type parameter checks its replayed capability,
+// rejects already-ephemeral isolated members when allow_ephemeral is false,
+// and terminates the trailing view even on a matching capability-set convert.
+TEST_F(CapSeriesTest, TrailingViewTypeParamMethodCallAndConsumeConvert)
+{
+  const char* base =
+    "class Holder\n"
+    "primitive P\n"
+    "  fun f[T: Holder #read, S: Holder #send](a: T, s: S) => None\n";
+
+  TEST_COMPILE(base);
+
+  // iso^->#read (summary val, members {iso^, val}): consume with
+  // allow_ephemeral == false is rejected, while allow_ephemeral == true works.
+  ast_t* t_eph = ast_dup(type_of("a"));
+  type_view(t_eph, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+    TK_NONE, t_eph);
+  ASSERT_EQ(TK_VAL, type_cap(t_eph));
+  ASSERT_EQ((void*)NULL, consume_type(t_eph, TK_NONE, false, t_eph, &opt));
+  ast_t* t_eph_ok = consume_type(t_eph, TK_NONE, true, t_eph, &opt);
+  ASSERT_NE((void*)NULL, t_eph_ok);
+  ast_free_unattached(t_eph_ok);
+
+  // Unknown-start trailing view fails closed under allow_ephemeral == false.
+  ast_t* t_unk = ast_dup(t_eph);
+  type_set_start_cap(t_unk, TK_NONE);
+  ASSERT_EQ((void*)NULL, consume_type(t_unk, TK_NONE, false, t_unk, &opt));
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(t_unk, NULL));
+  ast_free_unattached(t_unk);
+
+  // type_convert with is_cap_set(result) == type_cap(type) still terminates a
+  // trailing view so subsequent ephemerality updates stay in sync.
+  ast_t* s_view = ast_dup(type_of("s"));
+  type_view(s_view, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, s_view);
+  ASSERT_TRUE(cap_series_ends_in_view(s_view));
+  type_convert(s_view, CAPENTRY_CONSUME, TK_CAP_SEND, TK_CAP_SEND, TK_NONE,
+    TK_NONE, s_view);
+  ASSERT_FALSE(cap_series_ends_in_view(s_view));
+  ast_free_unattached(s_view);
+
+  // After aliasing (summary tag): cap_single is tag, consume to val fails,
+  // and consume to tag terminates the trailing view without crashing.
+  ast_t* t_aliased = alias(t_eph, &opt);
+  ASSERT_EQ(TK_TAG, cap_single(t_aliased));
+  ASSERT_EQ((void*)NULL,
+    consume_type(t_aliased, TK_VAL, false, t_aliased, &opt));
+
+  ast_t* t_tag = consume_type(t_aliased, TK_TAG, false, t_aliased, &opt);
+  ASSERT_NE((void*)NULL, t_tag);
+  ASSERT_EQ(TK_TAG, type_cap(t_tag));
+  ASSERT_FALSE(cap_series_ends_in_view(t_tag));
+
+  ast_free_unattached(t_tag);
+  ast_free_unattached(t_aliased);
+  ast_free_unattached(t_eph);
+}
+
+// Reifying and upper-bounding a trailing-view type parameter does not
+// double-alias the argument or constraint.
+TEST_F(CapSeriesTest, ReifyTrailingViewDoesNotDoubleAlias)
+{
+  const char* base =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[T: A #send](a: T, b: A iso^) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t_param = type_of("a");
+  ast_t* arg_iso_eph = type_of("b");
+  ASSERT_NE((void*)NULL, t_param);
+  ASSERT_NE((void*)NULL, arg_iso_eph);
+
+  // Reifying (ref->T)! with A iso^ yields (TK_ISO, TK_NONE), not TK_ALIASED.
+  ast_t* viewed = ast_dup(t_param);
+  type_view(viewed, CAPENTRY_VIEW_UPPER, TK_CAP_SEND, TK_NONE, TK_REF, TK_NONE,
+    TK_NONE, viewed);
+  ast_t* viewed_aliased = alias(viewed, &opt);
+  ASSERT_EQ(TK_ALIASED, type_eph(viewed_aliased));
+
+  // typeparam_upper on (ref->T)! keeps single post-view aliasing.
+  ast_t* upper = typeparam_upper(viewed_aliased);
+  ASSERT_NE((void*)NULL, upper);
+  ASSERT_EQ(TK_CAP_SEND, type_cap(upper));
+  ASSERT_EQ(TK_ALIASED, type_eph(upper));
+  token_id uc = TK_NONE, ue = TK_NONE;
+  ASSERT_TRUE(cap_series_replay(upper, TK_ISO, TK_EPHEMERAL, &uc, &ue));
+  ASSERT_EQ(TK_ISO, uc);
+  ASSERT_EQ(TK_NONE, ue);
+  ast_free_unattached(upper);
+
+  ast_t* f_def = lookup_member("P", "f");
+  ASSERT_NE((void*)NULL, f_def);
+  ast_t* typeparams = ast_childidx(f_def, 2);
+  ast_t* typeargs = ast_from(arg_iso_eph, TK_TYPEARGS);
+  ast_append(typeargs, ast_dup(arg_iso_eph));
+
+  ast_t* reified = reify(viewed_aliased, typeparams, typeargs, &opt, true);
+  ASSERT_NE((void*)NULL, reified);
+  ASSERT_EQ(TK_NOMINAL, ast_id(reified));
+  ASSERT_EQ(TK_ISO, type_cap(reified));
+  ASSERT_EQ(TK_NONE, type_eph(reified));
+
+  ast_free_unattached(reified);
+  ast_free_unattached(typeargs);
+  ast_free_unattached(viewed_aliased);
+  ast_free_unattached(viewed);
+}
+
+// sanitise_type strips trailing ephemeral on a trailing-view type parameter
+// while preserving aliasing, and sanitise_keep_ephemerality restores it.
+TEST_F(CapSeriesTest, SanitiseTypeStripsTrailingViewEphemeral)
+{
+  const char* base =
+    "class Holder\n"
+    "primitive P\n"
+    "  fun f[T: Holder #read](a: T) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* t = ast_dup(type_of("a"));
+  type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+    TK_NONE, t);
+
+  // Ephemeral trailing-view T (iso^->T): sanitise_type strips ^ on ref replay.
+  ast_t* clean = sanitise_type(t, &opt);
+  type_set_start_cap(clean, TK_CAP_READ);
+  token_id c = TK_NONE, e = TK_NONE;
+  ASSERT_TRUE(cap_series_replay(clean, TK_REF, TK_NONE, &c, &e));
+  ASSERT_EQ(TK_ISO, c);
+  ASSERT_EQ(TK_NONE, e);
+
+  // sanitise_keep_ephemerality restores the original trailing entries.
+  ast_t* kept = sanitise_type(t, &opt);
+  sanitise_keep_ephemerality(kept, t);
+  type_set_start_cap(kept, TK_CAP_READ);
+  ASSERT_TRUE(cap_series_replay(kept, TK_REF, TK_NONE, &c, &e));
+  ASSERT_EQ(TK_ISO, c);
+  ASSERT_EQ(TK_EPHEMERAL, e);
+
+  // Doubly-aliased trailing-view T keeps ! across sanitise_type.
+  ast_t* t1 = alias(t, &opt);
+  ast_t* t2 = alias(t1, &opt);
+  ast_t* clean_a = sanitise_type(t2, &opt);
+  type_set_start_cap(clean_a, TK_CAP_READ);
+  ASSERT_TRUE(cap_series_replay(clean_a, TK_REF, TK_NONE, &c, &e));
+  ASSERT_EQ(TK_ISO, c);
+  ASSERT_EQ(TK_ALIASED, e);
+
+  ast_free_unattached(clean_a);
+  ast_free_unattached(t2);
+  ast_free_unattached(t1);
+  ast_free_unattached(kept);
+  ast_free_unattached(clean);
+  ast_free_unattached(t);
+}
+
+static ast_t* make_test_arrow(ast_t* left, ast_t* right)
+{
+  ast_t* arr = ast_from(left, TK_ARROW);
+  ast_append(arr, ast_dup(left));
+  ast_append(arr, ast_dup(right));
+  return arr;
+}
+
+// viewpoint_possible_caps, sendable, safe_to_autorecover, viewpoint_lower,
+// viewpoint_extract, viewpoint_type, chain_type, type_can_be_mutable, and
+// match soundness check per-member capabilities of trailing-view types.
+TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
+{
+  // Concrete trailing-view match captures require consuming when a tracking
+  // capability is unaliased.
+  const char* match_ok =
+    "class A\n"
+    "class Holder\n"
+    "type IsoH is iso->Holder ref\n"
+    "type BoxH is box->Holder ref\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun ok_iso_consume(x: IsoH): (Holder tag | A iso) =>\n"
+    "    match consume x\n"
+    "    | let y: (Holder tag | A iso) => consume y\n"
+    "    end\n"
+    "  fun ok_box_consume(x: BoxH): (Holder box | A iso) =>\n"
+    "    let x2 = x\n"
+    "    match consume x2\n"
+    "    | let y: (Holder box | A iso) => consume y\n"
+    "    end\n"
+    "  fun ok_cap_aliased(x: IsoH): Aliased[IsoH] =>\n"
+    "    match x\n"
+    "    | let y: Aliased[IsoH] => y\n"
+    "    end\n";
+
+  TEST_COMPILE(match_ok);
+
+  const char* match_bad =
+    "class A\n"
+    "class Holder\n"
+    "type IsoH is iso->Holder ref\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun bad_unconsumed(x: IsoH): (Holder tag | A iso) =>\n"
+    "    match x\n"
+    "    | let y: (Holder tag | A iso) => consume y\n"
+    "    end\n"
+    "  fun bad_aliased(x: Aliased[IsoH]): (Holder tag | A iso) =>\n"
+    "    match consume x\n"
+    "    | let y: (Holder tag | A iso) => consume y\n"
+    "    end\n"
+    "  fun bad_capture(x: A box): (A box | IsoH) =>\n"
+    "    match x\n"
+    "    | let y: (A box | IsoH) => consume y\n"
+    "    end\n";
+
+  TEST_ERRORS_3(match_bad,
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound");
+
+  const char* base =
+    "class Holder\n"
+    "primitive P\n"
+    "  fun f[T: Holder #read, U: Holder #any](\n"
+    "    a: T, u: U, h: Holder iso, hr: Holder ref, hi: Holder iso,\n"
+    "    he: Holder iso^, hv: Holder val, hb: Holder box, ht: Holder trn) =>\n"
+    "    None\n";
+
+  TEST_COMPILE(base);
+
+  // iso^->(T: Holder #read) has summary val and members {iso^, val}.
+  ast_t* t_iso = ast_dup(type_of("a"));
+  type_view(t_iso, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+    TK_NONE, t_iso);
+
+  // trn^->(T: Holder #read) has summary val and members {trn^, val}.
+  ast_t* t_trn = ast_dup(type_of("a"));
+  type_view(t_trn, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_TRN, TK_EPHEMERAL,
+    TK_NONE, t_trn);
+
+  // box->(T: Holder #read) has summary box and members {box, val}.
+  ast_t* t_box = ast_dup(type_of("a"));
+  type_view(t_box, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, t_box);
+
+  // box->(U: Holder #any) has summary tag and members {box, val, tag}.
+  ast_t* u_box = ast_dup(type_of("u"));
+  type_view(u_box, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, u_box);
+
+  // Concrete trailing-view iso^->(Holder ref) = (iso^).
+  ast_t* n_iso_eph = ast_dup(type_of("hr"));
+  type_view(n_iso_eph, CAPENTRY_VIEW_UPPER, TK_ISO, TK_EPHEMERAL, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, n_iso_eph);
+
+  // viewpoint_possible_caps and viewpoint_left_is_ephemeral_isolated.
+  {
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    ASSERT_TRUE(viewpoint_possible_caps(t_iso, caps, ephs, &count));
+    ASSERT_EQ(2, count);
+
+    bool is_concrete = true;
+    ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(t_iso, &is_concrete));
+    ASSERT_FALSE(is_concrete);
+
+    is_concrete = false;
+    ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(n_iso_eph, &is_concrete));
+    ASSERT_TRUE(is_concrete);
+
+    ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(u_box, NULL));
+    ast_t* t_iso_a = alias(t_iso, &opt);
+    ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(t_iso_a, NULL));
+    ast_free_unattached(t_iso_a);
+
+    ASSERT_TRUE(viewpoint_arrow_left_can_pass_mutable(t_iso, false, &opt));
+    ASSERT_FALSE(viewpoint_arrow_left_can_pass_mutable(t_iso, true, &opt));
+  }
+
+  // sendable: true for iso^->#read ({iso^, val}), false for box->#any ({box,
+  // val, tag}).
+  ASSERT_TRUE(sendable(t_iso, &opt));
+  ASSERT_FALSE(sendable(u_box, &opt));
+
+  // safe_to_autorecover / safe_field_move: trailing-view value (WRITE &
+  // EXTRACT, alias_type true vs false), trailing-view receiver_type, and
+  // TK_ARROW with trailing-view left origin.
+  ASSERT_FALSE(safe_to_autorecover(type_of("h"), u_box, WRITE, true, &opt));
+  ASSERT_TRUE(safe_to_autorecover(type_of("h"), t_iso, WRITE, true, &opt));
+  ASSERT_TRUE(safe_to_autorecover(type_of("h"), t_iso, EXTRACT, false, &opt));
+  ASSERT_FALSE(safe_to_autorecover(type_of("h"), u_box, EXTRACT, false, &opt));
+  ASSERT_FALSE(safe_to_autorecover(t_iso, type_of("hr"), WRITE, true, &opt));
+  ASSERT_TRUE(safe_to_autorecover(t_iso, type_of("hv"), WRITE, true, &opt));
+  ASSERT_FALSE(safe_to_autorecover(t_iso, type_of("hb"), EXTRACT, false, &opt));
+  ASSERT_TRUE(safe_to_autorecover(t_trn, type_of("hb"), EXTRACT, false, &opt));
+  ASSERT_FALSE(safe_to_autorecover(t_iso, type_of("ht"), WRITE, false, &opt));
+  ASSERT_TRUE(safe_to_autorecover(t_trn, type_of("ht"), WRITE, false, &opt));
+
+  {
+    ast_t* n_trn = ast_dup(type_of("hr"));
+    type_view(n_trn, CAPENTRY_VIEW_UPPER, TK_TRN, TK_NONE, TK_TRN, TK_NONE,
+      TK_NONE, n_trn);
+    ASSERT_FALSE(safe_to_autorecover(type_of("ht"), n_trn, WRITE, true, &opt));
+    ASSERT_TRUE(safe_to_autorecover(type_of("ht"), n_trn, WRITE, false, &opt));
+    ast_free_unattached(n_trn);
+
+    ast_t* arr_iso_recv = make_test_arrow(t_iso, type_of("hr"));
+    ASSERT_FALSE(
+      safe_to_autorecover(arr_iso_recv, type_of("hb"), EXTRACT, false, &opt));
+    ASSERT_TRUE(
+      safe_to_autorecover(arr_iso_recv, type_of("hv"), EXTRACT, false, &opt));
+    ast_free_unattached(arr_iso_recv);
+  }
+
+  // Tuple recover_type rejects lifting a val-summary trailing-view element
+  // that can track ephemerality (trn^->#read) beside a ref element, while
+  // allowing val->#read beside a ref element.
+  {
+    ast_t* tup_bad = ast_from(t_trn, TK_TUPLETYPE);
+    ast_append(tup_bad, ast_dup(t_trn));
+    ast_append(tup_bad, ast_dup(type_of("hr")));
+    ASSERT_EQ((void*)NULL, recover_type(tup_bad, TK_NONE, tup_bad, &opt));
+    ast_free_unattached(tup_bad);
+
+    ast_t* t_val = ast_dup(type_of("a"));
+    type_view(t_val, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_VAL, TK_NONE,
+      TK_NONE, t_val);
+    ast_t* tup_ok = ast_from(t_val, TK_TUPLETYPE);
+    ast_append(tup_ok, ast_dup(t_val));
+    ast_append(tup_ok, ast_dup(type_of("hr")));
+    ast_t* rec_ok = recover_type(tup_ok, TK_NONE, tup_ok, &opt);
+    ASSERT_NE((void*)NULL, rec_ok);
+    ast_free_unattached(rec_ok);
+    ast_free_unattached(tup_ok);
+    ast_free_unattached(t_val);
+  }
+
+  // viewpoint_lower on an arrow with a trailing-view left.
+  {
+    ast_t* arr_iso = make_test_arrow(t_iso, type_of("hr"));
+    ast_t* low_iso = viewpoint_lower(arr_iso, &opt);
+    ASSERT_NE((void*)NULL, low_iso);
+    ASSERT_EQ(TK_ISO, type_cap(low_iso));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(low_iso));
+    ast_free_unattached(low_iso);
+    ast_free_unattached(arr_iso);
+
+    ast_t* arr_box = make_test_arrow(u_box, type_of("hr"));
+    ast_t* low_box = viewpoint_lower(arr_box, &opt);
+    ASSERT_EQ((void*)NULL, low_box);
+    ast_free_unattached(arr_box);
+
+    ast_t* arr_tbox = make_test_arrow(t_box, type_of("hr"));
+    ast_t* low_tbox = viewpoint_lower(arr_tbox, &opt);
+    ASSERT_NE((void*)NULL, low_tbox);
+    ASSERT_EQ(TK_VAL, type_cap(low_tbox));
+    ast_free_unattached(low_tbox);
+    ast_free_unattached(arr_tbox);
+
+    ast_t* arr_tp = make_test_arrow(t_iso, type_of("a"));
+    ast_t* low_tp = viewpoint_lower(arr_tp, &opt);
+    ASSERT_EQ((void*)NULL, low_tp);
+    ast_free_unattached(arr_tp);
+  }
+
+  // viewpoint_extract and viewpoint_extract_isolated on trailing-view types.
+  {
+    ast_t* ext_box = viewpoint_extract(type_of("hi"), u_box, &opt);
+    ASSERT_NE((void*)NULL, ext_box);
+    ASSERT_EQ(TK_ARROW, ast_id(ext_box));
+    ast_free_unattached(ext_box);
+
+    ast_t* ext_trn = viewpoint_extract(type_of("hi"), t_trn, &opt);
+    ASSERT_NE((void*)NULL, ext_trn);
+    ASSERT_EQ(TK_ARROW, ast_id(ext_trn));
+    ASSERT_EQ(TK_VAL, ast_id(ast_child(ext_trn)));
+    ast_free_unattached(ext_trn);
+
+    // iso->#read ({iso, val, tag}) extracted from iso receiver gets ^ on iso.
+    ast_t* t_iso_none = ast_dup(type_of("a"));
+    type_view(t_iso_none, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO,
+      TK_NONE, TK_NONE, t_iso_none);
+    ast_t* ext_iso = viewpoint_extract(type_of("hi"), t_iso_none, &opt);
+    ASSERT_NE((void*)NULL, ext_iso);
+    token_id ec = TK_NONE, ee = TK_NONE;
+    ASSERT_TRUE(cap_series_replay(ext_iso, TK_REF, TK_NONE, &ec, &ee));
+    ASSERT_EQ(TK_ISO, ec);
+    ASSERT_EQ(TK_EPHEMERAL, ee);
+    ast_free_unattached(ext_iso);
+    ast_free_unattached(t_iso_none);
+
+    // Aliased iso->Holder ref adapts through val->, while val->#read dups.
+    ast_t* n_iso = ast_dup(type_of("hr"));
+    type_view(n_iso, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, n_iso);
+    ast_t* n_iso_a = alias(n_iso, &opt);
+    ast_t* ext_iso_a = viewpoint_extract(type_of("hi"), n_iso_a, &opt);
+    ASSERT_NE((void*)NULL, ext_iso_a);
+    ASSERT_EQ(TK_TAG, type_cap(ext_iso_a));
+    ASSERT_EQ(TK_NONE, type_eph(ext_iso_a));
+    ast_free_unattached(ext_iso_a);
+    ast_free_unattached(n_iso_a);
+    ast_free_unattached(n_iso);
+
+    ast_t* t_val = ast_dup(type_of("a"));
+    type_view(t_val, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_VAL, TK_NONE,
+      TK_NONE, t_val);
+    ast_t* ext_val = viewpoint_extract(type_of("hi"), t_val, &opt);
+    ASSERT_NE((void*)NULL, ext_val);
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ext_val));
+    ast_free_unattached(ext_val);
+    ast_free_unattached(t_val);
+
+    // Trailing-view l_type in viewpoint_extract: iso->Holder ref extracts via
+    // viewpoint_extract_isolated, while ref->Holder ref consumes r_type.
+    ast_t* l_iso = ast_dup(type_of("hr"));
+    type_view(l_iso, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+      TK_NONE, l_iso);
+    ast_t* ext_l_iso = viewpoint_extract(l_iso, type_of("hr"), &opt);
+    ASSERT_NE((void*)NULL, ext_l_iso);
+    ASSERT_EQ(TK_TAG, type_cap(ext_l_iso));
+    ast_free_unattached(ext_l_iso);
+    ast_free_unattached(l_iso);
+
+    ast_t* l_ref = ast_dup(type_of("hi"));
+    type_view(l_ref, CAPENTRY_VIEW_UPPER, TK_REF, TK_NONE, TK_REF, TK_NONE,
+      TK_NONE, l_ref);
+    type_convert(l_ref, CAPENTRY_CONSUME, TK_REF, TK_REF, TK_NONE, TK_NONE,
+      l_ref);
+    type_view(l_ref, CAPENTRY_VIEW_UPPER, TK_REF, TK_NONE, TK_REF, TK_NONE,
+      TK_NONE, l_ref);
+    ast_t* ext_l_ref = viewpoint_extract(l_ref, type_of("hi"), &opt);
+    ASSERT_NE((void*)NULL, ext_l_ref);
+    ASSERT_EQ(TK_ISO, type_cap(ext_l_ref));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(ext_l_ref));
+    ast_free_unattached(ext_l_ref);
+    ast_free_unattached(l_ref);
+
+    // Arrow with ephemeral trailing-view left (iso^->#read)->Holder iso must
+    // not be consumed directly when extracted from an iso receiver.
+    ast_t* eph_arr = make_test_arrow(t_iso, type_of("hi"));
+    ast_t* ext_eph = viewpoint_extract(type_of("hi"), eph_arr, &opt);
+    ASSERT_NE((void*)NULL, ext_eph);
+    ASSERT_EQ(TK_ARROW, ast_id(ext_eph));
+    ASSERT_EQ(TK_ISO, ast_id(ast_child(ext_eph)));
+    ast_free_unattached(ext_eph);
+    ast_free_unattached(eph_arr);
+
+    ast_t* t_iso_a = alias(t_iso, &opt);
+    ast_t* non_eph_arr = make_test_arrow(t_iso_a, type_of("hi"));
+    ast_t* ext_non = viewpoint_extract(type_of("hi"), non_eph_arr, &opt);
+    ASSERT_NE((void*)NULL, ext_non);
+    ASSERT_EQ(TK_ARROW, ast_id(ext_non));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(ast_childidx(ext_non, 1)));
+    ast_free_unattached(ext_non);
+    ast_free_unattached(non_eph_arr);
+    ast_free_unattached(t_iso_a);
+  }
+
+  // viewpoint_type on trailing-view nominal, trailing-view left, and tuple
+  // downgrade (including arrow_left_forces_sendable_impl).
+  {
+    ast_t* n_read = ast_dup(type_of("hr"));
+    type_convert(n_read, CAPENTRY_ALIAS, TK_CAP_READ, TK_CAP_READ, TK_NONE,
+      TK_NONE, n_read);
+    type_view(n_read, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO,
+      TK_EPHEMERAL, TK_NONE, n_read);
+    ast_t* vt = viewpoint_type(type_of("u"), n_read, &opt);
+    ASSERT_NE((void*)NULL, vt);
+    ASSERT_EQ(TK_ARROW, ast_id(vt));
+    ast_free_unattached(vt);
+    ast_free_unattached(n_read);
+
+    ast_t* t_trn_none = ast_dup(type_of("a"));
+    type_view(t_trn_none, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_TRN,
+      TK_NONE, TK_NONE, t_trn_none);
+    ast_t* vt_l = viewpoint_type(t_trn_none, type_of("hr"), &opt);
+    ASSERT_NE((void*)NULL, vt_l);
+    ASSERT_EQ(TK_ARROW, ast_id(vt_l));
+    ast_free_unattached(vt_l);
+    ast_free_unattached(t_trn_none);
+
+    ast_t* tup = ast_from(u_box, TK_TUPLETYPE);
+    ast_append(tup, ast_dup(u_box));
+    ast_append(tup, ast_dup(u_box));
+    ast_t* vt_tup = viewpoint_type(type_of("he"), tup, &opt);
+    ASSERT_NE((void*)NULL, vt_tup);
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(vt_tup));
+    ASSERT_EQ(TK_ARROW, ast_id(ast_child(vt_tup)));
+    ASSERT_EQ(TK_VAL, ast_id(ast_child(ast_child(vt_tup))));
+    ast_free_unattached(vt_tup);
+    ast_free_unattached(tup);
+
+    ast_t* trn_arr = make_test_arrow(t_trn, type_of("hr"));
+    ast_t* tup_arr = ast_from(trn_arr, TK_TUPLETYPE);
+    ast_append(tup_arr, ast_dup(trn_arr));
+    ast_append(tup_arr, ast_dup(trn_arr));
+    ast_t* vt_tarr = viewpoint_type(type_of("he"), tup_arr, &opt);
+    ASSERT_NE((void*)NULL, vt_tarr);
+    ASSERT_EQ(TK_TUPLETYPE, ast_id(vt_tarr));
+    ASSERT_EQ(TK_ARROW, ast_id(ast_child(vt_tarr)));
+    ASSERT_EQ(TK_VAL, ast_id(ast_child(ast_child(vt_tarr))));
+    ast_free_unattached(vt_tarr);
+    ast_free_unattached(tup_arr);
+    ast_free_unattached(trn_arr);
+  }
+
+  // type_can_be_mutable via consume_type(..., allow_ephemeral=false) on an
+  // arrow with ephemeral isolated left and trailing-view right.
+  {
+    ast_t* arr_mut = make_test_arrow(type_of("he"), t_iso);
+    ASSERT_EQ((void*)NULL,
+      consume_type(arr_mut, TK_NONE, false, arr_mut, &opt));
+    ast_free_unattached(arr_mut);
+
+    ast_t* arr_imm = make_test_arrow(type_of("he"), t_box);
+    ast_t* c_imm = consume_type(arr_imm, TK_NONE, false, arr_imm, &opt);
+    ASSERT_NE((void*)NULL, c_imm);
+    ast_free_unattached(c_imm);
+    ast_free_unattached(arr_imm);
+  }
+
+  // chain_type on trailing-view types: iso^ + fun val/trn/iso/tag and
+  // trn^ + fun box/val/trn.
+  {
+    ast_t* c_val = chain_type(t_iso, TK_VAL, false, t_iso, &opt);
+    ASSERT_EQ(TK_VAL, type_cap(c_val));
+    ASSERT_FALSE(cap_series_ends_in_view(c_val));
+    ast_free_unattached(c_val);
+
+    ast_t* c_val_rec = chain_type(t_iso, TK_VAL, true, t_iso, &opt);
+    ASSERT_TRUE(cap_series_ends_in_view(c_val_rec));
+    ast_free_unattached(c_val_rec);
+
+    ast_t* c_tag = chain_type(t_iso, TK_TAG, false, t_iso, &opt);
+    ASSERT_TRUE(cap_series_ends_in_view(c_tag));
+    ast_free_unattached(c_tag);
+
+    ast_t* c_iso = chain_type(t_iso, TK_ISO, false, t_iso, &opt);
+    ASSERT_EQ(TK_TAG, type_cap(c_iso));
+    ASSERT_TRUE(cap_series_can_be_aliased(c_iso));
+    ast_free_unattached(c_iso);
+
+    // Concrete iso^->Holder ref chained with fun trn converts to trn, not tag.
+    ast_t* c_iso_trn = chain_type(n_iso_eph, TK_TRN, false, n_iso_eph, &opt);
+    ASSERT_EQ(TK_TRN, type_cap(c_iso_trn));
+    ASSERT_EQ(TK_NONE, type_eph(c_iso_trn));
+    ASSERT_FALSE(cap_series_ends_in_view(c_iso_trn));
+    ast_free_unattached(c_iso_trn);
+
+    ast_t* c_trn_box = chain_type(t_trn, TK_BOX, false, t_trn, &opt);
+    ASSERT_TRUE(cap_series_ends_in_view(c_trn_box));
+    ast_free_unattached(c_trn_box);
+
+    ast_t* c_trn_val = chain_type(t_trn, TK_VAL, false, t_trn, &opt);
+    ASSERT_EQ(TK_VAL, type_cap(c_trn_val));
+    ASSERT_FALSE(cap_series_ends_in_view(c_trn_val));
+    ast_free_unattached(c_trn_val);
+
+    ast_t* c_trn_trn = chain_type(t_trn, TK_TRN, false, t_trn, &opt);
+    ASSERT_EQ(TK_BOX, type_cap(c_trn_trn));
+    ASSERT_TRUE(cap_series_can_be_aliased(c_trn_trn));
+    ast_free_unattached(c_trn_trn);
+  }
+
+  ast_free_unattached(n_iso_eph);
+  ast_free_unattached(u_box);
+  ast_free_unattached(t_box);
+  ast_free_unattached(t_trn);
+  ast_free_unattached(t_iso);
+}
+
+// cap_series_compare keeps TK_ALIASED when sub_eph is TK_EPHEMERAL, and match
+// rejects capturing an aliased trailing-view type as iso.
+TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedUnderSubEph)
+{
+  const char* base =
+    "primitive P\n"
+    "  fun f[T: Any #read](a: T) => None\n";
+
+  TEST_COMPILE(base);
+
+  ast_t* super = ast_dup(type_of("a"));
+  type_view(super, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, super);
+
+  ast_t* sub = ast_dup(super);
+  type_apply_eph(sub, CAP_EPH_ALIAS, sub);
+
+  cap_series_failure_t fail;
+  ASSERT_FALSE(cap_series_compare(sub, super, is_cap_sub_cap_bound,
+    TK_EPHEMERAL, &fail));
+  ASSERT_EQ(TK_REF, fail.k);
+  ASSERT_EQ(TK_ISO, fail.sub_cap);
+  ASSERT_EQ(TK_ALIASED, fail.sub_eph);
+
+  ast_free_unattached(sub);
+  ast_free_unattached(super);
+
+  const char* src =
+    "class Holder\n"
+    "type IsoH is iso->Holder ref\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun bad(x: Aliased[IsoH]): IsoH ? =>\n"
+    "    match consume x\n"
+    "    | let y: IsoH => consume y\n"
+    "    else\n"
+    "      error\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}

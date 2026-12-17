@@ -1043,23 +1043,30 @@ static bool capture_needs_ephemeral(ast_t* type)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!cap_series_possible_caps(type, caps, ephs, &count, true) ||
+          (count == 0))
+          return true;
+
+        for(int i = 0; i < count; i++)
+        {
+          if((ephs[i] == TK_NONE) && cap_tracks_eph(caps[i]))
+            return true;
+        }
+
+        return false;
+      }
+
       // Already aliased or ephemeral — aliasing won't change this type.
       if(type_eph(type) != TK_NONE)
         return false;
 
-      switch(type_cap(type))
-      {
-        case TK_ISO:
-        case TK_TRN:
-        case TK_CAP_SEND:
-        case TK_CAP_ANY:
-        case TK_NONE:
-          // TK_NONE cap occurs on type param refs with no explicit constraint.
-          return true;
-
-        default:
-          return false;
-      }
+      return cap_tracks_eph(type_cap(type));
     }
 
     case TK_ARROW:
@@ -1124,6 +1131,33 @@ static bool type_is_ephemeral(ast_t* type)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!cap_series_possible_caps(type, caps, ephs, &count, false) ||
+          (count == 0))
+          return false;
+
+        bool any_tracking = false;
+
+        for(int i = 0; i < count; i++)
+        {
+          if(cap_tracks_eph(caps[i]))
+          {
+            any_tracking = true;
+
+            if(ephs[i] != TK_EPHEMERAL)
+              return false;
+          }
+        }
+
+        if(any_tracking)
+          return true;
+      }
+
       return type_eph(type) == TK_EPHEMERAL;
     }
 

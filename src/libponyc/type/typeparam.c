@@ -556,6 +556,18 @@ static bool apply_cap_to_single(ast_t* type, token_id tcap, token_id teph)
     if(!cap_within(type_cap(type), tcap))
       return false;
 
+    if(cap_series_ends_in_view(type))
+    {
+      if((teph == TK_ALIASED) || (teph == TK_EPHEMERAL))
+      {
+        cap_eph_op_t op = (teph == TK_ALIASED) ?
+          CAP_EPH_ALIAS : CAP_EPH_CONSUME;
+        type_apply_eph(type, op, type);
+      }
+
+      return true;
+    }
+
     combine_member_eph(type, teph);
     return true;
   }
@@ -800,7 +812,10 @@ static ast_t* constraint_cap(ast_t* typeparamref)
     return NULL;
 
   token_id tcap = type_start_cap(typeparamref);
-  token_id teph = combine_ephemerals(type_eph(typeparamref), chain_eph);
+  // For a trailing view, `type_eph(typeparamref)` is post-view ephemerality;
+  // `typeparam_apply_series` replays the start ephemerality and views below.
+  token_id teph = cap_series_ends_in_view(typeparamref) ?
+    chain_eph : combine_ephemerals(type_eph(typeparamref), chain_eph);
 
   ast_t* r_constraint;
 
@@ -852,22 +867,25 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
     case TK_TYPEPARAMREF:
     {
       ast_t* r_type = ast_dup(type);
-      cap_series_append(r_type, from);
+      bool replayed = cap_series_append(r_type, from);
 
       if(!cap_series_ends_in_view(from))
         return r_type;
 
-      // When the last change is a view, each member gets the ephemerality
-      // that the view gives for its own capability.
-      token_id start = type_start_cap(r_type);
-      token_id r_cap;
-      token_id r_eph;
+      // When replay succeeded, cap_series_append already set r_type's
+      // ephemerality for its own capability.
+      if(replayed)
+        return r_type;
 
-      if(cap_series_replay(r_type, start, type_eph(type), &r_cap, &r_eph))
+      token_id start = type_start_cap(r_type);
+
+      if(start == TK_NONE)
       {
-        type_set_eph(r_type, r_eph);
+        type_set_eph(r_type, type_eph(from));
         return r_type;
       }
+
+      token_id start_eph = type_start_eph(r_type);
 
       // A view recorded on a capability set can give no result from this
       // member's capability, such as #read viewing trn. Then the member is
@@ -876,10 +894,12 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if((start == TK_NONE) ||
-        !cap_series_replay_split(r_type, start, type_eph(type), caps, ephs,
-          &count))
+      if(!cap_series_replay_split(r_type, start, start_eph, caps, ephs,
+        &count))
+      {
+        type_set_eph(r_type, type_eph(from));
         return r_type;
+      }
 
       ast_t* u_type = ast_from(type, TK_UNIONTYPE);
 
