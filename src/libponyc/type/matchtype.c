@@ -303,91 +303,504 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-// When code takes a tuple out of an empty interface, the rules for doing so
-// apply to a tuple member of a pattern union only if the empty interface isn't
-// a subtype of a member that isn't a tuple. A value bound through that member
-// is checked again when code later takes a tuple out of it. Returns whether
-// those rules don't apply to the tuple members of `pattern`.
-static bool is_sub_non_tuple_member(ast_t* operand, ast_t* pattern,
+static bool contains_typeparam(ast_t* ast);
+
+typedef matchtype_t (*match_fn_t)(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt);
+
+static matchtype_t is_x_match_x_quiet(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt)
 {
-  if(!is_top_type(operand, true, opt))
-    return false;
+  return is_x_match_x(operand, pattern, NULL, false, opt);
+}
 
-  bool has_tuple = false;
+// Replaces each leaf of `type` that can't match the empty interface `top`,
+// such as a \nosupertype\ class, a struct or a bare type, with a copy of
+// `top`. A leaf is an element that isn't a tuple or a union, reached through
+// tuples and unions. This is the design's `_` substitution for an empty
+// interface (Union-member coverage): every element of a tuple that `top`
+// holds matches `top`, so a leaf replaced by `top` instead of `_` gives the
+// same overlap with `top`.
+static void replace_unmatchable_leaves(ast_t* type, ast_t* top, pass_opt_t* opt)
+{
+  ast_t* child = ast_child(type);
 
-  for(ast_t* child = ast_child(pattern); child != NULL;
-    child = ast_sibling(child))
+  while(child != NULL)
   {
-    if(ast_id(child) == TK_TUPLETYPE)
-      has_tuple = true;
+    ast_t* next = ast_sibling(child);
+
+    switch(ast_id(child))
+    {
+      case TK_TUPLETYPE:
+      case TK_UNIONTYPE:
+        replace_unmatchable_leaves(child, top, opt);
+        break;
+
+      case TK_DONTCARETYPE:
+        break;
+
+      default:
+        if(is_x_match_x(child, top, NULL, false, opt) == MATCHTYPE_REJECT)
+          ast_replace(&child, ast_dup(top));
+        break;
+    }
+
+    child = next;
+  }
+}
+
+// Whether `type` is an empty interface, a union or tuple that may hold one
+// among its members or elements, an intersection whose members all may be
+// one, or an arrow whose right side may be one. A type alias or a type
+// parameter may be one.
+static bool may_hold_top_type(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_hold_top_type(child, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!may_hold_top_type(child, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_ARROW:
+      return may_hold_top_type(ast_childidx(type, 1), opt);
+
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      return true;
+
+    default: {}
   }
 
-  if(!has_tuple)
+  return is_top_type(type, true, opt);
+}
+
+// Returns true only when every value of `operand` that matches `member` also
+// matches `coverer`, ignoring capabilities as a runtime type check does.
+//
+// That holds when every runtime type that matches `operand` matches `coverer`,
+// or when every runtime type that matches `member` matches `coverer`. A
+// runtime match on a tuple taken out of an empty interface checks it element
+// by element, so a value can match the leading elements of a tuple `member`
+// whose later leaf can't match the interface, and the design reads that leaf
+// as `_`. For a tuple or union `member`, the second check is therefore made
+// only when `operand` can't hold an empty interface (see may_hold_top_type).
+// When `operand` is an empty interface, each leaf of `member` that can't
+// match it is replaced by `operand` first (see replace_unmatchable_leaves),
+// and the result must be within both `operand` and `coverer`. Otherwise the
+// check fails. Splitting a union operand (see match_union_pattern) then checks
+// an empty interface member on its own, but one inside a tuple isn't split
+// out.
+//
+// With capabilities ignored, a type parameter as a supertype is compared with
+// its constraint, and a type within the constraint need not be within every
+// type the parameter can be bound to. A `this` viewpoint is matched by its
+// upper bound in the same way. So no check here that ignores capabilities has
+// a coverer with a type parameter or a `this` viewpoint as its supertype. A
+// viewpoint on an empty-interface `operand` changes only its capability, so a
+// check against `operand` stays exact. A `member` with a type parameter can be
+// bound to a union or a tuple, so it is checked as one would be, except that
+// with an empty-interface `operand` it doesn't count as covered.
+static bool covers(ast_t* operand, ast_t* member, ast_t* coverer,
+  pass_opt_t* opt)
+{
+  if(is_subtype(operand, coverer, NULL, opt))
+    return true;
+
+  if(contains_typeparam(coverer) || type_contains_thistype(coverer))
     return false;
 
-  for(ast_t* child = ast_child(pattern); child != NULL;
-    child = ast_sibling(child))
+  if(is_subtype_ignore_cap(operand, coverer, NULL, opt))
+    return true;
+
+  ast_t* shape = member;
+
+  if(ast_id(member) == TK_TYPEALIASREF)
   {
-    if((ast_id(child) != TK_TUPLETYPE) && is_subtype(operand, child, NULL, opt))
+    shape = typealias_unfold(member);
+
+    if(shape == NULL)
+      return false;
+  }
+
+  bool ok;
+  bool shaped = (ast_id(shape) == TK_TUPLETYPE) ||
+    (ast_id(shape) == TK_UNIONTYPE);
+  bool generic = contains_typeparam(shape);
+
+  if((!shaped && !generic) || !may_hold_top_type(operand, opt))
+  {
+    ok = is_subtype_ignore_cap(shape, coverer, NULL, opt);
+  } else if(!generic && is_top_type(operand, true, opt)) {
+    ast_t* overlap = ast_dup(shape);
+    replace_unmatchable_leaves(overlap, operand, opt);
+    ok = is_subtype_ignore_cap(overlap, operand, NULL, opt) &&
+      is_subtype_ignore_cap(overlap, coverer, NULL, opt);
+    ast_free_unattached(overlap);
+  } else {
+    ok = false;
+  }
+
+  if(shape != member)
+    ast_free_unattached(shape);
+
+  return ok;
+}
+
+// The result of matching `operand` against the member at `index` of a union
+// pattern. With `results`, each member is matched once: an entry below 0 isn't
+// known yet.
+static matchtype_t member_result(int* results, size_t index, ast_t* operand,
+  ast_t* member, match_fn_t match, pass_opt_t* opt)
+{
+  if(results == NULL)
+    return match(operand, member, opt);
+
+  if(results[index] < 0)
+    results[index] = (int)match(operand, member, opt);
+
+  return (matchtype_t)results[index];
+}
+
+// Whether another member of the union `pattern` covers `member` for `operand`:
+// `operand` matches that member under `match`, and that member covers `member`
+// (see covers). A value bound through the union then holds what the covering
+// member allows, and a later match on it checks every member of the union, the
+// covering one included. `results` is NULL or as member_result takes it.
+static bool union_member_covered(ast_t* operand, ast_t* pattern,
+  ast_t* member, match_fn_t match, int* results, pass_opt_t* opt)
+{
+  size_t i = 0;
+
+  for(ast_t* coverer = ast_child(pattern); coverer != NULL;
+    coverer = ast_sibling(coverer), i++)
+  {
+    if((member_result(results, i, operand, coverer, match, opt) ==
+      MATCHTYPE_ACCEPT) && covers(operand, member, coverer, opt))
       return true;
   }
 
   return false;
 }
 
-static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
-  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+// Whether a capability denial on `member` of the union `pattern` doesn't
+// count, because another member covers it.
+static bool deny_is_covered(matchtype_t r, ast_t* operand, ast_t* pattern,
+  ast_t* member, match_fn_t match, int* results, pass_opt_t* opt)
 {
+  return (r == MATCHTYPE_DENY_CAP) &&
+    union_member_covered(operand, pattern, member, match, results, opt);
+}
+
+// Whether the pairwise alias check on the references taken out of the empty
+// interface `operand` skips `member` of the union `type`. It skips a tuple
+// member when `operand` is a subtype of a member that isn't a tuple: every
+// value then binds through that member, and code that later takes a tuple out
+// of the binding is checked again.
+static bool is_omitted_tuple_member(ast_t* operand, ast_t* type,
+  ast_t* member, pass_opt_t* opt)
+{
+  if((ast_id(type) != TK_UNIONTYPE) || (ast_id(member) != TK_TUPLETYPE))
+    return false;
+
+  for(ast_t* coverer = ast_child(type); coverer != NULL;
+    coverer = ast_sibling(coverer))
+  {
+    if((ast_id(coverer) != TK_TUPLETYPE) &&
+      is_subtype(operand, coverer, NULL, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// The first element of the tuple `type`, searching nested tuples, that is a
+// type alias or, unless `alias_only`, a union; NULL if there is none.
+static ast_t* first_element_to_split(ast_t* type, bool alias_only)
+{
+  for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
+  {
+    switch(ast_id(elem))
+    {
+      case TK_UNIONTYPE:
+        if(!alias_only)
+          return elem;
+        break;
+
+      case TK_TYPEALIASREF:
+        return elem;
+
+      case TK_TUPLETYPE:
+      {
+        ast_t* found = first_element_to_split(elem, alias_only);
+
+        if(found != NULL)
+          return found;
+        break;
+      }
+
+      default: {}
+    }
+  }
+
+  return NULL;
+}
+
+// Whether match_union_alternatives can split or unfold `operand`: a union, a
+// type alias, or a tuple with such an element.
+static bool has_alternatives(ast_t* operand)
+{
+  switch(ast_id(operand))
+  {
+    case TK_UNIONTYPE:
+    case TK_TYPEALIASREF:
+      return true;
+
+    case TK_TUPLETYPE:
+      return first_element_to_split(operand, false) != NULL;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Matches `operand` against each member of the union `pattern`. A capability
+// denial on a member that another member covers doesn't count.
+static matchtype_t match_union_members(ast_t* operand, ast_t* pattern,
+  match_fn_t match, pass_opt_t* opt)
+{
+  size_t count = ast_childcount(pattern);
+  int* results = (int*)ponyint_pool_alloc_size(count * sizeof(int));
+
+  for(size_t i = 0; i < count; i++)
+    results[i] = -1;
+
   matchtype_t ok = MATCHTYPE_REJECT;
-  bool skip_tuple_denial = is_sub_non_tuple_member(operand, pattern, opt);
+  size_t i = 0;
 
   for(ast_t* child = ast_child(pattern);
     child != NULL;
-    child = ast_sibling(child))
+    child = ast_sibling(child), i++)
   {
-    matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
+    matchtype_t r = member_result(results, i, operand, child, match, opt);
 
-    if(skip_tuple_denial && (ast_id(child) == TK_TUPLETYPE) &&
-      (r == MATCHTYPE_DENY_CAP))
+    if(deny_is_covered(r, operand, pattern, child, match, results, opt))
       r = MATCHTYPE_REJECT;
 
-    switch(r)
+    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
     {
-      case MATCHTYPE_ACCEPT:
-        // If any type in the pattern union accepts a match, the entire pattern
-        // union accepts a match.
-        ok = MATCHTYPE_ACCEPT;
-        break;
-
-      case MATCHTYPE_REJECT:
-        break;
-
-      case MATCHTYPE_DENY_CAP:
-        // If any type in the pattern union denies a match, the entire pattern
-        // union denies a match.
-        ok = MATCHTYPE_DENY_CAP;
-        break;
-
-      case MATCHTYPE_DENY_NODESC:
-        ok = MATCHTYPE_DENY_NODESC;
-        break;
+      ok = r;
+      break;
     }
 
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
-      break;
+    if(r == MATCHTYPE_ACCEPT)
+      ok = MATCHTYPE_ACCEPT;
   }
+
+  ponyint_pool_free_size(count * sizeof(int), results);
+  return ok;
+}
+
+// A tuple of many element unions has as many alternatives as the product of
+// their sizes, and nested type aliases can unfold to a tuple of exponential
+// size. Past this many alternatives and unfolded aliases together, the denial
+// for the whole operand stands.
+#define MAX_OPERAND_SPLIT_STEPS 256
+
+// Matches each type that a value of `operand` can have against the union
+// `pattern`, splitting unions, unfolding type aliases and distributing tuples
+// over the unions in their elements: ((A | B), C) gives (A, C) and (B, C). The
+// first denial ends the walk and is the result. Otherwise, an acceptance from
+// any alternative accepts.
+// `budget` counts down the alternatives left to match and the aliases left to
+// unfold. If `denied` is not NULL and points to NULL, it gets a copy of the
+// alternative that was denied.
+static matchtype_t match_union_alternatives(ast_t* operand, ast_t* pattern,
+  match_fn_t match, size_t* budget, ast_t** denied, pass_opt_t* opt)
+{
+  switch(ast_id(operand))
+  {
+    case TK_UNIONTYPE:
+    {
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      for(ast_t* m = ast_child(operand); m != NULL; m = ast_sibling(m))
+      {
+        matchtype_t r = match_union_alternatives(m, pattern, match, budget,
+          denied, opt);
+
+        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          return r;
+
+        if(r == MATCHTYPE_ACCEPT)
+          ok = MATCHTYPE_ACCEPT;
+      }
+
+      return ok;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(*budget == 0)
+        return MATCHTYPE_DENY_CAP;
+
+      (*budget)--;
+      ast_t* unfolded = typealias_unfold(operand);
+
+      if(unfolded == NULL)
+        return MATCHTYPE_DENY_CAP;
+
+      matchtype_t r = match_union_alternatives(unfolded, pattern, match,
+        budget, denied, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      ast_t* elem = first_element_to_split(operand, false);
+
+      if(elem == NULL)
+        break;
+
+      ast_t* copy = ast_dup(operand);
+      matchtype_t ok = MATCHTYPE_REJECT;
+
+      if(first_element_to_split(operand, true) != NULL)
+      {
+        // Unfold every alias element before splitting any union, so that each
+        // alias element is unfolded once and not once per alternative.
+        ast_t* slot;
+
+        while((slot = first_element_to_split(copy, true)) != NULL)
+        {
+          ast_t* unfolded = NULL;
+
+          if(*budget > 0)
+          {
+            (*budget)--;
+            unfolded = typealias_unfold(slot);
+          }
+
+          if(unfolded == NULL)
+          {
+            ast_free_unattached(copy);
+            return MATCHTYPE_DENY_CAP;
+          }
+
+          ast_replace(&slot, unfolded);
+        }
+
+        ok = match_union_alternatives(copy, pattern, match, budget, denied,
+          opt);
+      } else {
+        // The copy has the same shape, so its first element to split is the
+        // one to replace.
+        ast_t* slot = first_element_to_split(copy, false);
+
+        for(ast_t* m = ast_child(elem); m != NULL; m = ast_sibling(m))
+        {
+          ast_replace(&slot, m);
+          matchtype_t r = match_union_alternatives(copy, pattern, match,
+            budget, denied, opt);
+
+          if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          {
+            ok = r;
+            break;
+          }
+
+          if(r == MATCHTYPE_ACCEPT)
+            ok = MATCHTYPE_ACCEPT;
+        }
+      }
+
+      ast_free_unattached(copy);
+      return ok;
+    }
+
+    default: {}
+  }
+
+  if(*budget == 0)
+    return MATCHTYPE_DENY_CAP;
+
+  (*budget)--;
+  matchtype_t r = match_union_members(operand, pattern, match, opt);
+
+  if(((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC)) &&
+    (denied != NULL) && (*denied == NULL))
+    *denied = ast_dup(operand);
+
+  return r;
+}
+
+// Matches `operand` against the union `pattern`. A member can cover another
+// for some types the operand can have and not for others, so when a member is
+// denied for the whole operand, each of those types is matched on its own.
+// `denied` is as match_union_alternatives takes it.
+static matchtype_t match_union_pattern(ast_t* operand, ast_t* pattern,
+  match_fn_t match, ast_t** denied, pass_opt_t* opt)
+{
+  matchtype_t ok = match_union_members(operand, pattern, match, opt);
+
+  // A type parameter can be bound to a union, which code generation splits
+  // into alternatives that the generic operand doesn't contain, and past
+  // MAX_OPERAND_SPLIT_STEPS that split is denied. gen_match in genmatch.c
+  // runs this check again on the reified types and drops a case whose result
+  // isn't MATCHTYPE_ACCEPT, so the result there must not be worse than here,
+  // and an operand with a type parameter isn't split.
+  if((ok != MATCHTYPE_DENY_CAP) || !has_alternatives(operand) ||
+    contains_typeparam(operand))
+    return ok;
+
+  size_t budget = MAX_OPERAND_SPLIT_STEPS;
+  return match_union_alternatives(operand, pattern, match, &budget, denied,
+    opt);
+}
+
+static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  ast_t* denied = NULL;
+  matchtype_t ok = match_union_pattern(operand, pattern, is_x_match_x_quiet,
+    (errorf != NULL) ? &denied : NULL, opt);
 
   if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
   {
     if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
       report_reject = false;
 
+    // When the split found a denied alternative, report the members that fail
+    // for that alternative, not for the whole operand.
+    ast_t* blamed = (denied != NULL) ? denied : operand;
+
     for(ast_t* child = ast_child(pattern);
       child != NULL;
       child = ast_sibling(child))
     {
-      is_x_match_x(operand, child, errorf, report_reject, opt);
+      matchtype_t r = is_x_match_x(blamed, child, NULL, false, opt);
+
+      if(!deny_is_covered(r, blamed, pattern, child, is_x_match_x_quiet, NULL,
+        opt))
+        is_x_match_x(blamed, child, errorf, report_reject, opt);
     }
 
     if(ok == MATCHTYPE_DENY_CAP)
@@ -404,6 +817,9 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     }
   }
+
+  if(denied != NULL)
+    ast_free_unattached(denied);
 
   return ok;
 }
@@ -711,8 +1127,8 @@ static bool cap_is_unique(ast_t* type)
 // holds, when both are taken out of the empty interface `operand`. A tuple
 // holds each of its elements, and a union one of its members, so each is
 // compared part by part; a union's tuple members are left out when
-// is_sub_non_tuple_member says so. An untyped `_` holds nothing. On failure,
-// sets `bad_a` and `bad_b` to the first two parts that can't alias.
+// is_omitted_tuple_member returns true. An untyped `_` holds nothing. On
+// failure, sets `bad_a` and `bad_b` to the first two parts that can't alias.
 static bool parts_alias_compat(ast_t* operand, ast_t* a, ast_t* b,
   ast_t** bad_a, ast_t** bad_b, pass_opt_t* opt)
 {
@@ -742,12 +1158,9 @@ static bool parts_alias_compat(ast_t* operand, ast_t* a, ast_t* b,
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     {
-      bool exempt = (ast_id(a) == TK_UNIONTYPE) &&
-        is_sub_non_tuple_member(operand, a, opt);
-
       for(ast_t* c = ast_child(a); c != NULL; c = ast_sibling(c))
       {
-        if(exempt && (ast_id(c) == TK_TUPLETYPE))
+        if(is_omitted_tuple_member(operand, a, c, opt))
           continue;
 
         if(!parts_alias_compat(operand, c, b, bad_a, bad_b, opt))
@@ -785,12 +1198,9 @@ static bool parts_alias_compat(ast_t* operand, ast_t* a, ast_t* b,
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     {
-      bool exempt = (ast_id(b) == TK_UNIONTYPE) &&
-        is_sub_non_tuple_member(operand, b, opt);
-
       for(ast_t* c = ast_child(b); c != NULL; c = ast_sibling(c))
       {
-        if(exempt && (ast_id(c) == TK_TUPLETYPE))
+        if(is_omitted_tuple_member(operand, b, c, opt))
           continue;
 
         if(!parts_alias_compat(operand, a, c, bad_a, bad_b, opt))
@@ -837,11 +1247,9 @@ static bool parts_self_compat(ast_t* operand, ast_t* type, ast_t** bad_a,
 
     case TK_UNIONTYPE:
     {
-      bool exempt = is_sub_non_tuple_member(operand, type, opt);
-
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(exempt && (ast_id(m) == TK_TUPLETYPE))
+        if(is_omitted_tuple_member(operand, type, m, opt))
           continue;
 
         if(!parts_self_compat(operand, m, bad_a, bad_b, opt))
@@ -1232,33 +1640,59 @@ static matchtype_t is_x_match_tuple(ast_t* operand, ast_t* pattern,
   return MATCHTYPE_DENY_CAP;
 }
 
-static bool contains_typeparam(ast_t* ast)
+static bool contains_typeparam_walk(ast_t* ast, alias_memo_t** visited)
 {
   if(ast_id(ast) == TK_TYPEPARAMREF)
     return true;
 
   if(ast_id(ast) == TK_TYPEALIASREF)
   {
+    // An alias body names only the alias's own type parameters, so without
+    // one in the type arguments, the expanded alias has none.
+    if(!type_has_typeparamref(ast_childidx(ast, 1)))
+      return false;
+
+    if(*visited == NULL)
+      *visited = alias_memo_create();
+
+    const void* known;
+
+    if(alias_memo_get(*visited, ast, &known))
+      return false;
+
+    // The walk returns whether any reachable expansion holds a type parameter,
+    // so each distinct reference needs one visit. Recording it before the
+    // walk also ends the walk where a reference recurs into itself.
+    alias_memo_put(*visited, ast, NULL);
     ast_t* unfolded = typealias_unfold(ast);
+
     if(unfolded == NULL)
       return false;
 
-    bool r = contains_typeparam(unfolded);
-    if(unfolded != ast)
-      ast_free_unattached(unfolded);
+    bool r = contains_typeparam_walk(unfolded, visited);
+    ast_free_unattached(unfolded);
     return r;
   }
 
-  ast_t* child = ast_child(ast);
-  while(child != NULL)
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = ast_sibling(child))
   {
-    if(contains_typeparam(child))
+    if(contains_typeparam_walk(child, visited))
       return true;
-
-    child = ast_sibling(child);
   }
 
   return false;
+}
+
+static bool contains_typeparam(ast_t* ast)
+{
+  alias_memo_t* visited = NULL;
+  bool r = contains_typeparam_walk(ast, &visited);
+
+  if(visited != NULL)
+    alias_memo_free(visited);
+
+  return r;
 }
 
 // The bindings the walk has already looked through, one byte per subst
@@ -3206,29 +3640,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
       return MATCHTYPE_ACCEPT;
 
     case TK_UNIONTYPE:
-    {
-      matchtype_t ok = MATCHTYPE_REJECT;
-      bool skip_tuple_denial = is_sub_non_tuple_member(operand, pattern, opt);
-
-      for(ast_t* child = ast_child(pattern);
-        child != NULL;
-        child = ast_sibling(child))
-      {
-        matchtype_t r = is_extractable(operand, child, opt);
-
-        if(skip_tuple_denial && (ast_id(child) == TK_TUPLETYPE) &&
-          (r == MATCHTYPE_DENY_CAP))
-          r = MATCHTYPE_REJECT;
-
-        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
-          return r;
-
-        if(r == MATCHTYPE_ACCEPT)
-          ok = MATCHTYPE_ACCEPT;
-      }
-
-      return ok;
-    }
+      return match_union_pattern(operand, pattern, is_extractable, NULL, opt);
 
     case TK_ISECTTYPE:
     {

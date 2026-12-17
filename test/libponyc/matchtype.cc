@@ -857,6 +857,7 @@ TEST_F(MatchTypeTest, Capabilities)
     "    t1refort2ref: (T1 ref | T2 ref),\n"
     "    t1refort2val: (T1 ref | T2 val),\n"
     "    t1valort2ref: (T1 val | T2 ref),\n"
+    "    t1valort2val: (T1 val | T2 val),\n"
     "    t1refandt2ref: (T1 ref & T2 ref),\n"
     "    t1refandt2box: (T1 ref & T2 box),\n"
     "    t1valandt2box: (T1 val & T2 box))";
@@ -904,13 +905,16 @@ TEST_F(MatchTypeTest, Capabilities)
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("c1reforc2ref"), type_of("c1reforc2val"), NULL, &opt));
 
-  // Intersect vs union
+  // Intersect vs union. Every value of T1 ref & T2 ref matches both T1 ref and
+  // T2 ref, so either of those members covers a val member.
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("t1refandt2ref"), type_of("t1refort2ref"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("t1refandt2ref"), type_of("t1valort2ref"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("t1refandt2ref"), type_of("t1refort2val"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("t1refandt2ref"), type_of("t1valort2val"), NULL, &opt));
 
   // Intersects
   ASSERT_EQ(MATCHTYPE_ACCEPT,
@@ -4276,6 +4280,1221 @@ TEST_F(MatchTypeTest, CanTakeUnionOfTupleAndAnyValNextToValOutOfAnyIso)
     "    end";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionOfOneClassWithDifferentCaps)
+{
+  // Every String matches String ref, which the operand can match, so String
+  // ref covers the String val member.
+  const char* src =
+    "primitive P\n"
+    "  fun f(s: String ref) =>\n"
+    "    match s\n"
+    "    | let x: (String ref | String val) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanCastToUnionOfOneClassWithDifferentCaps)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(s: (String ref | U8)): (String ref | String val) ? =>\n"
+    "    s as (String ref | String val)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhenTraitMemberCoversClass)
+{
+  // Every C is a T1, and C ref can match T1 box.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "primitive P\n"
+    "  fun f(c: C ref) =>\n"
+    "    match c\n"
+    "    | let x: (T1 box | T2 val) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhenMemberCoversOverlap)
+{
+  // Not every Any ref is a Named, but every Foo is.
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+    "class Foo\n"
+    "  fun name(): String => \"foo\"\n"
+    "primitive P\n"
+    "  fun f(a: Any ref) =>\n"
+    "    match a\n"
+    "    | let x: (Foo val | Named ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhenTraitCoversClassMember)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "primitive P\n"
+    "  fun f(t: T1 ref) =>\n"
+    "    match t\n"
+    "    | let x: (C val | T2 ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionCoveringEachOperandMember)
+{
+  // T1 box covers T2 val for C ref, and U8 can't match T2 val. Neither member
+  // covers T2 val for the whole operand union.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "primitive P\n"
+    "  fun f(c: (C ref | U8)) =>\n"
+    "    match c\n"
+    "    | let x: (T1 box | T2 val) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchElementUnionCoveredInTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(t: (String ref, U8)) =>\n"
+    "    match t\n"
+    "    | (let a: (String ref | String val), let b: U8) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhenTupleMemberCoversTupleMember)
+{
+  // Two elements of a tuple held as iso can be the same object, so
+  // (E iso, E iso) can't be taken out of Any iso, but every tuple that matches
+  // it also matches (E val, E val), which can.
+  const char* src =
+    "class E\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | let t: ((E iso, E iso) | (E val, E val)) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantMatchUnionWhenOtherMemberDoesNotCover)
+{
+  // Any box can match U8 box, but a String isn't a U8.
+  const char* src =
+    "primitive P\n"
+    "  fun f(a: Any box) =>\n"
+    "    match a\n"
+    "    | let x: (String val | U8 box) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchUnionWhenOtherMemberIsDenied)
+{
+  // Each member covers the other, but String ref can match neither.
+  const char* src =
+    "primitive P\n"
+    "  fun f(s: String ref) =>\n"
+    "    match s\n"
+    "    | let x: (String val | String iso) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchUnionWhenOtherMemberMissesARuntimeType)
+{
+  // A D is a T1 but not a T2, so T2 ref doesn't cover D val.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class D is T1\n"
+    "primitive P\n"
+    "  fun f(t: T1 ref) =>\n"
+    "    match t\n"
+    "    | let x: (D val | T2 ref) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantTakeValOutOfCoveredUnionBinding)
+{
+  // x has type (Foo val | Named ref), so the inner match checks Named ref
+  // against Foo val, though x holds a Foo ref.
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+    "class Foo\n"
+    "  fun name(): String => \"foo\"\n"
+    "primitive P\n"
+    "  fun f(s: Foo ref) =>\n"
+    "    match s\n"
+    "    | let x: (Foo val | Named ref) =>\n"
+    "      match x\n"
+    "      | let v: Foo val => None\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhoseMembersCoverEachOther)
+{
+  // For a String ref, String ref covers String val; for a String val, String
+  // val covers String ref.
+  const char* src =
+    "primitive P\n"
+    "  fun f(x: (String ref | String val)) =>\n"
+    "    match x\n"
+    "    | let y: (String ref | String val) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhenMembersCoverDifferentOperandMembers)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class D is T1\n"
+    "primitive P\n"
+    "  fun f(x: (C ref | D val)) =>\n"
+    "    match x\n"
+    "    | let y: (T1 val | T1 ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCoverWithTypeParameter)
+{
+  // T can be Bar ref, which a Foo never matches, so T ref doesn't cover
+  // Foo val, though Foo is a T1.
+  const char* src =
+    "trait T1\n"
+    "class Foo is T1\n"
+    "class Bar is T1\n"
+    "primitive P\n"
+    "  fun f[T: T1 ref](x: Foo ref) =>\n"
+    "    match x\n"
+    "    | let y: (Foo val | T ref) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverWithTypeParameterInTuple)
+{
+  const char* src =
+    "trait T1\n"
+    "class Foo is T1\n"
+    "class Bar is T1\n"
+    "primitive P\n"
+    "  fun f[T: T1 ref](x: (Foo ref, U8)) =>\n"
+    "    match x\n"
+    "    | (let y: (Foo val | T ref), let n: U8) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanCoverTupleThatHasLeafAnyCantMatch)
+{
+  // A tuple held as Any box has an Any box in each element, never a NoSup, so
+  // only (Foo ref, Any box) needs covering, and (Foo box, Any box) covers it.
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (Foo ref, NoSup) | NoSup)) ? =>\n"
+    "    x as ((Foo box, Any box) | (Foo ref, NoSup))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleWithClass)
+{
+  // An Any box can be a (Foo ref, Any box) tuple, which isn't a Foo.
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (Foo ref, NoSup) | NoSup)) ? =>\n"
+    "    x as (Foo box | (Foo ref, NoSup))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchElementUnionOutOfTypeParam)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](a: A) =>\n"
+    "    match a\n"
+    "    | (let x: (Foo val | U8), let y: U8) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchElementUnionOutOfThisArrow)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f(a: this->Any ref) =>\n"
+    "    match a\n"
+    "    | (let x: (Foo val | U8), let y: U8) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantMatchTupleOfManyElementUnions)
+{
+  // The operand's tuple stands for 2^16 tuples without unions, far past the
+  // budget. The first one is denied, and the check stops there.
+  std::string elems = "(String ref | U8)";
+  std::string vals = "String val";
+
+  for(int i = 1; i < 16; i++)
+  {
+    elems += ", (String ref | U8)";
+    vals += ", String val";
+  }
+
+  std::string src =
+    "primitive P\n"
+    "  fun f(t: (" + elems + ")) =>\n"
+    "    match t\n"
+    "    | let x: ((" + vals + ") | None) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, UnionCoverageChecksAtMost256OperandAlternatives)
+{
+  // MAX_OPERAND_SPLIT_STEPS is 256. For each tuple without unions that the
+  // operand stands for, the first member covers the second or can't match.
+  // op256 stands for 256 such tuples, which are each checked. op257 stands for
+  // one more, and the denial for the whole operand stands.
+  std::string operand = "(C ref | U8)";
+  std::string extra = "E2 ref";
+  std::string covering = "T1 box";
+  std::string covered = "T2 val";
+
+  for(int i = 1; i < 8; i++)
+  {
+    operand += ", (C ref | E ref)";
+    extra += ", C ref";
+    covering += ", T1 box";
+    covered += ", T2 val";
+  }
+
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class E is (T1 & T2)\n"
+    "class E2 is (T1 & T2)\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    op256: (" + operand + "),\n"
+    "    op257: ((" + operand + ") | (" + extra + ")),\n"
+    "    pat: ((" + covering + ") | (" + covered + ")))";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("op256"), type_of("pat"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("op257"), type_of("pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, CanCoverWithRecursiveAliasTypeArgument)
+{
+  // The check must finish when a member's type argument is a recursive
+  // alias.
+  const char* src =
+    "class Cons[A]\n"
+    "type L is (None | Cons[L] ref)\n"
+    "primitive P\n"
+    "  fun f(a: L) =>\n"
+    "    match a\n"
+    "    | let x: (Cons[L] val | Cons[L] ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantMatchRecursiveAliasTypeArgumentAgainstOther)
+{
+  const char* src =
+    "class Cons[A]\n"
+    "type L is (None | Cons[L] ref)\n"
+    "primitive P\n"
+    "  fun f(a: Cons[L] ref) =>\n"
+    "    match a\n"
+    "    | let x: Cons[None] ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughUnusedAliasParameter)
+{
+  // A0[T] expands to U8, so the operand's type argument holds no type
+  // parameter, and S, a Tr, can never be U8.
+  const char* src =
+    "class Bar[A]\n"
+    "trait Tr\n"
+    "type A0[X] is U8\n"
+    "class G[T: Any val, S: Tr val]\n"
+    "  fun f(a: Bar[(U8 & A0[T])] ref) =>\n"
+    "    match a\n"
+    "    | let x: Bar[S] ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, CantMatchStructTypeArgumentThroughUnusedAliasParameter)
+{
+  const char* src =
+    "struct Bar[A]\n"
+    "type A0[X] is U8\n"
+    "class G[T: Any val]\n"
+    "  fun f(a: Bar[U16] ref) =>\n"
+    "    match a\n"
+    "    | let x: Bar[A0[T]] ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, CantMatchGenericRecursiveAliasTypeArgumentAgainstOther)
+{
+  // The expansion of L[T] repeats L[T] without end and never holds T.
+  const char* src =
+    "class Cons[A]\n"
+    "type L[X] is (None | Cons[L[X]] ref)\n"
+    "class G[T: Any val]\n"
+    "  fun f(a: Cons[L[T]] ref) =>\n"
+    "    match a\n"
+    "    | let x: Cons[None] ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, CanCoverWithGenericRecursiveAliasTypeArgument)
+{
+  const char* src =
+    "class Cons[A]\n"
+    "type L[X] is (None | Cons[L[X]] ref)\n"
+    "class G[T: Any val]\n"
+    "  fun f(a: L[T]) =>\n"
+    "    match a\n"
+    "    | let x: (Cons[L[T]] val | Cons[L[T]] ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCoverWithTypeParameterReachedThroughAliasCycle)
+{
+  // B1[T] expands to (Cons[A1[T]] ref | Box2[T] ref), which holds T, and
+  // A1[T] refers back to B1[T]. The members hold a type parameter, and a
+  // member that holds one covers another only when the operand is a subtype
+  // of it with capabilities, though the design would allow it here.
+  const char* src =
+    "class Cons[A]\n"
+    "class Box2[A]\n"
+    "type A1[X] is (None | Cons[B1[X]] ref)\n"
+    "type B1[X] is (Cons[A1[X]] ref | Box2[X] ref)\n"
+    "class G[T: Any val]\n"
+    "  fun f(a: Any ref) =>\n"
+    "    match a\n"
+    "    | let x: (Cons[B1[T]] val | Cons[B1[T]] ref) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanCoverWithMutuallyRecursiveAliasTypeArgument)
+{
+  const char* src =
+    "class Cons[A]\n"
+    "type A1[X] is (None | Cons[B1[X]] ref)\n"
+    "type B1[X] is (Cons[A1[X]] ref | U8)\n"
+    "class G[T: Any val]\n"
+    "  fun f(a: Any ref) =>\n"
+    "    match a\n"
+    "    | let x: (Cons[B1[T]] val | Cons[B1[T]] ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughAliasArrowOnTypeParameter)
+{
+  // A0[T] expands to T->U8, which is U8 val, so the operand's type argument
+  // holds no type parameter.
+  const char* src =
+    "class Bar[A]\n"
+    "trait Tr\n"
+    "type A0[X] is X->U8\n"
+    "class G[T: Any val, S: Tr val]\n"
+    "  fun f(a: Bar[(U8 & A0[T])] ref) =>\n"
+    "    match a\n"
+    "    | let x: Bar[S] ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughAliasArrowUnderCap)
+{
+  // The val on A0[T] reaches the right side of the arrow, so A0[T] val
+  // expands to Baz val.
+  const char* src =
+    "class Bar[A]\n"
+    "trait Tr\n"
+    "class Baz\n"
+    "type A0[X] is X->Baz ref\n"
+    "class G[T: Any box, S: Tr val]\n"
+    "  fun f(a: Bar[(Baz val & A0[T] val)] ref) =>\n"
+    "    match a\n"
+    "    | let x: Bar[S] ref => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, CanMatchTupleMemberCoveredByAliasMember)
+{
+  // Every (C, C) that matches (C iso, C iso) also matches the alias's
+  // (C val, C val) member.
+  const char* src =
+    "class Cons[A]\n"
+    "class C\n"
+    "type L is ((C val, C val) | Cons[L] val)\n"
+    "primitive P\n"
+    "  fun f(a: Any iso) =>\n"
+    "    match consume a\n"
+    "    | let x: ((C iso, C iso) | L) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantTakeIsoOutOfTupleMemberCoveredByAliasMember)
+{
+  const char* src =
+    "class Cons[A]\n"
+    "class C\n"
+    "type L is ((C val, C val) | Cons[L] val)\n"
+    "primitive P\n"
+    "  fun f(a: Any iso) =>\n"
+    "    match consume a\n"
+    "    | let x: ((C iso, C iso) | L) =>\n"
+    "      match consume x\n"
+    "      | (let p: C iso, let q: C iso) => None\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, ExtractableThroughCoveringUnionMember)
+{
+  const char* src =
+    "interface Test\n"
+    "  fun z(s: String ref, covered: (String ref | String val),\n"
+    "    uncovered: (String val | String iso))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("s"), type_of("covered"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("s"), type_of("covered"), &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("s"), type_of("uncovered"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable(type_of("s"), type_of("uncovered"), &opt));
+}
+
+TEST_F(MatchTypeTest, ExtractableThroughCoverageForEachOperandMember)
+{
+  // T1 box covers T2 val for C ref, and U8 matches neither member.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "interface Test\n"
+    "  fun z(each: (C ref | U8), pat: (T1 box | T2 val))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("each"), type_of("pat"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("each"), type_of("pat"), &opt));
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhenTraitMemberCoversTraitMember)
+{
+  // A T1 ref can be a C, which is a T2, and every T2 matches T2 ref.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "primitive P\n"
+    "  fun f(t: T1 ref) =>\n"
+    "    match t\n"
+    "    | let x: (T2 val | T2 ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanMatchUnionWhenTraitMemberCoversInterfaceMember)
+{
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+    "trait T2\n"
+    "primitive P\n"
+    "  fun f(n: Named ref) =>\n"
+    "    match n\n"
+    "    | let x: (T2 val | T2 ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantMatchUnionWhenTraitMemberMissesARuntimeType)
+{
+  // A T2 that isn't a T3 matches T2 val and not T3 ref.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "class C is (T1 & T2 & T3)\n"
+    "primitive P\n"
+    "  fun f(t: T1 ref) =>\n"
+    "    match t\n"
+    "    | let x: (T2 val | T3 ref) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanMatchAliasedUnionCoveringEachOperandMember)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "type AU is (C ref | U8)\n"
+    "primitive P\n"
+    "  fun a(c: AU) =>\n"
+    "    match c\n"
+    "    | let x: (T1 box | T2 val) => None\n"
+    "    end\n"
+    "  fun b(c: (AU | String ref)) =>\n"
+    "    match c\n"
+    "    | let x: (T1 box | T2 val | String box) => None\n"
+    "    end\n"
+    "  fun d(t: (AU, U8)) =>\n"
+    "    match t\n"
+    "    | (let x: (T1 box | T2 val), let y: U8) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantExcuseStructElementWithCoveringMember)
+{
+  // A struct element is denied for lack of a type descriptor, not for
+  // capabilities, and a covering member excuses only a capability denial.
+  const char* src =
+    "struct S\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any tag) =>\n"
+    "    match x\n"
+    "    | let t: ((S tag, C tag) | Any tag) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "lacks a type descriptor");
+}
+
+TEST_F(MatchTypeTest, CantOmitTupleMemberCoveredOnlyByTupleMember)
+{
+  // Each tuple member covers the other, but only a member that isn't a tuple
+  // lets the pairwise alias check skip a tuple member, so the check still
+  // compares E val with E iso.
+  const char* src =
+    "class E\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let t: ((E val, E tag) | (E tag, E val)), let e: E iso) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanCoverTupleThatHasLeafAnyCantMatchInsideUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (Foo ref, (NoSup | U8)) | NoSup)) ? =>\n"
+    "    x as ((Foo box, Any box) | (Foo ref, (NoSup | U8)))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CanCoverTupleThatHasLeafAnyCantMatchInsideTuple)
+{
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | (Foo ref, (Foo ref, NoSup)) | NoSup)) ? =>\n"
+    "    x as ((Foo box, (Foo box, Any box)) | (Foo ref, (Foo ref, NoSup)))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CoveredMemberIsLeftOutOfErrorFrames)
+{
+  // String ref covers String val, so only Array[U8] val is reported.
+  const char* src =
+    "primitive P\n"
+    "  fun f(a: Any ref) =>\n"
+    "    match a\n"
+    "    | let x: (String ref | String val | Array[U8] val) => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* frame0[] = {
+    "the match type allows for more than one possibility",
+    "pattern type: (String ref | String val | Array[U8 val] val)",
+    "matching Any ref with Array[U8 val] val^ could violate capabilities",
+    "matching Any ref with (String ref^ | String val^ | Array[U8 val] val^) "
+    "could violate capabilities",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, ErrorFramesNameTheDeniedOperandMember)
+{
+  // T1 box covers T2 val for C ref, so only E ref is reported.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class E is T2\n"
+    "primitive P\n"
+    "  fun f(v: (C ref | E ref)) =>\n"
+    "    match v\n"
+    "    | let x: (T1 box | T2 val) => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* frame0[] = {
+    "the match type allows for more than one possibility",
+    "pattern type: (T1 box | T2 val)",
+    "matching E ref with T2 val^ could violate capabilities",
+    "matching (C ref | E ref) with (T1 box^ | T2 val^) could violate "
+    "capabilities",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, CanMatchTupleMemberCoveredByTupleMemberOutOfTuple)
+{
+  // Every (T2, U8) matches (T2 ref, U8), which a (T1 ref, U8) can match.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "interface Test\n"
+    "  fun z(t: (T1 ref, U8), pat: ((T2 val, U8) | (T2 ref, U8)))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("t"), type_of("pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, CanCoverAliasedTupleThatHasLeafAnyCantMatch)
+{
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "type TA is (Foo ref, (NoSup | U8))\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | TA | NoSup)) ? =>\n"
+    "    x as ((Foo box, Any box) | TA)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCoverAliasedTupleWithClass)
+{
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "type TA is (Foo ref, (NoSup | U8))\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | TA | NoSup)) ? =>\n"
+    "    x as (Foo box | TA)";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanCoverAliasedUnionThatHasLeafAnyCantMatch)
+{
+  // A tuple held as Any box never holds a NoSup, so the values of L that need
+  // covering are (C ref, Any box) and Cons[L] ref, and M's (C box, Any box)
+  // and Cons[L] box cover them.
+  const char* src =
+    "class C\n"
+    "class Cons[A]\n"
+    "class \\nosupertype\\ NoSup\n"
+    "type L is ((C ref, NoSup) | Cons[L] ref)\n"
+    "type M is ((C box, Any box) | Cons[L] box)\n"
+    "primitive P\n"
+    "  fun f(a: Any box) =>\n"
+    "    match a\n"
+    "    | let x: (L | M) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CoverageSplitsTupleOperandThroughAliasAndNestedTuple)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class E is T2\n"
+    "type AU is (C ref | U8)\n"
+    "type AE is (C ref | E ref)\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    aliased: (AU, U8),\n"
+    "    denied: (AE, U8),\n"
+    "    pat: ((T1 box, U8) | (T2 val, U8)),\n"
+    "    nested: (((C ref | U8), U8), U8),\n"
+    "    nested_pat: (((T1 box, U8), U8) | ((T2 val, U8), U8)))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("aliased"), type_of("pat"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("denied"), type_of("pat"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("nested"), type_of("nested_pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, CantSplitOperandWithTypeParameter)
+{
+  // T can be bound to a union, which code generation would split into more
+  // alternatives than the generic operand contains, and past the budget that
+  // split is denied. So the operand isn't split.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class G[T: Any val]\n"
+    "  fun f(x: (C ref | T)) =>\n"
+    "    match x\n"
+    "    | let y: (T1 box | T2 val) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantSplitTupleOperandWithTypeParameterPastBudget)
+{
+  // With T bound to (U8 | U16), the tuple stands for 2^8 tuples, and with the
+  // other members the operand has more alternatives than the check matches.
+  const char* src =
+    "class G[T: Any val]\n"
+    "  fun f(x: (String ref | String val | None |\n"
+    "    (U8, T, T, T, T, T, T, T, T))) =>\n"
+    "    match x\n"
+    "    | let y: (String ref | String val |\n"
+    "      (U8, Any val, Any val, Any val, Any val, Any val, Any val,\n"
+    "        Any val, Any val)) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleWithTupleThatMissesLeafAnyCanHold)
+{
+  // The check reads (Foo ref, NoSup val) as (Foo ref, Any box), since a tuple
+  // held as Any box never holds a NoSup. Such a tuple can be a (Foo ref, U8),
+  // which matches (Foo ref, Any box) and not (Foo box, (NoSup ref | Bar box)).
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: Any box) ? =>\n"
+    "    x as ((Foo box, (NoSup ref | Bar box)) | (Foo ref, NoSup val))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleWithTupleThatMissesLeafAnyInUnionCanHold)
+{
+  // The NoSup member of the operand doesn't change what its Any box member
+  // can hold.
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: (Any box | NoSup)) ? =>\n"
+    "    x as ((Foo box, (NoSup ref | Bar box)) | (Foo ref, NoSup val))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CoverageUnfoldsTupleElementAliasOnce)
+{
+  // The operand stands for 3^5 = 243 tuples. Each element alias is unfolded
+  // once, so the unfolds and the alternatives together stay within the
+  // budget.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class E is (T1 & T2)\n"
+    "class F is (T1 & T2)\n"
+    "type U3 is (C ref | E ref | F ref)\n"
+    "primitive P\n"
+    "  fun f(t: ((U3, U3, U3, U3, U3) | None)) =>\n"
+    "    match t\n"
+    "    | let x: ((T1 box, T1 box, T1 box, T1 box, T1 box) |\n"
+    "      (T2 val, T2 val, T2 val, T2 val, T2 val) | None) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleThroughOperandThatMayBeAnyTypeParameter)
+{
+  // T may be bound to Any box. A tuple held as Any box can be a
+  // (Foo ref, U8), which matches (Foo ref, NoSup val) read as
+  // (Foo ref, Any box), and not (Foo box, (NoSup ref | Bar box)).
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "class G[T: Any box]\n"
+    "  fun f(x: T) ? =>\n"
+    "    x as ((Foo box, (NoSup ref | Bar box)) | (Foo ref, NoSup val))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleThroughOperandThatMayBeAnyArrowOnTypeParameter)
+{
+  // this->T may be Any box once T is bound. A tuple held as Any box can be a
+  // (Foo ref, U8), which matches (Foo ref, NoSup val) read as
+  // (Foo ref, Any box), and not (Foo box, (NoSup ref | Bar box)).
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "class G[T: Any box]\n"
+    "  fun f(x: this->T) ? =>\n"
+    "    x as ((Foo box, (NoSup ref | Bar box)) | (Foo ref, NoSup val))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleThroughOperandThatMayBeAnyIntersectionWithTypeParameter)
+{
+  // (Any box & T) may be Any box once T is bound. A tuple held as Any box
+  // can be a (Foo ref, U8), which matches (Foo ref, NoSup val) read as
+  // (Foo ref, Any box), and not (Foo box, (NoSup ref | Bar box)).
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "class G[T: Any box]\n"
+    "  fun f(x: (Any box & T)) ? =>\n"
+    "    x as ((Foo box, (NoSup ref | Bar box)) | (Foo ref, NoSup val))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleThroughOperandThatMayBeAnyAlias)
+{
+  // AA is (Any box | NoSup), which holds Any box. A tuple held as Any box
+  // can be a (Foo ref, U8), which matches (Foo ref, NoSup val) read as
+  // (Foo ref, Any box), and not (Foo box, (NoSup ref | Bar box)).
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "type AA is (Any box | NoSup)\n"
+    "primitive G\n"
+    "  fun f(x: AA) ? =>\n"
+    "    x as ((Foo box, (NoSup ref | Bar box)) | (Foo ref, NoSup val))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, SplitKeepsMissingTypeDescriptorDenial)
+{
+  // The C ref alternative is accepted, but the tuple alternative needs a
+  // type descriptor for S, so the match is still denied.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "struct S\n"
+    "primitive P\n"
+    "  fun f(x: (C ref | (Any tag, C tag))) =>\n"
+    "    match x\n"
+    "    | let y: (T2 val | T1 box | (S tag, C tag)) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "lacks a type descriptor");
+}
+
+TEST_F(MatchTypeTest, TupleSplitKeepsMissingTypeDescriptorDenial)
+{
+  // The (C ref, U8) alternative is accepted, but the other alternative needs
+  // a type descriptor for S, so the match is still denied.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "struct S\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    op: ((C ref | (Any tag, C tag)), U8),\n"
+    "    pat: ((T2 val, U8) | (T1 box, U8) | ((S tag, C tag), U8)))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, SplitStopsAtDeniedAlternativeBeforeAcceptedOne)
+{
+  // E ref is denied and comes before C ref, which is accepted.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class E is T2\n"
+    "primitive P\n"
+    "  fun f(v: (E ref | C ref)) =>\n"
+    "    match v\n"
+    "    | let x: (T1 box | T2 val) => None\n"
+    "    end\n"
+    "  fun g(v: ((E ref | C ref), U8)) =>\n"
+    "    match v\n"
+    "    | (let x: (T1 box | T2 val), let n: U8) => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(MatchTypeTest, CanCoverWithTypeParameterThatIsTheOperand)
+{
+  // Every value of T matches T, whatever T is bound to.
+  const char* src =
+    "trait T1\n"
+    "class Foo is T1\n"
+    "primitive P\n"
+    "  fun f[T: T1 ref](x: T) =>\n"
+    "    match x\n"
+    "    | let y: (Foo val | T) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantOmitNonTupleMemberFromAliasCheck)
+{
+  // E iso and E box both come out of the same Any iso, and the pairwise alias
+  // check leaves out only tuple members.
+  const char* src =
+    "class E\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (let t: (E iso | Any box), let e: E box) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantOmitTupleElementFromAliasCheck)
+{
+  // The inner tuple is an element, not a union member, so Any tag beside it
+  // doesn't excuse it, and C iso and C box both come out of the same Any iso.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | (((let p: C iso, let q: C tag), let r: Any tag), let b: C box) =>\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverWithThisViewpoint)
+{
+  // In a val receiver, this->Foo ref is Foo val, and a Foo ref can't be
+  // matched as a Foo val, so this->Foo ref doesn't cover Foo val.
+  const char* src =
+    "class Foo\n"
+    "class Holder\n"
+    "  fun box u(x: Foo ref) =>\n"
+    "    match x\n"
+    "    | let y: (this->Foo ref | Foo val) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverTupleThroughTupleOperandThatHoldsAny)
+{
+  // The (Any box, U8) alternative holds Any box, which can hold a
+  // (Foo ref, U8). That matches (Foo ref, NoSup val) read as
+  // (Foo ref, Any box), and not (Foo box, (NoSup ref | Bar box)).
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class \\nosupertype\\ NoSup\n"
+    "primitive P\n"
+    "  fun f(x: ((Any box, U8) | None)) =>\n"
+    "    match x\n"
+    "    | let y: (((Foo box, (NoSup ref | Bar box)), U8) |\n"
+    "      ((Foo ref, NoSup val), U8) | None) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CanCoverAliasedUnionMember)
+{
+  // Every C and every D is a T2, so T2 ref covers both members of CD.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class D is (T1 & T2)\n"
+    "type CD is (C val | D val)\n"
+    "primitive P\n"
+    "  fun f(t: T1 ref) =>\n"
+    "    match t\n"
+    "    | let x: (CD | T2 ref) => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCoverTypeParameterMemberOutOfAny)
+{
+  // T can be bound to an alias of (Foo ref | NoSup), which stays one member.
+  // An Any val never holds a NoSup, so that member reads as
+  // (Foo ref | Any val), which FN doesn't cover.
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "type FN is (Foo val | NoSup)\n"
+    "primitive P\n"
+    "  fun f[T: (Foo ref | NoSup)](x: Any val) =>\n"
+    "    match x\n"
+    "    | let a: (T | FN) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantUnfoldNestedTupleAliasesPastBudget)
+{
+  // A12 unfolds to nested tuples with 2^12 U8 leaves. The check stops
+  // unfolding it past the budget, and the denial for the whole operand
+  // stands.
+  std::string aliases = "type A0 is U8\n";
+
+  for(int i = 1; i <= 12; i++)
+  {
+    aliases += "type A" + std::to_string(i) + " is (A" +
+      std::to_string(i - 1) + ", A" + std::to_string(i - 1) + ")\n";
+  }
+
+  std::string src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n" + aliases +
+    "primitive P\n"
+    "  fun f(v: ((A12, (C ref | U8)) | None)) =>\n"
+    "    match v\n"
+    "    | let x: ((Any val, T1 box) | (Any val, T2 val)) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
 }
 
 TEST_F(MatchTypeTest, CanMatchTupleOutOfAnyVal)
