@@ -583,6 +583,24 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
   }
 }
 
+// Verify skips a constructor receiver that is the consumed field (`f` or
+// `this.f` in the function that consumes it). After the consume, the call is
+// constructor shorthand, which uses only the field's type. Before the
+// consume, it is an ordinary constructor call on a field that is still
+// assigned. Codegen must not read a `this.f` constructor receiver
+// (receiver_has_no_effects in codegen/gencall.c), or it reads the consumed
+// field. In a called function, `f` is not the consumed binding, so
+// `f.create()` there is an ordinary constructor call on the field's value.
+// same_local_field_path treats any two `this` nodes as one receiver, so the
+// `in_callee` check also keeps both nodes in one function.
+static bool is_consumed_field_ctor_receiver(ast_t* receiver,
+  const consume_field_ctx_t* ctx, bool in_callee)
+{
+  return !in_callee && (ast_id(receiver) == TK_FVARREF) &&
+    (ast_id(ast_child(receiver)) == TK_THIS) &&
+    same_local_field_path(receiver, ctx->consumed_field_ast);
+}
+
 static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
   const consume_field_ctx_t* ctx, bool in_callee,
   consume_funs_t* consume_funs_map)
@@ -618,6 +636,12 @@ static bool verify_fun_field_not_referenced(pass_opt_t* opt, ast_t* ast,
 
     if(!ok)
       return false;
+
+    // The method name and type arguments hold no expressions, so returning
+    // here skips only the receiver.
+    if(((ast_token == TK_NEWREF) || (ast_token == TK_NEWBEREF)) &&
+      is_consumed_field_ctor_receiver(receiver, ctx, in_callee))
+      return true;
   }
   else if(ast_token == TK_FVARREF)
   {

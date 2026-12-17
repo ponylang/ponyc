@@ -1884,13 +1884,464 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
+#define CONSUMED_FIELD_REFERENCED \
+  "Cannot reference consumed field or a field of the same type after consume" \
+  " or in any function called."
 
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInReassignment)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
 
+  TEST_COMPILE(src);
+}
 
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandThroughThis)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; this.f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
 
+  TEST_COMPILE(src);
+}
 
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandWithTypeArgs)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create[A]() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C.create[U8]() end\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; f.create[U8]())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
 
+  TEST_COMPILE(src);
+}
 
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandActorConstructor)
+{
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "class Holder\n"
+    "  var a: A = A\n"
+    "  fun ref reset() =>\n"
+    "    a = (consume a; a.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInBehaviour)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "actor Main\n"
+    "  var f: C iso = recover C end\n"
+    "  new create(env: Env) =>\n"
+    "    reset()\n"
+    "  be reset() =>\n"
+    "    f = (consume f; f.create())";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInConstructor)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso\n"
+    "  new create() =>\n"
+    "    f = recover C end\n"
+    "    f = (consume f; f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInFieldInitialiser)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  var g: U8 = (f = (consume f; f.create()); 0)\n"
+    "  var h: U8 = (f = (consume f; this.f.create()); 0)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInTupleReassignment)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  var g: U8 = 0\n"
+    "  fun ref reset() =>\n"
+    "    (f, g) = (consume f; (f.create(), 1))\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeStructVarFieldCtorShorthand)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "struct Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  new create() => None\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorCallBeforeConsume)
+{
+  // Before the consume, `f` is assigned, so `f.create()` is an ordinary
+  // constructor call.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive Take\n"
+    "  fun apply(a: C iso, b: C iso): C iso^ => consume b\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref reset() =>\n"
+    "    f = Take(f.create(), consume f)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInRecover)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; recover f.create() end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInObjectLiteralInitialiser)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive Take\n"
+    "  fun apply(o: Any ref, b: C iso): C iso^ => consume b\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f\n"
+    "      Take(object ref var g: C iso = f.create() end, recover C end))\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeObjectLiteralVarFieldCtorShorthandInMethod)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var x: C iso = recover C end\n"
+    "      fun ref m() => x = (consume x; x.create())\n"
+    "    end\n"
+    "    o.m()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeActorObjectLiteralVarFieldCtorShorthandInInitialiser)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var g: C iso = recover C end\n"
+    "      var h: C iso = (g = (consume g; this.g.create()); recover C end)\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    o.go()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeLambdaCaptureCtorShorthandInBody)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let fn = {ref ()(x: C iso = recover C end) =>\n"
+    "      x = (consume x; x.create())}\n"
+    "    fn()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorOnParenthesisedThisRejected)
+{
+  // A parenthesised receiver is not constructor shorthand, so this call reads
+  // the consumed field.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; (this).f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorOnCallResultFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref me(): Holder ref => this\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; me().f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+}
+
+TEST_F(VerifyTest, ConsumeLocalFieldCtorOnParenthesisedLocalRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.f = (consume h.f; (h).f.create())";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+}
+
+TEST_F(VerifyTest, ConsumeLocalFieldCtorShorthandRejected)
+{
+  // On a field, constructor shorthand applies only to a field on `this`.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.f = (consume h.f; h.f.create())";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeParamFieldCtorShorthandRejected)
+{
+  // On a field, constructor shorthand applies only to a field on `this`.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "primitive Reset\n"
+    "  fun apply(h: Holder ref) =>\n"
+    "    h.f = (consume h.f; h.f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Reset(Holder)";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeNestedFieldCtorShorthandRejected)
+{
+  // On a field, constructor shorthand applies only to a field on `this`.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Inner\n"
+    "  var f: C iso = recover C end\n"
+    "class Holder\n"
+    "  var a: Inner ref = Inner\n"
+    "  fun ref reset() =>\n"
+    "    a.f = (consume a.f; a.f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeParamFieldCtorOnThisFieldRejected)
+{
+  // `h` can alias `this`, so `f` can be the consumed field.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref reset(h: Holder ref) =>\n"
+    "    h.f = (consume h.f; f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset(Holder)";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorOnOtherObjectFieldRejected)
+{
+  // `h` can alias `this`, so `h.f` can be the consumed field.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  var h: Holder ref = Holder.none()\n"
+    "  new none() => None\n"
+    "  new create() => h = this\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; h.f.create())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorInCalledFunctionRejected)
+{
+  // In `helper`, `f` is not the consumed binding, so `f.create()` there is
+  // an ordinary constructor call that evaluates `f`.
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref helper(): C iso^ => f.create()\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; helper())\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, e);
+  ASSERT_EQ(5u, e->line);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandArgumentReadRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create_with(n: USize) => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C.create_with(0) end\n"
+    "  fun box peek(): USize => digestof f\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; f.create_with(peek()))\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+
+  // The read is in `peek`, not the constructor shorthand's receiver.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, e);
+  ASSERT_EQ(5u, e->line);
+}
+
+TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandBodyReadRejected)
+{
+  const char* src =
+    "class Node\n"
+    "  new ref make() => None\n"
+    "  new ref peek(h: Holder box) => let n = digestof h.f\n"
+    "class Holder\n"
+    "  var f: Node ref = Node.make()\n"
+    "  fun ref reset() =>\n"
+    "    f = (consume f; f.peek(this))\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder.reset()";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+
+  // The read is in the constructor's body, not its receiver.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE(nullptr, e);
+  ASSERT_EQ(3u, e->line);
+}
 
 TEST_F(VerifyTest, ConsumeVarFieldReadInIftypeInTraitDefaultMethod)
 {
