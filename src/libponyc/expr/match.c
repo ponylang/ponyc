@@ -8,6 +8,7 @@
 #include "../type/lookup.h"
 #include "../type/cap.h"
 #include "../type/typealias.h"
+#include "../type/viewpoint.h"
 #include "../ast/astbuild.h"
 #include "../ast/stringtab.h"
 #include "../ast/id.h"
@@ -911,6 +912,128 @@ static bool infer_pattern_type(ast_t** astp, ast_t* match_expr_type,
   return coerce_literals(astp, match_expr_type, opt);
 }
 
+static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
+  token_id* ephs, int* count)
+{
+  for(int i = 0; i < *count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  if(*count == CAP_SPLIT_MAX)
+    return false;
+
+  caps[*count] = cap;
+  ephs[*count] = eph;
+  (*count)++;
+  return true;
+}
+
+// Like viewpoint_possible_caps, but skips unreadable (left, right) viewpoint
+// instantiations (such as tag->R) instead of failing the arrow, and collects
+// all readable instantiations of L->R.
+static bool readable_possible_caps(ast_t* type, token_id* caps,
+  token_id* ephs, int* count)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!readable_possible_caps(child, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = readable_possible_caps(unfolded, caps, ephs, count);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
+      token_id l_caps[CAP_SPLIT_MAX];
+      token_id l_ephs[CAP_SPLIT_MAX];
+      token_id r_caps[CAP_SPLIT_MAX];
+      token_id r_ephs[CAP_SPLIT_MAX];
+      int l_count = 0;
+      int r_count = 0;
+
+      if(!readable_possible_caps(left, l_caps, l_ephs, &l_count) ||
+        !readable_possible_caps(right, r_caps, r_ephs, &r_count))
+        return false;
+
+      for(int i = 0; i < l_count; i++)
+      {
+        token_id lc = l_caps[i];
+        token_id le = l_ephs[i];
+
+        if(eph_val)
+        {
+          token_id norm_cap = lc;
+          token_id norm_eph = le;
+          cap_aliasing(&norm_cap, &norm_eph);
+
+          if((norm_eph == TK_EPHEMERAL) &&
+            ((norm_cap == TK_ISO) || (norm_cap == TK_TRN)))
+          {
+            lc = TK_VAL;
+            le = TK_NONE;
+          }
+        }
+
+        for(int j = 0; j < r_count; j++)
+        {
+          token_id cap = r_caps[j];
+          token_id eph = r_ephs[j];
+
+          if(!cap_view_upper(lc, le, &cap, &eph))
+            continue;
+
+          if(!add_cap_pair(cap, eph, caps, ephs, count))
+            return false;
+        }
+      }
+
+      return true;
+    }
+
+    default:
+    {
+      token_id sub_caps[CAP_SPLIT_MAX];
+      token_id sub_ephs[CAP_SPLIT_MAX];
+      int sub_count = 0;
+
+      if(!viewpoint_possible_caps(type, sub_caps, sub_ephs, &sub_count) ||
+        (sub_count == 0))
+        return false;
+
+      for(int i = 0; i < sub_count; i++)
+      {
+        if(!add_cap_pair(sub_caps[i], sub_ephs[i], caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+  }
+}
+
 // Check if a type has a capability that would change under aliasing,
 // meaning it requires an ephemeral discriminee for a sound capture.
 static bool capture_needs_ephemeral(ast_t* type)
@@ -940,7 +1063,26 @@ static bool capture_needs_ephemeral(ast_t* type)
     }
 
     case TK_ARROW:
-      return capture_needs_ephemeral(ast_childidx(type, 1));
+    {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(!readable_possible_caps(type, caps, ephs, &count))
+        return true;
+
+      for(int i = 0; i < count; i++)
+      {
+        token_id cap = caps[i];
+        token_id eph = ephs[i];
+        cap_aliasing(&cap, &eph);
+
+        if((cap == TK_ISO) || (cap == TK_TRN))
+          return true;
+      }
+
+      return false;
+    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -975,8 +1117,6 @@ static bool capture_needs_ephemeral(ast_t* type)
   }
 }
 
-// Return true for a union or intersection when any member is ephemeral, and
-// for a tuple only when every element is ephemeral.
 static bool type_is_ephemeral(ast_t* type)
 {
   switch(ast_id(type))
@@ -1022,7 +1162,32 @@ static bool type_is_ephemeral(ast_t* type)
     }
 
     case TK_ARROW:
-      return type_is_ephemeral(ast_childidx(type, 1));
+    {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
+        return false;
+
+      bool any_ephemeral = false;
+
+      // Only iso and trn require ephemerality; ignore non-ephemeral
+      // val/tag/ref/box instantiations (such as in this->A^).
+      for(int i = 0; i < count; i++)
+      {
+        token_id cap = caps[i];
+        token_id eph = ephs[i];
+        cap_aliasing(&cap, &eph);
+
+        if(eph == TK_EPHEMERAL)
+          any_ephemeral = true;
+        else if((cap == TK_ISO) || (cap == TK_TRN))
+          return false;
+      }
+
+      return any_ephemeral;
+    }
 
     case TK_TYPEALIASREF:
     {

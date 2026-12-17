@@ -3100,9 +3100,8 @@ TEST_F(BadPonyTest, MatchAliasedViewpointCapture)
 {
   // From issue #3596
   // Already-aliased viewpoint captures (this->K!) should be accepted
-  // since the aliased eph marker means aliasing won't change the capability.
-  // This exercises the ast_id(eph) != TK_NONE early return in
-  // capture_needs_ephemeral.
+  // because this->K! only adapts to {ref, val, box, tag}, none of which
+  // change under aliasing.
   const char* src =
     "class Container[K: Any #any]\n"
     "  var _data: (K | U32) = U32(0)\n"
@@ -3249,6 +3248,357 @@ TEST_F(BadPonyTest, MatchTuplePatternFromAliasedTupleUnsound)
   TEST_ERRORS_2(src,
     "this capture is unsound",
     "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowIsoLeftRefParamCaptureWithoutConsume)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun dup[A: Inner ref](x: Inner iso) =>\n"
+    "    match x\n"
+    "    | let y: iso->A => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowTrnLeftRefParamCaptureWithoutConsume)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun dup[A: Inner ref](x: Inner trn) =>\n"
+    "    match x\n"
+    "    | let y: trn->A => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowGenericIsoLeftRefParamCaptureWithoutConsume)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun dup[B: Any iso, A: Inner ref](x: Inner iso) =>\n"
+    "    match x\n"
+    "    | let y: B->A => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowIsoLeftAliasedAnyParamCaptureWithoutConsume)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun dup[A: Inner #any](x: Inner iso) =>\n"
+    "    match x\n"
+    "    | let y: iso->A! => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowUnionWrappedUnreadableLeftCaptureWithoutConsume)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun f1[T: Any #alias, A: Inner ref](x: (Inner iso | None)) =>\n"
+    "    match x\n"
+    "    | let y: (iso->T->A | None) => None\n"
+    "    end\n"
+    "  fun f2[T: Any #alias, A: Inner ref](x: (Inner trn | None)) =>\n"
+    "    match x\n"
+    "    | let y: (trn->T->A | None) => None\n"
+    "    end\n"
+    "  fun f3[B: Any #send, A: Inner ref](x: (Inner iso | None)) =>\n"
+    "    match x\n"
+    "    | let y: (B->A | None) => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_3(src,
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowUnreadableLeftRightIsolatedCaptureWithoutConsume)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun f1[B: Any #alias, A: Inner iso](x: (Inner iso | None)) =>\n"
+    "    match x\n"
+    "    | let y: (B->A | None) => None\n"
+    "    end\n"
+    "  fun f2[B: Any #alias, A: Inner #send](x: (Inner iso | None)) =>\n"
+    "    match x\n"
+    "    | let y: (B->A^ | None) => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_2(src,
+    "this capture is unsound",
+    "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowUnreadableLeftNonIsolatedCapturesAllowed)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun f1[B: Any #share, A: Inner iso](x: (Inner val | None)) =>\n"
+    "    match x\n"
+    "    | let y: (B->A | None) => None\n"
+    "    end\n"
+    "  fun f2[B: Any #send, A: Inner val](x: (Inner val | None)) =>\n"
+    "    match x\n"
+    "    | let y: (B->A | None) => None\n"
+    "    end\n"
+    "  fun f3[T: Any #any, A: Inner iso](x: (Inner val | None)) =>\n"
+    "    match x\n"
+    "    | let y: (val->T->A | None) => None\n"
+    "    end\n"
+    "  fun f4[B: Any #alias, A: Inner ref](x: (Inner ref | None)) =>\n"
+    "    match x\n"
+    "    | let y: (B->A | None) => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(BadPonyTest, MatchArrowNonEphemeralIsoLeftTrnRightOperandRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun get[A: Inner trn](): iso->A^ ? => error\n"
+    "  fun f[A: Inner trn]() ? =>\n"
+    "    match get[A]()?\n"
+    "    | let y: iso->A => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowMixedEphemeralOperandRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun get_iso[A: Inner #any](): iso->A^ ? => error\n"
+    "  fun f_iso[A: Inner #any]() ? =>\n"
+    "    match get_iso[A]()?\n"
+    "    | let y: iso->A => None\n"
+    "    end\n"
+    "  fun get_trn[A: Inner #any](): trn->A^ ? => error\n"
+    "  fun f_trn[A: Inner #any]() ? =>\n"
+    "    match get_trn[A]()?\n"
+    "    | let y: trn->A => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_2(src,
+    "this capture is unsound",
+    "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowNonEphemeralIsoLeftOperandRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "class Outer[A: Inner ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "actor Main\n"
+    "  fun f[A: Inner ref](o: Outer[A] iso) =>\n"
+    "    match o.inner\n"
+    "    | let y: iso->A => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowNonEphemeralNonIsolatedUnionOperandRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "actor Main\n"
+    "  fun get[A: Foo iso](): (val->A^ | Bar iso) ? => error\n"
+    "  fun f[A: Foo iso, B: Bar ref]() ? =>\n"
+    "    match get[A]()?\n"
+    "    | let y: iso->B => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowEphValCaptureAllowed)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun f_send[O: Any #send, A: Any ref](x: (U8 | None)) =>\n"
+    "    match x\n"
+    "    | let y: (O^->A | None) => None\n"
+    "    end\n"
+    "  fun f_any[O: Any #any, A: Any ref](x: (U8 | None)) =>\n"
+    "    match x\n"
+    "    | let y: (O^->A | None) => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(BadPonyTest, MatchArrowEphValCaptureNonEphLeftRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun f[O: Any #any, A: Any #any](x: (U8 | None)) =>\n"
+    "    match x\n"
+    "    | let y: (O^->A | None) => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "this capture is unsound");
+}
+
+TEST_F(BadPonyTest, MatchArrowEphemeralIsoLeftRefParamIsoCaptureAllowed)
+{
+  const char* src =
+    "class Inner\n"
+    "class Outer[A: Inner ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "actor Main\n"
+    "  fun f[A: Inner ref](o: Outer[A] iso): Inner iso^ =>\n"
+    "    match (consume o).inner\n"
+    "    | let y: Inner iso => consume y\n"
+    "    end\n"
+    "  new create(env: Env) =>\n"
+    "    let o: Outer[Inner ref] iso =\n"
+    "      recover iso Outer[Inner ref](Inner) end\n"
+    "    let x: Inner iso = f[Inner ref](consume o)";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(BadPonyTest, MatchArrowEphemeralTrnLeftRefParamTrnCaptureAllowed)
+{
+  const char* src =
+    "class Inner\n"
+    "class Outer[A: Inner ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "actor Main\n"
+    "  fun f[A: Inner ref](o: Outer[A] trn): Inner trn^ =>\n"
+    "    match (consume o).inner\n"
+    "    | let y: Inner trn => consume y\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(BadPonyTest, MatchArrowEphemeralIsoAndTrnLeftAllowed)
+{
+  const char* src =
+    "class Inner\n"
+    "class OuterTrn[A: Inner trn]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = consume a\n"
+    "class OuterIso[A: Inner iso]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = consume a\n"
+    "actor Main\n"
+    "  fun iso_trn[A: Inner trn](o: OuterTrn[A] iso): Inner iso^ =>\n"
+    "    match (consume o).inner\n"
+    "    | let y: Inner iso => consume y\n"
+    "    end\n"
+    "  fun iso_iso[A: Inner iso](o: OuterIso[A] iso): Inner iso^ =>\n"
+    "    match (consume o).inner\n"
+    "    | let y: Inner iso => consume y\n"
+    "    end\n"
+    "  fun trn_iso[A: Inner iso](o: OuterIso[A] trn): Inner iso^ =>\n"
+    "    match (consume o).inner\n"
+    "    | let y: Inner iso => consume y\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(BadPonyTest, MatchArrowEphemeralUnionAndTupleFieldIsoCaptureAllowed)
+{
+  const char* src =
+    "class Inner\n"
+    "class Outer[A: Inner ref]\n"
+    "  var maybe: (A | None)\n"
+    "  var pair: (A, U8)\n"
+    "  new create(a: A) =>\n"
+    "    maybe = a\n"
+    "    pair = (a, 1)\n"
+    "actor Main\n"
+    "  fun from_union[A: Inner ref](o: Outer[A] iso): (Inner iso^ | None) =>\n"
+    "    match (consume o).maybe\n"
+    "    | let y: Inner iso => consume y\n"
+    "    | None => None\n"
+    "    end\n"
+    "  fun from_tuple[A: Inner ref](o: Outer[A] iso): Inner iso^ =>\n"
+    "    match (consume o).pair\n"
+    "    | (let y: Inner iso, _) => consume y\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(BadPonyTest, MatchArrowThisLeftEphemeralIsoRightAllowed)
+{
+  const char* src =
+    "class Inner\n"
+    "class Holder[A: Inner iso]\n"
+    "  fun box get(a: A): this->A^ => consume a\n"
+    "  fun box f(a: A): this->A^ =>\n"
+    "    match get(consume a)\n"
+    "    | let y: this->A => consume y\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(BadPonyTest, MatchArrowBoxAndValLeftIsoRightCaptureAllowed)
+{
+  const char* src =
+    "class Inner\n"
+    "actor Main\n"
+    "  fun box_iso[A: Inner iso](x: Inner tag) =>\n"
+    "    match x\n"
+    "    | let y: box->A => None\n"
+    "    end\n"
+    "  fun val_iso[A: Inner iso](x: Inner val) =>\n"
+    "    match x\n"
+    "    | let y: val->A => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(BadPonyTest, IfLiteralBranchWithTypecheckError)
