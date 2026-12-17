@@ -340,6 +340,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix soundness bug in ephemeral tuple viewpoint adaptation ([PR #7863](https://github.com/ponylang/ponyc/pull/7863))
 - Fix definite assignment for uninitialised var locals in match guards ([PR #7873](https://github.com/ponylang/ponyc/pull/7873))
 - Fix constructor shorthand on a consumed field ([PR #7884](https://github.com/ponylang/ponyc/pull/7884))
+- Fix type argument inference when a default type argument violates its constraint ([PR #7885](https://github.com/ponylang/ponyc/pull/7885))
 
 ### Added
 
