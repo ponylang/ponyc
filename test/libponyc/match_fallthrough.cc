@@ -826,7 +826,7 @@ TEST_F(MatchFallthroughTest, UnconstrainedTypeParamConflictsWithNosupTuple)
     "primitive P\n"
     "  fun f[A](x: (U32 | (C iso, NoSup val))) =>\n"
     "    match consume x\n"
-    "    | let a: A if Hold[A](a) => None\n"
+    "    | let a: A! if Hold[A](a) => None\n"
     "    | (let c: C iso, let n: NoSup val) => None\n"
     "    end");
 

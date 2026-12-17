@@ -1,0 +1,52 @@
+## Fix unsound match captures on union operands with an ephemeral member
+
+Previously, the compiler accepted unsound `match` captures when a capture (such as `iso`, `trn`, viewpoint-adapted `iso`/`trn`, or a type parameter) required an ephemeral operand. Programs with these captures could violate reference capability isolation, or an exhaustive `match` could execute the wrong case and crash with a segmentation fault at run time.
+
+The compiler now rejects these unsound forms with `this capture is unsound`:
+
+- Matching a union containing an ephemeral member (or a consumed `val`, `ref`, `box`, or `tag` member) alongside a non-ephemeral `iso` or `trn` member that can match the capture.
+- Matching a `val`, `ref`, `box`, or `tag` operand (consumed or unconsumed) against a viewpoint-adapted `iso` or `trn` capture or a type-parameter capture, except for existing `(A^ | None)`-style unions with `None` or a stateless sentinel primitive alongside an ephemeral member for the same unconstrained type parameter `A`.
+- Matching an intersection that combines an ephemeral member with a non-ephemeral `iso` or `trn` member.
+- Matching a tuple, a union of tuples, or a tuple of unions that contains a non-ephemeral `iso` or `trn` element.
+- Using an explicit ephemeral capture (`let y: A^`), a parenthesized capture (`(let y: ...)`), a whole-tuple capture (`let t: (iso->A, U32)`), a typed don't-care capture (`let _: ...`), or a value pattern whose `eq` parameter requires an ephemeral value on a non-ephemeral operand.
+- Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral.
+
+Valid matches where an `iso` or `trn` member in a capture union (or in a union inside an intersection capture) cannot match the operand now compile.
+
+When matching a union with an unconsumed `iso` or `trn` member, consume that value. When the capture does not need an ephemeral value, use a capability that does not require an ephemeral operand, such as `box`, `tag`, or an aliased (`!`) capability.
+
+Before:
+
+```pony
+class Inner
+
+class Other
+  let s: String = "hello"
+
+actor Main
+  fun dup[A: Inner ref](x: Inner iso, v: Other val, b: Bool): String =>
+    match (if b then x else consume v end)
+    | let y: iso->A => "inner"
+    | let z: Other val => z.s
+    end
+
+  new create(env: Env) => None
+```
+
+After:
+
+```pony
+class Inner
+
+class Other
+  let s: String = "hello"
+
+actor Main
+  fun dup[A: Inner ref](x: Inner iso, v: Other val, b: Bool): String =>
+    match (if b then consume x else v end)
+    | let y: iso->A => "inner"
+    | let z: Other val => z.s
+    end
+
+  new create(env: Env) => None
+```
