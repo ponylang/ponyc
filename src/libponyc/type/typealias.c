@@ -256,9 +256,7 @@ DEFINE_HASHMAP(unfold_defs, unfold_defs_t, unfold_def_t, unfold_def_hash,
 static __pony_thread_local unfold_defs_t unfolding;
 static __pony_thread_local size_t unfold_depth;
 
-// Whether two types are written the same: the same tokens, names, definitions
-// and children.
-static bool same_tree(ast_t* a, ast_t* b)
+bool type_same_tree(ast_t* a, ast_t* b)
 {
   if(ast_id(a) != ast_id(b))
     return false;
@@ -296,7 +294,7 @@ static bool same_tree(ast_t* a, ast_t* b)
 
   while((ca != NULL) && (cb != NULL))
   {
-    if(!same_tree(ca, cb))
+    if(!type_same_tree(ca, cb))
       return false;
 
     ca = ast_sibling(ca);
@@ -332,7 +330,7 @@ static bool unfolding_contains(ast_t* typealiasref, size_t chain)
   for(size_t i = 0; i < u->count; i++)
   {
     if(((chain == SIZE_MAX) || (u->chains[i] == chain)) &&
-      same_tree(ast_childidx(u->links[i], 1), typeargs))
+      type_same_tree(ast_childidx(u->links[i], 1), typeargs))
       return true;
   }
 
@@ -409,8 +407,7 @@ static void stamp_private_types(ast_t* type, ast_t* typealiasref)
   }
 }
 
-// A hash of the parts of a type that same_tree compares.
-static size_t tree_hash(ast_t* ast)
+size_t type_tree_hash(ast_t* ast)
 {
   size_t h = ponyint_hash_size((size_t)ast_id(ast));
 
@@ -435,7 +432,7 @@ static size_t tree_hash(ast_t* ast)
   }
 
   for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-    h = (h * 31) + tree_hash(c);
+    h = (h * 31) + type_tree_hash(c);
 
   return h;
 }
@@ -461,7 +458,7 @@ static size_t unfold_memo_hash(unfold_memo_entry_t* e)
 
 static bool unfold_memo_cmp(unfold_memo_entry_t* a, unfold_memo_entry_t* b)
 {
-  return (a->hash == b->hash) && same_tree(a->ref, b->ref);
+  return (a->hash == b->hash) && type_same_tree(a->ref, b->ref);
 }
 
 static void unfold_memo_free(unfold_memo_entry_t* e)
@@ -504,7 +501,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
 
   if(!defer_arrows)
   {
-    key.hash = tree_hash(typealiasref);
+    key.hash = type_tree_hash(typealiasref);
     size_t memo_index = HASHMAP_UNKNOWN;
     unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
       &memo_index);
@@ -907,7 +904,7 @@ static size_t memo_entry_hash(alias_memo_entry_t* e)
 
 static bool memo_entry_cmp(alias_memo_entry_t* a, alias_memo_entry_t* b)
 {
-  return (a->hash == b->hash) && same_tree(a->ref, b->ref);
+  return (a->hash == b->hash) && type_same_tree(a->ref, b->ref);
 }
 
 static void memo_entry_free(alias_memo_entry_t* e)
@@ -938,7 +935,7 @@ bool alias_memo_get(alias_memo_t* memo, ast_t* typealiasref,
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
   alias_memo_entry_t key;
   key.ref = typealiasref;
-  key.hash = tree_hash(typealiasref);
+  key.hash = type_tree_hash(typealiasref);
   size_t index = HASHMAP_UNKNOWN;
   alias_memo_entry_t* e = alias_memo_map_get(&memo->map, &key, &index);
 
@@ -955,7 +952,7 @@ void alias_memo_put(alias_memo_t* memo, ast_t* typealiasref,
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
   alias_memo_entry_t* e = POOL_ALLOC(alias_memo_entry_t);
   e->ref = ast_dup(typealiasref);
-  e->hash = tree_hash(typealiasref);
+  e->hash = type_tree_hash(typealiasref);
   e->result = result;
   alias_memo_map_put(&memo->map, e);
 }

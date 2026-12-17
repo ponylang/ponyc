@@ -161,6 +161,22 @@ ast_t* typealias_follow_renamings(ast_t* type);
 ast_t* typealias_unrename(ast_t* typealiasref);
 
 /**
+ * Whether two types are the same tree: the same tokens, names, definitions,
+ * recorded capabilities and ephemeral flag on each arrow, and every child,
+ * including a nominal type's package name and the extra children that mark a
+ * private nominal type in an alias. Unlike type_written_same, an ephemeral val,
+ * box or tag differs from the plain one. Where the trees are in the program
+ * doesn't matter.
+ */
+bool type_same_tree(ast_t* a, ast_t* b);
+
+/**
+ * Returns a hash of a type. Two types for which type_same_tree returns true
+ * have the same hash.
+ */
+size_t type_tree_hash(ast_t* ast);
+
+/**
  * Results of a search through alias references, one for each distinct
  * reference. Two references are the same when they have the same definition,
  * type arguments, capability and `^`/`!`, so they unfold to the same type. A
