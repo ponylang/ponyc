@@ -2021,6 +2021,173 @@ TEST_F(TypeArgInferenceTest, BareLambda_UntypedParamConstructor)
   TEST_EQUIV(inferred, explicit_form);
 }
 
+TEST_F(TypeArgInferenceTest, BreakValue_UntypedLambda)
+{
+  // The break's value is the loop's, so its lambda waits for x to give A.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A](f: {(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    Bar.foo(\n"
+    "      while c do\n"
+    "        break {(y) => y}\n"
+    "      else\n"
+    "        {(y: U32): U32 => y}\n"
+    "      end,\n"
+    "      U32(1))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A](f: {(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    Bar.foo[U32](\n"
+    "      while c do\n"
+    "        break {(y) => y}\n"
+    "      else\n"
+    "        {(y: U32): U32 => y}\n"
+    "      end,\n"
+    "      U32(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, BreakValue_UntypedLambdaInElseOfInnerLoop)
+{
+  // A break in a loop's else clause leaves the loop around it.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A](f: {(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    Bar.foo(\n"
+    "      while c do\n"
+    "        while c do c = false else break {(y) => y} end\n"
+    "        {(y: U32): U32 => y}\n"
+    "      else\n"
+    "        {(y: U32): U32 => y}\n"
+    "      end,\n"
+    "      U32(1))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A](f: {(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    Bar.foo[U32](\n"
+    "      while c do\n"
+    "        while c do c = false else break {(y) => y} end\n"
+    "        {(y: U32): U32 => y}\n"
+    "      else\n"
+    "        {(y: U32): U32 => y}\n"
+    "      end,\n"
+    "      U32(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, BreakValue_UntypedLambdaInRepeat)
+{
+  // As in a while loop.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A](f: {(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    Bar.foo(\n"
+    "      repeat\n"
+    "        if c then break {(y) => y} end\n"
+    "        {(y: U32): U32 => y}\n"
+    "      until c else\n"
+    "        {(y: U32): U32 => y}\n"
+    "      end,\n"
+    "      U32(1))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A](f: {(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    Bar.foo[U32](\n"
+    "      repeat\n"
+    "        if c then break {(y) => y} end\n"
+    "        {(y: U32): U32 => y}\n"
+    "      until c else\n"
+    "        {(y: U32): U32 => y}\n"
+    "      end,\n"
+    "      U32(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, BreakValue_TypedValueGivesTypeArg)
+{
+  // A value with its own type doesn't wait, and gives A.
+  const char* src =
+    "primitive Bar\n"
+    "  fun only[A: Any val](a: A): A => a\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    let f = {(y: U32): U32 => y}\n"
+    "    Bar.only(while c do break {(y: U32): U32 => y} else f end)\n"
+    "    Bar.only(while c do break recover val [as U32: 1] end else\n"
+    "      recover val Array[U32] end end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeArgInferenceTest, BreakValue_UntypedArrayGivesNoTypeArg)
+{
+  // The array literal waits for A, as it does outside a break.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    Bar.foo(while c do break [U32(1)] else Array[U32] end)";
+
+  TEST_ERRORS_1(src, "could not infer the type arguments of 'foo'");
+}
+
+TEST_F(TypeArgInferenceTest, BreakValue_LeavesLoopAroundTheCall)
+{
+  // The break leaves a loop outside the argument, so its value isn't the
+  // argument's value and the argument doesn't wait.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A](f: {(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var c: Bool = true\n"
+    "    let a: ({(U32): U32} val | None) =\n"
+    "      while c do\n"
+    "        Bar.foo({(y) => y}, if c then U32(1) else break {(y) => y} end)\n"
+    "        None\n"
+    "      else\n"
+    "        None\n"
+    "      end\n";
+
+  TEST_COMPILE(src);
+}
+
 
 // --- Multiple arguments for the same type parameter ---
 

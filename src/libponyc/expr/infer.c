@@ -317,11 +317,10 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams)
   }
 }
 
-// Walk up from a node through propagation contexts, returning the parent
-// context or NULL when propagation stops. The method_body and loop_body
-// parameters are the targets of TK_RETURN and TK_BREAK respectively.
-static ast_t* antecedent_parent(ast_t* ast, ast_t* method_body,
-  ast_t* loop_body, bool* is_recovered)
+// The node whose expected type decides the expected type of `ast`, or NULL if
+// inference doesn't look further up. The value of a break gets the expected
+// type of the loop.
+static ast_t* antecedent_parent(ast_t* ast)
 {
   ast_t* parent = ast_parent(ast);
 
@@ -338,22 +337,11 @@ static ast_t* antecedent_parent(ast_t* ast, ast_t* method_body,
       return NULL;
     }
 
-    case TK_TUPLE:
-      return parent;
-
-    case TK_RECOVER:
-    {
-      if(is_recovered != NULL)
-        *is_recovered = true;
-      return parent;
-    }
-
-    case TK_RETURN:
-      return method_body;
-
     case TK_BREAK:
-      return loop_body;
+      return break_target_loop(parent);
 
+    case TK_TUPLE:
+    case TK_RECOVER:
     case TK_IF:
     case TK_IFDEF:
     case TK_IFTYPE:
@@ -376,22 +364,24 @@ static ast_t* antecedent_parent(ast_t* ast, ast_t* method_body,
   }
 }
 
-// Find the structural loop body (nearest TK_WHILE or TK_REPEAT's body)
-// between a TK_BREAK node and a given ancestor. Returns NULL when no
-// loop intervenes.
-static ast_t* structural_break_target(ast_t* brk, ast_t* ancestor)
+// Whether `node`, a part of `argument`, gets its expected type from the
+// expected type of `argument`.
+static bool antecedent_is_argument(ast_t* node, ast_t* argument)
 {
-  ast_t* node = ast_parent(brk);
-
-  while(node != NULL && node != ancestor)
+  // An array literal that is the receiver of a dot (`.values()`) gets it from
+  // the dot.
+  if((ast_id(node) == TK_ARRAY) && (node != argument))
   {
-    if(ast_id(node) == TK_WHILE || ast_id(node) == TK_REPEAT)
-      return ast_child(node);
+    ast_t* parent = ast_parent(node);
 
-    node = ast_parent(node);
+    if((ast_id(parent) == TK_DOT) && (ast_child(parent) == node))
+      node = parent;
   }
 
-  return NULL;
+  while((node != NULL) && (node != argument))
+    node = antecedent_parent(node);
+
+  return node != NULL;
 }
 
 // True when a node in the argument's subtree is antecedent-dependent:
@@ -406,31 +396,7 @@ static bool subtree_has_dependent(ast_t* node, ast_t* argument)
     case TK_BARELAMBDA:
     case TK_OBJECT:
     case TK_AS:
-    {
-      ast_t* start = node;
-
-      // For an array literal that is the receiver of a DOT (`.values()`),
-      // start from the DOT.
-      if(ast_id(node) == TK_ARRAY)
-      {
-        ast_t* p = ast_parent(node);
-        if(p != NULL && ast_id(p) == TK_DOT && ast_child(p) == node)
-          start = p;
-      }
-
-      ast_t* walk = start;
-      while(walk != NULL && walk != argument)
-      {
-        ast_t* break_target = NULL;
-
-        if(ast_id(walk) == TK_BREAK)
-          break_target = structural_break_target(walk, argument);
-
-        walk = antecedent_parent(walk, NULL, break_target, NULL);
-      }
-
-      return (walk == argument);
-    }
+      return antecedent_is_argument(node, argument);
 
     default:
       break;
@@ -502,27 +468,7 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument)
       if(!needs_type)
         break;
 
-      ast_t* start = node;
-
-      if(ast_id(node) == TK_ARRAY)
-      {
-        ast_t* p = ast_parent(node);
-        if(p != NULL && ast_id(p) == TK_DOT && ast_child(p) == node)
-          start = p;
-      }
-
-      ast_t* walk = start;
-      while(walk != NULL && walk != argument)
-      {
-        ast_t* break_target = NULL;
-
-        if(ast_id(walk) == TK_BREAK)
-          break_target = structural_break_target(walk, argument);
-
-        walk = antecedent_parent(walk, NULL, break_target, NULL);
-      }
-
-      return (walk == argument);
+      return antecedent_is_argument(node, argument);
     }
 
     // Object literals and `as` casts always have explicit types.
