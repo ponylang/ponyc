@@ -2417,7 +2417,7 @@ bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt)
     return false;
 
   // Types with the same name share a reach type, even when is_eqtype says
-  // they differ, such as G[String iso] and G[String iso!].
+  // they differ, such as G[String iso] and G[String iso^].
   if(genname_type(a, opt->strtab) == genname_type(b, opt->strtab))
     return true;
 
