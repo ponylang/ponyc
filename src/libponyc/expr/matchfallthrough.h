@@ -14,6 +14,16 @@ PONY_EXTERN_C_BEGIN
  */
 bool check_match_fallthrough(pass_opt_t* opt, ast_t* match);
 
+/**
+ * Returns true if `operand` and `pattern` share no runtime type, ignoring
+ * top-level capabilities. Returns false for any two same-arity tuples and for
+ * an empty-interface operand against a tuple pattern, because earlier elements
+ * bind before later ones are checked. Returns false when non-overlap cannot be
+ * proved.
+ */
+bool match_types_non_overlapping(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

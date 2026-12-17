@@ -1,8 +1,10 @@
 #include "matchfallthrough.h"
 #include "match.h"
 #include "../pass/expr.h"
+#include "../type/cap.h"
 #include "../type/matchtype.h"
 #include "../type/subtype.h"
+#include "../type/type_assume.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
@@ -21,6 +23,8 @@
 #define PATH_MAX_DEPTH 16
 #define MAX_ALTERNATIVES 64
 #define TYPES_DISJOINT_MAX_DEPTH 32
+#define VIEW_SCAN_BUDGET 256
+#define VIEW_SCAN_MAX_SEEN 64
 
 typedef struct path_t
 {
@@ -598,168 +602,581 @@ static bool is_bool_literal(ast_t* pattern, token_id* which)
   return false;
 }
 
-// Whether two types share no runtime type. For a top type vs a tuple, checks
-// each element directly so MATCHTYPE_DENY_CAP or MATCHTYPE_DENY_NODESC from
-// is_matchtype() doesn't hide a rejecting element (such as a class marked
-// \nosupertype\). At leaves, both directions of is_matchtype() must reject
-// because it is asymmetric; types that only fail capability checks still share
-// a runtime type.
-static bool types_disjoint_depth(ast_t* a, ast_t* b, pass_opt_t* opt,
-  size_t depth)
+static bool is_distinct_concrete_nominal(ast_t* a, ast_t* b)
 {
-  if((a == NULL) || (b == NULL) || (ast_id(a) == TK_DONTCARETYPE) ||
-    (ast_id(b) == TK_DONTCARETYPE) || (depth >= TYPES_DISJOINT_MAX_DEPTH))
-    return false;
-
-  if(ast_id(a) == TK_ARROW)
-    return types_disjoint_depth(ast_childidx(a, 1), b, opt, depth + 1);
-
-  if(ast_id(b) == TK_ARROW)
-    return types_disjoint_depth(a, ast_childidx(b, 1), opt, depth + 1);
-
-  if(ast_id(a) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(a);
-    if(unfolded == NULL)
-      return false;
-
-    bool r = types_disjoint_depth(unfolded, b, opt, depth + 1);
-    ast_free_unattached(unfolded);
-    return r;
-  }
-
-  if(ast_id(b) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(b);
-    if(unfolded == NULL)
-      return false;
-
-    bool r = types_disjoint_depth(a, unfolded, opt, depth + 1);
-    ast_free_unattached(unfolded);
-    return r;
-  }
-
-  if(ast_id(a) == TK_UNIONTYPE)
-  {
-    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
-    {
-      if(!types_disjoint_depth(child, b, opt, depth + 1))
-        return false;
-    }
-
-    return true;
-  }
-
-  if(ast_id(b) == TK_UNIONTYPE)
-  {
-    for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
-    {
-      if(!types_disjoint_depth(a, child, opt, depth + 1))
-        return false;
-    }
-
-    return true;
-  }
-
-  if(ast_id(a) == TK_ISECTTYPE)
-  {
-    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
-    {
-      if(types_disjoint_depth(child, b, opt, depth + 1))
-        return true;
-    }
-
-    return false;
-  }
-
-  if(ast_id(b) == TK_ISECTTYPE)
-  {
-    for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
-    {
-      if(types_disjoint_depth(a, child, opt, depth + 1))
-        return true;
-    }
-
-    return false;
-  }
-
-  if((ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE))
-  {
-    if(ast_childcount(a) != ast_childcount(b))
-      return true;
-
-    ast_t* ac = ast_child(a);
-    ast_t* bc = ast_child(b);
-
-    while(ac != NULL)
-    {
-      if(types_disjoint_depth(ac, bc, opt, depth + 1))
-        return true;
-
-      ac = ast_sibling(ac);
-      bc = ast_sibling(bc);
-    }
-
-    return false;
-  }
-
-  if((ast_id(a) == TK_NOMINAL) && is_top_type(a, true, opt) &&
-    (ast_id(b) == TK_TUPLETYPE))
-  {
-    for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
-    {
-      if(types_disjoint_depth(a, child, opt, depth + 1))
-        return true;
-    }
-
-    return false;
-  }
-
-  if((ast_id(b) == TK_NOMINAL) && is_top_type(b, true, opt) &&
-    (ast_id(a) == TK_TUPLETYPE))
-  {
-    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
-    {
-      if(types_disjoint_depth(b, child, opt, depth + 1))
-        return true;
-    }
-
-    return false;
-  }
-
-  if((ast_id(a) == TK_TYPEPARAMREF) &&
-    ((ast_id(b) == TK_TUPLETYPE) || (ast_id(b) == TK_TYPEPARAMREF) ||
-      ((ast_id(b) == TK_NOMINAL) && is_top_type(b, true, opt))))
-  {
-    ast_t* upper = typeparam_upper(a);
-    if(upper == NULL)
-      return false;
-
-    bool r = types_disjoint_depth(upper, b, opt, depth + 1);
-    ast_free_unattached(upper);
-    return r;
-  }
-
-  if((ast_id(b) == TK_TYPEPARAMREF) &&
-    ((ast_id(a) == TK_TUPLETYPE) ||
-      ((ast_id(a) == TK_NOMINAL) && is_top_type(a, true, opt))))
-  {
-    ast_t* upper = typeparam_upper(b);
-    if(upper == NULL)
-      return false;
-
-    bool r = types_disjoint_depth(a, upper, opt, depth + 1);
-    ast_free_unattached(upper);
-    return r;
-  }
-
-  return (is_matchtype(a, b, NULL, opt) == MATCHTYPE_REJECT) &&
-    (is_matchtype(b, a, NULL, opt) == MATCHTYPE_REJECT);
+  return (ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
+    is_concrete(a) && is_concrete(b) && (ast_data(a) != ast_data(b));
 }
 
-static bool types_disjoint(ast_t* a, ast_t* b, pass_opt_t* opt)
+typedef struct view_scan_t
 {
-  return types_disjoint_depth(a, b, opt, 0);
+  ast_t* seen_tp[VIEW_SCAN_MAX_SEEN];
+  size_t seen_tp_len;
+  ast_t* seen_alias[TYPES_DISJOINT_MAX_DEPTH];
+  bool seen_alias_in_arg[TYPES_DISJOINT_MAX_DEPTH];
+  size_t seen_alias_len;
+  size_t budget;
+} view_scan_t;
+
+typedef enum disjoint_mode_t
+{
+  DISJOINT_REACHABILITY,
+  DISJOINT_NON_OVERLAP
+} disjoint_mode_t;
+
+static bool type_has_unreified_view_scan(ast_t* type, view_scan_t* scan,
+  bool in_typearg)
+{
+  if(scan->budget == 0)
+    return true;
+
+  scan->budget--;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      if(ast_id(typeargs) == TK_TYPEARGS)
+      {
+        for(ast_t* arg = ast_child(typeargs); arg != NULL;
+          arg = ast_sibling(arg))
+        {
+          if(type_has_unreified_view_scan(arg, scan, true))
+            return true;
+        }
+      }
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      for(size_t i = 0; i < scan->seen_alias_len; i++)
+      {
+        if((scan->seen_alias[i] == def) &&
+          (scan->seen_alias_in_arg[i] || !in_typearg))
+          return false;
+      }
+
+      if(scan->seen_alias_len >= TYPES_DISJOINT_MAX_DEPTH)
+        return true;
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      size_t slot = scan->seen_alias_len++;
+      scan->seen_alias[slot] = def;
+      scan->seen_alias_in_arg[slot] = in_typearg;
+      bool r = type_has_unreified_view_scan(unfolded, scan, in_typearg);
+      scan->seen_alias_len--;
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_ARROW:
+      if(in_typearg)
+        return true;
+
+      return type_has_unreified_view_scan(ast_childidx(type, 1), scan, false);
+
+    case TK_TYPEPARAMREF:
+    {
+      if(!in_typearg)
+        return false;
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      for(size_t i = 0; i < scan->seen_tp_len; i++)
+      {
+        if(scan->seen_tp[i] == def)
+          return false;
+      }
+
+      if(scan->seen_tp_len >= VIEW_SCAN_MAX_SEEN)
+        return true;
+
+      scan->seen_tp[scan->seen_tp_len++] = def;
+      ast_t* constraint = typeparam_constraint(type);
+
+      if(constraint == NULL)
+        return false;
+
+      if(type_contains_thistype(constraint))
+        return true;
+
+      return type_has_unreified_view_scan(constraint, scan, true);
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      if(ast_id(typeargs) != TK_TYPEARGS)
+        return false;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(type_has_unreified_view_scan(arg, scan, true))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_unreified_view_scan(child, scan, in_typearg))
+          return true;
+      }
+
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool type_has_unreified_typearg_view(ast_t* type)
+{
+  view_scan_t scan;
+  scan.seen_tp_len = 0;
+  scan.seen_alias_len = 0;
+  scan.budget = VIEW_SCAN_BUDGET;
+  return type_has_unreified_view_scan(type, &scan, false);
+}
+
+static void strip_leaf_ephemeral(ast_t* copy, bool* incomplete,
+  bool* stripped_any)
+{
+  if(cap_series_ends_in_view(copy))
+  {
+    if(cap_series_needs_eph_op(copy, CAP_EPH_STRIP))
+    {
+      if(!type_apply_eph(copy, CAP_EPH_STRIP, copy))
+        *incomplete = true;
+
+      *stripped_any = true;
+    }
+  } else {
+    token_id eph = type_eph(copy);
+
+    if((eph == TK_EPHEMERAL) ||
+      ((eph == TK_ALIASED) && !cap_tracks_eph(type_cap(copy))))
+    {
+      type_set_eph(copy, TK_NONE);
+      *stripped_any = true;
+    }
+  }
+}
+
+static ast_t* strip_ephemeral_copy_impl(ast_t* type, ast_t** seen,
+  size_t seen_len, size_t depth, bool* incomplete, bool* stripped_any,
+  bool* hit_cycle)
+{
+  if(depth >= TYPES_DISJOINT_MAX_DEPTH)
+  {
+    *incomplete = true;
+    return ast_dup(type);
+  }
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      for(size_t i = 0; i < seen_len; i++)
+      {
+        if(type_assume_same(seen[i], type, true))
+        {
+          *hit_cycle = true;
+
+          if((type_eph(type) != TK_NONE) || cap_series_ends_in_view(type))
+          {
+            *incomplete = true;
+          } else if(ast_id(typeargs) == TK_TYPEARGS) {
+            bool arg_incomplete = false;
+            bool arg_stripped = false;
+            bool arg_cycle = false;
+
+            for(ast_t* arg = ast_child(typeargs); arg != NULL;
+              arg = ast_sibling(arg))
+            {
+              ast_t* probe = strip_ephemeral_copy_impl(arg, seen, seen_len,
+                depth + 1, &arg_incomplete, &arg_stripped, &arg_cycle);
+              ast_free_unattached(probe);
+
+              if(arg_incomplete || arg_stripped)
+              {
+                *incomplete = true;
+                break;
+              }
+            }
+          }
+
+          return ast_dup(type);
+        }
+      }
+
+      if(seen_len >= TYPES_DISJOINT_MAX_DEPTH)
+      {
+        *incomplete = true;
+        return ast_dup(type);
+      }
+
+      // Unfold before stripping: alias expansion depends on `^` (for example,
+      // `Aliased[Inner iso^]` unfolds to `Inner iso`, not `Inner iso!`).
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+      {
+        *incomplete = true;
+        return ast_dup(type);
+      }
+
+      seen[seen_len] = type;
+      bool body_stripped = false;
+      bool body_cycle = false;
+      ast_t* norm = strip_ephemeral_copy_impl(unfolded, seen, seen_len + 1,
+        depth + 1, incomplete, &body_stripped, &body_cycle);
+      ast_free_unattached(unfolded);
+
+      if(body_cycle && body_stripped)
+        *incomplete = true;
+
+      if(body_stripped)
+        *stripped_any = true;
+
+      if(body_cycle)
+        *hit_cycle = true;
+
+      return norm;
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* copy = ast_dup(type);
+      ast_t* typeargs = ast_childidx(copy, 2);
+
+      if(ast_id(typeargs) == TK_TYPEARGS)
+      {
+        for(ast_t* arg = ast_child(typeargs); arg != NULL; )
+        {
+          ast_t* next = ast_sibling(arg);
+          ast_t* norm = strip_ephemeral_copy_impl(arg, seen, seen_len,
+            depth + 1, incomplete, stripped_any, hit_cycle);
+          ast_replace(&arg, norm);
+          arg = next;
+        }
+      }
+
+      strip_leaf_ephemeral(copy, incomplete, stripped_any);
+      return copy;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* copy = ast_dup(type);
+      strip_leaf_ephemeral(copy, incomplete, stripped_any);
+      return copy;
+    }
+
+    case TK_ARROW:
+    {
+      // Only strip the right side; stripping `^` from the left viewpoint
+      // changes adapted capabilities (e.g. `iso^->box` is `val`, not `tag`).
+      ast_t* copy = ast_dup(type);
+      ast_t* right = ast_childidx(copy, 1);
+      ast_t* norm = strip_ephemeral_copy_impl(right, seen, seen_len, depth + 1,
+        incomplete, stripped_any, hit_cycle);
+      ast_replace(&right, norm);
+      return copy;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* copy = ast_dup(type);
+
+      for(ast_t* child = ast_child(copy); child != NULL; )
+      {
+        ast_t* next = ast_sibling(child);
+        ast_t* norm = strip_ephemeral_copy_impl(child, seen, seen_len,
+          depth + 1, incomplete, stripped_any, hit_cycle);
+        ast_replace(&child, norm);
+        child = next;
+      }
+
+      return copy;
+    }
+
+    default:
+      return ast_dup(type);
+  }
+}
+
+// Clear ephemerality and non-iso/trn aliasing so types that share a runtime
+// descriptor (such as Wrap[Inner iso] and Wrap[Inner iso^]) are not reported
+// disjoint by is_matchtype(). Sets `*incomplete` if stripping cannot finish
+// (depth cap, failed alias unfold, or a cyclic alias whose body or arguments
+// required stripping).
+static ast_t* strip_ephemeral_copy(ast_t* type, bool* incomplete)
+{
+  ast_t* seen[TYPES_DISJOINT_MAX_DEPTH];
+  bool stripped_any = false;
+  bool hit_cycle = false;
+  *incomplete = false;
+  return strip_ephemeral_copy_impl(type, seen, 0, 0, incomplete, &stripped_any,
+    &hit_cycle);
+}
+
+// Whether `operand` and `pattern` share no runtime type, ignoring top-level
+// capabilities. Under DISJOINT_REACHABILITY, the relation is symmetric (used
+// for cross-case fallthrough reachability): two same-arity tuples are disjoint
+// if any element pair is disjoint, and a top type vs a tuple checks each tuple
+// element so MATCHTYPE_DENY_CAP or MATCHTYPE_DENY_NODESC from is_matchtype()
+// does not hide a rejecting element (such as a class marked \nosupertype\).
+// Under DISJOINT_NON_OVERLAP, `operand` and `pattern` are asymmetric (used for
+// capture soundness): recursive calls must preserve `(operand, pattern)` order,
+// same-arity tuples return false (a later element must not exempt an earlier
+// binding), and a top-type `operand` against a tuple `pattern` returns false.
+// At leaves, both directions of is_matchtype() must reject because it is
+// asymmetric; types that only fail capability checks still share a runtime
+// type.
+static bool types_disjoint_depth(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt, size_t depth, disjoint_mode_t mode)
+{
+  if((operand == NULL) || (pattern == NULL) ||
+    (ast_id(operand) == TK_DONTCARETYPE) ||
+    (ast_id(pattern) == TK_DONTCARETYPE) ||
+    (depth >= TYPES_DISJOINT_MAX_DEPTH))
+    return false;
+
+  if(ast_id(operand) == TK_ARROW)
+    return types_disjoint_depth(ast_childidx(operand, 1), pattern, opt,
+      depth + 1, mode);
+
+  if(ast_id(pattern) == TK_ARROW)
+    return types_disjoint_depth(operand, ast_childidx(pattern, 1), opt,
+      depth + 1, mode);
+
+  if(ast_id(operand) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(operand);
+    if(unfolded == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(unfolded, pattern, opt, depth + 1, mode);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(pattern) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(pattern);
+    if(unfolded == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(operand, unfolded, opt, depth + 1, mode);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(operand) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(operand); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!types_disjoint_depth(child, pattern, opt, depth + 1, mode))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(ast_id(pattern) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(pattern); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(!types_disjoint_depth(operand, child, opt, depth + 1, mode))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(ast_id(operand) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(operand); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(child, pattern, opt, depth + 1, mode))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(ast_id(pattern) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(pattern); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(operand, child, opt, depth + 1, mode))
+        return true;
+    }
+
+    return false;
+  }
+
+  if((ast_id(operand) == TK_TUPLETYPE) && (ast_id(pattern) == TK_TUPLETYPE))
+  {
+    if(ast_childcount(operand) != ast_childcount(pattern))
+      return true;
+
+    // For capture non-overlap, a later tuple element must not exempt an
+    // earlier element that binds before the later element is checked.
+    if(mode == DISJOINT_NON_OVERLAP)
+      return false;
+
+    ast_t* oc = ast_child(operand);
+    ast_t* pc = ast_child(pattern);
+
+    while(oc != NULL)
+    {
+      if(types_disjoint_depth(oc, pc, opt, depth + 1, mode))
+        return true;
+
+      oc = ast_sibling(oc);
+      pc = ast_sibling(pc);
+    }
+
+    return false;
+  }
+
+  if((ast_id(operand) == TK_NOMINAL) && is_top_type(operand, true, opt) &&
+    (ast_id(pattern) == TK_TUPLETYPE))
+  {
+    if(mode == DISJOINT_NON_OVERLAP)
+      return false;
+
+    for(ast_t* child = ast_child(pattern); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(operand, child, opt, depth + 1, mode))
+        return true;
+    }
+
+    return false;
+  }
+
+  if((ast_id(pattern) == TK_NOMINAL) && is_top_type(pattern, true, opt) &&
+    (ast_id(operand) == TK_TUPLETYPE))
+  {
+    for(ast_t* child = ast_child(operand); child != NULL;
+      child = ast_sibling(child))
+    {
+      if(types_disjoint_depth(child, pattern, opt, depth + 1, mode))
+        return true;
+    }
+
+    return false;
+  }
+
+  if((ast_id(operand) == TK_TYPEPARAMREF) &&
+    (ast_id(pattern) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(operand)) ==
+      typeparam_root((ast_t*)ast_data(pattern))))
+    return false;
+
+  if(ast_id(operand) == TK_TYPEPARAMREF)
+  {
+    ast_t* upper = typeparam_upper(operand);
+    if(upper == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(upper, pattern, opt, depth + 1, mode);
+    ast_free_unattached(upper);
+    return r;
+  }
+
+  if(ast_id(pattern) == TK_TYPEPARAMREF)
+  {
+    ast_t* upper = typeparam_upper(pattern);
+    if(upper == NULL)
+      return false;
+
+    bool r = types_disjoint_depth(operand, upper, opt, depth + 1, mode);
+    ast_free_unattached(upper);
+    return r;
+  }
+
+  if(is_distinct_concrete_nominal(operand, pattern))
+    return true;
+
+  if(type_contains_thistype(operand) || type_contains_thistype(pattern))
+  {
+    ast_t* pair = ast_from(operand, TK_TUPLETYPE);
+    ast_append(pair, ast_dup(operand));
+    ast_append(pair, ast_dup(pattern));
+    ast_t* split = viewpoint_reifythis(pair, opt);
+    ast_free_unattached(pair);
+    pony_assert(split != NULL);
+
+    bool disjoint = true;
+
+    for(ast_t* inst = ast_child(split); disjoint && (inst != NULL);
+      inst = ast_sibling(inst))
+    {
+      disjoint = types_disjoint_depth(ast_child(inst), ast_childidx(inst, 1),
+        opt, depth + 1, mode);
+    }
+
+    ast_free_unattached(split);
+    return disjoint;
+  }
+
+  if(type_has_unreified_typearg_view(operand) ||
+    type_has_unreified_typearg_view(pattern))
+    return false;
+
+  bool incomplete_a = false;
+  bool incomplete_b = false;
+  ast_t* norm_a = strip_ephemeral_copy(operand, &incomplete_a);
+  ast_t* norm_b = strip_ephemeral_copy(pattern, &incomplete_b);
+
+  bool disjoint = false;
+
+  if(!incomplete_a && !incomplete_b)
+  {
+    disjoint = (is_matchtype(norm_a, norm_b, NULL, opt) == MATCHTYPE_REJECT) &&
+      (is_matchtype(norm_b, norm_a, NULL, opt) == MATCHTYPE_REJECT);
+  }
+
+  ast_free_unattached(norm_a);
+  ast_free_unattached(norm_b);
+  return disjoint;
+}
+
+static bool match_types_disjoint(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return types_disjoint_depth(a, b, opt, 0, DISJOINT_REACHABILITY);
+}
+
+bool match_types_non_overlapping(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt)
+{
+  return types_disjoint_depth(operand, pattern, opt, 0, DISJOINT_NON_OVERLAP);
 }
 
 typedef struct side_t
@@ -884,11 +1301,11 @@ static bool reachable(ast_t* operand, ast_t* p1, ast_t* t1, side_t* s1,
     // A pattern of any other type must still share a runtime type with the
     // operand here.
     if(!tuple1 && !leaf1 && (c1 != CONSTRAINT_NONE) &&
-      types_disjoint(operand, leaf_requirement(p1, t1, c1, opt), opt))
+      match_types_disjoint(operand, leaf_requirement(p1, t1, c1, opt), opt))
       return false;
 
     if(!tuple2 && !leaf2 && (c2 != CONSTRAINT_NONE) &&
-      types_disjoint(operand, leaf_requirement(p2, t2, c2, opt), opt))
+      match_types_disjoint(operand, leaf_requirement(p2, t2, c2, opt), opt))
       return false;
 
     ast_t* o_child = ((operand != NULL) && (ast_id(operand) == TK_TUPLETYPE))
@@ -939,10 +1356,11 @@ static bool reachable(ast_t* operand, ast_t* p1, ast_t* t1, side_t* s1,
   ast_t* r2 = (c2 == CONSTRAINT_NONE) ? NULL :
     leaf_requirement(p2, t2, c2, opt);
 
-  if(types_disjoint(r1, r2, opt))
+  if(match_types_disjoint(r1, r2, opt))
     return false;
 
-  if(types_disjoint(operand, r1, opt) || types_disjoint(operand, r2, opt))
+  if(match_types_disjoint(operand, r1, opt) ||
+    match_types_disjoint(operand, r2, opt))
     return false;
 
   return true;

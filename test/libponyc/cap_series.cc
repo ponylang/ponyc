@@ -3154,22 +3154,70 @@ TEST_F(CapSeriesTest, AsCastPreservesAliasedTrailingViewAndStripsEph)
   ast_free_unattached(be_read);
 }
 
-// Casting an unconsumed value to a union containing an aliased type parameter
-// branch and Eph[iso->Holder ref] runs AS_LEAF_STRIP_EPHEMERAL and rejects the
-// capture.
+// Narrowing a consumed value to a union containing an aliased type parameter
+// branch and Eph[iso->Holder ref] strips ephemerality from the generated
+// capture, while the unconsumed cast fails capability checking.
 TEST_F(CapSeriesTest, AsCastStripEphTrailingViewUnconsumedRejected)
 {
+  const char* ok_strip =
+    "class A\n"
+    "class B\n"
+    "class Holder\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun consumed_strip_nom[T: A #any](\n"
+    "    x: (T! | B box | Holder iso | None))\n"
+    "    : (T! | B box | Eph[iso->Holder ref]) ?\n"
+    "  =>\n"
+    "    (consume x) as (T! | B box | Eph[iso->Holder ref])\n";
+
+  TEST_COMPILE(ok_strip);
+
+  ast_t* fn = lookup_member("P", "consumed_strip_nom");
+  ASSERT_NE((void*)NULL, fn);
+  auto find_first = [](ast_t* node, token_id id, auto&& self) -> ast_t*
+  {
+    if(node == NULL)
+      return NULL;
+    if(ast_id(node) == id)
+      return node;
+    for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+    {
+      ast_t* found = self(c, id, self);
+      if(found != NULL)
+        return found;
+    }
+    return NULL;
+  };
+  ast_t* pattern = find_first(fn, TK_MATCH_CAPTURE, find_first);
+  ASSERT_NE((void*)NULL, pattern);
+  ast_t* cap_type = ast_type(pattern);
+  ASSERT_NE((void*)NULL, cap_type);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(cap_type));
+
+  ast_t* holder_arm = NULL;
+  for(ast_t* arm = ast_child(cap_type); arm != NULL; arm = ast_sibling(arm))
+  {
+    if((ast_id(arm) == TK_NOMINAL) && cap_series_ends_in_view(arm))
+      holder_arm = arm;
+  }
+  ASSERT_NE((void*)NULL, holder_arm);
+  ASSERT_EQ(TK_NONE, type_eph(holder_arm));
+  ASSERT_FALSE(cap_series_needs_eph_op(holder_arm, CAP_EPH_STRIP));
+
   const char* bad_strip =
     "class A\n"
     "class B\n"
     "class Holder\n"
     "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
-    "  fun unconsumed_strip_nom[T: A #any](x: (T! | B box | None)):\n"
-    "    (T! | B box | Eph[iso->Holder ref]) ? =>\n"
+    "  fun unconsumed_strip_nom[T: A #any](\n"
+    "    x: (T! | B box | Holder iso | None))\n"
+    "    : (T! | B box | Eph[iso->Holder ref]) ?\n"
+    "  =>\n"
     "    x as (T! | B box | Eph[iso->Holder ref])\n";
 
-  TEST_ERRORS_1(bad_strip, "this capture is unsound");
+  TEST_ERRORS_1(bad_strip, "this capture violates capabilities");
 }
 
 // Aliasing a trailing-view type parameter records the alias even when its
@@ -3730,23 +3778,21 @@ static ast_t* make_test_arrow(ast_t* left, ast_t* right)
 // match soundness check per-member capabilities of trailing-view types.
 TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
 {
-  // Concrete trailing-view match captures require consuming when a tracking
-  // capability is unaliased.
+  // Trailing-view and arrow match captures require consuming when an iso or
+  // trn capability is unaliased.
   const char* match_ok =
-    "class A\n"
     "class Holder\n"
     "type IsoH is iso->Holder ref\n"
     "type BoxH is box->Holder ref\n"
     "type Aliased[X: Any #any] is X!\n"
-    "primitive P\n"
-    "  fun ok_iso_consume(x: IsoH): (Holder tag | A iso) =>\n"
+    "class P\n"
+    "  fun box ok_iso_consume(x: IsoH): (this->Holder iso^ | None) =>\n"
     "    match consume x\n"
-    "    | let y: (Holder tag | A iso) => consume y\n"
+    "    | let y: this->Holder iso => consume y\n"
     "    end\n"
-    "  fun ok_box_consume(x: BoxH): (Holder box | A iso) =>\n"
-    "    let x2 = x\n"
-    "    match consume x2\n"
-    "    | let y: (Holder box | A iso) => consume y\n"
+    "  fun ok_box_unconsumed(x: BoxH): Holder box =>\n"
+    "    match x\n"
+    "    | let y: Holder box => y\n"
     "    end\n"
     "  fun ok_cap_aliased(x: IsoH): Aliased[IsoH] =>\n"
     "    match x\n"
@@ -3756,28 +3802,42 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
   TEST_COMPILE(match_ok);
 
   const char* match_bad =
-    "class A\n"
     "class Holder\n"
     "type IsoH is iso->Holder ref\n"
+    "type BoxH is box->Holder ref\n"
     "type Aliased[X: Any #any] is X!\n"
-    "primitive P\n"
-    "  fun bad_unconsumed(x: IsoH): (Holder tag | A iso) =>\n"
+    "class P\n"
+    "  fun box bad_unconsumed(x: IsoH): (this->Holder iso^ | None) =>\n"
     "    match x\n"
-    "    | let y: (Holder tag | A iso) => consume y\n"
+    "    | let y: this->Holder iso => consume y\n"
     "    end\n"
-    "  fun bad_aliased(x: Aliased[IsoH]): (Holder tag | A iso) =>\n"
+    "  fun box bad_aliased(x: Aliased[IsoH]): (this->Holder iso^ | None) =>\n"
     "    match consume x\n"
-    "    | let y: (Holder tag | A iso) => consume y\n"
+    "    | let y: this->Holder iso => consume y\n"
     "    end\n"
-    "  fun bad_capture(x: A box): (A box | IsoH) =>\n"
+    "  fun box bad_box_consume(x: BoxH): (this->Holder iso^ | None) =>\n"
+    "    let x2 = x\n"
+    "    match consume x2\n"
+    "    | let y: this->Holder iso => consume y\n"
+    "    end\n"
+    "  fun box bad_capture(x: Holder iso): (this->IsoH^ | None) =>\n"
     "    match x\n"
-    "    | let y: (A box | IsoH) => consume y\n"
+    "    | let y: this->IsoH => consume y\n"
+    "    end\n"
+    "  fun bad_arrow_tp[T: Holder #read](x: Holder iso) =>\n"
+    "    match x\n"
+    "    | let y: iso->T => None\n"
     "    end\n";
 
-  TEST_ERRORS_3(match_bad,
+  const char* match_bad_errs[] = {
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound");
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    NULL
+  };
+  DO(test_expected_errors(match_bad, "expr", match_bad_errs));
 
   const char* base =
     "class Holder\n"

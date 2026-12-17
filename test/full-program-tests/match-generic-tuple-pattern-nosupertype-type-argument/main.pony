@@ -3,7 +3,7 @@
 class \nosupertype\ N
 
 primitive G
-  fun m[A](a: Any val): Bool =>
+  fun m[A: (N val | U32)](a: Any val): Bool =>
     match a
     | (let x: A, let y: U32) => true
     else

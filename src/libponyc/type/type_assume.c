@@ -155,7 +155,8 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
         token_id s_cap = (qid == TK_NOMINAL) ? type_cap(stored) :
           type_start_cap(stored);
 
-        if((q_cap != s_cap) || (type_eph(query) != type_eph(stored)))
+        if((q_cap != s_cap) || (type_eph(query) != type_eph(stored)) ||
+          !cap_series_equal(query, stored))
           return false;
       }
 
