@@ -30,6 +30,14 @@ bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
 // arguments are written. Reports no errors.
 bool defaults_supply_all_typeargs(ast_t* typeparams, pass_opt_t* opt);
 
+/**
+ * Returns `typearg` with the recorded capability changes and the `!` or `^`
+ * of `ref`, a reference to the type parameter that `typearg` is the argument
+ * for. May return `typearg` itself, such as when `ref` has neither or
+ * aliasing leaves `typearg` as it is. The caller owns any other result.
+ */
+ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt);
+
 ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate);
 

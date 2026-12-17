@@ -16,7 +16,7 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
   AST_GET_CHILDREN(orig_param, id, constraint, deflt);
   const char* name = ast_name(id);
 
-  constraint = sanitise_type(constraint, opt);
+  constraint = sanitise_written_type(constraint, opt);
   pony_assert(constraint != NULL);
 
   // New type parameter has the same constraint as the old one (sanitised)
@@ -219,7 +219,8 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
     // Later passes re-derive start capability and ephemerality from the
-    // constraint; keep recorded changes and starting ephemerality, but drop ^.
+    // constraint; keep recorded changes and starting ephemerality, but drop a
+    // written ! or ^.
     type_set_start_cap(type, TK_NONE);
     type_set_eph(type, TK_NONE);
     type_apply_eph(type, CAP_EPH_STRIP, type);
@@ -232,6 +233,8 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
     sanitise(&p, opt);
 }
 
+
+static void sanitise_keep_ephemerality(ast_t* clean, ast_t* from);
 
 static void sanitise_keep_arrow_ephemerality(ast_t* clean, ast_t* from)
 {
@@ -263,7 +266,19 @@ ast_t* sanitise_type(ast_t* type, pass_opt_t* opt)
 }
 
 
-void sanitise_keep_ephemerality(ast_t* clean, ast_t* from)
+ast_t* sanitise_written_type(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* clean = sanitise_type(type, opt);
+  sanitise_keep_ephemerality(clean, type);
+  return clean;
+}
+
+
+// Puts back the ephemerality of each type parameter reference in `clean`, a
+// type that sanitise_type made from `from`. sanitise_type clears it so that a
+// later pass works it out from the parameter's constraint. One that is part of
+// the type, such as the `^` of a written `A^`, has to be kept.
+static void sanitise_keep_ephemerality(ast_t* clean, ast_t* from)
 {
   if(ast_id(clean) == TK_TYPEPARAMREF)
   {

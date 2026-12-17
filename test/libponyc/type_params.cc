@@ -23,7 +23,32 @@
     DO(test_expected_error_frames(src, "ir", errs, frames)); }
 
 class TypeParamsTest : public PassTest
-{};
+{
+protected:
+  // Whether a frame of the first error contains `msg`. A failure lists the
+  // frames.
+  testing::AssertionResult first_error_has_frame(const char* msg)
+  {
+    errormsg_t* e = errors_get_first(opt.check.errors);
+
+    if(e == NULL)
+      return testing::AssertionFailure() << "no error";
+
+    std::string frames;
+
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      if(strstr(f->msg, msg) != NULL)
+        return testing::AssertionSuccess();
+
+      frames += "\n  ";
+      frames += f->msg;
+    }
+
+    return testing::AssertionFailure() << "no frame contains \"" << msg
+      << "\"; frames:" << frames;
+  }
+};
 
 TEST_F(TypeParamsTest, DefaultCapInConstraint_ClassGetsRef)
 {
@@ -748,6 +773,478 @@ TEST_F(TypeParamsTest, ConstrainedByTypeParam_SelfReferentialStillWorks)
   const char* src =
     "class A[X, Y: X]\n"
     "  var f: A[X, Y] = A[X, Y]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+// With Y: X!, Y's type argument is X's type argument aliased. When X can be
+// iso or trn, a Y isn't an X. See ponylang/ponyc#7931.
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_NotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "  var x: U64 = 0\n"
+    "  fun ref set(v: U64) => x = v\n"
+
+    "primitive Bad\n"
+    "  fun forge[X, Y: X!](y: Y): X =>\n"
+    "    y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A val = recover val A end\n"
+    "    let a_tag: A tag = a\n"
+    "    Bad.forge[A iso, A tag](a_tag).set(42)\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  // The error names Y's constraint and the capability rule that failed.
+  ASSERT_TRUE(first_error_has_frame(
+    "Y #alias ^ is not a subtype of X #any: Y's constraint is X #any !"));
+  ASSERT_TRUE(first_error_has_frame(
+    "X #any ! is not a subtype of X #any: #any! is not a subcap of #any"));
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_CapSetNotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Y: X!](y: Y): X => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_SendNotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: A #send, Y: X!](y: Y): X => consume y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_UnionNotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun f[X: (A iso | B ref), Y: X!](y: Y): X => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_MultiHopNotSubtype)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X, Y: X!, Z: Y](z: Z): X => z\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  ASSERT_TRUE(first_error_has_frame("Z's constraint is Y"));
+  ASSERT_TRUE(first_error_has_frame("Y's constraint is X #any !"));
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_DefaultTypeArgNotInConstraint)
+{
+  const char* src =
+    "class C[X, Y: X = X!]\n"
+    "primitive P\n"
+    "  fun f[Z](c: C[Z]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_ClassNotSubtype)
+{
+  const char* src =
+    "class C[X, Y: X!]\n"
+    "  var y: Y\n"
+    "  new create(y': Y) => y = y'\n"
+    "  fun ref get(): X => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_IftypeNarrowedNotSubtype)
+{
+  // Y is box when X is trn, so a Y #read still isn't an X.
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Y: X!](y: Y): (X | None) =>\n"
+    "    iftype Y <: A #read then y else None end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_LambdaNotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Y: X!](y: Y): X =>\n"
+    "    {(y': Y): X => y'}(y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_ObjectLiteralNotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Y: X!](y: Y): X =>\n"
+    "    object\n"
+    "      fun apply(y': Y): X => y'\n"
+    "    end.apply(y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_GuardedObjectLiteralNotSubtype)
+{
+  // The guard narrows Y's constraint to (X! & A box). Y is box when X is trn.
+  const char* src =
+    "class A\n"
+    "class C[X: A #any, Y: X!]\n"
+    "  fun f(y: Y, x: X): X iftype Y <: A box =>\n"
+    "    object\n"
+    "      fun apply(y': Y): X => y'\n"
+    "    end.apply(y)\n"
+    "  fun f(y: Y, x: X): X => consume x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_IsectLambdaNotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Y: (X! & A #any)](y: Y): X =>\n"
+    "    {(y': Y): X => y'}(y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_UnionLambdaNotSubtype)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Y: (X! | None)](y: Y): (X | None) =>\n"
+    "    {(y': Y): (X | None) => y'}(y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_ArrowNotSubtype)
+{
+  // With X iso and Y tag, val->Y is tag but val->X is val.
+  const char* src =
+    "primitive P\n"
+    "  fun f[X, Y: X!](y: val->Y): val->X => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_TupleNotSubtype)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X, Y: X!](y: (Y, Y)): (X, X) => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_FieldViewNotSubtype)
+{
+  // Through a ref receiver, this->X is X.
+  const char* src =
+    "class C[X, Y: X!]\n"
+    "  var y: Y\n"
+    "  new create(y': Y) => y = y'\n"
+    "  fun get(): this->X => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_TypeArgOutsideConstraint)
+{
+  // Y's type argument need not have X's capability, so Y can't be the type
+  // argument for G's Y2, whose type argument must have X2's.
+  const char* src =
+    "class G[X2, Y2: X2]\n"
+    "  fun get(y: Y2): X2 => y\n"
+    "primitive P\n"
+    "  fun f[X, Y: X!](y: Y): X => G[X, Y].get(y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, AliasedTypeArgOutsideSameTypeParamConstraint)
+{
+  // X! and X stand for the same type argument, but X! is its alias, which
+  // isn't X's capability when X is iso or trn.
+  const char* src =
+    "primitive P\n"
+    "  fun g[X2, Y2: X2](y: Y2): X2 => y\n"
+    "  fun f[X](x: X!): X => g[X, X!](x)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  ASSERT_TRUE(first_error_has_frame("X #any ! is not in constraint X #any: "
+    "when the type argument is iso, iso! is not in constraint iso"));
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintMethodNotCompatible)
+{
+  // T's f accepts a Y whose type argument is an alias of X's. C's f needs
+  // a Y with X's capability, so C's f can't stand in for T's.
+  const char* src =
+    "trait T[X]\n"
+    "  fun f[Y: X!](y: Y): X\n"
+    "class C[X] is T[X]\n"
+    "  fun f[Y: X](y: Y): X => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChainMethodNotCompatible)
+{
+  // T's f accepts a Z whose type argument has Y's capability, an alias of
+  // X's. C's f needs a Z with X's capability.
+  const char* src =
+    "trait T[X, Y: X!]\n"
+    "  fun f[Z: Y](z: Z): X!\n"
+    "class C[X, Y: X!] is T[X, Y]\n"
+    "  fun f[Z: X](z: Z): X! => z\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+TEST_F(TypeParamsTest, MethodWithAliasedConstraintNotCompatible)
+{
+  // When X is iso, T's f accepts an iso Y, but C's f requires a tag Y.
+  const char* src =
+    "trait T[X]\n"
+    "  fun f[Y: X](y: Y): X!\n"
+    "class C[X] is T[X]\n"
+    "  fun f[Y: X!](y: Y): X! => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  ASSERT_TRUE(first_error_has_frame("X #any is not in constraint X #any !: "
+    "when the type argument is iso, iso is not in constraint iso!"));
+}
+
+TEST_F(TypeParamsTest, TypeArgOutsideNarrowedSameTypeParamConstraint)
+{
+  // This program is valid: Z's type argument has X's capability, which the
+  // iftype narrows to #read. The compiler rejects it because it doesn't
+  // narrow Z along with X. The test checks that the error names the
+  // capability set that isn't in the constraint.
+  const char* src =
+    "class A\n"
+    "class G[X2, Y2: X2]\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Z: X](z: Z) =>\n"
+    "    iftype X <: A #read then G[X, Z] end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  ASSERT_TRUE(first_error_has_frame(
+    "Z #any is not in constraint X #read: #any is not in constraint #read"));
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintCycleRejected)
+{
+  // This program is valid: the constraints force X and Y to have the same
+  // capability, and aliasing doesn't change it. The compiler rejects it
+  // because it compares X's constraint Y! with Y by their capability sets
+  // alone. The test checks that the error names X's constraint.
+  const char* src =
+    "primitive P\n"
+    "  fun f[X: Y!, Y: X](x: X): Y => x\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+
+  ASSERT_TRUE(first_error_has_frame(
+    "X #alias ^ is not a subtype of Y #any: X's constraint is Y #any !"));
+}
+
+TEST_F(TypeParamsTest, AliasedConstraintChain_ValidUses)
+{
+  // Aliasing ref, val, box or tag gives the same capability, and an X! can
+  // hold any Y.
+  const char* src =
+    "class A\n"
+    "class C[X: A #read, Y: X!]\n"
+    "  var y: Y\n"
+    "  new create(y': Y) => y = y'\n"
+    "  fun get(): this->X => y\n"
+    "  fun ref get_ref(): X => y\n"
+    "  fun alias_param(y': Y!): X => y'\n"
+    "class Same[X2, Y2: X2]\n"
+    "  fun get(y: Y2): X2 => y\n"
+    "class D[X, Y: X!]\n"
+    "  var y: Y\n"
+    "  new create(y': Y) => y = y'\n"
+    "  fun box get_box(): box->X => y\n"
+    "trait T[X]\n"
+    "  fun f[Y: X!](y: Y): X!\n"
+    "class E[X] is T[X]\n"
+    "  fun f[Y: X!](y: Y): X! => y\n"
+    "class G[X: A #any, Y: X!]\n"
+    "  fun f(y: Y): X! iftype Y <: A box =>\n"
+    "    object\n"
+    "      fun apply(y': Y): X! => y'\n"
+    "    end.apply(y)\n"
+    "  fun f(y: Y): X! => y\n"
+
+    "primitive P\n"
+    "  fun read[X: A #read, Y: X!](y: Y): X => y\n"
+    "  fun share[X: A #share, Y: X!](y: Y): X => y\n"
+    "  fun alias_set[X: A #alias, Y: X!](y: Y): X => y\n"
+    "  fun ref_cap[X: A ref, Y: X!](y: Y): X => y\n"
+    "  fun to_alias[X, Y: X!](y: Y): X! => y\n"
+    "  fun box_view[X, Y: X!](y: box->Y): box->X => y\n"
+    "  fun tuple_alias[X, Y: X!](y: (Y, Y)): (X!, X!) => y\n"
+    "  fun consumed[X: A #any, Y: X!](y: Y): X! => consume y\n"
+    "  fun send[X: A #send, Y: X!](y: Y): X! => y\n"
+    "  fun hop_alias[X, Y: X!, Z: Y](z: Z): X! => z\n"
+    "  fun hop_plain[X, Y: X!, Z: Y](z: Z): Y => z\n"
+    "  fun two_alias[X: A #read, Y: X!, Z: Y!](z: Z): X => z\n"
+    "  fun forward[X: A #read, Y: X!](y: Y): X => read[X, Y](y)\n"
+    "  fun forward_alias[X: A #any, Y: X!](y: Y): X! =>\n"
+    "    Same[X!, Y].get(y)\n"
+    "  fun same_alias[X](x: X!): X! => Same[X!, X!].get(x)\n"
+    "  fun lambda[X: A #read, Y: X!](y: Y): X => {(y': Y): X => y'}(y)\n"
+    "  fun obj[X: A #read, Y: X!](y: Y): X =>\n"
+    "    object\n"
+    "      fun apply(y': Y): X => y'\n"
+    "    end.apply(y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, ModifiedTypeParamInConstraint_LambdaAndObjectUses)
+{
+  // Inside a lambda or object literal, a ! in an enclosing type parameter's
+  // constraint means what it means in the enclosing method.
+  const char* src =
+    "class Box2[T]\n"
+    "primitive P\n"
+    "  fun alias_lambda[X, Y: Box2[X!]](y: Y): Box2[X!] =>\n"
+    "    {(y': Y): Box2[X!] => y'}(y)\n"
+    "  fun alias_obj[X, Y: Box2[X!]](y: Y): Y =>\n"
+    "    object\n"
+    "      fun apply(y': Y): Y => y'\n"
+    "    end.apply(y)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, PartialApplication_KeepsWrittenModifiers)
+{
+  // A partial application keeps the ! and ^ written in the method's parameter
+  // and result types.
+  const char* src =
+    "class Box2[T]\n"
+    "primitive P\n"
+    "  fun id[X](x: X!): X! => x\n"
+    "  fun alias_partial[X](x: X!): X! => (P~id[X]())(x)\n"
+    "  fun idb[X, Y: Box2[X!]](y: Y): Box2[X!] => y\n"
+    "  fun nested_partial[X, Y: Box2[X!]](y: Y): Box2[X!] =>\n"
+    "    (P~idb[X, Y]())(y)\n"
+    "  fun take[X](x: X): X^ => consume x\n"
+    "  fun eph_partial[X](x: X): X^ => (P~take[X]())(consume x)\n"
 
     "actor Main\n"
     "  new create(env: Env) => None\n";

@@ -2124,7 +2124,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       BUILD(lambda_param, target_param,
         NODE(TK_PARAM,
           TREE(p_id)
-          TREE(sanitise_type(p_written, opt))
+          TREE(sanitise_written_type(p_written, opt))
           TREE(p_default_copy)));
       ast_free_unattached(p_written);
 
@@ -2232,7 +2232,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       NONE  // Lambda type params.
       TREE(lambda_params)
       TREE(captures)
-      TREE(sanitise_type(result_written, opt))
+      TREE(sanitise_written_type(result_written, opt))
       NODE(can_error)
       NODE(TK_SEQ,
         NODE(TK_CALL,
