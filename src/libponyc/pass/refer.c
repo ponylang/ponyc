@@ -2169,8 +2169,9 @@ static bool refer_pre_assign(pass_opt_t* opt, ast_t* ast)
   AST_GET_CHILDREN(ast, left, right);
 
   // Check the right side before left-hand targets, and targets left to right,
-  // matching codegen/genoperator.c (assign_tuple); diverging breaks consume
-  // and definite-assignment tracking.
+  // matching verify/shortcircuit.c (sc_walk, TK_ASSIGN) and
+  // codegen/genoperator.c (assign_tuple); diverging breaks consume and
+  // definite-assignment tracking.
   bool ok = ast_passes_subtree(&right, opt, PASS_REFER);
   bool reported_not_lvalue = false;
 
@@ -2623,6 +2624,8 @@ static bool refer_pre_new(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+static void points_mark_uninit_var(refer_points_t* points);
+
 static bool refer_local(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast != NULL);
@@ -2656,6 +2659,8 @@ static bool refer_local(pass_opt_t* opt, ast_t* ast)
 
   if(is_dontcare)
     ast_setid(ast, TK_DONTCARE);
+  else if((ast_id(ast) == TK_VAR) && !is_assigned_to(opt, ast, false))
+    points_mark_uninit_var(opt->check.frame->refer_points);
 
   return true;
 }
@@ -2746,10 +2751,71 @@ typedef struct refer_point_t
   struct refer_point_t* next;
 } refer_point_t;
 
+// Keep evaluation-order inversions (including lowered partial-application
+// positional argument order) in sync with verify/shortcircuit.c (sc_walk_call,
+// sc_walk TK_ASSIGN): diverging causes false positives or missed
+// definite-assignment errors.
+bool refer_declared_after_jump(ast_t* def, ast_t* jump, strtable_t* strtab)
+{
+  if(ast_is_within(def, jump))
+    return false;
+
+  ast_t* child = def;
+
+  for(ast_t* parent = ast_parent(def); parent != NULL;
+    child = parent, parent = ast_parent(parent))
+  {
+    if(ast_id(parent) == TK_ASSIGN)
+    {
+      AST_GET_CHILDREN(parent, left, right);
+
+      if((child == right) && ast_is_within(jump, left))
+        return false;
+
+      if((child == left) && ast_is_within(jump, right))
+        return true;
+    }
+    else if((ast_id(parent) == TK_POSITIONALARGS) &&
+      (ast_parent(parent) != NULL) &&
+      (ast_id(ast_parent(parent)) == TK_CALL) &&
+      (ast_id(ast_childidx(ast_parent(parent), 2)) != TK_ARGORDER))
+    {
+      bool saw_child = false;
+
+      for(ast_t* arg = ast_child(parent); arg != NULL; arg = ast_sibling(arg))
+      {
+        if(arg == child)
+          saw_child = true;
+        else if(ast_is_within(jump, arg))
+          return !saw_child;
+      }
+    }
+    else if((ast_id(parent) == TK_CALL) &&
+      !ast_has_annotation(parent, INFIX_BINOP_ANNOTATION, strtab))
+    {
+      AST_GET_CHILDREN(parent, lhs, positional, named);
+
+      if((child == lhs) &&
+        (ast_is_within(jump, positional) || ast_is_within(jump, named)))
+        return true;
+
+      if(((child == positional) || (child == named)) &&
+        ast_is_within(jump, lhs))
+        return false;
+    }
+  }
+
+  return declared_after(def, jump);
+}
+
 // The records for one method. The method's post-visit frees them.
 struct refer_points_t
 {
   refer_point_t* head;
+  // Statically unreached TK_REPEAT and TK_TRY/TK_TRY_NO_CHECK else clauses.
+  astlist_t* unreached_clauses;
+  // True once PASS_REFER visits an uninitialised non-dontcare `var` local.
+  bool has_uninit_var;
 };
 
 // Where a record enters a `try`: its `else` clause or its `then` clause.
@@ -2809,6 +2875,8 @@ static refer_points_t* points_new()
 {
   refer_points_t* points = POOL_ALLOC(refer_points_t);
   points->head = NULL;
+  points->unreached_clauses = NULL;
+  points->has_uninit_var = false;
   return points;
 }
 
@@ -2834,7 +2902,14 @@ static void points_free(refer_points_t* points)
     rec = next;
   }
 
+  astlist_free(points->unreached_clauses);
   POOL_FREE(refer_points_t, points);
+}
+
+static void points_mark_uninit_var(refer_points_t* points)
+{
+  if(points != NULL)
+    points->has_uninit_var = true;
 }
 
 // Canonical key used inside `refer_point_t.snapshot` and `then_consume_t`:
@@ -3367,9 +3442,10 @@ static bool updates_loop_scope(pass_opt_t* opt, ast_t* loop,
 // Raise each status in `target` to the worst on the paths of the loop's
 // recorded breaks: those without a value run the else clause, those with one
 // leave the loop. Keep the uninitialized TK_WHILE-local break rules (including
-// the `declared_after` skip for value breaks) in sync with
-// verify/shortcircuit.c (sc_check_while_vars_defined): diverging causes false
-// positives or missed definite-assignment errors.
+// the `refer_declared_after_jump` skip for value breaks) in sync with
+// verify/shortcircuit.c (sc_check_while_vars_defined,
+// sc_record_while_value_break): diverging causes false positives or missed
+// definite-assignment errors.
 static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
 {
@@ -3398,7 +3474,8 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 
       // A value break leaves `loop` directly, so a break before `sym->def`
       // never reaches that declaration.
-      if(with_value && uninit_local && declared_after(sym->def, rec->point))
+      if(with_value && uninit_local &&
+        refer_declared_after_jump(sym->def, rec->point, opt->strtab))
         continue;
 
       bool applies = false;
@@ -3420,9 +3497,10 @@ static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
 // Set each status in `target` to the worst on the paths of the loop's
 // recorded breaks: those without a value run the else clause, those with one
 // leave the loop. This is for a `target` that only those breaks reach. Keep
-// the uninitialized TK_WHILE-local break rules (including the `declared_after`
-// skip for value breaks) in sync with verify/shortcircuit.c
-// (sc_check_while_vars_defined): diverging causes false positives or missed
+// the uninitialized TK_WHILE-local break rules (including the
+// `refer_declared_after_jump` skip for value breaks) in sync with
+// verify/shortcircuit.c (sc_check_while_vars_defined,
+// sc_record_while_value_break): diverging causes false positives or missed
 // definite-assignment errors.
 static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
   bool with_value)
@@ -3463,7 +3541,7 @@ static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
         continue;
 
       if(with_value && uninit_local &&
-        declared_after(sym->def, p->rec->point))
+        refer_declared_after_jump(sym->def, p->rec->point, opt->strtab))
         continue;
 
       worst = status_worse(worst,
@@ -3586,7 +3664,14 @@ static void record_error_point(pass_opt_t* opt, ast_t* ast)
   ast_t* target = error_target(ast, &kind);
 
   if(target == NULL)
+  {
+    refer_points_t* points = opt->check.frame->refer_points;
+
+    if((ast_id(ast) == TK_ERROR) && (points != NULL) && points->has_uninit_var)
+      record_point(opt, ast, POINT_ERROR);
+
     return;
+  }
 
   refer_point_t* rec = record_point(opt, ast, POINT_ERROR);
 
@@ -3717,19 +3802,12 @@ static void refer_pre_try_else(pass_opt_t* opt, ast_t* try_ast,
   merge_paths(opt, else_clause, &paths, ast_get_symtab(else_clause));
 }
 
-static bool is_synthetic_then(pass_opt_t* opt, ast_t* then_clause);
-
 // The paths that enter the `then` clause of `try_ast`: the ends of the body
 // and the `else` clause that fall through, the errors from the `else` clause,
 // and the jumps that leave the body or the `else` clause.
 static void refer_pre_try_then(pass_opt_t* opt, ast_t* try_ast,
   ast_t* then_clause)
 {
-  if(is_synthetic_then(opt, then_clause) &&
-    !ast_has_annotation(then_clause, SYNTHETIC_THEN_ANNOTATION, opt->strtab))
-    ast_add_internal_annotation(then_clause, SYNTHETIC_THEN_ANNOTATION,
-      opt->strtab);
-
   AST_GET_CHILDREN(try_ast, body, else_clause);
   paths_t paths = {{NULL, NULL}, 0, (point_list_t*)ast_data(try_ast),
     ENTER_THEN};
@@ -3743,6 +3821,266 @@ static void refer_pre_try_then(pass_opt_t* opt, ast_t* try_ast,
   merge_paths(opt, then_clause, &paths, ast_get_symtab(then_clause));
 }
 
+// Whether any statement in `seq` jumps away. `AST_FLAG_JUMPS_AWAY` on `TK_SEQ`
+// reflects only the last child, so it misses a jumping statement followed by a
+// trailing `None` (which `fun_defaults` appends to `None`-returning methods).
+static bool seq_jumps_away(ast_t* seq)
+{
+  if(seq == NULL)
+    return false;
+
+  if(ast_checkflag(seq, AST_FLAG_JUMPS_AWAY))
+    return true;
+
+  if(ast_id(seq) != TK_SEQ)
+    return false;
+
+  for(ast_t* child = ast_child(seq); child != NULL; child = ast_sibling(child))
+  {
+    if(ast_checkflag(child, AST_FLAG_JUMPS_AWAY))
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* error_catching_try(ast_t* from)
+{
+  ast_t* last = from;
+
+  for(ast_t* parent = ast_parent(from); parent != NULL;
+    parent = ast_parent(parent))
+  {
+    switch(ast_id(parent))
+    {
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+        if(last == ast_child(parent))
+          return parent;
+        break;
+
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return NULL;
+
+      default: {}
+    }
+
+    last = parent;
+  }
+
+  return NULL;
+}
+
+static bool is_unreached_clause(refer_points_t* points, ast_t* node)
+{
+  if(ast_checkflag(node, AST_FLAG_UNREACHED_ELSE))
+    return true;
+
+  for(astlist_t* p = points->unreached_clauses; p != NULL;
+    p = astlist_next(p))
+  {
+    if(astlist_data(p) == node)
+      return true;
+  }
+
+  return false;
+}
+
+static bool jump_is_reachable_in_scope(refer_points_t* points, ast_t* jump,
+  ast_t* scope)
+{
+  ast_t* child = jump;
+
+  while((child != NULL) && (child != scope))
+  {
+    ast_t* parent = ast_parent(child);
+
+    if(parent == NULL)
+      return false;
+
+    switch(ast_id(parent))
+    {
+      case TK_REPEAT:
+      {
+        AST_GET_CHILDREN(parent, body, cond, else_clause);
+        (void)body;
+
+        if((child == else_clause) && is_unreached_clause(points, else_clause))
+          return false;
+
+        if((child == cond) && !repeat_cond_reached(parent))
+          return false;
+
+        break;
+      }
+
+      case TK_TRY:
+      case TK_TRY_NO_CHECK:
+      {
+        AST_GET_CHILDREN(parent, body, else_clause);
+        (void)body;
+
+        if((child == else_clause) && is_unreached_clause(points, else_clause))
+          return false;
+
+        break;
+      }
+
+      case TK_SEQ:
+      {
+        for(ast_t* sib = ast_child(parent); (sib != NULL) && (sib != child);
+          sib = ast_sibling(sib))
+        {
+          if(ast_checkflag(sib, AST_FLAG_JUMPS_AWAY))
+            return false;
+        }
+        break;
+      }
+
+      case TK_IF:
+      case TK_WHILE:
+      {
+        ast_t* cond = ast_child(parent);
+
+        if((child != cond) && seq_jumps_away(cond))
+          return false;
+        break;
+      }
+
+      default: {}
+    }
+
+    child = parent;
+  }
+
+  return child == scope;
+}
+
+static bool jump_leaves_scope(const refer_point_t* rec, ast_t* scope)
+{
+  switch(ast_id(rec->point))
+  {
+    case TK_RETURN:
+      return true;
+
+    case TK_BREAK:
+    case TK_CONTINUE:
+    {
+      if(rec->loop_part == NULL)
+        return false;
+
+      ast_t* loop = ast_parent(rec->loop_part);
+      return !ast_is_within(loop, scope);
+    }
+
+    case TK_ERROR:
+    {
+      ast_t* catcher = error_catching_try(rec->point);
+      return (catcher == NULL) || !ast_is_within(catcher, scope);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool while_has_value_break_after(pass_opt_t* opt,
+  refer_points_t* points, ast_t* while_ast, ast_t* def)
+{
+  for(point_list_t* p = (point_list_t*)ast_data(while_ast); p != NULL;
+    p = p->next)
+  {
+    refer_point_t* rec = p->rec;
+
+    if(ast_id(ast_child(rec->point)) == TK_NONE)
+      continue;
+
+    if(refer_declared_after_jump(def, rec->point, opt->strtab))
+      continue;
+
+    if(jump_is_reachable_in_scope(points, rec->point, while_ast))
+      return true;
+  }
+
+  return false;
+}
+
+static bool jumping_paths_assign_var(pass_opt_t* opt, ast_t* scope,
+  const char* name, ast_t* def)
+{
+  refer_points_t* points = opt->check.frame->refer_points;
+  const char* key = canonical_key_for_def(opt, name, def);
+
+  for(refer_point_t* rec = points->head; rec != NULL; rec = rec->next)
+  {
+    token_id id = ast_id(rec->point);
+
+    if((id != TK_RETURN) && (id != TK_BREAK) && (id != TK_CONTINUE) &&
+      (id != TK_ERROR))
+      continue;
+
+    if(!ast_is_within(rec->point, scope))
+      continue;
+
+    if(refer_declared_after_jump(def, rec->point, opt->strtab))
+      continue;
+
+    if(!jump_is_reachable_in_scope(points, rec->point, scope))
+      continue;
+
+    if(!jump_leaves_scope(rec, scope))
+      continue;
+
+    sym_status_t status = SYM_NONE;
+    ast_t* snap_def = symtab_find(rec->snapshot, key, &status);
+
+    if((status == SYM_NONE) || (snap_def != def) ||
+      sym_status_is_undefined(status))
+      return false;
+  }
+
+  return true;
+}
+
+// For a scope with no reachable normal exit, an uninitialised `var` local is
+// assigned iff every statically reachable explicit jumping path leaving that
+// scope after its declaration assigns it (before jumping or in a crossed
+// `try ... then` inside the scope). Keep in sync with verify/shortcircuit.c
+// (`SC_FRAME_VAR_SCOPE` / `sc_check_var_scope_jumps`): diverging causes false
+// positives or missed definite-assignment errors.
+static void refer_check_jumping_scope_vars_within(pass_opt_t* opt,
+  ast_t* scope, ast_t* within_ast)
+{
+  refer_points_t* points = opt->check.frame->refer_points;
+
+  if((points == NULL) || !points->has_uninit_var || !ast_has_scope(scope))
+    return;
+
+  symtab_t* symtab = ast_get_symtab(scope);
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
+  {
+    if((sym->def == NULL) || (ast_id(sym->def) != TK_VAR) ||
+      is_assigned_to(opt, sym->def, false))
+      continue;
+
+    if((within_ast != NULL) && !ast_is_within(sym->def, within_ast))
+      continue;
+
+    if((ast_id(scope) == TK_WHILE) &&
+      while_has_value_break_after(opt, points, scope, sym->def))
+      continue;
+
+    bool assigned = jumping_paths_assign_var(opt, scope, sym->name, sym->def);
+    sym->status = sym_status_make(!assigned,
+      sym_status_consume_level(sym->status));
+  }
+}
+
 static bool refer_seq(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_SEQ);
@@ -3750,6 +4088,9 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
   // If the last expression jumps away with no value, then we do too.
   if(ast_checkflag(ast_childlast(ast), AST_FLAG_JUMPS_AWAY))
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
+
+  if(ast_has_scope(ast) && seq_jumps_away(ast))
+    refer_check_jumping_scope_vars_within(opt, ast, NULL);
 
   // Propagate symbol status forward in some cases where control flow branches
   // always precede other branches of the same control flow structure.
@@ -3765,12 +4106,10 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
 
         if(body == ast)
         {
-          // Push our consumes, but not defines, to the dispose clause. This
-          // still records `body`'s top-level definitions in `dispose_clause`
-          // with `branch_count` 0, which `refer_disposing_block` promotes when
-          // `body` jumps away. Keep this all-jumping `with` propagation in sync
-          // with verify/shortcircuit.c (sc_finish_cleanup_frame): diverging
-          // drops direct top-level consumes or definitions from `body`.
+          // Push our consumes, but not defines, to the dispose clause. Keep
+          // this all-jumping `with` consumes-only propagation in sync with
+          // verify/shortcircuit.c (sc_finish_cleanup_frame): diverging drops
+          // direct top-level consumes or leaks definitions from `body`.
           refer_inherit_branch(opt, dispose_clause, body);
           refer_consolidate_branches(opt, dispose_clause, 2);
         }
@@ -3838,7 +4177,10 @@ static bool refer_if(pass_opt_t* opt, ast_t* ast)
 
   // If all branches jump away with no value, then we do too.
   if(branch_count == 0)
+  {
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
+    refer_check_jumping_scope_vars_within(opt, ast, NULL);
+  }
 
   // Push our symbol status to our parent scope, unless this is an `elseif`
   // child of an enclosing `if`/`ifdef`, which merges us via
@@ -3926,6 +4268,9 @@ static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
   // break with a value.
   value_break_statuses(opt, ast, cond, body, branch_count == 0);
 
+  if(branch_count == 0)
+    refer_check_jumping_scope_vars_within(opt, ast, NULL);
+
   // A break without a value in the condition leaves the loop through the else
   // clause, which started from the break's statuses. Merging the else
   // clause's branch above keeps a defined status over an undefined one, so
@@ -4006,6 +4351,13 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
   bool else_reached = ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
     ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) ||
     loop_breaks_without_value(ast);
+
+  if(!else_reached && (opt->check.frame->refer_points != NULL))
+  {
+    opt->check.frame->refer_points->unreached_clauses =
+      astlist_push(opt->check.frame->refer_points->unreached_clauses,
+        else_clause);
+  }
 
   if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) && else_reached)
   {
@@ -4148,6 +4500,27 @@ static bool refer_pre_case(pass_opt_t* opt, ast_t* ast)
   return ok;
 }
 
+// Keep jumping-case definite-assignment checks for `pattern`- and
+// `body`-declared uninitialised `var` locals in sync with
+// verify/shortcircuit.c (sc_walk_match): diverging causes false positives or
+// missed definite-assignment errors.
+static bool refer_case(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_CASE);
+  AST_GET_CHILDREN(ast, pattern, guard, body);
+  (void)guard;
+
+  if(ast_has_scope(ast) && (ast_id(body) != TK_NONE) && seq_jumps_away(body))
+  {
+    if(ast_id(pattern) != TK_NONE)
+      refer_check_jumping_scope_vars_within(opt, ast, pattern);
+
+    refer_check_jumping_scope_vars_within(opt, ast, body);
+  }
+
+  return true;
+}
+
 static bool refer_cases(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_CASES);
@@ -4208,10 +4581,7 @@ static bool is_synthetic_then(pass_opt_t* opt, ast_t* then_clause)
 }
 
 // The next `try`, from `from` out, whose `then` clause `jump` runs and can
-// change a status. Keep which cleanup blocks receive jumps (non-synthetic try
-// `then` clauses only; never TK_DISPOSING_BLOCK) in sync with
-// verify/shortcircuit.c (sc_finish_cleanup_frame): diverging can leak jump
-// consumes or drop pre-jump definitions on all-jumping blocks.
+// change a status.
 static ast_t* next_crossed_try(pass_opt_t* opt, ast_t* jump, ast_t* from)
 {
   for(ast_t* block = ast_jump_next_cleanup(jump, from); block != NULL;
@@ -4225,15 +4595,22 @@ static ast_t* next_crossed_try(pass_opt_t* opt, ast_t* jump, ast_t* from)
   return NULL;
 }
 
-// Record a jump if a target needs the statuses on its path: a `then` clause
-// that it runs, or `loop` when that isn't NULL. Returns NULL when nothing
-// records the jump.
+// Record a jump when its path statuses are needed: for a `then` clause it
+// crosses, for `loop` when non-NULL, or after PASS_REFER has visited an
+// uninitialised `var` local. Sets `*out_crossed_then` (if non-NULL) when
+// `jump` crosses a non-synthetic `then` clause. Returns NULL when the jump is
+// not recorded.
 static refer_point_t* record_jump(pass_opt_t* opt, ast_t* jump,
-  ast_t* loop_part, ast_t* loop)
+  ast_t* loop_part, ast_t* loop, bool* out_crossed_then)
 {
   ast_t* first = next_crossed_try(opt, jump, jump);
+  refer_points_t* points = opt->check.frame->refer_points;
 
-  if((loop == NULL) && (first == NULL))
+  if(out_crossed_then != NULL)
+    *out_crossed_then = (first != NULL);
+
+  if((loop == NULL) && (first == NULL) &&
+    ((points == NULL) || !points->has_uninit_var))
     return NULL;
 
   refer_point_t* rec = record_point(opt, jump, POINT_JUMP);
@@ -4620,10 +4997,11 @@ static bool forward_points(pass_opt_t* opt, ast_t* try_ast,
 }
 
 // After the `try`, a name has the status from the ends of the body and the
-// `else` clause that fall through, passed through the `then` clause. Keep the
-// all-jumping status-inheritance rule in sync with verify/shortcircuit.c
-// (sc_finish_cleanup_frame): diverging can leak jump consumes or drop pre-jump
-// definitions.
+// `else` clause that fall through, passed through the `then` clause. When all
+// branches jump away, jumping paths carry crossed `then` effects to their
+// targets rather than into `parent`. Keep in sync with verify/shortcircuit.c
+// (sc_finish_cleanup_frame): diverging leaks jump consumes or definitions past
+// an all-jumping `try`.
 static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
   then_consume_t* consumes)
 {
@@ -4650,7 +5028,6 @@ static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
   if(paths.end_count == 0)
   {
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-    refer_inherit_status(opt, parent, then_clause);
     return true;
   }
 
@@ -4698,7 +5075,29 @@ static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
 
 static bool refer_try(pass_opt_t* opt, ast_t* ast)
 {
-  ast_t* then_clause = ast_childidx(ast, 2);
+  AST_GET_CHILDREN(ast, body, else_clause, then_clause);
+  refer_points_t* points = opt->check.frame->refer_points;
+
+  if((points != NULL) && (ast_id(else_clause) != TK_NONE))
+  {
+    bool else_reached = false;
+
+    for(point_list_t* p = (point_list_t*)ast_data(ast); p != NULL;
+      p = p->next)
+    {
+      if((p->kind == ENTER_ELSE) &&
+        jump_is_reachable_in_scope(points, p->rec->point, body))
+      {
+        else_reached = true;
+        break;
+      }
+    }
+
+    if(!else_reached)
+      points->unreached_clauses =
+        astlist_push(points->unreached_clauses, else_clause);
+  }
+
   then_consume_t* consumes = NULL;
   collect_consumes(opt, then_clause, then_clause, &consumes);
 
@@ -4711,9 +5110,9 @@ static bool refer_try(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
-// Keep all-jumping status inheritance here in sync with verify/shortcircuit.c
-// (sc_finish_cleanup_frame): diverging can leak jump consumes out of `with` or
-// drop direct top-level consumes and definitions from `body`.
+// Keep all-jumping consumes-only inheritance here in sync with
+// verify/shortcircuit.c (sc_finish_cleanup_frame): diverging drops direct
+// top-level consumes or leaks definitions from `body`.
 static bool refer_disposing_block(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_DISPOSING_BLOCK);
@@ -4806,7 +5205,7 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
   bool record_on_loop = !cond_unreached &&
     (has_value || in_cond || (ast_id(loop) == TK_REPEAT));
 
-  record_jump(opt, ast, loop_part, record_on_loop ? loop : NULL);
+  record_jump(opt, ast, loop_part, record_on_loop ? loop : NULL, NULL);
 
   return true;
 }
@@ -4844,8 +5243,7 @@ static bool refer_continue(pass_opt_t* opt, ast_t* ast)
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
-  // A then clause that the continue runs can change the statuses on its path.
-  record_jump(opt, ast, loop_part, NULL);
+  record_jump(opt, ast, loop_part, NULL, NULL);
 
   return true;
 }
@@ -4861,7 +5259,10 @@ static bool refer_return(pass_opt_t* opt, ast_t* ast)
 
   // A then clause that the return runs can define a field, so when the return
   // runs one, jump_reaches_target checks the fields after the last one.
-  if(record_jump(opt, ast, NULL, NULL) != NULL)
+  bool crossed_then = false;
+  refer_point_t* rec = record_jump(opt, ast, NULL, NULL, &crossed_then);
+
+  if((rec != NULL) && crossed_then)
     return true;
 
   if((ast_id(opt->check.frame->method) == TK_NEW) &&
@@ -5999,6 +6400,7 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     case TK_REPEAT:    r = refer_repeat(options, ast); break;
     case TK_MATCH:     r = refer_match(options, ast); break;
     case TK_CASES:     r = refer_cases(options, ast); break;
+    case TK_CASE:      r = refer_case(options, ast); break;
     case TK_TRY_NO_CHECK:
     case TK_TRY:       r = refer_try(options, ast); break;
     case TK_DISPOSING_BLOCK:
@@ -6022,9 +6424,25 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     case TK_NEW:
     case TK_BE:
     case TK_FUN:
+    {
+      AST_GET_CHILDREN(ast, cap, id, typeparams, params, type, guard,
+        can_error, body);
+      (void)cap;
+      (void)id;
+      (void)typeparams;
+      (void)params;
+      (void)type;
+      (void)guard;
+      (void)can_error;
+
+      if(ast_has_scope(ast) && (body != NULL) && (ast_id(body) != TK_NONE) &&
+        seq_jumps_away(body))
+        refer_check_jumping_scope_vars_within(options, ast, body);
+
       points_free(options->check.frame->refer_points);
       options->check.frame->refer_points = NULL;
       break;
+    }
 
     default: {}
   }

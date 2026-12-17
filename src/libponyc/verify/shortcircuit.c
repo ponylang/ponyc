@@ -4,6 +4,7 @@
 #include "../ast/stringtab.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
+#include "../expr/operator.h"
 #include "../pass/expr.h"
 #include "../pass/refer.h"
 #include "../pass/sugar.h"
@@ -40,7 +41,8 @@ typedef enum sc_frame_kind_t
 {
   SC_FRAME_TRY,
   SC_FRAME_DISPOSING,
-  SC_FRAME_LOOP
+  SC_FRAME_LOOP,
+  SC_FRAME_VAR_SCOPE
 } sc_frame_kind_t;
 
 typedef struct sc_ast_set_t
@@ -53,7 +55,8 @@ typedef struct sc_ast_set_t
 typedef struct sc_exit_states_t
 {
   sc_state_t error_state;
-  sc_state_t else_error_state;
+  sc_state_t cleanup_error_state;
+  sc_state_t cleanup_explicit_error_state;
   sc_state_t return_state;
   sc_state_t break_value_state;
   sc_state_t break_novalue_state;
@@ -68,10 +71,16 @@ typedef struct sc_frame_t
 {
   sc_frame_kind_t kind;
   ast_t* ast;
+  // For SC_FRAME_VAR_SCOPE, optional subtree filter (e.g., a method body)
+  // restricting which declarations owned by `ast` this frame tracks.
+  ast_t* var_within;
   size_t loop_depth;
   bool in_body;
   bool return_has_undef;
   ast_t* return_site;
+  // Uninitialized TK_VAR nodes owned by `ast` left undefined on any live
+  // explicit jumping path leaving this scope after their declaration.
+  sc_ast_set_t leaving_undef;
   sc_exit_states_t live;
   // Error, return, and loop-jump states routed from dead clauses to enclosing
   // frames below dead_frame_floor. Separating `dead` from `live` keeps
@@ -564,7 +573,8 @@ static void sc_ctx_free(sc_ctx_t* ctx)
 static void sc_exit_states_init(sc_exit_states_t* e)
 {
   e->error_state = sc_state_empty(false);
-  e->else_error_state = sc_state_empty(false);
+  e->cleanup_error_state = sc_state_empty(false);
+  e->cleanup_explicit_error_state = sc_state_empty(false);
   e->return_state = sc_state_empty(false);
   e->break_value_state = sc_state_empty(false);
   e->break_novalue_state = sc_state_empty(false);
@@ -576,7 +586,8 @@ static void sc_exit_states_init(sc_exit_states_t* e)
 static void sc_exit_states_free(sc_exit_states_t* e)
 {
   sc_state_free(&e->error_state);
-  sc_state_free(&e->else_error_state);
+  sc_state_free(&e->cleanup_error_state);
+  sc_state_free(&e->cleanup_explicit_error_state);
   sc_state_free(&e->return_state);
   sc_state_free(&e->break_value_state);
   sc_state_free(&e->break_novalue_state);
@@ -590,16 +601,19 @@ static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
 {
   f->kind = kind;
   f->ast = ast;
+  f->var_within = NULL;
   f->loop_depth = loop_depth;
   f->in_body = true;
   f->return_has_undef = false;
   f->return_site = NULL;
+  sc_ast_set_init(&f->leaving_undef);
   sc_exit_states_init(&f->live);
   sc_exit_states_init(&f->dead);
 }
 
 static void sc_frame_free(sc_frame_t* f)
 {
+  sc_ast_set_free(&f->leaving_undef);
   sc_exit_states_free(&f->live);
   sc_exit_states_free(&f->dead);
 }
@@ -692,41 +706,104 @@ static sc_exit_states_t* sc_frame_exits(sc_ctx_t* ctx, size_t frame_idx)
   return &f->live;
 }
 
-static void sc_route_error_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
-  const sc_state_t* state)
+static bool sc_is_uninit_var_sym(const symbol_t* sym);
+static void sc_push_var_scope_frame(sc_ctx_t* ctx, ast_t* scope_ast,
+  ast_t* within_ast)
 {
-  if(f->kind == SC_FRAME_TRY)
+  size_t idx = sc_push_frame(ctx, SC_FRAME_VAR_SCOPE, scope_ast,
+    ctx->loop_depth);
+  ctx->frames[idx].var_within = within_ast;
+}
+
+static void sc_record_var_scope_jump(sc_ctx_t* ctx, size_t frame_idx,
+  const sc_state_t* state, ast_t* jump_site)
+{
+  pony_assert(jump_site != NULL);
+
+  if(ctx->in_dead_code && (frame_idx < ctx->dead_frame_floor))
+    return;
+
+  sc_frame_t* f = &ctx->frames[frame_idx];
+  pony_assert(f->kind == SC_FRAME_VAR_SCOPE);
+  symtab_t* symtab = ast_get_symtab(f->ast);
+
+  if(symtab == NULL)
+    return;
+
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
   {
-    if(f->in_body)
-      sc_accum_merge(&exits->error_state, state);
-    else
-      sc_accum_merge(&exits->else_error_state, state);
+    if(!sc_is_uninit_var_sym(sym))
+      continue;
+
+    if((f->var_within != NULL) && !ast_is_within(sym->def, f->var_within))
+      continue;
+
+    if(refer_declared_after_jump(sym->def, jump_site, ctx->opt->strtab))
+      continue;
+
+    if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
+      sc_ast_set_insert(&f->leaving_undef, sym->def);
+  }
+}
+
+static void sc_route_error_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
+  const sc_state_t* state, bool is_explicit)
+{
+  if((f->kind == SC_FRAME_TRY) && f->in_body)
+  {
+    sc_accum_merge(&exits->error_state, state);
     return;
   }
 
-  pony_assert(f->kind == SC_FRAME_DISPOSING);
-  sc_accum_merge(&exits->error_state, state);
+  pony_assert((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING));
+
+  if(is_explicit)
+    sc_accum_merge(&exits->cleanup_explicit_error_state, state);
+  else
+    sc_accum_merge(&exits->cleanup_error_state, state);
 }
 
-static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state)
+static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
+  bool is_explicit, ast_t* jump_site)
 {
+  pony_assert(is_explicit == (jump_site != NULL));
+
   for(size_t i = ctx->frame_count; i > 0; i--)
   {
     sc_frame_t* f = &ctx->frames[i - 1];
 
+    if(f->kind == SC_FRAME_VAR_SCOPE)
+    {
+      if(is_explicit)
+        sc_record_var_scope_jump(ctx, i - 1, state, jump_site);
+
+      continue;
+    }
+
     if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
     {
-      sc_route_error_to_frame(f, sc_frame_exits(ctx, i - 1), state);
+      sc_route_error_to_frame(f, sc_frame_exits(ctx, i - 1), state,
+        is_explicit);
       return;
     }
   }
 }
 
-static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state, ast_t* site)
+static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state,
+  ast_t* site, ast_t* order_site)
 {
   for(size_t i = ctx->frame_count; i > 0; i--)
   {
     sc_frame_t* f = &ctx->frames[i - 1];
+
+    if(f->kind == SC_FRAME_VAR_SCOPE)
+    {
+      sc_record_var_scope_jump(ctx, i - 1, state, order_site);
+      continue;
+    }
 
     if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
     {
@@ -838,6 +915,74 @@ static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
   return sc_check_scope_vars_defined_within(ctx, scope_ast, NULL, state);
 }
 
+// For a scope with no reachable normal exit, an uninitialized `var` local must
+// be assigned on every live explicit jump leaving the scope after its
+// declaration (including crossed `try ... then` clauses). Keep in sync with
+// pass/refer.c (`refer_check_jumping_scope_vars_within`): diverging causes
+// false positives or missed definite-assignment errors.
+static bool sc_check_var_scope_jumps(sc_ctx_t* ctx, ast_t* scope_ast,
+  ast_t* within_ast, const sc_ast_set_t* leaving_undef)
+{
+  symtab_t* symtab = ast_get_symtab(scope_ast);
+
+  if(symtab == NULL)
+    return true;
+
+  bool ok = true;
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
+  {
+    if(!sc_is_uninit_var_sym(sym) ||
+      ((within_ast != NULL) && !ast_is_within(sym->def, within_ast)))
+      continue;
+
+    if(sc_ast_set_contains(leaving_undef, sym->def))
+    {
+      sc_report_undef_var(ctx, sym->def, sym->name);
+      ok = false;
+    }
+  }
+
+  return ok;
+}
+
+static bool sc_check_var_scope_part(sc_ctx_t* ctx, ast_t* scope_ast,
+  ast_t* within_ast, const sc_state_t* state,
+  const sc_ast_set_t* leaving_undef)
+{
+  if(state->jumps_away)
+  {
+    return (leaving_undef == NULL) || sc_check_var_scope_jumps(ctx, scope_ast,
+      within_ast, leaving_undef);
+  }
+
+  return sc_check_scope_vars_defined_within(ctx, scope_ast, within_ast, state);
+}
+
+static bool sc_finish_var_scope(sc_ctx_t* ctx, ast_t* scope_ast,
+  ast_t* within_ast, bool track_vars, const sc_state_t* state, bool ok)
+{
+  sc_frame_t var_frame;
+
+  if(track_vars)
+  {
+    var_frame = sc_pop_frame(ctx);
+    pony_assert(var_frame.kind == SC_FRAME_VAR_SCOPE);
+  }
+
+  if(ok && ast_has_scope(scope_ast) &&
+    !sc_check_var_scope_part(ctx, scope_ast, within_ast, state,
+      track_vars ? &var_frame.leaving_undef : NULL))
+    ok = false;
+
+  if(track_vars)
+    sc_frame_free(&var_frame);
+
+  return ok;
+}
+
 static bool sc_is_rewalk_while_var(const sc_ctx_t* ctx, ast_t* decl)
 {
   if((ctx->rewalk_while_scope == NULL) || (ast_id(decl) != TK_VAR))
@@ -856,22 +1001,18 @@ static bool sc_is_rewalk_while_var(const sc_ctx_t* ctx, ast_t* decl)
   return symtab_find(tab, ast_name(id), NULL) == decl;
 }
 
-static bool sc_declared_after(ast_t* def, ast_t* use)
-{
-  return (ast_line(def) > ast_line(use)) ||
-    ((ast_line(def) == ast_line(use)) && (ast_pos(def) > ast_pos(use)));
-}
-
 // Check definite assignment for uninitialized TK_WHILE-owned vars, matching
 // pass/refer.c (refer_while_statuses, apply_break_statuses,
-// set_break_statuses): every live body/else exit and every value break after
-// the variable's declaration must assign it; when neither body nor else exits
-// normally and no value break follows the declaration, `after_cond` decides.
-// Diverging causes false positives or missed definite-assignment errors.
+// set_break_statuses, refer_check_jumping_scope_vars_within): every live
+// body/else exit and every value break after the variable's declaration must
+// assign it; when neither body nor else exits normally and no live value break
+// follows the declaration, every live explicit jump leaving the loop after the
+// declaration must assign it. Diverging causes false positives or missed
+// definite-assignment errors.
 static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
-  const sc_state_t* after_cond, const sc_state_t* body_then_cond,
-  const sc_state_t* else_exit, const sc_exit_states_t* live_exits,
-  const sc_exit_states_t* dead_exits)
+  const sc_state_t* body_then_cond, const sc_state_t* else_exit,
+  const sc_exit_states_t* live_exits, const sc_exit_states_t* dead_exits,
+  const sc_ast_set_t* leaving_undef)
 {
   symtab_t* symtab = ast_get_symtab(while_ast);
 
@@ -890,28 +1031,32 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
     if(!sc_is_uninit_var_sym(sym))
       continue;
 
-    bool has_break =
-      sc_ast_set_contains(&live_exits->while_break_seen, sym->def) ||
-      sc_ast_set_contains(&dead_exits->while_break_seen, sym->def);
+    bool has_live_break =
+      sc_ast_set_contains(&live_exits->while_break_seen, sym->def);
     bool break_undef =
       sc_ast_set_contains(&live_exits->while_break_undef, sym->def) ||
       sc_ast_set_contains(&dead_exits->while_break_undef, sym->def);
     bool undef = false;
 
-    if(body_live &&
-      sym_status_is_undefined(sc_state_get(body_then_cond, sym->def, NULL)))
-      undef = true;
+    if(!body_live && !else_live && !has_live_break)
+    {
+      if((leaving_undef != NULL) &&
+        sc_ast_set_contains(leaving_undef, sym->def))
+        undef = true;
+    }
+    else
+    {
+      if(body_live &&
+        sym_status_is_undefined(sc_state_get(body_then_cond, sym->def, NULL)))
+        undef = true;
 
-    if(!undef && else_live &&
-      sym_status_is_undefined(sc_state_get(else_exit, sym->def, NULL)))
-      undef = true;
+      if(!undef && else_live &&
+        sym_status_is_undefined(sc_state_get(else_exit, sym->def, NULL)))
+        undef = true;
 
-    if(!undef && break_undef)
-      undef = true;
-
-    if(!undef && !body_live && !else_live && !has_break &&
-      sym_status_is_undefined(sc_state_get(after_cond, sym->def, NULL)))
-      undef = true;
+      if(!undef && break_undef)
+        undef = true;
+    }
 
     if(undef)
     {
@@ -924,7 +1069,8 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
 }
 
 static void sc_record_while_value_break(sc_frame_t* f,
-  sc_exit_states_t* exits, const sc_state_t* state, ast_t* jump_site)
+  sc_exit_states_t* exits, const sc_state_t* state, ast_t* jump_site,
+  strtable_t* strtab)
 {
   if((f->kind != SC_FRAME_LOOP) || (ast_id(f->ast) != TK_WHILE) ||
     !ast_has_scope(f->ast) || (jump_site == NULL))
@@ -940,7 +1086,8 @@ static void sc_record_while_value_break(sc_frame_t* f,
 
   while((sym = symtab_next(symtab, &i)) != NULL)
   {
-    if(!sc_is_uninit_var_sym(sym) || sc_declared_after(sym->def, jump_site))
+    if(!sc_is_uninit_var_sym(sym) ||
+      refer_declared_after_jump(sym->def, jump_site, strtab))
       continue;
 
     sc_ast_set_insert(&exits->while_break_seen, sym->def);
@@ -952,7 +1099,7 @@ static void sc_record_while_value_break(sc_frame_t* f,
 
 static void sc_route_loop_jump_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
   const sc_state_t* state, bool is_continue, bool has_break_value,
-  ast_t* jump_site)
+  ast_t* jump_site, strtable_t* strtab)
 {
   pony_assert((f->kind == SC_FRAME_TRY) ||
     (f->kind == SC_FRAME_DISPOSING) || (f->kind == SC_FRAME_LOOP));
@@ -964,7 +1111,7 @@ static void sc_route_loop_jump_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
   else if(has_break_value)
   {
     sc_accum_merge(&exits->break_value_state, state);
-    sc_record_while_value_break(f, exits, state, jump_site);
+    sc_record_while_value_break(f, exits, state, jump_site, strtab);
   }
   else
   {
@@ -980,10 +1127,16 @@ static void sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
   {
     sc_frame_t* f = &ctx->frames[i - 1];
 
+    if(f->kind == SC_FRAME_VAR_SCOPE)
+    {
+      sc_record_var_scope_jump(ctx, i - 1, state, jump_site);
+      continue;
+    }
+
     if(f->loop_depth == target_loop_depth)
     {
       sc_route_loop_jump_to_frame(f, sc_frame_exits(ctx, i - 1), state,
-        is_continue, has_break_value, jump_site);
+        is_continue, has_break_value, jump_site, ctx->opt->strtab);
       return;
     }
   }
@@ -1140,18 +1293,11 @@ static bool sc_is_noop_clause(ast_t* clause)
   }
 }
 
+// Forwarded cleanup exit kinds: cleanup_error, cleanup_explicit_error, return,
+// break_value, break_novalue, continue (live and dead, plus normal exit).
 enum
 {
-  SC_JUMP_ELSE_ERROR = 0,
-  SC_JUMP_RETURN,
-  SC_JUMP_BREAK_VALUE,
-  SC_JUMP_BREAK_NOVALUE,
-  SC_JUMP_CONTINUE,
-  SC_CLEANUP_JUMP_EXITS
-};
-
-enum
-{
+  SC_CLEANUP_JUMP_EXITS = 6,
   SC_CLEANUP_EXITS = SC_CLEANUP_JUMP_EXITS * 2 + 1
 };
 
@@ -1209,18 +1355,19 @@ static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
   return ok;
 }
 
-static void sc_collect_jump_exits(sc_exit_states_t* exits,
-  sc_state_t* out_states[SC_CLEANUP_JUMP_EXITS],
-  bool out_had[SC_CLEANUP_JUMP_EXITS])
+static bool sc_exit_is_live(const sc_state_t* s)
 {
-  out_states[SC_JUMP_ELSE_ERROR] = &exits->else_error_state;
-  out_states[SC_JUMP_RETURN] = &exits->return_state;
-  out_states[SC_JUMP_BREAK_VALUE] = &exits->break_value_state;
-  out_states[SC_JUMP_BREAK_NOVALUE] = &exits->break_novalue_state;
-  out_states[SC_JUMP_CONTINUE] = &exits->continue_state;
+  return s->reachable && !s->jumps_away;
+}
 
-  for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
-    out_had[i] = out_states[i]->reachable && !out_states[i]->jumps_away;
+static bool sc_has_cleanup_jump(const sc_exit_states_t* exits)
+{
+  return sc_exit_is_live(&exits->cleanup_error_state) ||
+    sc_exit_is_live(&exits->cleanup_explicit_error_state) ||
+    sc_exit_is_live(&exits->return_state) ||
+    sc_exit_is_live(&exits->break_value_state) ||
+    sc_exit_is_live(&exits->break_novalue_state) ||
+    sc_exit_is_live(&exits->continue_state);
 }
 
 static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
@@ -1232,16 +1379,22 @@ static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
   bool ok = true;
   bool live = false;
 
-  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->else_error_state, cache,
+  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->cleanup_error_state, cache,
     &live))
     ok = false;
   else if(live)
-    sc_route_error(ctx, &exits->else_error_state);
+    sc_route_error(ctx, &exits->cleanup_error_state, false, NULL);
+
+  if(!sc_run_cleanup_cached(ctx, cleanup, &exits->cleanup_explicit_error_state,
+    cache, &live))
+    ok = false;
+  else if(live)
+    sc_route_error(ctx, &exits->cleanup_explicit_error_state, true, saved->ast);
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->return_state, cache, &live))
     ok = false;
   else if(live && !sc_route_return(ctx, &exits->return_state,
-    is_live ? saved->return_site : NULL))
+    is_live ? saved->return_site : NULL, saved->ast))
     ok = false;
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->break_value_state, cache,
@@ -1256,13 +1409,13 @@ static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
     ok = false;
   else if(live)
     sc_route_loop_jump(ctx, &exits->break_novalue_state, false, false,
-      saved->loop_depth, NULL);
+      saved->loop_depth, saved->ast);
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->continue_state, cache, &live))
     ok = false;
   else if(live)
     sc_route_loop_jump(ctx, &exits->continue_state, true, false,
-      saved->loop_depth, NULL);
+      saved->loop_depth, saved->ast);
 
   return ok;
 }
@@ -1273,12 +1426,8 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
   bool ok = true;
   bool live = false;
   bool had_normal_exit = normal_exit->reachable && !normal_exit->jumps_away;
-  sc_state_t* live_jumps[SC_CLEANUP_JUMP_EXITS];
-  bool had_live_jump[SC_CLEANUP_JUMP_EXITS];
-  sc_state_t* dead_jumps[SC_CLEANUP_JUMP_EXITS];
-  bool had_dead_jump[SC_CLEANUP_JUMP_EXITS];
-  sc_collect_jump_exits(&saved->live, live_jumps, had_live_jump);
-  sc_collect_jump_exits(&saved->dead, dead_jumps, had_dead_jump);
+  bool any_jump = sc_has_cleanup_jump(&saved->live) ||
+    sc_has_cleanup_jump(&saved->dead);
 
   sc_cleanup_cache_t cache;
   cache.count = 0;
@@ -1313,64 +1462,29 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
 
   if(!had_normal_exit)
   {
-    // Match pass/refer.c (next_crossed_try, refer_try_statuses,
-    // refer_disposing_block): TK_TRY/TK_TRY_NO_CHECK merges only
-    // SC_JUMP_ELSE_ERROR when `cleanup` carries SYNTHETIC_THEN_ANNOTATION and
-    // all SC_CLEANUP_JUMP_EXITS otherwise; TK_DISPOSING_BLOCK merges none.
-    // Diverging can leak jump consumes or drop pre-jump definitions on
-    // all-jumping blocks.
-    bool merge_else_error = (saved->kind == SC_FRAME_TRY);
-    bool merge_other_jumps = merge_else_error &&
-      !ast_has_annotation(cleanup, SYNTHETIC_THEN_ANNOTATION, ctx->opt->strtab);
-
-    bool any_jump = false;
-    sc_state_t jump_merged = sc_state_empty(false);
-
-    for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
+    if(saved->kind == SC_FRAME_DISPOSING)
     {
-      if(had_live_jump[i] || had_dead_jump[i])
-        any_jump = true;
-    }
+      // Match pass/refer.c (refer_seq + refer_disposing_block): on an
+      // all-jumping `with` block, propagate direct top-level consumes from
+      // `body` without promoting top-level definitions; diverging drops direct
+      // top-level consumes or leaks definitions from `body`.
+      sc_state_t cons_only = sc_state_empty(false);
+      bool has_cons_only = false;
 
-    for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
-    {
-      if((i == SC_JUMP_ELSE_ERROR) ? !merge_else_error : !merge_other_jumps)
-        continue;
-
-      if(had_live_jump[i])
-        sc_accum_merge(&jump_merged, live_jumps[i]);
-    }
-
-    if(!jump_merged.reachable)
-    {
-      for(size_t i = 0; i < SC_CLEANUP_JUMP_EXITS; i++)
+      if(normal_exit->reachable)
       {
-        if((i == SC_JUMP_ELSE_ERROR) ? !merge_else_error : !merge_other_jumps)
-          continue;
-
-        if(had_dead_jump[i])
-          sc_accum_merge(&jump_merged, dead_jumps[i]);
+        sc_state_t live_norm = sc_state_clone(normal_exit);
+        live_norm.jumps_away = false;
+        cons_only = sc_state_meet(fallback, &live_norm);
+        sc_state_free(&live_norm);
+        cons_only.reachable = fallback->reachable;
+        cons_only.jumps_away = true;
+        has_cons_only = true;
       }
-    }
-
-    if(jump_merged.reachable)
-    {
-      sc_state_free(normal_exit);
-      *normal_exit = jump_merged;
-      normal_exit->jumps_away = true;
-    }
-    else
-    {
-      sc_state_free(&jump_merged);
 
       if(!any_jump && !sc_is_noop_clause(cleanup))
       {
-        // Match pass/refer.c (refer_seq + refer_disposing_block): seed a
-        // dead cleanup walk for an all-jumping `with` block from `normal_exit`
-        // so direct top-level consumes and definitions from `body` survive.
-        const sc_state_t* dead_seed =
-          ((saved->kind == SC_FRAME_DISPOSING) && normal_exit->reachable) ?
-          normal_exit : fallback;
+        const sc_state_t* dead_seed = has_cons_only ? &cons_only : fallback;
         sc_state_t dead = sc_state_clone(dead_seed);
         dead.reachable = true;
         dead.jumps_away = false;
@@ -1382,19 +1496,31 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
         dead.jumps_away = true;
         sc_state_free(normal_exit);
         *normal_exit = dead;
+        sc_state_free(&cons_only);
       }
-      else if((saved->kind == SC_FRAME_DISPOSING) && normal_exit->reachable)
+      else if(has_cons_only)
       {
-        // Match pass/refer.c (refer_seq + refer_disposing_block): keep
-        // `normal_exit`, which holds direct top-level consumes and definitions
-        // from `body` without sub-branch jump consumes. Diverging drops direct
-        // top-level consumes or definitions on an all-jumping `with` block.
-        normal_exit->jumps_away = true;
+        sc_state_free(normal_exit);
+        *normal_exit = cons_only;
       }
       else
       {
+        sc_state_free(&cons_only);
         sc_state_mark_jumping(normal_exit, fallback);
       }
+    }
+    else
+    {
+      // Match pass/refer.c (refer_try_statuses): jumping paths carry crossed
+      // `then` effects to their targets, not into the post-`try` normal state;
+      // diverging leaks jump consumes or definitions past an all-jumping `try`.
+      if(!any_jump && !sc_is_noop_clause(cleanup))
+      {
+        if(!sc_walk_dead_clause(ctx, cleanup, fallback))
+          ok = false;
+      }
+
+      sc_state_mark_jumping(normal_exit, fallback);
     }
   }
 
@@ -2626,12 +2752,13 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   bool ok = true;
 
-  // Call evaluation order must match pass/refer.c (refer_pre_call) and
-  // codegen/gencall.c (gen_call_maybe_narrow and special_case_operator):
-  // infix binary operators evaluate the receiver before the right operand;
-  // all other calls evaluate arguments in written order before the receiver.
-  // If these disagree, codegen can read a variable before it is assigned or
-  // after it is consumed.
+  // Call evaluation order must match pass/refer.c (refer_pre_call,
+  // refer_declared_after_jump) and codegen/gencall.c (gen_call_maybe_narrow
+  // and special_case_operator): infix binary operators evaluate the receiver
+  // before the right operand; all other calls evaluate arguments in written
+  // order before the receiver. If these disagree, codegen can read a variable
+  // before it is assigned or after it is consumed, or definite-assignment
+  // checks can misorder jumps and declarations.
   if(is_short_circuit)
   {
     pony_assert(ast_id(named) == TK_NONE);
@@ -2654,7 +2781,7 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     }
 
     if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
-      sc_route_error(ctx, state);
+      sc_route_error(ctx, state, false, NULL);
 
     return ok;
   }
@@ -2729,7 +2856,7 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   }
 
   if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
-    sc_route_error(ctx, state);
+    sc_route_error(ctx, state, false, NULL);
 
   return ok;
 }
@@ -2783,6 +2910,14 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         AST_GET_CHILDREN(the_case, pattern, guard, body);
         sc_state_t cs = sc_state_clone(&fallthrough);
         bool case_ok = true;
+        bool track_case_vars = ast_has_scope(the_case) &&
+          (((ast_id(pattern) != TK_NONE) &&
+            sc_has_uninit_var_within(the_case, pattern)) ||
+          ((ast_id(body) != TK_NONE) &&
+            sc_has_uninit_var_within(the_case, body)));
+
+        if(track_case_vars)
+          sc_push_var_scope_frame(ctx, the_case, NULL);
 
         if(!sc_walk_pattern(ctx, pattern, &cs))
           case_ok = false;
@@ -2821,16 +2956,36 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
             case_ok = false;
         }
 
+        sc_frame_t case_var_frame;
+
+        if(track_case_vars)
+        {
+          case_var_frame = sc_pop_frame(ctx);
+          pony_assert(case_var_frame.kind == SC_FRAME_VAR_SCOPE);
+        }
+
         if(case_ok && ast_has_scope(the_case))
         {
+          const sc_ast_set_t* leaving =
+            track_case_vars ? &case_var_frame.leaving_undef : NULL;
           bool guard_ok = !has_after_guard ||
             sc_check_scope_vars_defined_within(ctx, the_case, guard,
               &after_guard);
-          bool scope_ok = sc_check_scope_vars_defined(ctx, the_case, &cs);
+          // Keep jumping-case definite-assignment checks for `pattern`- and
+          // `body`-declared uninitialised `var` locals in sync with
+          // pass/refer.c (refer_case): diverging causes false positives or
+          // missed definite-assignment errors.
+          bool pattern_ok = (ast_id(pattern) == TK_NONE) ||
+            sc_check_var_scope_part(ctx, the_case, pattern, &cs, leaving);
+          bool body_ok = (ast_id(body) == TK_NONE) ||
+            sc_check_var_scope_part(ctx, the_case, body, &cs, leaving);
 
-          if(!guard_ok || !scope_ok)
+          if(!guard_ok || !pattern_ok || !body_ok)
             case_ok = false;
         }
+
+        if(track_case_vars)
+          sc_frame_free(&case_var_frame);
 
         sc_state_free(&after_guard);
 
@@ -2890,7 +3045,7 @@ static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   if(!sc_walk(ctx, body, &body_exit))
     ok = false;
 
-  // Route errors raised in else_clause to else_error_state rather than
+  // Route errors raised in else_clause outward through then_clause rather than
   // re-entering else_clause.
   ctx->frames[frame_idx].in_body = false;
   sc_state_t err_entry = sc_state_clone(
@@ -2965,14 +3120,6 @@ static bool sc_walk_disposing(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   // dispose route directly to enclosing frames.
   sc_frame_t saved = sc_pop_frame(ctx);
   pony_assert(saved.kind == SC_FRAME_DISPOSING);
-
-  // Copy error_state into else_error_state so sc_finish_cleanup_frame runs
-  // dispose on it and forwards it outward.
-  if(saved.live.error_state.reachable)
-    sc_accum_merge(&saved.live.else_error_state, &saved.live.error_state);
-
-  if(saved.dead.error_state.reachable)
-    sc_accum_merge(&saved.dead.else_error_state, &saved.dead.error_state);
 
   if(!sc_finish_cleanup_frame(ctx, &saved, dispose, &normal_exit, state))
     ok = false;
@@ -3214,6 +3361,11 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   AST_GET_CHILDREN(ast, cond, body, else_clause);
   bool ok = true;
 
+  bool track_vars = ast_has_scope(ast) && sc_has_uninit_var_within(ast, ast);
+
+  if(track_vars)
+    sc_push_var_scope_frame(ctx, ast, NULL);
+
   sc_state_t pre_loop = sc_state_clone(state);
   ctx->loop_depth++;
   size_t frame_idx = sc_push_frame(ctx, SC_FRAME_LOOP, ast, ctx->loop_depth);
@@ -3297,9 +3449,21 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_state_free(state);
   *state = final_exit;
 
+  sc_frame_t var_frame;
+
+  if(track_vars)
+  {
+    var_frame = sc_pop_frame(ctx);
+    pony_assert(var_frame.kind == SC_FRAME_VAR_SCOPE);
+  }
+
   if(ok && ast_has_scope(ast) && !sc_check_while_vars_defined(ctx, ast,
-    &after_cond, &body_then_cond, &else_exit, &saved.live, &saved.dead))
+    &body_then_cond, &else_exit, &saved.live, &saved.dead,
+    track_vars ? &var_frame.leaving_undef : NULL))
     ok = false;
+
+  if(track_vars)
+    sc_frame_free(&var_frame);
 
   sc_state_free(&exit1);
   sc_state_free(&else_exit);
@@ -3608,6 +3772,9 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_ASSIGN:
     {
+      // Evaluate RHS before LHS, matching pass/refer.c (refer_pre_assign,
+      // refer_declared_after_jump): diverging breaks consume or
+      // definite-assignment tracking.
       AST_GET_CHILDREN(ast, left, right);
       sc_preregister_assign_decls(ctx, left, state);
 
@@ -3657,7 +3824,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       }
 
       if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
-        sc_route_error(ctx, state);
+        sc_route_error(ctx, state, false, NULL);
 
       return ok;
     }
@@ -3668,7 +3835,9 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
       if(!state->jumps_away)
       {
-        sc_route_error(ctx, state);
+        bool is_explicit = !ast_has_annotation(ast,
+          SYNTHETIC_AS_ERROR_ANNOTATION, ctx->opt->strtab);
+        sc_route_error(ctx, state, is_explicit, is_explicit ? ast : NULL);
         state->jumps_away = true;
       }
 
@@ -3681,7 +3850,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
       if(!state->jumps_away)
       {
-        if(!sc_route_return(ctx, state, ast))
+        if(!sc_route_return(ctx, state, ast, ast))
           ok = false;
 
         state->jumps_away = true;
@@ -3707,7 +3876,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_CONTINUE:
     {
-      sc_route_loop_jump(ctx, state, true, false, ctx->loop_depth, NULL);
+      sc_route_loop_jump(ctx, state, true, false, ctx->loop_depth, ast);
       state->jumps_away = true;
       return true;
     }
@@ -3715,6 +3884,11 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_SEQ:
     {
       bool ok = true;
+      bool track_vars = ast_has_scope(ast) &&
+        sc_has_uninit_var_within(ast, ast);
+
+      if(track_vars)
+        sc_push_var_scope_frame(ctx, ast, NULL);
 
       for(ast_t* child = ast_child(ast); child != NULL;
         child = ast_sibling(child))
@@ -3726,16 +3900,18 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           break;
       }
 
-      if(ok && ast_has_scope(ast) &&
-        !sc_check_scope_vars_defined(ctx, ast, state))
-        ok = false;
-
-      return ok;
+      return sc_finish_var_scope(ctx, ast, NULL, track_vars, state, ok);
     }
 
     case TK_IF:
     {
       AST_GET_CHILDREN(ast, cond, then_clause, else_clause);
+      bool track_vars = ast_has_scope(ast) &&
+        sc_has_uninit_var_within(ast, ast);
+
+      if(track_vars)
+        sc_push_var_scope_frame(ctx, ast, NULL);
+
       bool ok = sc_walk(ctx, cond, state);
 
       if(!state->jumps_away)
@@ -3744,11 +3920,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           ok = false;
       }
 
-      if(ok && ast_has_scope(ast) &&
-        !sc_check_scope_vars_defined(ctx, ast, state))
-        ok = false;
-
-      return ok;
+      return sc_finish_var_scope(ctx, ast, NULL, track_vars, state, ok);
     }
 
     case TK_IFDEF:
@@ -3895,11 +4067,14 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  bool ok = sc_walk(&ctx, body, &state);
+  bool track_vars = ast_has_scope(ast) && (ast_id(body) != TK_NONE) &&
+    sc_has_uninit_var_within(ast, body);
 
-  if(ok && ast_has_scope(ast) &&
-    !sc_check_scope_vars_defined(&ctx, ast, &state))
-    ok = false;
+  if(track_vars)
+    sc_push_var_scope_frame(&ctx, ast, body);
+
+  bool ok = sc_walk(&ctx, body, &state);
+  ok = sc_finish_var_scope(&ctx, ast, body, track_vars, &state, ok);
 
   for(size_t i = 0; i < ctx.incomplete_this.count; i++)
   {

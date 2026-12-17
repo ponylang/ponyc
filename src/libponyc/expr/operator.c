@@ -1827,6 +1827,10 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
   // pointing at the original subtree, which ast_replace then frees.
   ast_pop(ast);
 
+  BUILD(as_err, ast, NODE(TK_ERROR, NONE));
+  ast_add_internal_annotation(as_err, SYNTHETIC_AS_ERROR_ANNOTATION,
+    opt->strtab);
+
   REPLACE(astp,
     NODE(TK_MATCH, AST_SCOPE
       NODE(TK_SEQ, TREE(expr))
@@ -1835,7 +1839,7 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
           TREE(pattern)
           NONE
           TREE(body)))
-      NODE(TK_SEQ, AST_SCOPE NODE(TK_ERROR, NONE))));
+      NODE(TK_SEQ, AST_SCOPE TREE(as_err))));
 
   if(!ast_passes_subtree(astp, opt, PASS_EXPR))
     return false;

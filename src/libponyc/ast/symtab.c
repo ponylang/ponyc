@@ -480,7 +480,7 @@ void symtab_consolidate_branch(symbol_t* sym, size_t count,
 
   if(cons != SYM_CONSUME_NONE)
   {
-    bool all_branches = (sym->branch_count == count);
+    bool all_branches = (count > 0) && (sym->branch_count == count);
     bool assigned = all_branches || !sym_status_is_undefined(outer_status);
     sym_consume_level_t merged_cons = cons;
 
@@ -493,11 +493,13 @@ void symtab_consolidate_branch(symbol_t* sym, size_t count,
     }
 
     sym->status = sym_status_make(!assigned, merged_cons);
-  } else if((outer_status == SYM_DEFINED) || (sym->branch_count == count)) {
+  } else if((outer_status == SYM_DEFINED) ||
+    ((count > 0) && (sym->branch_count == count))) {
     sym->status = SYM_DEFINED;
-  } else if(sym_status_is_undefined(outer_status)) {
-    // Copy an outer undefined status to preserve its consume level; leave
-    // SYM_CONSUMED as SYM_UNDEFINED on partial assignment (#7261).
+  } else if(sym_status_is_undefined(outer_status) ||
+    ((count == 0) && sym_status_is_consumed(outer_status))) {
+    // Preserve outer undefined consume levels; keep an outer consumed status
+    // only when count == 0, leaving it SYM_UNDEFINED when count > 0 (#7261).
     sym->status = outer_status;
   }
 

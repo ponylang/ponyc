@@ -7,6 +7,12 @@
 
 PONY_EXTERN_C_BEGIN
 
+/** Marks the synthetic `TK_ERROR` node built when `expr_as` lowers `x as T`
+ * into a `match`, so later passes treat it as a conditional error point rather
+ * than a user-written `error` jump.
+ */
+#define SYNTHETIC_AS_ERROR_ANNOTATION "ponyint_synthetic_as_error"
+
 bool expr_identity(pass_opt_t* opt, ast_t* ast);
 bool expr_assign(pass_opt_t* opt, ast_t* ast);
 bool expr_as(pass_opt_t* opt, ast_t** astp);

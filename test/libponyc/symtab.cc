@@ -737,3 +737,87 @@ TEST_F(SymtabTest, BranchConsolidateUndefinedAndConsumed)
     symtab_free(dst);
   }
 }
+
+TEST_F(SymtabTest, ConsolidateZeroBranchesOuterScope)
+{
+  const char* k = stringtab(tab, "k");
+
+  {
+    const sym_status_t outers[] = {
+      SYM_UNDEFINED,
+      SYM_UNDEFINED_CONSUMED,
+      SYM_UNDEFINED_CONSUMED_SAME_EXPR,
+      SYM_DEFINED,
+      SYM_CONSUMED,
+      SYM_CONSUMED_SAME_EXPR,
+      SYM_NONE
+    };
+    const sym_status_t expected[] = {
+      SYM_UNDEFINED,
+      SYM_UNDEFINED_CONSUMED,
+      SYM_UNDEFINED_CONSUMED_SAME_EXPR,
+      SYM_DEFINED,
+      SYM_CONSUMED,
+      SYM_CONSUMED_SAME_EXPR,
+      SYM_UNDEFINED
+    };
+
+    for(size_t i = 0; i < sizeof(outers) / sizeof(outers[0]); i++)
+    {
+      symbol_t sym = {k, NULL, NULL, SYM_UNDEFINED, 0};
+      symtab_consolidate_branch(&sym, 0, outers[i]);
+      ASSERT_EQ(expected[i], sym.status) << "outer index " << i;
+      ASSERT_EQ((size_t)0, sym.branch_count);
+    }
+  }
+
+  {
+    symbol_t s1 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED_SAME_EXPR, 0};
+    symtab_consolidate_branch(&s1, 0, SYM_UNDEFINED);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED_SAME_EXPR, s1.status);
+
+    symbol_t s2 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED_SAME_EXPR, 0};
+    symtab_consolidate_branch(&s2, 0, SYM_UNDEFINED_CONSUMED);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, s2.status);
+
+    symbol_t s3 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED_SAME_EXPR, 0};
+    symtab_consolidate_branch(&s3, 0, SYM_DEFINED);
+    ASSERT_EQ(SYM_CONSUMED_SAME_EXPR, s3.status);
+
+    symbol_t s4 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED_SAME_EXPR, 0};
+    symtab_consolidate_branch(&s4, 0, SYM_CONSUMED);
+    ASSERT_EQ(SYM_CONSUMED, s4.status);
+
+    symbol_t s5 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED_SAME_EXPR, 0};
+    symtab_consolidate_branch(&s5, 0, SYM_NONE);
+    ASSERT_EQ(SYM_CONSUMED_SAME_EXPR, s5.status);
+
+    symbol_t s6 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED, 0};
+    symtab_consolidate_branch(&s6, 0, SYM_UNDEFINED);
+    ASSERT_EQ(SYM_UNDEFINED_CONSUMED, s6.status);
+
+    symbol_t s7 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED, 0};
+    symtab_consolidate_branch(&s7, 0, SYM_DEFINED);
+    ASSERT_EQ(SYM_CONSUMED, s7.status);
+
+    symbol_t s8 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED, 0};
+    symtab_consolidate_branch(&s8, 0, SYM_CONSUMED_SAME_EXPR);
+    ASSERT_EQ(SYM_CONSUMED, s8.status);
+
+    symbol_t s9 = {k, NULL, NULL, SYM_UNDEFINED_CONSUMED, 0};
+    symtab_consolidate_branch(&s9, 0, SYM_NONE);
+    ASSERT_EQ(SYM_CONSUMED, s9.status);
+  }
+
+  {
+    symbol_t p1 = {k, NULL, NULL, SYM_UNDEFINED, 1};
+    symtab_consolidate_branch(&p1, 2, SYM_CONSUMED);
+    ASSERT_EQ(SYM_UNDEFINED, p1.status);
+    ASSERT_EQ((size_t)0, p1.branch_count);
+
+    symbol_t p2 = {k, NULL, NULL, SYM_UNDEFINED, 1};
+    symtab_consolidate_branch(&p2, 2, SYM_CONSUMED_SAME_EXPR);
+    ASSERT_EQ(SYM_UNDEFINED, p2.status);
+    ASSERT_EQ((size_t)0, p2.branch_count);
+  }
+}
