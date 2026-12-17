@@ -183,8 +183,9 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     typearg = converted;
   }
 
-  // Keep ephemerality.
-  typearg = apply_modifier(typearg, type_eph(ast), opt);
+  // typeparam_apply_series computed final ephemerality for trailing views.
+  if(!cap_series_ends_in_view(ast))
+    typearg = apply_modifier(typearg, type_eph(ast), opt);
 
   ast_replace(astp, typearg);
 

@@ -105,6 +105,32 @@ static void apply_eph_val_cap(bool eph_val, token_id* cap, token_id* eph)
   }
 }
 
+static bool caps_have_ephemeral_isolated(const token_id* caps,
+  const token_id* ephs, int count, bool* is_concrete)
+{
+  bool any_eph_iso = false;
+  bool all_eph_iso = true;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id cap = caps[i];
+    token_id eph = ephs[i];
+    cap_aliasing(&cap, &eph);
+
+    if((eph == TK_EPHEMERAL) && ((cap == TK_ISO) || (cap == TK_TRN)))
+      any_eph_iso = true;
+    else
+      all_eph_iso = false;
+  }
+
+  if(!any_eph_iso)
+    return false;
+
+  if(is_concrete != NULL)
+    *is_concrete = all_eph_iso;
+  return true;
+}
+
 static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
   bool* is_concrete, const type_visit_t* visited)
 {
@@ -113,6 +139,22 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(l_type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!viewpoint_possible_caps(l_type, caps, ephs, &count) || (count == 0))
+        {
+          if(is_concrete != NULL)
+            *is_concrete = false;
+          return true;
+        }
+
+        return caps_have_ephemeral_isolated(caps, ephs, count, is_concrete);
+      }
+
       token_id cap = type_cap(l_type);
       token_id eph = type_eph(l_type);
       cap_aliasing(&cap, &eph);
@@ -194,29 +236,7 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
       int count = 0;
 
       if(viewpoint_possible_caps(l_type, caps, ephs, &count) && (count > 0))
-      {
-        bool any_eph_iso = false;
-        bool all_eph_iso = true;
-
-        for(int i = 0; i < count; i++)
-        {
-          token_id cap = caps[i];
-          token_id eph = ephs[i];
-          cap_aliasing(&cap, &eph);
-
-          if((eph == TK_EPHEMERAL) && ((cap == TK_ISO) || (cap == TK_TRN)))
-            any_eph_iso = true;
-          else
-            all_eph_iso = false;
-        }
-
-        if(!any_eph_iso)
-          return false;
-
-        if(is_concrete != NULL)
-          *is_concrete = all_eph_iso;
-        return true;
-      }
+        return caps_have_ephemeral_isolated(caps, ephs, count, is_concrete);
 
       // viewpoint_possible_caps returns false when some instantiation is
       // unreadable (e.g. tag); another instantiation may still yield iso^ or
@@ -302,28 +322,6 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left, bool eph_val,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
-      token_id cap = type_cap(left);
-      token_id eph = type_eph(left);
-      cap_aliasing(&cap, &eph);
-
-      token_id members[6];
-      int n = cap_set_members(cap, members);
-
-      for(int i = 0; i < n; i++)
-      {
-        token_id c = members[i];
-        token_id e = eph;
-        apply_eph_val_cap(eph_val, &c, &e);
-        cap_aliasing(&c, &e);
-
-        if(cap_mutable(c))
-          return true;
-      }
-
-      return false;
-    }
-
     case TK_ARROW:
     {
       token_id caps[CAP_SPLIT_MAX];
@@ -406,31 +404,6 @@ static bool arrow_left_forces_sendable_impl(ast_t* left, bool eph_val,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
-      token_id cap = type_cap(left);
-      token_id eph = type_eph(left);
-      cap_aliasing(&cap, &eph);
-
-      token_id members[6];
-      int n = cap_set_members(cap, members);
-
-      if(n == 0)
-        return false;
-
-      for(int i = 0; i < n; i++)
-      {
-        token_id c = members[i];
-        token_id e = eph;
-        apply_eph_val_cap(eph_val, &c, &e);
-        cap_aliasing(&c, &e);
-
-        if((c != TK_VAL) && (c != TK_TAG))
-          return false;
-      }
-
-      return true;
-    }
-
     case TK_ARROW:
     {
       token_id caps[CAP_SPLIT_MAX];
@@ -897,20 +870,11 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
     }
 
     case TK_NOMINAL:
-    {
-      token_id cap = type_cap(type);
-      token_id eph = type_eph(type);
-      cap_aliasing(&cap, &eph);
-      return cap_sendable(cap) ? 0 : 1;
-    }
+      return sendable(type, opt) ? 0 : 1;
 
     case TK_TYPEPARAMREF:
     {
-      token_id cap = type_cap(type);
-      token_id eph = type_eph(type);
-      cap_aliasing(&cap, &eph);
-
-      if(cap_sendable(cap))
+      if(sendable(type, opt))
         return 0;
 
       // A non-sendable type parameter whose constraint allows tuple
@@ -1493,6 +1457,39 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
 
     case TK_NOMINAL:
     {
+      if(cap_series_ends_in_view(r_type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!viewpoint_possible_caps(r_type, caps, ephs, &count) || (count == 0))
+        {
+          upper = VIEW_UPPER_NO;
+          break;
+        }
+
+        bool all_share = true;
+
+        for(int i = 0; i < count; i++)
+        {
+          token_id c = caps[i];
+          token_id e = ephs[i];
+          cap_aliasing(&c, &e);
+
+          if((c != TK_VAL) && (c != TK_TAG))
+            all_share = false;
+        }
+
+        if(all_share)
+          upper = VIEW_UPPER_FORCE;
+        else if(count == 1)
+          upper = VIEW_UPPER_YES;
+        else
+          upper = VIEW_UPPER_NO;
+        break;
+      }
+
       switch(type_cap(r_type))
       {
         case TK_ISO:
@@ -1552,6 +1549,32 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(l_type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!viewpoint_possible_caps(l_type, caps, ephs, &count) || (count != 1))
+        {
+          if(upper == VIEW_UPPER_YES)
+            upper = VIEW_UPPER_NO;
+          break;
+        }
+
+        token_id c = caps[0];
+        token_id e = ephs[0];
+        cap_aliasing(&c, &e);
+
+        if(c == TK_REF)
+        {
+          ast_t* res = (r_owned != NULL) ? r_owned : ast_dup(r_type);
+          return res;
+        }
+
+        break;
+      }
+
       switch(type_cap(l_type))
       {
         case TK_REF:
@@ -1712,6 +1735,29 @@ static bool arrow_left_is_simple_non_ephemeral(ast_t* left)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
+      if(cap_series_ends_in_view(left))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!cap_series_possible_caps(left, caps, ephs, &count, false) ||
+          (count == 0))
+          break;
+
+        ok = true;
+
+        for(int i = 0; i < count; i++)
+        {
+          if(ephs[i] == TK_EPHEMERAL)
+          {
+            ok = false;
+            break;
+          }
+        }
+        break;
+      }
+
       ok = (type_eph(left) != TK_EPHEMERAL);
       break;
 
@@ -1780,6 +1826,50 @@ static bool arrow_rightmost_is_iso_or_send(ast_t* type)
   return ok;
 }
 
+static void classify_extract_caps(const token_id* caps, const token_id* ephs,
+  int count, bool* has_iso, bool* has_trn, bool* has_ref_or_box,
+  bool* has_non_none_eph)
+{
+  *has_iso = false;
+  *has_trn = false;
+  *has_ref_or_box = false;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id c = caps[i];
+    token_id e = ephs[i];
+
+    if((has_non_none_eph != NULL) && (e != TK_NONE))
+      *has_non_none_eph = true;
+
+    cap_aliasing(&c, &e);
+
+    switch(c)
+    {
+      case TK_ISO:
+        *has_iso = true;
+        break;
+
+      case TK_TRN:
+        *has_trn = true;
+        break;
+
+      case TK_REF:
+      case TK_BOX:
+        *has_ref_or_box = true;
+        break;
+
+      case TK_VAL:
+      case TK_TAG:
+        break;
+
+      default:
+        *has_ref_or_box = true;
+        break;
+    }
+  }
+}
+
 static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
   pass_opt_t* opt)
 {
@@ -1838,6 +1928,40 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(r_type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(viewpoint_possible_caps(r_type, caps, ephs, &count) && (count > 0))
+        {
+          bool has_iso, has_trn, has_ref_or_box;
+          bool has_non_none_eph = (type_eph(r_type) != TK_NONE);
+          classify_extract_caps(caps, ephs, count, &has_iso, &has_trn,
+            &has_ref_or_box, &has_non_none_eph);
+
+          if(!has_trn && !has_ref_or_box)
+          {
+            if(!has_iso)
+            {
+              if(!has_non_none_eph)
+                return ast_dup(r_type);
+
+              return viewpoint_extract_with_cap(TK_VAL, r_type, opt);
+            }
+
+            return consume_type_owned(r_type, opt);
+          }
+          else if(!has_iso && !has_ref_or_box)
+          {
+            return viewpoint_extract_with_cap(TK_VAL, r_type, opt);
+          }
+        }
+
+        return viewpoint_extract_iso_box(l_cap, r_type, opt);
+      }
+
       token_id r_cap = type_cap(r_type);
       token_id r_eph = type_eph(r_type);
       cap_aliasing(&r_cap, &r_eph);
@@ -1884,40 +2008,9 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
 
       if(viewpoint_possible_caps(r_type, caps, ephs, &count) && (count > 0))
       {
-        bool has_iso = false;
-        bool has_trn = false;
-        bool has_ref_or_box = false;
-
-        for(int i = 0; i < count; i++)
-        {
-          token_id c = caps[i];
-          token_id e = ephs[i];
-          cap_aliasing(&c, &e);
-
-          switch(c)
-          {
-            case TK_ISO:
-              has_iso = true;
-              break;
-
-            case TK_TRN:
-              has_trn = true;
-              break;
-
-            case TK_REF:
-            case TK_BOX:
-              has_ref_or_box = true;
-              break;
-
-            case TK_VAL:
-            case TK_TAG:
-              break;
-
-            default:
-              has_ref_or_box = true;
-              break;
-          }
-        }
+        bool has_iso, has_trn, has_ref_or_box;
+        classify_extract_caps(caps, ephs, count, &has_iso, &has_trn,
+          &has_ref_or_box, NULL);
 
         if(!has_trn && !has_ref_or_box)
         {
@@ -1977,6 +2070,44 @@ ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(l_type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(viewpoint_possible_caps(l_type, caps, ephs, &count) && (count > 0))
+        {
+          bool all_ref = true;
+          bool all_non_eph_iso_trn = true;
+          bool any_iso = false;
+
+          for(int i = 0; i < count; i++)
+          {
+            token_id c = caps[i];
+            token_id e = ephs[i];
+            cap_aliasing(&c, &e);
+
+            if(c != TK_REF)
+              all_ref = false;
+
+            if((e != TK_NONE) || ((c != TK_ISO) && (c != TK_TRN)))
+              all_non_eph_iso_trn = false;
+
+            if(c == TK_ISO)
+              any_iso = true;
+          }
+
+          if(all_ref)
+            return consume_type_owned(r_type, opt);
+
+          if(all_non_eph_iso_trn)
+            return viewpoint_extract_isolated(any_iso ? TK_ISO : TK_TRN,
+              r_type, opt);
+        }
+        break;
+      }
+
       token_id l_cap = type_cap(l_type);
       token_id l_eph = type_eph(l_type);
       cap_aliasing(&l_cap, &l_eph);
@@ -2076,11 +2207,9 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
       l_cap = type_cap(left);
       l_eph = type_eph(left);
       break;
-    }
 
     case TK_TYPEALIASREF:
     {
@@ -2158,41 +2287,6 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
 static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
   token_id* ephs, int* count);
 
-// Greatest lower bound of two normalized (cap, eph) pairs in the refcap
-// lattice. Updates (*glb_cap, *glb_eph) in place; returns false if no lower
-// bound exists.
-static bool cap_glb(token_id* glb_cap, token_id* glb_eph, token_id cap,
-  token_id eph)
-{
-  if(is_cap_sub_cap(cap, eph, *glb_cap, *glb_eph))
-  {
-    *glb_cap = cap;
-    *glb_eph = eph;
-    return true;
-  }
-
-  if(is_cap_sub_cap(*glb_cap, *glb_eph, cap, eph))
-    return true;
-
-  if(is_cap_sub_cap(TK_TRN, TK_EPHEMERAL, *glb_cap, *glb_eph) &&
-    is_cap_sub_cap(TK_TRN, TK_EPHEMERAL, cap, eph))
-  {
-    *glb_cap = TK_TRN;
-    *glb_eph = TK_EPHEMERAL;
-    return true;
-  }
-
-  if(is_cap_sub_cap(TK_ISO, TK_EPHEMERAL, *glb_cap, *glb_eph) &&
-    is_cap_sub_cap(TK_ISO, TK_EPHEMERAL, cap, eph))
-  {
-    *glb_cap = TK_ISO;
-    *glb_eph = TK_EPHEMERAL;
-    return true;
-  }
-
-  return false;
-}
-
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
 {
   // T = N | A
@@ -2263,14 +2357,6 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
       l_cap = TK_CAP_READ;
       break;
 
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    {
-      l_cap = type_cap(left);
-      l_eph = type_eph(left);
-      break;
-    }
-
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(left);
@@ -2291,6 +2377,16 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
       ast_free_unattached(unfolded);
       return result;
     }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      if(!cap_series_ends_in_view(left))
+      {
+        l_cap = type_cap(left);
+        l_eph = type_eph(left);
+        break;
+      }
+      /* fall through */
 
     case TK_ARROW:
     {
@@ -2495,25 +2591,12 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
           if(typeparam_root(target_def) == left_root)
           {
             ast_t* a_with = with;
+            bool has_series = !cap_series_empty(ast);
+            bool ends_in_view = cap_series_ends_in_view(ast);
+            bool defer_eph = has_series && (ast_id(with) == TK_TYPEPARAMREF);
 
-            switch(eph)
-            {
-              case TK_EPHEMERAL:
-              {
-                ast_t* c_with = consume_type(with, TK_NONE, true, NULL, opt);
-                if (c_with != NULL)
-                {
-                  a_with = c_with;
-                }
-                break;
-              }
-
-              case TK_ALIASED:
-                a_with = alias(with, opt);
-                break;
-
-              default: {}
-            }
+            if(!defer_eph)
+              a_with = apply_modifier(with, eph, opt);
 
             if(a_with == with)
               a_with = ast_dup(with);
@@ -2523,8 +2606,24 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
               ast_setdata(a_with, left_def);
 
             // The occurrence's recorded changes apply on top of the split.
-            if((ast_id(a_with) == TK_TYPEPARAMREF) && !cap_series_empty(ast))
-              cap_series_append(a_with, ast);
+            if(defer_eph)
+            {
+              bool replayed = cap_series_append(a_with, ast);
+
+              if(ends_in_view)
+              {
+                if(!replayed)
+                  type_set_eph(a_with, eph);
+              } else {
+                ast_t* mod_with = apply_modifier(a_with, eph, opt);
+
+                if(mod_with != a_with)
+                {
+                  ast_free_unattached(a_with);
+                  a_with = mod_with;
+                }
+              }
+            }
 
             ast_replace(astp, a_with);
           }
@@ -2868,6 +2967,9 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(type))
+        return cap_series_possible_caps(type, caps, ephs, count, false);
+
       int n = cap_set_members(type_cap(type), members);
 
       for(int i = 0; i < n; i++)

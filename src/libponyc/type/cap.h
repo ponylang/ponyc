@@ -81,15 +81,75 @@ typedef enum capentry_kind_t
   CAPENTRY_NEED,            // a capability that a check requires
   CAPENTRY_VIEW_UPPER,      // the upper bound of a viewpoint
   CAPENTRY_VIEW_LOWER,      // the lower bound of a viewpoint
+  CAPENTRY_EPH,             // an ephemerality change in a viewpoint series
   CAPENTRY_START            // where the type starts, before its changes
 } capentry_kind_t;
+
+/**
+ * Ephemerality operations recorded in a CAPENTRY_EPH entry.
+ */
+typedef enum cap_eph_op_t
+{
+  CAP_EPH_ALIAS,          // alias once: ^ -> _, _ -> ! (if cap tracks eph)
+  CAP_EPH_ALIAS_KEEP_EPH, // alias keeping ^: ^ -> ^, _ -> ! (if cap tracks eph)
+  CAP_EPH_CONSUME,        // consume once: _ -> ^ (if cap tracks eph)
+  CAP_EPH_UNALIAS,        // unalias: ! -> _, _ -> ^ (if cap tracks eph)
+  CAP_EPH_STRIP           // strip ephemeral: ^ -> _
+} cap_eph_op_t;
+
+/**
+ * Whether `^` and `!` affect `cap` (`iso`, `trn`, `#send`, `#any`, or
+ * unresolved `TK_NONE`).
+ */
+bool cap_tracks_eph(token_id cap);
+
+/**
+ * Apply ephemerality operation `op` to `(cap, eph)` and return the resulting
+ * ephemerality.
+ */
+token_id cap_apply_eph(token_id cap, token_id eph, cap_eph_op_t op);
+
+/**
+ * Greatest lower bound of two `(cap, eph)` pairs in the capability lattice.
+ * Updates `(*glb_cap, *glb_eph)` in place; returns false if no lower bound
+ * exists.
+ */
+bool cap_glb(token_id* glb_cap, token_id* glb_eph, token_id cap, token_id eph);
+
+/**
+ * Least upper bound of two `(cap, eph)` pairs in the capability lattice.
+ * Updates `(*lub_cap, *lub_eph)` in place.
+ */
+void cap_lub(token_id* lub_cap, token_id* lub_eph, token_id cap, token_id eph);
+
+/**
+ * Whether applying `op` to the trailing CAPENTRY_EPH run of `type` leaves its
+ * effect on all ephemerality states unchanged (or `type` does not end in a
+ * view).
+ */
+bool cap_series_eph_is_noop(ast_t* type, cap_eph_op_t op);
+
+/**
+ * Whether `type` ends in a view and its start capability is unknown
+ * (`TK_NONE`), its possible capabilities cannot be computed, or they include
+ * `iso` or `trn`.
+ */
+bool cap_series_can_track_eph(ast_t* type);
+
+/**
+ * Whether applying `op` to `type` can change its capability or ephemerality
+ * state (now or under reification). Always false when
+ * `cap_series_can_track_eph(type)` is false.
+ */
+bool cap_series_needs_eph_op(ast_t* type, cap_eph_op_t op);
 
 /**
  * The capability of a nominal type, type parameter reference or type alias
  * reference, after every recorded change. The capability node's id is this
  * capability. When the type has changes, its first entry is a CAPENTRY_START
- * entry with the capability it starts from, and the writers in cap.c keep the
- * id equal to the changes replayed from that start. While the start is
+ * entry with the capability and ephemerality it starts from, and the writers
+ * in cap.c keep the id (and ephemerality for trailing views when replay
+ * succeeds) equal to the changes replayed from that start. While the start is
  * unknown (TK_NONE, from sanitise until the passes set it again), this is
  * TK_NONE.
  */
@@ -109,17 +169,22 @@ void type_normalize_caps(ast_t* type);
 ast_t* type_cap_pos(ast_t* type);
 
 /**
- * Pass each recorded change of a type, by kind, capability and operands,
- * to `append`. Source positions are left out, so two types with the same
- * changes give the same sequence.
+ * Pass each recorded change of a type, together with its starting ephemerality
+ * when it has changes, by kind, capability and operands to `append`. Source
+ * positions are left out, so two types with the same changes and starting
+ * ephemerality give the same sequence.
  */
 void cap_series_fingerprint(ast_t* type, void (*append)(uint32_t));
 
 /**
- * Replay a type's recorded changes from `start`. Gives the capability in
- * `out_cap`. Gives in `out_eph`, if not NULL, the ephemerality a final view
- * gives, or `start_eph` when the last change is a conversion. Returns false
- * if a view has no result from the capability it is replayed on.
+ * Replay a type's recorded changes from `(start, start_eph)`, applying views,
+ * conversions and CAPENTRY_EPH steps in order. Gives the capability in
+ * `out_cap`. Gives in `out_eph`, if not NULL, the ephemerality after the
+ * final view and any following CAPENTRY_EPH steps, or `type_eph(type)` when
+ * the last change is a conversion (or `start_eph` when the series is empty).
+ * Returns false if a view has no result from the capability (or from a member
+ * of a capability set) it is replayed on, or if a lower view over a capability
+ * set has no greatest lower bound.
  */
 bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
   token_id* out_cap, token_id* out_eph);
@@ -144,11 +209,11 @@ typedef struct cap_series_failure_t
 /**
  * Compare two references to the same type parameter. For each capability
  * that both starts allow, replay both sides' recorded changes from it and
- * compare the results with `cmp`. When `sub_eph` is not TK_NONE, it is the
- * sub side's ephemerality in every comparison. Returns true if every
- * comparison passes. Otherwise returns false and sets `fail->k` to the
- * failing capability, or TK_NONE when the starts share none; for a failing
- * capability it also sets what each side gives.
+ * compare the results with `cmp`. When `sub_eph` is not TK_NONE, it replaces
+ * the sub side's ephemerality unless the replayed ephemerality is TK_ALIASED.
+ * Returns true if every comparison passes. Otherwise returns false and sets
+ * `fail->k` to the failing capability, or TK_NONE when the starts share none;
+ * for a failing capability it also sets what each side gives.
  */
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   token_id sub_eph, cap_series_failure_t* fail);
@@ -157,9 +222,10 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
 #define CAP_SPLIT_MAX 18
 
 /**
- * Replay a type's recorded changes from `start`, splitting a view whose
- * viewing capability is a set into one result per member of the set. Writes
- * each capability the value can have, with its ephemerality, into `caps` and
+ * Replay a type's recorded changes from `(start, start_eph)`, splitting a
+ * view whose viewing capability is a set into one result per member of the
+ * set and applying CAPENTRY_EPH steps across all active states. Writes each
+ * capability the value can have, with its ephemerality, into `caps` and
  * `ephs`, which have room for CAP_SPLIT_MAX, and their number into `count`.
  * Returns false if no member gives a result for some view.
  */
@@ -167,29 +233,58 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
   token_id* caps, token_id* ephs, int* count);
 
 /**
+ * Append each concrete `(cap, eph)` pair that a trailing-view `type` can
+ * produce across all members of its start capability into `caps` and `ephs`
+ * (capacity CAP_SPLIT_MAX), deduplicating against existing entries and
+ * updating `count`. Returns false if `type`'s start capability is TK_NONE, if
+ * the output buffer overflows, or if `!allow_partial` and some start member
+ * fails split replay.
+ */
+bool cap_series_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, bool allow_partial);
+
+/**
+ * Whether `type` is aliased (`TK_ALIASED`) or has a trailing view whose replay
+ * can produce `TK_ALIASED` for some start capability. Returns true when a
+ * trailing-view type's start capability is unknown (`TK_NONE`).
+ */
+bool cap_series_can_be_aliased(ast_t* type);
+
+/**
  * Whether a type has no recorded changes.
  */
 bool cap_series_empty(ast_t* type);
 
 /**
- * Whether a type has a recorded change that is not a view.
+ * Whether a type has a recorded conversion (a change that is neither a view
+ * nor a CAPENTRY_EPH step).
  */
 bool cap_series_has_conversion(ast_t* type);
 
 /**
- * Whether a type's last recorded change is a view.
+ * Whether a type's recorded changes contain a view after its last conversion
+ * (including when CAPENTRY_EPH entries follow that view).
  */
 bool cap_series_ends_in_view(ast_t* type);
 
 /**
  * Append copies of the recorded changes of `src` to `dst`, which the caller
- * owns.
+ * owns, carrying over `src`'s starting ephemerality before any leading views
+ * or ephemerality steps. Returns true when `src` has no changes or replaying
+ * `dst` after appending succeeds, and false otherwise.
  */
-void cap_series_append(ast_t* dst, ast_t* src);
+bool cap_series_append(ast_t* dst, ast_t* src);
 
 /**
- * Whether two types have the same recorded changes, ignoring where in the
- * source they were made.
+ * Copy the recorded change entries (excluding CAPENTRY_START) from `src` onto
+ * `dst`, replacing any existing change entries on `dst` while keeping `dst`'s
+ * start capability and start ephemerality.
+ */
+void cap_series_copy_entries(ast_t* dst, ast_t* src);
+
+/**
+ * Whether two types have the same recorded changes (and, when non-empty, the
+ * same starting ephemerality), ignoring where in the source they were made.
  */
 bool cap_series_equal(ast_t* a, ast_t* b);
 
@@ -222,9 +317,11 @@ int cap_set_members(token_id cap, token_id* out);
  * Write a recorded change into `buf` as the AST printer shows it, and return
  * its length, as snprintf does. A conversion prints its kind, its operands,
  * and then the ephemerality before the change and the capability it gives,
- * such as `(capentry consume val ^->val)`. A view prints the viewing
- * capability, the ephemerality before the view, and what it gives, such as
- * `(capentry view-upper box->_=box)`.
+ * such as `(capentry consume val ^->val)`. A start entry prints its starting
+ * capability and ephemerality, such as `(capentry start ->#send!)`. A view
+ * prints the viewing capability, the ephemerality before the view, and what it
+ * gives, such as `(capentry view-upper box->_=box)`. An ephemerality step
+ * prints its operation, such as `(capentry eph alias)`.
  */
 int cap_entry_snprint(char* buf, size_t size, ast_t* entry);
 
@@ -259,11 +356,21 @@ void type_set_eph(ast_t* type, token_id eph);
  * the call was auto-recovered; for the other kinds, the capability the rule
  * names. `in_eph` is the type's ephemerality before the change. `pos` is
  * the expression that makes the change. Nothing is recorded when the change
- * gives a concrete type the capability it already has, or when `result` is a
- * capability set equal to the type's capability.
+ * gives a concrete type without a trailing view the capability it already has,
+ * or when `result` is a capability set equal to the type's capability.
  */
 void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   token_id op1, token_id op2, token_id in_eph, ast_t* pos);
+
+/**
+ * When `cap_series_ends_in_view(type)` is false, does nothing and returns
+ * false. Otherwise, records ephemerality operation `op` on `type` (which the
+ * caller owns), folds trailing ephemerality entries into a canonical form, and
+ * recomputes capability and ephemerality. If replay fails or start is TK_NONE,
+ * updates `type_eph` via `cap_apply_eph` and returns false; otherwise returns
+ * true.
+ */
+bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos);
 
 /**
  * Record that a type the caller owns is now seen through a viewpoint, as
@@ -271,8 +378,8 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
  * CAPENTRY_VIEW_UPPER or CAPENTRY_VIEW_LOWER. `k` and `k_eph` are the viewing
  * capability and its ephemerality, and `in_eph` is the type's ephemerality
  * before the view. `result` and `result_eph` are what the view gives. Nothing
- * is recorded when the view leaves a concrete type's capability and
- * ephemerality as they are.
+ * is recorded when a single-capability view leaves a concrete type without a
+ * trailing view or capability set at the same capability and ephemerality.
  */
 void type_view(ast_t* type, capentry_kind_t kind, token_id result,
   token_id result_eph, token_id k, token_id k_eph, token_id in_eph,
@@ -286,15 +393,22 @@ void type_view(ast_t* type, capentry_kind_t kind, token_id result,
 token_id type_start_cap(ast_t* type);
 
 /**
+ * The ephemerality a type starts from, before any recorded change.
+ */
+token_id type_start_eph(ast_t* type);
+
+/**
  * Set the start capability of a type that the caller owns. Its recorded
- * changes stay. Call this only on a type with no recorded changes, or on a
- * type parameter reference, whose changes are replayed on the new start.
+ * changes and start ephemerality stay. Call this only on a type with no
+ * recorded changes, or on a type parameter reference, whose changes are
+ * replayed on the new start (updating ephemerality too for trailing views).
  */
 void type_set_start_cap(ast_t* type, token_id cap);
 
 /**
  * Discard the recorded changes of a nominal type or type parameter reference
- * that the caller owns, so the type states only where it starts.
+ * that the caller owns, so the type keeps only its start capability; its
+ * ephemerality is unchanged.
  */
 void type_clear_changes(ast_t* type);
 

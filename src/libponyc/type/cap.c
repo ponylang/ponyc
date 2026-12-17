@@ -651,16 +651,19 @@ const char* cap_print(token_id id)
 
 // A recorded change is a TK_CAPENTRY child of a type's capability node, in
 // the order the changes were made, after a CAPENTRY_START entry whose result
-// field is the capability the type starts from. It is a single node, because
-// types are copied often. Its integer value holds six 16-bit fields:
+// and result_eph fields record the capability and ephemerality the type starts
+// from. It is a single node, because types are copied often. Its integer value
+// holds six 16-bit fields:
 //   low  bits  0-15: the kind
 //   low  bits 16-31: the capability the change gives
-//   low  bits 32-47: the ephemerality the change gives (views only)
-//   low  bits 48-63: the first operand of the rule that made the change
+//   low  bits 32-47: the ephemerality the change gives (start and views)
+//   low  bits 48-63: the first operand (or cap_eph_op_t for CAPENTRY_EPH)
 //   high bits  0-15: the second operand
 //   high bits 16-31: the ephemerality the type had before the change
 // For a view, the operands are the viewing capability and its ephemerality.
-// A recorded change is never modified after it is made.
+// A CAPENTRY_EPH entry never directly follows a conversion and never appears
+// in a series without a view. A recorded change is never modified after it is
+// made.
 
 typedef enum cap_entry_field_t
 {
@@ -714,12 +717,77 @@ static const char* const cap_entry_kind_names[] =
 {
   "consume", "recover", "chain", "recover-outer", "constructor",
   "unisolated", "alias", "lookup-receiver", "need", "view-upper",
-  "view-lower", "start"
+  "view-lower", "eph", "start"
 };
 
 pony_static_assert(
   (sizeof(cap_entry_kind_names) / sizeof(cap_entry_kind_names[0])) ==
   (CAPENTRY_START + 1), "a name for each kind of recorded change");
+
+static const char* const cap_eph_op_names[] =
+{
+  "alias", "alias-keep-eph", "consume", "unalias", "strip"
+};
+
+pony_static_assert(
+  (sizeof(cap_eph_op_names) / sizeof(cap_eph_op_names[0])) ==
+  (CAP_EPH_STRIP + 1), "a name for each ephemerality operation");
+
+bool cap_tracks_eph(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_CAP_SEND:
+    case TK_CAP_ANY:
+    case TK_NONE:
+      return true;
+
+    default: {}
+  }
+
+  return false;
+}
+
+token_id cap_apply_eph(token_id cap, token_id eph, cap_eph_op_t op)
+{
+  switch(op)
+  {
+    case CAP_EPH_ALIAS:
+      if(eph == TK_EPHEMERAL)
+        return TK_NONE;
+
+      if(eph == TK_NONE)
+        return cap_tracks_eph(cap) ? TK_ALIASED : TK_NONE;
+
+      return eph;
+
+    case CAP_EPH_ALIAS_KEEP_EPH:
+      if(eph == TK_NONE)
+        return cap_tracks_eph(cap) ? TK_ALIASED : TK_NONE;
+
+      return eph;
+
+    case CAP_EPH_CONSUME:
+      if(eph == TK_ALIASED)
+        return TK_ALIASED;
+
+      return cap_tracks_eph(cap) ? TK_EPHEMERAL : TK_NONE;
+
+    case CAP_EPH_UNALIAS:
+      if(eph == TK_ALIASED)
+        return TK_NONE;
+
+      return cap_tracks_eph(cap) ? TK_EPHEMERAL : TK_NONE;
+
+    case CAP_EPH_STRIP:
+      return (eph == TK_EPHEMERAL) ? TK_NONE : eph;
+  }
+
+  pony_assert(0);
+  return eph;
+}
 
 // The CAPENTRY_START entry of a type with changes, or NULL.
 static ast_t* cap_start_entry(ast_t* type)
@@ -757,36 +825,127 @@ static bool cap_entry_is_view(ast_t* entry)
   return false;
 }
 
-bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
-  token_id* out_cap, token_id* out_eph)
+static bool cap_entry_is_eph(ast_t* entry)
+{
+  return cap_entry_kind(entry) == CAPENTRY_EPH;
+}
+
+static bool cap_entry_is_conversion(ast_t* entry)
+{
+  pony_assert(cap_entry_kind(entry) != CAPENTRY_START);
+  return !cap_entry_is_view(entry) && !cap_entry_is_eph(entry);
+}
+
+void cap_lub(token_id* lub_cap, token_id* lub_eph, token_id cap, token_id eph)
+{
+  cap_aliasing(lub_cap, lub_eph);
+  cap_aliasing(&cap, &eph);
+
+  if((*lub_cap == cap) && (*lub_eph == eph))
+    return;
+
+  if(is_cap_sub_cap(*lub_cap, *lub_eph, cap, eph))
+  {
+    *lub_cap = cap;
+    *lub_eph = eph;
+    return;
+  }
+
+  if(is_cap_sub_cap(cap, eph, *lub_cap, *lub_eph))
+    return;
+
+  if(is_cap_sub_cap(*lub_cap, *lub_eph, TK_BOX, TK_NONE) &&
+    is_cap_sub_cap(cap, eph, TK_BOX, TK_NONE))
+    *lub_cap = TK_BOX;
+  else
+    *lub_cap = TK_TAG;
+
+  *lub_eph = TK_NONE;
+}
+
+bool cap_glb(token_id* glb_cap, token_id* glb_eph, token_id cap, token_id eph)
+{
+  cap_aliasing(glb_cap, glb_eph);
+  cap_aliasing(&cap, &eph);
+
+  if(is_cap_sub_cap(cap, eph, *glb_cap, *glb_eph))
+  {
+    *glb_cap = cap;
+    *glb_eph = eph;
+    return true;
+  }
+
+  if(is_cap_sub_cap(*glb_cap, *glb_eph, cap, eph))
+    return true;
+
+  if(is_cap_sub_cap(TK_TRN, TK_EPHEMERAL, *glb_cap, *glb_eph) &&
+    is_cap_sub_cap(TK_TRN, TK_EPHEMERAL, cap, eph))
+  {
+    *glb_cap = TK_TRN;
+    *glb_eph = TK_EPHEMERAL;
+    return true;
+  }
+
+  if(is_cap_sub_cap(TK_ISO, TK_EPHEMERAL, *glb_cap, *glb_eph) &&
+    is_cap_sub_cap(TK_ISO, TK_EPHEMERAL, cap, eph))
+  {
+    *glb_cap = TK_ISO;
+    *glb_eph = TK_EPHEMERAL;
+    return true;
+  }
+
+  return false;
+}
+
+static bool cap_series_replay_single(ast_t* type, token_id start,
+  token_id start_eph, token_id* out_cap, token_id* out_eph,
+  bool* out_saw_set, bool* out_seen_eph, int* out_view_count,
+  capentry_kind_t* out_last_view)
 {
   token_id cap = start;
   token_id eph = start_eph;
-  bool prev_view = false;
+  bool after_conv = false;
+  bool saw_set = is_cap_set(start);
+  bool seen_eph = false;
+  int view_count = 0;
+  capentry_kind_t last_view = CAPENTRY_START;
 
   for(ast_t* entry = cap_first_change(type); entry != NULL;
     entry = ast_sibling(entry))
   {
-    if(!cap_entry_is_view(entry))
+    if(cap_entry_is_conversion(entry))
     {
       // A conversion gives the same capability whatever it starts from.
-      pony_assert(!prev_view || (ast_id(type) != TK_TYPEPARAMREF));
       cap = cap_entry_token(entry, CAP_ENTRY_RESULT);
-      eph = start_eph;
-      prev_view = false;
+      eph = type_eph(type);
+      after_conv = true;
+      saw_set = is_cap_set(cap);
+      seen_eph = false;
+      view_count = 0;
+      last_view = CAPENTRY_START;
       continue;
     }
 
-    // The first view of a run reads the ephemerality the type had when the
-    // view was made. A later view reads what the view before it gave.
+    if(cap_entry_is_eph(entry))
+    {
+      pony_assert(!after_conv);
+      cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+      eph = cap_apply_eph(cap, eph, op);
+      seen_eph = true;
+      continue;
+    }
+
+    // A view right after a conversion reads the ephemerality recorded when
+    // that view was made; any other view reads the replayed ephemerality.
     token_id r_cap = cap;
-    token_id r_eph = prev_view ? eph :
-      cap_entry_token(entry, CAP_ENTRY_IN_EPH);
+    token_id r_eph = after_conv ?
+      cap_entry_token(entry, CAP_ENTRY_IN_EPH) : eph;
     token_id k = cap_entry_token(entry, CAP_ENTRY_OP1);
     token_id k_eph = cap_entry_token(entry, CAP_ENTRY_OP2);
+    capentry_kind_t kind = cap_entry_kind(entry);
     bool ok;
 
-    if(cap_entry_kind(entry) == CAPENTRY_VIEW_UPPER)
+    if(kind == CAPENTRY_VIEW_UPPER)
       ok = cap_view_upper(k, k_eph, &r_cap, &r_eph);
     else
       ok = cap_view_lower(k, k_eph, &r_cap, &r_eph);
@@ -794,9 +953,124 @@ bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
     if(!ok)
       return false;
 
+    if(is_cap_set(k))
+      saw_set = true;
+
     cap = r_cap;
     eph = r_eph;
-    prev_view = true;
+    after_conv = false;
+    view_count++;
+    last_view = kind;
+  }
+
+  *out_cap = cap;
+
+  if(out_eph != NULL)
+    *out_eph = eph;
+
+  if(out_saw_set != NULL)
+    *out_saw_set = saw_set;
+
+  if(out_seen_eph != NULL)
+    *out_seen_eph = seen_eph;
+
+  if(out_view_count != NULL)
+    *out_view_count = view_count;
+
+  if(out_last_view != NULL)
+    *out_last_view = last_view;
+
+  return true;
+}
+
+static bool cap_pair_add(token_id cap, token_id eph, token_id* caps,
+  token_id* ephs, int* count)
+{
+  for(int i = 0; i < *count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  if(*count >= CAP_SPLIT_MAX)
+    return false;
+
+  caps[*count] = cap;
+  ephs[*count] = eph;
+  (*count)++;
+  return true;
+}
+
+bool cap_series_replay(ast_t* type, token_id start, token_id start_eph,
+  token_id* out_cap, token_id* out_eph)
+{
+  token_id cap = TK_NONE;
+  token_id eph = TK_NONE;
+  bool saw_set = false;
+  bool seen_eph = false;
+  int view_count = 0;
+  capentry_kind_t last_view = CAPENTRY_START;
+
+  if(!cap_series_replay_single(type, start, start_eph, &cap, &eph, &saw_set,
+    &seen_eph, &view_count, &last_view))
+    return false;
+
+  // Ephemerality steps and chained views do not commute with capability-set
+  // view summaries (such as iso^->#read collapsing to val).
+  if(saw_set && (last_view != CAPENTRY_START) && (seen_eph || (view_count > 1)))
+  {
+    token_id members[6];
+    int count = cap_set_members(start, members);
+    token_id all_caps[CAP_SPLIT_MAX];
+    token_id all_ephs[CAP_SPLIT_MAX];
+    int all_count = 0;
+    bool valid = true;
+
+    for(int i = 0; i < count; i++)
+    {
+      token_id s_caps[CAP_SPLIT_MAX];
+      token_id s_ephs[CAP_SPLIT_MAX];
+      int s_count = 0;
+
+      if(!cap_series_replay_split(type, members[i], start_eph, s_caps, s_ephs,
+        &s_count))
+        return false;
+
+      for(int j = 0; j < s_count; j++)
+      {
+        if(!cap_pair_add(s_caps[j], s_ephs[j], all_caps, all_ephs, &all_count))
+          return false;
+
+        if(is_cap_set(cap))
+        {
+          token_id bound_eph = cap_tracks_eph(s_caps[j]) ? eph : TK_NONE;
+
+          if(!is_cap_sub_cap_constraint(s_caps[j], s_ephs[j], cap, bound_eph))
+            valid = false;
+        } else if(last_view == CAPENTRY_VIEW_UPPER) {
+          if(!is_cap_sub_cap(s_caps[j], s_ephs[j], cap, eph))
+            valid = false;
+        } else {
+          if(!is_cap_sub_cap(cap, eph, s_caps[j], s_ephs[j]))
+            valid = false;
+        }
+      }
+    }
+
+    if(!valid && (all_count > 0))
+    {
+      cap = all_caps[0];
+      eph = all_ephs[0];
+      cap_aliasing(&cap, &eph);
+
+      for(int i = 1; i < all_count; i++)
+      {
+        if(last_view == CAPENTRY_VIEW_UPPER)
+          cap_lub(&cap, &eph, all_caps[i], all_ephs[i]);
+        else if(!cap_glb(&cap, &eph, all_caps[i], all_ephs[i]))
+          return false;
+      }
+    }
   }
 
   *out_cap = cap;
@@ -816,20 +1090,59 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
   // of the set, and a member that gives no result is left out.
   token_id s_cap[CAP_SPLIT_MAX];
   token_id s_eph[CAP_SPLIT_MAX];
-  int n = 1;
-  bool prev_view = false;
-  s_cap[0] = start;
-  s_eph[0] = start_eph;
+  int n = cap_set_members(start, s_cap);
+
+  if(n == 0)
+    return false;
+
+  bool after_conv = false;
+
+  for(int i = 0; i < n; i++)
+    s_eph[i] = start_eph;
 
   for(ast_t* entry = cap_first_change(type); entry != NULL;
     entry = ast_sibling(entry))
   {
-    if(!cap_entry_is_view(entry))
+    if(cap_entry_is_conversion(entry))
     {
-      s_cap[0] = cap_entry_token(entry, CAP_ENTRY_RESULT);
-      s_eph[0] = start_eph;
-      n = 1;
-      prev_view = false;
+      n = cap_set_members(cap_entry_token(entry, CAP_ENTRY_RESULT), s_cap);
+
+      if(n == 0)
+        return false;
+
+      token_id conv_eph = type_eph(type);
+
+      for(int i = 0; i < n; i++)
+        s_eph[i] = conv_eph;
+
+      after_conv = true;
+      continue;
+    }
+
+    if(cap_entry_is_eph(entry))
+    {
+      pony_assert(!after_conv);
+      cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+      token_id n_cap[CAP_SPLIT_MAX];
+      token_id n_eph[CAP_SPLIT_MAX];
+      int m = 0;
+
+      for(int i = 0; i < n; i++)
+      {
+        token_id r_cap = s_cap[i];
+        token_id r_eph = cap_apply_eph(r_cap, s_eph[i], op);
+
+        if(!cap_pair_add(r_cap, r_eph, n_cap, n_eph, &m))
+          return false;
+      }
+
+      for(int i = 0; i < m; i++)
+      {
+        s_cap[i] = n_cap[i];
+        s_eph[i] = n_eph[i];
+      }
+
+      n = m;
       continue;
     }
 
@@ -846,8 +1159,8 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
       for(int j = 0; j < k_count; j++)
       {
         token_id r_cap = s_cap[i];
-        token_id r_eph = prev_view ? s_eph[i] :
-          cap_entry_token(entry, CAP_ENTRY_IN_EPH);
+        token_id r_eph = after_conv ?
+          cap_entry_token(entry, CAP_ENTRY_IN_EPH) : s_eph[i];
         bool ok;
 
         if(cap_entry_kind(entry) == CAPENTRY_VIEW_UPPER)
@@ -858,20 +1171,8 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
         if(!ok)
           continue;
 
-        bool seen = false;
-
-        for(int l = 0; l < m; l++)
-        {
-          if((n_cap[l] == r_cap) && (n_eph[l] == r_eph))
-            seen = true;
-        }
-
-        if(!seen && (m < CAP_SPLIT_MAX))
-        {
-          n_cap[m] = r_cap;
-          n_eph[m] = r_eph;
-          m++;
-        }
+        if(!cap_pair_add(r_cap, r_eph, n_cap, n_eph, &m))
+          return false;
       }
     }
 
@@ -885,7 +1186,7 @@ bool cap_series_replay_split(ast_t* type, token_id start, token_id start_eph,
     }
 
     n = m;
-    prev_view = true;
+    after_conv = false;
   }
 
   for(int i = 0; i < n; i++)
@@ -923,12 +1224,74 @@ static int cap_series_shared_starts(ast_t* a, ast_t* b, token_id* out)
   return count;
 }
 
-// Replay a type's recorded changes from the start `k`, with the type's own
-// ephemerality after a conversion.
 static bool cap_series_replay_from(ast_t* type, token_id k, token_id* out_cap,
   token_id* out_eph)
 {
-  return cap_series_replay(type, k, type_eph(type), out_cap, out_eph);
+  return cap_series_replay(type, k, type_start_eph(type), out_cap, out_eph);
+}
+
+bool cap_series_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, bool allow_partial)
+{
+  token_id start_cap = type_start_cap(type);
+
+  if(start_cap == TK_NONE)
+    return false;
+
+  token_id start_eph = type_start_eph(type);
+  token_id starts[6];
+  int n = cap_set_members(start_cap, starts);
+
+  for(int i = 0; i < n; i++)
+  {
+    token_id s_caps[CAP_SPLIT_MAX];
+    token_id s_ephs[CAP_SPLIT_MAX];
+    int s_count = 0;
+
+    if(!cap_series_replay_split(type, starts[i], start_eph, s_caps, s_ephs,
+      &s_count))
+    {
+      if(!allow_partial)
+        return false;
+
+      continue;
+    }
+
+    for(int j = 0; j < s_count; j++)
+    {
+      if(!cap_pair_add(s_caps[j], s_ephs[j], caps, ephs, count))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+bool cap_series_can_be_aliased(ast_t* type)
+{
+  if(type_eph(type) == TK_ALIASED)
+    return true;
+
+  if(!cap_series_ends_in_view(type))
+    return false;
+
+  if(type_start_cap(type) == TK_NONE)
+    return true;
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!cap_series_possible_caps(type, caps, ephs, &count, true) || (count == 0))
+    return true;
+
+  for(int i = 0; i < count; i++)
+  {
+    if(ephs[i] == TK_ALIASED)
+      return true;
+  }
+
+  return false;
 }
 
 bool cap_series_has_conversion(ast_t* type)
@@ -936,7 +1299,7 @@ bool cap_series_has_conversion(ast_t* type)
   for(ast_t* entry = cap_first_change(type); entry != NULL;
     entry = ast_sibling(entry))
   {
-    if(!cap_entry_is_view(entry))
+    if(cap_entry_is_conversion(entry))
       return true;
   }
 
@@ -945,10 +1308,18 @@ bool cap_series_has_conversion(ast_t* type)
 
 bool cap_series_ends_in_view(ast_t* type)
 {
-  if(cap_first_change(type) == NULL)
-    return false;
+  bool in_view = false;
 
-  return cap_entry_is_view(ast_childlast(cap_node(type)));
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    if(cap_entry_is_view(entry))
+      in_view = true;
+    else if(cap_entry_is_conversion(entry))
+      in_view = false;
+  }
+
+  return in_view;
 }
 
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
@@ -977,7 +1348,7 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
       return false;
     }
 
-    if(sub_eph != TK_NONE)
+    if((sub_eph != TK_NONE) && (se != TK_ALIASED))
       se = sub_eph;
 
     if(!cmp(sc, se, pc, pe))
@@ -999,25 +1370,51 @@ bool cap_series_empty(ast_t* type)
   return cap_first_change(type) == NULL;
 }
 
-// Set the capability node's id to the type's changes replayed from its start.
-static void cap_recompute(ast_t* type)
+// Replay a type's recorded changes from its CAPENTRY_START and update its
+// capability node id (and ephemerality for trailing views). Returns true when
+// replay succeeded, or false when the start is TK_NONE or replay failed.
+static bool cap_recompute(ast_t* type)
 {
   ast_t* start = cap_start_entry(type);
   pony_assert((start != NULL) && (ast_sibling(start) != NULL));
   token_id start_cap = cap_entry_token(start, CAP_ENTRY_RESULT);
+  token_id start_eph = cap_entry_token(start, CAP_ENTRY_RESULT_EPH);
 
   // While the start isn't known, as sanitise leaves it until the passes set
   // it again, the capability isn't known either.
   token_id cap = TK_NONE;
+  token_id eph = TK_NONE;
+  bool replayed = false;
 
-  // A lower view recorded on a capability set can give no result from one
-  // of its members, such as #read viewing trn. The result it recorded covers
-  // every member of the set, so the type keeps the last recorded result.
-  if((start_cap != TK_NONE) &&
-    !cap_series_replay(type, start_cap, TK_NONE, &cap, NULL))
-    cap = cap_entry_token(ast_childlast(cap_node(type)), CAP_ENTRY_RESULT);
+  if(start_cap != TK_NONE)
+  {
+    replayed = cap_series_replay(type, start_cap, start_eph, &cap, &eph);
+
+    if(!replayed)
+    {
+      // A lower view recorded on a capability set can give no result from one
+      // of its members, such as #read viewing trn. Keep the last non-eph
+      // recorded result.
+      ast_t* last_non_eph = NULL;
+
+      for(ast_t* entry = cap_first_change(type); entry != NULL;
+        entry = ast_sibling(entry))
+      {
+        if(!cap_entry_is_eph(entry))
+          last_non_eph = entry;
+      }
+
+      pony_assert(last_non_eph != NULL);
+      cap = cap_entry_token(last_non_eph, CAP_ENTRY_RESULT);
+    }
+  }
 
   ast_setid(cap_node(type), cap);
+
+  if(replayed && cap_series_ends_in_view(type))
+    type_set_eph(type, eph);
+
+  return replayed;
 }
 
 // Make sure a type that is about to get a change has its start entry.
@@ -1027,29 +1424,352 @@ static void cap_ensure_start(ast_t* type)
     return;
 
   ast_t* node = cap_node(type);
-  ast_add(node, cap_entry_new(node, CAPENTRY_START, ast_id(node), TK_NONE,
-    TK_NONE, TK_NONE, TK_NONE));
+  ast_add(node, cap_entry_new(node, CAPENTRY_START, ast_id(node),
+    type_eph(type), TK_NONE, TK_NONE, TK_NONE));
 }
 
-void cap_series_append(ast_t* dst, ast_t* src)
+static void cap_eph_apply_triple(token_id* f_eph, token_id* f_none,
+  token_id* f_aliased, cap_eph_op_t op)
+{
+  *f_eph = cap_apply_eph(TK_ISO, *f_eph, op);
+  *f_none = cap_apply_eph(TK_ISO, *f_none, op);
+  *f_aliased = cap_apply_eph(TK_ISO, *f_aliased, op);
+}
+
+// Map any non-identity reachable triple `(f(^), f(_), f(!))` to a canonical
+// 1- or 2-entry CAPENTRY_EPH sequence so trailing runs stay bounded.
+static size_t cap_eph_canonical_ops(token_id f_eph, token_id f_none,
+  token_id f_aliased, cap_eph_op_t out[2])
+{
+  if((f_eph == TK_NONE) && (f_none == TK_ALIASED) &&
+    (f_aliased == TK_ALIASED))
+  {
+    out[0] = CAP_EPH_ALIAS;
+    return 1;
+  }
+
+  if((f_eph == TK_EPHEMERAL) && (f_none == TK_ALIASED) &&
+    (f_aliased == TK_ALIASED))
+  {
+    out[0] = CAP_EPH_ALIAS_KEEP_EPH;
+    return 1;
+  }
+
+  if((f_eph == TK_EPHEMERAL) && (f_none == TK_EPHEMERAL) &&
+    (f_aliased == TK_ALIASED))
+  {
+    out[0] = CAP_EPH_CONSUME;
+    return 1;
+  }
+
+  if((f_eph == TK_EPHEMERAL) && (f_none == TK_EPHEMERAL) &&
+    (f_aliased == TK_NONE))
+  {
+    out[0] = CAP_EPH_UNALIAS;
+    return 1;
+  }
+
+  if((f_eph == TK_NONE) && (f_none == TK_NONE) && (f_aliased == TK_ALIASED))
+  {
+    out[0] = CAP_EPH_STRIP;
+    return 1;
+  }
+
+  if((f_eph == TK_ALIASED) && (f_none == TK_ALIASED) &&
+    (f_aliased == TK_ALIASED))
+  {
+    out[0] = CAP_EPH_ALIAS;
+    out[1] = CAP_EPH_ALIAS;
+    return 2;
+  }
+
+  if((f_eph == TK_NONE) && (f_none == TK_NONE) && (f_aliased == TK_NONE))
+  {
+    out[0] = CAP_EPH_UNALIAS;
+    out[1] = CAP_EPH_STRIP;
+    return 2;
+  }
+
+  if((f_eph == TK_EPHEMERAL) && (f_none == TK_EPHEMERAL) &&
+    (f_aliased == TK_EPHEMERAL))
+  {
+    out[0] = CAP_EPH_UNALIAS;
+    out[1] = CAP_EPH_CONSUME;
+    return 2;
+  }
+
+  if((f_eph == TK_EPHEMERAL) && (f_none == TK_NONE) && (f_aliased == TK_NONE))
+  {
+    out[0] = CAP_EPH_ALIAS;
+    out[1] = CAP_EPH_UNALIAS;
+    return 2;
+  }
+
+  pony_assert(0);
+  return 0;
+}
+
+static ast_t* cap_trailing_eph_run(ast_t* type, token_id* f_eph,
+  token_id* f_none, token_id* f_aliased)
+{
+  ast_t* run_start = NULL;
+
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    if(cap_entry_is_eph(entry))
+    {
+      if(run_start == NULL)
+        run_start = entry;
+    } else {
+      run_start = NULL;
+    }
+  }
+
+  *f_eph = TK_EPHEMERAL;
+  *f_none = TK_NONE;
+  *f_aliased = TK_ALIASED;
+
+  for(ast_t* entry = run_start; entry != NULL; entry = ast_sibling(entry))
+  {
+    cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+    cap_eph_apply_triple(f_eph, f_none, f_aliased, op);
+  }
+
+  return run_start;
+}
+
+static void cap_append_eph_raw(ast_t* type, cap_eph_op_t op, ast_t* pos)
+{
+  token_id f_eph, f_none, f_aliased;
+  ast_t* run_start = cap_trailing_eph_run(type, &f_eph, &f_none, &f_aliased);
+
+  token_id n_eph = f_eph;
+  token_id n_none = f_none;
+  token_id n_aliased = f_aliased;
+  cap_eph_apply_triple(&n_eph, &n_none, &n_aliased, op);
+
+  if((n_eph == f_eph) && (n_none == f_none) && (n_aliased == f_aliased))
+    return;
+
+  cap_eph_op_t canon[2];
+  size_t count = cap_eph_canonical_ops(n_eph, n_none, n_aliased, canon);
+  ast_t* node = cap_node(type);
+
+  while(run_start != NULL)
+  {
+    ast_t* next = ast_sibling(run_start);
+    ast_remove(run_start);
+    run_start = next;
+  }
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_append(node, cap_entry_new(pos, CAPENTRY_EPH, TK_NONE, TK_NONE,
+      (token_id)canon[i], TK_NONE, TK_NONE));
+  }
+}
+
+bool cap_series_eph_is_noop(ast_t* type, cap_eph_op_t op)
+{
+  if(!cap_series_ends_in_view(type))
+    return true;
+
+  token_id f_eph, f_none, f_aliased;
+  cap_trailing_eph_run(type, &f_eph, &f_none, &f_aliased);
+
+  token_id n_eph = f_eph;
+  token_id n_none = f_none;
+  token_id n_aliased = f_aliased;
+  cap_eph_apply_triple(&n_eph, &n_none, &n_aliased, op);
+
+  return (n_eph == f_eph) && (n_none == f_none) && (n_aliased == f_aliased);
+}
+
+bool cap_series_can_track_eph(ast_t* type)
+{
+  if(!cap_series_ends_in_view(type))
+    return false;
+
+  if(type_start_cap(type) == TK_NONE)
+    return true;
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!cap_series_possible_caps(type, caps, ephs, &count, false) ||
+    (count == 0))
+    return true;
+
+  for(int i = 0; i < count; i++)
+  {
+    if(cap_tracks_eph(caps[i]))
+      return true;
+  }
+
+  return false;
+}
+
+bool cap_series_needs_eph_op(ast_t* type, cap_eph_op_t op)
+{
+  if(!cap_series_ends_in_view(type))
+    return false;
+
+  token_id old_eph = type_eph(type);
+  bool summary_changes = cap_apply_eph(type_cap(type), old_eph, op) != old_eph;
+
+  if(type_start_cap(type) == TK_NONE)
+    return summary_changes || !cap_series_eph_is_noop(type, op);
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!cap_series_possible_caps(type, caps, ephs, &count, false) ||
+    (count == 0))
+    return summary_changes || !cap_series_eph_is_noop(type, op);
+
+  bool any_tracking = false;
+  bool any_changes = false;
+
+  for(int i = 0; i < count; i++)
+  {
+    if(cap_tracks_eph(caps[i]))
+      any_tracking = true;
+
+    if(cap_apply_eph(caps[i], ephs[i], op) != ephs[i])
+      any_changes = true;
+  }
+
+  if(!any_tracking)
+    return false;
+
+  if(summary_changes)
+    return true;
+
+  if(cap_series_eph_is_noop(type, op))
+    return false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return true;
+
+  return any_changes;
+}
+
+bool cap_series_append(ast_t* dst, ast_t* src)
 {
   ast_t* change = cap_first_change(src);
 
   if(change == NULL)
-    return;
+    return true;
+
+  bool dst_ends_in_conv = !cap_series_empty(dst) &&
+    !cap_series_ends_in_view(dst);
+  token_id dst_eph = type_eph(dst);
 
   cap_ensure_start(dst);
   ast_t* d = cap_node(dst);
+  token_id src_start_eph = type_start_eph(src);
+  ast_t* pos = cap_start_entry(src);
+
+  if(pos == NULL)
+    pos = change;
+
+  if(!cap_entry_is_conversion(change))
+  {
+    if(dst_ends_in_conv)
+    {
+      token_id combined = dst_eph;
+
+      if(src_start_eph == TK_ALIASED)
+        combined = cap_apply_eph(type_cap(dst), combined, CAP_EPH_ALIAS);
+      else if(src_start_eph == TK_EPHEMERAL)
+        combined = cap_apply_eph(type_cap(dst), combined, CAP_EPH_CONSUME);
+
+      while((change != NULL) && cap_entry_is_eph(change))
+      {
+        cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(change, CAP_ENTRY_OP1);
+        combined = cap_apply_eph(type_cap(dst), combined, op);
+        change = ast_sibling(change);
+      }
+
+      pony_assert((change != NULL) && cap_entry_is_view(change));
+      ast_append(d, cap_entry_new(change, cap_entry_kind(change),
+        cap_entry_token(change, CAP_ENTRY_RESULT),
+        cap_entry_token(change, CAP_ENTRY_RESULT_EPH),
+        cap_entry_token(change, CAP_ENTRY_OP1),
+        cap_entry_token(change, CAP_ENTRY_OP2),
+        combined));
+      change = ast_sibling(change);
+    } else {
+      if(src_start_eph == TK_ALIASED)
+        cap_append_eph_raw(dst, CAP_EPH_ALIAS, pos);
+      else if(src_start_eph == TK_EPHEMERAL)
+        cap_append_eph_raw(dst, CAP_EPH_CONSUME, pos);
+
+      while((change != NULL) && cap_entry_is_eph(change))
+      {
+        cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(change, CAP_ENTRY_OP1);
+        cap_append_eph_raw(dst, op, change);
+        change = ast_sibling(change);
+      }
+    }
+  }
 
   for(; change != NULL; change = ast_sibling(change))
     ast_append(d, ast_dup(change));
+
+  return cap_recompute(dst);
+}
+
+void cap_series_copy_entries(ast_t* dst, ast_t* src)
+{
+  ast_t* first = cap_first_change(src);
+  ast_t* d = cap_node(dst);
+  ast_t* start = cap_start_entry(dst);
+
+  if(first == NULL)
+  {
+    if(start != NULL)
+      type_clear_changes(dst);
+
+    return;
+  }
+
+  if(start == NULL)
+  {
+    cap_ensure_start(dst);
+    start = cap_start_entry(dst);
+  }
+
+  ast_t* old = ast_sibling(start);
+
+  while(old != NULL)
+  {
+    ast_t* next = ast_sibling(old);
+    ast_remove(old);
+    old = next;
+  }
+
+  for(ast_t* entry = first; entry != NULL; entry = ast_sibling(entry))
+    ast_append(d, ast_dup(entry));
 
   cap_recompute(dst);
 }
 
 int cap_entry_snprint(char* buf, size_t size, ast_t* entry)
 {
-  const char* kind = cap_entry_kind_names[cap_entry_kind(entry)];
+  capentry_kind_t k = cap_entry_kind(entry);
+  const char* kind = cap_entry_kind_names[k];
+
+  if(k == CAPENTRY_EPH)
+  {
+    cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+    pony_assert(op <= CAP_EPH_STRIP);
+    return snprintf(buf, size, "(capentry %s %s)", kind, cap_eph_op_names[op]);
+  }
+
   token_id op1 = cap_entry_token(entry, CAP_ENTRY_OP1);
   token_id op2 = cap_entry_token(entry, CAP_ENTRY_OP2);
   token_id in_eph = cap_entry_token(entry, CAP_ENTRY_IN_EPH);
@@ -1059,6 +1779,13 @@ int cap_entry_snprint(char* buf, size_t size, ast_t* entry)
   {
     return snprintf(buf, size, "(capentry %s %s%s->_%s=%s%s)", kind,
       cap_print(op1), cap_print(op2), cap_print(in_eph), cap_print(result),
+      cap_print(cap_entry_token(entry, CAP_ENTRY_RESULT_EPH)));
+  }
+
+  if(k == CAPENTRY_START)
+  {
+    return snprintf(buf, size, "(capentry %s ->%s%s)", kind,
+      cap_print(result),
       cap_print(cap_entry_token(entry, CAP_ENTRY_RESULT_EPH)));
   }
 
@@ -1086,6 +1813,15 @@ bool cap_series_equal(ast_t* a, ast_t* b)
 {
   ast_t* ea = cap_first_change(a);
   ast_t* eb = cap_first_change(b);
+
+  if((ea == NULL) && (eb == NULL))
+    return true;
+
+  if((ea == NULL) || (eb == NULL))
+    return false;
+
+  if(type_start_eph(a) != type_start_eph(b))
+    return false;
 
   while((ea != NULL) && (eb != NULL))
   {
@@ -1136,14 +1872,15 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
 {
   pony_assert(pos != NULL);
   pony_assert(ast_id(type) != TK_TYPEALIASREF);
-  pony_assert((kind != CAPENTRY_VIEW_UPPER) && (kind != CAPENTRY_VIEW_LOWER));
+  pony_assert((kind != CAPENTRY_VIEW_UPPER) && (kind != CAPENTRY_VIEW_LOWER) &&
+    (kind != CAPENTRY_EPH) && (kind != CAPENTRY_START));
 
-  // A change to the capability a type already has changes nothing on a
-  // concrete type, whose start is exact, or when the result is a set, which
-  // leaves each capability in it as it is. A type parameter's start is only
-  // its constraint, which a type argument with a stronger capability
-  // satisfies, so any other change to it is recorded.
-  if(((ast_id(type) == TK_NOMINAL) || is_cap_set(result)) &&
+  // A change to the capability a type already has changes nothing when there
+  // is no trailing view and either the type is concrete or the result is a
+  // capability set. With a trailing view, still record the conversion so it
+  // terminates the view run before the caller updates ephemerality.
+  if(!cap_series_ends_in_view(type) &&
+    ((ast_id(type) == TK_NOMINAL) || is_cap_set(result)) &&
     (result == type_cap(type)))
     return;
 
@@ -1151,6 +1888,23 @@ void type_convert(ast_t* type, capentry_kind_t kind, token_id result,
   ast_append(cap_node(type), cap_entry_new(pos, kind, result, TK_NONE, op1,
     op2, in_eph));
   cap_recompute(type);
+}
+
+bool type_apply_eph(ast_t* type, cap_eph_op_t op, ast_t* pos)
+{
+  pony_assert(pos != NULL);
+  pony_assert(ast_id(type) != TK_TYPEALIASREF);
+
+  if(!cap_series_ends_in_view(type))
+    return false;
+
+  cap_append_eph_raw(type, op, pos);
+
+  if(cap_recompute(type))
+    return true;
+
+  type_set_eph(type, cap_apply_eph(type_cap(type), type_eph(type), op));
+  return false;
 }
 
 void type_view(ast_t* type, capentry_kind_t kind, token_id result,
@@ -1161,11 +1915,11 @@ void type_view(ast_t* type, capentry_kind_t kind, token_id result,
   pony_assert(ast_id(type) != TK_TYPEALIASREF);
   pony_assert((kind == CAPENTRY_VIEW_UPPER) || (kind == CAPENTRY_VIEW_LOWER));
 
-  // On a concrete type, a view that changes neither the capability nor the
-  // ephemerality is the identity, so there is nothing to record. On a type
-  // parameter it can still change individual capabilities of a set.
-  if((ast_id(type) == TK_NOMINAL) && (result == type_cap(type)) &&
-    (result_eph == in_eph))
+  // On a concrete type without a trailing view or capability set, a single-cap
+  // view that changes neither capability nor ephemerality is the identity.
+  if((ast_id(type) == TK_NOMINAL) && !cap_series_ends_in_view(type) &&
+    !is_cap_set(type_cap(type)) && !is_cap_set(k) &&
+    (result == type_cap(type)) && (result_eph == in_eph))
   {
     type_set_eph(type, result_eph);
     return;
@@ -1174,8 +1928,9 @@ void type_view(ast_t* type, capentry_kind_t kind, token_id result,
   cap_ensure_start(type);
   ast_append(cap_node(type), cap_entry_new(pos, kind, result, result_eph, k,
     k_eph, in_eph));
-  cap_recompute(type);
-  type_set_eph(type, result_eph);
+
+  if(!cap_recompute(type))
+    type_set_eph(type, result_eph);
 }
 
 token_id type_start_cap(ast_t* type)
@@ -1186,6 +1941,16 @@ token_id type_start_cap(ast_t* type)
     return cap_entry_token(start, CAP_ENTRY_RESULT);
 
   return ast_id(cap_node(type));
+}
+
+token_id type_start_eph(ast_t* type)
+{
+  ast_t* start = cap_start_entry(type);
+
+  if(start != NULL)
+    return cap_entry_token(start, CAP_ENTRY_RESULT_EPH);
+
+  return type_eph(type);
 }
 
 void type_set_start_cap(ast_t* type, token_id cap)
@@ -1200,8 +1965,10 @@ void type_set_start_cap(ast_t* type, token_id cap)
     return;
   }
 
-  // A recorded entry is never modified, so the start entry is replaced.
-  ast_t* r_start = cap_entry_new(node, CAPENTRY_START, cap, TK_NONE, TK_NONE,
+  // A recorded entry is never modified, so the start entry is replaced,
+  // preserving its recorded starting ephemerality.
+  token_id start_eph = cap_entry_token(start, CAP_ENTRY_RESULT_EPH);
+  ast_t* r_start = cap_entry_new(node, CAPENTRY_START, cap, start_eph, TK_NONE,
     TK_NONE, TK_NONE);
   ast_replace(&start, r_start);
   cap_recompute(type);
@@ -1263,6 +2030,9 @@ void cap_series_fingerprint(ast_t* type, void (*append)(uint32_t))
     count++;
 
   append(count);
+
+  if(count > 0)
+    append((uint32_t)type_start_eph(type));
 
   for(ast_t* entry = cap_first_change(type); entry != NULL;
     entry = ast_sibling(entry))

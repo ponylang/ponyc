@@ -33,6 +33,18 @@ static bool tuple_elem_add(recovery_t* state, recovery_t elem)
 
 static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
 {
+  cap_eph_op_t op = keep_ephemeral ? CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS;
+
+  if(cap_series_needs_eph_op(type, op))
+  {
+    type = ast_dup(type);
+    type_apply_eph(type, op, type);
+    return type;
+  }
+
+  if(cap_series_can_track_eph(type))
+    return type;
+
   switch(type_eph(type))
   {
     case TK_EPHEMERAL:
@@ -44,23 +56,13 @@ static ast_t* alias_single(ast_t* type, bool keep_ephemeral)
       return type;
 
     case TK_NONE:
-    {
-      switch(type_cap(type))
+      if(cap_tracks_eph(type_cap(type)))
       {
-        case TK_ISO:
-        case TK_TRN:
-        case TK_CAP_SEND:
-        case TK_CAP_ANY:
-        case TK_NONE:
-          type = ast_dup(type);
-          type_set_eph(type, TK_ALIASED);
-          break;
-
-        default: {}
+        type = ast_dup(type);
+        type_set_eph(type, TK_ALIASED);
       }
 
       return type;
-    }
 
     case TK_ALIASED:
       return type;
@@ -152,7 +154,8 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
           return NULL;
 
         case TK_VAL:
-          if((tuple_elem_recover != NULL) && (tcap != TK_VAL) &&
+          if((tuple_elem_recover != NULL) &&
+            ((tcap != TK_VAL) || cap_series_can_track_eph(type)) &&
             !tuple_elem_add(tuple_elem_recover, RECOVERY_LIFTED_IMMUTABLE))
             return NULL;
           break;
@@ -211,47 +214,72 @@ static ast_t* consume_single(ast_t* type, token_id ccap, bool allow_ephemeral,
   token_id tcap = type_cap(type);
   token_id teph = type_eph(type);
 
-  switch(teph)
+  if(!allow_ephemeral)
   {
-    case TK_NONE:
-      type_set_eph(type, TK_EPHEMERAL);
-      break;
+    if(cap_series_ends_in_view(type))
+    {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
 
-    case TK_ALIASED:
-      if(ccap == TK_ALIASED)
-        type_set_eph(type, TK_NONE);
-      break;
-
-    case TK_EPHEMERAL:
-      switch(tcap)
+      if(!cap_series_possible_caps(type, caps, ephs, &count, false) ||
+        (count == 0))
       {
-        case TK_ISO:
-        case TK_TRN:
-          if(!allow_ephemeral)
-          {
-            ast_free_unattached(type);
-            return NULL;
-          }
-
-        default: {}
+        ast_free_unattached(type);
+        return NULL;
       }
 
-    default: {}
-  }
+      for(int i = 0; i < count; i++)
+      {
+        token_id c = caps[i];
+        token_id e = ephs[i];
+        cap_aliasing(&c, &e);
 
-  if((ccap != TK_NONE) && (ccap != TK_ALIASED))
-  {
-    // We're only modifying the cap, not the type, so the bounds are the same.
-    if(!is_cap_sub_cap_bound(tcap, type_eph(type), ccap, TK_NONE))
+        if((e == TK_EPHEMERAL) && ((c == TK_ISO) || (c == TK_TRN)))
+        {
+          ast_free_unattached(type);
+          return NULL;
+        }
+      }
+    }
+    else if((teph == TK_EPHEMERAL) &&
+      ((tcap == TK_ISO) || (tcap == TK_TRN)))
     {
       ast_free_unattached(type);
       return NULL;
     }
-
-    pony_assert(pos != NULL);
-    type_convert(type, CAPENTRY_CONSUME, ccap, ccap, TK_NONE, teph, pos);
   }
 
+  if((ccap == TK_NONE) || (ccap == TK_ALIASED))
+  {
+    if(cap_series_can_track_eph(type))
+    {
+      cap_eph_op_t op = (ccap == TK_ALIASED) ?
+        CAP_EPH_UNALIAS : CAP_EPH_CONSUME;
+      type_apply_eph(type, op, (pos != NULL) ? pos : type);
+      return type;
+    }
+
+    if(teph == TK_NONE)
+      type_set_eph(type, TK_EPHEMERAL);
+    else if((teph == TK_ALIASED) && (ccap == TK_ALIASED))
+      type_set_eph(type, TK_NONE);
+
+    return type;
+  }
+
+  if(teph == TK_NONE)
+    type_set_eph(type, TK_EPHEMERAL);
+
+  // We're only modifying the cap, not the type, so the bounds are the same.
+  if(!is_cap_sub_cap_bound(tcap, type_eph(type), ccap, TK_NONE))
+  {
+    ast_free_unattached(type);
+    return NULL;
+  }
+
+  pony_assert(pos != NULL);
+  type_convert(type, CAPENTRY_CONSUME, ccap, ccap, TK_NONE, teph, pos);
   return type;
 }
 
@@ -465,6 +493,24 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
+      if(cap_series_ends_in_view(type))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
+          return true;
+
+        for(int i = 0; i < count; i++)
+        {
+          if(cap_can_be_mutable(caps[i], ephs[i]))
+            return true;
+        }
+
+        return false;
+      }
+
       return cap_can_be_mutable(type_cap(type), type_eph(type));
 
     case TK_TYPEALIASREF:
@@ -600,10 +646,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
         if(upper == NULL)
           return NULL;
 
-        // Only the bound's capability matters here. Replace its recorded
-        // changes with the capability they give, so the call below doesn't
-        // record a conversion after a view, which a type parameter reference
-        // can't hold.
+        // Only the bound's capability matters here.
         type_normalize_caps(upper);
         ast_t* c_upper = consume_type(upper, cap, allow_ephemeral, pos, opt);
 
@@ -728,10 +771,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       if(upper == NULL)
         return NULL;
 
-      // Only the bound's capability matters here. Replace its recorded
-      // changes with the capability they give, so the call below doesn't
-      // record a conversion after a view, which a type parameter reference
-      // can't hold.
+      // Only the bound's capability matters here.
       type_normalize_caps(upper);
       recovery_t state = (tuple_elem_recover != NULL) ?
         *tuple_elem_recover : RECOVERY_NONE;
@@ -805,6 +845,17 @@ ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt)
   return recover_type_inner(type, cap, pos, opt, NULL);
 }
 
+static ast_t* alias_twice(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* once = alias(type, opt);
+  ast_t* twice = alias(once, opt);
+
+  if((once != type) && (twice != once))
+    ast_free_unattached(once);
+
+  return (twice == type) ? ast_dup(twice) : twice;
+}
+
 ast_t* chain_type(ast_t* type, token_id fun_cap, bool recovered_call,
   ast_t* pos, pass_opt_t* opt)
 {
@@ -846,6 +897,49 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool recovered_call,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
+      if(cap_series_ends_in_view(type) && !recovered_call &&
+        (fun_cap != TK_TAG))
+      {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(cap_series_possible_caps(type, caps, ephs, &count, false) &&
+          (count > 0))
+        {
+          bool has_eph_iso = false;
+          bool has_eph_trn = false;
+
+          for(int i = 0; i < count; i++)
+          {
+            token_id c = caps[i];
+            token_id e = ephs[i];
+            cap_aliasing(&c, &e);
+
+            if(e == TK_EPHEMERAL)
+            {
+              if(c == TK_ISO)
+                has_eph_iso = true;
+              else if(c == TK_TRN)
+                has_eph_trn = true;
+            }
+          }
+
+          if(has_eph_iso || (has_eph_trn && (fun_cap != TK_BOX)))
+          {
+            if((has_eph_iso && (fun_cap == TK_ISO)) ||
+              (has_eph_trn && (fun_cap == TK_TRN)))
+              return alias_twice(type, opt);
+
+            ast_t* c_type = ast_dup(type);
+            type_convert(c_type, CAPENTRY_CHAIN, fun_cap, fun_cap, TK_FALSE,
+              type_eph(c_type), pos);
+            type_set_eph(c_type, TK_NONE);
+            return c_type;
+          }
+        }
+      }
+
       switch(type_cap(type))
       {
         case TK_REF:
@@ -891,7 +985,7 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool recovered_call,
               return ast_dup(type);
 
             case TK_ISO:
-              return alias(alias(type, opt), opt);
+              return alias_twice(type, opt);
 
             default: {}
           }
@@ -905,7 +999,7 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool recovered_call,
               return ast_dup(type);
 
             case TK_TRN:
-              return alias(alias(type, opt), opt);
+              return alias_twice(type, opt);
 
             default: {}
           }
@@ -966,6 +1060,12 @@ bool sendable(ast_t* type, pass_opt_t* opt)
       return true;
     }
 
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      if(!cap_series_ends_in_view(type))
+        return cap_sendable(type_cap(type));
+      /* fall through */
+
     case TK_ARROW:
     {
       // Every capability the viewpoint can give has to be sendable. The upper
@@ -986,10 +1086,6 @@ bool sendable(ast_t* type, pass_opt_t* opt)
 
       return true;
     }
-
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-      return cap_sendable(type_cap(type));
 
     case TK_TYPEALIASREF:
     {

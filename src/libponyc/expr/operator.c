@@ -1456,6 +1456,23 @@ typedef enum
 // self-aliasing type parameters so `consume !` cannot strip `!` to iso or trn.
 // For AS_LEAF_STRIP_EPHEMERAL, strip TK_EPHEMERAL while preserving `!`.
 // Returns `type` unchanged if no leaf changes.
+static ast_t* strip_as_leaf_ephemeral(ast_t* type)
+{
+  if(cap_series_needs_eph_op(type, CAP_EPH_STRIP))
+  {
+    ast_t* r_type = ast_dup(type);
+    type_apply_eph(r_type, CAP_EPH_STRIP, type);
+    return r_type;
+  }
+
+  if(type_eph(type) != TK_EPHEMERAL)
+    return type;
+
+  ast_t* r_type = ast_dup(type);
+  type_set_eph(r_type, TK_NONE);
+  return r_type;
+}
+
 static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
 {
   bool strip_eph = (mode == AS_LEAF_STRIP_EPHEMERAL);
@@ -1465,14 +1482,7 @@ static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
     case TK_NOMINAL:
     {
       if(strip_eph)
-      {
-        if(type_eph(type) != TK_EPHEMERAL)
-          return type;
-
-        ast_t* r_type = ast_dup(type);
-        type_set_eph(r_type, TK_NONE);
-        return r_type;
-      }
+        return strip_as_leaf_ephemeral(type);
 
       if(type_eph(type) != TK_ALIASED)
         return type;
@@ -1490,34 +1500,17 @@ static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
     case TK_TYPEPARAMREF:
     {
       if(strip_eph)
-      {
-        if(type_eph(type) != TK_EPHEMERAL)
-          return type;
-
-        ast_t* r_type = ast_dup(type);
-        type_set_eph(r_type, TK_NONE);
-        return r_type;
-      }
+        return strip_as_leaf_ephemeral(type);
 
       if(type_eph(type) != TK_ALIASED)
         return type;
 
-      switch(type_cap(type))
-      {
-        case TK_ISO:
-        case TK_TRN:
-        case TK_CAP_SEND:
-        case TK_CAP_ANY:
-        case TK_NONE:
-          return type;
+      if(cap_tracks_eph(type_cap(type)))
+        return type;
 
-        default:
-        {
-          ast_t* r_type = ast_dup(type);
-          type_set_eph(r_type, TK_NONE);
-          return r_type;
-        }
-      }
+      ast_t* r_type = ast_dup(type);
+      type_set_eph(r_type, TK_NONE);
+      return r_type;
     }
 
     case TK_UNIONTYPE:
@@ -1592,7 +1585,7 @@ static bool type_has_aliased(ast_t* type)
   {
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return type_eph(type) == TK_ALIASED;
+      return cap_series_can_be_aliased(type);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:

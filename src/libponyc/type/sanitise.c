@@ -218,11 +218,12 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
 
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
-    // The start capability and ephemerality are worked out again from the
-    // parameter's constraint, as for a type parameter named in source. The
-    // recorded changes stay.
+    // Later passes re-derive start capability and ephemerality from the
+    // constraint; keep recorded changes and starting ephemerality, but drop ^.
     type_set_start_cap(type, TK_NONE);
     type_set_eph(type, TK_NONE);
+    type_apply_eph(type, CAP_EPH_STRIP, type);
+
     ast_pass_record(ast_child(type), PASS_SYNTAX);
     return;
   }
@@ -268,6 +269,10 @@ void sanitise_keep_ephemerality(ast_t* clean, ast_t* from)
   {
     ast_t* eph = ast_childidx(clean, 2);
     ast_replace(&eph, ast_dup(ast_childidx(from, 2)));
+
+    if(cap_series_ends_in_view(from))
+      cap_series_copy_entries(clean, from);
+
     return;
   }
 
