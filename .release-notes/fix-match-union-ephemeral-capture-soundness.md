@@ -9,12 +9,40 @@ The compiler now rejects these unsound forms with `this capture is unsound`:
 - Matching an intersection that combines an ephemeral member with a non-ephemeral `iso` or `trn` member.
 - Matching a tuple, a union of tuples, or a tuple of unions that contains a non-ephemeral `iso` or `trn` element.
 - Using an explicit ephemeral capture (`let y: A^`), a parenthesized capture (`(let y: ...)`), a whole-tuple capture (`let t: (iso->A, U32)`), a typed don't-care capture (`let _: ...`), or a value pattern whose `eq` parameter requires an ephemeral value on a non-ephemeral operand.
-- Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral.
+- Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral, other than the empty-interface `val` operands described below.
 
-The compiler also rejects two forms with `this capture is unsound` that never broke isolation at run time. Whether they matched depended on the type argument's capability, and `match` never tests capabilities:
+The compiler also rejects two forms with `this capture is unsound` that never broke isolation at run time, because it can't prove the capture safe for every type argument:
 
-- Matching `consume tag x`, where `x` has an unconstrained type-parameter type such as `A`, against an `iso` or `trn` capture such as `let y: Foo iso`.
-- Matching a `val` operand whose type is an interface with no methods, such as `Any val`, against a tuple pattern with a capture whose type is an unconstrained type parameter, such as `(let x: A, let y: U32)`.
+- Matching `consume tag x`, where `x` has an unconstrained type-parameter type such as `A`, against an `iso` or `trn` capture such as `let y: Foo iso`. This case never matched at run time, so remove it.
+- Matching a `val` operand whose type is an interface with no methods (such as `Any val`), or a union or intersection that contains one, against a tuple pattern with a capture whose type is an unconstrained type parameter, such as `(let x: A, let y: U32)`. This case matched only when the type argument was `val`, `box`, or `tag`. Constrain the type parameter so that every capability it allows can hold a `val` value, for example `A: Any val` or `A: Any #share`.
+
+This tuple match no longer compiles:
+
+```pony
+actor Main
+  fun m[A](a: Any val): Bool =>
+    match a
+    | (let x: A, let y: U32) => true
+    else
+      false
+    end
+
+  new create(env: Env) => None
+```
+
+Constrain the type parameter:
+
+```pony
+actor Main
+  fun m[A: Any val](a: Any val): Bool =>
+    match a
+    | (let x: A, let y: U32) => true
+    else
+      false
+    end
+
+  new create(env: Env) => None
+```
 
 Valid matches where an `iso` or `trn` member in a capture union (or in a union inside an intersection capture) cannot match the operand now compile.
 
@@ -55,5 +83,3 @@ actor Main
 
   new create(env: Env) => None
 ```
-
-Remove a case that matches `consume tag x` against an `iso` or `trn` capture: it never matched at run time. For a capture of an unconstrained type parameter on a `val` operand, constrain the type parameter so that every capability it allows can hold a `val` value, for example `A: Any val` or `A: Any #share`.

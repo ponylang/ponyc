@@ -4402,10 +4402,14 @@ TEST_F(BadPonyTest, MatchConsumedTagTypeparamIsoTrnCaptureRejected)
     "    | let i: (A iso | B iso) => None\n"
     "    | (let i: A iso, let n: None) => None\n"
     "    | let i: A trn => None\n"
+    "    | let i: (A trn | B trn) => None\n"
+    "    | (let i: A trn, let n: None) => None\n"
     "    end\n"
     "  new create(env: Env) => None";
 
   const char* errs[] = {
+    "this capture is unsound",
+    "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
@@ -4415,7 +4419,7 @@ TEST_F(BadPonyTest, MatchConsumedTagTypeparamIsoTrnCaptureRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(BadPonyTest, MatchEmptyInterfaceValTupleTypeparamCapture)
+TEST_F(BadPonyTest, MatchEmptyInterfaceValTupleTypeparamCaptureSoundness)
 {
   const char* bad_src =
     "interface Empty\n"
@@ -4436,9 +4440,19 @@ TEST_F(BadPonyTest, MatchEmptyInterfaceValTupleTypeparamCapture)
     "    match a\n"
     "    | (let x: C, let y: U32) => None\n"
     "    end\n"
+    "  fun union_operand[C](a: (Any val | None)) =>\n"
+    "    match a\n"
+    "    | (let x: C, let y: U32) => None\n"
+    "    end\n"
+    "  fun isect_operand[C](a: (Any val & Empty val)) =>\n"
+    "    match a\n"
+    "    | (let x: C, let y: U32) => None\n"
+    "    end\n"
     "  new create(env: Env) => None";
 
   const char* errs[] = {
+    "this capture is unsound",
+    "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",

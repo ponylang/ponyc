@@ -1,7 +1,8 @@
-// `consume tag` on an unconstrained type parameter gives a `tag`. While the
-// compiler accepts `ref` and `box` captures of that `tag`, they must never
-// match at run time, for any kind of type argument, or the program could read
-// through a `tag`.
+// `consume tag` on an unconstrained type parameter gives a `tag`. The
+// compiler accepts `ref` and `box` captures of that `tag` (#3956). They must
+// never match at run time, for any kind of type argument, or the program
+// could read or write through a `tag`. Once #3956 makes these captures compile
+// errors, check this some other way.
 class A
   var n: U64 = 0
   fun ref set(v: U64) => n = v
@@ -22,6 +23,8 @@ primitive Readable
     match consume y
     | let r: A ref => true
     | let b: A box => true
+    | let u: (A ref | B ref) => true
+    | let u: (A box | B box) => true
     | (let r: A ref, let n: None) => true
     | (let b: A box, let n: None) => true
     else
