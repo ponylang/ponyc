@@ -4016,9 +4016,26 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  ast_t* consumed_pattern = consume_type(pattern, TK_NONE, false, NULL, opt);
+  ast_t* consumed_pattern = consume_pattern_type(pattern, opt);
   if (consumed_pattern == NULL)
+  {
+    if(errorf != NULL)
+    {
+      ast_t* plain = consume_type(pattern, TK_NONE, false, NULL, opt);
+
+      if(plain != NULL)
+      {
+        if(plain != pattern)
+          ast_free_unattached(plain);
+
+        ast_error_frame(errorf, pattern,
+          "the pattern type, or an element of it, is iso^ or trn^ for some "
+          "type arguments or receiver, and a pattern can't have such a type");
+      }
+    }
+
     return MATCHTYPE_REJECT;
+  }
 
   matchtype_t rslt = is_x_match_x(operand, consumed_pattern, errorf, true, opt);
 

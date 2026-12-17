@@ -3378,6 +3378,8 @@ TEST_F(BadPonyTest, MatchArrowUnionWrappedUnreadableLeftCaptureWithoutConsume)
 
 TEST_F(BadPonyTest, MatchArrowUnreadableLeftRightIsolatedCaptureWithoutConsume)
 {
+  // In f2, `B->A^` is `iso^` for `B = ref` and `A = Inner iso`, so the
+  // compiler rejects the pattern.
   const char* src =
     "class Inner\n"
     "actor Main\n"
@@ -3393,7 +3395,7 @@ TEST_F(BadPonyTest, MatchArrowUnreadableLeftRightIsolatedCaptureWithoutConsume)
 
   TEST_ERRORS_2(src,
     "this capture is unsound",
-    "this capture is unsound");
+    "this pattern can never match");
 }
 
 TEST_F(BadPonyTest, MatchArrowUnreadableLeftNonIsolatedCapturesAllowed)

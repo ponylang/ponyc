@@ -207,14 +207,30 @@ static ast_t* recover_single(ast_t* type, token_id rcap,
   return type;
 }
 
-static ast_t* consume_single(ast_t* type, token_id ccap, bool allow_ephemeral,
+// What consuming does with a type that is already ephemeral.
+typedef enum
+{
+  // Keep it ephemeral.
+  EPH_KEEP,
+
+  // Reject a type that is `iso^` or `trn^`, or a viewpoint with an `iso^` or
+  // `trn^` left side that can be `iso^` or `trn^`.
+  EPH_DENY_UNIQUE,
+
+  // Also reject an ephemeral capability set that includes `iso` or `trn`,
+  // such as `#send^` or `#any^`, and a viewpoint that is `iso^` or `trn^` for
+  // some type arguments.
+  EPH_DENY_MAYBE_UNIQUE
+} eph_rule_t;
+
+static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
   ast_t* pos)
 {
   type = ast_dup(type);
   token_id tcap = type_cap(type);
   token_id teph = type_eph(type);
 
-  if(!allow_ephemeral)
+  if(rule != EPH_KEEP)
   {
     if(cap_series_ends_in_view(type))
     {
@@ -242,11 +258,20 @@ static ast_t* consume_single(ast_t* type, token_id ccap, bool allow_ephemeral,
         }
       }
     }
-    else if((teph == TK_EPHEMERAL) &&
-      ((tcap == TK_ISO) || (tcap == TK_TRN)))
+    else
     {
-      ast_free_unattached(type);
-      return NULL;
+      token_id c = tcap;
+      token_id e = teph;
+
+      if(rule == EPH_DENY_MAYBE_UNIQUE)
+        cap_aliasing(&c, &e);
+
+      if((e == TK_EPHEMERAL) &&
+        ((c == TK_ISO) || (c == TK_TRN) || (rule == EPH_DENY_MAYBE_UNIQUE)))
+      {
+        ast_free_unattached(type);
+        return NULL;
+      }
     }
   }
 
@@ -567,9 +592,36 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
   }
 }
 
-ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
+// Whether some instantiation of the viewpoint `type` is `iso^` or `trn^`. Sets
+// `listed` to false, and returns false, if its capabilities can't be listed.
+static bool arrow_maybe_unique_ephemeral(ast_t* type, bool* listed)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  *listed = viewpoint_possible_caps(type, caps, ephs, &count);
+
+  if(!*listed)
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id c = caps[i];
+    token_id e = ephs[i];
+    cap_aliasing(&c, &e);
+
+    if(e == TK_EPHEMERAL)
+      return true;
+  }
+
+  return false;
+}
+
+static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt)
 {
+  bool allow_ephemeral = (rule == EPH_KEEP);
+
   switch(ast_id(type))
   {
     case TK_DONTCARETYPE:
@@ -590,8 +642,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 
       while(child != NULL)
       {
-        ast_t* r_right = consume_type(child, cap, allow_ephemeral, pos,
-          opt);
+        ast_t* r_right = consume_type_rule(child, cap, rule, pos, opt);
 
         if(r_right == NULL)
         {
@@ -608,7 +659,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-      return consume_single(type, cap, allow_ephemeral, pos);
+      return consume_single(type, cap, rule, pos);
 
     case TK_TYPEALIASREF:
     {
@@ -617,8 +668,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = consume_type(unfolded, cap, allow_ephemeral, pos,
-        opt);
+      ast_t* result = consume_type_rule(unfolded, cap, rule, pos, opt);
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -636,6 +686,30 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
         type_can_be_mutable(right, opt))
         return NULL;
 
+      // A viewpoint is `iso^` or `trn^` only if its left side can be `iso`,
+      // `trn` or `ref`: `box->A^` for `A: #send` is never `iso^`, even though
+      // `A^` can be. For a left side that can be `iso`, `trn` or `ref`, judge
+      // the viewpoint by the capabilities it can have. If they can't be
+      // listed, judge its right side by EPH_DENY_MAYBE_UNIQUE instead.
+      eph_rule_t right_rule = rule;
+
+      if(rule == EPH_DENY_MAYBE_UNIQUE)
+      {
+        right_rule = EPH_DENY_UNIQUE;
+
+        if(viewpoint_arrow_left_can_pass_mutable(left,
+          ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL), opt))
+        {
+          bool listed;
+
+          if(arrow_maybe_unique_ephemeral(type, &listed))
+            return NULL;
+
+          if(!listed)
+            right_rule = EPH_DENY_MAYBE_UNIQUE;
+        }
+      }
+
       // The value's capability is what the viewpoint gives, not the right
       // side's, so a capability can only be consumed to if the viewpoint's
       // upper bound allows it.
@@ -648,7 +722,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 
         // Only the bound's capability matters here.
         type_normalize_caps(upper);
-        ast_t* c_upper = consume_type(upper, cap, allow_ephemeral, pos, opt);
+        ast_t* c_upper = consume_type_rule(upper, cap, rule, pos, opt);
 
         if(c_upper != upper)
           ast_free_unattached(c_upper);
@@ -659,8 +733,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
           return NULL;
       }
 
-      ast_t* r_right = consume_type(right, cap, allow_ephemeral, pos,
-        opt);
+      ast_t* r_right = consume_type_rule(right, cap, right_rule, pos, opt);
       if (r_right == NULL)
       {
         return NULL;
@@ -679,6 +752,18 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 
   pony_assert(0);
   return NULL;
+}
+
+ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
+  ast_t* pos, pass_opt_t* opt)
+{
+  return consume_type_rule(type, cap,
+    allow_ephemeral ? EPH_KEEP : EPH_DENY_UNIQUE, pos, opt);
+}
+
+ast_t* consume_pattern_type(ast_t* type, pass_opt_t* opt)
+{
+  return consume_type_rule(type, TK_NONE, EPH_DENY_MAYBE_UNIQUE, NULL, opt);
 }
 
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,

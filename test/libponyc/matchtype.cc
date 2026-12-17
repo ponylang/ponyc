@@ -7504,3 +7504,205 @@ TEST_F(MatchTypeTest, ExtractableIgnoresWeakerTupleNextToAnyUnionMember)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_extractable(type_of("nested_u"), any_val_dc, &opt));
 }
+
+// A pattern type that is iso^ or trn^ for some type arguments is rejected, as
+// the reified iso^ or trn^ pattern type is.
+TEST_F(MatchTypeTest, EphemeralCaptureOfSendTypeParam)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: T^ => \"matched\"\n"
+    "    end";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  const char* frame[] = {
+    "match type: T #send ^",
+    "pattern type: T #send ^",
+    "the pattern type, or an element of it, is iso^ or trn^ for some type "
+    "arguments or receiver, and a pattern can't have such a type",
+    NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// A pattern type that is iso^ or trn^ itself gets no note about type
+// arguments.
+TEST_F(MatchTypeTest, EphemeralCaptureOfIsoHasNoTypeParamNote)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f(x: Inner iso): String =>\n"
+    "    match consume x\n"
+    "    | let y: Inner iso^ => \"matched\"\n"
+    "    end";
+
+  const char* errs[] = {"this pattern can never match", NULL};
+  const char* frame[] = {
+    "match type: Inner iso^",
+    "pattern type: Inner iso^",
+    NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, EphemeralCaptureMaybeUniqueForms)
+{
+  const char* src =
+    "class Inner\n"
+    "type Eph[X] is X^\n"
+    "class C[A: Inner #send]\n"
+    "  fun box this_arrow(x: A): String =>\n"
+    "    match consume x\n"
+    "    | let y: this->A^ => \"matched\"\n"
+    "    end\n"
+    "primitive P\n"
+    "  fun any[T: Inner #any](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: T^ => \"matched\"\n"
+    "    end\n"
+    "  fun tuple[T: Inner #send](x: (T, U8)): String =>\n"
+    "    match consume x\n"
+    "    | (let y: T^, let z: U8) => \"matched\"\n"
+    "    end\n"
+    "  fun union[T: Inner #send](x: (T | None)): String =>\n"
+    "    match consume x\n"
+    "    | let y: (T^ | None) => \"matched\"\n"
+    "    end\n"
+    "  fun alias[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: Eph[T] => \"matched\"\n"
+    "    end\n"
+    "  fun dontcare[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let _: T^ => \"matched\"\n"
+    "    end\n"
+    "  fun bound[A: Inner #send, T: A](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: T^ => \"matched\"\n"
+    "    end\n"
+    "  fun arrow[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: ref->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun iso_arrow[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: iso->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun trn_arrow[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: trn->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun alias_left[B: Any #alias, T: Inner #send](x: (T | None))\n"
+    "  : String =>\n"
+    "    match consume x\n"
+    "    | let y: (B->T^ | None) => \"matched\"\n"
+    "    else\n"
+    "      \"no\"\n"
+    "    end\n"
+    "  fun narrowed[T: Inner #any](x: T): String =>\n"
+    "    iftype T <: Inner #send then\n"
+    "      match consume x\n"
+    "      | let y: T^ => \"matched\"\n"
+    "      end\n"
+    "    else \"no\" end";
+
+  const char* msg = "this pattern can never match";
+  const char* errs[] =
+    {msg, msg, msg, msg, msg, msg, msg, msg, msg, msg, msg, msg, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A value pattern's type is the type of its eq() parameter.
+TEST_F(MatchTypeTest, EphemeralValuePatternOfSendTypeParam)
+{
+  const char* src =
+    "class Inner\n"
+    "class Matcher[A: Inner #send]\n"
+    "  fun eq(that: A^): Bool => true\n"
+    "primitive P\n"
+    "  fun f[A: Inner #send](m: Matcher[A] box, x: A): String =>\n"
+    "    match consume x\n"
+    "    | m => \"matched\"\n"
+    "    else\n"
+    "      \"no\"\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, EphemeralCaptureNeverUniqueCompiles)
+{
+  const char* src =
+    "class Inner\n"
+    "type Eph[X] is X^\n"
+    "class C[A: Inner #read]\n"
+    "  fun box this_arrow(x: A): String =>\n"
+    "    match x\n"
+    "    | let y: this->A^ => \"matched\"\n"
+    "    else\n"
+    "      \"no\"\n"
+    "    end\n"
+    "primitive P\n"
+    "  fun read[T: Inner #read](x: T): String =>\n"
+    "    match x\n"
+    "    | let y: T^ => \"matched\"\n"
+    "    end\n"
+    "  fun share[T: Inner #share](x: T): String =>\n"
+    "    match x\n"
+    "    | let y: T^ => \"matched\"\n"
+    "    end\n"
+    "  fun alias_cap[T: Inner #alias](x: T): String =>\n"
+    "    match x\n"
+    "    | let y: T^ => \"matched\"\n"
+    "    end\n"
+    "  fun box_arrow[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: box->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun val_arrow[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: val->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun this_arrow[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: this->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun ref_share[T: Inner #share](x: T): String =>\n"
+    "    match x\n"
+    "    | let y: ref->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun ref_read[T: Inner #read](x: T): String =>\n"
+    "    match x\n"
+    "    | let y: ref->T^ => \"matched\"\n"
+    "    end\n"
+    "  fun alias_left[B: Any #alias, T: Inner #share](x: (Inner val | None))\n"
+    "  : String =>\n"
+    "    match x\n"
+    "    | let y: (B->T^ | None) => \"matched\"\n"
+    "    else\n"
+    "      \"no\"\n"
+    "    end\n"
+    "  fun share_left[B: Any #share, T: Inner #send](x: (Inner val | None))\n"
+    "  : String =>\n"
+    "    match x\n"
+    "    | let y: (B->T^ | None) => \"matched\"\n"
+    "    else\n"
+    "      \"no\"\n"
+    "    end\n"
+    "  fun aliased[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: Eph[T!] => \"matched\"\n"
+    "    end\n"
+    "  fun plain[T: Inner #send](x: T): String =>\n"
+    "    match consume x\n"
+    "    | let y: T => \"matched\"\n"
+    "    end\n"
+    "  fun cast[T: Inner #send](x: (T | None)): T^ ? =>\n"
+    "    (consume x) as T^";
+
+  TEST_COMPILE(src);
+}
