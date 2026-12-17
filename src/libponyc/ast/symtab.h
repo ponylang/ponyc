@@ -118,12 +118,15 @@ void symtab_inherit_branch(symtab_t* dst, symtab_t* src);
 
 /** Consolidate an undefined symbol (`sym_status_is_undefined(sym->status)`)
  * after merging `count` non-jumping branches (`sym->branch_count <= count`).
- * For locals declared in this scope (`sym->def != NULL`), ignores
- * `outer_status` and requires `count > 0` so all-jumping branches do not mark
- * an unassigned local defined. For consumed outer-scope entries
- * (`sym->def == NULL` with `sym_status_is_consumed(sym->status)`), `SYM_NONE`
- * in `outer_status` represents an implicitly defined name (such as `this` or a
- * multi-dot field path).
+ * Requires `count > 0` to treat a symbol as assigned in all branches, so
+ * all-jumping branches never mark an unassigned symbol defined. For locals
+ * declared in this scope (`sym->def != NULL`), ignores `outer_status`. For
+ * outer-scope entries (`sym->def == NULL`), an unconsumed `SYM_UNDEFINED`
+ * entry preserves a consumed `outer_status` when `count == 0`, and stays
+ * `SYM_UNDEFINED` when `count > 0` and not all branches assign it. When
+ * `sym_status_is_consumed(sym->status)`, `SYM_NONE` in `outer_status`
+ * represents an implicitly defined name (such as `this` or a multi-dot field
+ * path).
  */
 void symtab_consolidate_branch(symbol_t* sym, size_t count,
   sym_status_t outer_status);

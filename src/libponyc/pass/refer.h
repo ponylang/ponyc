@@ -7,14 +7,15 @@
 
 PONY_EXTERN_C_BEGIN
 
-/** Marks a `try` `then` clause that `PASS_REFER` treated as synthetic `None`
- * (no `return`/`break`/`continue` jumps routed through it), so later passes
- * can distinguish bare `None` from an explicit `None.create()` call after
- * `PASS_EXPR` lowers bare `None` to a call.
- */
-#define SYNTHETIC_THEN_ANNOTATION "ponyint_synthetic_then"
-
 bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name);
+
+/** Whether `def` executes strictly after `jump` in evaluation order (accounting
+ * for jump-operand declarations, `TK_ASSIGN` right-before-left order,
+ * non-infix `TK_CALL` arguments-before-receiver order, and lowered
+ * `TK_POSITIONALARGS` argument order).
+ */
+bool refer_declared_after_jump(ast_t* def, ast_t* jump, strtable_t* strtab);
+
 bool refer_reference(pass_opt_t* opt, ast_t** astp);
 bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);
