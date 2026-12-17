@@ -207,16 +207,25 @@ typedef struct cap_series_failure_t
 } cap_series_failure_t;
 
 /**
+ * Returns the ephemerality that a match checks for an operand with
+ * ephemerality `eph`, when the operand and the pattern are the same type
+ * parameter. An aliased operand stays aliased: with T bound to iso, T! is tag,
+ * and a match can't make it a T. Any other operand is checked as ephemeral.
+ */
+token_id cap_match_operand_eph(token_id eph);
+
+/**
  * Compare two references to the same type parameter. For each capability
  * that both starts allow, replay both sides' recorded changes from it and
- * compare the results with `cmp`. When `sub_eph` is not TK_NONE, it replaces
- * the sub side's ephemerality unless the replayed ephemerality is TK_ALIASED.
+ * compare the results with `cmp`. Pass `match_operand` as true when `sub` is a
+ * match operand. The comparison then uses cap_match_operand_eph of the sub
+ * side's replayed ephemerality.
  * Returns true if every comparison passes. Otherwise returns false and sets
  * `fail->k` to the failing capability, or TK_NONE when the starts share none;
  * for a failing capability it also sets what each side gives.
  */
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
-  token_id sub_eph, cap_series_failure_t* fail);
+  bool match_operand, cap_series_failure_t* fail);
 
 // Six capabilities, each with no ephemerality, ^ or !.
 #define CAP_SPLIT_MAX 18

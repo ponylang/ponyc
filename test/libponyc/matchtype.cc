@@ -5887,6 +5887,65 @@ TEST_F(MatchTypeTest, CantMatchTupleOutOfAliasedIsoTypeParam)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
+TEST_F(MatchTypeTest, CantMatchAliasedTypeParamAsItself)
+{
+  // T! is tag when T is iso, and U! is box when U is trn, so neither match can
+  // give a T or a U.
+  const char* src =
+    "interface Test\n"
+    "  fun z[T: Any #send, U: Any trn](op: T!, pat: T, trn_op: U!,\n"
+    "    trn_pat: U)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("trn_op"), type_of("trn_pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, MatchTypeParamAsItselfWhenAliasingKeepsItsCap)
+{
+  // S! is S when S is #share, and an unaliased T matches T.
+  const char* src =
+    "interface Test\n"
+    "  fun z[T: Any #send, S: Any #share](plain: T, pat: T, share_op: S!,\n"
+    "    share_pat: S)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("plain"), type_of("pat"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("share_op"), type_of("share_pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, CantUnaliasSendTypeParamWithAs)
+{
+  // With T = A iso, x can hold an A val, and the result would be an A iso.
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun unalias[T: A #send](x: (T! | None)): T ? =>\n"
+    "    consume x as T";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantUnaliasSendTypeParamWithMatch)
+{
+  // With T = A iso, x can hold an A val, and y would be an A iso.
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun unalias[T: A #send](x: (T! | None)): T ? =>\n"
+    "    match consume x\n"
+    "    | let y: T => consume y\n"
+    "    else error end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
 TEST_F(MatchTypeTest, StructElementOutOfAnyTagReportsMissingDescriptor)
 {
   // A struct element can't match whatever the operand's capability is.

@@ -1668,15 +1668,16 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
   {
     if(cap_series_empty(operand) && cap_series_empty(pattern))
     {
-      r = is_cap_sub_cap_bound(o_cap, TK_EPHEMERAL, p_cap, p_eph) ?
+      token_id check_eph = cap_match_operand_eph(o_eph);
+      r = is_cap_sub_cap_bound(o_cap, check_eph, p_cap, p_eph) ?
         MATCHTYPE_ACCEPT : MATCHTYPE_DENY_CAP;
     } else {
       // Both stand for the same type argument. For each capability it can
       // have, replay both sides' recorded changes and compare the results.
       cap_series_failure_t fail;
 
-      if(cap_series_compare(operand, pattern, is_cap_sub_cap_bound,
-        TK_EPHEMERAL, &fail))
+      if(cap_series_compare(operand, pattern, is_cap_sub_cap_bound, true,
+        &fail))
       {
         r = MATCHTYPE_ACCEPT;
       } else {
