@@ -346,6 +346,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix type argument inference choosing the wrong type when a type parameter has a default ([PR #7911](https://github.com/ponylang/ponyc/pull/7911))
 - Fix definite assignment for uninitialised var locals in scopes with no normal exit ([PR #7912](https://github.com/ponylang/ponyc/pull/7912))
 - Fix type argument inference failing when a generic calls itself ([PR #7918](https://github.com/ponylang/ponyc/pull/7918))
+- Fix pony-dep not starting on macOS without Homebrew's OpenSSL ([PR #7876](https://github.com/ponylang/ponyc/pull/7876))
 
 ### Added
 
