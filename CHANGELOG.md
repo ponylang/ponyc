@@ -342,6 +342,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix constructor shorthand on a consumed field ([PR #7884](https://github.com/ponylang/ponyc/pull/7884))
 - Fix type argument inference when a default type argument violates its constraint ([PR #7885](https://github.com/ponylang/ponyc/pull/7885))
 - Fix match capture soundness checks for viewpoint-adapted types ([PR #7889](https://github.com/ponylang/ponyc/pull/7889))
+- Fix soundness bug when aliasing occurs between chained viewpoint adaptations ([PR #7893](https://github.com/ponylang/ponyc/pull/7893))
 
 ### Added
 
