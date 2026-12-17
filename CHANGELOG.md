@@ -352,6 +352,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix aliasing and capability checks on type parameter constraints ([PR #7930](https://github.com/ponylang/ponyc/pull/7930))
 - Fix type argument inference for a call with an untyped lambda as a `break` value ([PR #7937](https://github.com/ponylang/ponyc/pull/7937))
 - Reject `return`, `break`, and `continue` that leave a field consumed ([PR #7945](https://github.com/ponylang/ponyc/pull/7945))
+- Fix unsound match captures that need an ephemeral operand ([PR #7933](https://github.com/ponylang/ponyc/pull/7933))
 
 ### Added
 
