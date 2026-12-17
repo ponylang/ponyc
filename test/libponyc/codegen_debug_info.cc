@@ -400,3 +400,25 @@ TEST_F(CodegenDebugInfoTest, DefaultArgumentNamesItsFile)
   ASSERT_TRUE(ends_with(local_variable_file(module, "y", 23), "/p.pony"))
     << local_variable_file(module, "y", 23);
 }
+
+// LLVM discards a module's debug info when the module doesn't give its
+// version.
+TEST_F(CodegenDebugInfoTest, EachModuleGivesTheDebugInfoVersion)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(LLVMGetModuleDebugMetadataVersion(compile->module),
+    LLVMDebugMetadataVersion());
+
+  for(size_t i = 0; i < compile->per_module_count; i++)
+  {
+    ASSERT_EQ(
+      LLVMGetModuleDebugMetadataVersion(compile->per_module_states[i].module),
+      LLVMDebugMetadataVersion()) << "module " << i;
+  }
+}
