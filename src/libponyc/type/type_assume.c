@@ -213,6 +213,10 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 
     case TK_ARROW:
     {
+      if(caps && (ast_checkflag(query, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(stored, AST_FLAG_ARROW_EPH_VAL)))
+        return false;
+
       ast_t* q_lhs = ast_child(query);
       ast_t* q_rhs = ast_sibling(q_lhs);
       ast_t* s_lhs = ast_child(stored);

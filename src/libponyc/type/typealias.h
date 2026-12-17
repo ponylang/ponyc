@@ -86,6 +86,16 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 ast_t* typealias_unfold(ast_t* typealiasref);
 
 /**
+ * Like typealias_unfold, but leaves TK_ARROW nodes at the top level and
+ * inside unions, tuples, intersections, alias type arguments, and arrow
+ * right-hand sides unreduced (when no bare `!`/`^` modifier applies) so an
+ * enclosing viewpoint can adapt them top-down. May only be called after
+ * PASS_TYPEALIAS_RECURSION has run. Returns a newly allocated AST node that
+ * the caller must free with ast_free_unattached, or NULL if reification fails.
+ */
+ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref);
+
+/**
  * The definition of the class, struct or other nominal type that a type
  * stands for, after expanding type aliases. Returns NULL if the type, once
  * expanded, isn't a nominal type. May only be called after

@@ -531,9 +531,10 @@ static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
 // Record what viewpoint_type removes from the tree when it adapts `type`.
 // This follows viewpoint_type_impl (type/viewpoint.c): it unfolds an alias
 // reference that isn't inside a nominal type, adapts each member of a union,
-// intersection or tuple, and keeps a nominal type whole. A type argument of
-// an unfolded alias stays in the result where the alias body puts it in a
-// nominal type and not on the left side of `->`.
+// intersection or tuple, adapts inner arrows (deferring a left alias
+// reference whole and adapting the right side), and keeps a nominal type
+// whole. A type argument of an unfolded alias stays in the result where the
+// alias body puts it in a nominal type and not on the left side of `->`.
 static void defer_adapted(pass_opt_t* opt, ast_t* type)
 {
   switch(ast_id(type))
@@ -566,6 +567,17 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
         else
           defer_whole(opt, arg);
       }
+      return;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+
+      if(ast_id(left) == TK_TYPEALIASREF)
+        defer_whole(opt, left);
+
+      defer_adapted(opt, right);
       return;
     }
 
@@ -656,29 +668,33 @@ void flatten_discard_deferred_types(pass_opt_t* opt)
   opt->deferred_viewpoint_types = NULL;
 }
 
-// Whether a capability on a reference to an alias reaches this arrow: the
-// arrow is the alias body, or is reached from it through union and
-// intersection members and the right side of `->`. These must cover the
-// positions typealias.c's apply_cap_to_type descends into. If they miss one,
-// the arrow there is reduced first, and the capability replaces the reduced
-// capability instead of applying under the viewpoint.
-static bool in_alias_cap_position(ast_t* arrow)
+// Whether this arrow sits inside the right side of an enclosing TK_ARROW or
+// inside a TK_TYPE alias body (through unions, intersections, tuples, or
+// type arguments of a TK_TYPEALIASREF). Keeping it unreduced preserves two
+// invariants:
+// 1. It covers every position typealias.c's apply_cap_to_type descends into,
+//    so a capability on an alias reference applies under the viewpoint
+//    before the viewpoint reduces.
+// 2. An enclosing viewpoint adapts inner viewpoints top-down before an inner
+//    non-ephemeral `iso->` compacts non-sendable tuple elements into `iso`.
+static bool in_enclosing_arrow_or_alias_body(ast_t* arrow)
 {
   ast_t* child = arrow;
   ast_t* parent = ast_parent(child);
 
   while(parent != NULL)
   {
+    if(viewpoint_defers_arrow_container(parent))
+    {
+      child = parent;
+      parent = ast_parent(child);
+      continue;
+    }
+
     switch(ast_id(parent))
     {
-      case TK_UNIONTYPE:
-      case TK_ISECTTYPE:
-        break;
-
       case TK_ARROW:
-        if(ast_childidx(parent, 1) != child)
-          return false;
-        break;
+        return ast_childidx(parent, 1) == child;
 
       case TK_PROVIDES:
       {
@@ -689,9 +705,6 @@ static bool in_alias_cap_position(ast_t* arrow)
       default:
         return false;
     }
-
-    child = parent;
-    parent = ast_parent(child);
   }
 
   return false;
@@ -701,12 +714,16 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
   AST_GET_CHILDREN(*astp, left, right);
 
-  // A capability on a reference to the alias applies to the right side before
-  // the viewpoint does, so an arrow it reaches stays until the alias unfolds.
-  bool keep = in_alias_cap_position(*astp);
+  // Keep arrows inside an enclosing arrow's RHS or a type alias body until
+  // the outermost arrow adapts them top-down or alias unfolding reduces them.
+  bool keep = in_enclosing_arrow_or_alias_body(*astp);
 
   switch(ast_id(left))
   {
+    case TK_ARROW:
+      if(!ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL))
+        break;
+      // fall-through
     case TK_ISO:
     case TK_TRN:
     case TK_REF:
@@ -719,7 +736,11 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
       if(keep)
         return AST_OK;
 
-      ast_t* r_ast = viewpoint_type(left, right, opt);
+      ast_t* r_ast = viewpoint_type_arrow(left, right,
+        ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL), opt);
+
+      if(r_ast == NULL)
+        return AST_ERROR;
 
       if(ast_checkflag(*astp, AST_FLAG_SYNTHESIZED))
         ast_setflag_tree(r_ast, AST_FLAG_SYNTHESIZED);
@@ -743,8 +764,13 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
           return AST_OK;
         }
 
-        ast_t* r_ast = viewpoint_type(unfolded, right, opt);
+        ast_t* r_ast = viewpoint_type_arrow(unfolded, right,
+          ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL), opt);
         ast_free_unattached(unfolded);
+
+        if(r_ast == NULL)
+          return AST_ERROR;
+
         defer_whole(opt, left);
         defer_adapted(opt, right);
         ast_replace(astp, r_ast);

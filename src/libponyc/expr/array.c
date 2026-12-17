@@ -355,10 +355,7 @@ static ast_t* fold_candidate_unions(pass_opt_t* opt, ast_t* type)
       if(fr == right)
         return type;
 
-      ast_t* copy = ast_from(type, TK_ARROW);
-      ast_append(copy, ast_dup(left));
-      ast_append(copy, fr);
-      return copy;
+      return ast_from_arrow(type, left, fr);
     }
 
     default:

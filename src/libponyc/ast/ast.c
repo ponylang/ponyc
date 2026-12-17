@@ -502,6 +502,20 @@ ast_t* ast_from(ast_t* ast, token_id id)
   return new_ast;
 }
 
+ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right)
+{
+  pony_assert(orig != NULL);
+  pony_assert(ast_id(orig) == TK_ARROW);
+  ast_t* arrow = ast_from(orig, TK_ARROW);
+  ast_append(arrow, left);
+  ast_append(arrow, right);
+
+  if(ast_checkflag(orig, AST_FLAG_ARROW_EPH_VAL))
+    ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+
+  return arrow;
+}
+
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab)
 {
   if(name == NULL)
@@ -2228,7 +2242,14 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-      print_type(buffer, left, print_cap);
+      if(ast_id(left) == TK_ARROW)
+      {
+        printbuf(buffer, "(");
+        print_type(buffer, left, print_cap);
+        printbuf(buffer, ")");
+      } else {
+        print_type(buffer, left, print_cap);
+      }
       printbuf(buffer, "->");
       print_type(buffer, right, print_cap);
       break;

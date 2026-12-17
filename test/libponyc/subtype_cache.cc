@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 #include <type/subtype_cache.h>
+#include <type/type_assume.h>
 #include <ast/ast.h>
 #include <limits.h>
 
@@ -28,6 +29,7 @@ class SubtypeCacheTest : public PassTest
 //   - TK_UNIONTYPE                             → t_union, t_union3
 //   - TK_TUPLETYPE                             → t_tuple
 //   - TK_TYPEPARAMREF                          → t_param (via TestGeneric[A])
+//   - TK_ARROW with/without AST_FLAG_ARROW_EPH_VAL → t_arrow, t_arrow_pair
 //   - NULL nodes and inline-FP storage path    → exercised directly via
 //                                                subtype_cache_lookup(NULL, NULL, 0)
 static const char* TEST_SRC =
@@ -40,7 +42,8 @@ static const char* TEST_SRC =
   "        t_union3: (U32 | String | F32),\n"
   "        t_tuple: (U32, String))\n"
   "interface TestGeneric[A]\n"
-  "  fun z2(t_param: A)";
+  "  fun z2(t_param: A, t_arrow: A^->String ref,\n"
+  "         t_arrow_pair: A^->(String ref, String ref))";
 
 
 // Clear timing. subtype_cache_clear runs at every is_x_sub_x depth-0
@@ -430,4 +433,42 @@ TEST_F(SubtypeCacheTest, SubtreePoisonedGetSetRoundtrip)
   subtype_cache_subtree_poisoned_set(true);
   subtype_cache_clear();
   EXPECT_FALSE(subtype_cache_subtree_poisoned_get());
+}
+
+
+TEST_F(SubtypeCacheTest, ArrowEphValDistinguishes)
+{
+  TEST_COMPILE(TEST_SRC);
+
+  ast_t* t_arrow = type_of("t_arrow");
+  ast_t* t_arrow_pair = type_of("t_arrow_pair");
+  ASSERT_EQ(TK_ARROW, ast_id(t_arrow));
+  ASSERT_FALSE(ast_checkflag(t_arrow, AST_FLAG_ARROW_EPH_VAL));
+  ASSERT_EQ(TK_TUPLETYPE, ast_id(t_arrow_pair));
+
+  ast_t* t_arrow_eph_val = ast_child(t_arrow_pair);
+  ASSERT_EQ(TK_ARROW, ast_id(t_arrow_eph_val));
+  ASSERT_TRUE(ast_checkflag(t_arrow_eph_val, AST_FLAG_ARROW_EPH_VAL));
+
+  subtype_cache_clear();
+  subtype_cache_insert(t_arrow, t_arrow, 0, true, CACHE_UNCONDITIONAL);
+
+  subtype_cache_value_t out;
+  ASSERT_TRUE(subtype_cache_lookup(t_arrow, t_arrow, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(t_arrow_eph_val, t_arrow_eph_val, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(t_arrow_eph_val, t_arrow, 0, &out));
+
+  subtype_cache_insert(t_arrow_eph_val, t_arrow_eph_val, 0, true,
+    CACHE_UNCONDITIONAL);
+  ast_t* t_arrow_eph_val_dup = ast_dup(t_arrow_eph_val);
+  ASSERT_NE(t_arrow_eph_val, t_arrow_eph_val_dup);
+  ASSERT_TRUE(subtype_cache_lookup(t_arrow_eph_val_dup, t_arrow_eph_val_dup, 0,
+    &out));
+
+  ASSERT_FALSE(type_assume_same(t_arrow, t_arrow_eph_val, true));
+  ASSERT_FALSE(type_assume_same(t_arrow_eph_val, t_arrow, true));
+  ASSERT_TRUE(type_assume_same(t_arrow, t_arrow_eph_val, false));
+  ASSERT_TRUE(type_assume_same(t_arrow_eph_val, t_arrow_eph_val_dup, true));
+
+  ast_free_unattached(t_arrow_eph_val_dup);
 }

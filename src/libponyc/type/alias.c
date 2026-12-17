@@ -323,8 +323,6 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
 
     case TK_ARROW:
     {
-      // Alias just the right side. The left side is either 'this' or a type
-      // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
 
       // For val, box, and tag viewpoints, K->A is self-aliasing for every
@@ -352,12 +350,7 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
       if(aliased_right == right)
         return type;
 
-      BUILD(r_type, type,
-        NODE(TK_ARROW,
-          TREE(left)
-          TREE(aliased_right)));
-
-      return r_type;
+      return ast_from_arrow(type, left, aliased_right);
     }
 
     case TK_LAMBDATYPE:
@@ -498,65 +491,29 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
 
     case TK_ARROW:
     {
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(viewpoint_possible_caps(type, caps, ephs, &count) && (count > 0))
+      {
+        for(int i = 0; i < count; i++)
+        {
+          token_id c = caps[i];
+          token_id e = ephs[i];
+          cap_aliasing(&c, &e);
+
+          if(cap_mutable(c))
+            return true;
+        }
+
+        return false;
+      }
+
       AST_GET_CHILDREN(type, left, right);
-      return type_can_be_mutable(left, opt) &&
+      return viewpoint_arrow_left_can_pass_mutable(left,
+        ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL), opt) &&
         type_can_be_mutable(right, opt);
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool left_can_be_ephemeral_origin(ast_t* left, pass_opt_t* opt)
-{
-  switch(ast_id(left))
-  {
-    case TK_NOMINAL:
-    case TK_TYPEPARAMREF:
-    {
-      if(type_eph(left) != TK_EPHEMERAL)
-        return false;
-
-      token_id members[6];
-      int n = cap_set_members(type_cap(left), members);
-
-      for(int i = 0; i < n; i++)
-      {
-        if((members[i] == TK_ISO) || (members[i] == TK_TRN))
-          return true;
-      }
-
-      return false;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(left);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool ok = left_can_be_ephemeral_origin(unfolded, opt);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-      for(ast_t* child = ast_child(left); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(left_can_be_ephemeral_origin(child, opt))
-          return true;
-      }
-      return false;
-
-    case TK_ARROW:
-    {
-      AST_GET_CHILDREN(left, inner_left, inner_right);
-      return left_can_be_ephemeral_origin(inner_left, opt) &&
-        type_can_be_mutable(inner_right, opt);
     }
 
     default:
@@ -625,12 +582,11 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
 
     case TK_ARROW:
     {
-      // Consume just the right side. The left side is either 'this' or a type
-      // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
 
       if(!allow_ephemeral &&
-        left_can_be_ephemeral_origin(left, opt) &&
+        !ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL) &&
+        viewpoint_left_is_ephemeral_isolated(left, NULL) &&
         type_can_be_mutable(right, opt))
         return NULL;
 
@@ -667,12 +623,7 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
         return NULL;
       }
 
-      BUILD(r_type, type,
-        NODE(TK_ARROW,
-        TREE(left)
-        TREE(r_right)));
-
-      return r_type;
+      return ast_from_arrow(type, left, r_right);
     }
 
     case TK_FUNTYPE:
@@ -833,10 +784,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       if(r_right == NULL)
         return NULL;
 
-      ast_t* r_type = ast_from(type, TK_ARROW);
-      ast_add(r_type, r_right);
-      ast_add(r_type, left);
-      return r_type;
+      return ast_from_arrow(type, left, r_right);
     }
 
     case TK_FUNTYPE:
@@ -977,16 +925,11 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool recovered_call,
 
     case TK_ARROW:
     {
-      // Chain just the right side. the left side is either 'this' or a type
-      // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
       ast_t* c_right = chain_type(right, fun_cap, recovered_call, pos,
         opt);
 
-      ast_t* c_type = ast_from(type, TK_ARROW);
-      ast_add(c_type, c_right);
-      ast_add(c_type, left);
-      return c_type;
+      return ast_from_arrow(type, left, c_right);
     }
 
     case TK_FUNTYPE:

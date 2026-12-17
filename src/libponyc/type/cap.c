@@ -1944,23 +1944,15 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
 
     case TK_ARROW:
     {
-      // Alias just the right side. The left side is either 'this' or a type
-      // parameter, and stays the same.
       AST_GET_CHILDREN(type, left, right);
 
       ast_t* new_left = modified_cap(left, mutation, pos);
       ast_t* new_right = modified_cap(right, mutation, pos);
 
       if (new_left != left || new_right != right)
-      {
-        BUILD(r_type, type,
-          NODE(TK_ARROW,
-            TREE(new_left)
-            TREE(new_right)));
-        return r_type;
-      }
-      return type;
+        return ast_from_arrow(type, new_left, new_right);
 
+      return type;
     }
 
     case TK_ISO:

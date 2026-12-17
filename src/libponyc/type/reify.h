@@ -34,6 +34,14 @@ ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   bool duplicate);
 
 /**
+ * Like reify, but leaves TK_ARROW nodes at the top level and inside unions,
+ * tuples, intersections, alias type arguments, and arrow right-hand sides
+ * unreduced so an enclosing viewpoint can adapt them top-down.
+ */
+ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt, bool duplicate);
+
+/**
  * Whether two types are written the same: same tokens, names and
  * definitions. An ephemeral val, box or tag is the same type as the plain
  * one.

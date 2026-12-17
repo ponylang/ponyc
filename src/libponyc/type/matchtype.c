@@ -1132,22 +1132,36 @@ static matchtype_t is_typeparam_match_x(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
+static bool arrow_leftmost_is_thistype(ast_t* arrow)
+{
+  ast_t* left = ast_child(arrow);
+
+  while((left != NULL) && (ast_id(left) == TK_ARROW))
+    left = ast_child(left);
+
+  return (left != NULL) && (ast_id(left) == TK_THISTYPE);
+}
+
 static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
   // upperbound(this->T1) match T2
+  // upperbound((T1->T2)->T3) match T4
   // ---
   // (this->T1) match T2
+  // ((T1->T2)->T3) match T4
 
-  // lowerbound(T1->T2) match T3
+  // lowerbound(T1->T2) match T3   (T1 not `this` and not an arrow)
   // ---
   // (T1->T2) match T3
 
   ast_t* operand_view;
 
   AST_GET_CHILDREN(operand, left, right);
+  bool use_upper = arrow_leftmost_is_thistype(operand) ||
+    (ast_id(left) == TK_ARROW);
 
-  if(ast_id(left) == TK_THISTYPE)
+  if(use_upper)
     operand_view = viewpoint_upper(operand, opt);
   else
     operand_view = viewpoint_lower(operand, opt);
@@ -1156,13 +1170,15 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   {
     if(errorf != NULL)
     {
-      // this->X always has an upper bound.
+      // Direct `this->X` always has an upper bound.
       pony_assert(ast_id(left) != TK_THISTYPE);
 
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities: "
-        "the match type has no lower bounds",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
+        "the match type has no %s",
+        ast_print_type(operand, opt->strtab),
+        ast_print_type(pattern, opt->strtab),
+        use_upper ? "upper bounds" : "lower bounds");
     }
 
     return MATCHTYPE_DENY_CAP;
@@ -2059,11 +2075,13 @@ cleanup:
 //     bare type parameter) distributes over the arms (see
 //     compound_types_could_unify).
 //   - an arrow type (viewpoint adaptation) on either side: when both
-//     sides are arrows with the same left-hand side, the viewpoint is
-//     deterministic so the arrows unify iff the right-hand sides do.
+//     sides are arrows with the same left-hand side and
+//     AST_FLAG_ARROW_EPH_VAL flag, the viewpoint is deterministic so the
+//     arrows unify iff the right-hand sides do.
 //     Otherwise, each arrow is reduced to its viewpoint bound
-//     (viewpoint_upper for this->X, viewpoint_lower for P->X) and the
-//     bounds are compared recursively.
+//     (viewpoint_upper when the leftmost viewpoint is `this`, viewpoint_lower
+//     otherwise), falling back to the arrow's right-hand side if that bound
+//     is NULL, and the results are compared recursively.
 //   - two same-definition nominals unify when every pair of type arguments
 //     recursively unifies.
 //   - two tuples unify when they have the same arity and every element
@@ -2167,7 +2185,9 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
 
   if(ast_id(a) == TK_ARROW || ast_id(b) == TK_ARROW)
   {
-    if(ast_id(a) == TK_ARROW && ast_id(b) == TK_ARROW)
+    if((ast_id(a) == TK_ARROW) && (ast_id(b) == TK_ARROW) &&
+      (ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) ==
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL)))
     {
       ast_t* a_left = ast_child(a);
       ast_t* b_left = ast_child(b);
@@ -2203,39 +2223,41 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
 
     ast_t* r_a = a;
     ast_t* r_b = b;
+    bool a_owned = false;
+    bool b_owned = false;
 
     if(ast_id(a) == TK_ARROW)
     {
       AST_GET_CHILDREN(a, a_left, a_right);
-      if(ast_id(a_left) == TK_THISTYPE)
+      if(arrow_leftmost_is_thistype(a))
         r_a = viewpoint_upper(a, opt);
       else
         r_a = viewpoint_lower(a, opt);
 
-      if(r_a == NULL)
-        return false;
+      if(r_a != NULL)
+        a_owned = true;
+      else
+        r_a = a_right;
     }
 
     if(ast_id(b) == TK_ARROW)
     {
       AST_GET_CHILDREN(b, b_left, b_right);
-      if(ast_id(b_left) == TK_THISTYPE)
+      if(arrow_leftmost_is_thistype(b))
         r_b = viewpoint_upper(b, opt);
       else
         r_b = viewpoint_lower(b, opt);
 
-      if(r_b == NULL)
-      {
-        if(r_a != a)
-          ast_free_unattached(r_a);
-        return false;
-      }
+      if(r_b != NULL)
+        b_owned = true;
+      else
+        r_b = b_right;
     }
 
     bool result = typeargs_could_unify(subst, r_a, r_b, opt);
 
-    if(r_a != a) subst_keep(subst, r_a);
-    if(r_b != b) subst_keep(subst, r_b);
+    if(a_owned) subst_keep(subst, r_a);
+    if(b_owned) subst_keep(subst, r_b);
 
     return result;
   }

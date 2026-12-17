@@ -1444,9 +1444,11 @@ TEST_F(StableTypeTest, EphemeralArrowSendMixedIsectParamRejected)
 TEST_F(StableTypeTest, EphemeralArrowLhsTypeParamIsectParamRejected)
 {
   const char* src =
+    "trait NonTuple\n"
+    "  fun m()\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun bad[U: Any iso, T: Any #any](x: (U^->T & U^->T)) => None\n";
+    "  fun bad[U: Any iso, T: NonTuple #any](x: (U^->T & U^->T)) => None\n";
 
   const char* errs[] = {"illegal type for parameter", NULL};
   DO(test_expected_errors(src, "verify", errs));
@@ -1655,11 +1657,13 @@ TEST_F(StableTypeTest, IncompatibleNestedArrowTrnReadIsectRejected)
 TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignAliasedTypeArgIsectRejected)
 {
   const char* src =
-    "class C[Dummy: Any #any, T: Any #any]\n"
+    "trait NonTuple\n"
+    "  fun m()\n"
+    "class C[Dummy: NonTuple #any, T: NonTuple #any]\n"
     "  var f: (None | (T! & T)) = None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun bad[T: Any #any](c: C[T!, T] iso) =>\n"
+    "  fun bad[T: NonTuple #any](c: C[T!, T] iso) =>\n"
     "    (consume c).f = None\n";
 
   const char* errs[] = {"Invalid result type for assignment", NULL};
@@ -1669,11 +1673,13 @@ TEST_F(StableTypeTest, EphemeralIsoReceiverFieldAssignAliasedTypeArgIsectRejecte
 TEST_F(StableTypeTest, EphemeralTrnReceiverFieldAssignAliasedTypeArgIsectRejected)
 {
   const char* src =
-    "class C[Dummy: Any #any, T: Any #any]\n"
+    "trait NonTuple\n"
+    "  fun m()\n"
+    "class C[Dummy: NonTuple #any, T: NonTuple #any]\n"
     "  var f: (None | (T! & T)) = None\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun bad[T: Any #any](c: C[T!, T] trn) =>\n"
+    "  fun bad[T: NonTuple #any](c: C[T!, T] trn) =>\n"
     "    (consume c).f = None\n";
 
   const char* errs[] = {"Invalid result type for assignment", NULL};
@@ -2004,10 +2010,12 @@ TEST_F(StableTypeTest, EphemeralAnyAliasedUnionInIsectParamRejected)
 TEST_F(StableTypeTest, EphemeralArrowUnionInIsectParamRejected)
 {
   const char* src =
+    "trait NonTuple\n"
+    "  fun m()\n"
     "trait B\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"
-    "  fun bad[U: Any iso, T: Any #any](x: ((U^->T | U8) & B tag)) => None\n";
+    "  fun bad[U: Any iso, T: NonTuple #any](x: ((U^->T | U8) & B tag)) => None\n";
 
   const char* errs[] = {"illegal type for parameter", NULL};
   DO(test_expected_errors(src, "verify", errs));

@@ -64,7 +64,93 @@ static ast_t* find_typearg(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
   return NULL;
 }
 
-static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams, ast_t* typeargs)
+// Whether `ast` contains a TK_ARROW in a structural position that flatten/reify
+// can defer (skipping TK_NOMINAL typeargs, which are never deferred).
+static bool type_has_deferred_arrow(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if(ast_id(ast) == TK_ARROW)
+    return true;
+
+  if(!viewpoint_defers_arrow_container(ast))
+    return false;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(type_has_deferred_arrow(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether every TK_TYPEPARAMREF in `ast` has already been flattened (so its
+// capability is populated and viewpoint_type_arrow can reduce `ast` safely).
+static bool arrow_ready_to_reduce(ast_t* ast)
+{
+  if(ast == NULL)
+    return true;
+
+  if((ast_id(ast) == TK_TYPEPARAMREF) && (type_cap(ast) == TK_NONE))
+    return false;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!arrow_ready_to_reduce(child))
+      return false;
+  }
+
+  return true;
+}
+
+static void reify_arrow(ast_t** astp, pass_opt_t* opt)
+{
+  ast_t* ast = *astp;
+  pony_assert(ast_id(ast) == TK_ARROW);
+
+  if(!arrow_ready_to_reduce(ast))
+    return;
+
+  AST_GET_CHILDREN(ast, left, right);
+
+  ast_t* r_type = viewpoint_type_arrow(left, right,
+    ast_checkflag(ast, AST_FLAG_ARROW_EPH_VAL), opt);
+
+  if(r_type != NULL)
+    ast_replace(astp, r_type);
+}
+
+static void reduce_deferred_arrows(ast_t** astp, pass_opt_t* opt)
+{
+  ast_t* ast = *astp;
+
+  if(ast_id(ast) == TK_ARROW)
+  {
+    if(!arrow_ready_to_reduce(ast))
+      return;
+
+    ast_t* left = ast_child(ast);
+    reduce_deferred_arrows(&left, opt);
+    reify_arrow(astp, opt);
+    return;
+  }
+
+  if(!viewpoint_defers_arrow_container(ast))
+    return;
+
+  ast_t* child = ast_child(ast);
+
+  while(child != NULL)
+  {
+    reduce_deferred_arrows(&child, opt);
+    child = ast_sibling(child);
+  }
+}
+
+static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
+  ast_t* typeargs, bool defer_arrow)
 {
   ast_t* ast = *astp;
   pony_assert(ast_id(ast) == TK_TYPEPARAMREF);
@@ -72,6 +158,19 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   ast_t* typearg = find_typearg(ast, typeparams, typeargs);
   if (typearg == NULL)
     return;
+
+  // Reduce any deferred TK_ARROW inside the type argument before entering a
+  // non-deferred position (such as nominal typeargs) or applying a capability
+  // series or bare modifier.
+  ast_t* reduced = NULL;
+
+  if((!defer_arrow || !cap_series_empty(ast) || (type_eph(ast) != TK_NONE)) &&
+    type_has_deferred_arrow(typearg))
+  {
+    reduced = ast_dup(typearg);
+    reduce_deferred_arrows(&reduced, opt);
+    typearg = reduced;
+  }
 
   // Replay the reference's recorded capability changes on the type argument.
   // A type argument that is itself a type parameter reference gets the
@@ -91,26 +190,9 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
 
   if((converted != NULL) && (converted != typearg))
     ast_free_unattached(converted);
-}
 
-static void reify_arrow(ast_t** astp, pass_opt_t* opt)
-{
-  ast_t* ast = *astp;
-  pony_assert(ast_id(ast) == TK_ARROW);
-  AST_GET_CHILDREN(ast, left, right);
-
-  ast_t* r_left = left;
-  ast_t* r_right = right;
-
-  if(ast_id(left) == TK_ARROW)
-  {
-    AST_GET_CHILDREN(left, l_left, l_right);
-    r_left = l_left;
-    r_right = viewpoint_type(l_right, right, opt);
-  }
-
-  ast_t* r_type = viewpoint_type(r_left, r_right, opt);
-  ast_replace(astp, r_type);
+  if((reduced != NULL) && (reduced != typearg))
+    ast_free_unattached(reduced);
 }
 
 static void reify_reference(ast_t** astp, ast_t* typeparams, ast_t* typeargs)
@@ -303,6 +385,12 @@ bool type_written_same(ast_t* a, ast_t* b)
         return false;
       break;
 
+    case TK_ARROW:
+      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+        return false;
+      break;
+
     case TK_CAPENTRY:
       // A type parameter's recorded changes are part of the type: two
       // references to it with different changes are different types.
@@ -362,9 +450,8 @@ static bool same_member(ast_t* a, ast_t* b)
 }
 
 // Whether this reification replaced a member of a union or intersection: a
-// type parameter by its type argument, a viewpoint by its reduction
-// (reify_arrow reduces every viewpoint), or a renaming alias by the type it
-// renames.
+// type parameter by its type argument, a non-deferred viewpoint by its
+// reduction, or a renaming alias by the type it renames.
 static bool is_substituted(ast_t* member, ast_t** before, size_t index,
   size_t count)
 {
@@ -511,15 +598,17 @@ static bool renamed_by(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
     has_substituted_typeparam(ast_childidx(ast, 1), typeparams, typeargs);
 }
 
-static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
+static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
+  bool defer_arrow, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
   ast_t* child = ast_child(ast);
 
   // For a union or intersection, the members that are type parameters or
   // viewpoints, so that flatten_substituted can tell which members this
-  // reification replaced. reify_arrow replaces every viewpoint, including one
-  // an alias body keeps for a capability (flatten_arrow).
+  // reification replaced. When defer_arrow is false, reify_arrow reduces
+  // viewpoints, including those kept by flatten_arrow for alias capabilities
+  // or enclosing arrows.
   bool is_typeexpr = (ast_id(ast) == TK_UNIONTYPE) ||
     (ast_id(ast) == TK_ISECTTYPE);
   size_t count = 0;
@@ -553,25 +642,38 @@ static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt
     }
   }
 
-  while(child != NULL)
+  if(ast_id(ast) == TK_ARROW)
   {
-    reify_ast(&child, typeparams, typeargs, opt);
-    child = ast_sibling(child);
+    // Defer inner TK_ARROW reductions on the right side so the outermost
+    // arrow adapts them top-down.
+    ast_t* left = child;
+    ast_t* right = ast_sibling(left);
+    reify_ast_impl(&left, typeparams, typeargs, false, opt);
+    reify_ast_impl(&right, typeparams, typeargs, true, opt);
+  } else {
+    bool child_defer = defer_arrow && viewpoint_defers_arrow_container(ast);
+
+    while(child != NULL)
+    {
+      reify_ast_impl(&child, typeparams, typeargs, child_defer, opt);
+      child = ast_sibling(child);
+    }
   }
 
   ast_t* type = ast_type(ast);
 
   if(type != NULL)
-    reify_ast(&type, typeparams, typeargs, opt);
+    reify_ast_impl(&type, typeparams, typeargs, false, opt);
 
   switch(ast_id(ast))
   {
     case TK_TYPEPARAMREF:
-      reify_typeparamref(opt, astp, typeparams, typeargs);
+      reify_typeparamref(opt, astp, typeparams, typeargs, defer_arrow);
       break;
 
     case TK_ARROW:
-      reify_arrow(astp, opt);
+      if(!defer_arrow)
+        reify_arrow(astp, opt);
       break;
 
     case TK_REFERENCE:
@@ -601,8 +703,8 @@ static void reify_ast(ast_t** astp, ast_t* typeparams, ast_t* typeargs, pass_opt
     ponyint_pool_free_size(count * sizeof(ast_t*), before);
 }
 
-ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
-  bool duplicate)
+static ast_t* reify_impl(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
+  bool defer_arrow, pass_opt_t* opt, bool duplicate)
 {
   (void)opt;
   pony_assert(
@@ -620,8 +722,20 @@ ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
   else
     r_ast = ast;
 
-  reify_ast(&r_ast, typeparams, typeargs, opt);
+  reify_ast_impl(&r_ast, typeparams, typeargs, defer_arrow, opt);
   return r_ast;
+}
+
+ast_t* reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt,
+  bool duplicate)
+{
+  return reify_impl(ast, typeparams, typeargs, false, opt, duplicate);
+}
+
+ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt, bool duplicate)
+{
+  return reify_impl(ast, typeparams, typeargs, true, opt, duplicate);
 }
 
 // Whether a type refers to one of `method_typeparams`.
@@ -1083,6 +1197,22 @@ bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast)
 
   if(!reify_defaults(typeparams, typeargs, true, opt))
     return false;
+
+  if(type_has_deferred_arrow(typeargs))
+  {
+    ast_t* reduced_args = ast_dup(typeargs);
+    ast_t* child = ast_child(reduced_args);
+
+    while(child != NULL)
+    {
+      reduce_deferred_arrows(&child, opt);
+      child = ast_sibling(child);
+    }
+
+    bool ok = check_constraints(typeargs, typeparams, reduced_args, true, opt);
+    ast_free_unattached(reduced_args);
+    return ok;
+  }
 
   return check_constraints(typeargs, typeparams, typeargs, true, opt);
 }
