@@ -13,10 +13,6 @@ target_include_directories(libponyc.benchmarks
     PRIVATE ../../build/libs/include
 )
 
-target_link_directories(libponyc.benchmarks
-    PRIVATE ../../build/libs/lib
-)
-
 target_link_libraries(libponyc.benchmarks
     PRIVATE libponyc
     PRIVATE libponyrt

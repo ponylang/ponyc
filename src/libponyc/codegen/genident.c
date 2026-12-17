@@ -6,7 +6,7 @@
 #include "genfun.h"
 #include "gentagged.h"
 #include "genopt.h"
-#include "../reach/subtype.h"
+#include "../reach/reach_subtype.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"

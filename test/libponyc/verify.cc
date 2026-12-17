@@ -1089,7 +1089,7 @@ TEST_F(VerifyTest, TraitInheritsTraitPartialCallMissingQuestionMark)
 }
 
 // Defensive regression: interfaces have always errored correctly here
-// (the trait-skip in verify/call.c only matches TK_TRAIT). This guards
+// (the trait-skip in verify/verify_call.c only matches TK_TRAIT). This guards
 // against accidentally broadening that skip to interfaces.
 TEST_F(VerifyTest, InterfacePartialCallMissingQuestionMark)
 {

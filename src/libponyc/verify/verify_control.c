@@ -1,4 +1,4 @@
-#include "control.h"
+#include "verify_control.h"
 #include "ponyassert.h"
 
 // Sets this node's error and send flags before any check that can fail.
