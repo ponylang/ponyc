@@ -49,6 +49,15 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt);
 
 /**
+ * Consume a `match` pattern's type, as consume_type with no capability and
+ * allow_ephemeral false does. Also returns NULL for a type that is `iso^` or
+ * `trn^` for some type arguments or receiver, or for a union, intersection or
+ * tuple with such a member, such as `A^` or `(A^ | None)` for `A: #send`,
+ * because a pattern can't have such a type.
+ */
+ast_t* consume_pattern_type(ast_t* type, pass_opt_t* opt);
+
+/**
  * Returns NULL when type can't be recovered to cap. Otherwise returns a new
  * unattached type that the caller owns, except for a function, infer, error or
  * don't-care type, for which it returns type itself. `pos` is the expression

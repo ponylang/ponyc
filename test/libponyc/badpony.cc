@@ -3378,6 +3378,8 @@ TEST_F(BadPonyTest, MatchArrowUnionWrappedUnreadableLeftCaptureWithoutConsume)
 
 TEST_F(BadPonyTest, MatchArrowUnreadableLeftRightIsolatedCaptureWithoutConsume)
 {
+  // In f2, `B->A^` is `iso^` for `B = ref` and `A = Inner iso`, so the
+  // compiler rejects the pattern.
   const char* src =
     "class Inner\n"
     "actor Main\n"
@@ -3393,7 +3395,7 @@ TEST_F(BadPonyTest, MatchArrowUnreadableLeftRightIsolatedCaptureWithoutConsume)
 
   TEST_ERRORS_2(src,
     "this capture is unsound",
-    "this capture is unsound");
+    "this pattern can never match");
 }
 
 TEST_F(BadPonyTest, MatchArrowUnreadableLeftNonIsolatedCapturesAllowed)
@@ -4272,10 +4274,6 @@ TEST_F(BadPonyTest, MatchEphemeralCaptureWithoutConsumeRejected)
     "class Inner\n"
     "class Other\n"
     "actor Main\n"
-    "  fun ok_eph_tp[A](x: Inner iso) =>\n"
-    "    match consume x\n"
-    "    | let y: A^ => None\n"
-    "    end\n"
     "  fun ok_eph_arrow[A: Inner ref](\n"
     "    x: Inner iso, v: Other val, b: Bool)\n"
     "  =>\n"
@@ -4286,10 +4284,16 @@ TEST_F(BadPonyTest, MatchEphemeralCaptureWithoutConsumeRejected)
 
   DO(test_compile(ok_src, "expr"));
 
+  // `A^` for an unconstrained `A` is `iso^` for `A = Inner iso`, so the
+  // compiler rejects that pattern whether or not the operand is consumed.
   const char* src =
     "class Inner\n"
     "class Other\n"
     "actor Main\n"
+    "  fun eph_tp_consumed[A](x: Inner iso) =>\n"
+    "    match consume x\n"
+    "    | let y: A^ => None\n"
+    "    end\n"
     "  fun bad_eph_tp[A](x: Inner iso, v: Other val, b: Bool) =>\n"
     "    match (if b then x else v end)\n"
     "    | let y: A^ => None\n"
@@ -4307,8 +4311,9 @@ TEST_F(BadPonyTest, MatchEphemeralCaptureWithoutConsumeRejected)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
+    "this pattern can never match",
+    "this pattern can never match",
+    "this pattern can never match",
     "this capture is unsound",
     NULL
   };
@@ -5161,12 +5166,14 @@ TEST_F(BadPonyTest, MatchSentinelPrimitiveAndTrailingViewCarveoutSoundness)
     "    end\n"
     "  new create(env: Env) => None";
 
+  // `Eph[ref->T]` is `iso^` for `T = Inner iso`, so the compiler rejects that
+  // pattern before it checks the capture.
   const char* errs[] = {
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound",
+    "this pattern can never match",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
@@ -5174,31 +5181,29 @@ TEST_F(BadPonyTest, MatchSentinelPrimitiveAndTrailingViewCarveoutSoundness)
 
 TEST_F(BadPonyTest, MatchEphemeralTrailingViewCaptureSoundness)
 {
-  const char* ok_src =
+  // `Eph[ref->T]` is `iso^` for `T = Holder iso`, so the compiler rejects the
+  // pattern whether or not the operand is consumed.
+  const char* src =
     "class Holder\n"
     "type Eph[X] is X^\n"
     "class P\n"
-    "  fun ok[T](x: Holder iso) =>\n"
+    "  fun consumed[T](x: Holder iso) =>\n"
     "    match consume x\n"
     "    | let y: Eph[ref->T] => None\n"
     "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  DO(test_compile(ok_src, "expr"));
-
-  const char* bad_src =
-    "class Holder\n"
-    "type Eph[X] is X^\n"
-    "class P\n"
-    "  fun bad[T](x: Holder iso) =>\n"
+    "  fun aliased[T](x: Holder iso) =>\n"
     "    match x\n"
     "    | let y: Eph[ref->T] => None\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(bad_src, "this capture is unsound");
+  const char* errs[] = {
+    "this pattern can never match",
+    "this pattern can never match",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(BadPonyTest, MatchDisjointTypeargSoundness)

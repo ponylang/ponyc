@@ -73,7 +73,10 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt);
 bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
- * Same as is_matchtype() but it consumes the pattern type and then sees if a match works. Used in match.c and genmatch.c to close issue #4579.
+ * Same as is_matchtype(), but first consumes the pattern type with
+ * consume_pattern_type(), and returns MATCHTYPE_REJECT if that returns NULL.
+ * If only consume_pattern_type() rejects the type, and errorf isn't NULL, adds
+ * a note that says why.
  */
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt);
