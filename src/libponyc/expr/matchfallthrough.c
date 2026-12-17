@@ -1,11 +1,11 @@
 #include "matchfallthrough.h"
 #include "match.h"
 #include "../pass/expr.h"
-#include "../type/cap.h"
 #include "../type/matchtype.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -423,23 +423,17 @@ static bool alternatives(ast_t* type, ast_t** out, size_t* count)
 }
 
 // Whether a type has an ephemeral component whose capability changes when it
-// is aliased: an iso^ or trn^, or a type parameter that can be one.
+// is aliased: an iso^ or trn^, or a type parameter or viewpoint-adapted type
+// that can be one. Containers stay here because
+// viewpoint_left_is_ephemeral_isolated does not traverse TK_TUPLETYPE.
 static bool has_ephemeral_iso_or_trn(ast_t* type)
 {
   switch(ast_id(type))
   {
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
-      token_id cap = type_cap(type);
-      token_id eph = type_eph(type);
-
-      if(eph != TK_EPHEMERAL)
-        return false;
-
-      cap_aliasing(&cap, &eph);
-      return eph == TK_EPHEMERAL;
-    }
+    case TK_ARROW:
+      return viewpoint_left_is_ephemeral_isolated(type, NULL);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -454,9 +448,6 @@ static bool has_ephemeral_iso_or_trn(ast_t* type)
 
       return false;
     }
-
-    case TK_ARROW:
-      return has_ephemeral_iso_or_trn(ast_childidx(type, 1));
 
     case TK_TYPEALIASREF:
     {
