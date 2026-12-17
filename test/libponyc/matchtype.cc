@@ -5471,6 +5471,33 @@ TEST_F(MatchTypeTest, CantCoverTypeParameterMemberOutOfAny)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
+TEST_F(MatchTypeTest, CantCoverWithinTypeParameterConstraint)
+{
+  // T can be bound to String val, which a String ref can't match as. The
+  // members of T's constraint are the types T can be bound to, so String ref
+  // doesn't cover String val.
+  const char* src =
+    "primitive F[T: (String ref | String val)]\n"
+    "  fun f(s: String ref) =>\n"
+    "    match s\n"
+    "    | let y: T => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+TEST_F(MatchTypeTest, CantCoverWithinViewpointOnTypeParameterConstraint)
+{
+  const char* src =
+    "class H\n"
+    "  fun f[T: (String ref | String val)](s: String ref) =>\n"
+    "    match s\n"
+    "    | let y: box->T => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
 TEST_F(MatchTypeTest, CantUnfoldNestedTupleAliasesPastBudget)
 {
   // A12 unfolds to nested tuples with 2^12 U8 leaves. The check stops

@@ -3523,6 +3523,41 @@ static matchtype_t is_x_match_base_typeparam(ast_t* operand, ast_t* pattern,
   return MATCHTYPE_DENY_CAP;
 }
 
+// Matches `operand` against `bound`, the constraint of a type parameter or the
+// upper bound of a viewpoint. A union there holds the types the pattern can be
+// bound to, not the members of one pattern, so one member doesn't cover
+// another: any denial denies.
+static matchtype_t is_x_match_bound(ast_t* operand, ast_t* bound,
+  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
+{
+  if(ast_id(bound) != TK_UNIONTYPE)
+    return is_x_match_x(operand, bound, errorf, report_reject, opt);
+
+  matchtype_t ok = MATCHTYPE_REJECT;
+
+  for(ast_t* child = ast_child(bound); child != NULL;
+    child = ast_sibling(child))
+  {
+    matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
+
+    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+    {
+      if(errorf != NULL)
+        is_x_match_x(operand, child, errorf, report_reject, opt);
+
+      return r;
+    }
+
+    if(r == MATCHTYPE_ACCEPT)
+      ok = MATCHTYPE_ACCEPT;
+  }
+
+  if((ok == MATCHTYPE_REJECT) && (errorf != NULL) && report_reject)
+    is_x_match_x(operand, bound, errorf, report_reject, opt);
+
+  return ok;
+}
+
 static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
@@ -3539,7 +3574,7 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_ACCEPT;
 
   // Otherwise, match the constraint.
-  ok = is_x_match_x(operand, pattern_upper, errorf, report_reject, opt);
+  ok = is_x_match_bound(operand, pattern_upper, errorf, report_reject, opt);
   ast_free_unattached(pattern_upper);
   return ok;
 }
@@ -3564,8 +3599,8 @@ static matchtype_t is_x_match_arrow(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  matchtype_t ok = is_x_match_x(operand, pattern_upper, errorf, report_reject,
-    opt);
+  matchtype_t ok = is_x_match_bound(operand, pattern_upper, errorf,
+    report_reject, opt);
   ast_free_unattached(pattern_upper);
   return ok;
 }
