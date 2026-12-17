@@ -353,6 +353,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix type argument inference for a call with an untyped lambda as a `break` value ([PR #7937](https://github.com/ponylang/ponyc/pull/7937))
 - Reject `return`, `break`, and `continue` that leave a field consumed ([PR #7945](https://github.com/ponylang/ponyc/pull/7945))
 - Fix unsound match captures that need an ephemeral operand ([PR #7933](https://github.com/ponylang/ponyc/pull/7933))
+- Reject generic match patterns that can be `iso^` or `trn^` ([PR #7955](https://github.com/ponylang/ponyc/pull/7955))
 
 ### Added
 
