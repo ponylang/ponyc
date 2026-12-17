@@ -338,6 +338,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix break values in discarded loops being treated as needed ([PR #7854](https://github.com/ponylang/ponyc/pull/7854))
 - Fix the garbage collector freeing live data with `iso!` and `trn!` type arguments ([PR #7864](https://github.com/ponylang/ponyc/pull/7864))
 - Fix soundness bug in ephemeral tuple viewpoint adaptation ([PR #7863](https://github.com/ponylang/ponyc/pull/7863))
+- Fix definite assignment for uninitialised var locals in match guards ([PR #7873](https://github.com/ponylang/ponyc/pull/7873))
 
 ### Added
 
