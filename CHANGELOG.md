@@ -354,6 +354,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject `return`, `break`, and `continue` that leave a field consumed ([PR #7945](https://github.com/ponylang/ponyc/pull/7945))
 - Fix unsound match captures that need an ephemeral operand ([PR #7933](https://github.com/ponylang/ponyc/pull/7933))
 - Reject generic match patterns that can be `iso^` or `trn^` ([PR #7955](https://github.com/ponylang/ponyc/pull/7955))
+- Fix matching a type parameter's alias as the type parameter ([PR #7951](https://github.com/ponylang/ponyc/pull/7951))
 
 ### Added
 
