@@ -3962,10 +3962,12 @@ TEST_F(BadPonyTest, MatchTypeparamAliasedAndStandaloneNonTrackingRejected)
     "    end\n"
     "  new create(env: Env) => None";
 
+  // T! is not a subcap of T when T can be iso or trn, so the first three
+  // matches fail the capability check before the capture check runs.
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
@@ -3985,7 +3987,7 @@ TEST_F(BadPonyTest, MatchTypeparamAliasedAsCastRejected)
     "    x as T^\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchTypeparamStandaloneAsCastRejected)
