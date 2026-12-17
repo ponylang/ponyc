@@ -947,7 +947,7 @@ TEST_F(CapSafetyTest, UnrelatedTypeParamsWithConcreteConstraintsKeepReason)
   const char* frame0[] = {
     "function return type: U val",
     "function body type: A ref",
-    "String ref^ is not a subtype of String val: ref^ is not a subcap of val",
+    "String ref is not a subtype of String val: ref is not a subcap of val",
     NULL
   };
   const char** frames[] = { frame0, NULL };

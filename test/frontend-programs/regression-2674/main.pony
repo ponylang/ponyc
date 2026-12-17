@@ -6,17 +6,14 @@ subset of #alias was being given cap #any. That made `_take(o)` style
 re-aliasing fail with "argument type is O #any !" because #any can't be
 re-aliased. The cap should be #alias.
 
-Each primitive below exercises a different switch arm in
-`cap_union_constraint`. If the bug returns for any pair, the corresponding
-primitive's body fails to type-check and the test fails to build. The
-primitives are declared but not all reified — body type-checking happens at
+Each primitive below tests an ordered pair (or three-member union) of
+`#alias`-subset capabilities. If the bug returns for any combination, the
+corresponding primitive's body fails to type-check and the test fails to build.
+The primitives are declared but not all reified — body type-checking happens at
 declaration time regardless of reification.
 
 Naming convention: `_<CapA><CapB>` names the first and second cap in the
-union's source order. `cap_from_constraint` left-folds with
-`cap_union_constraint(a, b)`, so the source `(X capA | Y capB)` exercises the
-switch arm for `capA` with subcase `capB`. The symmetric switch arm is a
-separate code path and gets its own helper.
+union's source order, covering both orders for each distinct pair.
 """
 
 interface tag _Async
@@ -28,7 +25,6 @@ interface ref _Sync
 interface box _Const
   fun apply()
 
-// TK_REF switch arm.
 primitive _RefTag[O: (_Sync ref | _Async tag)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
@@ -41,14 +37,10 @@ primitive _RefAlias[O: (_Sync ref | Any #alias)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
 
-// TK_VAL switch arm (the new TK_CAP_ALIAS entry is the only one this fix adds
-// here; the pre-fix code also lacked a closing `break;` after TK_VAL, which
-// the fix adds for structural correctness).
 primitive _ValAlias[O: (_Const val | Any #alias)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
 
-// TK_BOX switch arm.
 primitive _BoxTag[O: (_Const box | _Async tag)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
@@ -61,7 +53,6 @@ primitive _BoxAlias[O: (_Const box | Any #alias)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
 
-// TK_TAG switch arm.
 primitive _TagRef[O: (_Async tag | _Sync ref)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
@@ -78,7 +69,6 @@ primitive _TagAlias[O: (_Async tag | Any #alias)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
 
-// TK_CAP_READ switch arm.
 primitive _ReadTag[O: (_Const #read | _Async tag)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
@@ -91,7 +81,6 @@ primitive _ReadAlias[O: (_Const #read | Any #alias)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
 
-// TK_CAP_SHARE switch arm.
 primitive _ShareRef[O: (Any #share | _Sync ref)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
@@ -108,10 +97,6 @@ primitive _ShareAlias[O: (Any #share | Any #alias)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
 
-// TK_CAP_ALIAS switch arm. The pre-fix code lumped {ref, val, box, tag,
-// cap_read} together with a single result; this fix adds cap_share to the
-// same combined branch. Helpers for the pre-existing cases are included so a
-// future regression that removes any one of them is caught.
 primitive _AliasRef[O: (Any #alias | _Sync ref)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
@@ -136,10 +121,6 @@ primitive _AliasShare[O: (Any #alias | Any #share)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None
 
-// Three-member fold chain. `cap_from_constraint` left-folds across the union,
-// so this exercises `cap_union_constraint(#alias, _)` where the first
-// argument was derived from a previous union step, not from a literal #alias
-// member.
 primitive _FoldChain[O: (_Sync ref | _Async tag | _Const box)]
   fun take(o: O) => _take(o)
   fun _take(o: O) => None

@@ -8,196 +8,242 @@
 #include "../ast/astbuild.h"
 #include "../ast/token.h"
 #include "../../libponyrt/mem/pool.h"
+#include "../../libponyrt/ds/hash.h"
+#include "../../libponyrt/ds/fun.h"
 #include "ponyassert.h"
+#include <stdint.h>
 #include <string.h>
 
-static token_id cap_union_constraint(token_id a, token_id b)
+typedef uint8_t cap_mask_t;
+typedef uint16_t cap_eph_mask_t;
+
+enum
 {
-  // Decide a capability for a type parameter that is constrained by a union.
-  if(a == b)
-    return a;
+  CAP_BIT_ISO = 1 << 0,
+  CAP_BIT_TRN = 1 << 1,
+  CAP_BIT_REF = 1 << 2,
+  CAP_BIT_VAL = 1 << 3,
+  CAP_BIT_BOX = 1 << 4,
+  CAP_BIT_TAG = 1 << 5,
 
-  // If one side is empty (TK_NONE), return the other side.
-  // Empty is the identity element for union.
-  if(a == TK_NONE)
-    return b;
+  CAP_MASK_READ = CAP_BIT_REF | CAP_BIT_VAL | CAP_BIT_BOX,
+  CAP_MASK_SEND = CAP_BIT_ISO | CAP_BIT_VAL | CAP_BIT_TAG,
+  CAP_MASK_SHARE = CAP_BIT_VAL | CAP_BIT_TAG,
+  CAP_MASK_ALIAS = CAP_BIT_REF | CAP_BIT_VAL | CAP_BIT_BOX | CAP_BIT_TAG,
+  CAP_MASK_ANY = CAP_BIT_ISO | CAP_BIT_TRN | CAP_BIT_REF | CAP_BIT_VAL |
+    CAP_BIT_BOX | CAP_BIT_TAG
+};
 
-  if(b == TK_NONE)
-    return a;
-
-  // Return the smallest cap-set that contains both a and b. The reachable
-  // cap-sets and their members are:
-  //   #read  = ref | val | box
-  //   #send  = iso | val | tag
-  //   #share = val | tag                 (a subset of both #send and #alias)
-  //   #alias = ref | val | box | tag     (a superset of #read and #share)
-  //   #any   = everything
-  // The result falls through to #any when no narrower set contains both. The
-  // function is applied as a left fold over a union's members, so the table
-  // must handle a previous union's result as `a`.
-  switch(a)
+static cap_mask_t cap_to_mask(token_id cap)
+{
+  switch(cap)
   {
-    case TK_ISO:
-      switch(b)
-      {
-        case TK_VAL:
-        case TK_TAG:
-        case TK_CAP_SEND:
-        case TK_CAP_SHARE:
-          return TK_CAP_SEND;
+    case TK_ISO: return CAP_BIT_ISO;
+    case TK_TRN: return CAP_BIT_TRN;
+    case TK_REF: return CAP_BIT_REF;
+    case TK_VAL: return CAP_BIT_VAL;
+    case TK_BOX: return CAP_BIT_BOX;
+    case TK_TAG: return CAP_BIT_TAG;
+    case TK_CAP_READ: return CAP_MASK_READ;
+    case TK_CAP_SEND: return CAP_MASK_SEND;
+    case TK_CAP_SHARE: return CAP_MASK_SHARE;
+    case TK_CAP_ALIAS: return CAP_MASK_ALIAS;
+    case TK_CAP_ANY: return CAP_MASK_ANY;
+    default: return 0;
+  }
+}
 
-        default: {}
-      }
-      break;
+static token_id mask_to_cap(cap_mask_t mask)
+{
+  switch(mask)
+  {
+    case 0: return TK_NONE;
+    case CAP_BIT_ISO: return TK_ISO;
+    case CAP_BIT_TRN: return TK_TRN;
+    case CAP_BIT_REF: return TK_REF;
+    case CAP_BIT_VAL: return TK_VAL;
+    case CAP_BIT_BOX: return TK_BOX;
+    case CAP_BIT_TAG: return TK_TAG;
+    case CAP_MASK_READ: return TK_CAP_READ;
+    case CAP_MASK_SEND: return TK_CAP_SEND;
+    case CAP_MASK_SHARE: return TK_CAP_SHARE;
+    case CAP_MASK_ALIAS: return TK_CAP_ALIAS;
+    case CAP_MASK_ANY: return TK_CAP_ANY;
+    default:
+      pony_assert(0);
+      return TK_NONE;
+  }
+}
 
-    case TK_REF:
-      switch(b)
-      {
-        case TK_VAL:
-        case TK_BOX:
-        case TK_CAP_READ:
-          return TK_CAP_READ;
-
-        case TK_TAG:
-        case TK_CAP_SHARE:
-        case TK_CAP_ALIAS:
-          return TK_CAP_ALIAS;
-
-        default: {}
-      }
-      break;
-
-    case TK_VAL:
-      switch(b)
-      {
-        case TK_REF:
-        case TK_BOX:
-        case TK_CAP_READ:
-          return TK_CAP_READ;
-
-        case TK_TAG:
-        case TK_CAP_SHARE:
-          return TK_CAP_SHARE;
-
-        case TK_ISO:
-        case TK_CAP_SEND:
-          return TK_CAP_SEND;
-
-        case TK_CAP_ALIAS:
-          return TK_CAP_ALIAS;
-
-        default: {}
-      }
-      break;
-
-    case TK_BOX:
-      switch(b)
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_CAP_READ:
-          return TK_CAP_READ;
-
-        case TK_TAG:
-        case TK_CAP_SHARE:
-        case TK_CAP_ALIAS:
-          return TK_CAP_ALIAS;
-
-        default: {}
-      }
-      break;
-
-    case TK_TAG:
-      switch(b)
-      {
-        case TK_VAL:
-        case TK_CAP_SHARE:
-          return TK_CAP_SHARE;
-
-        case TK_ISO:
-        case TK_CAP_SEND:
-          return TK_CAP_SEND;
-
-        case TK_REF:
-        case TK_BOX:
-        case TK_CAP_READ:
-        case TK_CAP_ALIAS:
-          return TK_CAP_ALIAS;
-
-        default: {}
-      }
-      break;
-
-    case TK_CAP_READ:
-      switch(b)
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_BOX:
-          return TK_CAP_READ;
-
-        case TK_TAG:
-        case TK_CAP_SHARE:
-        case TK_CAP_ALIAS:
-          return TK_CAP_ALIAS;
-
-        default: {}
-      }
-      break;
-
-    case TK_CAP_SEND:
-      switch(b)
-      {
-        case TK_ISO:
-        case TK_VAL:
-        case TK_TAG:
-        case TK_CAP_SHARE:
-          return TK_CAP_SEND;
-
-        default: {}
-      }
-      break;
-
-    case TK_CAP_SHARE:
-      switch(b)
-      {
-        case TK_VAL:
-        case TK_TAG:
-          return TK_CAP_SHARE;
-
-        case TK_ISO:
-        case TK_CAP_SEND:
-          return TK_CAP_SEND;
-
-        case TK_REF:
-        case TK_BOX:
-        case TK_CAP_READ:
-        case TK_CAP_ALIAS:
-          return TK_CAP_ALIAS;
-
-        default: {}
-      }
-      break;
-
-    case TK_CAP_ALIAS:
-      switch(b)
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_BOX:
-        case TK_TAG:
-        case TK_CAP_READ:
-        case TK_CAP_SHARE:
-          return TK_CAP_ALIAS;
-
-        default: {}
-      }
-      break;
-
+static token_id mask_to_cap_closure(cap_mask_t mask)
+{
+  switch(mask)
+  {
+    case 0: return TK_NONE;
+    case CAP_BIT_ISO: return TK_ISO;
+    case CAP_BIT_TRN: return TK_TRN;
+    case CAP_BIT_REF: return TK_REF;
+    case CAP_BIT_VAL: return TK_VAL;
+    case CAP_BIT_BOX: return TK_BOX;
+    case CAP_BIT_TAG: return TK_TAG;
     default: {}
   }
 
+  if((mask & ~CAP_MASK_SHARE) == 0)
+    return TK_CAP_SHARE;
+
+  if((mask & ~CAP_MASK_READ) == 0)
+    return TK_CAP_READ;
+
+  if((mask & ~CAP_MASK_SEND) == 0)
+    return TK_CAP_SEND;
+
+  if((mask & ~CAP_MASK_ALIAS) == 0)
+    return TK_CAP_ALIAS;
+
   return TK_CAP_ANY;
+}
+
+static token_id cap_set_isect(token_id a, token_id b)
+{
+  return mask_to_cap((cap_mask_t)(cap_to_mask(a) & cap_to_mask(b)));
+}
+
+// Function over {TK_EPHEMERAL, TK_NONE, TK_ALIASED} generated by aliasing (!)
+// and consuming (^) along a type parameter constraint chain.
+typedef struct eph_map_t
+{
+  token_id on_eph;
+  token_id on_none;
+  token_id on_aliased;
+} eph_map_t;
+
+static eph_map_t eph_map_identity()
+{
+  eph_map_t m = { TK_EPHEMERAL, TK_NONE, TK_ALIASED };
+  return m;
+}
+
+static bool eph_map_is_identity(eph_map_t m)
+{
+  return (m.on_eph == TK_EPHEMERAL) && (m.on_none == TK_NONE) &&
+    (m.on_aliased == TK_ALIASED);
+}
+
+static token_id eph_step_raw(token_id op, token_id eph)
+{
+  if(op == TK_ALIASED)
+    return cap_apply_eph(TK_ISO, eph, CAP_EPH_ALIAS);
+
+  if(op == TK_EPHEMERAL)
+    return cap_apply_eph(TK_ISO, eph, CAP_EPH_CONSUME);
+
+  return eph;
+}
+
+static eph_map_t eph_map_from_token(token_id op)
+{
+  eph_map_t m;
+  m.on_eph = eph_step_raw(op, TK_EPHEMERAL);
+  m.on_none = eph_step_raw(op, TK_NONE);
+  m.on_aliased = eph_step_raw(op, TK_ALIASED);
+  return m;
+}
+
+static token_id eph_map_apply_raw(eph_map_t m, token_id eph)
+{
+  switch(eph)
+  {
+    case TK_EPHEMERAL: return m.on_eph;
+    case TK_NONE: return m.on_none;
+    case TK_ALIASED: return m.on_aliased;
+    default:
+      pony_assert(0);
+      return eph;
+  }
+}
+
+static eph_map_t eph_map_compose(eph_map_t outer, eph_map_t inner)
+{
+  eph_map_t r;
+  r.on_eph = eph_map_apply_raw(outer, inner.on_eph);
+  r.on_none = eph_map_apply_raw(outer, inner.on_none);
+  r.on_aliased = eph_map_apply_raw(outer, inner.on_aliased);
+  return r;
+}
+
+static token_id eph_map_apply(token_id cap, token_id eph, eph_map_t m)
+{
+  if(!cap_tracks_eph(cap))
+    return TK_NONE;
+
+  return eph_map_apply_raw(m, eph);
+}
+
+static void eph_map_apply_to_view(ast_t* type, eph_map_t m)
+{
+  pony_assert(m.on_aliased == TK_ALIASED);
+
+  if((m.on_eph == TK_EPHEMERAL) && (m.on_none == TK_NONE))
+    return;
+
+  if((m.on_eph == TK_NONE) && (m.on_none == TK_ALIASED))
+  {
+    type_apply_eph(type, CAP_EPH_ALIAS, type);
+    return;
+  }
+
+  if((m.on_eph == TK_EPHEMERAL) && (m.on_none == TK_EPHEMERAL))
+  {
+    type_apply_eph(type, CAP_EPH_CONSUME, type);
+    return;
+  }
+
+  if((m.on_eph == TK_ALIASED) && (m.on_none == TK_ALIASED))
+  {
+    type_apply_eph(type, CAP_EPH_ALIAS, type);
+    type_apply_eph(type, CAP_EPH_ALIAS, type);
+    return;
+  }
+
+  if((m.on_eph == TK_NONE) && (m.on_none == TK_NONE))
+  {
+    type_apply_eph(type, CAP_EPH_STRIP, type);
+    return;
+  }
+
+  if((m.on_eph == TK_EPHEMERAL) && (m.on_none == TK_ALIASED))
+  {
+    type_apply_eph(type, CAP_EPH_ALIAS_KEEP_EPH, type);
+    return;
+  }
+
+  pony_assert(0);
+}
+
+// Applies `chain_map` to `(cap, eph)`. Writes the resulting ephemerality
+// (before `cap_aliasing`) into `*out_post_chain_eph` if non-NULL, and returns
+// the capability after `cap_aliasing`.
+static token_id cap_with_chain(token_id cap, token_id eph, eph_map_t chain_map,
+  token_id* out_post_chain_eph)
+{
+  if(cap == TK_NONE)
+  {
+    if(out_post_chain_eph != NULL)
+      *out_post_chain_eph = TK_NONE;
+
+    return TK_NONE;
+  }
+
+  token_id post_eph = eph_map_apply(cap, eph, chain_map);
+
+  if(out_post_chain_eph != NULL)
+    *out_post_chain_eph = post_eph;
+
+  token_id eff_cap = cap;
+  token_id tmp_eph = post_eph;
+  cap_aliasing(&eff_cap, &tmp_eph);
+  return eff_cap;
 }
 
 static token_id cap_isect_constraint(token_id a, token_id b)
@@ -403,307 +449,1228 @@ static token_id cap_isect_constraint(token_id a, token_id b)
   return TK_NONE;
 }
 
-static token_id cap_from_constraint_walk(ast_t* type, alias_memo_t* memo)
+typedef struct cap_eph_state_t
 {
-  if(type == NULL)
-    return TK_CAP_ANY;
+  token_id cap;
+  token_id eph;
+} cap_eph_state_t;
 
-  switch(ast_id(type))
+// Keep non-ephemeral states before CAP_EPH_NON_EPH_COUNT and iso^/trn^ after.
+// Capability sets stay distinct from concrete capability unions because
+// cap_isect_constraint is not pointwise over concrete members.
+enum
+{
+  CAP_EPH_IDX_ISO = 0,
+  CAP_EPH_IDX_TRN,
+  CAP_EPH_IDX_REF,
+  CAP_EPH_IDX_VAL,
+  CAP_EPH_IDX_BOX,
+  CAP_EPH_IDX_TAG,
+  CAP_EPH_IDX_READ,
+  CAP_EPH_IDX_SEND,
+  CAP_EPH_IDX_SHARE,
+  CAP_EPH_IDX_ALIAS,
+  CAP_EPH_IDX_ANY,
+  CAP_EPH_NON_EPH_COUNT,
+
+  CAP_EPH_IDX_ISO_EPH = CAP_EPH_NON_EPH_COUNT,
+  CAP_EPH_IDX_TRN_EPH,
+  CAP_EPH_STATE_COUNT
+};
+
+static const cap_eph_state_t cap_eph_states[CAP_EPH_STATE_COUNT] = {
+  { TK_ISO, TK_NONE },
+  { TK_TRN, TK_NONE },
+  { TK_REF, TK_NONE },
+  { TK_VAL, TK_NONE },
+  { TK_BOX, TK_NONE },
+  { TK_TAG, TK_NONE },
+  { TK_CAP_READ, TK_NONE },
+  { TK_CAP_SEND, TK_NONE },
+  { TK_CAP_SHARE, TK_NONE },
+  { TK_CAP_ALIAS, TK_NONE },
+  { TK_CAP_ANY, TK_NONE },
+  { TK_ISO, TK_EPHEMERAL },
+  { TK_TRN, TK_EPHEMERAL }
+};
+
+pony_static_assert(CAP_EPH_STATE_COUNT <= (int)(sizeof(cap_eph_mask_t) * 8),
+  "cap_eph_mask_t must hold every (cap, eph) state");
+pony_static_assert(
+  sizeof(cap_eph_states) / sizeof(cap_eph_states[0]) == CAP_EPH_STATE_COUNT,
+  "cap_eph_states size mismatch");
+
+static const cap_eph_mask_t CAP_EPH_NON_EPH_MASK =
+  (cap_eph_mask_t)((1u << CAP_EPH_NON_EPH_COUNT) - 1u);
+static const cap_eph_mask_t CAP_EPH_EPH_MASK =
+  (cap_eph_mask_t)(((1u << CAP_EPH_STATE_COUNT) - 1u) &
+    ~((1u << CAP_EPH_NON_EPH_COUNT) - 1u));
+
+static cap_eph_mask_t cap_eph_bit(token_id cap, token_id eph)
+{
+  cap_aliasing(&cap, &eph);
+
+  if(cap == TK_NONE)
+    return 0;
+
+  if(eph == TK_EPHEMERAL)
   {
-    case TK_UNIONTYPE:
+    switch(cap)
     {
-      ast_t* child = ast_child(type);
-      token_id cap = cap_from_constraint_walk(child, memo);
-      child = ast_sibling(child);
-
-      while(child != NULL)
-      {
-        cap = cap_union_constraint(cap, cap_from_constraint_walk(child, memo));
-        child = ast_sibling(child);
-      }
-
-      return cap;
+      case TK_ISO: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_ISO_EPH);
+      case TK_TRN: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_TRN_EPH);
+      case TK_CAP_SEND:
+        return (cap_eph_mask_t)((1u << CAP_EPH_IDX_ISO_EPH) |
+          (1u << CAP_EPH_IDX_SHARE));
+      case TK_CAP_ANY:
+        return (cap_eph_mask_t)((1u << CAP_EPH_IDX_ISO_EPH) |
+          (1u << CAP_EPH_IDX_TRN_EPH) | (1u << CAP_EPH_IDX_ALIAS));
+      default:
+        pony_assert(0);
+        return 0;
     }
-
-    case TK_ISECTTYPE:
-    {
-      ast_t* child = ast_child(type);
-      token_id cap = cap_from_constraint_walk(child, memo);
-      child = ast_sibling(child);
-
-      while(child != NULL)
-      {
-        cap = cap_isect_constraint(cap, cap_from_constraint_walk(child, memo));
-        child = ast_sibling(child);
-      }
-
-      return cap;
-    }
-
-    case TK_TYPEPARAMREF:
-    case TK_NOMINAL:
-      return cap_single(type);
-
-    case TK_TYPEALIASREF:
-    {
-      // The result for an alias reference depends only on the reference.
-      const void* known;
-
-      if(alias_memo_get(memo, type, &known))
-        return (token_id)(uintptr_t)known;
-
-      ast_t* unfolded = typealias_unfold(type);
-      token_id result = TK_NONE;
-
-      if(unfolded != NULL)
-      {
-        result = cap_from_constraint_walk(unfolded, memo);
-        ast_free_unattached(unfolded);
-      }
-
-      alias_memo_put(memo, type, (const void*)(uintptr_t)result);
-      return result;
-    }
-
-    case TK_TUPLETYPE:
-      // Tuples can't be used as constraints. Return a placeholder cap and let
-      // the constraint_contains check in the flatten pass report the error.
-      return TK_CAP_ANY;
-
-    default: {}
   }
 
-  // Tuples and arrows can't be used as constraints.
-  pony_assert(0);
-  return TK_NONE;
-}
-
-static token_id cap_from_constraint(ast_t* type)
-{
-  alias_memo_t* memo = alias_memo_create();
-  token_id cap = cap_from_constraint_walk(type, memo);
-  alias_memo_free(memo);
-  return cap;
-}
-
-// Whether every capability `cap` can stand for is one `set` can stand for.
-static bool cap_within(token_id cap, token_id set)
-{
-  token_id caps[6];
-  int count = cap_set_members(cap, caps);
-
-  for(int i = 0; i < count; i++)
+  switch(cap)
   {
-    token_id members[6];
-    int m_count = cap_set_members(set, members);
-    bool found = false;
+    case TK_ISO: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_ISO);
+    case TK_TRN: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_TRN);
+    case TK_REF: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_REF);
+    case TK_VAL: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_VAL);
+    case TK_BOX: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_BOX);
+    case TK_TAG: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_TAG);
+    case TK_CAP_READ: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_READ);
+    case TK_CAP_SEND: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_SEND);
+    case TK_CAP_SHARE: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_SHARE);
+    case TK_CAP_ALIAS: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_ALIAS);
+    case TK_CAP_ANY: return (cap_eph_mask_t)(1u << CAP_EPH_IDX_ANY);
+    default:
+      pony_assert(0);
+      return 0;
+  }
+}
 
-    for(int j = 0; j < m_count; j++)
+static bool cap_eph_has_eph(cap_eph_mask_t mask)
+{
+  return (mask & CAP_EPH_EPH_MASK) != 0;
+}
+
+static bool cap_eph_has_non_eph(cap_eph_mask_t mask)
+{
+  return (mask & CAP_EPH_NON_EPH_MASK) != 0;
+}
+
+static cap_eph_mask_t cap_eph_mask_isect(cap_eph_mask_t a, cap_eph_mask_t b)
+{
+  cap_eph_mask_t out = 0;
+
+  for(int i = 0; i < CAP_EPH_STATE_COUNT; i++)
+  {
+    if((a & (1u << i)) == 0)
+      continue;
+
+    for(int j = 0; j < CAP_EPH_STATE_COUNT; j++)
     {
-      if(members[j] == caps[i])
-      {
-        found = true;
-        break;
-      }
-    }
+      if((b & (1u << j)) == 0)
+        continue;
 
-    if(!found)
+      token_id c = cap_isect_constraint(cap_eph_states[i].cap,
+        cap_eph_states[j].cap);
+
+      if(c == TK_NONE)
+        continue;
+
+      bool is_eph = (cap_eph_states[i].eph == TK_EPHEMERAL) ||
+        (cap_eph_states[j].eph == TK_EPHEMERAL);
+      pony_assert(!is_eph || cap_tracks_eph(c));
+
+      out |= cap_eph_bit(c, is_eph ? TK_EPHEMERAL : TK_NONE);
+    }
+  }
+
+  return out;
+}
+
+static cap_eph_mask_t cap_eph_mask_apply_chain(cap_eph_mask_t mask,
+  eph_map_t chain)
+{
+  if(eph_map_is_identity(chain))
+    return mask;
+
+  cap_eph_mask_t out = 0;
+
+  for(int i = 0; i < CAP_EPH_STATE_COUNT; i++)
+  {
+    if((mask & (1u << i)) == 0)
+      continue;
+
+    token_id c = cap_eph_states[i].cap;
+    token_id e = cap_eph_states[i].eph;
+    token_id post_e = eph_map_apply(c, e, chain);
+    out |= cap_eph_bit(c, post_e);
+  }
+
+  return out;
+}
+
+static cap_eph_mask_t cap_mask_narrow_by_cap(cap_eph_mask_t mask, token_id cap)
+{
+  if((cap == TK_NONE) || (cap == TK_CAP_ANY))
+    return mask;
+
+  cap_eph_mask_t out = 0;
+
+  for(int i = 0; i < CAP_EPH_STATE_COUNT; i++)
+  {
+    if((mask & (1u << i)) == 0)
+      continue;
+
+    token_id c = cap_set_isect(cap_eph_states[i].cap, cap);
+
+    if(c == TK_NONE)
+      continue;
+
+    bool is_eph = (cap_eph_states[i].eph == TK_EPHEMERAL);
+    pony_assert(!is_eph || cap_tracks_eph(c));
+
+    out |= cap_eph_bit(c, is_eph ? TK_EPHEMERAL : TK_NONE);
+  }
+
+  return out;
+}
+
+static token_id cap_from_mask(cap_eph_mask_t mask)
+{
+  cap_mask_t bits = 0;
+
+  for(int i = 0; i < CAP_EPH_STATE_COUNT; i++)
+  {
+    if((mask & (1u << i)) != 0)
+      bits |= cap_to_mask(cap_eph_states[i].cap);
+  }
+
+  return mask_to_cap_closure(bits);
+}
+
+typedef struct visited_node_t
+{
+  ast_t* def;
+  size_t depth;
+  struct visited_node_t* next;
+} visited_node_t;
+
+static size_t visited_find_depth(const visited_node_t* visited, ast_t* def)
+{
+  for(const visited_node_t* n = visited; n != NULL; n = n->next)
+  {
+    if(n->def == def)
+      return n->depth;
+  }
+
+  return 0;
+}
+
+typedef struct mask_tp_entry_t
+{
+  ast_t* def;
+  cap_eph_mask_t mask;
+} mask_tp_entry_t;
+
+static size_t mask_tp_hash(mask_tp_entry_t* entry)
+{
+  return ponyint_hash_ptr(entry->def);
+}
+
+static bool mask_tp_cmp(mask_tp_entry_t* a, mask_tp_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void mask_tp_free(mask_tp_entry_t* entry)
+{
+  POOL_FREE(mask_tp_entry_t, entry);
+}
+
+DECLARE_HASHMAP(mask_tp_map, mask_tp_map_t, mask_tp_entry_t);
+DEFINE_HASHMAP(mask_tp_map, mask_tp_map_t, mask_tp_entry_t, mask_tp_hash,
+  mask_tp_cmp, mask_tp_free);
+
+typedef struct constraint_mask_memo_t
+{
+  alias_memo_t* alias_memo;
+  mask_tp_map_t tp_memo;
+} constraint_mask_memo_t;
+
+static void constraint_mask_memo_empty(constraint_mask_memo_t* memo)
+{
+  memset(memo, 0, sizeof(*memo));
+}
+
+static void constraint_mask_memo_ensure(constraint_mask_memo_t* memo)
+{
+  if(memo->alias_memo == NULL)
+  {
+    memo->alias_memo = alias_memo_create();
+    mask_tp_map_init(&memo->tp_memo, 8);
+  }
+}
+
+static void constraint_mask_memo_destroy(constraint_mask_memo_t* memo)
+{
+  if(memo->alias_memo != NULL)
+  {
+    alias_memo_free(memo->alias_memo);
+    mask_tp_map_destroy(&memo->tp_memo);
+    memo->alias_memo = NULL;
+  }
+}
+
+static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
+  eph_map_t* chain_map);
+
+static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth);
+
+static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  size_t found = visited_find_depth(visited, def);
+
+  if(found > 0)
+  {
+    if((min_cycle_depth != NULL) && (found < *min_cycle_depth))
+      *min_cycle_depth = found;
+
+    return cap_eph_bit(TK_CAP_ANY, TK_NONE);
+  }
+
+  constraint_mask_memo_ensure(memo);
+  mask_tp_entry_t key;
+  key.def = def;
+  key.mask = 0;
+  size_t index = HASHMAP_UNKNOWN;
+  mask_tp_entry_t* found_entry = mask_tp_map_get(&memo->tp_memo, &key, &index);
+
+  if(found_entry != NULL)
+    return found_entry->mask;
+
+  eph_map_t r_chain = eph_map_identity();
+  ast_t* r_constraint = typeparam_constraint_with_eph(type, &r_chain);
+  size_t my_depth = (visited != NULL) ? visited->depth : 0;
+  visited_node_t node;
+  node.def = def;
+  node.depth = my_depth + 1;
+  node.next = visited;
+  size_t sub_cycle = SIZE_MAX;
+
+  cap_eph_mask_t sub_mask = (r_constraint != NULL) ?
+    cap_constraint_mask_walk(r_constraint, memo, &node, &sub_cycle) :
+    cap_eph_bit(TK_CAP_ANY, TK_NONE);
+  cap_eph_mask_t chained = cap_eph_mask_apply_chain(sub_mask, r_chain);
+
+  if(sub_cycle > my_depth)
+  {
+    mask_tp_entry_t* entry = POOL_ALLOC(mask_tp_entry_t);
+    entry->def = def;
+    entry->mask = chained;
+    mask_tp_entry_t* old = mask_tp_map_put(&memo->tp_memo, entry);
+
+    if(old != NULL)
+      POOL_FREE(mask_tp_entry_t, old);
+  } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
+    *min_cycle_depth = sub_cycle;
+  }
+
+  return chained;
+}
+
+static bool cap_view_add_pair(token_id cap, token_id eph, token_id* caps,
+  token_id* ephs, int* count)
+{
+  for(int i = 0; i < *count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  if(*count >= CAP_SPLIT_MAX)
+    return false;
+
+  caps[*count] = cap;
+  ephs[*count] = eph;
+  (*count)++;
+  return true;
+}
+
+static bool cap_view_replay_state(ast_t* type, token_id start_cap,
+  token_id start_eph, token_id* caps, token_id* ephs, int* count,
+  bool allow_partial)
+{
+  token_id s_caps[CAP_SPLIT_MAX];
+  token_id s_ephs[CAP_SPLIT_MAX];
+  int s_count = 0;
+
+  if(!cap_series_replay_split(type, start_cap, start_eph, s_caps, s_ephs,
+    &s_count))
+    return allow_partial;
+
+  for(int j = 0; j < s_count; j++)
+  {
+    if(!cap_view_add_pair(s_caps[j], s_ephs[j], caps, ephs, count))
       return false;
   }
 
   return true;
 }
 
-static void combine_member_eph(ast_t* type, token_id teph)
+static bool cap_view_possible_caps(ast_t* type, constraint_mask_memo_t* memo,
+  visited_node_t* visited, size_t* min_cycle_depth, token_id* caps,
+  token_id* ephs, int* count, bool allow_partial)
 {
-  switch(type_eph(type))
+  if((ast_id(type) != TK_TYPEPARAMREF) || cap_series_has_conversion(type))
+    return cap_series_possible_caps(type, caps, ephs, count, allow_partial);
+
+  cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(type, memo, visited,
+    min_cycle_depth);
+  cap_eph_mask_t r_mask = cap_eph_mask_apply_chain(
+    cap_mask_narrow_by_cap(chained, type_start_cap(type)),
+    eph_map_from_token(type_start_eph(type)));
+
+  if(r_mask == 0)
+    return false;
+
+  cap_mask_t non_eph_bits = 0;
+
+  for(int i = 0; i < CAP_EPH_NON_EPH_COUNT; i++)
   {
-    case TK_EPHEMERAL:
-      if(teph == TK_ALIASED)
-        type_set_eph(type, TK_NONE);
-      break;
+    if((r_mask & (1u << i)) != 0)
+      non_eph_bits |= cap_to_mask(cap_eph_states[i].cap);
+  }
 
-    case TK_NONE:
-      type_set_eph(type, teph);
-      break;
+  static const token_id concrete_caps[6] = {
+    TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG
+  };
 
-    case TK_ALIASED:
-      if(teph == TK_EPHEMERAL)
-        type_set_eph(type, TK_NONE);
-      break;
+  for(int i = 0; i < 6; i++)
+  {
+    if((non_eph_bits & cap_to_mask(concrete_caps[i])) == 0)
+      continue;
+
+    if(!cap_view_replay_state(type, concrete_caps[i], TK_NONE, caps, ephs,
+      count, allow_partial))
+      return false;
+  }
+
+  for(int i = CAP_EPH_NON_EPH_COUNT; i < CAP_EPH_STATE_COUNT; i++)
+  {
+    if((r_mask & (1u << i)) == 0)
+      continue;
+
+    if(!cap_view_replay_state(type, cap_eph_states[i].cap,
+      cap_eph_states[i].eph, caps, ephs, count, allow_partial))
+      return false;
+  }
+
+  return true;
+}
+
+static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited,
+  size_t* min_cycle_depth)
+{
+  if(type == NULL)
+    return cap_eph_bit(TK_CAP_ANY, TK_NONE);
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      cap_eph_mask_t mask = 0;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        mask |= cap_constraint_mask_walk(child, memo, visited, min_cycle_depth);
+
+      return mask;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      ast_t* child = ast_child(type);
+      cap_eph_mask_t mask = cap_constraint_mask_walk(child, memo, visited,
+        min_cycle_depth);
+      child = ast_sibling(child);
+
+      while(child != NULL)
+      {
+        cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
+          min_cycle_depth);
+        mask = cap_eph_mask_isect(mask, c_mask);
+        child = ast_sibling(child);
+      }
+
+      return mask;
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      if(!cap_series_empty(type))
+      {
+        if(cap_series_ends_in_view(type))
+        {
+          token_id caps[CAP_SPLIT_MAX];
+          token_id ephs[CAP_SPLIT_MAX];
+          int count = 0;
+          cap_eph_mask_t mask = 0;
+
+          if(cap_view_possible_caps(type, memo, visited, min_cycle_depth,
+            caps, ephs, &count, true))
+          {
+            for(int i = 0; i < count; i++)
+              mask |= cap_eph_bit(caps[i], ephs[i]);
+          }
+
+          return mask;
+        }
+
+        return cap_eph_bit(type_cap(type), type_eph(type));
+      }
+
+      if(ast_id(type) == TK_NOMINAL)
+        return cap_eph_bit(type_cap(type), type_eph(type));
+
+      cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(type, memo,
+        visited, min_cycle_depth);
+      return cap_eph_mask_apply_chain(
+        cap_mask_narrow_by_cap(chained, type_start_cap(type)),
+        eph_map_from_token(type_eph(type)));
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      constraint_mask_memo_ensure(memo);
+      const void* known;
+
+      if(alias_memo_get(memo->alias_memo, type, &known))
+        return (cap_eph_mask_t)(uintptr_t)known;
+
+      ast_t* unfolded = typealias_unfold(type);
+      cap_eph_mask_t result = 0;
+      size_t my_depth = (visited != NULL) ? visited->depth : 0;
+      size_t sub_cycle = SIZE_MAX;
+
+      if(unfolded != NULL)
+      {
+        result = cap_constraint_mask_walk(unfolded, memo, visited, &sub_cycle);
+        ast_free_unattached(unfolded);
+      }
+
+      if(sub_cycle > my_depth)
+      {
+        alias_memo_put(memo->alias_memo, type,
+          (const void*)(uintptr_t)result);
+      } else if((min_cycle_depth != NULL) && (sub_cycle < *min_cycle_depth)) {
+        *min_cycle_depth = sub_cycle;
+      }
+
+      return result;
+    }
+
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      // Tuples and arrows can't be used as constraints. Return #any and let
+      // the constraint_contains check in the flatten pass report the error.
+      return cap_eph_bit(TK_CAP_ANY, TK_NONE);
 
     default: {}
   }
+
+  pony_assert(0);
+  return 0;
 }
 
-static bool apply_cap_to_single(ast_t* type, token_id tcap, token_id teph)
+static cap_eph_mask_t cap_constraint_mask(ast_t* type)
 {
-  // A concrete member's identity is its capability after its recorded
-  // changes, such as the capability an alias in a constraint gives it. Narrow
-  // it from that capability, as if it had been written there.
-  if((ast_id(type) == TK_NOMINAL) && !cap_series_empty(type))
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  cap_eph_mask_t mask = cap_constraint_mask_walk(type, &memo, NULL, NULL);
+  constraint_mask_memo_destroy(&memo);
+  return mask;
+}
+
+static token_id cap_from_constraint(ast_t* type, eph_map_t chain_map)
+{
+  if(type == NULL)
+    return cap_with_chain(TK_CAP_ANY, TK_NONE, chain_map, NULL);
+
+  if((ast_id(type) == TK_NOMINAL) && !cap_series_ends_in_view(type))
+    return cap_with_chain(type_cap(type), type_eph(type), chain_map, NULL);
+
+  cap_eph_mask_t mask = cap_constraint_mask(type);
+  return cap_from_mask(cap_eph_mask_apply_chain(mask, chain_map));
+}
+
+static bool lower_bound_view_is_exact(ast_t* type,
+  constraint_mask_memo_t* memo, visited_node_t* visited)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!lower_bound_view_is_exact(child, memo, visited))
+          return false;
+      }
+
+      return true;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      if(!cap_series_ends_in_view(type))
+        return true;
+
+      token_id t_cap = type_cap(type);
+      token_id t_eph = type_eph(type);
+
+      if(t_cap == TK_NONE)
+        return false;
+
+      bool non_conv_tp = (ast_id(type) == TK_TYPEPARAMREF) &&
+        !cap_series_has_conversion(type);
+
+      if(non_conv_tp && (type_start_eph(type) == TK_ALIASED) &&
+        cap_tracks_eph(type_start_cap(type)))
+        return false;
+
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(!cap_view_possible_caps(type, memo, visited, NULL, caps, ephs,
+        &count, false) || (count == 0))
+        return false;
+
+      for(int i = 0; i < count; i++)
+      {
+        if((caps[i] == TK_NONE) ||
+          (non_conv_tp && (ephs[i] == TK_ALIASED) && cap_tracks_eph(caps[i])))
+          return false;
+      }
+
+      static const cap_eph_state_t concrete_states[8] = {
+        { TK_ISO, TK_EPHEMERAL }, { TK_TRN, TK_EPHEMERAL },
+        { TK_ISO, TK_NONE }, { TK_TRN, TK_NONE },
+        { TK_REF, TK_NONE }, { TK_VAL, TK_NONE },
+        { TK_BOX, TK_NONE }, { TK_TAG, TK_NONE }
+      };
+
+      for(int s = 0; s < 8; s++)
+      {
+        if(!is_cap_sub_cap(concrete_states[s].cap, concrete_states[s].eph,
+          t_cap, t_eph))
+          continue;
+
+        for(int i = 0; i < count; i++)
+        {
+          if(!is_cap_sub_cap(concrete_states[s].cap, concrete_states[s].eph,
+            caps[i], ephs[i]))
+            return false;
+        }
+      }
+
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool lower_bound_view_check_and_tighten(ast_t* pre_type,
+  ast_t* post_type, ast_t* typeparamref, constraint_mask_memo_t* memo)
+{
+  switch(ast_id(pre_type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      if(ast_id(post_type) != ast_id(pre_type))
+        return false;
+
+      ast_t* pre_child = ast_child(pre_type);
+      ast_t* post_child = ast_child(post_type);
+
+      while((pre_child != NULL) && (post_child != NULL))
+      {
+        if(!lower_bound_view_check_and_tighten(pre_child, post_child,
+          typeparamref, memo))
+          return false;
+
+        pre_child = ast_sibling(pre_child);
+        post_child = ast_sibling(post_child);
+      }
+
+      return (pre_child == NULL) && (post_child == NULL);
+    }
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      if((ast_id(post_type) != TK_NOMINAL) &&
+        (ast_id(post_type) != TK_TYPEPARAMREF))
+        return false;
+
+      if(!lower_bound_view_is_exact(post_type, memo, NULL))
+        return false;
+
+      // A non-ephemeral capability that tracks ephemerality can be
+      // instantiated ephemerally, so the view must yield the same post-aliasing
+      // capability from both non-ephemeral and ephemeral starts.
+      bool can_be_eph = false;
+
+      if(cap_series_empty(pre_type))
+      {
+        can_be_eph = (type_eph(pre_type) == TK_NONE) &&
+          cap_tracks_eph(type_start_cap(pre_type));
+      } else if(cap_series_ends_in_view(pre_type)) {
+        token_id caps[CAP_SPLIT_MAX];
+        token_id ephs[CAP_SPLIT_MAX];
+        int count = 0;
+
+        if(!cap_view_possible_caps(pre_type, memo, NULL, NULL, caps, ephs,
+          &count, false) || (count == 0))
+          return false;
+
+        for(int i = 0; i < count; i++)
+        {
+          if((ephs[i] == TK_NONE) && cap_tracks_eph(caps[i]))
+          {
+            can_be_eph = true;
+            break;
+          }
+        }
+      } else {
+        can_be_eph = (type_eph(pre_type) == TK_NONE) &&
+          cap_tracks_eph(type_cap(pre_type));
+      }
+
+      if(!can_be_eph)
+        return true;
+
+      if(cap_series_has_conversion(typeparamref))
+        return false;
+
+      ast_t* eph_pre = ast_dup(pre_type);
+
+      if(cap_series_ends_in_view(eph_pre))
+        type_apply_eph(eph_pre, CAP_EPH_CONSUME, eph_pre);
+      else
+        type_set_eph(eph_pre, TK_EPHEMERAL);
+
+      ast_t* eph_post = typeparam_apply_series(eph_pre, typeparamref);
+      bool ok = false;
+
+      if(((ast_id(eph_post) == TK_NOMINAL) ||
+        (ast_id(eph_post) == TK_TYPEPARAMREF)) &&
+        lower_bound_view_is_exact(eph_post, memo, NULL))
+      {
+        token_id post_c = type_cap(post_type);
+        token_id post_e = type_eph(post_type);
+        cap_aliasing(&post_c, &post_e);
+
+        token_id eph_c = type_cap(eph_post);
+        token_id eph_e = type_eph(eph_post);
+        cap_aliasing(&eph_c, &eph_e);
+
+        if(post_c == eph_c)
+        {
+          if(post_e == eph_e)
+          {
+            ok = true;
+          } else if((post_e == TK_NONE) && (eph_e == TK_EPHEMERAL)) {
+            if(cap_series_ends_in_view(post_type))
+              type_apply_eph(post_type, CAP_EPH_CONSUME, post_type);
+            else
+              type_set_eph(post_type, TK_EPHEMERAL);
+
+            ok = true;
+          }
+        }
+      }
+
+      ast_free_unattached(eph_pre);
+      ast_free_unattached(eph_post);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool type_has_tracking_cap(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_tracking_cap(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      return cap_tracks_eph(type_cap(type));
+
+    case TK_ARROW:
+      return type_has_tracking_cap(ast_childidx(type, 1));
+
+    default:
+      pony_assert(0);
+      return true;
+  }
+}
+
+static bool apply_cap_to_single(ast_t* type, token_id tcap,
+  eph_map_t chain_map, token_id outer_eph, bool is_lower,
+  visited_node_t* visited, constraint_mask_memo_t* memo)
+{
+  // A conversion fixes a nominal's capability, so collapse the series before
+  // narrowing it.
+  if((ast_id(type) == TK_NOMINAL) && !cap_series_empty(type) &&
+    !cap_series_ends_in_view(type))
   {
     token_id replayed = type_cap(type);
     type_clear_changes(type);
     type_set_start_cap(type, replayed);
   }
 
-  // A type parameter member with recorded changes came from a type argument.
-  // Keep or drop it by the capability its changes give. Only its
-  // ephemerality is combined.
   if(!cap_series_empty(type))
   {
-    if(!cap_within(type_cap(type), tcap))
-      return false;
-
     if(cap_series_ends_in_view(type))
     {
-      if((teph == TK_ALIASED) || (teph == TK_EPHEMERAL))
+      if(is_lower)
       {
-        cap_eph_op_t op = (teph == TK_ALIASED) ?
+        token_id pre_caps[CAP_SPLIT_MAX];
+        token_id pre_ephs[CAP_SPLIT_MAX];
+        int pre_count = 0;
+
+        if(!cap_view_possible_caps(type, memo, visited, NULL, pre_caps,
+          pre_ephs, &pre_count, false) || (pre_count == 0))
+          return false;
+
+        eph_map_t eff_chain = (outer_eph != TK_NONE) ?
+          eph_map_compose(eph_map_from_token(outer_eph), chain_map) : chain_map;
+        bool non_conv_tp = (ast_id(type) == TK_TYPEPARAMREF) &&
+          !cap_series_has_conversion(type);
+
+        for(int i = 0; i < pre_count; i++)
+        {
+          if((non_conv_tp || (pre_ephs[i] != TK_ALIASED)) &&
+            cap_tracks_eph(pre_caps[i]) &&
+            (eph_map_apply(pre_caps[i], pre_ephs[i], eff_chain) == TK_ALIASED))
+            return false;
+        }
+      }
+
+      eph_map_apply_to_view(type, chain_map);
+
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+      cap_mask_t eff_bits = 0;
+
+      if(!cap_view_possible_caps(type, memo, visited, NULL, caps, ephs,
+        &count, !is_lower) || (count == 0))
+        return false;
+
+      for(int i = 0; i < count; i++)
+      {
+        token_id c = caps[i];
+        token_id e = ephs[i];
+        cap_aliasing(&c, &e);
+        eff_bits |= cap_to_mask(c);
+      }
+
+      cap_mask_t narrowed_bits = (cap_mask_t)(eff_bits & cap_to_mask(tcap));
+
+      if(narrowed_bits == 0)
+        return false;
+
+      if((outer_eph == TK_ALIASED) || (outer_eph == TK_EPHEMERAL))
+      {
+        cap_eph_op_t op = (outer_eph == TK_ALIASED) ?
           CAP_EPH_ALIAS : CAP_EPH_CONSUME;
         type_apply_eph(type, op, type);
       }
 
+      if(is_lower && ((narrowed_bits != eff_bits) ||
+        !lower_bound_view_is_exact(type, memo, visited)))
+        return false;
+
       return true;
     }
 
-    combine_member_eph(type, teph);
+    pony_assert((ast_id(type) == TK_TYPEPARAMREF) &&
+      cap_series_has_conversion(type));
+
+    token_id cur_cap = type_cap(type);
+    token_id cur_eph = type_eph(type);
+    token_id post_chain_eph = TK_NONE;
+    token_id eff_cap = cap_with_chain(cur_cap, cur_eph, chain_map,
+      &post_chain_eph);
+    token_id narrowed = cap_set_isect(eff_cap, tcap);
+
+    if((narrowed == TK_NONE) || (is_lower && (narrowed != eff_cap)))
+      return false;
+
+    token_id final_eph = post_chain_eph;
+
+    if(outer_eph == TK_ALIASED)
+      final_eph = cap_apply_eph(cur_cap, final_eph, CAP_EPH_ALIAS);
+    else if(outer_eph == TK_EPHEMERAL)
+      final_eph = cap_apply_eph(cur_cap, final_eph, CAP_EPH_CONSUME);
+
+    if(is_lower && (cur_eph != TK_ALIASED) && cap_tracks_eph(cur_cap) &&
+      ((post_chain_eph == TK_ALIASED) || (final_eph == TK_ALIASED)))
+      return false;
+
+    type_set_eph(type, final_eph);
     return true;
   }
 
-  token_id cap = type_start_cap(type);
-  token_id eph = type_eph(type);
+  token_id orig_cap = type_start_cap(type);
+  token_id orig_eph = type_eph(type);
+  pony_assert((orig_eph == TK_EPHEMERAL) || (orig_eph == TK_NONE) ||
+    (orig_eph == TK_ALIASED));
 
-  // Return false if the tcap is not a possible reification of the cap.
-  switch(cap)
+  token_id post_chain_eph = TK_NONE;
+  token_id eff_cap = cap_with_chain(orig_cap, orig_eph, chain_map,
+    &post_chain_eph);
+  token_id narrowed = cap_set_isect(eff_cap, tcap);
+
+  if(narrowed == TK_NONE)
+    return false;
+
+  bool reject_alias = (ast_id(type) == TK_TYPEPARAMREF) ||
+    (orig_eph != TK_ALIASED);
+
+  if(is_lower && reject_alias && (post_chain_eph == TK_ALIASED) &&
+    cap_tracks_eph(orig_cap))
+    return false;
+
+  token_id final_cap = narrowed;
+  token_id final_eph = post_chain_eph;
+
+  if((ast_id(type) == TK_TYPEPARAMREF) && (post_chain_eph == TK_ALIASED))
   {
-    case TK_CAP_SEND:
-      switch(tcap)
-      {
-        case TK_ISO:
-        case TK_VAL:
-        case TK_TAG:
-        case TK_CAP_SEND:
-        case TK_CAP_SHARE:
-          break;
+    // Keep a pre-aliasing capability bound on an aliased type parameter
+    // reference so later constraint resolution retains members that alias into
+    // `narrowed` (iso -> tag and trn -> box).
+    cap_mask_t nm = cap_to_mask(narrowed);
+    cap_mask_t pre_mask = (cap_mask_t)((nm |
+      ((nm & CAP_BIT_TAG) ? CAP_BIT_ISO : 0) |
+      ((nm & CAP_BIT_BOX) ? CAP_BIT_TRN : 0)) & cap_to_mask(orig_cap));
+    token_id pre_cap = mask_to_cap_closure(pre_mask);
 
-        default:
-          return false;
-      }
-      break;
+    pony_assert(!is_lower);
 
-    case TK_CAP_SHARE:
-      switch(tcap)
-      {
-        case TK_VAL:
-        case TK_TAG:
-        case TK_CAP_SHARE:
-          break;
-
-        default:
-          return false;
-      }
-      break;
-
-    case TK_CAP_READ:
-      switch(tcap)
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_BOX:
-        case TK_CAP_READ:
-          break;
-
-        default:
-          return false;
-      }
-      break;
-
-    case TK_CAP_ALIAS:
-      switch(tcap)
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_BOX:
-        case TK_TAG:
-        case TK_CAP_SHARE:
-        case TK_CAP_READ:
-        case TK_CAP_ALIAS:
-          break;
-
-        default:
-          return false;
-      }
-      break;
-
-    case TK_CAP_ANY:
-      break;
-
-    default:
-    {
-      // When tcap is a generic cap, keep members whose concrete cap is a
-      // valid reification. Return early to preserve the concrete cap rather
-      // than overwriting it with the generic at ast_setid below.
-      switch(tcap)
-      {
-        case TK_CAP_READ:
-          switch(cap)
-          {
-            case TK_REF: case TK_VAL: case TK_BOX: return true;
-            default: return false;
-          }
-
-        case TK_CAP_SEND:
-          switch(cap)
-          {
-            case TK_ISO: case TK_VAL: case TK_TAG: return true;
-            default: return false;
-          }
-
-        case TK_CAP_SHARE:
-          switch(cap)
-          {
-            case TK_VAL: case TK_TAG: return true;
-            default: return false;
-          }
-
-        case TK_CAP_ALIAS:
-          switch(cap)
-          {
-            case TK_REF: case TK_VAL: case TK_BOX: case TK_TAG:
-              return true;
-            default: return false;
-          }
-
-        case TK_CAP_ANY:
-          return true;
-
-        default:
-          if(cap != tcap)
-            return false;
-          break;
-      }
-      break;
-    }
+    final_cap = pre_cap;
+    final_eph = TK_ALIASED;
   }
 
-  // Set the capability.
-  type_set_start_cap(type, tcap);
+  if(!cap_tracks_eph(final_cap))
+    final_eph = TK_NONE;
 
-  // Apply the ephemerality.
-  pony_assert((eph == TK_EPHEMERAL) || (eph == TK_NONE) ||
-    (eph == TK_ALIASED));
-  combine_member_eph(type, teph);
+  if(outer_eph == TK_ALIASED)
+    final_eph = cap_apply_eph(final_cap, final_eph, CAP_EPH_ALIAS);
+  else if(outer_eph == TK_EPHEMERAL)
+    final_eph = cap_apply_eph(final_cap, final_eph, CAP_EPH_CONSUME);
+
+  if(is_lower && reject_alias && (final_eph == TK_ALIASED))
+    return false;
+
+  type_set_start_cap(type, final_cap);
+  type_set_eph(type, final_eph);
   return true;
 }
 
-static bool apply_cap(ast_t* type, token_id tcap, token_id teph)
+static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
+  token_id outer_eph, bool is_lower, visited_node_t* visited,
+  constraint_mask_memo_t* memo);
+
+static bool apply_cap_isect_uniform(ast_t* type, token_id tcap,
+  eph_map_t chain_map, token_id outer_eph, bool is_lower,
+  visited_node_t* visited, constraint_mask_memo_t* memo)
 {
+  ast_t* child = ast_child(type);
+
+  while(child != NULL)
+  {
+    ast_t* next = ast_sibling(child);
+
+    if(!apply_cap(&child, tcap, chain_map, outer_eph, is_lower, visited, memo))
+    {
+      if(is_lower)
+        return false;
+
+      ast_remove(child);
+    }
+
+    child = next;
+  }
+
+  return ast_childcount(type) > 0;
+}
+
+static bool apply_cap_isect(ast_t* type, token_id tcap, eph_map_t chain_map,
+  token_id outer_eph, bool is_lower, visited_node_t* visited,
+  constraint_mask_memo_t* memo)
+{
+  // An ephemeral intersection member requires ephemeral instantiation, so
+  // non-ephemeral members must also be evaluated as ephemeral.
+  if(chain_map.on_eph == chain_map.on_none)
+  {
+    return apply_cap_isect_uniform(type, tcap, chain_map, outer_eph,
+      is_lower, visited, memo);
+  }
+
+  cap_eph_mask_t isect_mask = 0;
+  int eph_count = 0;
+  ast_t* only_eph_child = NULL;
+  bool first = true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
+      NULL);
+
+    if(cap_eph_has_eph(c_mask))
+    {
+      eph_count++;
+      only_eph_child = child;
+    }
+
+    isect_mask = first ? c_mask : cap_eph_mask_isect(isect_mask, c_mask);
+    first = false;
+  }
+
+  eph_map_t eph_chain = eph_map_compose(chain_map,
+    eph_map_from_token(TK_EPHEMERAL));
+
+  if(!cap_eph_has_eph(isect_mask))
+  {
+    return apply_cap_isect_uniform(type, tcap, chain_map, outer_eph,
+      is_lower, visited, memo);
+  }
+
+  if(!cap_eph_has_non_eph(isect_mask))
+  {
+    ast_t* child = ast_child(type);
+
+    while(child != NULL)
+    {
+      ast_t* next = ast_sibling(child);
+      cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
+        NULL);
+      eph_map_t child_chain = cap_eph_has_non_eph(c_mask) ?
+        eph_chain : chain_map;
+
+      if(!apply_cap(&child, tcap, child_chain, outer_eph, is_lower, visited,
+        memo))
+      {
+        if(is_lower)
+          return false;
+
+        ast_remove(child);
+      }
+
+      child = next;
+    }
+
+    return ast_childcount(type) > 0;
+  }
+
+  // Mixed ephemeral and non-ephemeral intersection under an aliasing chain
+  // cannot produce an exact single lower bound.
+  if(is_lower)
+    return false;
+
+  ast_t* child = ast_child(type);
+
+  while(child != NULL)
+  {
+    ast_t* next = ast_sibling(child);
+    cap_eph_mask_t c_mask = cap_constraint_mask_walk(child, memo, visited,
+      NULL);
+    bool other_has_eph = (eph_count > 1) ||
+      ((eph_count == 1) && (child != only_eph_child));
+
+    if(other_has_eph && cap_eph_has_non_eph(c_mask))
+    {
+      ast_t* eph_copy = ast_dup(child);
+      bool ok_base = apply_cap(&child, tcap, chain_map, outer_eph, false,
+        visited, memo);
+      bool ok_eph = apply_cap(&eph_copy, tcap, eph_chain, outer_eph, false,
+        visited, memo);
+
+      if(!ok_base && !ok_eph)
+      {
+        ast_free_unattached(eph_copy);
+        ast_remove(child);
+      } else if(!ok_base) {
+        ast_replace(&child, eph_copy);
+      } else if(!ok_eph) {
+        ast_free_unattached(eph_copy);
+      } else {
+        ast_t* u = ast_from(child, TK_UNIONTYPE);
+        ast_append(u, ast_dup(child));
+        ast_append(u, eph_copy);
+        ast_replace(&child, u);
+      }
+    } else {
+      if(!apply_cap(&child, tcap, chain_map, outer_eph, false, visited, memo))
+        ast_remove(child);
+    }
+
+    child = next;
+  }
+
+  return ast_childcount(type) > 0;
+}
+
+static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
+  eph_map_t chain_map, token_id outer_eph, bool is_lower,
+  visited_node_t* visited, constraint_mask_memo_t* memo)
+{
+  ast_t* type = *typep;
+
+  if(cap_series_empty(type) &&
+    (!eph_map_is_identity(chain_map) || (type_eph(type) != TK_NONE)))
+  {
+    cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(type, memo,
+      visited, NULL);
+    cap_eph_mask_t r_mask = cap_mask_narrow_by_cap(chained,
+      type_start_cap(type));
+
+    if(cap_eph_has_eph(r_mask))
+    {
+      if(is_lower)
+        return false;
+
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(visited_find_depth(visited, def) == 0)
+      {
+        ast_t* step = ast_childidx(def, 1);
+
+        if((step != NULL) && (ast_id(step) != TK_NONE))
+        {
+          eph_map_t step_chain = eph_map_compose(chain_map,
+            eph_map_from_token(type_eph(type)));
+          cap_eph_mask_t step_mask = cap_eph_mask_apply_chain(r_mask,
+            step_chain);
+          cap_eph_mask_t narrowed_step_mask = cap_mask_narrow_by_cap(
+            step_mask, tcap);
+
+          if(narrowed_step_mask == 0)
+            return false;
+
+          if(narrowed_step_mask == step_mask)
+          {
+            eph_map_t total_chain = (outer_eph != TK_NONE) ?
+              eph_map_compose(eph_map_from_token(outer_eph), step_chain) :
+              step_chain;
+            static const token_id cands[3] = {
+              TK_EPHEMERAL, TK_NONE, TK_ALIASED
+            };
+
+            // Keep a single token only when it matches total_chain
+            // pointwise on r_mask; distinct maps can share an image set.
+            for(int i = 0; i < 3; i++)
+            {
+              eph_map_t cand_map = eph_map_from_token(cands[i]);
+              bool exact = true;
+
+              for(int s = 0; s < CAP_EPH_STATE_COUNT; s++)
+              {
+                if((r_mask & (1u << s)) == 0)
+                  continue;
+
+                token_id c = cap_eph_states[s].cap;
+                token_id e = cap_eph_states[s].eph;
+
+                if(cap_eph_bit(c, eph_map_apply(c, e, total_chain)) !=
+                  cap_eph_bit(c, eph_map_apply(c, e, cand_map)))
+                {
+                  exact = false;
+                  break;
+                }
+              }
+
+              if(exact)
+              {
+                type_set_eph(type, cap_tracks_eph(type_start_cap(type)) ?
+                  cands[i] : TK_NONE);
+                return true;
+              }
+            }
+          }
+
+          token_id step_tcap = cap_set_isect(tcap, cap_from_mask(step_mask));
+
+          if(step_tcap == TK_NONE)
+            return false;
+
+          size_t my_depth = (visited != NULL) ? visited->depth : 0;
+          visited_node_t node;
+          node.def = def;
+          node.depth = my_depth + 1;
+          node.next = visited;
+
+          ast_t* unfolded = ast_dup(step);
+
+          if(!apply_cap(&unfolded, step_tcap, step_chain, outer_eph, false,
+            &node, memo))
+          {
+            ast_free_unattached(unfolded);
+            return false;
+          }
+
+          ast_replace(typep, unfolded);
+          return true;
+        }
+      }
+    }
+  }
+
+  return apply_cap_to_single(type, tcap, chain_map, outer_eph, is_lower,
+    visited, memo);
+}
+
+static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
+  token_id outer_eph, bool is_lower, visited_node_t* visited,
+  constraint_mask_memo_t* memo)
+{
+  ast_t* type = *typep;
+
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
     {
       ast_t* child = ast_child(type);
 
@@ -711,8 +1678,30 @@ static bool apply_cap(ast_t* type, token_id tcap, token_id teph)
       {
         ast_t* next = ast_sibling(child);
 
-        if(!apply_cap(child, tcap, teph))
+        if(is_lower)
+        {
+          // Reject a union lower bound when any member is reachable under
+          // `tcap` but lacks an exact lower bound.
+          ast_t* orig = ast_dup(child);
+
+          if(!apply_cap(&child, tcap, chain_map, outer_eph, true, visited,
+            memo))
+          {
+            bool reachable = apply_cap(&orig, tcap, chain_map, outer_eph,
+              false, visited, memo);
+            ast_free_unattached(orig);
+
+            if(reachable)
+              return false;
+
+            ast_remove(child);
+          } else {
+            ast_free_unattached(orig);
+          }
+        } else if(!apply_cap(&child, tcap, chain_map, outer_eph, false,
+          visited, memo)) {
           ast_remove(child);
+        }
 
         child = next;
       }
@@ -720,9 +1709,17 @@ static bool apply_cap(ast_t* type, token_id tcap, token_id teph)
       return ast_childcount(type) > 0;
     }
 
-    case TK_NOMINAL:
+    case TK_ISECTTYPE:
+      return apply_cap_isect(type, tcap, chain_map, outer_eph, is_lower,
+        visited, memo);
+
     case TK_TYPEPARAMREF:
-      return apply_cap_to_single(type, tcap, teph);
+      return apply_cap_typeparamref(typep, tcap, chain_map, outer_eph,
+        is_lower, visited, memo);
+
+    case TK_NOMINAL:
+      return apply_cap_to_single(type, tcap, chain_map, outer_eph, is_lower,
+        visited, memo);
 
     case TK_TYPEALIASREF:
     {
@@ -731,14 +1728,21 @@ static bool apply_cap(ast_t* type, token_id tcap, token_id teph)
       if(unfolded == NULL)
         return false;
 
-      bool ok = apply_cap(unfolded, tcap, teph);
-      ast_free_unattached(unfolded);
-      return ok;
+      if(!apply_cap(&unfolded, tcap, chain_map, outer_eph, is_lower, visited,
+        memo))
+      {
+        ast_free_unattached(unfolded);
+        return false;
+      }
+
+      ast_replace(typep, unfolded);
+      return true;
     }
 
     case TK_TUPLETYPE:
-      // Tuples can't be used as constraints. Return false and let the
-      // constraint_contains check in the flatten pass report the error.
+    case TK_ARROW:
+      // Tuples and arrows can't be used as constraints. Return false and let
+      // the constraint_contains check in the flatten pass report the error.
       return false;
 
     default: {}
@@ -748,28 +1752,13 @@ static bool apply_cap(ast_t* type, token_id tcap, token_id teph)
   return false;
 }
 
-static token_id combine_ephemerals(token_id a, token_id b)
-{
-  if(a == TK_NONE)
-    return b;
-
-  if(b == TK_NONE)
-    return a;
-
-  if(a == b)
-    return a;
-
-  // TK_EPHEMERAL + TK_ALIASED cancel out (and vice versa).
-  return TK_NONE;
-}
-
 static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
-  token_id* chain_eph)
+  eph_map_t* chain_map)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   ast_t* def = (ast_t*)ast_data(typeparamref);
   ast_t* constraint = ast_childidx(def, 1);
-  token_id accumulated_eph = TK_NONE;
+  eph_map_t accumulated = eph_map_identity();
   astlist_t* def_list = astlist_push(NULL, def);
 
   // A constraint that is a type parameter with recorded changes came from a
@@ -786,10 +1775,9 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
       break;
     }
 
-    // When a constraint is written as Y!, the ! must be applied to the
-    // terminal constraint's capability.
     ast_t* c_eph = ast_childidx(constraint, 2);
-    accumulated_eph = combine_ephemerals(accumulated_eph, ast_id(c_eph));
+    accumulated = eph_map_compose(accumulated,
+      eph_map_from_token(ast_id(c_eph)));
 
     def_list = astlist_push(def_list, constraint_def);
     constraint = ast_childidx(constraint_def, 1);
@@ -797,52 +1785,112 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
 
   astlist_free(def_list);
 
-  if(chain_eph != NULL)
-    *chain_eph = accumulated_eph;
+  if(chain_map != NULL)
+    *chain_map = accumulated;
 
   return constraint;
 }
 
-static ast_t* constraint_cap(ast_t* typeparamref)
+static void apply_post_conv_eph(ast_t* type, token_id eph)
 {
-  token_id chain_eph = TK_NONE;
-  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_eph);
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        apply_post_conv_eph(child, eph);
+      break;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      token_id cap = type_cap(type);
+      token_id cur = cap_tracks_eph(cap) ? type_eph(type) : TK_NONE;
+
+      if(eph == TK_ALIASED)
+        cur = cap_apply_eph(cap, cur, CAP_EPH_ALIAS);
+      else if(eph == TK_EPHEMERAL)
+        cur = cap_apply_eph(cap, cur, CAP_EPH_CONSUME);
+
+      type_set_eph(type, cur);
+      break;
+    }
+
+    case TK_ARROW:
+      apply_post_conv_eph(ast_childidx(type, 1), eph);
+      break;
+
+    default: {}
+  }
+}
+
+static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower)
+{
+  eph_map_t chain_map = eph_map_identity();
+  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_map);
 
   if(constraint == NULL)
     return NULL;
 
   token_id tcap = type_start_cap(typeparamref);
-  // For a trailing view, `type_eph(typeparamref)` is post-view ephemerality;
-  // `typeparam_apply_series` replays the start ephemerality and views below.
-  token_id teph = cap_series_ends_in_view(typeparamref) ?
-    chain_eph : combine_ephemerals(type_eph(typeparamref), chain_eph);
 
-  ast_t* r_constraint;
-
-  // Unfold type aliases so apply_cap can distribute into compound types.
-  if(ast_id(constraint) == TK_TYPEALIASREF)
-    r_constraint = typealias_unfold(constraint);
-  else
-    r_constraint = ast_dup(constraint);
-
-  if(r_constraint == NULL)
+  if(tcap == TK_NONE)
     return NULL;
 
-  if(!apply_cap(r_constraint, tcap, teph))
+  bool has_series = !cap_series_empty(typeparamref);
+  // On a recorded cap series, type_eph is post-series ephemerality, not
+  // pre-series.
+  token_id outer_eph = has_series ? TK_NONE : type_eph(typeparamref);
+
+  ast_t* r_constraint = ast_dup(constraint);
+  constraint_mask_memo_t memo;
+  constraint_mask_memo_empty(&memo);
+  bool ok = apply_cap(&r_constraint, tcap, chain_map, outer_eph, is_lower,
+    NULL, &memo);
+
+  if(!ok)
   {
+    constraint_mask_memo_destroy(&memo);
     ast_free_unattached(r_constraint);
     return NULL;
   }
 
   // The constraint, filtered by what is known about the type argument, then
   // changed as the value was changed.
-  if(!cap_series_empty(typeparamref))
+  if(has_series)
   {
     ast_t* converted = typeparam_apply_series(r_constraint, typeparamref);
+
+    if(cap_series_ends_in_view(typeparamref))
+    {
+      if(is_lower && !lower_bound_view_check_and_tighten(r_constraint,
+        converted, typeparamref, &memo))
+      {
+        constraint_mask_memo_destroy(&memo);
+        ast_free_unattached(r_constraint);
+        ast_free_unattached(converted);
+        return NULL;
+      }
+    } else {
+      if(is_lower && (type_eph(typeparamref) == TK_ALIASED) &&
+        type_has_tracking_cap(converted))
+      {
+        constraint_mask_memo_destroy(&memo);
+        ast_free_unattached(r_constraint);
+        ast_free_unattached(converted);
+        return NULL;
+      }
+
+      apply_post_conv_eph(converted, type_eph(typeparamref));
+    }
+
     ast_free_unattached(r_constraint);
     r_constraint = converted;
   }
 
+  constraint_mask_memo_destroy(&memo);
   return r_constraint;
 }
 
@@ -995,7 +2043,7 @@ ast_t* typeparam_origin(ast_t* def)
 ast_t* typeparam_upper(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  return constraint_cap(typeparamref);
+  return constraint_cap(typeparamref, false);
 }
 
 ast_t* typeparam_lower(ast_t* typeparamref)
@@ -1008,19 +2056,15 @@ ast_t* typeparam_lower(ast_t* typeparamref)
   if(!is_known(constraint))
     return NULL;
 
-  return constraint_cap(typeparamref);
+  return constraint_cap(typeparamref, true);
 }
 
 void typeparam_set_cap(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  token_id chain_eph = TK_NONE;
-  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_eph);
-  token_id tcap = cap_from_constraint(constraint);
-
-  // When a constraint is written as Y! (aliased), the effective capability
-  // must reflect that aliasing — e.g. iso aliased becomes tag.
-  cap_aliasing(&tcap, &chain_eph);
+  eph_map_t chain_map = eph_map_identity();
+  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_map);
+  token_id tcap = cap_from_constraint(constraint, chain_map);
 
   type_set_start_cap(typeparamref, tcap);
 }

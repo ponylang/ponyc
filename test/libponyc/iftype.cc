@@ -837,13 +837,9 @@ TEST_F(IftypeTest, SelfReferentialSubtypeConstraintIntersectionInLambda)
   // intersection member rather than a union, inside a lambda (ponylang/ponyc
   // #5404).
   //
-  // This produces the same diagnostics as the equivalent method-scope
-  // condition (parity restored by ponylang/ponyc#5422, which re-installs the
-  // narrowed parameter on the lambda catch-up path). An intersection whose
-  // members can't agree on a capability yields three "no valid capability"
-  // errors in addition to the self-reference error; both method and lambda
-  // scope emit all four. (A union supertype, as in the tests above, does not
-  // hit the capability error and so reports only the self-reference error.)
+  // This produces the same diagnostic as the equivalent method-scope condition
+  // (parity restored by ponylang/ponyc#5422, which re-installs the narrowed
+  // parameter on the lambda catch-up path).
   const char* src =
     "trait Tr\n"
     "actor Main\n"
@@ -853,9 +849,6 @@ TEST_F(IftypeTest, SelfReferentialSubtypeConstraintIntersectionInLambda)
     "    f[U8](0)";
 
   const char* errs[] = {
-    "type parameter constraint has no valid capability",
-    "type parameter constraint has no valid capability",
-    "type parameter constraint has no valid capability",
     "type parameter 'A' can't appear directly in its own constraint",
     NULL
   };
