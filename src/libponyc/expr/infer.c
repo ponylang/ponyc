@@ -1215,15 +1215,11 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     return NULL;
 
   // A constraint that names a later type parameter can't be judged yet.
-  ast_t* trial = ast_dup(typeargs);
-  ast_append(trial, ast_dup(type));
-  ast_t* r_constraint = reify(constraint, typeparams, trial, opt, true);
-  bool open = type_mentions_typeparams(r_constraint, typeparams);
-  ast_free_unattached(r_constraint);
-  ast_free_unattached(trial);
+  if(find_dangling_default_ref(constraint, typeparams,
+    ast_childcount(typeargs) + 1) != NULL)
+    return NULL;
 
-  if(open ||
-    candidate_meets_constraint(typeparam, type, typeparams, typeargs, opt))
+  if(candidate_meets_constraint(typeparam, type, typeparams, typeargs, opt))
     return NULL;
 
   // First try each viewpoint at its upper bound, which keeps the
