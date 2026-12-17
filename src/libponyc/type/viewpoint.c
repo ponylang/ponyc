@@ -623,6 +623,187 @@ static bool collect_isect_members(ast_t* type, astlist_t** members,
   return collect_isect_members_impl(type, members, owned, NULL);
 }
 
+static unsigned int count_non_sendable_leaves_impl(ast_t* type,
+  leaf_visit_t* visited, unsigned int tuple_depth, pass_opt_t* opt);
+
+// count_non_sendable_leaves_impl for the intersection type, whose members
+// collect_isect_members gave.
+static unsigned int count_isect_non_sendable_leaves(ast_t* type,
+  astlist_t* members, leaf_visit_t* visited, unsigned int tuple_depth,
+  pass_opt_t* opt)
+{
+  unsigned int result = 0;
+  bool all_can_be_tuple = true;
+  bool any_contains_tuple = false;
+
+  for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+  {
+    ast_t* m = astlist_data(p);
+
+    if(type_contains_tuple(m))
+      any_contains_tuple = true;
+
+    if(!type_can_be_tuple(m, NULL, opt))
+      all_can_be_tuple = false;
+  }
+
+  if(!all_can_be_tuple && !any_contains_tuple)
+  {
+    // No runtime value of this intersection can be a tuple, so all
+    // members denote one object reference.
+    for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+    {
+      unsigned int c = count_non_sendable_leaves_impl(astlist_data(p),
+        visited, tuple_depth, opt);
+
+      if(c > result)
+        result = c;
+
+      if(result >= 2)
+      {
+        result = 2;
+        break;
+      }
+    }
+
+    return result;
+  }
+
+  if(any_contains_tuple)
+  {
+    // Positional counting deduplicates matching element positions across
+    // intersected tuple members of the same arity.
+    bool positional = true;
+    size_t tuple_count = 0;
+    size_t arity = 0;
+    ast_t* only_tuple = NULL;
+
+    for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+    {
+      ast_t* m = astlist_data(p);
+
+      if(ast_id(m) == TK_TUPLETYPE)
+      {
+        size_t n = ast_childcount(m);
+
+        if(tuple_count == 0)
+        {
+          arity = n;
+          only_tuple = m;
+        } else if(n != arity) {
+          positional = false;
+          break;
+        }
+
+        tuple_count++;
+      } else if(type_contains_tuple(m) ||
+        (count_non_sendable_leaves_impl(m, visited, tuple_depth,
+          opt) != 0)) {
+        positional = false;
+        break;
+      }
+    }
+
+    if(positional && (tuple_count > 0))
+    {
+      for(size_t j = 0; j < arity; j++)
+      {
+        unsigned int c = 0;
+
+        if(tuple_count == 1)
+        {
+          c = count_non_sendable_leaves_impl(ast_childidx(only_tuple, j),
+            visited, tuple_depth + 1, opt);
+        } else {
+          ast_t* tmp = ast_from(type, TK_ISECTTYPE);
+
+          for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+          {
+            ast_t* m = astlist_data(p);
+
+            if(ast_id(m) == TK_TUPLETYPE)
+              ast_append(tmp, ast_dup(ast_childidx(m, j)));
+          }
+
+          c = count_non_sendable_leaves_impl(tmp, visited,
+            tuple_depth + 1, opt);
+          ast_free_unattached(tmp);
+        }
+
+        result += c;
+
+        if(result >= 2)
+        {
+          result = 2;
+          break;
+        }
+      }
+
+      return result;
+    }
+  }
+
+  // In a mixed intersection that contains a tuple branch (such as
+  // `T! & T & ((U8, U8) | NonTuple val)` for `T: NonTuple #any`),
+  // repeated references to the same unconverted non-tuple type parameter
+  // denote one object reference, so count each root at most once.
+  // Concrete empty interfaces (such as `Any ref & Any ref`) denote one
+  // value whose runtime matching checks tuple aliasing separately, so
+  // count them collectively as at most one.
+  bool seen_top_nominal = false;
+
+  for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+  {
+    ast_t* m = astlist_data(p);
+    unsigned int c = count_non_sendable_leaves_impl(m, visited,
+      tuple_depth, opt);
+
+    if(c == 0)
+      continue;
+
+    if((ast_id(m) == TK_NOMINAL) && is_top_type(m, true, opt))
+    {
+      if(seen_top_nominal)
+        continue;
+
+      seen_top_nominal = true;
+    }
+
+    if((ast_id(m) == TK_TYPEPARAMREF) && cap_series_empty(m))
+    {
+      ast_t* m_root = typeparam_root((ast_t*)ast_data(m));
+      bool seen = false;
+
+      for(astlist_t* q = members; q != p; q = astlist_next(q))
+      {
+        ast_t* prev = astlist_data(q);
+
+        if((ast_id(prev) == TK_TYPEPARAMREF) && cap_series_empty(prev) &&
+          (typeparam_root((ast_t*)ast_data(prev)) == m_root) &&
+          (count_non_sendable_leaves_impl(prev, visited, tuple_depth,
+            opt) > 0))
+        {
+          seen = true;
+          break;
+        }
+      }
+
+      if(seen)
+        continue;
+    }
+
+    result += c;
+
+    if(result >= 2)
+    {
+      result = 2;
+      break;
+    }
+  }
+
+  return result;
+}
+
 // Count the maximum simultaneous potentially non-sendable leaf positions in
 // `type` across all nesting depths, saturating at 2.
 static unsigned int count_non_sendable_leaves_impl(ast_t* type,
@@ -671,183 +852,12 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
     {
       astlist_t* members = NULL;
       astlist_t* owned = NULL;
-      unsigned int result = 0;
+      unsigned int result = 2;
 
-      if(!collect_isect_members(type, &members, &owned))
-      {
-        result = 2;
-        goto isect_cleanup;
-      }
-
-      bool all_can_be_tuple = true;
-      bool any_contains_tuple = false;
-
-      for(astlist_t* p = members; p != NULL; p = astlist_next(p))
-      {
-        ast_t* m = astlist_data(p);
-
-        if(type_contains_tuple(m))
-          any_contains_tuple = true;
-
-        if(!type_can_be_tuple(m, NULL, opt))
-          all_can_be_tuple = false;
-      }
-
-      if(!all_can_be_tuple && !any_contains_tuple)
-      {
-        // No runtime value of this intersection can be a tuple, so all
-        // members denote one object reference.
-        for(astlist_t* p = members; p != NULL; p = astlist_next(p))
-        {
-          unsigned int c = count_non_sendable_leaves_impl(astlist_data(p),
-            visited, tuple_depth, opt);
-
-          if(c > result)
-            result = c;
-
-          if(result >= 2)
-          {
-            result = 2;
-            break;
-          }
-        }
-
-        goto isect_cleanup;
-      }
-
-      if(any_contains_tuple)
-      {
-        // Positional counting deduplicates matching element positions across
-        // intersected tuple members of the same arity.
-        bool positional = true;
-        size_t tuple_count = 0;
-        size_t arity = 0;
-        ast_t* only_tuple = NULL;
-
-        for(astlist_t* p = members; p != NULL; p = astlist_next(p))
-        {
-          ast_t* m = astlist_data(p);
-
-          if(ast_id(m) == TK_TUPLETYPE)
-          {
-            size_t n = ast_childcount(m);
-
-            if(tuple_count == 0)
-            {
-              arity = n;
-              only_tuple = m;
-            } else if(n != arity) {
-              positional = false;
-              break;
-            }
-
-            tuple_count++;
-          } else if(type_contains_tuple(m) ||
-            (count_non_sendable_leaves_impl(m, visited, tuple_depth,
-              opt) != 0)) {
-            positional = false;
-            break;
-          }
-        }
-
-        if(positional && (tuple_count > 0))
-        {
-          for(size_t j = 0; j < arity; j++)
-          {
-            unsigned int c = 0;
-
-            if(tuple_count == 1)
-            {
-              c = count_non_sendable_leaves_impl(ast_childidx(only_tuple, j),
-                visited, tuple_depth + 1, opt);
-            } else {
-              ast_t* tmp = ast_from(type, TK_ISECTTYPE);
-
-              for(astlist_t* p = members; p != NULL; p = astlist_next(p))
-              {
-                ast_t* m = astlist_data(p);
-
-                if(ast_id(m) == TK_TUPLETYPE)
-                  ast_append(tmp, ast_dup(ast_childidx(m, j)));
-              }
-
-              c = count_non_sendable_leaves_impl(tmp, visited,
-                tuple_depth + 1, opt);
-              ast_free_unattached(tmp);
-            }
-
-            result += c;
-
-            if(result >= 2)
-            {
-              result = 2;
-              break;
-            }
-          }
-
-          goto isect_cleanup;
-        }
-      }
-
-      // In a mixed intersection that contains a tuple branch (such as
-      // `T! & T & ((U8, U8) | NonTuple val)` for `T: NonTuple #any`),
-      // repeated references to the same unconverted non-tuple type parameter
-      // denote one object reference, so count each root at most once.
-      // Concrete empty interfaces (such as `Any ref & Any ref`) denote one
-      // value whose runtime matching checks tuple aliasing separately, so
-      // count them collectively as at most one.
-      bool seen_top_nominal = false;
-
-      for(astlist_t* p = members; p != NULL; p = astlist_next(p))
-      {
-        ast_t* m = astlist_data(p);
-        unsigned int c = count_non_sendable_leaves_impl(m, visited,
+      if(collect_isect_members(type, &members, &owned))
+        result = count_isect_non_sendable_leaves(type, members, visited,
           tuple_depth, opt);
 
-        if(c == 0)
-          continue;
-
-        if((ast_id(m) == TK_NOMINAL) && is_top_type(m, true, opt))
-        {
-          if(seen_top_nominal)
-            continue;
-
-          seen_top_nominal = true;
-        }
-
-        if((ast_id(m) == TK_TYPEPARAMREF) && cap_series_empty(m))
-        {
-          ast_t* m_root = typeparam_root((ast_t*)ast_data(m));
-          bool seen = false;
-
-          for(astlist_t* q = members; q != p; q = astlist_next(q))
-          {
-            ast_t* prev = astlist_data(q);
-
-            if((ast_id(prev) == TK_TYPEPARAMREF) && cap_series_empty(prev) &&
-              (typeparam_root((ast_t*)ast_data(prev)) == m_root) &&
-              (count_non_sendable_leaves_impl(prev, visited, tuple_depth,
-                opt) > 0))
-            {
-              seen = true;
-              break;
-            }
-          }
-
-          if(seen)
-            continue;
-        }
-
-        result += c;
-
-        if(result >= 2)
-        {
-          result = 2;
-          break;
-        }
-      }
-
-    isect_cleanup:
       astlist_free(members);
 
       for(astlist_t* p = owned; p != NULL; p = astlist_next(p))
@@ -1099,7 +1109,9 @@ static ast_t* viewpoint_downgrade_elem(ast_t* l_type,
     {
       AST_GET_CHILDREN(elem, elem_left, elem_right);
       inner_arrow_t next_chain = {
-        elem_left, ast_checkflag(elem, AST_FLAG_ARROW_EPH_VAL), chain
+        elem_left,
+        ast_checkflag(elem, AST_FLAG_ARROW_EPH_VAL) != 0,
+        chain
       };
       return viewpoint_downgrade_elem(l_type, &next_chain, downgrade_from,
         visited, elem_right, opt);
@@ -1225,7 +1237,9 @@ static ast_t* viewpoint_adapt_inner_arrow_chain(ast_t* l_type,
     {
       AST_GET_CHILDREN(inner_right, next_left, next_right);
       inner_arrow_t next_chain = {
-        next_left, ast_checkflag(inner_right, AST_FLAG_ARROW_EPH_VAL), chain
+        next_left,
+        ast_checkflag(inner_right, AST_FLAG_ARROW_EPH_VAL) != 0,
+        chain
       };
       return viewpoint_adapt_inner_arrow_chain(l_type, &next_chain, visited,
         next_right, opt);
