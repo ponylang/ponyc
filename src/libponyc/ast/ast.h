@@ -50,7 +50,14 @@ enum
   // Loop part has a reachable value break.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
   AST_FLAG_MAY_CONTINUE = 0x8000000, // Loop part has a reachable continue.
-  AST_FLAG_CONST_ARRAY  = 0x10000000, // Eligible for constant array codegen.
+  // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
+  // On TK_ARROW, the bit is AST_FLAG_ARROW_EPH_VAL.
+  AST_FLAG_CONST_ARRAY  = 0x10000000,
+  // On TK_ARROW only (disjoint from TK_SEQ): ephemeral iso^ and trn^ left
+  // viewpoints adapt as val instead of iso^ or trn^. Rebuild TK_ARROW nodes
+  // through ast_from_arrow, and include this flag in any structural type
+  // comparison, hash, or cache key.
+  AST_FLAG_ARROW_EPH_VAL = AST_FLAG_CONST_ARRAY,
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
   // compiler writes from types the program wrote. Read it only on methods
   // and types: on a repeat loop's else clause the bit is
@@ -69,6 +76,13 @@ ast_t* ast_new(token_t* t, token_id id);
 ast_t* ast_blank(token_id id);
 ast_t* ast_token(token_t* t);
 ast_t* ast_from(ast_t* ast, token_id id);
+
+/**
+ * Create a new TK_ARROW node at the position of `orig` with children `left`
+ * and `right`, preserving AST_FLAG_ARROW_EPH_VAL from `orig`. Parented `left`
+ * and `right` nodes are duplicated; unattached nodes are attached directly.
+ */
+ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right);
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab);
 ast_t* ast_from_int(ast_t* ast, uint64_t value);
 

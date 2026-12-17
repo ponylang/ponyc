@@ -232,12 +232,32 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
 }
 
 
+static void sanitise_keep_arrow_ephemerality(ast_t* clean, ast_t* from)
+{
+  if(ast_id(clean) == TK_ARROW)
+  {
+    // Ephemerality on the left side of a viewpoint arrow (such as `T^` in
+    // `T^->X`) is part of the viewpoint origin rather than inherited from a
+    // type parameter constraint, so keep it when sanitising the type.
+    sanitise_keep_ephemerality(ast_child(clean), ast_child(from));
+    sanitise_keep_arrow_ephemerality(ast_childidx(clean, 1),
+      ast_childidx(from, 1));
+    return;
+  }
+
+  for(ast_t* c = ast_child(clean), *f = ast_child(from);
+    (c != NULL) && (f != NULL); c = ast_sibling(c), f = ast_sibling(f))
+    sanitise_keep_arrow_ephemerality(c, f);
+}
+
+
 ast_t* sanitise_type(ast_t* type, pass_opt_t* opt)
 {
   pony_assert(type != NULL);
 
   ast_t* new_type = ast_dup(type);
   sanitise(&new_type, opt);
+  sanitise_keep_arrow_ephemerality(new_type, type);
   return new_type;
 }
 

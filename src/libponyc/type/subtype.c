@@ -2111,8 +2111,12 @@ static bool same_guard_type_in(guard_alias_pair_t* pairs, ast_t* a, ast_t* b)
     case TK_ISECTTYPE:
       return same_guard_members(pairs, a, b);
 
-    case TK_TUPLETYPE:
     case TK_ARROW:
+      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+        return false;
+      // fall-through
+    case TK_TUPLETYPE:
     case TK_TYPEARGS:
     {
       ast_t* a_child = ast_child(a);
@@ -2884,6 +2888,28 @@ static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
   return ok;
 }
 
+static void arrow_eph_val_error_note(errorframe_t* errorf, ast_t* pos,
+  const char* label)
+{
+  if(errorf != NULL)
+  {
+    ast_error_frame(errorf, pos,
+      "%s adapts ephemeral iso^/trn^ viewpoints as val-> because the type "
+      "came from a tuple, intersection, or type parameter that can hold "
+      "multiple potentially non-sendable elements", label);
+  }
+}
+
+static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
+  ast_t* super)
+{
+  bool sub_flag = ast_checkflag(sub, AST_FLAG_ARROW_EPH_VAL);
+
+  if(sub_flag != ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
+    arrow_eph_val_error_note(errorf, sub,
+      sub_flag ? "the subtype" : "the supertype");
+}
+
 static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2905,7 +2931,12 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
     bool ok = is_x_sub_each_arrow_instance(sub, super, errorf, opt, &split);
 
     if(split)
+    {
+      if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
+        arrow_eph_val_error_note(errorf, sub, "the supertype");
+
       return ok;
+    }
   }
 
   // N k <: lowerbound(T1->T2)
@@ -2927,6 +2958,10 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
 
   bool ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
   ast_free_unattached(super_lower);
+
+  if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
+    arrow_eph_val_error_note(errorf, sub, "the supertype");
+
   return ok;
 }
 
@@ -3195,6 +3230,10 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
     bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
+
+    if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
+      arrow_eph_val_error_note(errorf, sub, "the supertype");
+
     return ok;
   }
 
@@ -3207,7 +3246,12 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
     bool ok = is_x_sub_each_arrow_instance(sub, super, errorf, opt, &split);
 
     if(split)
+    {
+      if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
+        arrow_eph_val_error_note(errorf, sub, "the supertype");
+
       return ok;
+    }
   }
 
   // If there is only a single instantiation, calculate the lower bounds.
@@ -3231,6 +3275,10 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
 
   bool ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
   ast_free_unattached(super_lower);
+
+  if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
+    arrow_eph_val_error_note(errorf, sub, "the supertype");
+
   return ok;
 }
 
@@ -3393,6 +3441,9 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
     }
   }
 
+  if(!ok && ast_checkflag(sub, AST_FLAG_ARROW_EPH_VAL))
+    arrow_eph_val_error_note(errorf, sub, "the subtype");
+
   return ok;
 }
 
@@ -3421,6 +3472,10 @@ static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
     bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
+
+    if(!ok && ast_checkflag(sub, AST_FLAG_ARROW_EPH_VAL))
+      arrow_eph_val_error_note(errorf, sub, "the subtype");
+
     return ok;
   }
 
@@ -3462,6 +3517,10 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     bool ok = is_x_sub_x(r_sub, r_super, check_cap, errorf, opt);
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
+
+    if(!ok)
+      arrow_pair_eph_val_error_note(errorf, sub, super);
+
     return ok;
   }
 
@@ -3471,7 +3530,12 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     bool ok = is_x_sub_each_arrow_instance(sub, super, errorf, opt, &split);
 
     if(split)
+    {
+      if(!ok)
+        arrow_pair_eph_val_error_note(errorf, sub, super);
+
       return ok;
+    }
   }
 
   // No elements need reification.
@@ -3509,6 +3573,9 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   if(ok)
     ok = is_x_sub_x(sub_upper, super_lower, check_cap, errorf, opt);
+
+  if(!ok)
+    arrow_pair_eph_val_error_note(errorf, sub, super);
 
   ast_free_unattached(sub_upper);
   ast_free_unattached(super_lower);
@@ -4762,6 +4829,77 @@ const char* typeexpr_desc(ast_t* type)
     "an intersection type";
 }
 
+typedef struct entity_visit_t
+{
+  ast_t* def;
+  const struct entity_visit_t* prev;
+} entity_visit_t;
+
+static bool entity_has_members(ast_t* def, const entity_visit_t* visited);
+
+static bool provides_has_members(ast_t* type, const entity_visit_t* visited)
+{
+  switch(ast_id(type))
+  {
+    case TK_PROVIDES:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(provides_has_members(child, visited))
+          return true;
+      }
+      return false;
+
+    case TK_NOMINAL:
+      return entity_has_members((ast_t*)ast_data(type), visited);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool has = provides_has_members(unfolded, visited);
+      ast_free_unattached(unfolded);
+      return has;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Before PASS_TRAITS copies inherited members into child 4, walk provides
+// (child 3) so is_top_type returns the same result in PASS_FLATTEN and
+// PASS_EXPR.
+static bool entity_has_members(ast_t* def, const entity_visit_t* visited)
+{
+  if((def == NULL) ||
+    ((ast_id(def) != TK_INTERFACE) && (ast_id(def) != TK_TRAIT)))
+    return false;
+
+  for(const entity_visit_t* v = visited; v != NULL; v = v->prev)
+  {
+    if(v->def == def)
+      return false;
+  }
+
+  ast_t* members = ast_childidx(def, 4);
+
+  if(ast_childcount(members) != 0)
+    return true;
+
+  ast_t* provides = ast_childidx(def, 3);
+
+  if(ast_id(provides) == TK_NONE)
+    return false;
+
+  entity_visit_t next = { def, visited };
+  return provides_has_members(provides, &next);
+}
+
 bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
 {
   if(type == NULL)
@@ -4799,12 +4937,7 @@ bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
       if(ast_id(def) != TK_INTERFACE)
         return false;
 
-      ast_t* members = ast_childidx(def, 4);
-
-      if(ast_childcount(members) != 0)
-        return false;
-
-      return true;
+      return !entity_has_members(def, NULL);
     }
 
     case TK_ARROW:

@@ -925,10 +925,7 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
       if(cap_series_has_conversion(from))
         return typeparam_apply_series(right, from);
 
-      ast_t* r_type = ast_from(type, TK_ARROW);
-      ast_append(r_type, ast_dup(left));
-      ast_append(r_type, typeparam_apply_series(right, from));
-      return r_type;
+      return ast_from_arrow(type, left, typeparam_apply_series(right, from));
     }
 
     default: {}

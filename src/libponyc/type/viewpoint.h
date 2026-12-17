@@ -13,6 +13,38 @@ PONY_EXTERN_C_BEGIN
 ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 
 /**
+ * Returns `l_type->r_type`. When `eph_val` is true, an ephemeral `iso^` or
+ * `trn^` left viewpoint adapts as `val` instead of `iso^` or `trn^`, and any
+ * resulting `TK_ARROW` whose left viewpoint can instantiate to `iso^` or
+ * `trn^` has `AST_FLAG_ARROW_EPH_VAL` set.
+ */
+ast_t* viewpoint_type_arrow(ast_t* l_type, ast_t* r_type, bool eph_val,
+  pass_opt_t* opt);
+
+/**
+ * Returns whether `l_type` can instantiate to an ephemeral isolated viewpoint
+ * (`iso^` or `trn^`). When `is_concrete` is non-NULL and this returns true,
+ * sets `*is_concrete` to true when all instantiations are known to be `iso^`
+ * or `trn^`, and false otherwise.
+ */
+bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type, bool* is_concrete);
+
+/**
+ * Returns whether `ast` propagates inner `TK_ARROW` deferral to its children:
+ * unions, intersections, tuples, type alias references, and `TK_TYPEARGS`
+ * owned by a `TK_TYPEALIASREF`.
+ */
+bool viewpoint_defers_arrow_container(ast_t* ast);
+
+/**
+ * Returns whether the left viewpoint `left` of a `TK_ARROW` can instantiate to
+ * a mutable capability (`iso`, `trn`, or `ref`). When `eph_val` is true,
+ * ephemeral `iso^` and `trn^` adapt as `val` and do not count as mutable.
+ */
+bool viewpoint_arrow_left_can_pass_mutable(ast_t* left, bool eph_val,
+  pass_opt_t* opt);
+
+/**
  * Returns the extracting viewpoint adaptation `l_type ▷ r_type` for
  * destructive field reads when `l_type` has capability `iso`, `trn`, `iso^`,
  * `trn^`, or `ref` (including through type aliases and concrete-cap type

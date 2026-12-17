@@ -18,9 +18,9 @@
 // capability to, directly and through the `blocking` path kinds it reads for
 // nested alias references. If it misses one, the flatten pass accepts a
 // capability set on an alias to a type parameter, which can't be recorded as
-// a change. flatten.c's in_alias_cap_position must also cover the positions
-// this descends into: the flatten pass keeps a viewpoint there unreduced, so
-// that the capability applies under it.
+// a change. flatten.c's in_enclosing_arrow_or_alias_body must also cover the
+// positions this descends into: the flatten pass keeps a viewpoint there
+// unreduced, so that the capability applies under it.
 static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
   ast_t* pos, ast_t* typeparams, ast_t* typeargs)
 {
@@ -56,6 +56,8 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
         while(child != NULL)
         {
           ast_t* next = ast_sibling(child);
+          // Reduce arrows before apply_modifier so `!`/`^` applies to the
+          // adapted capability rather than leaving the arrow left side intact.
           ast_t* r_child = reify(child, typeparams, typeargs, NULL, true);
           ast_t* m_child = apply_modifier(r_child, teph, NULL);
 
@@ -100,7 +102,8 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
       // The body keeps a `^` or `!` written without a capability on this
       // reference. As on a type parameter, the capability applies first, and
       // the kept modifier then applies to the result (apply_modifier). This
-      // needs the type arguments in place, as a type argument would be.
+      // needs the type arguments in place, with arrows reduced before
+      // apply_modifier runs.
       ast_t* r_ref = reify(type, typeparams, typeargs, NULL, true);
       type_set_start_cap(r_ref, tcap);
       type_set_eph(r_ref, TK_NONE);
@@ -149,7 +152,8 @@ static void apply_cap_to_type(ast_t** astp, token_id tcap, token_id teph,
 // that isn't an alias. When the body is itself a reference that keeps such a
 // modifier, the capability goes on that reference and its modifier is
 // returned in `kept`, for typealias_unfold to apply in the same way.
-static ast_t* unfold_one(ast_t* typealiasref, token_id* kept)
+static ast_t* unfold_one(ast_t* typealiasref, token_id* kept,
+  bool defer_arrows)
 {
   ast_t* def = (ast_t*)ast_data(typealiasref);
   pony_assert(def != NULL);
@@ -163,7 +167,9 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept)
   *kept = TK_NONE;
 
   if(ast_id(cap) == TK_NONE)
-    return reify(alias_body, typeparams, typeargs, NULL, true);
+    return defer_arrows ?
+      reify_defer_arrows(alias_body, typeparams, typeargs, NULL, true) :
+      reify(alias_body, typeparams, typeargs, NULL, true);
 
   if((ast_id(eph) == TK_NONE) && (ast_id(alias_body) == TK_TYPEALIASREF))
   {
@@ -171,7 +177,9 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept)
 
     if((ast_id(body_cap) == TK_NONE) && (ast_id(body_eph) != TK_NONE))
     {
-      ast_t* r_ref = reify(alias_body, typeparams, typeargs, NULL, true);
+      ast_t* r_ref = defer_arrows ?
+        reify_defer_arrows(alias_body, typeparams, typeargs, NULL, true) :
+        reify(alias_body, typeparams, typeargs, NULL, true);
       *kept = ast_id(body_eph);
       type_set_start_cap(r_ref, ast_id(cap));
       type_set_eph(r_ref, TK_NONE);
@@ -182,7 +190,9 @@ static ast_t* unfold_one(ast_t* typealiasref, token_id* kept)
   ast_t* body = ast_dup(alias_body);
   apply_cap_to_type(&body, ast_id(cap), ast_id(eph), cap, typeparams,
     typeargs);
-  ast_t* r_alias = reify(body, typeparams, typeargs, NULL, true);
+  ast_t* r_alias = defer_arrows ?
+    reify_defer_arrows(body, typeparams, typeargs, NULL, true) :
+    reify(body, typeparams, typeargs, NULL, true);
   ast_free_unattached(body);
   return r_alias;
 }
@@ -263,6 +273,12 @@ static bool same_tree(ast_t* a, ast_t* b)
     case TK_TYPEALIASREF:
     case TK_TYPEPARAMREF:
       if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    case TK_ARROW:
+      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
         return false;
       break;
 
@@ -410,6 +426,11 @@ static size_t tree_hash(ast_t* ast)
       h ^= ponyint_hash_ptr(ast_data(ast));
       break;
 
+    case TK_ARROW:
+      h ^= ponyint_hash_size(
+        ast_checkflag(ast, AST_FLAG_ARROW_EPH_VAL) ? 1 : 0);
+      break;
+
     default: {}
   }
 
@@ -420,11 +441,12 @@ static size_t tree_hash(ast_t* ast)
 }
 
 // The unfolds that the outermost unfold in progress on this thread has
-// produced, keyed by reference. An unfold's result depends only on the
-// reference: a reification inside it compares a union member whose unfold
-// is in progress as written, and that gives the same answer as comparing
-// its unfold (same_member in reify.c). So each distinct reference is
-// unfolded once per outermost unfold, however many unions compare it.
+// produced for non-deferred unfolds (`typealias_unfold`), keyed by reference.
+// A non-deferred unfold's result depends only on the reference: a reification
+// inside it compares a union member whose unfold is in progress as written,
+// and that gives the same answer as comparing its unfold (same_member in
+// reify.c). `typealias_unfold_defer_arrows` bypasses this memo so deferred
+// arrow ASTs are never cached for normal callers.
 typedef struct unfold_memo_entry_t
 {
   ast_t* ref;
@@ -458,9 +480,14 @@ DEFINE_HASHMAP(unfold_memo_map, unfold_memo_map_t, unfold_memo_entry_t,
 
 static __pony_thread_local unfold_memo_map_t unfold_memo;
 
-ast_t* typealias_unfold(ast_t* typealiasref)
+static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+
+  // Bare `!`/`^` modifiers must apply to reduced types so arrow viewpoints are
+  // resolved before aliasing or consuming.
+  if(defer_arrows && (bare_modifier(typealiasref) != TK_NONE))
+    defer_arrows = false;
 
   // A chain that reaches the same definition with the same type arguments
   // twice is a cycle. A nested use of the same alias, as in `Id[Id[A]]`,
@@ -473,25 +500,30 @@ ast_t* typealias_unfold(ast_t* typealiasref)
 
   unfold_memo_entry_t key;
   key.ref = typealiasref;
-  key.hash = tree_hash(typealiasref);
-  size_t memo_index = HASHMAP_UNKNOWN;
-  unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
-    &memo_index);
+  key.hash = 0;
 
-  if(known != NULL)
+  if(!defer_arrows)
   {
-    ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
+    key.hash = tree_hash(typealiasref);
+    size_t memo_index = HASHMAP_UNKNOWN;
+    unfold_memo_entry_t* known = unfold_memo_map_get(&unfold_memo, &key,
+      &memo_index);
 
-    if(unfold_depth == 0)
+    if(known != NULL)
     {
-      unfold_defs_destroy(&unfolding);
-      unfold_memo_map_destroy(&unfold_memo);
+      ast_t* r = (known->unfolded != NULL) ? ast_dup(known->unfolded) : NULL;
+
+      if(unfold_depth == 0)
+      {
+        unfold_defs_destroy(&unfolding);
+        unfold_memo_map_destroy(&unfold_memo);
+      }
+
+      if(r != NULL)
+        stamp_private_types(r, typealiasref);
+
+      return r;
     }
-
-    if(r != NULL)
-      stamp_private_types(r, typealiasref);
-
-    return r;
   }
 
   size_t chain = unfold_depth++;
@@ -514,7 +546,7 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   mods[mod_count++] = bare_modifier(typealiasref);
 
   token_id kept;
-  ast_t* r_alias = unfold_one(typealiasref, &kept);
+  ast_t* r_alias = unfold_one(typealiasref, &kept, defer_arrows);
 
   // If the head is itself a TK_TYPEALIASREF (chained alias like
   // `type A is B; type B is (U64, U64)`), unfold transitively until
@@ -569,21 +601,41 @@ ast_t* typealias_unfold(ast_t* typealiasref)
     mods[mod_count++] = kept;
     mods[mod_count++] = bare_modifier(r_alias);
 
-    ast_t* next = unfold_one(r_alias, &kept);
+    ast_t* next = unfold_one(r_alias, &kept, defer_arrows);
     ast_free_unattached(r_alias);
     r_alias = next;
   }
 
   mods[mod_count++] = kept;
 
-  while((mod_count > 0) && (r_alias != NULL))
-  {
-    ast_t* modified = apply_modifier(r_alias, mods[--mod_count], NULL);
+  bool retry_reduced = false;
 
-    if(modified != r_alias)
+  if(defer_arrows && (r_alias != NULL))
+  {
+    for(size_t i = 0; i < mod_count; i++)
     {
-      ast_free_unattached(r_alias);
-      r_alias = modified;
+      if(mods[i] != TK_NONE)
+      {
+        retry_reduced = true;
+        break;
+      }
+    }
+  }
+
+  if(retry_reduced)
+  {
+    ast_free_unattached(r_alias);
+    r_alias = NULL;
+  } else {
+    while((mod_count > 0) && (r_alias != NULL))
+    {
+      ast_t* modified = apply_modifier(r_alias, mods[--mod_count], NULL);
+
+      if(modified != r_alias)
+      {
+        ast_free_unattached(r_alias);
+        r_alias = modified;
+      }
     }
   }
 
@@ -600,11 +652,14 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
 
   // Recorded before the position stamps, which belong to this reference.
-  unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
-  e->ref = ast_dup(typealiasref);
-  e->hash = key.hash;
-  e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
-  unfold_memo_map_put(&unfold_memo, e);
+  if(!defer_arrows)
+  {
+    unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
+    e->ref = ast_dup(typealiasref);
+    e->hash = key.hash;
+    e->unfolded = (r_alias != NULL) ? ast_dup(r_alias) : NULL;
+    unfold_memo_map_put(&unfold_memo, e);
+  }
 
   if(--unfold_depth == 0)
   {
@@ -612,10 +667,23 @@ ast_t* typealias_unfold(ast_t* typealiasref)
     unfold_memo_map_destroy(&unfold_memo);
   }
 
+  if(retry_reduced)
+    return typealias_unfold_impl(typealiasref, false);
+
   if(r_alias != NULL)
     stamp_private_types(r_alias, typealiasref);
 
   return r_alias;
+}
+
+ast_t* typealias_unfold(ast_t* typealiasref)
+{
+  return typealias_unfold_impl(typealiasref, false);
+}
+
+ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref)
+{
+  return typealias_unfold_impl(typealiasref, true);
 }
 
 ast_t* typealias_nominal_def(ast_t* type)

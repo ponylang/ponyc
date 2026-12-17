@@ -978,10 +978,14 @@ static bool guard_assume_ast_equal(ast_t* a, ast_t* b)
     case TK_TYPEPARAMREF:
       return guards_same_typeparamref(a, b);
 
+    case TK_ARROW:
+      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+        return false;
+      // fall-through
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     case TK_TUPLETYPE:
-    case TK_ARROW:
     case TK_TYPEARGS:
     {
       if(ast_childcount(a) != ast_childcount(b))
@@ -1478,6 +1482,10 @@ static bool guards_same_subtype_stripped(ast_t* a, ast_t* b, pass_opt_t* opt,
 
     case TK_ARROW:
     {
+      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+        return false;
+
       AST_GET_CHILDREN(a, left_a, right_a);
       AST_GET_CHILDREN(b, left_b, right_b);
 
