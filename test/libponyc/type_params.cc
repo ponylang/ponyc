@@ -1115,7 +1115,7 @@ TEST_F(TypeParamsTest, TypeArgOutsideNarrowedSameTypeParamConstraint)
   // This program is valid: Z's type argument has X's capability, which the
   // iftype narrows to #read. The compiler rejects it because it doesn't
   // narrow Z along with X. The test checks that the error names the
-  // capability set that isn't in the constraint.
+  // capability set that isn't in the constraint. See ponylang/ponyc#7962.
   const char* src =
     "class A\n"
     "class G[X2, Y2: X2]\n"
@@ -1138,7 +1138,8 @@ TEST_F(TypeParamsTest, AliasedConstraintCycleRejected)
   // This program is valid: the constraints force X and Y to have the same
   // capability, and aliasing doesn't change it. The compiler rejects it
   // because it compares X's constraint Y! with Y by their capability sets
-  // alone. The test checks that the error names X's constraint.
+  // alone. The test checks that the error names X's constraint. See
+  // ponylang/ponyc#7962.
   const char* src =
     "primitive P\n"
     "  fun f[X: Y!, Y: X](x: X): Y => x\n"
