@@ -8764,3 +8764,444 @@ TEST_F(ReferTest, WhileInnerScopeUninitVarBeforeValueBreakAllowed)
   DO(test_compile(src, "expr"));
 }
 
+TEST_F(ReferTest, MatchGuardUninitVarAssignedOnlyInBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardUninitVarAssignedAndConsumedInBodyRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: K iso; c =>\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardUninitVarConditionallyAssignedInGuardRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; if c then k = 1 end; true =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  MatchGuardUninitVarConditionallyAssignedAndConsumedInGuardRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: K iso\n"
+    "      if c then k = K; Sink(consume k) end; true =>\n"
+    "      k = K\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardUninitVarAssignedInJumpingBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c =>\n"
+    "      k = 1\n"
+    "      return k\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardOnlyCaseUninitVarAssignedInBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | if var k: U8; c =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardSharedBodyUninitVarInFirstCaseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | 1 if var k: U8; c\n"
+    "    | 2 if var k: U8 = 0; true =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardUninitVarNeverAssignedReportedOnce)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c =>\n"
+    "      None\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardUninitVarInClassFieldInitRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8 =\n"
+    "    match U8(1)\n"
+    "    | let v: U8 if var k: U8; true =>\n"
+    "      k = 2\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardNestedMatchReentrancyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k1: U8; c =>\n"
+    "      match v\n"
+    "      | let w: U8 if var k2: U8; c =>\n"
+    "        k2 = 1\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "      k1 = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k2 is not assigned a value in all code paths",
+    "Local variable k1 is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardMultipleUnassignedVarsBothReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var a: U8; var b: U8; c =>\n"
+    "      a = 1\n"
+    "      b = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "is not assigned a value in all code paths",
+    "is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+
+  bool saw_a = false;
+  bool saw_b = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    if(strstr(e->msg, "Local variable a ") != NULL)
+      saw_a = true;
+    else if(strstr(e->msg, "Local variable b ") != NULL)
+      saw_b = true;
+  }
+
+  ASSERT_TRUE(saw_a);
+  ASSERT_TRUE(saw_b);
+}
+
+TEST_F(ReferTest, MatchGuardMultipleVarsOnlyUnassignedReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var a: U8; var b: U8; a = 1; c =>\n"
+    "      b = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable b is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardFieldValuePatternAstReplaceRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let _field: U8 = 1\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | _field if var k: U8; c =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardUninitVarAssignedAndReadInBodySingleError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c =>\n"
+    "      k = 2\n"
+    "      let y = k\n"
+    "      y\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable k is not assigned a value in all code paths",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardJumpingGuardErrorNotMasked)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; return 0 =>\n"
+    "      k = 1\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  const char* errs[] = {
+    "a match guard can't be an expression that jumps away with no value",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardJumpingOperandAndGuardNotMasked)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U8 =>\n"
+    "    match return 0\n"
+    "    | let v: U8 if var k: U8; return 0 =>\n"
+    "      k = 1\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  const char* errs[] = {
+    "a match operand can't be an expression that jumps away with no value",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardJumpingOperandAndPatternNotMasked)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    match return 0\n"
+    "    | (return 0) if var k: U8; c =>\n"
+    "      k = 1\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  const char* errs[] = {
+    "a match operand can't be an expression that jumps away with no value",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, MatchGuardUninitVarAssignedBeforeGuardEndsAllowed)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun err_fn() ? => error\n"
+    "  fun f1(x: U8): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; k = 1; k == 1 =>\n"
+    "      k = 2\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f2(x: U8): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8 = 1; k == 1 =>\n"
+    "      k = 2\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f3(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8\n"
+    "      if c then return 0 else k = 1; true end =>\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f4(x: U8): U8 ? =>\n"
+    "    match x\n"
+    "    | let v: U8 if err_fn()?; var k: U8; k = 1; true =>\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f5(x: U8): U8 ? =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; err_fn()?; k = 1; true =>\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f6(x: U8) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: K iso; k = K; Sink(consume k); true =>\n"
+    "      k = K\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun f7(x: U8): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if true =>\n"
+    "      var b: U8\n"
+    "      b = 1\n"
+    "      b\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f8(x: U8, c: Bool): U8 =>\n"
+    "    var outer: U8\n"
+    "    match x\n"
+    "    | let v: U8 if if c then outer = 1 end; true =>\n"
+    "      outer = 2\n"
+    "      outer\n"
+    "    else\n"
+    "      outer = 3\n"
+    "      outer\n"
+    "    end";
+
+  DO(test_compile(src, "expr"));
+}
+
