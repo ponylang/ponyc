@@ -113,6 +113,288 @@ TEST_F(TypeArgInferenceTest, DefaultOverridden_WhenArgDoesNotFit)
   TEST_EQUIV(inferred, explicit_form);
 }
 
+TEST_F(TypeArgInferenceTest, DefaultDropped_WhenItViolatesItsConstraint)
+{
+  // The arguments fit the default, (String iso | None), but the default has an
+  // iso member, which #alias doesn't allow. The arguments decide B.
+  const char* inferred =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B, also: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String iso | None)].init(None, None)\n";
+
+  const char* explicit_form =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B, also: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String iso | None)].init[None](None, None)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_InferredTypeIsWidened)
+{
+  // Without the default, B is inferred as String ref, which isn't in the
+  // constraint, and is widened to String box, which is.
+  const char* inferred =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B, also: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String ref = String\n"
+    "    Holder[(String iso | String box)].init(s, s)\n";
+
+  const char* explicit_form =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B, also: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: String ref = String\n"
+    "    Holder[(String iso | String box)].init[String box](s, s)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_WhenItMeetsItsConstraint)
+{
+  // The default is wider than the argument, and is kept.
+  const char* inferred =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B, also: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String | None)].init(None, None)\n";
+
+  const char* explicit_form =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B, also: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String | None)].init[(String | None)](None, None)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_WhenConstraintNamesLaterTypeParam)
+{
+  // A's constraint names B, which isn't decided yet, so A's default can't be
+  // checked against it here. The default is kept.
+  const char* inferred =
+    "interface val Has[T]\n"
+    "  fun has(): T\n"
+    "primitive Item is Has[U8]\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] = Has[U8], B: Any val = U8](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Item)\n";
+
+  const char* explicit_form =
+    "interface val Has[T]\n"
+    "  fun has(): T\n"
+    "primitive Item is Has[U8]\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] = Has[U8], B: Any val = U8](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Has[U8], U8](Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultThatViolatesItsConstraint_LiteralArg)
+{
+  // Literals give no type for B, so the compiler uses the default.
+  const char* src =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B, also: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String iso | U8)].init(0, 1)\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_InferredTypeViolatesConstraint)
+{
+  // The argument fits the default, but neither the default nor the argument's
+  // type meets the constraint. The error is about the argument's type.
+  const char* src =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String iso | None)].init(recover iso String end)\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  const char* frame[] = {
+    "argument: String iso",
+    "constraint: ((String iso | None val) & Any #alias)",
+    "String iso is not in constraint Any #alias: iso is not in constraint "
+      "#alias",
+    "String iso is not a subtype of every element of ((String iso | None "
+      "val) & Any #alias)",
+    "'B' was inferred as String iso from this argument",
+    NULL};
+  const char** frames[] = {frame, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_NotConcreteForConstructable)
+{
+  // The default meets the constraint as a subtype, but a constraint with a
+  // constructor needs a concrete type argument.
+  const char* inferred =
+    "interface val Make\n"
+    "  new val create()\n"
+    "primitive P\n"
+    "primitive Q\n"
+    "primitive Bar\n"
+    "  fun foo[A: Make = (P | Q)](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(P)\n";
+
+  const char* explicit_form =
+    "interface val Make\n"
+    "  new val create()\n"
+    "primitive P\n"
+    "primitive Q\n"
+    "primitive Bar\n"
+    "  fun foo[A: Make = (P | Q)](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[P](P)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_TupleParameter)
+{
+  // B is inferred from positions inside a tuple.
+  const char* inferred =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: (B, B)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String iso | None)].init((None, None))\n";
+
+  const char* explicit_form =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: (B, B)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Holder[(String iso | None)].init[None]((None, None))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_NamesEarlierTypeParam)
+{
+  // B's default and constraint name A, which the first argument decides.
+  const char* inferred =
+    "class Pair[A, B: (A & Any #send) = A]\n"
+    "  new create(a: A, b: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u: (String ref | None) = None\n"
+    "    Pair(u, None)\n";
+
+  const char* explicit_form =
+    "class Pair[A, B: (A & Any #send) = A]\n"
+    "  new create(a: A, b: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u: (String ref | None) = None\n"
+    "    Pair[(String ref | None), None](u, None)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_NamesCallersTypeParam)
+{
+  // The default is the caller's own type parameter in a union.
+  const char* inferred =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B) => None\n"
+    "class M[K]\n"
+    "  fun f() => Holder[(K | None)].init(None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class Holder[A]\n"
+    "  new create() => None\n"
+    "  new init[B: (A & Any #alias) = A](from: B) => None\n"
+    "class M[K]\n"
+    "  fun f() => Holder[(K | None)].init[None](None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_CallInTheGenericItself)
+{
+  // A is inferred as a type that names the caller's own A, the same type
+  // parameter as the one being inferred. B's constraint is still decided.
+  const char* inferred =
+    "class Pair[A, B: (A & Any #send) = A]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again() =>\n"
+    "    let u: (A | None) = None\n"
+    "    Pair(u, None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class Pair[A, B: (A & Any #send) = A]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again() =>\n"
+    "    let u: (A | None) = None\n"
+    "    Pair[(A! | None), None](u, None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
 
 // --- Multiple arguments for the same type parameter ---
 

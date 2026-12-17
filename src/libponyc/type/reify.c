@@ -1009,6 +1009,11 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   return ok;
 }
 
+bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg)
+{
+  return !is_constructable(ast_childidx(typeparam, 1)) || is_concrete(typearg);
+}
+
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt)
 {
@@ -1078,8 +1083,7 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    // A constructable constraint can only be fulfilled by a concrete typearg.
-    if(is_constructable(constraint) && !is_concrete(typearg))
+    if(!typearg_concrete_if_required(typeparam, typearg))
     {
       if(report_errors)
       {
