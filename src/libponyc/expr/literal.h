@@ -20,6 +20,12 @@ bool is_type_literal(ast_t* type);
 ///   already have been reported.
 bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* options);
 
+/// Report whether coerce_literals could give the given AST, which has a literal
+/// type, a type from the given target type. Doesn't check literal ranges.
+/// Reports no errors and leaves the AST as it is.
+bool literal_fits_type(ast_t* literal_expr, ast_t* target_type,
+  pass_opt_t* options);
+
 /// Handle a member access, possibly involving literals.
 /// On exit all literals will have been removed from the expression or the type
 /// of the expression will have been set.

@@ -38,7 +38,8 @@ typedef struct infer_names_t
 // params: the callee's parameter list (TK_PARAMS).
 // positional: the positional arguments after normalisation (TK_POSITIONALARGS).
 // error_at: the node that anchors error messages (the call or TYPEREF).
-// names: how the call is written (for messages).
+// names: how the call is written. The messages use it, and method_typeargs
+// says whether the call writes the type arguments for other_typeparams.
 // Returns a TK_TYPEARGS node on success. Returns NULL on failure, and then at
 // least one error has been reported.
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,

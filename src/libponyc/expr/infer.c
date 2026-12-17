@@ -1,5 +1,6 @@
 #include "infer.h"
 #include "call.h"
+#include "literal.h"
 #include "../ast/astbuild.h"
 #include "../pass/expr.h"
 #include "../type/alias.h"
@@ -38,6 +39,17 @@ typedef struct
 {
   record_state_t state;
   ast_t* typeparam;
+
+  // The type argument is the default, although the arguments give a type.
+  bool default_kept;
+
+  // The kept default violates the constraint with the resolved type arguments.
+  bool default_violates;
+
+  // The default violated the constraint, or an argument with a literal type
+  // didn't fit it or a default that depends on it, so the type that the
+  // arguments give is used.
+  bool default_rejected;
 
   union
   {
@@ -1299,6 +1311,636 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
   return result;
 }
 
+// Whether `trial` has a type argument for each of `typeparams` that `type`
+// names. `trial` holds a TK_NONE for a type parameter that has none.
+static bool trial_covers_type(ast_t* type, ast_t* typeparams, ast_t* trial)
+{
+  ast_t* typearg = ast_child(trial);
+
+  for(ast_t* typeparam = ast_child(typeparams); typeparam != NULL;
+    typeparam = ast_sibling(typeparam), typearg = ast_sibling(typearg))
+  {
+    if((ast_id(typearg) == TK_NONE) &&
+      type_mentions_one_typeparam(type, typeparam))
+      return false;
+  }
+
+  return true;
+}
+
+// What is the same for every type parameter and argument of one call.
+typedef struct
+{
+  ast_t* typeparams;
+
+  // A constructor's own type parameters, or NULL. They are inferred later,
+  // with the method call.
+  ast_t* other_typeparams;
+
+  // `typeparams`, then `other_typeparams`, and a record for each of them.
+  ast_t* all_typeparams;
+  infer_record_t* records;
+  size_t count;
+
+  // Whether the call writes the type arguments for `other_typeparams`.
+  bool other_written;
+
+  ast_t* params;
+  ast_t* positional;
+
+  // Whether each argument's type depends on the parameter's type.
+  const bool* dep_cache;
+} infer_call_t;
+
+// Appends to `trial`, which holds type arguments for the first of
+// all_typeparams, one for each of the others: the type that the arguments give
+// for it, or a TK_NONE if they give none.
+static void append_inferred(infer_call_t* call, ast_t* trial)
+{
+  size_t own_count = ast_childcount(call->typeparams);
+
+  for(size_t i = ast_childcount(trial); i < call->count; i++)
+  {
+    infer_record_t* rec = &call->records[i];
+    ast_t* type = NULL;
+
+    if(rec->state == REC_PINNED)
+      type = rec->pinned.type;
+    else if((rec->state == REC_BOUND) && (i < own_count))
+      type = rec->bound.type;
+
+    // The method call can choose another type for a constructor's own type
+    // parameter than the arguments give, unless they give an exact type, and
+    // it has no default and no written type argument.
+    if((i >= own_count) && (call->other_written ||
+      (ast_id(ast_childidx(rec->typeparam, 2)) != TK_NONE)))
+      type = NULL;
+
+    ast_append(trial,
+      (type != NULL) ? ast_dup(type) : ast_from(trial, TK_NONE));
+  }
+}
+
+// The type arguments for checking `typearg` as the one after the decided
+// `typeargs`.
+static ast_t* build_trial_typeargs(infer_call_t* call, ast_t* typearg,
+  ast_t* typeargs)
+{
+  ast_t* trial = ast_dup(typeargs);
+  ast_append(trial, ast_dup(typearg));
+  append_inferred(call, trial);
+  return trial;
+}
+
+// Whether `arg_type` fits `param_type` with the type arguments in `trial`.
+// Only the parts of `param_type` that name `typeparam` count, and only if every
+// type parameter that they name has a type.
+static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
+  ast_t* param_type, ast_t* arg_type, pass_opt_t* opt)
+{
+  if(!type_mentions_one_typeparam(param_type, typeparam))
+    return true;
+
+  if((ast_id(param_type) == TK_TYPEALIASREF) ||
+    ((ast_id(param_type) == TK_TUPLETYPE) &&
+    (ast_id(arg_type) == TK_TYPEALIASREF)))
+  {
+    bool unfold_param = ast_id(param_type) == TK_TYPEALIASREF;
+    ast_t* unfolded = typealias_unfold(unfold_param ? param_type : arg_type);
+
+    if(unfolded == NULL)
+      return true;
+
+    bool fits = arg_fits_trial(call, typeparam, trial,
+      unfold_param ? unfolded : param_type, unfold_param ? arg_type : unfolded,
+      opt);
+    ast_free_unattached(unfolded);
+    return fits;
+  }
+
+  if((ast_id(param_type) == TK_TUPLETYPE) &&
+    (ast_id(arg_type) == TK_TUPLETYPE) &&
+    (ast_childcount(param_type) == ast_childcount(arg_type)))
+  {
+    ast_t* p_elem = ast_child(param_type);
+    ast_t* a_elem = ast_child(arg_type);
+
+    while(p_elem != NULL)
+    {
+      if(!arg_fits_trial(call, typeparam, trial, p_elem, a_elem, opt))
+        return false;
+
+      p_elem = ast_sibling(p_elem);
+      a_elem = ast_sibling(a_elem);
+    }
+
+    return true;
+  }
+
+  if(!trial_covers_type(param_type, call->all_typeparams, trial))
+    return true;
+
+  ast_t* r_type = reify(param_type, call->all_typeparams, trial, opt, true);
+  ast_t* wp = consume_type(r_type, TK_NONE, false, NULL, opt);
+  bool fits = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt);
+
+  if(wp != NULL)
+    ast_free_unattached(wp);
+
+  ast_free_unattached(r_type);
+  return fits;
+}
+
+// Whether `expr`, an argument or a part of one, fits `param_type` with the type
+// arguments in `trial`. Its type can be a literal type, even when only a part
+// of it is a literal. The same parts count as in arg_fits_trial, except that a
+// typed element of a tuple counts only if `param_type` is a tuple type too.
+static bool expr_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
+  ast_t* param_type, ast_t* expr, pass_opt_t* opt)
+{
+  ast_t* type = ast_type(expr);
+
+  if((type == NULL) || is_typecheck_error(type) ||
+    !type_mentions_one_typeparam(param_type, typeparam))
+    return true;
+
+  if((ast_id(type) != TK_LITERAL) && (ast_id(type) != TK_OPERATORLITERAL))
+    return arg_fits_trial(call, typeparam, trial, param_type, type, opt);
+
+  if(ast_id(param_type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(param_type);
+
+    if(unfolded == NULL)
+      return true;
+
+    bool fits = expr_fits_trial(call, typeparam, trial, unfolded, expr, opt);
+    ast_free_unattached(unfolded);
+    return fits;
+  }
+
+  // The type of a control block or a sequence holds its literal branches as
+  // children, and the type of its other branches as its own type.
+  if(ast_child(type) != NULL)
+  {
+    for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
+    {
+      if(!expr_fits_trial(call, typeparam, trial, param_type,
+        (ast_t*)ast_data(p), opt))
+        return false;
+    }
+
+    ast_t* other_type = ast_type(type);
+    return (other_type == NULL) || arg_fits_trial(call, typeparam, trial,
+      param_type, other_type, opt);
+  }
+
+  if((ast_id(param_type) == TK_TUPLETYPE) && (ast_id(expr) == TK_TUPLE) &&
+    (ast_childcount(param_type) == ast_childcount(expr)))
+  {
+    ast_t* p_elem = ast_child(param_type);
+    ast_t* elem = ast_child(expr);
+
+    while(p_elem != NULL)
+    {
+      if(!expr_fits_trial(call, typeparam, trial, p_elem, elem, opt))
+        return false;
+
+      p_elem = ast_sibling(p_elem);
+      elem = ast_sibling(elem);
+    }
+
+    return true;
+  }
+
+  if(!trial_covers_type(param_type, call->all_typeparams, trial))
+    return true;
+
+  ast_t* r_type = reify(param_type, call->all_typeparams, trial, opt, true);
+  bool fits = literal_fits_type(expr, r_type, opt);
+  ast_free_unattached(r_type);
+  return fits;
+}
+
+// Whether to keep the default type argument `defarg` of the type parameter
+// after the decided `typeargs`, for which the arguments give a type. Arguments
+// with a literal type, or whose type depends on the parameter's type, don't
+// count.
+static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
+  ast_t* defarg, ast_t* typeargs, pass_opt_t* opt)
+{
+  ast_t* typeparam = rec->typeparam;
+  ast_t* trial = build_trial_typeargs(call, defarg, typeargs);
+
+  // Arguments fit as their aliases and as their own types, which differ for
+  // an iso^ or trn^ argument.
+  bool alias_ok = true;
+  bool own_ok = true;
+  ast_t* param = ast_child(call->params);
+  ast_t* arg = ast_child(call->positional);
+
+  for(size_t i = 0; own_ok && (param != NULL) && (arg != NULL);
+    i++, param = ast_sibling(param), arg = ast_sibling(arg))
+  {
+    ast_t* param_type = ast_childidx(param, 1);
+    ast_t* arg_type = (ast_id(arg) != TK_NONE) ? ast_type(arg) : NULL;
+
+    if((arg_type == NULL) || is_typecheck_error(arg_type) ||
+      call->dep_cache[i] ||
+      !type_mentions_one_typeparam(param_type, typeparam))
+      continue;
+
+    // reject_default_for_literal checks these.
+    if((ast_id(arg_type) == TK_LITERAL) ||
+      (ast_id(arg_type) == TK_OPERATORLITERAL))
+      continue;
+
+    if(!arg_fits_trial(call, typeparam, trial, param_type, arg_type, opt))
+    {
+      own_ok = false;
+      continue;
+    }
+
+    // Only the argument's own type counts if the parameter type names a type
+    // parameter that is inferred later, with the method call, or not at all.
+    if(((call->other_typeparams != NULL) &&
+      type_mentions_typeparams(param_type, call->other_typeparams)) ||
+      !trial_covers_type(param_type, call->all_typeparams, trial))
+      continue;
+
+    ast_t* aliased = alias(arg_type, opt);
+
+    if((aliased != NULL) && (ast_id(aliased) != TK_ALIASED) &&
+      !arg_fits_trial(call, typeparam, trial, param_type, aliased, opt))
+      alias_ok = false;
+
+    if(aliased != NULL)
+      ast_free_unattached(aliased);
+  }
+
+  ast_free_unattached(trial);
+
+  if(!own_ok || alias_ok)
+    return own_ok;
+
+  // An iso^ or trn^ argument fits the default, but its alias doesn't. Use the
+  // inferred type if it is known to meet the constraint.
+  ast_t* inferred = (rec->state == REC_BOUND) ?
+    rec->bound.type : rec->pinned.type;
+  trial = build_trial_typeargs(call, inferred, typeargs);
+  bool inferred_ok = trial_covers_type(ast_childidx(typeparam, 1),
+    call->all_typeparams, trial) && typearg_meets_constraint(typeparam,
+    inferred, call->all_typeparams, trial, NULL, opt);
+  ast_free_unattached(trial);
+  return !inferred_ok;
+}
+
+// Whether the type argument for `rec` in the last resolution is its default.
+static bool uses_default(infer_record_t* rec)
+{
+  return rec->default_kept || (rec->state == REC_UNBOUND);
+}
+
+// Whether `type` names `typeparam`, or names one of the first `count` type
+// parameters that uses its default, and that default depends on `typeparam`. A
+// default that is used depends only on earlier type parameters, so only those
+// are followed.
+static bool type_depends_on(infer_call_t* call, ast_t* type, ast_t* typeparam,
+  size_t count)
+{
+  if(type_mentions_one_typeparam(type, typeparam))
+    return true;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    infer_record_t* rec = &call->records[i];
+
+    if(uses_default(rec) && type_mentions_one_typeparam(type, rec->typeparam) &&
+      type_depends_on(call, ast_childidx(rec->typeparam, 2), typeparam, i))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the default or the constraint of `rec` depends on another kept
+// default that violates its constraint.
+static bool depends_on_violating_default(infer_call_t* call,
+  infer_record_t* rec)
+{
+  size_t own_count = ast_childcount(call->typeparams);
+
+  for(size_t i = 0; i < own_count; i++)
+  {
+    infer_record_t* other = &call->records[i];
+
+    if((other != rec) && other->default_violates &&
+      (type_depends_on(call, ast_childidx(rec->typeparam, 1),
+        other->typeparam, own_count) ||
+      type_depends_on(call, ast_childidx(rec->typeparam, 2),
+        other->typeparam, own_count)))
+      return true;
+  }
+
+  return false;
+}
+
+// If a kept default violates its type parameter's constraint with the resolved
+// `typeargs`, rejects it and returns true. The type arguments then have to be
+// resolved again. A default that depends on another violating default, or whose
+// constraint does, can be valid without that one, so it is rejected only if
+// every violating default is like that.
+static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  size_t own_count = ast_childcount(call->typeparams);
+  ast_t* typearg = ast_child(typeargs);
+
+  for(size_t i = 0; i < own_count; i++, typearg = ast_sibling(typearg))
+  {
+    infer_record_t* rec = &call->records[i];
+    rec->default_violates = rec->default_kept &&
+      (!typearg_concrete_if_required(rec->typeparam, typearg) ||
+      !typearg_meets_constraint(rec->typeparam, typearg, call->typeparams,
+        typeargs, NULL, opt));
+  }
+
+  infer_record_t* rejected = NULL;
+
+  for(size_t i = 0; i < own_count; i++)
+  {
+    infer_record_t* rec = &call->records[i];
+
+    if(!rec->default_violates)
+      continue;
+
+    if(!depends_on_violating_default(call, rec))
+    {
+      rejected = rec;
+      break;
+    }
+
+    if(rejected == NULL)
+      rejected = rec;
+  }
+
+  if(rejected == NULL)
+    return false;
+
+  rejected->default_rejected = true;
+  return true;
+}
+
+// Whether an argument with a literal type doesn't fit the type argument for
+// `typeparam` in `trial`, which has a type argument, or a TK_NONE, for each of
+// all_typeparams.
+static bool literal_arg_misfits(infer_call_t* call, ast_t* typeparam,
+  ast_t* trial, pass_opt_t* opt)
+{
+  ast_t* param = ast_child(call->params);
+  ast_t* arg = ast_child(call->positional);
+
+  for(size_t i = 0; (param != NULL) && (arg != NULL);
+    i++, param = ast_sibling(param), arg = ast_sibling(arg))
+  {
+    ast_t* arg_type = (ast_id(arg) != TK_NONE) ? ast_type(arg) : NULL;
+
+    if((arg_type != NULL) && !call->dep_cache[i] &&
+      ((ast_id(arg_type) == TK_LITERAL) ||
+      (ast_id(arg_type) == TK_OPERATORLITERAL)) &&
+      !expr_fits_trial(call, typeparam, trial, ast_childidx(param, 1), arg,
+        opt))
+      return true;
+  }
+
+  return false;
+}
+
+// If an argument with a literal type doesn't fit a default with the resolved
+// `typeargs`, rejects the first kept default that this one is or depends on,
+// and returns true. The type arguments then have to be resolved again. Returns
+// false if there is no such kept default. The arguments give no type from a
+// literal, so whether one fits depends on every type argument.
+static bool reject_default_for_literal(infer_call_t* call, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  size_t own_count = ast_childcount(call->typeparams);
+  ast_t* trial = ast_dup(typeargs);
+  append_inferred(call, trial);
+  infer_record_t* rejected = NULL;
+
+  for(size_t i = 0; (rejected == NULL) && (i < own_count); i++)
+  {
+    infer_record_t* rec = &call->records[i];
+
+    if(!uses_default(rec) ||
+      !literal_arg_misfits(call, rec->typeparam, trial, opt))
+      continue;
+
+    for(size_t j = 0; (rejected == NULL) && (j <= i); j++)
+    {
+      infer_record_t* other = &call->records[j];
+
+      if(other->default_kept && ((other == rec) || type_depends_on(call,
+        ast_childidx(rec->typeparam, 2), other->typeparam, i)))
+        rejected = other;
+    }
+  }
+
+  ast_free_unattached(trial);
+
+  if(rejected == NULL)
+    return false;
+
+  rejected->default_rejected = true;
+  return true;
+}
+
+// Resolves the type arguments from the records: default-first, in declaration
+// order. Reports an error and returns NULL if one can't be determined.
+static ast_t* resolve_typeargs(pass_opt_t* opt, infer_call_t* call,
+  bool has_untyped, ast_t* error_at, const infer_names_t* names)
+{
+  ast_t* typeparams = call->typeparams;
+  ast_t* positional = call->positional;
+  size_t tp_count = ast_childcount(typeparams);
+  BUILD(typeargs, error_at, NODE(TK_TYPEARGS));
+
+  bool ok = true;
+
+  for(size_t i = 0; i < tp_count; i++)
+  {
+    infer_record_t* rec = &call->records[i];
+    rec->default_kept = false;
+    ast_t* resolved = NULL;
+    bool resolved_is_owned = false;
+
+    if(rec->state == REC_CONFLICT)
+    {
+      report_conflict(opt, error_at, names, rec);
+      ok = false;
+      break;
+    }
+
+    ast_t* tp_node = rec->typeparam;
+    ast_t* defarg = ast_childidx(tp_node, 2);
+
+    if(ast_id(defarg) != TK_NONE)
+    {
+      // Reify the default against the decided prefix.
+      ast_t* reified_default = reify_default(tp_node, typeparams,
+        typeargs, opt);
+
+      if(reified_default != NULL)
+      {
+        // Postcondition: the reified default must not mention any type
+        // parameter from position i onward.
+        const char* dangling_name = find_dangling_default_ref(
+          reified_default, typeparams, i);
+        if(dangling_name != NULL)
+        {
+          if(rec->state == REC_BOUND || rec->state == REC_PINNED)
+          {
+            ast_free_unattached(reified_default);
+            resolved = (rec->state == REC_BOUND) ?
+              rec->bound.type : rec->pinned.type;
+          }
+          else
+          {
+                rec->state = REC_UNBOUND;
+            rec->unbound.reason = REASON_DEFAULT_UNDECIDED;
+            rec->unbound.anchor = tp_node;
+            rec->unbound.detail = dangling_name;
+
+            ast_free_unattached(reified_default);
+            // Fall through to unbound reporting below.
+            goto report_unbound_label;
+          }
+        }
+        else
+        {
+          bool default_ok = true;
+
+          if((rec->state == REC_BOUND) || (rec->state == REC_PINNED))
+          {
+            default_ok = !rec->default_rejected && default_fits_args(call,
+              rec, reified_default, typeargs, opt);
+            rec->default_kept = default_ok;
+          }
+
+          if(default_ok)
+          {
+            resolved = reified_default;
+            resolved_is_owned = true;
+          }
+          else
+          {
+            ast_free_unattached(reified_default);
+            reified_default = NULL;
+
+            if(rec->state == REC_BOUND)
+              resolved = rec->bound.type;
+            else if(rec->state == REC_PINNED)
+              resolved = rec->pinned.type;
+          }
+
+        }
+      }
+      else if(rec->state == REC_BOUND || rec->state == REC_PINNED)
+      {
+        resolved = (rec->state == REC_BOUND) ?
+          rec->bound.type : rec->pinned.type;
+      }
+    }
+    else
+    {
+      if(rec->state == REC_BOUND)
+        resolved = rec->bound.type;
+      else if(rec->state == REC_PINNED)
+        resolved = rec->pinned.type;
+    }
+
+report_unbound_label:
+    if(resolved == NULL && rec->state == REC_UNBOUND)
+    {
+      // The compiler has already reported an error for an argument with no
+      // type, unless the argument jumps away with no value. Report the first
+      // argument that jumps away with no value, with the message a call to a
+      // method with no type parameters gives. Add no inference message.
+      if(has_untyped)
+      {
+        ast_t* untyped = ast_child(positional);
+
+        while(untyped != NULL)
+        {
+          if(jumps_away_no_value(opt, untyped, "an argument"))
+            break;
+
+          untyped = ast_sibling(untyped);
+        }
+
+        ast_free_unattached(typeargs);
+        return NULL;
+      }
+
+      ast_error(opt->check.errors, error_at,
+        "could not infer the type arguments of '%s%s%s' from this call's "
+        "arguments",
+        (names->package != NULL) ? names->package : "",
+        (names->package != NULL) ? "." : "",
+        names->owner);
+
+      report_unbound(opt, error_at, names, rec);
+      report_typeargs_hint(opt, error_at, "write the type arguments explicitly",
+        names);
+
+      ok = false;
+      break;
+    }
+
+    if(resolved == NULL)
+    {
+      // Should not get here — means conflict was already reported.
+      ok = false;
+      break;
+    }
+
+    ast_t* ta = NULL;
+
+    if(!resolved_is_owned && (rec->state == REC_BOUND) &&
+      (rec->bound.arg != NULL))
+      ta = widen_direct_cap(resolved, tp_node, typeparams, typeargs,
+        rec->bound.arg, opt);
+
+    if(ta == NULL)
+      ta = ast_dup(resolved);
+
+    if(resolved_is_owned)
+      ast_free_unattached(resolved);
+
+    if(rec->state == REC_BOUND && rec->bound.arg != NULL)
+    {
+      ast_setpos(ta, ast_source(rec->bound.arg),
+        ast_line(rec->bound.arg), ast_pos(rec->bound.arg));
+    }
+    else if(rec->state == REC_PINNED && rec->pinned.arg != NULL)
+    {
+      ast_setpos(ta, ast_source(rec->pinned.arg),
+        ast_line(rec->pinned.arg), ast_pos(rec->pinned.arg));
+    }
+
+    ast_append(typeargs, ta);
+  }
+
+  if(!ok)
+  {
+    ast_free_unattached(typeargs);
+    return NULL;
+  }
+
+  return typeargs;
+}
+
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
   ast_t* error_at, const infer_names_t* names)
@@ -1308,7 +1950,18 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   size_t tp_count = ast_childcount(typeparams);
   pony_assert(tp_count > 0);
 
-  size_t alloc_size = tp_count * sizeof(infer_record_t);
+  // `typeparams`, then `other_typeparams`.
+  ast_t* all_typeparams = ast_dup(typeparams);
+
+  if(other_typeparams != NULL)
+  {
+    for(ast_t* other = ast_child(other_typeparams); other != NULL;
+      other = ast_sibling(other))
+      ast_append(all_typeparams, ast_dup(other));
+  }
+
+  size_t count = ast_childcount(all_typeparams);
+  size_t alloc_size = count * sizeof(infer_record_t);
   infer_record_t* records =
     (infer_record_t*)ponyint_pool_alloc_size(alloc_size);
   memset(records, 0, alloc_size);
@@ -1322,6 +1975,16 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     records[i].unbound.anchor = tp;
     records[i].unbound.detail = NULL;
     tp = ast_sibling(tp);
+  }
+
+  if(other_typeparams != NULL)
+  {
+    tp = ast_child(other_typeparams);
+    for(size_t i = tp_count; i < count; i++)
+    {
+      records[i].typeparam = tp;
+      tp = ast_sibling(tp);
+    }
   }
 
   ast_t* param = ast_child(params);
@@ -1444,6 +2107,10 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
     collect_evidence(records, typeparams, other_typeparams, p_type, arg, opt);
 
+    if(other_typeparams != NULL)
+      collect_evidence(&records[tp_count], other_typeparams, typeparams, p_type,
+        arg, opt);
+
     // When this argument's parameter type has a type parameter at a bindable
     // position, but the argument's type gave no evidence for it, the argument
     // is the reason the type parameter is undetermined, not a missing one.
@@ -1479,302 +2146,36 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     }
   }
 
-  // Resolution: default-first, in declaration order.
-  BUILD(typeargs, error_at, NODE(TK_TYPEARGS));
+  infer_call_t call;
+  memset(&call, 0, sizeof(infer_call_t));
+  call.typeparams = typeparams;
+  call.other_typeparams = other_typeparams;
+  call.all_typeparams = all_typeparams;
+  call.records = records;
+  call.count = count;
+  call.other_written = names->method_typeargs;
+  call.params = params;
+  call.positional = positional;
+  call.dep_cache = dep_cache;
+  ast_t* typeargs;
 
-  bool ok = true;
-
-  for(size_t i = 0; i < tp_count; i++)
+  // Each repeat rejects one more default, so this ends.
+  while(true)
   {
-    infer_record_t* rec = &records[i];
-    ast_t* resolved = NULL;
-    bool resolved_is_owned = false;
+    typeargs = resolve_typeargs(opt, &call, has_untyped, error_at, names);
 
-    if(rec->state == REC_CONFLICT)
-    {
-      report_conflict(opt, error_at, names, rec);
-      ok = false;
+    if((typeargs == NULL) ||
+      (!reject_invalid_default(&call, typeargs, opt) &&
+      !reject_default_for_literal(&call, typeargs, opt)))
       break;
-    }
 
-    ast_t* tp_node = rec->typeparam;
-    ast_t* defarg = ast_childidx(tp_node, 2);
-
-    if(ast_id(defarg) != TK_NONE)
-    {
-      // Reify the default against the decided prefix.
-      ast_t* reified_default = reify_default(tp_node, typeparams,
-        typeargs, opt);
-
-      if(reified_default != NULL)
-      {
-        // Postcondition: the reified default must not mention any type
-        // parameter from position i onward.
-        const char* dangling_name = find_dangling_default_ref(
-          reified_default, typeparams, i);
-        if(dangling_name != NULL)
-        {
-          if(rec->state == REC_BOUND || rec->state == REC_PINNED)
-          {
-            ast_free_unattached(reified_default);
-            resolved = (rec->state == REC_BOUND) ?
-              rec->bound.type : rec->pinned.type;
-          }
-          else
-          {
-                rec->state = REC_UNBOUND;
-            rec->unbound.reason = REASON_DEFAULT_UNDECIDED;
-            rec->unbound.anchor = tp_node;
-            rec->unbound.detail = dangling_name;
-
-            ast_free_unattached(reified_default);
-            // Fall through to unbound reporting below.
-            goto report_unbound_label;
-          }
-        }
-        else
-        {
-          // The default names no undecided type parameter. Check if all
-          // arguments fit it: as their aliases, and as their own types, which
-          // differ for an iso^ or trn^ argument.
-          bool alias_ok = true;
-          bool own_ok = true;
-          bool has_inferred = (rec->state == REC_BOUND) ||
-            (rec->state == REC_PINNED);
-
-          // A constraint that names a later type parameter can't be judged yet.
-          bool constraint_decided = find_dangling_default_ref(
-            ast_childidx(tp_node, 1), typeparams, i + 1) == NULL;
-
-          // A call that uses a default outside the type parameter's constraint
-          // is always an error, so use the type that the arguments give.
-          if(has_inferred && constraint_decided &&
-            (!typearg_concrete_if_required(tp_node, reified_default) ||
-            !candidate_meets_constraint(tp_node, reified_default, typeparams,
-              typeargs, opt)))
-          {
-            alias_ok = false;
-            own_ok = false;
-          }
-          else if(has_inferred)
-          {
-            // Check argument assignability under the default.
-            ast_t* p2 = ast_child(params);
-            ast_t* a2 = ast_child(positional);
-            size_t a2_idx = 0;
-
-            while(p2 != NULL && a2 != NULL)
-            {
-              if(ast_id(a2) != TK_NONE)
-              {
-                ast_t* a2_type = ast_type(a2);
-
-                if(!is_typecheck_error(a2_type) &&
-                  ast_id(a2_type) != TK_LITERAL &&
-                  ast_id(a2_type) != TK_OPERATORLITERAL &&
-                  (dep_cache == NULL || !dep_cache[a2_idx]))
-                {
-                  ast_t* pt2 = ast_childidx(p2, 1);
-
-                  if(type_mentions_typeparams(pt2, typeparams))
-                  {
-                    // Skip if this param also mentions undecided later params.
-                    bool skip = false;
-                    for(size_t j = i + 1; j < tp_count; j++)
-                    {
-                      if(records[j].state == REC_UNBOUND &&
-                        type_mentions_one_typeparam(pt2,
-                          records[j].typeparam))
-                      {
-                        skip = true;
-                        break;
-                      }
-                    }
-
-                    if(!skip && (other_typeparams == NULL ||
-                      !type_mentions_typeparams(pt2, other_typeparams)))
-                    {
-                      // Reify the parameter type with the trial binding.
-                      ast_t* trial_args = ast_dup(typeargs);
-                      ast_append(trial_args, ast_dup(reified_default));
-                      ast_t* trial_type = reify(pt2, typeparams,
-                        trial_args, opt, true);
-
-                      ast_t* wp = consume_type(trial_type, TK_NONE,
-                        false, NULL, opt);
-
-                      if(wp != NULL)
-                      {
-                        ast_t* aliased_arg = alias(a2_type, opt);
-                        if(aliased_arg == NULL ||
-                          ast_id(aliased_arg) == TK_ALIASED)
-                        {
-                          if(aliased_arg != NULL)
-                            ast_free_unattached(aliased_arg);
-                          aliased_arg = a2_type;
-                        }
-
-                        if(!is_subtype(aliased_arg, wp, NULL, opt))
-                          alias_ok = false;
-
-                        if(aliased_arg != a2_type)
-                          ast_free_unattached(aliased_arg);
-
-                        if(!is_subtype(a2_type, wp, NULL, opt))
-                          own_ok = false;
-
-                        ast_free_unattached(wp);
-                      }
-                      else
-                      {
-                        alias_ok = false;
-                        own_ok = false;
-                      }
-
-                      ast_free_unattached(trial_type);
-                      ast_free_unattached(trial_args);
-                    }
-                  }
-                }
-              }
-
-              p2 = ast_sibling(p2);
-              a2 = ast_sibling(a2);
-              a2_idx++;
-            }
-          }
-
-          // An argument's own type decides only when the inferred type
-          // misses the constraint, so the call couldn't use it as it is: an
-          // iso^ argument then keeps a box default. Otherwise an iso^
-          // argument keeps inferring iso, as it always did.
-          bool default_ok = alias_ok;
-
-          if(!default_ok && own_ok)
-          {
-            ast_t* inferred = (rec->state == REC_BOUND) ?
-              rec->bound.type : rec->pinned.type;
-
-            default_ok = !candidate_meets_constraint(tp_node, inferred,
-              typeparams, typeargs, opt);
-          }
-
-          if(default_ok)
-          {
-            resolved = reified_default;
-            resolved_is_owned = true;
-          }
-          else
-          {
-            ast_free_unattached(reified_default);
-            reified_default = NULL;
-
-            if(rec->state == REC_BOUND)
-              resolved = rec->bound.type;
-            else if(rec->state == REC_PINNED)
-              resolved = rec->pinned.type;
-          }
-
-        }
-      }
-      else if(rec->state == REC_BOUND || rec->state == REC_PINNED)
-      {
-        resolved = (rec->state == REC_BOUND) ?
-          rec->bound.type : rec->pinned.type;
-      }
-    }
-    else
-    {
-      if(rec->state == REC_BOUND)
-        resolved = rec->bound.type;
-      else if(rec->state == REC_PINNED)
-        resolved = rec->pinned.type;
-    }
-
-report_unbound_label:
-    if(resolved == NULL && rec->state == REC_UNBOUND)
-    {
-      // The compiler has already reported an error for an argument with no
-      // type, unless the argument jumps away with no value. Report the first
-      // argument that jumps away with no value, with the message a call to a
-      // method with no type parameters gives. Add no inference message.
-      if(has_untyped)
-      {
-        ast_t* untyped = ast_child(positional);
-
-        while(untyped != NULL)
-        {
-          if(jumps_away_no_value(opt, untyped, "an argument"))
-            break;
-
-          untyped = ast_sibling(untyped);
-        }
-
-        ast_free_unattached(typeargs);
-        free_records(records, tp_count, alloc_size);
-        if(dep_cache != NULL)
-          ponyint_pool_free_size(arg_count * sizeof(bool), dep_cache);
-        return NULL;
-      }
-
-      ast_error(opt->check.errors, error_at,
-        "could not infer the type arguments of '%s%s%s' from this call's "
-        "arguments",
-        (names->package != NULL) ? names->package : "",
-        (names->package != NULL) ? "." : "",
-        names->owner);
-
-      report_unbound(opt, error_at, names, rec);
-      report_typeargs_hint(opt, error_at, "write the type arguments explicitly",
-        names);
-
-      ok = false;
-      break;
-    }
-
-    if(resolved == NULL)
-    {
-      // Should not get here — means conflict was already reported.
-      ok = false;
-      break;
-    }
-
-    ast_t* ta = NULL;
-
-    if(!resolved_is_owned && (rec->state == REC_BOUND) &&
-      (rec->bound.arg != NULL))
-      ta = widen_direct_cap(resolved, tp_node, typeparams, typeargs,
-        rec->bound.arg, opt);
-
-    if(ta == NULL)
-      ta = ast_dup(resolved);
-
-    if(resolved_is_owned)
-      ast_free_unattached(resolved);
-
-    if(rec->state == REC_BOUND && rec->bound.arg != NULL)
-    {
-      ast_setpos(ta, ast_source(rec->bound.arg),
-        ast_line(rec->bound.arg), ast_pos(rec->bound.arg));
-    }
-    else if(rec->state == REC_PINNED && rec->pinned.arg != NULL)
-    {
-      ast_setpos(ta, ast_source(rec->pinned.arg),
-        ast_line(rec->pinned.arg), ast_pos(rec->pinned.arg));
-    }
-
-    ast_append(typeargs, ta);
+    ast_free_unattached(typeargs);
   }
 
-  free_records(records, tp_count, alloc_size);
+  free_records(records, count, alloc_size);
+  ast_free_unattached(all_typeparams);
   if(dep_cache != NULL)
     ponyint_pool_free_size(arg_count * sizeof(bool), dep_cache);
-
-  if(!ok)
-  {
-    ast_free_unattached(typeargs);
-    return NULL;
-  }
 
   return typeargs;
 }

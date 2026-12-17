@@ -191,8 +191,7 @@ TEST_F(TypeArgInferenceTest, DefaultKept_WhenItMeetsItsConstraint)
 
 TEST_F(TypeArgInferenceTest, DefaultKept_WhenConstraintNamesLaterTypeParam)
 {
-  // A's constraint names B, which isn't decided yet, so A's default can't be
-  // checked against it here. The default is kept.
+  // A's constraint names B. A's default meets it with B's default, U8.
   const char* inferred =
     "interface val Has[T]\n"
     "  fun has(): T\n"
@@ -393,6 +392,1457 @@ TEST_F(TypeArgInferenceTest, DefaultDropped_CallInTheGenericItself)
     "  new create(env: Env) => None\n";
 
   TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_OtherArgForLaterTypeParam)
+{
+  // b's type says nothing about A.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any val = U8](a: A, b: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Item, U8(1))\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any val = U8](a: A, b: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Wide, U8](Item, U8(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_IsoArgForEarlierTypeParam)
+{
+  // b's type says nothing about A.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[B: Any #any, A: Any val = Wide](b: B, a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(recover iso String end, Item)\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[B: Any #any, A: Any val = Wide](b: B, a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[String iso, Wide](recover iso String end, Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_TupleWithLaterTypeParam)
+{
+  // Only the tuple's first element counts for A. The second, an iso^ value,
+  // would drop the default.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any #any](x: (A, B)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo((Item, recover iso String end))\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any #any](x: (A, B)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Wide, String iso]((Item, recover iso String end))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_TupleWithUnboundTypeParam)
+{
+  // The arguments give no type for B, and the tuple's first element doesn't fit
+  // A's default.
+  const char* inferred =
+    "primitive Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = U8, B: Any val = U8](x: (A, (B | None))) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo((Item, None))\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = U8, B: Any val = U8](x: (A, (B | None))) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Item, U8]((Item, None))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_TupleAliasArgument)
+{
+  // The argument's type is an alias for a tuple.
+  const char* inferred =
+    "primitive Item\n"
+    "type ItemNone is (Item, None)\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = U8, B: Any val = U8](x: (A, (B | None))) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: ItemNone = (Item, None)\n"
+    "    Bar.foo(t)\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "type ItemNone is (Item, None)\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = U8, B: Any val = U8](x: (A, (B | None))) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: ItemNone = (Item, None)\n"
+    "    Bar.foo[Item, U8](t)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_IsoWithUnboundTypeParam)
+{
+  // The arguments give no type for B, so only the iso^ element's own type
+  // counts, and it fits A's default.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any #any = Any val, B: Any val = U8](x: (A, (B | None))) "
+      "=> None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo((recover iso String end, None))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any #any = Any val, B: Any val = U8](x: (A, (B | None))) "
+      "=> None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Any val, U8]((recover iso String end, None))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_GenericParamWithLaterTypeParam)
+{
+  // x fits Two[Wide, U8], with the type that x gives for B.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Two[X, Y]\n"
+    "  fun x(): X\n"
+    "  fun y(): Y\n"
+    "primitive IsTwo is Two[Item, U8]\n"
+    "  fun x(): Item => Item\n"
+    "  fun y(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any val](x: Two[A, B]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(IsTwo)\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Two[X, Y]\n"
+    "  fun x(): X\n"
+    "  fun y(): Y\n"
+    "primitive IsTwo is Two[Item, U8]\n"
+    "  fun x(): Item => Item\n"
+    "  fun y(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any val](x: Two[A, B]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Wide, U8](IsTwo)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_GenericParamWithLaterTypeParam)
+{
+  // Cell[Item, U8] isn't a Cell[Wide, U8].
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "class Cell[X, Y]\n"
+    "  new create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any val](x: Cell[A, B]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Cell[Item, U8])\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "class Cell[X, Y]\n"
+    "  new create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Any val](x: Cell[A, B]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Item, U8](Cell[Item, U8])\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralFitsOnlyInferredType)
+{
+  // The literal can't take its type from Any val.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), 2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8](U8(1), 2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ViolatesConstraintOnLaterTypeParam)
+{
+  // A's constraint names B. With the type that b gives for B, A's default
+  // violates it.
+  const char* inferred =
+    "primitive Item\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "primitive HasItem is Has[Item]\n"
+    "  fun got(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] = Has[(Item | None)], B: Any val](a: A, b: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(HasItem, Item)\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "primitive HasItem is Has[Item]\n"
+    "  fun got(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] = Has[(Item | None)], B: Any val](a: A, b: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[HasItem, Item](HasItem, Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ViolatesConstraintOnLaterDefault)
+{
+  // A's default meets its constraint with the type that b gives for B, but not
+  // with B's own default, which B keeps.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Eats[T]\n"
+    "  fun eat(t: T)\n"
+    "primitive EatsWide is Eats[Wide]\n"
+    "  fun eat(t: Wide) => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Eats[B] = Eats[Item], B: Any val = Wide](a: A, b: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(EatsWide, Item)\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Eats[T]\n"
+    "  fun eat(t: T)\n"
+    "primitive EatsWide is Eats[Wide]\n"
+    "  fun eat(t: Wide) => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Eats[B] = Eats[Item], B: Any val = Wide](a: A, b: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[EatsWide, Wide](EatsWide, Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ViolatesConstraintOnUnboundParam)
+{
+  // The arguments give no type for B, which keeps its default. A's default
+  // violates its constraint with that.
+  const char* inferred =
+    "primitive Item\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "primitive HasItem is Has[Item]\n"
+    "  fun got(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] = Has[(Item | None)], B: Any val = Item](a: A) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(HasItem)\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "primitive HasItem is Has[Item]\n"
+    "  fun got(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] = Has[(Item | None)], B: Any val = Item](a: A) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[HasItem, Item](HasItem)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_IsoMeetsConstraintOnLaterTypeParam)
+{
+  // HC iso meets A's constraint with the type that b gives for B, so the iso^
+  // argument infers iso.
+  const char* inferred =
+    "primitive Item\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "class HC is Has[Item]\n"
+    "  fun got(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] #any = Has[Item] val, B: Any val](a: A, b: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(recover iso HC end, Item)\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "class HC is Has[Item]\n"
+    "  fun got(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[A: Has[B] #any = Has[Item] val, B: Any val](a: A, b: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[HC iso, Item](recover iso HC end, Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ConstructorTypeParamInTuple)
+{
+  // The constructor's own type parameter M has no type yet. The tuple's first
+  // element doesn't fit A's default.
+  const char* inferred =
+    "class C[A: Any #any = U8]\n"
+    "  new create[M: Any #any](x: (A, M)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C((env, env))\n";
+
+  const char* explicit_form =
+    "class C[A: Any #any = U8]\n"
+    "  new create[M: Any #any](x: (A, M)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[Env]((env, env))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ConstructorTypeParamInGeneric)
+{
+  // Cell[Item, U8] gives M, and isn't a Cell[U8, U8].
+  const char* inferred =
+    "primitive Item\n"
+    "class Cell[X, Y]\n"
+    "  new create() => None\n"
+    "class C[A: Any #any = U8]\n"
+    "  new create[M: Any #any](x: Cell[A, M]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C(Cell[Item, U8])\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "class Cell[X, Y]\n"
+    "  new create() => None\n"
+    "class C[A: Any #any = U8]\n"
+    "  new create[M: Any #any](x: Cell[A, M]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[Item](Cell[Item, U8])\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_IsoWithConstructorTypeParam)
+{
+  // x names the constructor's own type parameter M, so only the iso^ element's
+  // own type counts, and it fits A's default.
+  const char* inferred =
+    "class C[A: Any #any = Any val]\n"
+    "  new create[M: Any #any](x: (M, A)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C((env, recover iso String end))\n";
+
+  const char* explicit_form =
+    "class C[A: Any #any = Any val]\n"
+    "  new create[M: Any #any](x: (M, A)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[Any val]((env, recover iso String end))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorTypeParamFromOtherArg)
+{
+  // x gives M an exact type, but M keeps its own default, so that type can't
+  // rule out A's default for y.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Two[X, Y]\n"
+    "  fun x(): X\n"
+    "  fun y(): Y\n"
+    "primitive IsTwo is Two[Item, U8]\n"
+    "  fun x(): Item => Item\n"
+    "  fun y(): U8 => 0\n"
+    "class C[A: Any #any = Wide]\n"
+    "  new create[M: Any #any = Any val](x: Two[A, M], y: (A | M)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C(IsTwo, None)\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Two[X, Y]\n"
+    "  fun x(): X\n"
+    "  fun y(): Y\n"
+    "primitive IsTwo is Two[Item, U8]\n"
+    "  fun x(): Item => Item\n"
+    "  fun y(): U8 => 0\n"
+    "class C[A: Any #any = Wide]\n"
+    "  new create[M: Any #any = Any val](x: Two[A, M], y: (A | M)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[Wide](IsTwo, None)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorTypeParamFromOtherElement)
+{
+  // The tuple's first element gives M an exact type, but M keeps its own
+  // default, so that type can't rule out A's default for the second.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Two[X, Y]\n"
+    "  fun x(): X\n"
+    "  fun y(): Y\n"
+    "primitive IsTwo is Two[Item, U8]\n"
+    "  fun x(): Item => Item\n"
+    "  fun y(): U8 => 0\n"
+    "class C[A: Any #any = Wide]\n"
+    "  new create[M: Any #any = Any val](x: (Two[A, M], (A | M))) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C((IsTwo, None))\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Two[X, Y]\n"
+    "  fun x(): X\n"
+    "  fun y(): Y\n"
+    "primitive IsTwo is Two[Item, U8]\n"
+    "  fun x(): Item => Item\n"
+    "  fun y(): U8 => 0\n"
+    "class C[A: Any #any = Wide]\n"
+    "  new create[M: Any #any = Any val](x: (Two[A, M], (A | M))) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[Wide]((IsTwo, None))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_LaterConstraintNeedsInferredType)
+{
+  // a fits A's default, so A is Wide, although EatsItem needs A to be Item.
+  const char* src =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "interface val Eats[T]\n"
+    "  fun eat(t: T)\n"
+    "primitive EatsItem is Eats[Item]\n"
+    "  fun eat(t: Item) => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Wide, B: Eats[A]](a: A, b: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Item, EatsItem)\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_LiteralFitsIt)
+{
+  // The literal can take its type only from the default's U8.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | String)](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(\"x\", 2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | String)](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[(U8 | String)](\"x\", 2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_TupleLiteralFitsIt)
+{
+  // The tuple of literals takes its type from (U8, U8).
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | U16 | (U8, U8))](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), (3, 4))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | U16 | (U8, U8))](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[(U8 | U16 | (U8, U8))](U8(1), (3, 4))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ControlBlockLiteral)
+{
+  // Neither branch can take its type from Any val.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), if true then 2 else 3 end)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8](U8(1), if true then 2 else 3 end)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ParameterTypeAliasArgument)
+{
+  // a gives a type for A. x doesn't, because its type is an alias, but it rules
+  // out A's default.
+  const char* inferred =
+    "primitive Item\n"
+    "type P2[X, Y] is (X, (Y | None))\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | Item), B: Any val = U8](a: A, x: "
+      "P2[Cell[A], B])\n"
+    "  =>\n"
+    "    None\n"
+    "class val Cell[T]\n"
+    "  new val create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Item, (Cell[Item], None))\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "type P2[X, Y] is (X, (Y | None))\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | Item), B: Any val = U8](a: A, x: "
+      "P2[Cell[A], B])\n"
+    "  =>\n"
+    "    None\n"
+    "class val Cell[T]\n"
+    "  new val create() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Item, U8](Item, (Cell[Item], None))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstructorTypeParamWithDefault)
+{
+  // x gives M an exact type, U8, with which it doesn't fit A's default. M keeps
+  // its own default, with which it does.
+  const char* inferred =
+    "primitive Item\n"
+    "interface val Get[X, Y]\n"
+    "  fun get(): (X | Y)\n"
+    "primitive IsGet is Get[Item, U8]\n"
+    "  fun get(): (Item | U8) => Item\n"
+    "class C[A: Any val = None]\n"
+    "  new create[M: Any val = Any val](x: Get[A, M]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C(IsGet)\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "interface val Get[X, Y]\n"
+    "  fun get(): (X | Y)\n"
+    "primitive IsGet is Get[Item, U8]\n"
+    "  fun get(): (Item | U8) => Item\n"
+    "class C[A: Any val = None]\n"
+    "  new create[M: Any val = Any val](x: Get[A, M]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[None](IsGet)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_WrittenConstructorTypeArg)
+{
+  // x gives M an exact type, U8, with which it doesn't fit A's default. It does
+  // with the type argument that the call writes for M.
+  const char* inferred =
+    "primitive Item\n"
+    "interface val Get[X, Y]\n"
+    "  fun get(): (X | Y)\n"
+    "primitive IsGet is Get[Item, U8]\n"
+    "  fun get(): (Item | U8) => Item\n"
+    "class C[A: Any val = None]\n"
+    "  new create[M: Any val](x: Get[A, M]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.create[Any val](IsGet)\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "interface val Get[X, Y]\n"
+    "  fun get(): (X | Y)\n"
+    "primitive IsGet is Get[Item, U8]\n"
+    "  fun get(): (Item | U8) => Item\n"
+    "class C[A: Any val = None]\n"
+    "  new create[M: Any val](x: Get[A, M]) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C[None].create[Any val](IsGet)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_OtherDefaultViolatesConstraint)
+{
+  // B's default violates B's constraint. A's default violates A's constraint
+  // only with B's default, so it is kept once B's is dropped.
+  const char* inferred =
+    "primitive Item\n"
+    "interface val Eats[T]\n"
+    "  fun eat(t: T)\n"
+    "primitive EatsItem is Eats[Item]\n"
+    "  fun eat(t: Item) => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Eats[B] = Eats[Item], B: (Item | None) = Any val](a: A, "
+      "b: B) =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(EatsItem, Item)\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "interface val Eats[T]\n"
+    "  fun eat(t: T)\n"
+    "primitive EatsItem is Eats[Item]\n"
+    "  fun eat(t: Item) => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Eats[B] = Eats[Item], B: (Item | None) = Any val](a: A, "
+      "b: B) =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Eats[Item], Item](EatsItem, Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ThenLaterDefaultNamesCallersParam)
+{
+  // Without its default, A is the caller's own B. B's default then names the
+  // type parameter being inferred, so B's type comes from its argument.
+  const char* inferred =
+    "primitive Item\n"
+    "interface val Eats[T]\n"
+    "  fun eat(t: T)\n"
+    "primitive EatsItem is Eats[Item]\n"
+    "  fun eat(t: Item) => None\n"
+    "class Trio[A: Any val = Any box, B: Eats[C] = (A | None),\n"
+    "  C: (Item | None) = Any val]\n"
+    "  new create(a: A, b: B, c: C) => None\n"
+    "  fun again(b: B) =>\n"
+    "    Trio(b, EatsItem, Item)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "primitive Item\n"
+    "interface val Eats[T]\n"
+    "  fun eat(t: T)\n"
+    "primitive EatsItem is Eats[Item]\n"
+    "  fun eat(t: Item) => None\n"
+    "class Trio[A: Any val = Any box, B: Eats[C] = (A | None),\n"
+    "  C: (Item | None) = Any val]\n"
+    "  new create(a: A, b: B, c: C) => None\n"
+    "  fun again(b: B) =>\n"
+    "    Trio[B, EatsItem, Item](b, EatsItem, Item)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ThenInferredTypeViolatesConstraint)
+{
+  // Without its default, A is the caller's own B, and B's default names the
+  // type parameter being inferred. B's inferred type violates its constraint.
+  const char* src =
+    "class Pair[A: Any val = Any box, B: Any val = (A | None)]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again(b: B) =>\n"
+    "    let s: String ref = String\n"
+    "    Pair(b, s)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERROR(src);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralInUnionParameter)
+{
+  // 2 can't take its type from (Any val | None).
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (A | None)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), 2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (A | None)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8](U8(1), 2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_NegatedLiteral)
+{
+  // -2 can't take its type from Any val.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(I8(1), -2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[I8](I8(1), -2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralInTupleParameter)
+{
+  // 2 can't take its type from Any val.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (A, String)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), (2, \"x\"))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (A, String)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8](U8(1), (2, \"x\"))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_NumberDoesNotFitTupleDefault)
+{
+  // 2 can't take its type from the tuple, and can be a U8 or a U16.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | U16 | (U8, U8))](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), 2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U8 | U16 | (U8, U8))](a: A, b: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8](U8(1), 2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_NamesDefaultThatViolatesConstraint)
+{
+  // B's default names A, and violates B's constraint only with A's default,
+  // which violates A's constraint. B's is kept once A's is dropped.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "  fun got(): U8 => 0\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "interface val Src[T]\n"
+    "  fun src(): T\n"
+    "interface val SrcItem\n"
+    "  fun src(): Item\n"
+    "primitive Impl\n"
+    "  fun src(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[C: Any val = U8, A: Has[C] = Wide, B: SrcItem = Src[A]](a: A,\n"
+    "    b: B, c: C)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Item, Impl, U8(1))\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "  fun got(): U8 => 0\n"
+    "interface val Has[T]\n"
+    "  fun got(): T\n"
+    "interface val Src[T]\n"
+    "  fun src(): T\n"
+    "interface val SrcItem\n"
+    "  fun src(): Item\n"
+    "primitive Impl\n"
+    "  fun src(): Item => Item\n"
+    "primitive Bar\n"
+    "  fun foo[C: Any val = U8, A: Has[C] = Wide, B: SrcItem = Src[A]](a: A,\n"
+    "    b: B, c: C)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8, Item, Src[Item]](Item, Impl, U8(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_TypedElementBesideLiteral)
+{
+  // Array[U8] isn't an Array[Any val].
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (Array[A], U8)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), (Array[U8], 2))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (Array[A], U8)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8](U8(1), (Array[U8], 2))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_TypedBranchBesideLiteral)
+{
+  // Array[U8] isn't an Array[Any val].
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (Array[A] | U8)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), if true then Array[U8] else 2 end)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val](a: A, b: (Array[A] | U8)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8](U8(1), if true then Array[U8] else 2 end)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralBesideUnboundTypeParam)
+{
+  // 2 can't take its type from Any val. The arguments give no type for B, so 3
+  // doesn't count.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = U8](a: A, b: (A, B)) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), (2, 3))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = U8](a: A, b: (A, B)) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8, U8](U8(1), (2, 3))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_TypedElementFitsLaterDefault)
+{
+  // c fits both defaults. It doesn't fit A's default with the type that b gives
+  // for B, but B keeps its default.
+  const char* inferred =
+    "class val Both[X: Any val, Y: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = Any val](a: A, b: B,\n"
+    "    c: (Both[A, B], U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), U8(2), (Both[Any val, Any val], 2))\n";
+
+  const char* explicit_form =
+    "class val Both[X: Any val, Y: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = Any val](a: A, b: B,\n"
+    "    c: (Both[A, B], U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Any val, Any val](U8(1), U8(2), "
+      "(Both[Any val, Any val], 2))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_TypedElementFitsNoLaterType)
+{
+  // c fits A's default neither with B's default nor with the type that b gives
+  // for B.
+  const char* inferred =
+    "class val Both[X: Any val, Y: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = Any val](a: A, b: B,\n"
+    "    c: (Both[A, B], U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), U8(2), (Both[U8, U8], 2))\n";
+
+  const char* explicit_form =
+    "class val Both[X: Any val, Y: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = Any val](a: A, b: B,\n"
+    "    c: (Both[A, B], U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8, U8](U8(1), U8(2), (Both[U8, U8], 2))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralBesideLaterDefault)
+{
+  // The arguments give no type for B, so it is U8 or None, and 2 can be a U8 or
+  // a U16.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U16 | None), B: Any val = (U8 | None)](a: A,\n"
+    "    b: (A | B))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(None, 2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U16 | None), B: Any val = (U8 | None)](a: A,\n"
+    "    b: (A | B))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[None, (U8 | None)](None, 2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralBesideLaterInferredType)
+{
+  // B is U8, because b doesn't fit its default. 2 can then be a U16 or a U8
+  // with A's default.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U16 | None), B: Any val = None](a: A, b: B,\n"
+    "    c: (A | B))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(None, U8(1), 2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = (U16 | None), B: Any val = None](a: A, b: B,\n"
+    "    c: (A | B))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[None, U8](None, U8(1), 2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralBesideRejectedDefault)
+{
+  // B's default violates its constraint, so B is Item. Cell[Wide] then fits c
+  // only if A is Wide.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "interface val Got\n"
+    "  fun got(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "  fun got(): U8 => 0\n"
+    "class val Cell[X: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Got = Wide](a: A, b: B,\n"
+    "    c: ((Cell[A] | Cell[B]), U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let w: Wide = Item\n"
+    "    Bar.foo(w, Item, (Cell[Wide], 2))\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "interface val Got\n"
+    "  fun got(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "  fun got(): U8 => 0\n"
+    "class val Cell[X: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Got = Wide](a: A, b: B,\n"
+    "    c: ((Cell[A] | Cell[B]), U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let w: Wide = Item\n"
+    "    Bar.foo[Wide, Item](w, Item, (Cell[Wide], 2))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_LiteralBesideMixedLaterTypes)
+{
+  // B keeps its default, and C doesn't. d fits A's default only with both.
+  const char* inferred =
+    "class val Three[X: Any val, Y: Any val, Z: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = Any val, C: Any val = U16](\n"
+    "    a: A, b: B, c: C, d: (Three[A, B, C], U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: Three[Any val, Any val, U8] = Three[Any val, Any val, U8]\n"
+    "    Bar.foo(U8(1), U8(2), U8(3), (t, 2))\n";
+
+  const char* explicit_form =
+    "class val Three[X: Any val, Y: Any val, Z: Any val]\n"
+    "  new val create() => None\n"
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = Any val, C: Any val = U16](\n"
+    "    a: A, b: B, c: C, d: (Three[A, B, C], U8))\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: Three[Any val, Any val, U8] = Three[Any val, Any val, U8]\n"
+    "    Bar.foo[Any val, Any val, U8](U8(1), U8(2), U8(3), (t, 2))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralForDefaultThatNamesIt)
+{
+  // The arguments give no type for C, so it is B, and B is A. 2 can't take its
+  // type from Any val.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = A, C: Any val = B](a: A, "
+      "c: C)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), 2)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = A, C: Any val = B](a: A, "
+      "c: C)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U8, U8, U8](U8(1), 2)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_LiteralForKeptDefaultThatNamesIt)
+{
+  // 3 can't take its type from Any val, B's default. B's default is A, so
+  // dropping A's default is enough.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = A](a: A, b: B, c: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (U8 | None) = U8(1)\n"
+    "    Bar.foo(x, None, 3)\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A: Any val = Any val, B: Any val = A](a: A, b: B, c: B) => "
+      "None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (U8 | None) = U8(1)\n"
+    "    Bar.foo[(U8 | None), (U8 | None)](x, None, 3)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_ConstraintDependsOnViolatingDefault)
+{
+  // A's default violates its constraint. C's constraint names B, whose default
+  // names A, so C's default meets it once A's default is dropped.
+  const char* inferred =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "interface val Got\n"
+    "  fun got(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "  fun got(): U8 => 0\n"
+    "interface val Src[T: Any val]\n"
+    "  fun src(): T\n"
+    "interface val Eats[T: Any val]\n"
+    "  fun eat(t: T)\n"
+    "interface val EatsSrcItem\n"
+    "  fun eat(t: Src[Item])\n"
+    "primitive Impl\n"
+    "  fun eat(t: Src[Item]) => None\n"
+    "primitive Bar\n"
+    "  fun foo[C: Eats[B] = EatsSrcItem, A: Got = Wide, B: Any val = Src[A]](\n"
+    "    c: C, a: A)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Impl, Item)\n";
+
+  const char* explicit_form =
+    "interface val Wide\n"
+    "  fun has(): U8\n"
+    "interface val Got\n"
+    "  fun got(): U8\n"
+    "primitive Item is Wide\n"
+    "  fun has(): U8 => 0\n"
+    "  fun got(): U8 => 0\n"
+    "interface val Src[T: Any val]\n"
+    "  fun src(): T\n"
+    "interface val Eats[T: Any val]\n"
+    "  fun eat(t: T)\n"
+    "interface val EatsSrcItem\n"
+    "  fun eat(t: Src[Item])\n"
+    "primitive Impl\n"
+    "  fun eat(t: Src[Item]) => None\n"
+    "primitive Bar\n"
+    "  fun foo[C: Eats[B] = EatsSrcItem, A: Got = Wide, B: Any val = Src[A]](\n"
+    "    c: C, a: A)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[EatsSrcItem, Item, Src[Item]](Impl, Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_ConstraintNamesOwnViewpoint)
+{
+  // B's default names B as a viewpoint, which makes no difference to a U8. P's
+  // constraint names B.
+  const char* inferred =
+    "interface val Got\n"
+    "  fun got(): U8\n"
+    "interface val Has[X: Any val]\n"
+    "  fun has(): X\n"
+    "primitive Item\n"
+    "  fun got(): U8 => 0\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[P: Has[B] = Any val, Q: Got = Any val, A: Any val = U8,\n"
+    "    B: Any val = B->A](p: P, q: Q)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(Item, Item)\n";
+
+  const char* explicit_form =
+    "interface val Got\n"
+    "  fun got(): U8\n"
+    "interface val Has[X: Any val]\n"
+    "  fun has(): X\n"
+    "primitive Item\n"
+    "  fun got(): U8 => 0\n"
+    "  fun has(): U8 => 0\n"
+    "primitive Bar\n"
+    "  fun foo[P: Has[B] = Any val, Q: Got = Any val, A: Any val = U8,\n"
+    "    B: Any val = B->A](p: P, q: Q)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[Item, Item, U8, U8](Item, Item)\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, LiteralMisfitsDefaultWithOwnViewpoint)
+{
+  // B's default names B as a viewpoint, which makes no difference to a U8.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[T: Any val = Any val, A: Any val = U8, B: Any val = "
+      "B->A](t: T,\n"
+    "    b: B)\n"
+    "  =>\n"
+    "    None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(U8(1), 1.5)\n";
+
+  TEST_ERROR(src);
 }
 
 
