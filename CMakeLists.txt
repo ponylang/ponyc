@@ -176,12 +176,27 @@ if(NOT PONY_CROSS_LIBPONYRT)
         # stress-test orchestrators).
         set(PONY_SSL_FLAG "${PONY_SSL_FLAG}" CACHE INTERNAL
             "SSL -D flag for compiling the stdlib net package")
-        # Directory containing the SSL/crypto static libraries. Tool binaries
-        # that use the net package (pony-dep) pass this as --path so ponyc's
-        # linker can find ssl.lib/crypto.lib (or libssl.a/libcrypto.a).
+        # Directory containing the SSL/crypto libraries, which programs that
+        # use the net package pass as --path so ponyc's linker can find them.
         get_filename_component(PONY_SSL_LIB_DIR "${OPENSSL_SSL_LIBRARY}" DIRECTORY)
     else()
         message(FATAL_ERROR "OpenSSL not found; the net package requires OpenSSL 1.1.x/3.0.x/4.0.x or LibreSSL (install the dev package for your distro — see BUILD.md)")
+    endif()
+
+    # The SSL implementation that the tools use (pony-dep). macOS has none that
+    # a program can link with, and a tool linked with Homebrew's only runs where
+    # Homebrew has installed it. So on macOS the tools link with the static
+    # libraries in lib/libressl, which the "Update vendored LibreSSL" workflow
+    # builds.
+    set(PONY_TOOLS_SSL_FLAG "${PONY_SSL_FLAG}")
+    set(PONY_TOOLS_SSL_LIB_DIR "${PONY_SSL_LIB_DIR}")
+    if(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Darwin")
+        set(PONY_TOOLS_SSL_FLAG "-Dlibressl")
+        if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+            set(PONY_TOOLS_SSL_LIB_DIR "${CMAKE_SOURCE_DIR}/lib/libressl/darwin-arm64")
+        else()
+            set(PONY_TOOLS_SSL_LIB_DIR "${CMAKE_SOURCE_DIR}/lib/libressl/darwin-x86-64")
+        endif()
     endif()
 endif()
 
@@ -996,7 +1011,7 @@ else()
     add_pony_binary(pony-dep-tests
         NAME pony-dep-tests
         SOURCE ${CMAKE_SOURCE_DIR}/tools/pony-dep/test
-        PATHS ${CMAKE_SOURCE_DIR}/tools/lib/ponylang/pony_compiler ${PONY_SSL_LIB_DIR}
+        PATHS ${CMAKE_SOURCE_DIR}/tools/lib/ponylang/pony_compiler ${PONY_TOOLS_SSL_LIB_DIR}
         WATCH ${CMAKE_SOURCE_DIR}/tools/pony-dep)
 
     add_pony_binary(pony-agent-server-tests

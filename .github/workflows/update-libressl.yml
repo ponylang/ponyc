@@ -32,8 +32,8 @@ jobs:
       - name: Upload libraries
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: libressl-${{ matrix.dir }}
-          path: lib/libressl
+          name: ${{ matrix.dir }}
+          path: lib/libressl/${{ matrix.dir }}
           if-no-files-found: error
 
   commit:
@@ -43,16 +43,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
+      # Each artifact goes to the directory with its name.
       - name: Download libraries
         uses: actions/download-artifact@v8.0.2
         with:
-          pattern: libressl-*
           path: lib/libressl
-          merge-multiple: true
       - name: Commit and push
         run: |
           git config user.name "Ponylang Main Bot"
           git config user.email "ponylang.main@gmail.com"
+          sha256sum lib/libressl/*/*.a
           git add lib/libressl
           git commit -m "Update the vendored LibreSSL libraries"
           git push
