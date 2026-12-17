@@ -1042,6 +1042,13 @@ else()
             -P ${CMAKE_SOURCE_DIR}/cmake/RunTest.cmake)
     set_tests_properties(check-version libponyrt.tests libponyc.tests
         PROPERTIES LABELS ci-core)
+    # Some libponyc tests guard against type checks whose cost grows
+    # exponentially. With such a bug, their compile runs for hours or never
+    # ends, and this timeout turns that into a failure. The tests' input sizes
+    # rely on the timeout staying far below that cost. 7200 s is several times
+    # the suite's time under AddressSanitizer. gtest prints each test's name
+    # before it runs, so the log shows the test that was running.
+    set_tests_properties(libponyc.tests PROPERTIES TIMEOUT 7200)
 
     if(TARGET libponyrt.noscript)
         add_test(NAME libponyrt.noscript

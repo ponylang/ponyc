@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
-#include <chrono>
 #include <string>
 
 #include <ast/ast.h>
@@ -602,24 +601,15 @@ static std::string alias_fan_out(int depth, const char* bottom,
   return src;
 }
 
-#define ASSERT_FLATTEN_IN_BOUNDED_TIME(stmt) \
-  { auto start = std::chrono::steady_clock::now(); \
-    stmt; \
-    auto elapsed = std::chrono::steady_clock::now() - start; \
-    auto seconds = \
-      std::chrono::duration_cast<std::chrono::seconds>(elapsed).count(); \
-    ASSERT_LT(seconds, compile_duration_limit(15)) \
-      << "the flatten pass took " << seconds << "s"; }
 
 TEST_F(FlattenTest, CapabilityOnFanOutAliasChecksInBoundedTime)
 {
   // The capability applies to Array, so the program is valid.
-  std::string src = alias_fan_out(24, "(Array[X] | None)",
+  std::string src = alias_fan_out(40, "(Array[X] | None)",
     "class C[T]\n"
-    "  fun f(x: A24[T] val) => None\n");
+    "  fun f(x: A40[T] val) => None\n");
 
-  ASSERT_FLATTEN_IN_BOUNDED_TIME(
-    DO(test_compile(src.c_str(), "flatten")));
+  DO(test_compile(src.c_str(), "flatten"));
 }
 
 TEST_F(FlattenTest, FanOutAliasConstraintChecksInBoundedTime)
@@ -627,25 +617,23 @@ TEST_F(FlattenTest, FanOutAliasConstraintChecksInBoundedTime)
   // U's constraint is checked for a tuple, an arrow, a type parameter with a
   // changed capability, a reference back to U, and the capability it gives
   // U. None of them is found, so each check covers the whole alias tree.
-  std::string src = alias_fan_out(24, "(Array[X] | None)",
-    "class C[T, U: A24[T]]\n"
+  std::string src = alias_fan_out(40, "(Array[X] | None)",
+    "class C[T, U: A40[T]]\n"
     "  fun f(u: U): U => u\n");
 
-  ASSERT_FLATTEN_IN_BOUNDED_TIME(
-    DO(test_compile(src.c_str(), "flatten")));
+  DO(test_compile(src.c_str(), "flatten"));
 }
 
 TEST_F(FlattenTest, CapabilityOnFanOutAliasInConstraintIsError)
 {
   // The bottom aliases put X where the capability applies, so the
   // capability on the top alias, in a constraint, would change T's.
-  std::string src = alias_fan_out(24, "(X | None)",
-    "class C[T, U: A24[T] val]\n");
+  std::string src = alias_fan_out(40, "(X | None)",
+    "class C[T, U: A40[T] val]\n");
 
   const char* errs[] = {"can't specify a capability for an alias to a type "
     "parameter in a constraint", NULL};
-  ASSERT_FLATTEN_IN_BOUNDED_TIME(
-    DO(test_expected_errors(src.c_str(), "flatten", errs)));
+  DO(test_expected_errors(src.c_str(), "flatten", errs));
 }
 
 TEST_F(FlattenTest, CapabilitySetThroughNestedAliasToTypeParameter)

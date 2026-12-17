@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include <string>
-#include <chrono>
 #include <platform.h>
 #include <type/subtype.h>
 #include <type/alias.h>
@@ -8,18 +7,12 @@
 #include <type/type_assume.h>
 #include "util.h"
 
-// Asserts that `check`, a statement, ends in bounded time and leaves the
-// subtype assumption stack empty.
-#define ASSERT_ENDS_IN_BOUNDED_TIME(check) \
+// Asserts that `check`, a statement, leaves the subtype assumption stack
+// empty.
+#define ASSERT_LEAVES_NO_ASSUMPTIONS(check) \
   { \
-    auto start_ = std::chrono::steady_clock::now(); \
     check; \
     ASSERT_EQ(0u, type_assume_depth(TYPE_ASSUME_SUBTYPE)); \
-    auto elapsed_ = std::chrono::steady_clock::now() - start_; \
-    auto seconds_ = \
-      std::chrono::duration_cast<std::chrono::seconds>(elapsed_).count(); \
-    ASSERT_LT(seconds_, compile_duration_limit(15)) \
-      << "checking took " << seconds_ << "s"; \
   }
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
@@ -2166,7 +2159,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectGrowingRecursionEnds)
 
   TEST_COMPILE(src);
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("ab"), type_of("i"), NULL, &opt)));
 }
 
@@ -2190,7 +2183,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectGrowingMembersRecursionEnds)
 
   TEST_COMPILE(src);
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("aq"), type_of("i"), NULL, &opt)));
 }
 
@@ -2276,10 +2269,11 @@ TEST_F(SubTypeTest, IsSubTypeIntersectRotatingTypeArgumentsClose)
 
 TEST_F(SubTypeTest, IsSubTypeIntersectFailingChainEndsInBoundedTime)
 {
-  // A chain of twelve intersection checks whose last level closes on the
-  // first and lacks z. The check ends with false.
+  // A chain of forty intersection checks whose last level closes on the
+  // first and lacks z. The check ends with false. Without the refuted-pair
+  // memo, each level doubles the work, so a regression would not finish.
   std::string src;
-  const int k_max = 12;
+  const int k_max = 40;
 
   for(int k = 0; k < k_max; k++)
   {
@@ -2299,7 +2293,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectFailingChainEndsInBoundedTime)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("st"), type_of("j"), NULL, &opt)));
 }
 
@@ -2326,7 +2320,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectThreeGenericMembersRecursionEnds)
 
   TEST_COMPILE(src);
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("x"), type_of("i"), NULL, &opt)));
 }
 
@@ -2338,7 +2332,7 @@ TEST_F(SubTypeTest,
   // at each level, so the members' capabilities don't agree and the
   // aggregate check falls back to the nominal members alone.
   std::string src = "trait val V\ntype W is V val\n";
-  const int k_max = 12;
+  const int k_max = 40;
 
   for(int k = 0; k < k_max; k++)
   {
@@ -2358,7 +2352,7 @@ TEST_F(SubTypeTest,
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("st"), type_of("j"), NULL, &opt)));
 }
 
@@ -2422,7 +2416,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectThreeMemberFailingChainEndsInBoundedTime)
   // at each level, each of which provides f. Each level's check is made
   // once, not once for each member that leads to it.
   std::string src;
-  const int k_max = 12;
+  const int k_max = 40;
 
   for(int k = 0; k < k_max; k++)
   {
@@ -2445,7 +2439,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectThreeMemberFailingChainEndsInBoundedTime)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("st"), type_of("j"), NULL, &opt)));
 }
 
@@ -2607,7 +2601,7 @@ TEST_F(SubTypeTest, IsSubTypeLargePermutationGroupEndsInBoundedTime)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("a"), type_of("i"), NULL, &opt)));
 }
 
@@ -2634,7 +2628,7 @@ TEST_F(SubTypeTest, IsSubTypeLargeGrowingTypeEndsInBoundedTime)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("t"), type_of("i"), NULL, &opt)));
 }
 
@@ -2667,7 +2661,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectGrowingUnionEndsInBoundedTime)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     is_subtype(type_of("ab"), type_of("i"), NULL, &opt));
 }
 
@@ -2717,7 +2711,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     is_subtype(type_of("x"), type_of("j"), NULL, &opt));
 }
 
@@ -2760,7 +2754,7 @@ TEST_F(SubTypeTest, IsSubTypeRotationThroughUnionAlternativesEnds)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     is_subtype(type_of("a"), type_of("i"), NULL, &opt));
 }
 
@@ -2801,7 +2795,7 @@ TEST_F(SubTypeTest, IsSubTypeLargeReorderedUnionsInBoundedTime)
 
   TEST_COMPILE(src.c_str());
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt)));
 }
 
@@ -4951,6 +4945,9 @@ TEST_F(SubTypeTest, GuardStoppedSubtypeThroughManyProvidesEnds)
 {
   // Q lists five interfaces whose f returns Q again, and none of them has g,
   // so every route fails.
+  // If each check through a provides list could start another, the work
+  // would multiply with each listed interface, and this check would not
+  // finish.
   const char* src =
     "class W[X]\n"
     "interface I\n"
@@ -4977,7 +4974,7 @@ TEST_F(SubTypeTest, GuardStoppedSubtypeThroughManyProvidesEnds)
   pass_opt_t opt;
   pass_opt_init(&opt);
 
-  ASSERT_ENDS_IN_BOUNDED_TIME(
+  ASSERT_LEAVES_NO_ASSUMPTIONS(
     ASSERT_FALSE(is_subtype(type_of("q"), type_of("i"), NULL, &opt)));
 
   pass_opt_init(&opt);

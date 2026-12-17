@@ -17071,6 +17071,9 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
+// Each try clause here is walked again for the paths that can't run. Without
+// a cache shared between those walks, the time to compile doubles with each
+// level, so this depth would not finish.
 TEST_F(VerifyTest,
   ShortCircuitDefiniteAssignNestedDeadCleanupCacheLinearCompiles)
 {
@@ -17079,7 +17082,7 @@ TEST_F(VerifyTest,
     "  fun f(c: Bool) ? =>\n"
     "    let t = c and true\n"
     "    while c do\n";
-  const int depth = 24;
+  const int depth = 40;
 
   for(int i = 0; i < depth; i++)
   {
@@ -17103,12 +17106,7 @@ TEST_F(VerifyTest,
 
   src += "    end";
 
-  auto start = std::chrono::steady_clock::now();
   TEST_COMPILE(src.c_str());
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15));
 }
 
 TEST_F(VerifyTest,

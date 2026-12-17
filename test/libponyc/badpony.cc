@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
-#include <chrono>
 #include <cstring>
 
 #include "util.h"
@@ -3450,17 +3449,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
   //
   // The specific message matched below is incidental — the critical
   // property under test is that compilation terminates with a
-  // diagnostic rather than hanging. The chrono budget is the
-  // termination assertion; its 15-second cap is generous given the
-  // post-fix run finishes in tens of milliseconds, with headroom for
-  // Windows MSVC CI runners.
-  //
-  // Counterfactual reproduction (when the guard is reverted): the
-  // program hangs indefinitely, so the ASSERT_LT below never fires —
-  // the test is detected by running the binary under a shell-level
-  // `timeout` and observing exit 124. See the commit introducing
-  // the divergence guard in src/libponyc/type/subtype.c for the
-  // counterfactual procedure.
+  // diagnostic rather than hanging.
   const char* src =
     "interface Iter[A]\n"
     "  fun enum[B](): Iter[(B, A)] => this\n"
@@ -3468,18 +3457,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  auto start = std::chrono::steady_clock::now();
   TEST_ERRORS_1(src, "function body isn't the result type");
-  auto elapsed = std::chrono::steady_clock::now() - start;
-
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "Recursive generic interface compile took " << seconds
-    << "s; expected <15s. Suggests the divergence guard in "
-       "is_x_sub_x (src/libponyc/type/subtype.c) regressed. (Post-fix "
-       "this finishes in tens of milliseconds; the 15s budget is "
-       "headroom for Windows MSVC CI runners.)";
 }
 
 // Whether some frame of some error has `text` in its message.
@@ -3553,20 +3531,9 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceNestedWrappingDoesNotHang)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  auto start = std::chrono::steady_clock::now();
   TEST_ERRORS_2(src,
     "type argument is outside its constraint",
     "function body isn't the result type");
-  auto elapsed = std::chrono::steady_clock::now() - start;
-
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "Nested-wrapping recursive generic interface compile took "
-    << seconds << "s; expected <15s. Suggests the divergence guard in "
-       "is_x_sub_x (src/libponyc/type/subtype.c) regressed. (Post-fix "
-       "this finishes in tens of milliseconds; the 15s budget is "
-       "headroom for Windows MSVC CI runners.)";
 }
 
 TEST_F(BadPonyTest, RecursiveTypeParameterConstraintCompiles)
@@ -7707,7 +7674,7 @@ TEST_F(BadPonyTest, FailingIntersectionChainReportsInBoundedTime)
   // As SubTypeTest.IsSubTypeIntersectFailingChainEndsInBoundedTime, through
   // a compile, so the check also runs with errors reported.
   std::string src;
-  const int k_max = 12;
+  const int k_max = 40;
 
   for(int k = 0; k < k_max; k++)
   {
@@ -7729,13 +7696,7 @@ TEST_F(BadPonyTest, FailingIntersectionChainReportsInBoundedTime)
     "  fun x(st: (S0 & T0)): J0 => st";
 
   const char* errs[] = {"function body isn't the result type", NULL};
-  auto start = std::chrono::steady_clock::now();
   DO(test_expected_errors(src.c_str(), "ir", errs));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "compiling took " << seconds << "s";
 }
 
 
@@ -7821,16 +7782,10 @@ static std::string nested_union_src(int depth, int width)
 
 TEST_F(BadPonyTest, NestedUnionsOfDifferentClassesCompileInBoundedTime)
 {
-  // The type checks are what is timed, so the compile stops after them.
+  // The type checks are what this tests, so the compile stops after them.
   std::string src = nested_union_src(24, 3);
 
-  auto start = std::chrono::steady_clock::now();
   DO(test_compile(src.c_str(), "expr"));
-  auto elapsed = std::chrono::steady_clock::now() - start;
-  auto seconds =
-    std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
-  ASSERT_LT(seconds, compile_duration_limit(15))
-    << "compiling took " << seconds << "s";
 }
 
 
