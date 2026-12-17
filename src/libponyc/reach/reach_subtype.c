@@ -1,4 +1,4 @@
-#include "subtype.h"
+#include "reach_subtype.h"
 #include <ponyassert.h>
 
 int subtype_kind(reach_type_t* type)

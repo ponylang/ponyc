@@ -1,5 +1,5 @@
 #include "reach.h"
-#include "subtype.h"
+#include "reach_subtype.h"
 #include "../ast/astbuild.h"
 #include "../codegen/gencall.h"
 #include "../codegen/genname.h"

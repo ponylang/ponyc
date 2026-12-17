@@ -9,6 +9,16 @@ file(STRINGS "VERSION" PONYC_PROJECT_VERSION)
 set(PONY_OSX_PLATFORM 13.0.0)
 set(CMAKE_OSX_DEPLOYMENT_TARGET ${PONY_OSX_PLATFORM})
 
+# List each static library once on a link line when the linker needs it only
+# once. Apple's linker warns about a library that is listed twice. The default
+# is for the subdirectories: cmake_minimum_required resets the policy in each.
+foreach(_policy CMP0156 CMP0179)
+    if(POLICY ${_policy})
+        cmake_policy(SET ${_policy} NEW)
+        set(CMAKE_POLICY_DEFAULT_${_policy} NEW)
+    endif()
+endforeach()
+
 project(Pony VERSION ${PONYC_PROJECT_VERSION} LANGUAGES C CXX)
 
 # Grab the PonyC version number from the "VERSION" source file. When building in
@@ -1537,6 +1547,14 @@ else()
     # installed.
     install(TARGETS ponyc ponyc-compiler ponylink
         DESTINATION ${PONY_VERSIONED_DIR}/bin)
+
+    # CMake 4.5 warns when it can't tell which target builds an installed file.
+    set(_tool_build_depends "")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.5)
+        set(_tool_build_depends BUILD_DEPENDS
+            tools.pony-lsp tools.pony-lint tools.pony-doc tools.pony-dep
+            tools.pony-agent-server tools.pony-mutate)
+    endif()
     install(PROGRAMS
         ${PONY_OUTPUT_DIR}/pony-lsp${CMAKE_EXECUTABLE_SUFFIX}
         ${PONY_OUTPUT_DIR}/pony-lint${CMAKE_EXECUTABLE_SUFFIX}
@@ -1544,7 +1562,8 @@ else()
         ${PONY_OUTPUT_DIR}/pony-dep${CMAKE_EXECUTABLE_SUFFIX}
         ${PONY_OUTPUT_DIR}/pony-agent-server${CMAKE_EXECUTABLE_SUFFIX}
         ${PONY_OUTPUT_DIR}/pony-mutate${CMAKE_EXECUTABLE_SUFFIX}
-        DESTINATION ${PONY_VERSIONED_DIR}/bin)
+        DESTINATION ${PONY_VERSIONED_DIR}/bin
+        ${_tool_build_depends})
 
     # Runtime + compiler static libs, into the lib dir ponyc searches at run time
     # (PONY_INSTALL_LIBDIR: ../lib/<arch> on Unix, flat on Windows -- see above).

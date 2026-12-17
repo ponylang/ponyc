@@ -83,11 +83,11 @@ add_library(libponyc STATIC
     pkg/use.c
     platform/nixenv.c
     platform/paths.c
-    platform/vcvars.c
+    $<$<PLATFORM_ID:Windows>:platform/vcvars.c>
     plugin/plugin.c
     reach/paint.c
     reach/reach.c
-    reach/subtype.c
+    reach/reach_subtype.c
     type/alias.c
     type/assemble.c
     type/cap.c
@@ -104,12 +104,25 @@ add_library(libponyc STATIC
     type/typealias.c
     type/typeparam.c
     type/viewpoint.c
-    verify/call.c
-    verify/control.c
+    verify/verify_call.c
+    verify/verify_control.c
     verify/fun.c
     verify/shortcircuit.c
     verify/type.c
 )
+
+# On macOS, dsymutil identifies an archive member by its file name alone, and
+# leaves out the debug information of the second member with a name.
+get_target_property(_sources libponyc SOURCES)
+set(_names "")
+foreach(_source IN LISTS _sources)
+    get_filename_component(_name "${_source}" NAME)
+    if(_name IN_LIST _names)
+        message(FATAL_ERROR
+            "libponyc has two source files named ${_name}. Rename one.")
+    endif()
+    list(APPEND _names "${_name}")
+endforeach()
 
 target_compile_definitions(libponyc PRIVATE
     PONY_ALWAYS_ASSERT

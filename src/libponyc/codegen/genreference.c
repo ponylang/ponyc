@@ -9,7 +9,7 @@
 #include "genopt.h"
 #include "gentype.h"
 #include "../expr/literal.h"
-#include "../reach/subtype.h"
+#include "../reach/reach_subtype.h"
 #include "../type/cap.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
