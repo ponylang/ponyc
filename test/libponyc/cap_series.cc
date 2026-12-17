@@ -4132,9 +4132,9 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
   ast_free_unattached(t_iso);
 }
 
-// cap_series_compare keeps TK_ALIASED when sub_eph is TK_EPHEMERAL, and match
-// rejects capturing an aliased trailing-view type as iso.
-TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedUnderSubEph)
+// cap_series_compare keeps TK_ALIASED for a match operand, and match rejects
+// capturing an aliased trailing-view type as iso.
+TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedForMatchOperand)
 {
   const char* base =
     "primitive P\n"
@@ -4151,7 +4151,7 @@ TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedUnderSubEph)
 
   cap_series_failure_t fail;
   ASSERT_FALSE(cap_series_compare(sub, super, is_cap_sub_cap_bound,
-    TK_EPHEMERAL, &fail));
+    true, &fail));
   ASSERT_EQ(TK_REF, fail.k);
   ASSERT_EQ(TK_ISO, fail.sub_cap);
   ASSERT_EQ(TK_ALIASED, fail.sub_eph);

@@ -3110,7 +3110,7 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 
   cap_series_failure_t fail;
 
-  if(cap_series_compare(sub, super, cmp, TK_NONE, &fail))
+  if(cap_series_compare(sub, super, cmp, false, &fail))
     return true;
 
   if(errorf != NULL)

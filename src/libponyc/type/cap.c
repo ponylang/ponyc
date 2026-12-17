@@ -1322,8 +1322,13 @@ bool cap_series_ends_in_view(ast_t* type)
   return in_view;
 }
 
+token_id cap_match_operand_eph(token_id eph)
+{
+  return (eph == TK_ALIASED) ? TK_ALIASED : TK_EPHEMERAL;
+}
+
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
-  token_id sub_eph, cap_series_failure_t* fail)
+  bool match_operand, cap_series_failure_t* fail)
 {
   token_id caps[6];
   int count = cap_series_shared_starts(sub, super, caps);
@@ -1348,8 +1353,8 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
       return false;
     }
 
-    if((sub_eph != TK_NONE) && (se != TK_ALIASED))
-      se = sub_eph;
+    if(match_operand)
+      se = cap_match_operand_eph(se);
 
     if(!cmp(sc, se, pc, pe))
     {
