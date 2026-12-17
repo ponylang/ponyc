@@ -351,6 +351,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-dep not starting on macOS without Homebrew's OpenSSL ([PR #7876](https://github.com/ponylang/ponyc/pull/7876))
 - Fix type argument inference for a call with an untyped bare lambda argument ([PR #7922](https://github.com/ponylang/ponyc/pull/7922))
 - Fix aliasing and capability checks on type parameter constraints ([PR #7930](https://github.com/ponylang/ponyc/pull/7930))
+- Fix type argument inference for a call with an untyped lambda as a `break` value ([PR #7937](https://github.com/ponylang/ponyc/pull/7937))
 
 ### Added
 
