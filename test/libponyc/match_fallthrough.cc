@@ -908,3 +908,334 @@ TEST_F(MatchFallthroughTest, ReverseParamCaseConflictsWithCompatibleTuple)
 
   TEST_ERRORS_1(src.c_str(), conflict);
 }
+
+TEST_F(MatchFallthroughTest, ArrowIsoLeftRefParamGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "primitive P\n"
+    "  fun f[A: C ref](o: Outer[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowTrnLeftRefParamGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "primitive P\n"
+    "  fun f[A: C ref](o: Outer[A] trn) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowIsoLeftTrnParamGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C trn]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = consume a\n"
+    "primitive P\n"
+    "  fun f[A: C trn](o: Outer[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowIsoLeftIsoParamGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C iso]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = consume a\n"
+    "primitive P\n"
+    "  fun f[A: C iso](o: Outer[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest,
+  ArrowIsoLeftUnionParamGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: (C ref | None)]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "primitive P\n"
+    "  fun f[A: (C ref | None)](o: Outer[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowTrnLeftTrnParamGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C trn]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = consume a\n"
+    "primitive P\n"
+    "  fun f[A: C trn](o: Outer[A] trn) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowTrnLeftIsoParamGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C iso]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = consume a\n"
+    "primitive P\n"
+    "  fun f[A: C iso](o: Outer[A] trn) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest,
+  ArrowTypeParamLeftIsoGuardExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "primitive P\n"
+    "  fun f[T: Outer[A] iso, A: C ref](o: T) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowUnionFieldIsoLeftRefParamRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C ref]\n"
+    "  var inner: (A | None)\n"
+    "  new create(a: A) => inner = a\n"
+    "primitive P\n"
+    "  fun f[A: C ref](o: Outer[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowIsoLeftRefParamThisArrowCaptureRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "class Checker\n"
+    "  fun box f[A: C ref](o: Outer[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: this->C ref if Steal(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowNestedIsoLeftTrnMidRefParamRejected)
+{
+  std::string src = with_prelude(
+    "class Mid[A: C ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "class Top[M: Mid[A] trn, A: C ref]\n"
+    "  var mid: M\n"
+    "  new create(m: M) => mid = consume m\n"
+    "primitive P\n"
+    "  fun f[M: Mid[A] trn, A: C ref](t: Top[M, A] iso) =>\n"
+    "    match (consume t).mid.inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowNestedTrnLeftTrnMidRefParamRejected)
+{
+  std::string src = with_prelude(
+    "class Mid[A: C ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "class Top[M: Mid[A] trn, A: C ref]\n"
+    "  var mid: M\n"
+    "  new create(m: M) => mid = consume m\n"
+    "primitive P\n"
+    "  fun f[M: Mid[A] trn, A: C ref](t: Top[M, A] trn) =>\n"
+    "    match (consume t).mid.inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowTupleFieldIsoLeftRefParamRejected)
+{
+  std::string src = with_prelude(
+    "class Outer[A: C ref]\n"
+    "  var pair: (A, U8)\n"
+    "  new create(a: A) => pair = (a, 1)\n"
+    "primitive P\n"
+    "  fun f[A: C ref](o: Outer[A] iso) =>\n"
+    "    match (consume o).pair\n"
+    "    | (let x: C ref, _) if Keep(x) => None\n"
+    "    | (let y: C val, _) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowTypeAliasTupleFieldIsoLeftRefParamRejected)
+{
+  std::string src = with_prelude(
+    "type Pair[A] is (A, U8)\n"
+    "class Outer[A: C ref]\n"
+    "  var pair: Pair[A]\n"
+    "  new create(a: A) => pair = (a, 1)\n"
+    "primitive P\n"
+    "  fun f[A: C ref](o: Outer[A] iso) =>\n"
+    "    match (consume o).pair\n"
+    "    | (let x: C ref, _) if Keep(x) => None\n"
+    "    | (let y: C val, _) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest,
+  ArrowIsoLeftValuePatternEqExposesRefThenValRejected)
+{
+  std::string src = with_prelude(
+    "primitive Needle\n"
+    "  fun eq(that: C ref): Bool => false\n"
+    "class Outer[A: C ref]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "primitive P\n"
+    "  fun f[A: C ref](o: Outer[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | Needle => None\n"
+    "    | let y: C val => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowThisLeftEphemeralIsoRightParamRejected)
+{
+  std::string src = with_prelude(
+    "class Holder[A: C iso]\n"
+    "  fun box get(a: A): this->A^ => consume a\n"
+    "  fun box f(a: A) =>\n"
+    "    match get(consume a)\n"
+    "    | let x: this->A if Steal(x) => None\n"
+    "    | let y: this->A => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, ArrowNonConflictingAndNonEphemeralControlsCompile)
+{
+  std::string src = with_prelude(
+    "class OuterRef[A: C ref]\n"
+    "  var inner: A\n"
+    "  var pair: (A, A)\n"
+    "  new create(a: A) =>\n"
+    "    inner = a\n"
+    "    pair = (a, a)\n"
+    "class OuterVal[A: C val]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "class OuterBox[A: C box]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = a\n"
+    "class OuterIso[A: C iso]\n"
+    "  var inner: A\n"
+    "  new create(a: A) => inner = consume a\n"
+    "primitive P\n"
+    "  fun compatible_box_then_val[A: C ref](o: OuterRef[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C box if Steal(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end\n"
+    "  fun compatible_ref_then_ref[A: C ref](o: OuterRef[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if Keep(x) => None\n"
+    "    | let y: C ref => None\n"
+    "    end\n"
+    "  fun unreferenced_guard_capture[A: C ref](o: OuterRef[A] iso,\n"
+    "    cond: Bool)\n"
+    "  =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C ref if cond => None\n"
+    "    | let y: C val => None\n"
+    "    end\n"
+    "  fun val_param_through_iso_left[A: C val](o: OuterVal[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C box if Steal(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end\n"
+    "  fun box_param_through_iso_left[A: C box](o: OuterBox[A] iso) =>\n"
+    "    match (consume o).inner\n"
+    "    | let x: C box if Steal(x) => None\n"
+    "    | let y: C val => None\n"
+    "    end\n"
+    "  fun downgraded_pair_through_iso_left[A: C ref](o: OuterRef[A] iso) =>\n"
+    "    match (consume o).pair\n"
+    "    | (let x: C val, _) if Steal(x) => None\n"
+    "    | (let y: C val, _) => None\n"
+    "    end\n"
+    "  fun non_ephemeral_iso_left[A: C ref](o: OuterRef[A] iso) =>\n"
+    "    match o.inner\n"
+    "    | let x: C tag if Steal(x) => None\n"
+    "    | let y: C tag => None\n"
+    "    end\n"
+    "  fun non_ephemeral_box_left[A: C iso](o: OuterIso[A] box) =>\n"
+    "    match o.inner\n"
+    "    | let x: C tag if Steal(x) => None\n"
+    "    | let y: C tag => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
