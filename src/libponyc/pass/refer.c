@@ -545,7 +545,8 @@ static bool all_consumes_in_scope(pass_opt_t* opt, ast_t* outer, ast_t* inner,
       while((sym = symtab_next(symtab, &i)) != NULL)
       {
         // If it's consumed, and has a null def, it's from outside of this
-        // scope. We need to know if it's outside the loop scope.
+        // scope. A name from outside the loop scope, or a field path, must be
+        // restored before the loop exits or runs again.
         if(sym_status_is_consumed(sym->status) && (sym->def == NULL))
         {
           const char* display_name = sym->name;
@@ -564,17 +565,26 @@ static bool all_consumes_in_scope(pass_opt_t* opt, ast_t* outer, ast_t* inner,
               break;
 
             case REFER_KEY_SCOPED_BARE:
-            case REFER_KEY_SCOPED_MULTI_DOT:
               display_name = scoped_multi_dot_path(sym->name);
               def = find_scoped_root_def(opt, inner, sym->name);
               in_loop = (def != NULL) ? ast_is_within(def, outer) :
                 !is_scoped_multi_dot_visible(opt, ast_parent(outer), sym->name);
               break;
 
-            case REFER_KEY_MULTI_DOT:
             case REFER_KEY_BARE:
-              in_loop = ast_within_scope(outer, inner,
-                multi_dot_root_name(opt, display_name));
+              in_loop = ast_within_scope(outer, inner, display_name);
+              break;
+
+            // Both field-path cases: a field path's object can outlive a loop
+            // that declares the path's root. Keep in sync with
+            // verify/shortcircuit.c (sc_check_loop_consumes): diverging
+            // causes false positives or missed loop-exit errors.
+            case REFER_KEY_SCOPED_MULTI_DOT:
+              display_name = scoped_multi_dot_path(sym->name);
+              def = find_scoped_root_def(opt, inner, sym->name);
+              break;
+
+            case REFER_KEY_MULTI_DOT:
               break;
           }
 
@@ -2222,6 +2232,9 @@ static ast_t* multi_dot_root_def(pass_opt_t* opt, ast_t* dot)
   }
 }
 
+// Keep the target shapes in sync with lhs_status_key: a shape that this pairs
+// with a field consume but lhs_status_key doesn't key lets a return leave the
+// field consumed.
 static bool ast_get_child(pass_opt_t* opt, ast_t* ast, ast_t* term,
   ast_t* term_def, const char* name)
 {
@@ -3327,17 +3340,9 @@ static void merge_before_repeats(pass_opt_t* opt, refer_point_t* rec)
   }
 }
 
-// Record the statuses at `point`. Returns NULL when nothing records points:
-// the expr pass runs the refer pass again on subtrees it builds, and the main
-// refer pass has already recorded the points in them.
-static refer_point_t* record_point(pass_opt_t* opt, ast_t* point,
-  point_kind_t kind)
+// The statuses at `point`, by canonical key. The caller owns the result.
+static symtab_t* path_statuses(pass_opt_t* opt, ast_t* point)
 {
-  refer_points_t* points = opt->check.frame->refer_points;
-
-  if(points == NULL)
-    return NULL;
-
   symtab_t* snapshot = symtab_new();
   bool done = false;
 
@@ -3386,10 +3391,24 @@ static refer_point_t* record_point(pass_opt_t* opt, ast_t* point,
     }
   }
 
+  return snapshot;
+}
+
+// Record the statuses at `point`. Returns NULL when nothing records points:
+// the expr pass runs the refer pass again on subtrees it builds, and the main
+// refer pass has already recorded the points in them.
+static refer_point_t* record_point(pass_opt_t* opt, ast_t* point,
+  point_kind_t kind)
+{
+  refer_points_t* points = opt->check.frame->refer_points;
+
+  if(points == NULL)
+    return NULL;
+
   refer_point_t* rec = POOL_ALLOC(refer_point_t);
   rec->point = point;
   rec->kind = kind;
-  rec->snapshot = snapshot;
+  rec->snapshot = path_statuses(opt, point);
   rec->loop_part = NULL;
   rec->crossed = NULL;
   rec->then_crossed = false;
@@ -4661,6 +4680,197 @@ static bool fields_incomplete_on_path(pass_opt_t* opt, refer_point_t* rec)
   return false;
 }
 
+// Whether `def` is a field of an object literal that the current method is
+// still building, rather than one that a method of the literal reads. A jump
+// out of the method leaves before the literal exists.
+static bool is_unbuilt_literal_field(pass_opt_t* opt, ast_t* def)
+{
+  if(!is_literal_field_def(def))
+    return false;
+
+  ast_t* method = opt->check.frame->method;
+  ast_t* literal = ast_parent(ast_parent(def));
+  return (method == NULL) || !ast_is_within(method, literal);
+}
+
+// Whether the status `key`, rooted at `root_def`, is the status of a field
+// whose object can outlive a jump out of the method or a loop: any field path,
+// or a field other than one of an object literal still under construction.
+// Any field path counts: a local can alias an object that a parameter,
+// `this`, or an enclosing name also reaches, and the compiler doesn't track
+// whether a local holds a fresh object.
+static bool is_outliving_field_key(pass_opt_t* opt, const char* key,
+  ast_t* root_def)
+{
+  switch(classify_status_key(key))
+  {
+    case REFER_KEY_THIS_FIELD:
+    case REFER_KEY_SCOPED_MULTI_DOT:
+    case REFER_KEY_MULTI_DOT:
+      return true;
+
+    case REFER_KEY_SCOPED_BARE:
+    case REFER_KEY_BARE:
+      if(root_def == NULL)
+        return false;
+
+      switch(ast_id(root_def))
+      {
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+          return !is_unbuilt_literal_field(opt, root_def);
+
+        default: {}
+      }
+
+      return false;
+  }
+
+  pony_assert(0);
+  return false;
+}
+
+// Whether `key` is the status of a field of `this` itself, rather than of a
+// path through one.
+static bool is_direct_this_field_key(const char* key)
+{
+  return is_this_field_key(key) &&
+    (strchr(key + THIS_FIELD_STATUS_PREFIX_LEN, '.') == NULL);
+}
+
+// The canonical key of the status that `lhs`, a term on the left side of an
+// assignment, writes, or NULL if it writes none. Keep the target shapes in
+// sync with ast_get_child: a shape that it pairs with a field consume but this
+// doesn't key lets a return leave the field consumed. Refer visits an
+// assignment's right side before its targets, so a target can still hold
+// TK_REFERENCE roots.
+static const char* lhs_status_key(pass_opt_t* opt, ast_t* lhs)
+{
+  lhs = unwrap_single_seq(lhs);
+
+  switch(ast_id(lhs))
+  {
+    case TK_REFERENCE:
+    {
+      const char* name = ast_name(ast_child(lhs));
+      return canonical_key_for_def(opt, name, ast_get(lhs, name, NULL));
+    }
+
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      return canonical_key_for_def(opt, ast_name(ast_child(lhs)),
+        (ast_t*)ast_data(lhs));
+
+    case TK_DOT:
+    case TK_FVARREF:
+    {
+      AST_GET_CHILDREN(lhs, left, right);
+
+      if(ast_id(left) == TK_THIS)
+        return this_field_status_key(opt, ast_name(right));
+
+      if(ast_id(lhs) != TK_DOT)
+        return NULL;
+
+      const char* name = generate_multi_dot_name(opt, lhs, NULL, false, NULL);
+
+      if(name == NULL)
+        return NULL;
+
+      return canonical_key_for_def(opt, name, multi_dot_root_def(opt, lhs));
+    }
+
+    default: {}
+  }
+
+  return NULL;
+}
+
+// Whether the left side `lhs` of an assignment writes the status `key`.
+static bool lhs_writes_key(pass_opt_t* opt, ast_t* lhs, const char* key)
+{
+  lhs = unwrap_single_seq(lhs);
+
+  if(ast_id(lhs) == TK_TUPLE)
+  {
+    for(ast_t* p = ast_child(lhs); p != NULL; p = ast_sibling(p))
+    {
+      if(lhs_writes_key(opt, p, key))
+        return true;
+    }
+
+    return false;
+  }
+
+  return lhs_status_key(opt, lhs) == key;
+}
+
+// The innermost assignment in the current method that contains `ast`, pairs
+// a field consume, and whose left side writes the status `key`, or NULL. An
+// assignment runs its right side, then its left side, so `ast` can be in
+// either. A tuple target before `ast` is already written when `ast` runs, so
+// its status is not consumed.
+static ast_t* enclosing_assignment_of(pass_opt_t* opt, ast_t* ast,
+  const char* key)
+{
+  ast_t* method = opt->check.frame->method;
+
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+    p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_ASSIGN) &&
+      ast_checkflag(p, AST_FLAG_FCNSM_REASGN) &&
+      lhs_writes_key(opt, ast_child(p), key))
+      return p;
+  }
+
+  return NULL;
+}
+
+// Report each field that is consumed in `statuses`, the statuses at `ret`,
+// when `ret` leaves an assignment that writes the field. The field's object
+// can outlive the method, so the return must not leave the field consumed,
+// even when a `then` clause that the return runs writes it. A field is
+// consumed outside such an assignment only after an error leaves the
+// assignment, which verify_reassign_consumed (pass/verify.c) rejects.
+// `skip_direct_this_fields` leaves the direct fields of `this` to the
+// constructor's check that every field is defined.
+static bool no_field_consumed_at_return(pass_opt_t* opt, ast_t* ret,
+  symtab_t* statuses, bool skip_direct_this_fields)
+{
+  bool ok = true;
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(statuses, &i)) != NULL)
+  {
+    if(!sym_status_is_consumed(sym->status) ||
+      !is_outliving_field_key(opt, sym->name, sym->def))
+      continue;
+
+    if(skip_direct_this_fields && is_direct_this_field_key(sym->name))
+      continue;
+
+    ast_t* assign = enclosing_assignment_of(opt, ret, sym->name);
+
+    if(assign == NULL)
+      continue;
+
+    const char* display = canonical_display_name(opt, sym->name);
+    errorframe_t frame = NULL;
+    ast_error_frame(&frame, ret,
+      "this return leaves the assignment to '%s' while '%s' is consumed",
+      display, display);
+    ast_error_frame(&frame, assign, "the assignment to '%s' is here", display);
+    errorframe_report(&frame, opt->check.errors);
+    ok = false;
+  }
+
+  return ok;
+}
+
 // The scope in which every consume must be restored before a jump out of
 // `loop_part`. A while loop's condition has no scope of its own; its statuses
 // are the loop's.
@@ -4672,10 +4882,45 @@ static ast_t* loop_part_scope(ast_t* loop_part)
   return ast_parent(loop_part);
 }
 
+// Whether an entry before `c` in `list` has the same name as `c`.
+static bool then_consume_seen_before(then_consume_t* list, then_consume_t* c)
+{
+  for(; list != c; list = list->next)
+  {
+    if(list->name == c->name)
+      return true;
+  }
+
+  return false;
+}
+
+// Report that a `then` clause that `jump` runs leaves the status of `c`
+// consumed.
+static void report_then_consume(pass_opt_t* opt, ast_t* jump, then_consume_t* c)
+{
+  const char* kind = NULL;
+
+  switch(ast_id(jump))
+  {
+    case TK_RETURN: kind = "return"; break;
+    case TK_BREAK: kind = "break"; break;
+    case TK_CONTINUE: kind = "continue"; break;
+    default: pony_assert(0); return;
+  }
+
+  const char* display = canonical_display_name(opt, c->name);
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, jump,
+    "a then clause that this %s passes through consumes '%s'", kind, display);
+  ast_error_frame(&frame, c->consume, "'%s' is consumed here", display);
+  errorframe_report(&frame, opt->check.errors);
+}
+
 // Check the path of a jump that has run its last `then` clause. A break or a
-// continue must not reach its loop with a name from outside the loop that a
-// `then` clause consumed. A return from a constructor must reach the end with
-// every field defined.
+// continue must not reach its loop with a name from outside the loop, other
+// than a field, that a `then` clause consumed; no_field_consumed_by_then
+// checks fields as each clause runs. A return from a constructor must reach
+// the end with every field defined.
 static bool jump_reaches_target(pass_opt_t* opt, refer_point_t* rec)
 {
   ast_t* jump = rec->point;
@@ -4698,56 +4943,41 @@ static bool jump_reaches_target(pass_opt_t* opt, refer_point_t* rec)
 
   for(then_consume_t* c = rec->crossed; c != NULL; c = c->next)
   {
-    bool seen = false;
-
-    for(then_consume_t* d = rec->crossed; d != c; d = d->next)
-    {
-      if(d->name == c->name)
-      {
-        seen = true;
-        break;
-      }
-    }
-
-    if(seen)
+    if(then_consume_seen_before(rec->crossed, c))
       continue;
 
     sym_status_t status = SYM_NONE;
     ast_t* def = symtab_find(rec->snapshot, c->name, &status);
 
-    if(!sym_status_is_consumed(status))
+    if(!sym_status_is_consumed(status) ||
+      is_outliving_field_key(opt, c->name, def))
       continue;
 
     bool in_loop = false;
 
     switch(classify_status_key(c->name))
     {
-      case REFER_KEY_THIS_FIELD:
-        in_loop = false;
-        break;
-
       case REFER_KEY_SCOPED_BARE:
-      case REFER_KEY_SCOPED_MULTI_DOT:
         in_loop = (def != NULL) ? ast_is_within(def, scope) :
           !is_scoped_multi_dot_visible(opt, ast_parent(scope), c->name);
         break;
 
-      case REFER_KEY_MULTI_DOT:
       case REFER_KEY_BARE:
         in_loop = (def != NULL) && ast_is_within(def, scope);
+        break;
+
+      case REFER_KEY_THIS_FIELD:
+      case REFER_KEY_SCOPED_MULTI_DOT:
+      case REFER_KEY_MULTI_DOT:
+        // is_outliving_field_key is true for these.
+        pony_assert(0);
         break;
     }
 
     if(in_loop)
       continue;
 
-    const char* display = canonical_display_name(opt, c->name);
-    errorframe_t frame = NULL;
-    ast_error_frame(&frame, jump,
-      "a then clause that this %s passes through consumes '%s'",
-      (ast_id(jump) == TK_BREAK) ? "break" : "continue", display);
-    ast_error_frame(&frame, c->consume, "'%s' is consumed here", display);
-    errorframe_report(&frame, opt->check.errors);
+    report_then_consume(opt, jump, c);
     ok = false;
   }
 
@@ -4959,6 +5189,34 @@ static void pass_through_then(pass_opt_t* opt, refer_point_t* rec,
     rec->crossed = then_consume_push(rec->crossed, c->name, c->consume);
 }
 
+// Report each field that a `then` clause, run by the jump in `rec`, leaves
+// consumed. `consumes` holds that clause's consumes, and `rec` holds the
+// statuses after it. A later `then` clause that reassigns the field does not
+// make the jump legal, because that clause runs while the field is consumed.
+static bool no_field_consumed_by_then(pass_opt_t* opt, refer_point_t* rec,
+  then_consume_t* consumes)
+{
+  bool ok = true;
+
+  for(then_consume_t* c = consumes; c != NULL; c = c->next)
+  {
+    if(then_consume_seen_before(consumes, c))
+      continue;
+
+    sym_status_t status = SYM_NONE;
+    ast_t* def = symtab_find(rec->snapshot, c->name, &status);
+
+    if(!sym_status_is_consumed(status) ||
+      !is_outliving_field_key(opt, c->name, def))
+      continue;
+
+    report_then_consume(opt, rec->point, c);
+    ok = false;
+  }
+
+  return ok;
+}
+
 // Send each record that leaves `try_ast` through its `then` clause on to the
 // next `try` it reaches.
 static bool forward_points(pass_opt_t* opt, ast_t* try_ast,
@@ -4974,6 +5232,10 @@ static bool forward_points(pass_opt_t* opt, ast_t* try_ast,
 
     refer_point_t* rec = p->rec;
     pass_through_then(opt, rec, try_ast, consumes);
+
+    if((rec->kind == POINT_JUMP) &&
+      !no_field_consumed_by_then(opt, rec, consumes))
+      ok = false;
 
     if(rec->kind == POINT_ERROR)
     {
@@ -5257,23 +5519,30 @@ static bool refer_return(pass_opt_t* opt, ast_t* ast)
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
-  // A then clause that the return runs can define a field, so when the return
-  // runs one, jump_reaches_target checks the fields after the last one.
+  // A then clause that the return runs can define a field of a constructor's
+  // `this`, so when the return runs one, jump_reaches_target checks that every
+  // field is defined after the last one.
   bool crossed_then = false;
   refer_point_t* rec = record_jump(opt, ast, NULL, NULL, &crossed_then);
+  bool in_new = ast_id(opt->check.frame->method) == TK_NEW;
+  bool defer_new_check = (rec != NULL) && crossed_then;
 
-  if((rec != NULL) && crossed_then)
-    return true;
+  symtab_t* statuses = path_statuses(opt, ast);
+  bool ok = no_field_consumed_at_return(opt, ast, statuses,
+    in_new && !defer_new_check);
+  symtab_free(statuses);
 
-  if((ast_id(opt->check.frame->method) == TK_NEW) &&
-    is_this_incomplete(opt, ast))
+  if(defer_new_check)
+    return ok;
+
+  if(in_new && is_this_incomplete(opt, ast))
   {
     ast_error(opt->check.errors, ast,
       "all fields must be defined before constructor returns");
     return false;
   }
 
-  return true;
+  return ok;
 }
 
 static bool refer_error(pass_opt_t* opt, ast_t* ast)
@@ -6344,8 +6613,9 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
       }
 
       // A while loop's condition runs on each iteration, so every consume it
-      // makes from an outer scope must be restored by its end. Its statuses
-      // are the loop's own, and the body hasn't changed them yet.
+      // makes from an outer scope, and every field path it consumes, must be
+      // restored by its end. Its statuses are the loop's own, and the body
+      // hasn't changed them yet.
       if((ast_id(parent) == TK_WHILE) && (ast_childidx(parent, 1) == ast))
       {
         errorframe_t errorf = NULL;

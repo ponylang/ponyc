@@ -10229,12 +10229,12 @@ TEST_F(VerifyTest, ConsumeParentConsumeLetRootInBranch)
     "class Cell\n"
     "  var v: U64 = 1\n"
 
+    "primitive Steal\n"
+    "  fun apply(c: Cell iso): Cell iso^ => consume c\n"
+
     "class Inner\n"
     "  var c: Cell iso\n"
     "  new iso create() => c = recover Cell end\n"
-
-    "actor ReceiverA\n"
-    "  new create(c: Cell iso) => None\n"
 
     "actor ReceiverB\n"
     "  new create(i: Inner iso) => None\n"
@@ -10246,11 +10246,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeLetRootInBranch)
     "  fun ref run(cond: Bool) =>\n"
     "    let l: Inner iso = Inner\n"
     "    l.c = if cond then\n"
-    "      ReceiverA(consume l.c)\n"
     "      ReceiverB(consume l)\n"
     "      return\n"
     "    else\n"
-    "      recover Cell end\n"
+    "      Steal(consume l.c)\n"
     "    end";
 
   TEST_ERRORS_1(src,
@@ -10264,12 +10263,12 @@ TEST_F(VerifyTest, ConsumeParentConsumeVarRootInBranch)
     "class Cell\n"
     "  var v: U64 = 1\n"
 
+    "primitive Steal\n"
+    "  fun apply(c: Cell iso): Cell iso^ => consume c\n"
+
     "class Inner\n"
     "  var c: Cell iso\n"
     "  new iso create() => c = recover Cell end\n"
-
-    "actor ReceiverA\n"
-    "  new create(c: Cell iso) => None\n"
 
     "actor ReceiverB\n"
     "  new create(i: Inner iso) => None\n"
@@ -10281,11 +10280,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeVarRootInBranch)
     "  fun ref run(cond: Bool) =>\n"
     "    var l: Inner iso = Inner\n"
     "    l.c = if cond then\n"
-    "      ReceiverA(consume l.c)\n"
     "      ReceiverB(consume l)\n"
     "      return\n"
     "    else\n"
-    "      recover Cell end\n"
+    "      Steal(consume l.c)\n"
     "    end";
 
   TEST_ERRORS_1(src,
@@ -10299,12 +10297,12 @@ TEST_F(VerifyTest, ConsumeParentConsumeParamRootInBranch)
     "class Cell\n"
     "  var v: U64 = 1\n"
 
+    "primitive Steal\n"
+    "  fun apply(c: Cell iso): Cell iso^ => consume c\n"
+
     "class Inner\n"
     "  var c: Cell iso\n"
     "  new iso create() => c = recover Cell end\n"
-
-    "actor ReceiverA\n"
-    "  new create(c: Cell iso) => None\n"
 
     "actor ReceiverB\n"
     "  new create(i: Inner iso) => None\n"
@@ -10315,11 +10313,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeParamRootInBranch)
 
     "  fun ref run(p: Inner iso, cond: Bool) =>\n"
     "    p.c = if cond then\n"
-    "      ReceiverA(consume p.c)\n"
     "      ReceiverB(consume p)\n"
     "      return\n"
     "    else\n"
-    "      recover Cell end\n"
+    "      Steal(consume p.c)\n"
     "    end";
 
   TEST_ERRORS_1(src,
@@ -10333,8 +10330,8 @@ TEST_F(VerifyTest, ConsumeParentConsumeThisRootInBranch)
     "class Cell\n"
     "  var v: U64 = 1\n"
 
-    "actor ReceiverA\n"
-    "  new create(c: Cell iso) => None\n"
+    "primitive Steal\n"
+    "  fun apply(c: Cell iso): Cell iso^ => consume c\n"
 
     "actor ReceiverB\n"
     "  new create(i: Inner iso) => None\n"
@@ -10345,11 +10342,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeThisRootInBranch)
 
     "  fun iso run(cond: Bool) =>\n"
     "    c = if cond then\n"
-    "      ReceiverA(consume c)\n"
     "      ReceiverB(consume this)\n"
     "      return\n"
     "    else\n"
-    "      recover Cell end\n"
+    "      Steal(consume c)\n"
     "    end\n"
 
     "actor Main\n"
@@ -11497,12 +11493,12 @@ TEST_F(VerifyTest, ConsumeParentTupleElemLocalLetConsumeRejected)
     "class Cell\n"
     "  var v: U64 = 1\n"
 
+    "primitive Steal\n"
+    "  fun apply(c: Cell iso): Cell iso^ => consume c\n"
+
     "class Inner\n"
     "  var c: Cell iso\n"
     "  new iso create() => c = recover Cell end\n"
-
-    "actor ReceiverA\n"
-    "  new create(c: Cell iso) => None\n"
 
     "actor ReceiverB\n"
     "  new create(p: (Inner iso, U64)) => None\n"
@@ -11514,11 +11510,10 @@ TEST_F(VerifyTest, ConsumeParentTupleElemLocalLetConsumeRejected)
     "  fun ref run(cond: Bool) =>\n"
     "    let local_pair: (Inner iso, U64) = (Inner, 1)\n"
     "    local_pair._1.c = if cond then\n"
-    "      ReceiverA(consume local_pair._1.c)\n"
     "      ReceiverB(consume local_pair)\n"
     "      return\n"
     "    else\n"
-    "      recover Cell end\n"
+    "      Steal(consume local_pair._1.c)\n"
     "    end";
 
   TEST_ERRORS_1(src,
@@ -11616,6 +11611,9 @@ TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRoot)
     "class Cell\n"
     "  var v: U64 = 1\n"
 
+    "primitive Steal\n"
+    "  fun apply(c: Cell iso): Cell iso^ => consume c\n"
+
     "class Inner\n"
     "  var c: Cell iso\n"
     "  new iso create() => c = recover Cell end\n"
@@ -11623,9 +11621,6 @@ TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRoot)
     "class Outer\n"
     "  var b: Inner iso\n"
     "  new iso create() => b = Inner\n"
-
-    "actor ReceiverA\n"
-    "  new create(c: Cell iso) => None\n"
 
     "actor ReceiverB\n"
     "  new create(o: Outer iso) => None\n"
@@ -11637,11 +11632,10 @@ TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRoot)
     "  fun ref run(cond: Bool) =>\n"
     "    let l: Outer iso = Outer\n"
     "    l.b.c = if cond then\n"
-    "      ReceiverA(consume l.b.c)\n"
     "      ReceiverB(consume l)\n"
     "      return\n"
     "    else\n"
-    "      recover Cell end\n"
+    "      Steal(consume l.b.c)\n"
     "    end";
 
   TEST_ERRORS_1(src,
@@ -11655,12 +11649,12 @@ TEST_F(VerifyTest, ConsumeParentMultiHopConsumeThisRoot)
     "class Cell\n"
     "  var v: U64 = 1\n"
 
+    "primitive Steal\n"
+    "  fun apply(c: Cell iso): Cell iso^ => consume c\n"
+
     "class Inner\n"
     "  var c: Cell iso\n"
     "  new iso create() => c = recover Cell end\n"
-
-    "actor ReceiverA\n"
-    "  new create(c: Cell iso) => None\n"
 
     "actor ReceiverB\n"
     "  new create(o: Outer iso) => None\n"
@@ -11671,11 +11665,10 @@ TEST_F(VerifyTest, ConsumeParentMultiHopConsumeThisRoot)
 
     "  fun iso run(cond: Bool) =>\n"
     "    b.c = if cond then\n"
-    "      ReceiverA(consume b.c)\n"
     "      ReceiverB(consume this)\n"
     "      return\n"
     "    else\n"
-    "      recover Cell end\n"
+    "      Steal(consume b.c)\n"
     "    end\n"
 
     "actor Main\n"
@@ -13900,6 +13893,207 @@ TEST_F(VerifyTest, ShortCircuitRhsConsumeAndRestoreCompiles)
     "    consume x";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldWithPartialCallThenReturnOutsideAssignment)
+{
+  // The field is consumed at the return only after an error left its
+  // assignment, so verify reports the assignment's partial call, and refer
+  // does not report the return.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "  var d: U32 = 0\n"
+    "primitive Foo\n"
+    "  fun apply() ? => error\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    try i.c = (consume i.c; Foo()?; 1) end\n"
+    "    if b then return end\n"
+    "  fun g(i: Inner, b: Bool) =>\n"
+    "    try\n"
+    "      i.c = (consume i.c; if b then error end; 1)\n"
+    "    else\n"
+    "      return\n"
+    "    end\n"
+    "  fun h(i: Inner, b: Bool) =>\n"
+    "    try i.c = (consume i.c; Foo()?; 1) end\n"
+    "    i.d = (if b then return end; 1)\n"
+    "  fun k(i: Inner, b: Bool) =>\n"
+    "    try i.c = (consume i.c; Foo()?; 1) end\n"
+    "    i.c = (if b then return end; 1)";
+
+  const char* partial =
+    "can't reassign to a consumed field in an expression if there is a"
+    " partial call involved";
+  const char* errs[] = {partial, partial, partial, partial, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, JumpInLoopInsideConsumingAssignmentCompiles)
+{
+  // The break and continue stay inside the assignment.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; while b do if b then break end; continue end; 1)\n"
+    "  fun g(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      x.c = (consume x.c\n"
+    "        while b do if b then break end; continue end\n"
+    "        1)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ErrorThroughThenClauseThatConsumesField)
+{
+  // Verify reports an `error` that runs a consuming then clause as a partial
+  // call. Refer reports only jumps.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32): U32 => x\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    try\n"
+    "      i.c = try\n"
+    "        if b then error end\n"
+    "        1\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        Use(consume i.c)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't reassign to a consumed field in an expression if there is a"
+    " partial call involved");
+}
+
+TEST_F(VerifyTest, ShortCircuitConsumeThisFieldNamesFieldAtLoopExit)
+{
+  // Refer counts `c = 2` under `and` as a reassignment, so only the
+  // short-circuit check in verify reports the loop exit.
+  const char* src =
+    "class C\n"
+    "  var c: U32 = 0\n"
+    "  fun ref f(b: Bool) =>\n"
+    "    while b do\n"
+    "      c = (consume c; b and (c = 2; true); if b then break end; 1)\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Cannot reference consumed field or a field of the same type after"
+    " consume or in any function called.",
+    "identifier 'c' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ShortCircuitRestoreInRhsBeforeReturnRejected)
+{
+  // Verify rejects the write under `and`, so refer's return check needs no
+  // short-circuit counterpart.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; b and (i.c = 2; true); if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type after"
+    " consume or in any function called.");
+}
+
+TEST_F(VerifyTest, ShortCircuitReexecutedLoopCondDeclReadsNewField)
+{
+  // Each run of a loop condition declares a new `o`, so the read of `o.f`
+  // before the consume is not an error. The expected errors come from the
+  // write under `and` and from the `continue`.
+  const char* src =
+    "class Inner\n"
+    "class Outer\n"
+    "  var f: Inner iso\n"
+    "  new create() => f = recover Inner end\n"
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    while\n"
+    "      var o: Outer = Outer.create()\n"
+    "      let x: Inner tag = o.f\n"
+    "      o.f = (\n"
+    "        consume o.f\n"
+    "        c and (o.f = recover Inner end; true)\n"
+    "        if c then continue end\n"
+    "        recover Inner end\n"
+    "      )\n"
+    "      c\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "  fun f2(c: Bool) =>\n"
+    "    while\n"
+    "      let o: Outer = Outer.create()\n"
+    "      let x: Inner tag = o.f\n"
+    "      o.f = (\n"
+    "        consume o.f\n"
+    "        c and (o.f = recover Inner end; true)\n"
+    "        if c then continue end\n"
+    "        recover Inner end\n"
+    "      )\n"
+    "      c\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "  fun f3(c: Bool) =>\n"
+    "    repeat\n"
+    "      None\n"
+    "    until\n"
+    "      match Outer.create()\n"
+    "      | let o: Outer =>\n"
+    "        let x: Inner tag = o.f\n"
+    "        o.f = (\n"
+    "          consume o.f\n"
+    "          c and (o.f = recover Inner end; true)\n"
+    "          if c then continue end\n"
+    "          recover Inner end\n"
+    "        )\n"
+    "      end\n"
+    "      c\n"
+    "    end";
+
+  const char* consumed_ref =
+    "Cannot reference consumed field or a field of the same type after"
+    " consume or in any function called.";
+  const char* loop_exit = "identifier 'o.f' is consumed when the loop exits";
+  const char* errs[] = {consumed_ref, loop_exit, consumed_ref, loop_exit,
+    consumed_ref, loop_exit, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, ShortCircuitConsumeLoopLocalFieldNamesPathAtLoopExit)
+{
+  // Refer counts `x.c = 2` under `and` as a reassignment, so only the
+  // short-circuit check in verify reports the loop exit.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      x.c = (consume x.c; b and (x.c = 2; true); if b then break end; 1)\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Cannot reference consumed field or a field of the same type after"
+    " consume or in any function called.",
+    "identifier 'x.c' is consumed when the loop exits");
 }
 
 TEST_F(VerifyTest, ShortCircuitTryElseSeesUnrestoredConsume)
@@ -17542,60 +17736,6 @@ TEST_F(VerifyTest,
   src += "    end";
 
   TEST_COMPILE(src.c_str());
-}
-
-TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignReexecutedLoopCondDeclResetsSubfieldsCompiles)
-{
-  const char* src =
-    "class Inner\n"
-    "class Outer\n"
-    "  var f: Inner iso\n"
-    "  new create() => f = recover Inner end\n"
-    "class C\n"
-    "  fun f1(c: Bool) =>\n"
-    "    while\n"
-    "      var o: Outer = Outer.create()\n"
-    "      let x: Inner tag = o.f\n"
-    "      o.f = (\n"
-    "        consume o.f\n"
-    "        if c then continue end\n"
-    "        recover Inner end\n"
-    "      )\n"
-    "      c and true\n"
-    "    do\n"
-    "      None\n"
-    "    end\n"
-    "  fun f2(c: Bool) =>\n"
-    "    while\n"
-    "      let o: Outer = Outer.create()\n"
-    "      let x: Inner tag = o.f\n"
-    "      o.f = (\n"
-    "        consume o.f\n"
-    "        if c then continue end\n"
-    "        recover Inner end\n"
-    "      )\n"
-    "      c and true\n"
-    "    do\n"
-    "      None\n"
-    "    end\n"
-    "  fun f3(c: Bool) =>\n"
-    "    repeat\n"
-    "      None\n"
-    "    until\n"
-    "      match Outer.create()\n"
-    "      | let o: Outer =>\n"
-    "        let x: Inner tag = o.f\n"
-    "        o.f = (\n"
-    "          consume o.f\n"
-    "          if c then continue end\n"
-    "          recover Inner end\n"
-    "        )\n"
-    "      end\n"
-    "      c and true\n"
-    "    end";
-
-  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,

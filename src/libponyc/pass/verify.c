@@ -877,6 +877,9 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
   return true;
 }
 
+// pass/refer.c (no_field_consumed_at_return) relies on this rejecting each
+// error exit that leaves a field consumed: relaxing it lets a later return
+// leave the field consumed.
 static bool verify_reassign_consumed(pass_opt_t* opt, ast_t* ast)
 {
   uint32_t ast_flags = ast_checkflag(ast,

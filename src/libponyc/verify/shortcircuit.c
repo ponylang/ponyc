@@ -15,6 +15,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct sc_entry_t
@@ -2606,20 +2607,31 @@ static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
   }
 }
 
-static const char* sc_entry_display_name(ast_t* def, const char* path)
+// For a field path through a local, parameter, or capture, the name is
+// `root.path`.
+static const char* sc_entry_display_name(sc_ctx_t* ctx, ast_t* def,
+  const char* path)
 {
-  if((def != NULL) && (path == NULL))
+  const char* root = NULL;
+
+  if(def != NULL)
   {
     ast_t* id = ast_child(def);
 
     if((id != NULL) && (ast_id(id) == TK_ID))
-      return ast_nice_name(id);
+      root = ast_nice_name(id);
   }
 
-  if(path != NULL)
+  if(path == NULL)
+    return (root != NULL) ? root : "variable";
+
+  if(root == NULL)
     return path;
 
-  return "variable";
+  size_t len = strlen(root) + 1 + strlen(path) + 1;
+  char* buf = (char*)ponyint_pool_alloc_size(len);
+  snprintf(buf, len, "%s.%s", root, path);
+  return stringtab_consume(ctx->opt->strtab, buf, len);
 }
 
 static bool sc_check_loop_consumes(sc_ctx_t* ctx, ast_t* error_site,
@@ -2645,7 +2657,11 @@ static bool sc_check_loop_consumes(sc_ctx_t* ctx, ast_t* error_site,
     if(!sym_status_is_consumed(e->status))
       continue;
 
-    if((e->def != NULL) && ast_is_within(e->def, scope_ast))
+    // A field path's object can outlive a loop that declares the path's root.
+    // Keep in sync with pass/refer.c (all_consumes_in_scope): diverging
+    // causes false positives or missed loop-exit errors.
+    if((e->def != NULL) && (e->path == NULL) &&
+      ast_is_within(e->def, scope_ast))
       continue;
 
     if(sym_status_is_consumed(sc_state_get(pre_loop, e->def, e->path)))
@@ -2653,7 +2669,7 @@ static bool sc_check_loop_consumes(sc_ctx_t* ctx, ast_t* error_site,
 
     ast_error(ctx->opt->check.errors, error_site,
       "identifier '%s' is consumed when the loop exits",
-      sc_entry_display_name(e->def, e->path));
+      sc_entry_display_name(ctx, e->def, e->path));
     ok = false;
   }
 
