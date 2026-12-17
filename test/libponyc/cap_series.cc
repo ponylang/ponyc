@@ -4173,3 +4173,2261 @@ TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedUnderSubEph)
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
+
+// ponylang/ponyc#7894
+TEST_F(CapSeriesTest, AliasedUnionConstraintConsumePreservesAliasing)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[T: (Aliased[A iso] | B val)](x: T): (A iso | B val) =>\n"
+    "    let y: Eph[T] = consume x\n"
+    "    consume y\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedUnionConstraintMemberNotDropped)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun bad[T: (Aliased[A iso] | B val)](x: T): B val => x\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, ChainedAliasedUnionConstraintConsumeRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[X: (A iso | B val), Y: X!](y: Y): (A iso | B val) =>\n"
+    "    consume y\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, MultiHopAliasedUnionConstraintConsumeRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[X: (A iso | B val), Y: X!, Z: Y!](z: Z): (A iso | B val) =>\n"
+    "    consume z\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedChainLowerBoundIsoRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A iso, U: T!](a: A tag): U => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedChainLowerBoundTrnRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A trn, U: T!](a: A box): U => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedChainLowerBoundIsectRejected)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "primitive P\n"
+    "  fun bad[T: (A iso & I #any), U: T!](a: A tag): U => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, DoubleAliasedEphemeralChainLowerBoundRejected)
+{
+  const char* src =
+    "class A\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[T: Eph[A iso], U: T!, V: U!](a: A tag): V => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, DirectAliasedLowerBoundIsoRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A iso](a: A tag): T! => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, DirectAliasedLowerBoundTrnRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A trn](a: A box): T! => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, DirectAliasedLowerBoundSendRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A #send](a: A val): T! => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, DirectAliasedLowerBoundAnyRejected)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A #any](a: A trn): T! => consume a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasWrappedChainLowerBoundRejected)
+{
+  const char* src =
+    "class A\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun bad[T: A iso, U: Aliased[T]](a: A tag): U => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedChainIsectLowerBoundRejected)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "primitive P\n"
+    "  fun bad[T: A iso, U: (T! & I #any)](a: A tag): U => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, DoubleAliasedOuterLowerBoundRejected)
+{
+  const char* src =
+    "class A\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[T: Eph[A iso], U: T!](a: A tag): U! => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, TrailingViewBeforeAliasedLowerBoundRejected)
+{
+  const char* src =
+    "class A\n"
+    "class Holder[T: A iso]\n"
+    "  fun ref bad(a: A tag): ref->T! => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, TrailingViewAfterAliasedLowerBoundRejected)
+{
+  const char* src =
+    "class A\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "class Holder[T: A iso]\n"
+    "  fun ref bad(a: A tag): Aliased[ref->T] => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, ConversionEndingAliasedLowerBoundRejected)
+{
+  const char* src =
+    "class A\n"
+    "type Id[X: Any #any] is X\n"
+    "primitive P\n"
+    "  fun bad[T: A iso](a: A tag): Id[T] iso ! => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, ConversionEndingAliasedIsectLowerBoundRejected)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "type Id[X: Any #any] is X\n"
+    "primitive P\n"
+    "  fun bad[T: (A iso & I #any)](a: A tag): Id[T] iso ! => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, TrailingViewAfterConversionAliasedAnyRejected)
+{
+  const char* src =
+    "class A\n"
+    "type Id[X: Any #any] is X\n"
+    "class HolderAny[T: A #any]\n"
+    "  fun ref bad(a: A tag): ref->(Id[T] iso !) => a\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, TrailingViewLowerBoundTightensToEphemeralTrn)
+{
+  const char* src =
+    "class A\n"
+    "class Holder[T: A trn]\n"
+    "  fun ref bad(g: {(): A trn}): ref->T => g()\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, TrailingViewLowerBoundTightensToEphemeralIso)
+{
+  const char* src =
+    "class A\n"
+    "class Holder[T: A iso]\n"
+    "  fun ref bad(g: {(): A iso}): ref->T => g()\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, TrailingViewCapSetLowerBoundRejectsNonEphemeral)
+{
+  const char* src =
+    "class A\n"
+    "class HolderAny[T: A #any]\n"
+    "  fun iso bad_iso(g: {(): A iso}): iso->T => g()\n"
+    "class HolderRead[T: A #read]\n"
+    "  fun bad_trn(g: {(): A trn}): this->T => g()\n";
+
+  TEST_ERRORS_2(src,
+    "function body isn't the result type",
+    "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, ThisViewAliasedTrnLowerBoundDoesNotCrash)
+{
+  const char* src =
+    "class A\n"
+    "class Holder[T: A trn]\n"
+    "  fun bad_val(a: A val): this->T! => a\n"
+    "  fun bad_trn(a: A trn): this->T! => consume a\n";
+
+  TEST_ERRORS_2(src,
+    "function body isn't the result type",
+    "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedLowerBoundPositiveControlsValid)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "type Eph[X: Any #any] is X^\n"
+    "type Id[X: Any #any] is X\n"
+    "class Holder[T: A iso]\n"
+    "  fun box ok_box_view(a: A tag): box->T! => a\n"
+    "  fun ref ok_ref_iso(a: A iso): ref->T => consume a\n"
+    "class HolderTrn[T: A trn]\n"
+    "  fun ref ok_ref_trn(a: A trn): ref->T => consume a\n"
+    "class HolderAny[T: A #any]\n"
+    "  fun box ok_box(a: A val): box->T => a\n"
+    "  fun val ok_val(a: A val): val->T => a\n"
+    "  fun iso ok_iso(a: A iso): iso->T => consume a\n"
+    "  fun trn ok_trn(a: A iso): trn->T => consume a\n"
+    "  fun ok_this(a: A iso): this->T => consume a\n"
+    "class HolderVal[T: A val]\n"
+    "  fun ref ok_conv_view_alias(a: A tag): ref->(Id[T] iso !) => a\n"
+    "  fun ref ok_alias_conv_view(a: A tag): Aliased[ref->(Id[T] iso)] => a\n"
+    "class HolderRead[T: A #read]\n"
+    "  fun ok_this(a: A trn): this->T => consume a\n"
+    "primitive P\n"
+    "  fun ok_aliased_con[T: Aliased[A iso]](a: A tag): T => a\n"
+    "  fun ok_aliased_viewed_con[T: Aliased[iso->A ref]](a: A tag): T => a\n"
+    "  fun ok_eph_alias[T: Eph[A iso]](a: A iso): T! => consume a\n"
+    "  fun ok_narrow_val[T: A #send](a: A val): (T! | None) =>\n"
+    "    iftype T <: A val then a else None end\n"
+    "  fun ok_conv_val[T: A iso](a: A val): Id[T] val ! => a\n"
+    "  fun ok_conv_isect_val[T: (A iso & I #any)](a: A val): Id[T] val ! =>\n"
+    "    a\n"
+    "  fun ok_pruned_union[T: ((A iso | A ref) & A ref)](a: A ref): T => a\n"
+    "  fun ok_eph_isect_lower[T: (Eph[A iso] & I #any), U: T!](\n"
+    "    a: A iso): U\n"
+    "  =>\n"
+    "    consume a\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, AliasedUnionAndSingleConstraintsValid)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun ok_union[T: (Aliased[A iso] | B val)](x: T): (A tag | B val) =>\n"
+    "    consume x\n"
+    "  fun ok_chain[X: (A iso | B val), Y: X!, Z: Y!](z: Z):\n"
+    "    (A tag | B val)\n"
+    "  =>\n"
+    "    consume z\n"
+    "  fun ok_single[X: A iso, Y: X!, Z: Y](z: Z): A tag => z\n"
+    "  fun ok_viewed[T: Aliased[iso->A ref]](x: T): A tag => x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, AliasedViewedUnionMemberNotDropped)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun bad[T: (Aliased[iso->A ref] | B ref)](x: T): B ref => x\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedFieldReadUnionConstraintPreservesAliasing)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class Outer[X: (A iso | B ref)]\n"
+    "  var f: X!\n"
+    "  new create(f': X!) => f = f'\n"
+    "  fun step1(o: Outer[X] ref): (A iso | B ref) => o.f\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, TypeAliasMemberInUnionConstraintPreservesAliasing)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type IsoA is A iso\n"
+    "class Outer[X: (IsoA | B ref)]\n"
+    "  var f: X!\n"
+    "  new create(f': X!) => f = f'\n"
+    "  fun step1(o: Outer[X] ref): (A iso | B ref) => o.f\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, CompoundAliasMemberInUnionConstraintPreservesAliasing)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "type IsoOrVal is (A iso | B val)\n"
+    "class Outer[X: (IsoOrVal | C ref)]\n"
+    "  var f: X!\n"
+    "  new create(f': X!) => f = f'\n"
+    "  fun step1(o: Outer[X] ref): (A iso | B val | C ref) => o.f\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedViewedAndAliasMembersInUnionConstraintValid)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "type IsoA is A iso\n"
+    "type IsoOrVal is (A iso | B val)\n"
+    "class Outer[X: (IsoOrVal | C ref)]\n"
+    "  var f: X!\n"
+    "  new create(f': X!) => f = f'\n"
+    "  fun ok_read(o: Outer[X] ref): (A tag | B val | C ref) => o.f\n"
+    "  fun ok_filtered(x: X): (C ref | None) =>\n"
+    "    iftype X <: C ref then x else None end\n"
+    "primitive P\n"
+    "  fun ok_viewed_union[T: (Aliased[iso->A ref] | B ref)](x: T):\n"
+    "    (A tag | B ref)\n"
+    "  =>\n"
+    "    x\n"
+    "  fun ok_talias[X: (IsoA | B ref)](x: X!): (A tag | B ref) => x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, CapSetUnionMemberNotDropped)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[T: (A #send | B ref)](x: T): B ref => x\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedCapSetUnionMemberNotDropped)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[X: (A #send | B ref), Y: X!](y: Y): B ref => y\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedTrnUnionConstraintConsumeRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[X: (A trn | B val), Y: X!](y: Y): (A trn | B val) =>\n"
+    "    consume y\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, CapSetAndTrnUnionConstraintsValid)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "primitive P\n"
+    "  fun accept_send[Z: (A #send | B ref)](z: Z) => None\n"
+    "  fun accept_share[Z: (A #share | B ref)](z: Z) => None\n"
+    "  fun accept_any_share[Z: Any #share](z: Z) => None\n"
+    "  fun accept_any_read[Z: Any #read](z: Z) => None\n"
+    "  fun accept_box[Z: (A box | B box)](z: Z) => None\n"
+    "  fun accept_read[Z: (A #read | B #read)](z: Z) => None\n"
+    "  fun accept_tag[Z: (A tag | B tag)](z: Z) => None\n"
+    "  fun ok_send[T: (A #send | B ref)](x: T) =>\n"
+    "    accept_send[T](consume x)\n"
+    "  fun ok_share[X: (A #send | B ref), Y: X!](y: Y) =>\n"
+    "    accept_share[Y](y)\n"
+    "  fun ok_share_union[T: (Aliased[A iso] | B val)](t: T) =>\n"
+    "    accept_any_share[T](t)\n"
+    "  fun ok_share_chain[X: (A iso | B val), Y: X!](y: Y) =>\n"
+    "    accept_any_share[Y](y)\n"
+    "  fun ok_trn[X: (A trn | B val), Y: X!](y: Y): (A box | B val) =>\n"
+    "    accept_any_read[Y](y)\n"
+    "    consume y\n"
+    "  fun ok_trn_box[X: (A trn | B box), Y: X!](y: Y) =>\n"
+    "    accept_box[Y](y)\n"
+    "    accept_read[Y](y)\n"
+    "  fun ok_iso_tag[X: (A iso | B tag), Y: X!](y: Y) =>\n"
+    "    accept_tag[Y](y)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, AliasedTypeParamRefMemberConsumeRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun bad[Y: (A iso | B val), T: (Y! | C ref)](x: T):\n"
+    "    (A iso | B val | C ref)\n"
+    "  =>\n"
+    "    consume x\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedTypeParamRefDirectMemberNotDropped)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun f[R: (A iso | B ref), T: (R! | B ref)](t: T): B ref => t\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedTypeParamRefChainedMemberNotDropped)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun h[R: (A iso | B ref), T: (R | B ref), S: T!](s: S): B ref => s\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, AliasedTypeParamRefTrnReadNarrowPreservesTrn)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "  fun box b_only() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A trn | B ref), T: (R! | B ref)](t: T) =>\n"
+    "    iftype T <: (A box | B ref) then\n"
+    "      t.b_only()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'b_only'");
+}
+
+TEST_F(CapSeriesTest, AliasedTypeParamRefIsoTagNarrowPreservesIso)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "  fun tag b_only() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A iso | B ref), T: (R! | B tag)](t: T) =>\n"
+    "    iftype T <: Any tag then\n"
+    "      t.b_only()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'b_only'");
+}
+
+TEST_F(CapSeriesTest, AliasedTypeParamRefPreimagesValid)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun ok[Y: (A iso | B val), T: (Y! | C ref)](x: T):\n"
+    "    (A tag | B val | C ref)\n"
+    "  =>\n"
+    "    consume x\n"
+    "  fun ok_val[R: (A iso | B val), T: (R! | B val)](t: T):\n"
+    "    (B val | None)\n"
+    "  =>\n"
+    "    iftype T <: Any val then\n"
+    "      t\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, ConversionEndingRecoverUnionAliasedRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun make[T: (A ref | B ref)](): T ? => error\n"
+    "  fun bad[T: (A ref | B ref)](): (A iso | B iso) ? =>\n"
+    "    let y = recover iso make[T]()? end\n"
+    "    let z: (A iso | B iso) = y\n"
+    "    consume z\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(CapSeriesTest, ConversionEndingUnionConstraintValid)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun make[T: (A ref | B ref)](): T ? => error\n"
+    "  fun ok_fresh[T: (A ref | B ref)](): (A iso^ | B iso^) ? =>\n"
+    "    recover iso make[T]()? end\n"
+    "  fun ok_aliased[T: (A ref | B ref)](): (A tag | B tag) ? =>\n"
+    "    let y = recover iso make[T]()? end\n"
+    "    let z = y\n"
+    "    z\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, EphemeralUnionUnderAliasedChainNotDropped)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[X: (Eph[A iso] | B ref), Y: X!](y: Y): B ref => y\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, DoubleAliasedEphemeralUnionBecomesAliased)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[X: (Eph[A iso] | B val), Y: X!, Z: Y!](z: Z):\n"
+    "    (A iso | B val)\n"
+    "  =>\n"
+    "    consume z\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, ConsumeAfterAliasChainDoesNotUncancelAliasedMember)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[X: (Eph[A iso] | B iso), Y: X!, Z: Eph[Y]](z: Z):\n"
+    "    (A iso | B iso)\n"
+    "  =>\n"
+    "    consume z\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, NonCommutingAliasAndConsumeChainsValid)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun ok_alias_after_consume[X: (A iso | B val), Y: Eph[X],\n"
+    "    Z: Y!](z: Z): (A iso | B val)\n"
+    "  =>\n"
+    "    consume z\n"
+    "  fun ok_consume_after_alias[X: (Eph[A iso] | B iso), Y: X!,\n"
+    "    Z: Eph[Y]](z: Z): (A iso^ | B tag)\n"
+    "  =>\n"
+    "    consume z\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, UnsatisfiableAliasedIntersectionRejected)
+{
+  const char* src =
+    "trait I\n"
+    "class A is I\n"
+    "primitive P\n"
+    "  fun bad[T: (A iso & I box), U: T!](u: U) => None\n";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(CapSeriesTest, MixedEphemeralIntersectionNotUnsoundShare)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "class B is I\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun need_share[Z: I #share](z: Z) => None\n"
+    "  fun bad[T: ((Eph[A iso] | B iso) & I #any), U: T!](u: U) =>\n"
+    "    need_share[U](consume u)\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(CapSeriesTest, MixedEphemeralTrnIntersectionNotUnsoundAlias)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "class B is I\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun need_alias[Z: I #alias](z: Z) => None\n"
+    "  fun bad[T: ((Eph[A trn] | B ref) & I #any), U: T!](u: U) =>\n"
+    "    need_alias[U](consume u)\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(CapSeriesTest, MixedByMixedEphemeralIntersectionPreservesMembers)
+{
+  const char* src =
+    "interface I\n"
+    "  fun iso call_i()\n"
+    "interface J\n"
+    "class A is J\n"
+    "class B is I\n"
+    "  fun iso call_i() => None\n"
+    "class C\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun boom[T: ((Eph[A iso] | B iso | C val) &\n"
+    "    (Eph[I iso] | J iso | C val)), U: T!](u: U) =>\n"
+    "    iftype U <: Any iso then\n"
+    "      (consume u).call_i()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'call_i'");
+}
+
+TEST_F(CapSeriesTest, EphemeralConstraintsAndAliasedIntersectionsValid)
+{
+  const char* src =
+    "interface I\n"
+    "  fun iso call_i()\n"
+    "  fun tag call_tag()\n"
+    "trait Tr\n"
+    "class A is (Tr & I)\n"
+    "  fun iso call_i() => None\n"
+    "  fun tag call_tag() => None\n"
+    "class B is I\n"
+    "  fun iso call_i() => None\n"
+    "  fun tag call_tag() => None\n"
+    "class C\n"
+    "type Eph[X: Any #any] is X^\n"
+    "actor Receiver\n"
+    "  be recv[X: Any #send](x: X) => None\n"
+    "primitive P\n"
+    "  fun ok_eph_union[X: (Eph[A iso] | B ref), Y: X!](y: Y):\n"
+    "    (A iso | B ref)\n"
+    "  =>\n"
+    "    consume y\n"
+    "  fun ok_double_alias[X: (Eph[A iso] | B val), Y: X!, Z: Y!](z: Z):\n"
+    "    (A tag | B val)\n"
+    "  =>\n"
+    "    consume z\n"
+    "  fun ok_isect_send[T: (A iso & I #any), U: T!](r: Receiver, u: U) =>\n"
+    "    r.recv[U](u)\n"
+    "  fun ok_eph_order_1[T: (Eph[A iso] & I #any), U: T!](u: U):\n"
+    "    (A iso & I iso)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_eph_order_2[T: (A #any & Eph[I iso]), U: T!](u: U):\n"
+    "    (A iso & I iso)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_mixed[T: ((Eph[A iso] | B iso) & I #any), U: T!](u: U):\n"
+    "    (A iso | B tag)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_mixed_iso_narrow[T: ((Eph[Tr iso] | B iso) & I #any),\n"
+    "    U: T!](u: U)\n"
+    "  =>\n"
+    "    iftype U <: Any iso then\n"
+    "      (consume u).call_i()\n"
+    "    end\n"
+    "  fun ok_mixed_tag_narrow[T: ((Eph[A iso] | B iso) & I iso),\n"
+    "    U: T!](u: U)\n"
+    "  =>\n"
+    "    iftype U <: Any tag then\n"
+    "      u.call_tag()\n"
+    "    end\n"
+    "  fun ok_mixed_ref_drop[T: (((Eph[A iso] | B iso) & I iso) | C ref),\n"
+    "    U: T!](u: U): (C ref | None)\n"
+    "  =>\n"
+    "    iftype U <: Any ref then\n"
+    "      u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun ok_send_consume[R: A #send, T: (Eph[R] & A val)](t: T): A val =>\n"
+    "    t\n"
+    "  fun ok_send_consume_iso[R: A #send, T: (Eph[R] & A iso),\n"
+    "    U: T!](u: U): A iso\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_any_consume[R: A #any, T: (Eph[R] & A ref)](t: T): A ref =>\n"
+    "    t\n"
+    "  fun ok_any_consume_iso[R: A #any, T: (Eph[R] & A iso),\n"
+    "    U: T!](u: U): A iso\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_any_consume_trn[R: A #any, T: (Eph[R] & A trn),\n"
+    "    U: T!](u: U): A trn\n"
+    "  =>\n"
+    "    consume u\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefUnionNoDuplication)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun dup[R: Eph[A iso], T: (R | B ref), U: T!](u: U): U =>\n"
+    "    let a: U = u\n"
+    "    consume a\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefIsectNoDuplication)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun dup[R: Eph[A iso], T: (R & I #any), U: T!](u: U): U =>\n"
+    "    let a: U = u\n"
+    "    consume a\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnionNoDuplication)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun dup[R: Eph[A iso], T: (R! | B ref)](t: T): T =>\n"
+    "    let a: T = t\n"
+    "    consume a\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnsatIsectRejected)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[R: Eph[A iso], T: (R! & I ref)](t: T) => None\n";
+
+  TEST_ERRORS_1(src, "type parameter constraint has no valid capability");
+}
+
+TEST_F(CapSeriesTest, ChainedEphemeralTypeParamRefNoDuplication)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun dup[S: A iso, R: Eph[S], T: (R | B ref), U: T!](u: U): U =>\n"
+    "    let a: U = u\n"
+    "    consume a\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(CapSeriesTest, UnconstrainedEphemeralStepNoPromotion)
+{
+  const char* src =
+    "class B\n"
+    "type Eph[X] is X^\n"
+    "primitive P\n"
+    "  fun bad[S, R: Eph[S], T: (R | B ref), U: T!, V: U!](v: V):\n"
+    "    (R | B ref)\n"
+    "  =>\n"
+    "    consume v\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, LegalIftypeConsumedTypeParamPreservesValBranch)
+{
+  const char* src =
+    "class A\n"
+    "  var x: U64 = 123\n"
+    "class B\n"
+    "  fun b_only() => None\n"
+    "primitive P\n"
+    "  fun f[R: A #send, T: (R | B val)](t: T) =>\n"
+    "    iftype T <: (R^ | B val) then\n"
+    "      iftype T <: (A val | B val) then\n"
+    "        t.b_only()\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'b_only'");
+}
+
+TEST_F(CapSeriesTest, ForwardReferencedArrowConstraintReportsCleanError)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Arr[K: Any #any] is K->A\n"
+    "class C[K: Any #any, U: T!, T: (R | B ref), R: Arr[K]]\n"
+    "  fun f(u: U) => None\n";
+
+  TEST_ERRORS_2(src,
+    "constraint contains an arrow type",
+    "constraint contains an arrow type");
+}
+
+TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefMemberKeepsAlias)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[R: Eph[A iso], T: (R! | B ref), U: T!](u: U):\n"
+    "    (A iso | B ref)\n"
+    "  =>\n"
+    "    consume u\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, PartialNarrowEphemeralTypeParamRefRejectsDroppedMember)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[R: (Eph[A iso] | B val), T: (R! | C iso)](t: T):\n"
+    "    (C iso | None)\n"
+    "  =>\n"
+    "    iftype T <: Any iso then\n"
+    "      consume t\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefConsumeAliasCollisionRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[R: (Eph[A iso] | B iso | C tag), T: (R | U8),\n"
+    "    U: T!](u: U): (A iso^ | B iso^ | C tag | U8)\n"
+    "  =>\n"
+    "    consume u\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefAliasConsumeCollisionRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun take[Z: (A iso | B tag | C tag | U8)](z: Z) => None\n"
+    "  fun bad[R: (Eph[A iso] | B iso | C tag), T: (Eph[R] | U8),\n"
+    "    U: T!](u: U)\n"
+    "  =>\n"
+    "    take[U](consume u)\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefTrnConsumeAliasCollisionRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun bad[R: (Eph[A trn] | B trn | C box), T: (R | U8),\n"
+    "    U: T!](u: U): (A trn^ | B trn | C box | U8)\n"
+    "  =>\n"
+    "    consume u\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(CapSeriesTest, MutualCycleViaTypeAliasErrors)
+{
+  const char* src =
+    "type Alias[X] is (X | None)\n"
+    "class C[A: (Alias[B] | None), B: (A | None)]\n"
+    "  fun f(a: A) => None\n";
+
+  TEST_ERRORS_2(src,
+    "type parameter 'A' can't appear directly in its own constraint",
+    "type parameter 'B' can't appear directly in its own constraint");
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefAndForwardConstraintsValid)
+{
+  const char* src =
+    "trait Tr\n"
+    "interface I\n"
+    "class A is I\n"
+    "class B\n"
+    "class C\n"
+    "type Eph[X] is X^\n"
+    "primitive P\n"
+    "  fun ok_unconstrained[S, R: Eph[S], T: (R | B ref), U: T!](u: U):\n"
+    "    (S | B ref)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_unconstrained_r[S, R: Eph[S], T: (R | B ref), U: T!](u: U):\n"
+    "    (R | B ref)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_nonfinal_u[R: Eph[Tr iso], T: (R | B ref)](t: T):\n"
+    "    (R | B ref)\n"
+    "  =>\n"
+    "    consume t\n"
+    "  fun ok_nonfinal_aliased[R: Eph[Tr iso], T: (R! | B ref)](t: T):\n"
+    "    (R! | B ref)\n"
+    "  =>\n"
+    "    consume t\n"
+    "  fun ok_nonfinal_aliased_call[R: Eph[Tr iso], T: (R! | B ref)](\n"
+    "    t: T): (R! | B ref)\n"
+    "  =>\n"
+    "    id_u[T](consume t)\n"
+    "  fun ok_nonfinal_chain[R: Eph[Tr iso], T: (R | B ref), U: T!](u: U):\n"
+    "    (R! | B ref)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_nonfinal_i[R: Eph[Tr iso], T: (R & I #any)](t: T):\n"
+    "    (R & I tag)\n"
+    "  =>\n"
+    "    consume t\n"
+    "  fun ok_isect[R: Eph[A iso], T: (R! & I #any)](t: T):\n"
+    "    (A iso & I iso)\n"
+    "  =>\n"
+    "    consume t\n"
+    "  fun ok_consume[R: Eph[A iso], T: (R | B ref), U: T!](u: U):\n"
+    "    (A iso^ | B ref)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_narrow_drop[R: Eph[A iso], T: (R | B val), U: T!](u: U):\n"
+    "    (B val | None)\n"
+    "  =>\n"
+    "    iftype U <: Any val then u else None end\n"
+    "  fun ok_partial_val[R: (Eph[A iso] | B val), T: (R! | C ref)](t: T):\n"
+    "    (B val | None)\n"
+    "  =>\n"
+    "    iftype T <: Any val then t else None end\n"
+    "  fun ok_partial_iso[R: (Eph[A iso] | B val), T: (R! | C ref)](t: T):\n"
+    "    (A iso | None)\n"
+    "  =>\n"
+    "    iftype T <: Any iso then consume t else None end\n"
+    "  fun id_u[X](x: X): X => consume x\n"
+    "  fun ok_fwd_u[U: V!, V: T!, T: (R | B ref), R](u: U): (R! | B ref) =>\n"
+    "    u\n"
+    "  fun ok_fwd_i[U: V!, V: T!, T: (R & B #any), R](u: U): B tag => u\n"
+    "  fun ok_consume_alias_collision[\n"
+    "    R: (Eph[A iso] | B iso | C tag), T: (R | U8), U: T!](u: U):\n"
+    "    (A iso^ | B tag | C tag | U8)\n"
+    "  =>\n"
+    "    consume u\n"
+    "  fun ok_alias_consume_collision[\n"
+    "    R: (Eph[A iso] | B iso | C tag), T: (Eph[R] | U8), U: T!](u: U):\n"
+    "    (A iso | B iso | C tag | U8)\n"
+    "  =>\n"
+    "    id_u[U](consume u)\n"
+    "  fun ok_trn_collision[\n"
+    "    R: (Eph[A trn] | B trn | C box), T: (R | U8), U: T!](u: U):\n"
+    "    (A trn^ | B box | C box | U8)\n"
+    "  =>\n"
+    "    consume u\n";
+
+  TEST_COMPILE(src);
+}
+
+// Exercises constraint-mask memoization at declaration time on deep DAGs.
+TEST_F(CapSeriesTest, DiamondConstraintMaskMemoLinearTime)
+{
+  std::string dag = "class A\nclass B\nprimitive P\n  fun f[\n";
+  dag += "    P0: A ref, Q0: A ref";
+  for(int i = 1; i <= 22; i++)
+  {
+    dag += ",\n    P" + std::to_string(i) + ": (P" + std::to_string(i - 1) +
+      " | Q" + std::to_string(i - 1) + "), Q" + std::to_string(i) + ": (Q" +
+      std::to_string(i - 1) + " | P" + std::to_string(i - 1) + ")";
+  }
+  dag += ",\n    T1: (P22 | B ref), U1: T1!,\n"
+    "    T2: (P22 & B ref)](u1: U1, t2: T2) => None\n";
+
+  TEST_COMPILE(dag.c_str());
+  ASSERT_EQ(TK_REF, type_start_cap(type_of("u1")));
+
+  std::string alias_dag =
+    "class B\n"
+    "type Pair[X] is (X | X)\n"
+    "primitive P\n"
+    "  fun f[R, T: ";
+  for(int i = 0; i < 25; i++)
+    alias_dag += "Pair[";
+  alias_dag += "R";
+  for(int i = 0; i < 25; i++)
+    alias_dag += "]";
+  alias_dag += ", U: T!](u: U) => None\n";
+
+  TEST_COMPILE(alias_dag.c_str());
+  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(type_of("u")));
+}
+
+TEST_F(CapSeriesTest, TrailingViewTypeParamRefInAliasedUnion)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun f[R: A #read, X: (A #any | B ref), Y: X!](\n"
+    "    r: R, b: B ref, x: X, y: Y) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* r_type = type_of("r");
+  ast_t* b_ref = type_of("b");
+  ast_t* x_type = type_of("x");
+  ast_t* y_type = type_of("y");
+  ASSERT_NE((void*)NULL, r_type);
+  ASSERT_NE((void*)NULL, b_ref);
+  ASSERT_NE((void*)NULL, x_type);
+  ASSERT_NE((void*)NULL, y_type);
+
+  ast_t* x_def = (ast_t*)ast_data(x_type);
+  ast_t* tv_r = ast_dup(r_type);
+  type_view(tv_r, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
+    TK_NONE, tv_r);
+  ast_t* u = ast_from(x_def, TK_UNIONTYPE);
+  ast_append(u, tv_r);
+  ast_append(u, ast_dup(b_ref));
+
+  ast_t* x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, u);
+
+  ast_t* y_dup = ast_dup(y_type);
+  typeparam_set_cap(y_dup);
+  ASSERT_EQ(TK_CAP_ANY, type_start_cap(y_dup));
+
+  ast_t* upper = typeparam_upper(y_dup);
+  ASSERT_NE((void*)NULL, upper);
+  ASSERT_EQ(TK_UNIONTYPE, ast_id(upper));
+  ASSERT_EQ(2u, ast_childcount(upper));
+  ASSERT_EQ(TK_TAG, type_cap(ast_child(upper)));
+  token_id r_caps[CAP_SPLIT_MAX];
+  token_id r_ephs[CAP_SPLIT_MAX];
+  int r_count = 0;
+  ASSERT_TRUE(cap_series_replay_split(ast_child(upper), TK_REF, TK_NONE,
+    r_caps, r_ephs, &r_count));
+  ASSERT_EQ(1, r_count);
+  ASSERT_EQ(TK_ISO, r_caps[0]);
+  ASSERT_EQ(TK_NONE, r_ephs[0]);
+  ast_free_unattached(upper);
+
+  type_set_start_cap(y_dup, TK_VAL);
+  ast_t* upper_val = typeparam_upper(y_dup);
+  ASSERT_NE((void*)NULL, upper_val);
+  ASSERT_EQ(1u, ast_childcount(upper_val));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_val)));
+  ASSERT_EQ(TK_TAG, type_cap(ast_child(upper_val)));
+  ast_free_unattached(upper_val);
+
+  type_set_start_cap(y_dup, TK_ISO);
+  ast_t* upper_iso = typeparam_upper(y_dup);
+  ASSERT_NE((void*)NULL, upper_iso);
+  ASSERT_EQ(1u, ast_childcount(upper_iso));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_iso)));
+  ASSERT_EQ(TK_TAG, type_cap(ast_child(upper_iso)));
+  ast_free_unattached(upper_iso);
+
+  // (iso^->R)! produces {iso, val}, so narrowing to tag must drop it.
+  type_set_start_cap(y_dup, TK_TAG);
+  ASSERT_EQ((void*)NULL, typeparam_upper(y_dup));
+
+  ast_free_unattached(y_dup);
+}
+
+TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun f[X: (A #any | B ref), Y: X!,\n"
+    "    V1: A #any, V2: Eph[V1], V3: V2!,\n"
+    "    V4: V1!, V5: V4!, V6: Eph[V4]](\n"
+    "    a: A ref, b: B ref, x: X, y: Y,\n"
+    "    v1: V1, v2: V2, v3: V3, v4: V4, v5: V5, v6: V6) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* a_ref = type_of("a");
+  ast_t* b_ref = type_of("b");
+  ast_t* x_type = type_of("x");
+  ast_t* y_type = type_of("y");
+  ast_t* v1_type = type_of("v1");
+  ast_t* v2_type = type_of("v2");
+  ast_t* v3_type = type_of("v3");
+  ast_t* v4_type = type_of("v4");
+  ast_t* v5_type = type_of("v5");
+  ast_t* v6_type = type_of("v6");
+  ASSERT_NE((void*)NULL, a_ref);
+  ASSERT_NE((void*)NULL, b_ref);
+  ASSERT_NE((void*)NULL, x_type);
+  ASSERT_NE((void*)NULL, y_type);
+  ASSERT_NE((void*)NULL, v1_type);
+  ASSERT_NE((void*)NULL, v2_type);
+  ASSERT_NE((void*)NULL, v3_type);
+  ASSERT_NE((void*)NULL, v4_type);
+  ASSERT_NE((void*)NULL, v5_type);
+  ASSERT_NE((void*)NULL, v6_type);
+
+  ast_t* x_def = (ast_t*)ast_data(x_type);
+  ast_t* tv_nom = ast_dup(a_ref);
+  type_set_start_cap(tv_nom, TK_CAP_READ);
+  type_view(tv_nom, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, tv_nom);
+  ast_t* u = ast_from(x_def, TK_UNIONTYPE);
+  ast_append(u, tv_nom);
+  ast_append(u, ast_dup(b_ref));
+  ast_t* x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, u);
+
+  ast_t* y_dup = ast_dup(y_type);
+  typeparam_set_cap(y_dup);
+  ASSERT_EQ(TK_CAP_ANY, type_start_cap(y_dup));
+
+  ast_t* upper = typeparam_upper(y_dup);
+  ASSERT_NE((void*)NULL, upper);
+  ASSERT_EQ(2u, ast_childcount(upper));
+  ASSERT_EQ(TK_TAG, type_cap(ast_child(upper)));
+  ast_free_unattached(upper);
+
+  ast_t* x_aliased = ast_dup(x_type);
+  typeparam_set_cap(x_aliased);
+  type_set_eph(x_aliased, TK_ALIASED);
+  ast_t* upper_x = typeparam_upper(x_aliased);
+  ASSERT_NE((void*)NULL, upper_x);
+  ASSERT_EQ(2u, ast_childcount(upper_x));
+  ASSERT_EQ(TK_TAG, type_cap(ast_child(upper_x)));
+  ast_free_unattached(upper_x);
+  ast_free_unattached(x_aliased);
+  ast_free_unattached(y_dup);
+
+  // Outer ^ on non-ephemeral iso->A ref produces (iso->A ref)^.
+  ast_t* iso_v = ast_dup(a_ref);
+  type_view(iso_v, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, iso_v);
+  ast_t* u_iso = ast_from(x_def, TK_UNIONTYPE);
+  ast_append(u_iso, ast_dup(iso_v));
+  ast_append(u_iso, ast_dup(b_ref));
+  x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, u_iso);
+
+  ast_t* x_iso_aliased = ast_dup(x_type);
+  typeparam_set_cap(x_iso_aliased);
+  type_set_eph(x_iso_aliased, TK_ALIASED);
+  ast_t* upper_iso_a = typeparam_upper(x_iso_aliased);
+  ASSERT_NE((void*)NULL, upper_iso_a);
+  ASSERT_EQ(2u, ast_childcount(upper_iso_a));
+  ASSERT_EQ(TK_TAG, cap_single(ast_child(upper_iso_a)));
+  ASSERT_EQ(TK_ALIASED, type_eph(ast_child(upper_iso_a)));
+  ast_free_unattached(upper_iso_a);
+  ast_free_unattached(x_iso_aliased);
+
+  ast_t* x_eph = ast_dup(x_type);
+  typeparam_set_cap(x_eph);
+  type_set_eph(x_eph, TK_EPHEMERAL);
+  ast_t* upper_eph = typeparam_upper(x_eph);
+  ASSERT_NE((void*)NULL, upper_eph);
+  ASSERT_EQ(2u, ast_childcount(upper_eph));
+  ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_eph)));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(ast_child(upper_eph)));
+  ast_free_unattached(upper_eph);
+  ast_free_unattached(x_eph);
+
+  // Replace Eph[V1] / Eph[V4] aliases with direct V1^ / V4^ constraints so
+  // constraint-chain traversal composes ^, ! o ^, !!, and ^ o ! directly.
+  ast_t* v1_def = (ast_t*)ast_data(v1_type);
+  ast_t* v2_def = (ast_t*)ast_data(v2_type);
+  ast_t* v6_def = (ast_t*)ast_data(v6_type);
+
+  ast_t* v2_con = ast_childidx(v2_def, 1);
+  ast_t* v1_eph_ref = ast_dup(v1_type);
+  type_set_eph(v1_eph_ref, TK_EPHEMERAL);
+  ast_replace(&v2_con, v1_eph_ref);
+
+  ast_t* v6_con = ast_childidx(v6_def, 1);
+  ast_t* v4_eph_ref = ast_dup(v4_type);
+  type_set_eph(v4_eph_ref, TK_EPHEMERAL);
+  ast_replace(&v6_con, v4_eph_ref);
+
+  // ^ (V2: V1^) turns iso->A ref into (iso->A ref)^.
+  ast_t* v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, ast_dup(iso_v));
+  ast_t* v2_dup = ast_dup(v2_type);
+  typeparam_set_cap(v2_dup);
+  ast_t* u_v2 = typeparam_upper(v2_dup);
+  ASSERT_NE((void*)NULL, u_v2);
+  ASSERT_EQ(TK_ISO, type_cap(u_v2));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(u_v2));
+  ast_free_unattached(u_v2);
+  ast_free_unattached(v2_dup);
+
+  // ! o ^ (V3: V2!) maps iso->A ref to non-ephemeral iso.
+  ast_t* v3_dup = ast_dup(v3_type);
+  typeparam_set_cap(v3_dup);
+  ast_t* u_v3 = typeparam_upper(v3_dup);
+  ASSERT_NE((void*)NULL, u_v3);
+  ASSERT_EQ(TK_ISO, type_cap(u_v3));
+  ASSERT_EQ(TK_NONE, type_eph(u_v3));
+  ast_free_unattached(u_v3);
+  ast_free_unattached(v3_dup);
+
+  // ^ o ! (V6: V4^) aliases non-ephemeral iso->A ref to iso! (tag).
+  ast_t* v6_dup = ast_dup(v6_type);
+  typeparam_set_cap(v6_dup);
+  ast_t* u_v6_non = typeparam_upper(v6_dup);
+  ASSERT_NE((void*)NULL, u_v6_non);
+  ASSERT_EQ(TK_TAG, cap_single(u_v6_non));
+  ASSERT_EQ(TK_ALIASED, type_eph(u_v6_non));
+  ast_free_unattached(u_v6_non);
+  ast_free_unattached(v6_dup);
+
+  // On ephemeral iso^->A ref: ! o ^ strips ^, ^ o ! keeps ^, and !! aliases
+  // to tag.
+  ast_t* iso_eph_v = ast_dup(a_ref);
+  type_view(iso_eph_v, CAPENTRY_VIEW_UPPER, TK_ISO, TK_EPHEMERAL, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, iso_eph_v);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, iso_eph_v);
+
+  ast_t* v3_eph = ast_dup(v3_type);
+  typeparam_set_cap(v3_eph);
+  ast_t* u_v3_eph = typeparam_upper(v3_eph);
+  ASSERT_NE((void*)NULL, u_v3_eph);
+  ASSERT_EQ(TK_ISO, type_cap(u_v3_eph));
+  ASSERT_EQ(TK_NONE, type_eph(u_v3_eph));
+  ast_free_unattached(u_v3_eph);
+  ast_free_unattached(v3_eph);
+
+  ast_t* v6_eph = ast_dup(v6_type);
+  typeparam_set_cap(v6_eph);
+  ast_t* u_v6_eph = typeparam_upper(v6_eph);
+  ASSERT_NE((void*)NULL, u_v6_eph);
+  ASSERT_EQ(TK_ISO, type_cap(u_v6_eph));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(u_v6_eph));
+  ast_free_unattached(u_v6_eph);
+  ast_free_unattached(v6_eph);
+
+  ast_t* v5_dup = ast_dup(v5_type);
+  typeparam_set_cap(v5_dup);
+  ast_t* u_v5 = typeparam_upper(v5_dup);
+  ASSERT_NE((void*)NULL, u_v5);
+  ASSERT_EQ(TK_TAG, cap_single(u_v5));
+  ASSERT_EQ(TK_ALIASED, type_eph(u_v5));
+  ast_free_unattached(u_v5);
+  ast_free_unattached(v5_dup);
+
+  ast_free_unattached(iso_v);
+}
+
+TEST_F(CapSeriesTest, TrailingViewBoxAnyNarrowing)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun f[Z: (A #any | B val)](a: A ref, bv: B val, z: Z) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* a_ref = type_of("a");
+  ast_t* b_val = type_of("bv");
+  ast_t* z_type = type_of("z");
+  ASSERT_NE((void*)NULL, a_ref);
+  ASSERT_NE((void*)NULL, b_val);
+  ASSERT_NE((void*)NULL, z_type);
+
+  ast_t* z_def = (ast_t*)ast_data(z_type);
+  ast_t* box_any = ast_dup(a_ref);
+  type_set_start_cap(box_any, TK_CAP_ANY);
+  type_view(box_any, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_any);
+  ast_t* u = ast_from(z_def, TK_UNIONTYPE);
+  ast_append(u, box_any);
+  ast_append(u, ast_dup(b_val));
+
+  ast_t* z_con = ast_childidx(z_def, 1);
+  ast_replace(&z_con, u);
+
+  ast_t* z_dup = ast_dup(z_type);
+  typeparam_set_cap(z_dup);
+  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(z_dup));
+
+  type_set_start_cap(z_dup, TK_BOX);
+  ast_t* upper_box = typeparam_upper(z_dup);
+  ASSERT_NE((void*)NULL, upper_box);
+  ASSERT_EQ(1u, ast_childcount(upper_box));
+  ASSERT_TRUE(cap_series_ends_in_view(ast_child(upper_box)));
+  ast_free_unattached(upper_box);
+
+  type_set_start_cap(z_dup, TK_VAL);
+  ast_t* upper_val = typeparam_upper(z_dup);
+  ASSERT_NE((void*)NULL, upper_val);
+  ASSERT_EQ(2u, ast_childcount(upper_val));
+  ast_free_unattached(upper_val);
+
+  type_set_start_cap(z_dup, TK_REF);
+  ASSERT_EQ((void*)NULL, typeparam_upper(z_dup));
+
+  ast_free_unattached(z_dup);
+}
+
+TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesView)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun f[ER: Eph[A iso], EX: (ER | B ref), EY: EX!](\n"
+    "    b: B ref, er: ER, ey: EY) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* b_ref = type_of("b");
+  ast_t* er_type = type_of("er");
+  ast_t* ey_type = type_of("ey");
+  ASSERT_NE((void*)NULL, b_ref);
+  ASSERT_NE((void*)NULL, er_type);
+  ASSERT_NE((void*)NULL, ey_type);
+
+  ast_t* ex_def = (ast_t*)ast_data(ast_childidx((ast_t*)ast_data(ey_type), 1));
+  ast_t* box_er = ast_dup(er_type);
+  type_view(box_er, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_er);
+  ast_t* u = ast_from(ex_def, TK_UNIONTYPE);
+  ast_append(u, box_er);
+  ast_append(u, ast_dup(b_ref));
+
+  ast_t* ex_con = ast_childidx(ex_def, 1);
+  ast_replace(&ex_con, u);
+
+  ast_t* ey_dup = ast_dup(ey_type);
+  typeparam_set_cap(ey_dup);
+  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(ey_dup));
+
+  ast_t* upper = typeparam_upper(ey_dup);
+  ASSERT_NE((void*)NULL, upper);
+  ASSERT_EQ(2u, ast_childcount(upper));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper)));
+  ASSERT_TRUE(cap_series_ends_in_view(ast_child(upper)));
+  ASSERT_EQ(TK_TAG, type_cap(ast_child(upper)));
+  ast_free_unattached(upper);
+  ast_free_unattached(ey_dup);
+}
+
+TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
+{
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "class B is I\n"
+    "type Aliased[X: Any #any] is X!\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun f[R: A #read,\n"
+    "    L1: A #any, L2: (L1! & I box),\n"
+    "    L3: (A iso & I tag),\n"
+    "    L4: A #any, L5: (L4 & I val),\n"
+    "    L6: (L4 & I tag), L7: (L4 & I #alias),\n"
+    "    LA: A #any, LT: A trn, LR: A ref, LIso: A iso,\n"
+    "    LI1: (A #any & I #any), LI2: (A ref & I ref),\n"
+    "    LM1: ((Eph[A iso] | B iso) & A #any), LM2: LM1!,\n"
+    "    LU1: (A iso & A tag), LU2: LU1!, LU3: LU2!,\n"
+    "    LV1: ((A iso | A ref) & A #any), LV2: LV1!,\n"
+    "    LE1: (Eph[A iso] & A tag), LE2: LE1!,\n"
+    "    UA: Aliased[LIso], UI: (LIso! & I #any), UR: Aliased[LR],\n"
+    "    ER: Eph[A iso], EL: (ER! & A #any),\n"
+    "    EM: (Eph[A iso] | B iso), LEM: (EM & A #any),\n"
+    "    V1: A #any, V2: V1!](\n"
+    "    r: R, a: A ref,\n"
+    "    l1: L1, l2: L2, l3: L3, l4: L4, l5: L5, l6: L6, l7: L7,\n"
+    "    la: LA, lt: LT, lr: LR, liso: LIso, li1: LI1, li2: LI2,\n"
+    "    lm1: LM1, lm2: LM2, lu3: LU3, lv2: LV2, le2: LE2,\n"
+    "    ua: UA, ui: UI, ur: UR, el: EL, em: EM, lem: LEM,\n"
+    "    v1: V1, v2: V2) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* r_type = type_of("r");
+  ast_t* a_ref = type_of("a");
+  ast_t* l1_type = type_of("l1");
+  ast_t* l2_type = type_of("l2");
+  ast_t* l3_type = type_of("l3");
+  ast_t* l4_type = type_of("l4");
+  ast_t* l5_type = type_of("l5");
+  ast_t* l6_type = type_of("l6");
+  ast_t* l7_type = type_of("l7");
+  ast_t* la_type = type_of("la");
+  ast_t* lt_type = type_of("lt");
+  ast_t* lr_type = type_of("lr");
+  ast_t* liso_type = type_of("liso");
+  ast_t* li1_type = type_of("li1");
+  ast_t* li2_type = type_of("li2");
+  ast_t* lm1_type = type_of("lm1");
+  ast_t* lm2_type = type_of("lm2");
+  ast_t* lu3_type = type_of("lu3");
+  ast_t* lv2_type = type_of("lv2");
+  ast_t* le2_type = type_of("le2");
+  ast_t* ua_type = type_of("ua");
+  ast_t* ui_type = type_of("ui");
+  ast_t* ur_type = type_of("ur");
+  ast_t* el_type = type_of("el");
+  ast_t* em_type = type_of("em");
+  ast_t* lem_type = type_of("lem");
+  ast_t* v1_type = type_of("v1");
+  ast_t* v2_type = type_of("v2");
+  ASSERT_NE((void*)NULL, r_type);
+  ASSERT_NE((void*)NULL, a_ref);
+  ASSERT_NE((void*)NULL, l1_type);
+  ASSERT_NE((void*)NULL, l2_type);
+  ASSERT_NE((void*)NULL, l3_type);
+  ASSERT_NE((void*)NULL, l4_type);
+  ASSERT_NE((void*)NULL, l5_type);
+  ASSERT_NE((void*)NULL, l6_type);
+  ASSERT_NE((void*)NULL, l7_type);
+  ASSERT_NE((void*)NULL, la_type);
+  ASSERT_NE((void*)NULL, lt_type);
+  ASSERT_NE((void*)NULL, lr_type);
+  ASSERT_NE((void*)NULL, liso_type);
+  ASSERT_NE((void*)NULL, li1_type);
+  ASSERT_NE((void*)NULL, li2_type);
+  ASSERT_NE((void*)NULL, lm1_type);
+  ASSERT_NE((void*)NULL, lm2_type);
+  ASSERT_NE((void*)NULL, lu3_type);
+  ASSERT_NE((void*)NULL, lv2_type);
+  ASSERT_NE((void*)NULL, le2_type);
+  ASSERT_NE((void*)NULL, ua_type);
+  ASSERT_NE((void*)NULL, ui_type);
+  ASSERT_NE((void*)NULL, ur_type);
+  ASSERT_NE((void*)NULL, el_type);
+  ASSERT_NE((void*)NULL, em_type);
+  ASSERT_NE((void*)NULL, lem_type);
+  ASSERT_NE((void*)NULL, v1_type);
+  ASSERT_NE((void*)NULL, v2_type);
+
+  ASSERT_EQ((void*)NULL, typeparam_lower(l2_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(l3_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lm2_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(el_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lu3_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lv2_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(le2_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(ua_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(ui_type));
+  ast_t* lower_ur = typeparam_lower(ur_type);
+  ASSERT_NE((void*)NULL, lower_ur);
+  ASSERT_EQ(TK_REF, type_cap(lower_ur));
+  ast_free_unattached(lower_ur);
+
+  // Trailing-view constraint members (box->L4 & I val / tag / #alias).
+  ast_t* l_defs[3] = {
+    (ast_t*)ast_data(l5_type),
+    (ast_t*)ast_data(l6_type),
+    (ast_t*)ast_data(l7_type)
+  };
+  ast_t* l_types[3] = { l5_type, l6_type, l7_type };
+
+  for(int i = 0; i < 3; i++)
+  {
+    ast_t* box_l4 = ast_dup(l4_type);
+    type_view(box_l4, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+      TK_NONE, box_l4);
+    ast_t* con = ast_childidx(l_defs[i], 1);
+    ast_t* first = ast_child(con);
+    ast_replace(&first, box_l4);
+    ASSERT_EQ((void*)NULL, typeparam_lower(l_types[i]));
+  }
+
+  ast_t* v1_def = (ast_t*)ast_data(v1_type);
+
+  ast_t* box_any = ast_dup(a_ref);
+  type_set_start_cap(box_any, TK_CAP_ANY);
+  type_view(box_any, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_any);
+  ast_t* v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, box_any);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type));
+
+  ast_t* iso_read = ast_dup(a_ref);
+  type_set_start_cap(iso_read, TK_CAP_READ);
+  type_view(iso_read, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO,
+    TK_EPHEMERAL, TK_NONE, iso_read);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, iso_read);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type));
+
+  ast_t* ref_any = ast_dup(a_ref);
+  type_set_start_cap(ref_any, TK_CAP_ANY);
+  type_view(ref_any, CAPENTRY_VIEW_UPPER, TK_CAP_ANY, TK_NONE, TK_REF,
+    TK_NONE, TK_NONE, ref_any);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, ref_any);
+  ast_t* v1_aliased = ast_dup(v1_type);
+  type_set_eph(v1_aliased, TK_ALIASED);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_aliased));
+  ast_free_unattached(v1_aliased);
+
+  ast_t* iso_v = ast_dup(a_ref);
+  type_view(iso_v, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, iso_v);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, iso_v);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type));
+  ast_t* v1_outer_alias = ast_dup(v1_type);
+  type_set_start_cap(v1_outer_alias, TK_ISO);
+  type_set_eph(v1_outer_alias, TK_ALIASED);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_outer_alias));
+  ast_free_unattached(v1_outer_alias);
+
+  ast_t* v1_iso_ok = ast_dup(v1_type);
+  type_set_start_cap(v1_iso_ok, TK_ISO);
+  ast_t* lower_iso_v = typeparam_lower(v1_iso_ok);
+  ASSERT_NE((void*)NULL, lower_iso_v);
+  ASSERT_EQ(TK_ISO, type_cap(lower_iso_v));
+  ASSERT_EQ(TK_NONE, type_eph(lower_iso_v));
+  ast_free_unattached(lower_iso_v);
+  ast_free_unattached(v1_iso_ok);
+
+  ast_t* ref_v1_tv = ast_dup(v1_type);
+  type_set_start_cap(ref_v1_tv, TK_ISO);
+  type_set_eph(ref_v1_tv, TK_ALIASED);
+  type_view(ref_v1_tv, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
+    TK_NONE, TK_ALIASED, ref_v1_tv);
+  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_tv));
+  ast_free_unattached(ref_v1_tv);
+
+  ast_t* box_v1_tv = ast_dup(v1_type);
+  type_set_start_cap(box_v1_tv, TK_ISO);
+  type_set_eph(box_v1_tv, TK_ALIASED);
+  type_view(box_v1_tv, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX,
+    TK_NONE, TK_ALIASED, box_v1_tv);
+  ast_t* lower_box_tv = typeparam_lower(box_v1_tv);
+  ASSERT_NE((void*)NULL, lower_box_tv);
+  ASSERT_EQ(TK_TAG, cap_single(lower_box_tv));
+  ast_free_unattached(lower_box_tv);
+  ast_free_unattached(box_v1_tv);
+
+  ast_t* ref_liso_alias = ast_dup(liso_type);
+  type_set_eph(ref_liso_alias, TK_ALIASED);
+  type_view(ref_liso_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
+    TK_NONE, TK_ALIASED, ref_liso_alias);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, ref_liso_alias);
+  ast_t* v1_tag_r = ast_dup(v1_type);
+  type_set_start_cap(v1_tag_r, TK_TAG);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_r));
+  ast_free_unattached(v1_tag_r);
+
+  ast_t* aliased_ref_liso = ast_dup(liso_type);
+  type_view(aliased_ref_liso, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_REF,
+    TK_NONE, TK_NONE, aliased_ref_liso);
+  type_apply_eph(aliased_ref_liso, CAP_EPH_ALIAS, aliased_ref_liso);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, aliased_ref_liso);
+  ast_t* v1_tag_a = ast_dup(v1_type);
+  type_set_start_cap(v1_tag_a, TK_TAG);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_a));
+  ast_free_unattached(v1_tag_a);
+
+  ast_t* iso_lm1 = ast_dup(lm1_type);
+  type_view(iso_lm1, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, iso_lm1);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, iso_lm1);
+  ast_t* v1_iso_lm1 = ast_dup(v1_type);
+  type_set_start_cap(v1_iso_lm1, TK_ISO);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_iso_lm1));
+  ast_free_unattached(v1_iso_lm1);
+
+  ast_t* conv_nom_read = ast_dup(a_ref);
+  type_convert(conv_nom_read, CAPENTRY_ALIAS, TK_CAP_READ, TK_CAP_READ,
+    TK_NONE, TK_NONE, conv_nom_read);
+  ASSERT_FALSE(cap_series_empty(conv_nom_read));
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, conv_nom_read);
+  ast_t* v1_nom_val = ast_dup(v1_type);
+  type_set_start_cap(v1_nom_val, TK_VAL);
+  ast_t* lower_nom_val = typeparam_lower(v1_nom_val);
+  ASSERT_NE((void*)NULL, lower_nom_val);
+  ASSERT_TRUE(cap_series_empty(lower_nom_val));
+  ASSERT_EQ(TK_VAL, type_cap(lower_nom_val));
+  ast_free_unattached(lower_nom_val);
+  ast_free_unattached(v1_nom_val);
+
+  ast_t* conv_nom_iso = ast_dup(a_ref);
+  type_convert(conv_nom_iso, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
+    conv_nom_iso);
+  ASSERT_FALSE(cap_series_empty(conv_nom_iso));
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, conv_nom_iso);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type));
+
+  ast_t* conv_read = ast_dup(l1_type);
+  type_convert(conv_read, CAPENTRY_ALIAS, TK_CAP_READ, TK_CAP_READ, TK_NONE,
+    TK_NONE, conv_read);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, conv_read);
+  ast_t* v1_val = ast_dup(v1_type);
+  type_set_start_cap(v1_val, TK_VAL);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_val));
+  ast_free_unattached(v1_val);
+
+  ast_t* conv_iso = ast_dup(r_type);
+  type_convert(conv_iso, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
+    conv_iso);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, conv_iso);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type));
+  ast_t* v1_conv_alias = ast_dup(v1_type);
+  type_set_start_cap(v1_conv_alias, TK_ISO);
+  type_set_eph(v1_conv_alias, TK_ALIASED);
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_conv_alias));
+  ast_free_unattached(v1_conv_alias);
+
+  ast_t* v1_conv_ok = ast_dup(v1_type);
+  type_set_start_cap(v1_conv_ok, TK_ISO);
+  ast_t* lower_conv = typeparam_lower(v1_conv_ok);
+  ASSERT_NE((void*)NULL, lower_conv);
+  ASSERT_EQ(TK_ISO, type_cap(lower_conv));
+  ASSERT_EQ(TK_NONE, type_eph(lower_conv));
+  ast_free_unattached(lower_conv);
+  ast_free_unattached(v1_conv_ok);
+
+  ast_t* ref_v1_alias = ast_dup(v1_type);
+  type_set_start_cap(ref_v1_alias, TK_ISO);
+  type_set_eph(ref_v1_alias, TK_ALIASED);
+  type_view(ref_v1_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
+    TK_NONE, TK_ALIASED, ref_v1_alias);
+  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_alias));
+  ast_free_unattached(ref_v1_alias);
+
+  ast_t* box_v1_alias = ast_dup(v1_type);
+  type_set_start_cap(box_v1_alias, TK_ISO);
+  type_set_eph(box_v1_alias, TK_ALIASED);
+  type_view(box_v1_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX,
+    TK_NONE, TK_ALIASED, box_v1_alias);
+  ast_t* lower_box_v1 = typeparam_lower(box_v1_alias);
+  ASSERT_NE((void*)NULL, lower_box_v1);
+  ASSERT_EQ(TK_TAG, cap_single(lower_box_v1));
+  ast_free_unattached(lower_box_v1);
+  ast_free_unattached(box_v1_alias);
+
+  ast_t* iso_em = ast_dup(em_type);
+  type_view(iso_em, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_ISO, TK_NONE,
+    TK_NONE, iso_em);
+  ast_t* lem_def = (ast_t*)ast_data(lem_type);
+  ast_t* lem_con = ast_childidx(lem_def, 1);
+  ast_t* lem_first = ast_child(lem_con);
+  ast_replace(&lem_first, iso_em);
+  ASSERT_EQ((void*)NULL, typeparam_lower(lem_type));
+
+  ast_t* conv_iso_alias = ast_dup(r_type);
+  type_convert(conv_iso_alias, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE,
+    TK_NONE, conv_iso_alias);
+  type_set_eph(conv_iso_alias, TK_ALIASED);
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, conv_iso_alias);
+  ast_t* v1_conv_tag = ast_dup(v1_type);
+  type_set_start_cap(v1_conv_tag, TK_TAG);
+  ast_t* lower_conv_tag = typeparam_lower(v1_conv_tag);
+  ASSERT_NE((void*)NULL, lower_conv_tag);
+  ASSERT_EQ(TK_TAG, cap_single(lower_conv_tag));
+  ast_free_unattached(lower_conv_tag);
+  ast_free_unattached(v1_conv_tag);
+
+  ast_t* conv_view_alias = ast_dup(r_type);
+  type_convert(conv_view_alias, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE,
+    TK_NONE, conv_view_alias);
+  type_view(conv_view_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
+    TK_NONE, TK_ALIASED, conv_view_alias);
+  ASSERT_TRUE(cap_series_has_conversion(conv_view_alias));
+  ASSERT_TRUE(cap_series_ends_in_view(conv_view_alias));
+  v1_con = ast_childidx(v1_def, 1);
+  ast_replace(&v1_con, conv_view_alias);
+  ast_t* v1_cv_tag = ast_dup(v1_type);
+  type_set_start_cap(v1_cv_tag, TK_TAG);
+  ast_t* lower_cv_tag = typeparam_lower(v1_cv_tag);
+  ASSERT_NE((void*)NULL, lower_cv_tag);
+  ASSERT_EQ(TK_TAG, cap_single(lower_cv_tag));
+  ast_free_unattached(lower_cv_tag);
+  ast_free_unattached(v1_cv_tag);
+
+  ast_t* box_la = ast_dup(la_type);
+  type_view(box_la, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_la);
+  ASSERT_EQ((void*)NULL, typeparam_lower(box_la));
+  ast_free_unattached(box_la);
+
+  ast_t* read_lt = ast_dup(lt_type);
+  type_view(read_lt, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_CAP_READ,
+    TK_NONE, TK_NONE, read_lt);
+  ASSERT_EQ((void*)NULL, typeparam_lower(read_lt));
+  ast_free_unattached(read_lt);
+
+  ast_t* box_li1 = ast_dup(li1_type);
+  type_view(box_li1, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_li1);
+  ASSERT_EQ((void*)NULL, typeparam_lower(box_li1));
+  ast_free_unattached(box_li1);
+
+  ast_t* box_lr = ast_dup(lr_type);
+  type_view(box_lr, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_lr);
+  ast_t* lower_lr = typeparam_lower(box_lr);
+  ASSERT_NE((void*)NULL, lower_lr);
+  ASSERT_EQ(TK_BOX, type_cap(lower_lr));
+  ast_free_unattached(lower_lr);
+  ast_free_unattached(box_lr);
+
+  ast_t* box_li2 = ast_dup(li2_type);
+  type_view(box_li2, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_li2);
+  ast_t* lower_li2 = typeparam_lower(box_li2);
+  ASSERT_NE((void*)NULL, lower_li2);
+  ASSERT_EQ(TK_ISECTTYPE, ast_id(lower_li2));
+  ASSERT_EQ(TK_BOX, type_cap(ast_child(lower_li2)));
+  ast_free_unattached(lower_li2);
+  ast_free_unattached(box_li2);
+}
+
+TEST_F(CapSeriesTest, ConversionEndingConstraintAliasing)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun f[R: A #read, X: (A #any | B ref), Y: X!](\n"
+    "    a: A ref, r: R, b: B ref, x: X, y: Y) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* a_ref = type_of("a");
+  ast_t* r_type = type_of("r");
+  ast_t* b_ref = type_of("b");
+  ast_t* x_type = type_of("x");
+  ast_t* y_type = type_of("y");
+  ASSERT_NE((void*)NULL, a_ref);
+  ASSERT_NE((void*)NULL, r_type);
+  ASSERT_NE((void*)NULL, b_ref);
+  ASSERT_NE((void*)NULL, x_type);
+  ASSERT_NE((void*)NULL, y_type);
+
+  ast_t* x_def = (ast_t*)ast_data(x_type);
+  ast_t* conv_r = ast_dup(r_type);
+  type_convert(conv_r, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
+    conv_r);
+  ast_t* u = ast_from(x_def, TK_UNIONTYPE);
+  ast_append(u, conv_r);
+  ast_append(u, ast_dup(b_ref));
+  ast_t* x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, u);
+
+  ast_t* y_dup = ast_dup(y_type);
+  typeparam_set_cap(y_dup);
+  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(y_dup));
+
+  ast_t* upper_norm = typeparam_upper(y_dup);
+  ASSERT_NE((void*)NULL, upper_norm);
+  ASSERT_EQ(2u, ast_childcount(upper_norm));
+  ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_norm)));
+  ASSERT_EQ(TK_ALIASED, type_eph(ast_child(upper_norm)));
+  ast_free_unattached(upper_norm);
+
+  type_set_eph(y_dup, TK_EPHEMERAL);
+  ast_t* upper = typeparam_upper(y_dup);
+  ASSERT_NE((void*)NULL, upper);
+  ASSERT_EQ(2u, ast_childcount(upper));
+  ASSERT_EQ(TK_ISO, type_cap(ast_child(upper)));
+  ASSERT_EQ(TK_ALIASED, type_eph(ast_child(upper)));
+  ast_free_unattached(upper);
+
+  ast_t* x_eph = ast_dup(x_type);
+  typeparam_set_cap(x_eph);
+  type_set_eph(x_eph, TK_EPHEMERAL);
+  ast_t* upper_x_eph = typeparam_upper(x_eph);
+  ASSERT_NE((void*)NULL, upper_x_eph);
+  ASSERT_EQ(2u, ast_childcount(upper_x_eph));
+  ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_x_eph)));
+  ASSERT_EQ(TK_EPHEMERAL, type_eph(ast_child(upper_x_eph)));
+  ast_free_unattached(upper_x_eph);
+  ast_free_unattached(x_eph);
+
+  // typeparam_upper preserves pre-conversion TK_ALIASED when a conversion
+  // series ends with TK_NONE.
+  ast_t* y_conv = ast_dup(y_type);
+  typeparam_set_cap(y_conv);
+  type_convert(y_conv, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
+    y_conv);
+  type_set_eph(y_conv, TK_NONE);
+  ast_t* upper_conv = typeparam_upper(y_conv);
+  ASSERT_NE((void*)NULL, upper_conv);
+  ASSERT_EQ(2u, ast_childcount(upper_conv));
+  ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_conv)));
+  ASSERT_EQ(TK_ALIASED, type_eph(ast_child(upper_conv)));
+  ast_free_unattached(upper_conv);
+
+  ast_free_unattached(y_conv);
+  ast_free_unattached(y_dup);
+
+  ast_t* conv_nom = ast_dup(a_ref);
+  type_convert(conv_nom, CAPENTRY_ALIAS, TK_CAP_READ, TK_CAP_READ, TK_NONE,
+    TK_NONE, conv_nom);
+  ASSERT_FALSE(cap_series_empty(conv_nom));
+  ast_t* u_nom = ast_from(x_def, TK_UNIONTYPE);
+  ast_append(u_nom, conv_nom);
+  ast_append(u_nom, ast_dup(b_ref));
+  x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, u_nom);
+
+  ast_t* x_val = ast_dup(x_type);
+  type_set_start_cap(x_val, TK_VAL);
+  ast_t* upper_nom = typeparam_upper(x_val);
+  ASSERT_NE((void*)NULL, upper_nom);
+  ASSERT_EQ(1u, ast_childcount(upper_nom));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(upper_nom)));
+  ASSERT_TRUE(cap_series_empty(ast_child(upper_nom)));
+  ASSERT_EQ(TK_VAL, type_cap(ast_child(upper_nom)));
+  ast_free_unattached(upper_nom);
+  ast_free_unattached(x_val);
+}
+
+TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "interface I\n"
+    "interface J\n"
+    "primitive P\n"
+    "  fun f[X: A #any, Y: X!](a: A ref, bv: B val, i_tag: I tag,\n"
+    "    j_iso: J iso, j_trn: J trn, x: X, y: Y) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* a_ref = type_of("a");
+  ast_t* b_val = type_of("bv");
+  ast_t* i_tag = type_of("i_tag");
+  ast_t* j_iso = type_of("j_iso");
+  ast_t* j_trn = type_of("j_trn");
+  ast_t* x_type = type_of("x");
+  ast_t* y_type = type_of("y");
+  ASSERT_NE((void*)NULL, a_ref);
+  ASSERT_NE((void*)NULL, b_val);
+  ASSERT_NE((void*)NULL, i_tag);
+  ASSERT_NE((void*)NULL, j_iso);
+  ASSERT_NE((void*)NULL, j_trn);
+  ASSERT_NE((void*)NULL, x_type);
+  ASSERT_NE((void*)NULL, y_type);
+
+  ast_t* x_def = (ast_t*)ast_data(x_type);
+  ast_t* send_eph = ast_dup(a_ref);
+  type_set_start_cap(send_eph, TK_CAP_SEND);
+  type_set_eph(send_eph, TK_EPHEMERAL);
+  ast_t* a_val = ast_dup(a_ref);
+  type_set_start_cap(a_val, TK_VAL);
+
+  // #send^ denotes {iso^, val, tag}: intersecting with val yields val.
+  ast_t* isect = ast_from(x_def, TK_ISECTTYPE);
+  ast_append(isect, ast_dup(send_eph));
+  ast_append(isect, a_val);
+  ast_t* x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, isect);
+
+  ast_t* x_dup = ast_dup(x_type);
+  typeparam_set_cap(x_dup);
+  ASSERT_EQ(TK_VAL, type_start_cap(x_dup));
+  ast_free_unattached(x_dup);
+
+  // Narrowing (A #send^ | B val) to val retains both A val and B val.
+  ast_t* u_send = ast_from(x_def, TK_UNIONTYPE);
+  ast_append(u_send, send_eph);
+  ast_append(u_send, ast_dup(b_val));
+  x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, u_send);
+
+  ast_t* x_val = ast_dup(x_type);
+  type_set_start_cap(x_val, TK_VAL);
+  ast_t* upper_val = typeparam_upper(x_val);
+  ASSERT_NE((void*)NULL, upper_val);
+  ASSERT_EQ(2u, ast_childcount(upper_val));
+  ASSERT_EQ(TK_VAL, type_cap(ast_child(upper_val)));
+  ASSERT_EQ(TK_NONE, type_eph(ast_child(upper_val)));
+  ast_free_unattached(upper_val);
+  ast_free_unattached(x_val);
+
+  // #any^ intersections are order-independent for both iso and trn.
+  ast_t* any_eph = ast_dup(a_ref);
+  type_set_start_cap(any_eph, TK_CAP_ANY);
+  type_set_eph(any_eph, TK_EPHEMERAL);
+
+  ast_t* isect_iso1 = ast_from(x_def, TK_ISECTTYPE);
+  ast_append(isect_iso1, ast_dup(any_eph));
+  ast_append(isect_iso1, ast_dup(i_tag));
+  ast_append(isect_iso1, ast_dup(j_iso));
+  x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, isect_iso1);
+
+  ast_t* x_iso1 = ast_dup(x_type);
+  typeparam_set_cap(x_iso1);
+  ASSERT_EQ(TK_ISO, type_start_cap(x_iso1));
+  ast_free_unattached(x_iso1);
+
+  ast_t* y_iso1 = ast_dup(y_type);
+  typeparam_set_cap(y_iso1);
+  ASSERT_EQ(TK_ISO, type_start_cap(y_iso1));
+  ast_free_unattached(y_iso1);
+
+  ast_t* isect_iso2 = ast_from(x_def, TK_ISECTTYPE);
+  ast_append(isect_iso2, ast_dup(any_eph));
+  ast_append(isect_iso2, ast_dup(j_iso));
+  ast_append(isect_iso2, ast_dup(i_tag));
+  x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, isect_iso2);
+
+  ast_t* x_iso2 = ast_dup(x_type);
+  typeparam_set_cap(x_iso2);
+  ASSERT_EQ(TK_ISO, type_start_cap(x_iso2));
+  ast_free_unattached(x_iso2);
+
+  ast_t* y_iso2 = ast_dup(y_type);
+  typeparam_set_cap(y_iso2);
+  ASSERT_EQ(TK_ISO, type_start_cap(y_iso2));
+  ast_free_unattached(y_iso2);
+
+  ast_t* isect_trn1 = ast_from(x_def, TK_ISECTTYPE);
+  ast_append(isect_trn1, ast_dup(any_eph));
+  ast_append(isect_trn1, ast_dup(i_tag));
+  ast_append(isect_trn1, ast_dup(j_trn));
+  x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, isect_trn1);
+
+  ast_t* x_trn1 = ast_dup(x_type);
+  typeparam_set_cap(x_trn1);
+  ASSERT_EQ(TK_TRN, type_start_cap(x_trn1));
+  ast_free_unattached(x_trn1);
+
+  ast_t* y_trn1 = ast_dup(y_type);
+  typeparam_set_cap(y_trn1);
+  ASSERT_EQ(TK_TRN, type_start_cap(y_trn1));
+  ast_free_unattached(y_trn1);
+
+  ast_t* isect_trn2 = ast_from(x_def, TK_ISECTTYPE);
+  ast_append(isect_trn2, any_eph);
+  ast_append(isect_trn2, ast_dup(j_trn));
+  ast_append(isect_trn2, ast_dup(i_tag));
+  x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, isect_trn2);
+
+  ast_t* x_trn2 = ast_dup(x_type);
+  typeparam_set_cap(x_trn2);
+  ASSERT_EQ(TK_TRN, type_start_cap(x_trn2));
+  ast_free_unattached(x_trn2);
+
+  ast_t* y_trn2 = ast_dup(y_type);
+  typeparam_set_cap(y_trn2);
+  ASSERT_EQ(TK_TRN, type_start_cap(y_trn2));
+  ast_free_unattached(y_trn2);
+}
+
+TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "type Eph[X: Any #any] is X^\n"
+    "primitive P\n"
+    "  fun f[R: A iso, ER: Eph[A iso], ET: Eph[A trn],\n"
+    "    T: (A #any | B ref), U: T!](\n"
+    "    r: R, er: ER, et: ET, b_ref: B ref, b_iso: Eph[B iso],\n"
+    "    t: T, u: U) => None\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* r_type = type_of("r");
+  ast_t* er_type = type_of("er");
+  ast_t* et_type = type_of("et");
+  ast_t* b_ref = type_of("b_ref");
+  ast_t* b_iso = type_of("b_iso");
+  ast_t* t_type = type_of("t");
+  ast_t* u_type = type_of("u");
+  ASSERT_NE((void*)NULL, r_type);
+  ASSERT_NE((void*)NULL, er_type);
+  ASSERT_NE((void*)NULL, et_type);
+  ASSERT_NE((void*)NULL, b_ref);
+  ASSERT_NE((void*)NULL, b_iso);
+  ASSERT_NE((void*)NULL, t_type);
+  ASSERT_NE((void*)NULL, u_type);
+
+  ast_t* t_def = (ast_t*)ast_data(t_type);
+
+  // iso->ER, ref->ER, and trn->ER preserve ER's ephemeral iso^ state.
+  token_id views[3] = { TK_ISO, TK_REF, TK_TRN };
+
+  for(int i = 0; i < 3; i++)
+  {
+    ast_t* v_er = ast_dup(er_type);
+    type_view(v_er, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, views[i], TK_NONE,
+      TK_NONE, v_er);
+    ast_t* u_ref = ast_from(t_def, TK_UNIONTYPE);
+    ast_append(u_ref, ast_dup(v_er));
+    ast_append(u_ref, ast_dup(b_ref));
+    ast_t* t_con = ast_childidx(t_def, 1);
+    ast_replace(&t_con, u_ref);
+
+    ast_t* u_dup = ast_dup(u_type);
+    typeparam_set_cap(u_dup);
+    ASSERT_EQ(TK_CAP_ANY, type_start_cap(u_dup));
+    ast_free_unattached(u_dup);
+
+    ast_t* u_iso = ast_from(t_def, TK_UNIONTYPE);
+    ast_append(u_iso, v_er);
+    ast_append(u_iso, ast_dup(b_iso));
+    t_con = ast_childidx(t_def, 1);
+    ast_replace(&t_con, u_iso);
+
+    ast_t* u_narrow = ast_dup(u_type);
+    typeparam_set_cap(u_narrow);
+    ASSERT_EQ(TK_ISO, type_start_cap(u_narrow));
+    type_set_eph(u_narrow, TK_EPHEMERAL);
+    ast_t* upper = typeparam_upper(u_narrow);
+    ASSERT_NE((void*)NULL, upper);
+    ASSERT_EQ(2u, ast_childcount(upper));
+    ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper)));
+    ast_t* member_upper = typeparam_upper(ast_child(upper));
+    ASSERT_NE((void*)NULL, member_upper);
+    ASSERT_EQ(TK_ISO, type_cap(member_upper));
+    ASSERT_EQ(TK_EPHEMERAL, type_eph(member_upper));
+    ast_free_unattached(member_upper);
+    ast_free_unattached(upper);
+    ast_free_unattached(u_narrow);
+  }
+
+  // Non-TK_NONE type_start_eph on trailing-view typeparamrefs:
+  // ref->R! aliases iso -> tag, ref->ER! aliases iso^ -> iso, and
+  // ref->R^ consumes iso -> iso^.
+  ast_t* ref_r_alias = ast_dup(r_type);
+  type_set_eph(ref_r_alias, TK_ALIASED);
+  type_view(ref_r_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
+    TK_NONE, TK_ALIASED, ref_r_alias);
+  ASSERT_EQ(TK_ALIASED, type_start_eph(ref_r_alias));
+  ast_t* u_r_alias = ast_from(t_def, TK_UNIONTYPE);
+  ast_append(u_r_alias, ref_r_alias);
+  ast_append(u_r_alias, ast_dup(b_ref));
+  ast_t* t_con = ast_childidx(t_def, 1);
+  ast_replace(&t_con, u_r_alias);
+
+  ast_t* t_r_alias = ast_dup(t_type);
+  typeparam_set_cap(t_r_alias);
+  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(t_r_alias));
+  type_set_start_cap(t_r_alias, TK_ISO);
+  ASSERT_EQ((void*)NULL, typeparam_upper(t_r_alias));
+  ast_free_unattached(t_r_alias);
+
+  ast_t* ref_er_alias = ast_dup(er_type);
+  type_set_eph(ref_er_alias, TK_ALIASED);
+  type_view(ref_er_alias, CAPENTRY_VIEW_UPPER, TK_ISO, TK_NONE, TK_REF,
+    TK_NONE, TK_ALIASED, ref_er_alias);
+  ASSERT_EQ(TK_ALIASED, type_start_eph(ref_er_alias));
+  ast_t* u_er_alias = ast_from(t_def, TK_UNIONTYPE);
+  ast_append(u_er_alias, ref_er_alias);
+  ast_append(u_er_alias, ast_dup(b_ref));
+  t_con = ast_childidx(t_def, 1);
+  ast_replace(&t_con, u_er_alias);
+
+  ast_t* t_er_alias = ast_dup(t_type);
+  typeparam_set_cap(t_er_alias);
+  ASSERT_EQ(TK_CAP_ANY, type_start_cap(t_er_alias));
+  type_set_start_cap(t_er_alias, TK_ISO);
+  ast_t* upper_t_er = typeparam_upper(t_er_alias);
+  ASSERT_NE((void*)NULL, upper_t_er);
+  ASSERT_EQ(1u, ast_childcount(upper_t_er));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_t_er)));
+  ast_free_unattached(upper_t_er);
+  ast_free_unattached(t_er_alias);
+
+  ast_t* u_er_alias_dup = ast_dup(u_type);
+  typeparam_set_cap(u_er_alias_dup);
+  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(u_er_alias_dup));
+  type_set_start_cap(u_er_alias_dup, TK_ISO);
+  ASSERT_EQ((void*)NULL, typeparam_upper(u_er_alias_dup));
+  ast_free_unattached(u_er_alias_dup);
+
+  ast_t* ref_r_eph = ast_dup(r_type);
+  type_set_eph(ref_r_eph, TK_EPHEMERAL);
+  type_view(ref_r_eph, CAPENTRY_VIEW_UPPER, TK_ISO, TK_EPHEMERAL, TK_REF,
+    TK_NONE, TK_EPHEMERAL, ref_r_eph);
+  ASSERT_EQ(TK_EPHEMERAL, type_start_eph(ref_r_eph));
+  ast_t* u_r_eph = ast_from(t_def, TK_UNIONTYPE);
+  ast_append(u_r_eph, ref_r_eph);
+  ast_append(u_r_eph, ast_dup(b_ref));
+  t_con = ast_childidx(t_def, 1);
+  ast_replace(&t_con, u_r_eph);
+
+  ast_t* u_r_eph_dup = ast_dup(u_type);
+  typeparam_set_cap(u_r_eph_dup);
+  ASSERT_EQ(TK_CAP_ANY, type_start_cap(u_r_eph_dup));
+  type_set_start_cap(u_r_eph_dup, TK_ISO);
+  ast_t* upper_r_eph = typeparam_upper(u_r_eph_dup);
+  ASSERT_NE((void*)NULL, upper_r_eph);
+  ASSERT_EQ(1u, ast_childcount(upper_r_eph));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_r_eph)));
+  ast_free_unattached(upper_r_eph);
+  ast_free_unattached(u_r_eph_dup);
+
+  // trn->ET preserves ET's ephemeral trn^ state (U gets #any, not #read).
+  ast_t* trn_et = ast_dup(et_type);
+  type_view(trn_et, CAPENTRY_VIEW_UPPER, TK_TRN, TK_NONE, TK_TRN, TK_NONE,
+    TK_NONE, trn_et);
+  ast_t* u_trn = ast_from(t_def, TK_UNIONTYPE);
+  ast_append(u_trn, trn_et);
+  ast_append(u_trn, ast_dup(b_ref));
+  t_con = ast_childidx(t_def, 1);
+  ast_replace(&t_con, u_trn);
+
+  ast_t* u_et = ast_dup(u_type);
+  typeparam_set_cap(u_et);
+  ASSERT_EQ(TK_CAP_ANY, type_start_cap(u_et));
+  ast_free_unattached(u_et);
+}

@@ -4020,10 +4020,6 @@ TEST_F(BadPonyTest, SelfReferentialConstraintInUnionReversedErrors)
 
 TEST_F(BadPonyTest, SelfReferentialConstraintInIntersectionErrors)
 {
-  // The self-reference sits in an intersection member rather than a union
-  // member. The intersection is itself a union member so the constraint
-  // resolves a capability (otherwise the "no valid capability" check fires
-  // first); this exercises the intersection arm of the cycle walk.
   const char* src =
     "trait T\n"
     "class A[B: (None | (B & T))]\n"
