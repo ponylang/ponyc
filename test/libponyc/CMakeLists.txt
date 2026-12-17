@@ -8,6 +8,7 @@ add_executable(libponyc.tests
     array.cc
     badpony.cc
     bare.cc
+    break_result.cc
     buildflagset.cc
     cap.cc
     cap_series.cc

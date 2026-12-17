@@ -44,6 +44,54 @@ static bool is_numeric_primitive(const char* name, pass_opt_t* opt)
   return false;
 }
 
+ast_t* break_target_loop(ast_t* brk)
+{
+  pony_assert(ast_id(brk) == TK_BREAK);
+
+  ast_t* child = brk;
+  ast_t* parent = ast_parent(child);
+
+  while(parent != NULL)
+  {
+    switch(ast_id(parent))
+    {
+      case TK_WHILE:
+      case TK_REPEAT:
+        // A break in a loop's else clause targets an enclosing loop.
+        if(child != ast_childidx(parent, 2))
+          return parent;
+        break;
+
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return NULL;
+
+      case TK_LAMBDA:
+      case TK_BARELAMBDA:
+        // Capture initialisers run in the enclosing scope; parameters and the
+        // body belong to the lambda's method.
+        if(child != ast_childidx(parent, 4))
+          return NULL;
+        break;
+
+      case TK_OBJECT:
+        // Actor literal field initialisers run in the new actor's constructor;
+        // non-actor literal field initialisers run in the enclosing scope.
+        if(object_literal_is_actor(parent))
+          return NULL;
+        break;
+
+      default: {}
+    }
+
+    child = parent;
+    parent = ast_parent(parent);
+  }
+
+  return NULL;
+}
+
 bool is_result_needed(ast_t* ast, pass_opt_t* opt)
 {
   ast_t* parent = ast_parent(ast);
@@ -112,6 +160,16 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
     case TK_RECOVER:
       // Only if parent needed.
       return is_result_needed(parent, opt);
+
+    case TK_BREAK:
+    {
+      ast_t* loop = break_target_loop(parent);
+
+      if(loop != NULL)
+        return is_result_needed(loop, opt);
+
+      return true;
+    }
 
     case TK_NEW:
     {
