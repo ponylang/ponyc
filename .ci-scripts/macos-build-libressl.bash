@@ -40,7 +40,11 @@ curl -fsSL --retry 5 -o "${work_dir}/${tarball}" \
 echo "${sha256}  ${work_dir}/${tarball}" | shasum -a 256 -c -
 tar -xzf "${work_dir}/${tarball}" -C "${work_dir}"
 
+# macOS keeps its certificate authorities in /etc/ssl/cert.pem. LibreSSL's own
+# default is a relative path, which would read certificates and configuration
+# from the directory a program is run in.
 cmake -S "${work_dir}/libressl-${version}" -B "${work_dir}/build" \
+  -DOPENSSLDIR=/etc/ssl \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_DEPLOYMENT_TARGET="${deployment_target}" \
   -DBUILD_SHARED_LIBS=OFF \
@@ -48,9 +52,15 @@ cmake -S "${work_dir}/libressl-${version}" -B "${work_dir}/build" \
   -DLIBRESSL_TESTS=OFF
 cmake --build "${work_dir}/build" --parallel
 
+cert_path="$(strings -a "${work_dir}/build/crypto/libcrypto.a" |
+  grep 'cert\.pem$' | sort -u)"
+if [ "${cert_path}" != "/etc/ssl/cert.pem" ]; then
+  echo "Unexpected default certificate path: ${cert_path}" >&2
+  exit 1
+fi
+
 out="${repo_root}/lib/libressl/${dir}"
 mkdir -p "${out}"
 cp "${work_dir}/build/ssl/libssl.a" "${work_dir}/build/crypto/libcrypto.a" \
-  "${out}/"
-cp "${work_dir}/libressl-${version}/COPYING" "${repo_root}/lib/libressl/COPYING"
-ls -l "${out}"
+  "${work_dir}/libressl-${version}/COPYING" "${out}/"
+shasum -a 256 "${out}"/*.a

@@ -47,7 +47,7 @@ function(add_pony_binary _target)
     # The cmake -P wrapper reads this file, prepends/appends env-var-driven
     # flags, and invokes ponyc.
     set(_ponyc_args
-        ${PONY_CPU_FLAG} ${PONY_SSL_FLAG}
+        ${PONY_CPU_FLAG} ${PONY_TOOLS_SSL_FLAG}
         ${_path_args} ${PONYC_SELFHOSTED_TOOL_PATH_ARGS}
         -b ${_pb_NAME} -o ${_out} ${_pb_SOURCE})
     set(_argsfile "${CMAKE_CURRENT_BINARY_DIR}/${_pb_NAME}-ponyc-args-$<CONFIG>.txt")
