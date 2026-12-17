@@ -6714,7 +6714,8 @@ TEST_F(LambdaTest, ScopedMultiDotLoopLocalAndNestedLiteralConsumeAllowed)
     "      let b: U8 = (\n"
     "        while cond do\n"
     "          let a: Holder ref = Holder\n"
-    "          a.f = (Sink.take(consume a.f); if cond then break end; recover Box end)\n"
+    "          a.f = (Sink.take(consume a.f); recover Box end)\n"
+    "          if cond then break end\n"
     "        end\n"
     "        outer_a.f = (\n"
     "          object\n"
@@ -6725,6 +6726,69 @@ TEST_F(LambdaTest, ScopedMultiDotLoopLocalAndNestedLiteralConsumeAllowed)
     "    end";
 
   DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ScopedMultiDotLoopLocalConsumeBreakRejected)
+{
+  // `a` holds a fresh object, but the compiler doesn't track what a local
+  // aliases, so it rejects a field path through any local.
+  const char* src =
+    "class Box\n"
+    "class Holder\n"
+    "  var f: Box iso = recover Box end\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let b: U8 = (\n"
+    "        while cond do\n"
+    "          let a: Holder ref = Holder\n"
+    "          a.f = (Sink.take(consume a.f)\n"
+    "            if cond then break end\n"
+    "            recover Box end)\n"
+    "        end\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] =
+    {"identifier 'a.f' is consumed when the loop exits", NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(LambdaTest, ScopedMultiDotLoopLocalConsumedInThenClauseBeforeBreak)
+{
+  const char* src =
+    "class Box\n"
+    "class Holder\n"
+    "  var f: Box iso = recover Box end\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun apply(cond: Bool) =>\n"
+    "    let o = object\n"
+    "      let b: U8 = (\n"
+    "        while cond do\n"
+    "          let a: Holder ref = Holder\n"
+    "          try\n"
+    "            if cond then break end\n"
+    "          then\n"
+    "            try\n"
+    "              a.f = (Sink.take(consume a.f)\n"
+    "                if cond then error end\n"
+    "                recover Box end)\n"
+    "            end\n"
+    "          end\n"
+    "        end\n"
+    "        0)\n"
+    "    end";
+
+  const char* errs[] =
+    {"a then clause that this break passes through consumes 'a.f'",
+     "identifier 'a.f' is consumed when the loop exits", NULL};
+  DO(test_expected_errors(src, "refer", errs));
 }
 
 TEST_F(LambdaTest, ScopedMultiDotOuterConsumeBreakInShadowingInitRejected)

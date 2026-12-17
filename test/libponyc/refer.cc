@@ -2658,6 +2658,1149 @@ TEST_F(ReferTest, ConsumeFieldPathOfConditionLocalInLoopCondition)
   TEST_COMPILE(src);
 }
 
+TEST_F(ReferTest, ConsumeFieldPathOfLoopLocalBeforeBreakIsConsumedWhenLoopExits)
+{
+  // `x` can alias an object that outlives the loop.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      x.c = (consume x.c; break)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest,
+  ConsumeFieldPathOfLoopLocalBeforeContinueIsConsumedWhenLoopExits)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      x.c = (consume x.c; if b then continue end; 1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeLoopLocalFieldBeforeBreakRestoredByThen)
+{
+  // The then clause runs while `x.c` is consumed.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      try\n"
+    "        x.c = (consume x.c; if b then break end; 1)\n"
+    "      then\n"
+    "        x.c = 2\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeLoopLocalFieldBeforeContinueRestoredByThen)
+{
+  // The then clause runs while `x.c` is consumed.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      try\n"
+    "        x.c = (consume x.c; if b then continue end; 1)\n"
+    "      then\n"
+    "        x.c = 2\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest,
+  ConsumeFieldPathOfForLoopVariableBeforeBreakIsConsumedWhenLoopExits)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(xs: Array[Inner], b: Bool) =>\n"
+    "    for x in xs.values() do\n"
+    "      x.c = (consume x.c; if b then break end; 1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeLoopLocalFieldInThenClauseBeforeBreak)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      try\n"
+    "        if b then break end\n"
+    "      then\n"
+    "        try x.c = (consume x.c; if b then error end; 1) end\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "a then clause that this break passes through consumes 'x.c'",
+    "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInFun)
+{
+  const char* src =
+    "class C\n"
+    "  var c: U32 = 0\n"
+    "  fun ref f(b: Bool) =>\n"
+    "    c = (consume c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'c' while 'c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInBe)
+{
+  const char* src =
+    "actor A\n"
+    "  var c: U32 = 0\n"
+    "  be f(b: Bool) =>\n"
+    "    this.c = (consume this.c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'c' while 'c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldPathBeforeReturn)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class C\n"
+    "  var inner: Inner = Inner\n"
+    "  fun ref f(b: Bool) =>\n"
+    "    inner.c = (consume inner.c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'inner.c' while 'inner.c'"
+    " is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInFun)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInConstructor)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class C\n"
+    "  new create(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldPathBeforeReturnInConstructor)
+{
+  // The check that every field is defined covers `inner` but not `inner.c`.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class C\n"
+    "  var inner: Inner\n"
+    "  new create(b: Bool) =>\n"
+    "    inner = Inner\n"
+    "    inner.c = (consume inner.c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'inner.c' while 'inner.c'"
+    " is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorReportsOnce)
+{
+  const char* src =
+    "class C\n"
+    "  var c: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    c = 0\n"
+    "    c = (consume c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src, "all fields must be defined before constructor returns");
+}
+
+TEST_F(ReferTest, ConsumeLocalFieldBeforeReturn)
+{
+  // `x` can alias an object that outlives the method.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    let x = i\n"
+    "    x.c = (consume x.c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'x.c' while 'x.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldInReturnValue)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool): U32 =>\n"
+    "    i.c = (if b then return consume i.c end; 1)\n"
+    "    0";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnRestoredByThen)
+{
+  // The then clause runs while `i.c` is consumed.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    try\n"
+    "      i.c = (consume i.c; if b then return end; 1)\n"
+    "    then\n"
+    "      i.c = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ContinueThroughThenClauseThatConsumesField)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32) => None\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool, c: Bool) =>\n"
+    "    while b do\n"
+    "      i.c = try\n"
+    "        if b then continue end\n"
+    "        if c then error end\n"
+    "        1\n"
+    "      else\n"
+    "        1\n"
+    "      then\n"
+    "        Use(consume i.c)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this continue passes through consumes 'i.c'");
+}
+
+TEST_F(ReferTest, ContinueThroughThenClauseThatConsumesLoopLocalField)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32) => None\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool, c: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      x.c = try\n"
+    "        if b then continue end\n"
+    "        if c then error end\n"
+    "        1\n"
+    "      else\n"
+    "        1\n"
+    "      then\n"
+    "        Use(consume x.c)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this continue passes through consumes 'x.c'");
+}
+
+TEST_F(ReferTest, ThenClauseThatConsumesFieldTwiceReportsOnce)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32) => None\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool, c: Bool) =>\n"
+    "    i.c = try\n"
+    "      if b then return end\n"
+    "      if c then error end\n"
+    "      1\n"
+    "    else\n"
+    "      1\n"
+    "    then\n"
+    "      if c then Use(consume i.c) else Use(consume i.c) end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this return passes through consumes 'i.c'");
+}
+
+TEST_F(ReferTest, ConstructorReturnThroughThenClauseThatConsumesField)
+{
+  const char* src =
+    "primitive Use\n"
+    "  fun apply(x: U32) => None\n"
+    "class C\n"
+    "  var c: U32 = 0\n"
+    "  new create(b: Bool, d: Bool) =>\n"
+    "    c = try\n"
+    "      if b then return end\n"
+    "      if d then error end\n"
+    "      1\n"
+    "    else\n"
+    "      1\n"
+    "    then\n"
+    "      Use(consume c)\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "a then clause that this return passes through consumes 'c'",
+    "all fields must be defined before constructor returns");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldUnderAndBeforeReturn)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32) => None\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (b and (Use(consume i.c); true); if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldInIfBranchBeforeReturn)
+{
+  const char* src =
+    "class Cell\n"
+    "primitive Sink\n"
+    "  fun apply(c: Cell iso) => None\n"
+    "class Holder\n"
+    "  var c: Cell iso = recover Cell end\n"
+    "  fun ref f(cond: Bool) =>\n"
+    "    c = if cond then Sink(consume c); return else recover Cell end end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'c' while 'c' is consumed");
+}
+
+TEST_F(ReferTest, RebindRootInRhsBeforeJumpLeavesFieldConsumed)
+{
+  // Writing the root or an intermediate field doesn't write the consumed
+  // field: the object that `x.c` named before still has `c` consumed.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class Outer\n"
+    "  var inner: Inner = Inner\n"
+    "primitive P\n"
+    "  fun f(i: Inner, j: Inner, b: Bool) =>\n"
+    "    var x = i\n"
+    "    x.c = (consume x.c; x = j; if b then return end; 1)\n"
+    "  fun g(o: Outer, other: Inner, b: Bool) =>\n"
+    "    o.inner.c = (consume o.inner.c; o.inner = other\n"
+    "      if b then return end; 1)\n"
+    "  fun h(i: Inner, j: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      var x = i\n"
+    "      x.c = (consume x.c; x = j; if b then break end; 1)\n"
+    "    end";
+
+  TEST_ERRORS_3(src,
+    "this return leaves the assignment to 'x.c' while 'x.c' is consumed",
+    "this return leaves the assignment to 'o.inner.c' while 'o.inner.c'"
+    " is consumed",
+    "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInRecoverAndIftype)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; recover if b then return end end; 1)\n"
+    "  fun g[A](i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; iftype A <: U8 then if b then return end end; 1)";
+
+  const char* msg =
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed";
+  const char* errs[] = {msg, msg, NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(ReferTest, ReturnInNestedConsumingAssignmentsReportsBoth)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, j: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; j.c = (consume j.c; if b then return end; 1); 1)";
+
+  // The two errors come in symbol table order, which varies between runs.
+  const char* any = "this return leaves the assignment to";
+  const char* errs[] = {any, any, NULL};
+  DO(test_expected_errors(src, "refer", errs));
+
+  bool saw_i = false;
+  bool saw_j = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    if(strstr(e->msg, "'i.c' while 'i.c' is consumed") != NULL)
+      saw_i = true;
+    else if(strstr(e->msg, "'j.c' while 'j.c' is consumed") != NULL)
+      saw_j = true;
+  }
+
+  EXPECT_TRUE(saw_i);
+  EXPECT_TRUE(saw_j);
+}
+
+TEST_F(ReferTest, ConsumeLambdaCaptureBeforeReturnInCaptureValueCompiles)
+{
+  // A capture is a field of the lambda's object, which doesn't exist until
+  // every capture value has run.
+  const char* src =
+    "primitive P\n"
+    "  fun f(b: Bool) =>\n"
+    "    let l = {()(q: U32 = 0,\n"
+    "      z: U32 = (q = (consume q; if b then return end; 1); 1)) => None}";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInLoopBody)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; while b do return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConstructorReturnThroughCleanupLeavingFieldReportsOnce)
+{
+  // A `with` cleanup and a try's empty then clause define no field, so the
+  // constructor's field check reports `c` at the return.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  var c: U32 = 0\n"
+    "  new create(b: Bool) =>\n"
+    "    c = (consume c; with d = D do if b then return end end; 1)\n"
+    "  new other(b: Bool) =>\n"
+    "    c = (consume c; try if b then error end else return end; 1)";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, incomplete, NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(ReferTest, ReturnErrorFramePointsAtFieldAssignment)
+{
+  // `let l = ...` is also an assignment, but it doesn't write `i.c`.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c\n"
+    "      let l: U32 = if b then return else 1 end\n"
+    "      l)";
+
+  const char* errs[] =
+    {"this return leaves the assignment to 'i.c' while 'i.c' is consumed",
+     NULL};
+  DO(test_expected_errors(src, "refer", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_NE((void*)NULL,
+    strstr(e->frame->msg, "the assignment to 'i.c' is here"));
+  EXPECT_EQ(5u, e->frame->line);
+  EXPECT_EQ(9u, e->frame->pos);
+}
+
+TEST_F(ReferTest, ReturnInTupleTargetBeforeConsumedField)
+{
+  // The right side runs before the left side, and the tuple targets run left
+  // to right, so the return runs after the consume and before `i.c` is
+  // written.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class K\n"
+    "  var d: U32 = 0\n"
+    "primitive G\n"
+    "  fun apply(k: K): K => k\n"
+    "primitive P\n"
+    "  fun f(i: Inner, k: K, b: Bool) =>\n"
+    "    (G(if b then return else k end).d, i.c) = (1, consume i.c)\n"
+    "  fun g(i: Inner, k: K, b: Bool) =>\n"
+    "    try\n"
+    "      (G(if b then return else k end).d, i.c) = (1, consume i.c)\n"
+    "    then\n"
+    "      i.c = 2\n"
+    "    end";
+
+  const char* msg =
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed";
+  const char* errs[] = {msg, msg, NULL};
+  DO(test_expected_errors(src, "refer", errs));
+}
+
+TEST_F(ReferTest, ReturnInTupleTargetAfterConsumedFieldCompiles)
+{
+  // `i.c` is written before the second target runs.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class K\n"
+    "  var d: U32 = 0\n"
+    "primitive G\n"
+    "  fun apply(k: K): K => k\n"
+    "primitive P\n"
+    "  fun f(i: Inner, k: K, b: Bool) =>\n"
+    "    (i.c, G(if b then return else k end).d) = (consume i.c, 1)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConsumeTwoFieldsBeforeReturnReportsBoth)
+{
+  const char* src =
+    "class C\n"
+    "  var c: U32 = 0\n"
+    "  var n: U32 = 0\n"
+    "  fun ref f(b: Bool) =>\n"
+    "    (c, n) = (consume c, (consume n; if b then return end; 1))";
+
+  // The two errors come in symbol table order, which varies between runs.
+  const char* any = "this return leaves the assignment to";
+  const char* errs[] = {any, any, NULL};
+  DO(test_expected_errors(src, "refer", errs));
+
+  bool saw_c = false;
+  bool saw_n = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    if(strstr(e->msg, "'c' while 'c' is consumed") != NULL)
+      saw_c = true;
+    else if(strstr(e->msg, "'n' while 'n' is consumed") != NULL)
+      saw_n = true;
+  }
+
+  EXPECT_TRUE(saw_c);
+  EXPECT_TRUE(saw_n);
+}
+
+TEST_F(ReferTest, JumpThroughThenClauseThatConsumesAndRestoresFieldCompiles)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32): U32 => x\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool, c: Bool) =>\n"
+    "    i.c = try\n"
+    "      if b then return end\n"
+    "      if c then error end\n"
+    "      1\n"
+    "    else\n"
+    "      1\n"
+    "    then\n"
+    "      i.c = Use(consume i.c)\n"
+    "    end\n"
+    "  fun g(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      try\n"
+    "        if b then break end\n"
+    "      then\n"
+    "        i.c = Use(consume i.c)\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, BreakThroughThenClauseThatConsumesThisField)
+{
+  const char* src =
+    "primitive Use\n"
+    "  fun apply(x: U32): U32 => x\n"
+    "class C\n"
+    "  var c: U32 = 0\n"
+    "  fun ref f(b: Bool, d: Bool) =>\n"
+    "    while b do\n"
+    "      c = try\n"
+    "        if b then break end\n"
+    "        if d then error end\n"
+    "        1\n"
+    "      else\n"
+    "        1\n"
+    "      then\n"
+    "        Use(consume c)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this break passes through consumes 'c'");
+}
+
+TEST_F(ReferTest, ReturnThroughThenClauseThatConsumesField)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32) => None\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool, c: Bool) =>\n"
+    "    i.c = try\n"
+    "      if b then return end\n"
+    "      if c then error end\n"
+    "      1\n"
+    "    else\n"
+    "      1\n"
+    "    then\n"
+    "      Use(consume i.c)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this return passes through consumes 'i.c'");
+}
+
+TEST_F(ReferTest, ReturnThroughThenClauseThatConsumesFieldRestoredByLaterThen)
+{
+  // The outer then clause runs while `i.c` is consumed.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive Use\n"
+    "  fun apply(x: U32) => None\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool, c: Bool) =>\n"
+    "    try\n"
+    "      i.c = try\n"
+    "        if b then return end\n"
+    "        if c then error end\n"
+    "        1\n"
+    "      else\n"
+    "        1\n"
+    "      then\n"
+    "        Use(consume i.c)\n"
+    "      end\n"
+    "    then\n"
+    "      i.c = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "a then clause that this return passes through consumes 'i.c'");
+}
+
+TEST_F(ReferTest, ConsumeTupleElementFieldBeforeReturn)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(pair: (Inner, U32), b: Bool) =>\n"
+    "    pair._1.c = (consume pair._1.c; if b then return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'pair._1.c' while 'pair._1.c'"
+    " is consumed");
+}
+
+TEST_F(ReferTest, JumpInBranchWithoutConsumeCompiles)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = if b then consume i.c; 1 else return end\n"
+    "  fun g(i: Inner, b: Bool) =>\n"
+    "    i.c = (if b then return end; consume i.c; 1)\n"
+    "  fun h(i: Inner, b: Bool) =>\n"
+    "    while b do\n"
+    "      let x = i\n"
+    "      x.c = if b then consume x.c; 1 else break end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConsumeLocalFieldBeforeReturnThenRebindsRoot)
+{
+  // The then clause assigns to the field of another object.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i0: Inner, i1: Inner, b: Bool) =>\n"
+    "    var x = i0\n"
+    "    try\n"
+    "      x.c = (consume x.c; if b then return end; 1)\n"
+    "    then\n"
+    "      x = i1\n"
+    "      x.c = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'x.c' while 'x.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldPathBeforeReturnThenReplacesIntermediate)
+{
+  // The then clause assigns to the field of another object.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class Outer\n"
+    "  var inner: Inner = Inner\n"
+    "primitive P\n"
+    "  fun f(o: Outer, other: Inner, b: Bool) =>\n"
+    "    try\n"
+    "      o.inner.c = (consume o.inner.c; if b then return end; 1)\n"
+    "    then\n"
+    "      o.inner = other\n"
+    "      o.inner.c = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'o.inner.c' while 'o.inner.c'"
+    " is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorRestoredByThen)
+{
+  const char* src =
+    "class C\n"
+    "  var c: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    c = 0\n"
+    "    try\n"
+    "      c = (consume c; if b then return end; 1)\n"
+    "    then\n"
+    "      c = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'c' while 'c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorNotRestoredByThen)
+{
+  const char* src =
+    "class C\n"
+    "  var c: U32\n"
+    "  var d: U32 = 0\n"
+    "  new create(b: Bool) =>\n"
+    "    c = 0\n"
+    "    try\n"
+    "      c = (consume c; if b then return end; 1)\n"
+    "    then\n"
+    "      d = 2\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "this return leaves the assignment to 'c' while 'c' is consumed",
+    "all fields must be defined before constructor returns");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnNotRestoredByThen)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "  var d: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    try\n"
+    "      i.c = (consume i.c; if b then return end; 1)\n"
+    "    then\n"
+    "      i.d = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ReturnAfterFieldRestoredCompiles)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; 1)\n"
+    "    if b then return end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInObjectFieldInit)
+{
+  // A return in a literal's field initialiser leaves `f`.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c\n"
+    "      let o = object\n"
+    "        var z: U32 = if b then return else 1 end\n"
+    "      end\n"
+    "      1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInObjectFieldInitRestoredByThen)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    try\n"
+    "      i.c = (consume i.c\n"
+    "        let o = object\n"
+    "          var z: U32 = if b then return else 1 end\n"
+    "        end\n"
+    "        1)\n"
+    "    then\n"
+    "      i.c = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInFieldInitCompiles)
+{
+  // The return leaves `f` before the literal exists, so no code can read `q`.
+  const char* src =
+    "primitive P\n"
+    "  fun f(b: Bool) =>\n"
+    "    let o = object\n"
+    "      var q: U32 = 0\n"
+    "      var z: U32 = (q = (consume q; if b then return end; 1); 1)\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInMethod)
+{
+  // The refer pass checks a literal's methods when the expr pass builds them.
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let o = object\n"
+    "      var q: U32 = 0\n"
+    "      fun ref g(b: Bool) => q = (consume q; if b then return end; 1)\n"
+    "    end";
+
+  const char* errs[] =
+    {"this return leaves the assignment to 'q' while 'q' is consumed", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInMethodRestoredByThen)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let o = object\n"
+    "      var q: U32 = 0\n"
+    "      fun ref g(b: Bool) =>\n"
+    "        try\n"
+    "          q = (consume q; if b then return end; 1)\n"
+    "        then\n"
+    "          q = 2\n"
+    "        end\n"
+    "    end";
+
+  const char* errs[] =
+    {"this return leaves the assignment to 'q' while 'q' is consumed", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, ConsumeObjectFieldPathBeforeReturnInFieldInit)
+{
+  // `q` can alias an object that outlives `f`.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    let o = object\n"
+    "      var q: Inner = i\n"
+    "      var z: U32 = (q.c = (consume q.c; if b then return end; 1); 1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'q.c' while 'q.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInLambdaCaptureValue)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c\n"
+    "      let l = {()(z: U32 = if b then return else 1 end) => None}\n"
+    "      1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInTupleAssign)
+{
+  const char* src =
+    "class C\n"
+    "  var c: U32 = 0\n"
+    "  var n: U32 = 0\n"
+    "  fun ref f(b: Bool) =>\n"
+    "    (c, n) = (consume c; if b then return end; (1, 1))";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'c' while 'c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInMatchCase)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, x: (U32 | String)) =>\n"
+    "    i.c = match x\n"
+    "    | let u: U32 => consume i.c; return\n"
+    "    else\n"
+    "      1\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInTryElse)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; try if b then error end else return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInWith)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "class D\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; with d = D do if b then return end end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInPartialApplication)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun g(a: U32, b: U32): U32 => a + b\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; let p = P~g(if b then return else 1 end); 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+}
+
+TEST_F(ReferTest,
+  ConsumeFieldPathOfRepeatLocalBeforeBreakIsConsumedWhenLoopExits)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    repeat\n"
+    "      let x = i\n"
+    "      x.c = (consume x.c; if b then break end; 1)\n"
+    "    until b end";
+
+  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ReturnFromLambdaBeforeFieldRestoredCompiles)
+{
+  // The lambda's return leaves the lambda, not `f`. The refer pass checks the
+  // lambda when the expr pass builds it.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, b: Bool) =>\n"
+    "    i.c = (consume i.c; let l = {()(b) => if b then return end}; 1)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInLambdaBody)
+{
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let l = {(i: Inner, b: Bool) =>\n"
+    "      i.c = (consume i.c; if b then return end; 1)\n"
+    "      None}";
+
+  const char* errs[] =
+    {"this return leaves the assignment to 'i.c' while 'i.c' is consumed",
+     NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, LoopCondDeclFieldConsumedAtContinue)
+{
+  // A continue in a loop condition leaves `o.f` consumed. `o` holds a fresh
+  // object, but the compiler doesn't track what a local aliases, so it rejects
+  // a field path through any local.
+  const char* src =
+    "class Inner\n"
+    "class Outer\n"
+    "  var f: Inner iso\n"
+    "  new create() => f = recover Inner end\n"
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    while\n"
+    "      var o: Outer = Outer.create()\n"
+    "      o.f = (\n"
+    "        consume o.f\n"
+    "        if c then continue end\n"
+    "        recover Inner end\n"
+    "      )\n"
+    "      c\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "  fun f2(c: Bool) =>\n"
+    "    while\n"
+    "      let o: Outer = Outer.create()\n"
+    "      o.f = (\n"
+    "        consume o.f\n"
+    "        if c then continue end\n"
+    "        recover Inner end\n"
+    "      )\n"
+    "      c\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "  fun f3(c: Bool) =>\n"
+    "    repeat\n"
+    "      None\n"
+    "    until\n"
+    "      match Outer.create()\n"
+    "      | let o: Outer =>\n"
+    "        o.f = (\n"
+    "          consume o.f\n"
+    "          if c then continue end\n"
+    "          recover Inner end\n"
+    "        )\n"
+    "      end\n"
+    "      c\n"
+    "    end";
+
+  TEST_ERRORS_3(src,
+    "identifier 'o.f' is consumed when the loop exits",
+    "identifier 'o.f' is consumed when the loop exits",
+    "identifier 'o.f' is consumed when the loop exits");
+}
+
 TEST_F(ReferTest, BreakWithValueOnlyInRepeatConditionSkipsElse)
 {
   // Only a break without a value runs the else clause.
@@ -4405,10 +5548,10 @@ TEST_F(ReferTest, ConsumeThisBeforeReturnReachesThen)
     "can't use a consumed 'this' in an expression");
 }
 
-TEST_F(ReferTest, FieldPathRootDeclaredInLoopBody)
+TEST_F(ReferTest, FieldPathRootDeclaredInLoopBodyConsumedAtBreak)
 {
-  // A consumed field path whose root is a body local doesn't reach the code
-  // after the loop. The expr pass rejects this program for other reasons.
+  // `inner` holds a fresh object, but the compiler doesn't track what a local
+  // aliases, so it rejects a field path through any local.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -4430,7 +5573,7 @@ TEST_F(ReferTest, FieldPathRootDeclaredInLoopBody)
     "      end\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "identifier 'inner.c' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, ConstructorReturnThroughThenDefinesField)
