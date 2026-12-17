@@ -1271,6 +1271,25 @@ else()
         set_tests_properties(macos-link-warnings PROPERTIES LABELS ci-core)
     endif()
 
+    # Windows compiles the C sources as C++. This compiles the compiler's C
+    # sources that way on other platforms, without generating code, so that C
+    # which isn't valid C++ doesn't first fail on Windows. The runtime isn't
+    # included, because some of its platform-specific sources aren't valid C++.
+    if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        get_target_property(_c_sources libponyc SOURCES)
+        list(FILTER _c_sources INCLUDE REGEX "^[^$].*\\.c$")
+        list(TRANSFORM _c_sources PREPEND "${CMAKE_SOURCE_DIR}/src/libponyc/")
+        set(_c_includes "$<TARGET_PROPERTY:libponyc,INCLUDE_DIRECTORIES>")
+        set(_c_defines "$<TARGET_PROPERTY:libponyc,COMPILE_DEFINITIONS>")
+        add_test(NAME c-sources-as-cxx
+            COMMAND ${CMAKE_CXX_COMPILER} -x c++ -std=gnu++11 -fsyntax-only -w
+                "$<$<BOOL:${_c_includes}>:-I$<JOIN:${_c_includes},;-I>>"
+                "$<$<BOOL:${_c_defines}>:-D$<JOIN:${_c_defines},;-D>>"
+                ${_c_sources}
+            COMMAND_EXPAND_LISTS)
+        set_tests_properties(c-sources-as-cxx PROPERTIES LABELS ci-core)
+    endif()
+
     add_test(NAME noalloc-link
         COMMAND ${CMAKE_COMMAND}
             -DCOMPILER=$<TARGET_FILE:ponyc>
