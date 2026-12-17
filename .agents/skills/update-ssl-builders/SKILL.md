@@ -105,6 +105,17 @@ Existing tagged images for the old version on GHCR are left intact — they simp
    ```
 5. Add a release note and the `changelog - fixed` label, because the update changes what ships in `pony-dep.exe`.
 
-The Windows version and the LibreSSL 4.x builder can differ between runs of this skill. A run moves both to the same release.
+## macOS LibreSSL
+
+`lib/libressl/darwin-arm64` and `lib/libressl/darwin-x86-64` hold LibreSSL static libraries for macOS. Update them in the same PR as the Windows LibreSSL:
+
+1. Set `version` and `sha256` in `.ci-scripts/macos-build-libressl.bash`. The hash is in https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/SHA256.
+2. Push the branch, then dispatch the workflow that builds the libraries and commits them to it:
+   ```
+   gh workflow run update-libressl.yml -R ponylang/ponyc --ref <branch>
+   ```
+3. Dispatch Tier 2 on the branch after that commit lands.
+
+The Windows and macOS versions and the LibreSSL 4.x builder can differ between runs of this skill. A run moves them all to the same release.
 
 ponyup vendors its own LibreSSL. Its `Update vendored LibreSSL` workflow (`.github/workflows/update-libressl.yml` in `ponylang/ponyup`) rebuilds the macOS libraries and downloads the Windows ones, and its Linux release builds use the LibreSSL builder images from `ponylang/shared-docker`. ponyup doesn't have to use the same release as ponyc. In each run, check that its release still gets security fixes.

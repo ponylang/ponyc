@@ -6,6 +6,7 @@ tags
 *.ll
 *.bc
 *.a
+!/lib/libressl/*/*.a
 *.exe
 *.exp
 *.ilk
