@@ -1,0 +1,58 @@
+name: Update vendored LibreSSL
+
+# Builds the LibreSSL version set in .ci-scripts/macos-build-libressl.bash for
+# both macOS architectures, and commits the static libraries to the branch this
+# is dispatched on. Dispatch it on a branch, not on main.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.ref != 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - runner: macos-26
+            dir: darwin-arm64
+          - runner: macos-15-intel
+            dir: darwin-x86-64
+    name: Build LibreSSL for ${{ matrix.dir }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build LibreSSL
+        run: bash .ci-scripts/macos-build-libressl.bash
+      - name: Upload libraries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: libressl-${{ matrix.dir }}
+          path: lib/libressl
+          if-no-files-found: error
+
+  commit:
+    name: Commit libraries
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Download libraries
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: libressl-*
+          path: lib/libressl
+          merge-multiple: true
+      - name: Commit and push
+        run: |
+          git config user.name "Ponylang Main Bot"
+          git config user.email "ponylang.main@gmail.com"
+          git add lib/libressl
+          git commit -m "Update the vendored LibreSSL libraries"
+          git push
