@@ -4070,6 +4070,84 @@ static bool refer_match(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+static bool case_has_guard_var(ast_t* case_ast, ast_t* guard)
+{
+  if(!ast_has_scope(case_ast))
+    return false;
+
+  symtab_t* symtab = ast_get_symtab(case_ast);
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
+  {
+    if((sym->def != NULL) && (ast_id(sym->def) == TK_VAR) &&
+      ast_is_within(sym->def, guard))
+      return true;
+  }
+
+  return false;
+}
+
+// A false match guard exits the case without running its body, so every
+// non-jumping path through an unparenthesized guard must assign any `var`
+// local declared directly in that guard. Keep in sync with
+// verify/shortcircuit.c (sc_walk_match): diverging causes false positives or
+// missed definite-assignment errors.
+static bool refer_pre_case(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_CASE);
+  AST_GET_CHILDREN(ast, pattern, guard, body);
+
+  if((ast_id(guard) == TK_NONE) || !case_has_guard_var(ast, guard))
+    return true;
+
+  bool ok = ast_passes_subtree(&pattern, opt, PASS_REFER);
+
+  if(!ast_passes_subtree(&guard, opt, PASS_REFER))
+    ok = false;
+
+  astlist_t* guard_undef = NULL;
+
+  if(ok && !ast_checkflag(pattern, AST_FLAG_JUMPS_AWAY) &&
+    !ast_checkflag(guard, AST_FLAG_JUMPS_AWAY))
+  {
+    symtab_t* symtab = ast_get_symtab(ast);
+    size_t i = HASHMAP_BEGIN;
+    symbol_t* sym;
+
+    while((sym = symtab_next(symtab, &i)) != NULL)
+    {
+      if((sym->def != NULL) && (ast_id(sym->def) == TK_VAR) &&
+        ast_is_within(sym->def, guard) && sym_status_is_undefined(sym->status))
+        guard_undef = astlist_push(guard_undef, sym->def);
+    }
+  }
+
+  if(!ast_passes_subtree(&body, opt, PASS_REFER))
+    ok = false;
+
+  if(guard_undef != NULL)
+  {
+    symtab_t* symtab = ast_get_symtab(ast);
+
+    for(astlist_t* p = guard_undef; p != NULL; p = astlist_next(p))
+    {
+      ast_t* def = astlist_data(p);
+      const char* name = ast_name(ast_child(def));
+      sym_status_t status = SYM_NONE;
+      symtab_find(symtab, name, &status);
+
+      if(status != SYM_NONE)
+        symtab_set_status(symtab, name, status_worse(status, SYM_UNDEFINED));
+    }
+
+    astlist_free(guard_undef);
+  }
+
+  return ok;
+}
+
 static bool refer_cases(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_CASES);
@@ -5832,6 +5910,7 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
     case TK_NEW:    r = refer_pre_new(options, ast); break;
     case TK_CALL:   r = refer_pre_call(options, ast); break;
     case TK_ASSIGN: r = refer_pre_assign(options, ast); break;
+    case TK_CASE:   r = refer_pre_case(options, ast); break;
 
     case TK_LAMBDACAPTURES:
       if(!ast_has_annotation(ast_parent(ast), PARTIAL_APP_ANNOTATION,

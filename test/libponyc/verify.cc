@@ -15398,7 +15398,7 @@ TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardVarRejected)
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignMatchGuardVarAssignedInBodyCompiles)
+  ShortCircuitDefiniteAssignMatchGuardVarAssignedInBodyRejected)
 {
   const char* src =
     "class C\n"
@@ -15408,7 +15408,8 @@ TEST_F(VerifyTest,
     "      k = 2\n"
     "    end";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
 }
 
 TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchCaseBodyVarRejected)
@@ -18509,4 +18510,265 @@ TEST_F(VerifyTest,
     "    None";
 
   TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardOrAssignInBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c or ((k = 1); true) =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardAndAssignConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: K iso\n"
+    "      c and ((k = K); Sink(consume k); true) =>\n"
+    "      k = K\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignMatchGuardAndAssignJumpingBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c and ((k = 1); true) =>\n"
+    "      k = 2\n"
+    "      return k\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardOnlyCaseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | if var k: U8; c and ((k = 1); true) =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignMatchGuardSharedBodyFirstCaseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | 1 if var k: U8; c and ((k = 1); true)\n"
+    "    | 2 if var k: U8 = 0; true =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignMatchGuardAndBodyBothUnassignedReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c and ((k = 1); true) =>\n"
+    "      k = 2\n"
+    "      var b: U8\n"
+    "      let d = c and ((b = 1); true)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Local variable k is not assigned a value in all code paths",
+    "Local variable b is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardMultipleVarsBothReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var a: U8; var b: U8\n"
+    "      c and ((a = 1); (b = 2); true) =>\n"
+    "      a = 3\n"
+    "      b = 4\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "is not assigned a value in all code paths",
+    "is not assigned a value in all code paths");
+
+  bool saw_a = false;
+  bool saw_b = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    if(strstr(e->msg, "Local variable a ") != NULL)
+      saw_a = true;
+    else if(strstr(e->msg, "Local variable b ") != NULL)
+      saw_b = true;
+  }
+
+  ASSERT_TRUE(saw_a);
+  ASSERT_TRUE(saw_b);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignMatchGuardMultipleVarsOnlyUnassignedReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var a: U8; var b: U8; a = 1\n"
+    "      c and ((b = 2); true) =>\n"
+    "      b = 3\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable b is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardReadInBodySingleError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c and ((k = 1); true) =>\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardInWhileCondRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    while\n"
+    "      match x\n"
+    "      | let v: U8 if var k: U8; c and ((k = 1); true) =>\n"
+    "        k = 2\n"
+    "        false\n"
+    "      else\n"
+    "        false\n"
+    "      end\n"
+    "    do\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardValidAssignmentsCompile)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; k = 1; c and true =>\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f2(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: K iso; k = K\n"
+    "      c and (Sink(consume k); true) =>\n"
+    "      k = K\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun f3(x: U8, c: Bool, b: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8\n"
+    "      if c then return 0 else (b and true); k = 1; true end =>\n"
+    "      k\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f4(x: U8, c: Bool) =>\n"
+    "    while\n"
+    "      match x\n"
+    "      | let v: U8 if var k: U8; k = 1; c and true =>\n"
+    "        k = 2\n"
+    "        false\n"
+    "      else\n"
+    "        false\n"
+    "      end\n"
+    "    do\n"
+    "      None\n"
+    "    end\n"
+    "  fun f5(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if c and true =>\n"
+    "      var b: U8\n"
+    "      b = 1\n"
+    "      b\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "  fun f6(x: U8, c: Bool): U8 =>\n"
+    "    var outer: U8\n"
+    "    match x\n"
+    "    | let v: U8 if c and ((outer = 1); true) =>\n"
+    "      outer = 2\n"
+    "      outer\n"
+    "    else\n"
+    "      outer = 3\n"
+    "      outer\n"
+    "    end";
+
+  TEST_COMPILE(src);
 }

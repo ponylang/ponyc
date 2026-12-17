@@ -785,8 +785,27 @@ static void sc_report_undef_var(sc_ctx_t* ctx, ast_t* def, const char* name)
     "Local variable %s is not assigned a value in all code paths", name);
 }
 
-static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
-  const sc_state_t* state)
+static bool sc_has_uninit_var_within(ast_t* scope_ast, ast_t* within_ast)
+{
+  symtab_t* symtab = ast_get_symtab(scope_ast);
+
+  if(symtab == NULL)
+    return false;
+
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(symtab, &i)) != NULL)
+  {
+    if(sc_is_uninit_var_sym(sym) && ast_is_within(sym->def, within_ast))
+      return true;
+  }
+
+  return false;
+}
+
+static bool sc_check_scope_vars_defined_within(sc_ctx_t* ctx, ast_t* scope_ast,
+  ast_t* within_ast, const sc_state_t* state)
 {
   symtab_t* symtab = ast_get_symtab(scope_ast);
 
@@ -799,7 +818,8 @@ static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
 
   while((sym = symtab_next(symtab, &i)) != NULL)
   {
-    if(!sc_is_uninit_var_sym(sym))
+    if(!sc_is_uninit_var_sym(sym) ||
+      ((within_ast != NULL) && !ast_is_within(sym->def, within_ast)))
       continue;
 
     if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
@@ -810,6 +830,12 @@ static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
   }
 
   return ok;
+}
+
+static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
+  const sc_state_t* state)
+{
+  return sc_check_scope_vars_defined_within(ctx, scope_ast, NULL, state);
 }
 
 static bool sc_is_rewalk_while_var(const sc_ctx_t* ctx, ast_t* decl)
@@ -2767,6 +2793,21 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
             case_ok = false;
         }
 
+        // Every non-jumping path through an unparenthesized match guard must
+        // assign any `var` local declared directly in that guard, because a
+        // false guard exits the case without running its body. Keep in sync
+        // with pass/refer.c (refer_pre_case): diverging causes false positives
+        // or missed definite-assignment errors.
+        sc_state_t after_guard = sc_state_empty(false);
+        bool has_after_guard = false;
+
+        if(case_ok && !cs.jumps_away && (ast_id(guard) != TK_NONE) &&
+          ast_has_scope(the_case) && sc_has_uninit_var_within(the_case, guard))
+        {
+          after_guard = sc_state_clone(&cs);
+          has_after_guard = true;
+        }
+
         // A failing pattern or guard falls through to later cases and
         // else_clause; meet propagates consumes without retaining definitions
         // from skipped subexpressions.
@@ -2780,9 +2821,18 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
             case_ok = false;
         }
 
-        if(case_ok && ast_has_scope(the_case) &&
-          !sc_check_scope_vars_defined(ctx, the_case, &cs))
-          case_ok = false;
+        if(case_ok && ast_has_scope(the_case))
+        {
+          bool guard_ok = !has_after_guard ||
+            sc_check_scope_vars_defined_within(ctx, the_case, guard,
+              &after_guard);
+          bool scope_ok = sc_check_scope_vars_defined(ctx, the_case, &cs);
+
+          if(!guard_ok || !scope_ok)
+            case_ok = false;
+        }
+
+        sc_state_free(&after_guard);
 
         if(!case_ok)
           ok = false;

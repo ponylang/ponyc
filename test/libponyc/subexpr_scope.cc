@@ -1686,7 +1686,7 @@ TEST_F(SubExprScopeTest,
     "      else x = 3; x end\n"
     "    let r4: U8 =\n"
     "      match n\n"
-    "      | let v: U8 if var x: U8; v == 0 => x = 1; x\n"
+    "      | let v: U8 if var x: U8; x = 1; v == 0 => x\n"
     "      else 0 end\n"
     "    r1 + r2 + r3 + r4");
 
