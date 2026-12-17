@@ -5498,6 +5498,278 @@ TEST_F(MatchTypeTest, CantCoverWithinViewpointOnTypeParameterConstraint)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
+// Aliases O0..O<depth> and P0..P<depth>. O<i> is (O<i-1>, S), a tuple whose
+// last element is the union S. P<i> is the union of (P<i-1>, String ref) and
+// (P<i-1>, String val). With `generic`, P0 also holds the type parameter T,
+// and the P aliases take it as a type argument.
+static std::string nested_union_aliases(int depth, bool generic)
+{
+  std::string tp = generic ? "[T]" : "";
+  std::string src = "type S is (String ref | String val)\n"
+    "type O0 is S\n";
+  src += "type P0" + tp + " is (String ref | String val" +
+    (generic ? " | T" : "") + ")\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    std::string prev = std::to_string(i - 1);
+    std::string cur = std::to_string(i);
+    src += "type O" + cur + " is (O" + prev + ", S)\n";
+    src += "type P" + cur + tp + " is ((P" + prev + tp +
+      ", String ref) | (P" + prev + tp + ", String val))\n";
+  }
+
+  return src;
+}
+
+// P<depth> of nested_union_aliases, written without aliases.
+static std::string nested_union_pattern(int depth)
+{
+  std::string pattern = "(String ref | String val)";
+
+  for(int i = 1; i <= depth; i++)
+    pattern = "((" + pattern + ", String ref) | (" + pattern +
+      ", String val))";
+
+  return pattern;
+}
+
+// A match of O6 splits it into 128 alternatives, and each alternative shares
+// its first element with another alternative. When those elements' results
+// are reused, the count of computed matches stays within a small multiple of
+// 128. Without that reuse,
+// each alternative's elements are matched again against each level of the
+// pattern, and the count is far above each bound.
+
+TEST_F(MatchTypeTest, SplitReusesMatchesOfSharedElements)
+{
+  // The nested unions are nodes of the pattern that the match starts with.
+  // The two copies of each nested union are separate nodes that don't share
+  // results, so this match computes more than a match with P6.
+  std::string src = nested_union_aliases(6, false) +
+    "interface Test\n"
+    "  fun z(op: O6, pat: " + nested_union_pattern(6) + ")";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t before = matchtype_union_match_count();
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+  ASSERT_LE(matchtype_union_match_count() - before, (size_t)(16 * 128));
+}
+
+TEST_F(MatchTypeTest, SplitReusesMatchesOfSharedElementsInPatternAlias)
+{
+  // The nested unions are unfolded from aliases during the match.
+  std::string src = nested_union_aliases(6, false) +
+    "interface Test\n"
+    "  fun z(op: O6, pat: P6)";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t before = matchtype_union_match_count();
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+  ASSERT_LE(matchtype_union_match_count() - before, (size_t)(4 * 128));
+}
+
+TEST_F(MatchTypeTest, SplitReusesMatchesOfSharedElementsWithTypeParameter)
+{
+  // The unfolded patterns hold a type parameter, which is compared by its
+  // definition.
+  std::string src = nested_union_aliases(6, true) +
+    "class C[T: U8 val]\n"
+    "  fun z(op: O6, pat: P6[T]) => None";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t before = matchtype_union_match_count();
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+  ASSERT_LE(matchtype_union_match_count() - before, (size_t)(4 * 128));
+}
+
+TEST_F(MatchTypeTest, ExtractableReusesMatchesOfSharedElements)
+{
+  // As SplitReusesMatchesOfSharedElements, for the match that code
+  // generation uses when it traces a value.
+  std::string src = nested_union_aliases(6, false) +
+    "interface Test\n"
+    "  fun z(op: O6, pat: " + nested_union_pattern(6) + ")";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t before = matchtype_union_match_count();
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("op"), type_of("pat"), &opt));
+  ASSERT_LE(matchtype_union_match_count() - before, (size_t)(16 * 128));
+}
+
+TEST_F(MatchTypeTest, ExtractableReusesMatchesOfSharedElementsInPatternAlias)
+{
+  std::string src = nested_union_aliases(6, false) +
+    "interface Test\n"
+    "  fun z(op: O6, pat: P6)";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t before = matchtype_union_match_count();
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("op"), type_of("pat"), &opt));
+  ASSERT_LE(matchtype_union_match_count() - before, (size_t)(4 * 128));
+}
+
+TEST_F(MatchTypeTest, ExtractableKeepsResultForEachUnfoldedPattern)
+{
+  // As UnionMatchKeepsResultForEachUnfoldedPattern, for the match that code
+  // generation uses when it traces a value.
+  const char* src =
+    "type A1 is (String ref | String val)\n"
+    "type A2 is (U8 | U16)\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    op: ((String ref | String val), (String ref | String val)),\n"
+    "    pat: ((A1, A2) | U32))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("op"), type_of("pat"), &opt));
+}
+
+TEST_F(MatchTypeTest, UnionMatchKeepsResultForEachNestedPattern)
+{
+  // Operand elements written the same way are matched against both nested
+  // unions. They match the first and not the second.
+  const char* src =
+    "interface Test\n"
+    "  fun z(\n"
+    "    op: ((String ref | String val), (String ref | String val)),\n"
+    "    pat: (((String ref | String val), (U8 | U16)) | U32))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, UnionMatchKeepsResultForEachUnfoldedPattern)
+{
+  const char* src =
+    "type A1 is (String ref | String val)\n"
+    "type A2 is (U8 | U16)\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    op: ((String ref | String val), (String ref | String val)),\n"
+    "    pat: ((A1, A2) | U32))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, UnionMatchKeepsResultForEachOperand)
+{
+  // Both operand elements are matched against Q. The first matches it and
+  // the second doesn't.
+  const char* src =
+    "type Q is (String ref | String val)\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    op: ((String ref | String val), (U8 | U16)),\n"
+    "    pat: ((Q, Q) | U32))";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, ErrorFramesNameTheDeniedMemberOfNestedOperandUnion)
+{
+  // The operand holds a type parameter, so it isn't split as a whole, and the
+  // error frames name the denied member, E ref, of its second element.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class C is (T1 & T2)\n"
+    "class E is T2\n"
+    "class G[A: U8 val]\n"
+    "  fun f(v: (A, (C ref | E ref))) =>\n"
+    "    match v\n"
+    "    | let x: ((A, (T1 box | T2 val)) | U32) => None\n"
+    "    end";
+
+  const char* errs[] = {"this capture violates capabilities", NULL};
+  const char* frame0[] = {
+    "the match type allows for more than one possibility",
+    "pattern type: ((A val, (T1 box | T2 val)) | U32 val)",
+    "matching E ref with T2 val^ could violate capabilities",
+    "matching (C ref | E ref) with (T1 box^ | T2 val^) could violate "
+    "capabilities",
+    "matching (A val, (C ref | E ref)) with (A val ^, (T1 box^ | T2 val^)) "
+    "could violate capabilities",
+    "matching (A val, (C ref | E ref)) with "
+    "((A val ^, (T1 box^ | T2 val^)) | U32 val^) could violate capabilities",
+    "the match expression with the inadequate capability is here",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(MatchTypeTest, UnionMatchDoesNotReuseResultsOfEarlierMatch)
+{
+  // If results outlived a match, a later match would reuse them and compute
+  // fewer matches.
+  std::string src = nested_union_aliases(3, false) +
+    "interface Test\n"
+    "  fun z(op: O3, pat: P3)";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t counts[3];
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    size_t before = matchtype_union_match_count();
+    ASSERT_EQ(MATCHTYPE_ACCEPT,
+      is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
+    counts[i] = matchtype_union_match_count() - before;
+  }
+
+  ASSERT_GT(counts[0], (size_t)0);
+  ASSERT_EQ(counts[0], counts[1]);
+  ASSERT_EQ(counts[0], counts[2]);
+}
+
+TEST_F(MatchTypeTest, ExtractableDoesNotReuseResultsOfEarlierMatch)
+{
+  // As UnionMatchDoesNotReuseResultsOfEarlierMatch, for the match that code
+  // generation uses when it traces a value. The nested unions are nodes of the
+  // pattern, so they are the same nodes in each match.
+  std::string src = nested_union_aliases(3, false) +
+    "interface Test\n"
+    "  fun z(op: O3, pat: " + nested_union_pattern(3) + ")";
+
+  TEST_COMPILE(src.c_str());
+
+  size_t counts[3];
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    size_t before = matchtype_union_match_count();
+    ASSERT_EQ(MATCHTYPE_ACCEPT,
+      is_extractable(type_of("op"), type_of("pat"), &opt));
+    counts[i] = matchtype_union_match_count() - before;
+  }
+
+  ASSERT_GT(counts[0], (size_t)0);
+  ASSERT_EQ(counts[0], counts[1]);
+  ASSERT_EQ(counts[0], counts[2]);
+}
+
 TEST_F(MatchTypeTest, CantUnfoldNestedTupleAliasesPastBudget)
 {
   // A12 unfolds to nested tuples with 2^12 U8 leaves. The check stops

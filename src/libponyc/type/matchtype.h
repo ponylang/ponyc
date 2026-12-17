@@ -78,6 +78,15 @@ bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt);
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
   pass_opt_t* opt);
 
+/**
+ * Returns the number of union-pattern matches that this thread has computed
+ * without reusing an earlier result. A debug build also computes a reused
+ * result again to check it. Those computations are not counted, but results
+ * they record can be reused later, so a debug count can be lower than a
+ * release count.
+ */
+size_t matchtype_union_match_count(void);
+
 PONY_EXTERN_C_END
 
 #endif

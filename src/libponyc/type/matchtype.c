@@ -10,6 +10,7 @@
 #include "alias.h"
 #include "../ast/astbuild.h"
 #include "../../libponyrt/mem/pool.h"
+#include "../../libponyrt/ds/hash.h"
 #include <string.h>
 
 // Substitution tracked across a single match_typeargs_pairwise walk. When
@@ -752,6 +753,124 @@ static matchtype_t match_union_alternatives(ast_t* operand, ast_t* pattern,
   return r;
 }
 
+static __pony_thread_local bool in_extractable = false;
+
+// Defaults to false so non-tuple matches keep using TK_EPHEMERAL (see #7012).
+// When true, trait and interface capability checks use operand ephemerality.
+static __pony_thread_local bool check_operand_eph = false;
+
+// A result of match_union_pattern. The operand is a copy, compared with
+// type_same_tree. A pattern in the tree of the outermost match's pattern is
+// compared as that node, because that tree can be large and each alternative
+// of a split operand is matched against it. Any other pattern is a copy,
+// compared with type_same_tree. A key for a lookup holds the call's own nodes
+// in place of the copies.
+typedef struct union_memo_entry_t
+{
+  ast_t* operand;
+  ast_t* pattern_node;
+  ast_t* pattern_copy;
+  size_t hash;
+  int mode;
+  matchtype_t result;
+} union_memo_entry_t;
+
+static size_t union_memo_hash(union_memo_entry_t* e)
+{
+  return e->hash;
+}
+
+static bool union_memo_cmp(union_memo_entry_t* a, union_memo_entry_t* b)
+{
+  if((a->hash != b->hash) || (a->mode != b->mode) ||
+    (a->pattern_node != b->pattern_node))
+    return false;
+
+  if((a->pattern_node == NULL) &&
+    !type_same_tree(a->pattern_copy, b->pattern_copy))
+    return false;
+
+  return type_same_tree(a->operand, b->operand);
+}
+
+static void union_memo_free(union_memo_entry_t* e)
+{
+  ast_free(e->operand);
+
+  if(e->pattern_copy != NULL)
+    ast_free(e->pattern_copy);
+
+  POOL_FREE(union_memo_entry_t, e);
+}
+
+DECLARE_HASHMAP(union_memo, union_memo_t, union_memo_entry_t);
+DEFINE_HASHMAP(union_memo, union_memo_t, union_memo_entry_t,
+  union_memo_hash, union_memo_cmp, union_memo_free);
+
+#define UNION_MEMO_EXTRACTABLE 1
+#define UNION_MEMO_IN_EXTRACTABLE 2
+#define UNION_MEMO_OPERAND_EPH 4
+
+// The outermost union-pattern match in progress on this thread. Its results
+// are kept until it ends: the alternatives of a split operand share most of
+// their elements, and the matcher matches those elements against each nested
+// union pattern, at each level of the pattern. union_memo_root is the match's
+// pattern, or NULL when no match is in progress. union_memo holds the recorded
+// results, or NULL before the first is recorded.
+static __pony_thread_local ast_t* union_memo_root = NULL;
+static __pony_thread_local union_memo_t* union_memo = NULL;
+
+static __pony_thread_local size_t union_match_count = 0;
+
+#ifndef PONY_NDEBUG
+static __pony_thread_local bool union_memo_checking = false;
+#endif
+
+// Starts a scope for union-pattern results unless one is in progress. Returns
+// whether this call started it.
+static bool union_memo_begin(ast_t* pattern)
+{
+  if(union_memo_root != NULL)
+    return false;
+
+  union_memo_root = pattern;
+  return true;
+}
+
+static void union_memo_end(bool owner)
+{
+  if(!owner)
+    return;
+
+  if(union_memo != NULL)
+  {
+    union_memo_destroy(union_memo);
+    POOL_FREE(union_memo_t, union_memo);
+    union_memo = NULL;
+  }
+
+  union_memo_root = NULL;
+}
+
+// Whether `pattern` is in the tree of the scope's root pattern. The code that
+// started the scope holds the root until the scope ends, and the matcher
+// doesn't change a pattern, so a node of that tree is the same type for the
+// whole scope. A node outside it, such as an unfolded alias, can be freed
+// during the scope and its memory used for another node.
+static bool in_union_memo_root(ast_t* pattern)
+{
+  for(ast_t* p = pattern; p != NULL; p = ast_parent(p))
+  {
+    if(p == union_memo_root)
+      return true;
+  }
+
+  return false;
+}
+
+static matchtype_t match_union_pattern_impl(ast_t* operand, ast_t* pattern,
+  match_fn_t match, ast_t** denied, pass_opt_t* opt);
+
 // Matches `operand` against the union `pattern`. A member can cover another
 // for some types the operand can have and not for others, so when a member is
 // denied for the whole operand, each of those types is matched on its own.
@@ -759,6 +878,103 @@ static matchtype_t match_union_alternatives(ast_t* operand, ast_t* pattern,
 static matchtype_t match_union_pattern(ast_t* operand, ast_t* pattern,
   match_fn_t match, ast_t** denied, pass_opt_t* opt)
 {
+  bool owner = union_memo_begin(pattern);
+
+  // Within a scope, only the match that starts it uses the root pattern, so a
+  // result for that pattern would never be reused. The error report needs the
+  // denied alternative, which isn't recorded.
+  if((pattern == union_memo_root) || (denied != NULL))
+  {
+    matchtype_t ok = match_union_pattern_impl(operand, pattern, match, denied,
+      opt);
+    union_memo_end(owner);
+    return ok;
+  }
+
+  // A scope starts with its root pattern, so this call doesn't end it.
+  pony_assert(!owner);
+
+  bool in_root = in_union_memo_root(pattern);
+
+  // A recorded result must be what match_union_pattern_impl would compute
+  // again. The key holds each input that can differ between two calls in one
+  // scope: the operand, the pattern, the match function and the matcher's
+  // per-thread flags. Other state that the computation reads, such as
+  // opt->check.frame, is the same for the whole scope. An input that can
+  // change within a scope must be added to the key.
+  pony_assert((match == is_extractable) || (match == is_x_match_x_quiet));
+  union_memo_entry_t key;
+  key.operand = operand;
+  key.pattern_node = in_root ? pattern : NULL;
+  key.pattern_copy = in_root ? NULL : pattern;
+  key.mode = ((match == is_extractable) ? UNION_MEMO_EXTRACTABLE : 0) |
+    (in_extractable ? UNION_MEMO_IN_EXTRACTABLE : 0) |
+    (check_operand_eph ? UNION_MEMO_OPERAND_EPH : 0);
+  key.hash = (type_tree_hash(operand) * 31) +
+    (in_root ? ponyint_hash_ptr(pattern) : type_tree_hash(pattern)) +
+    (size_t)key.mode;
+
+  union_memo_entry_t* e = NULL;
+
+  if(union_memo != NULL)
+  {
+    size_t index = HASHMAP_UNKNOWN;
+    e = union_memo_get(union_memo, &key, &index);
+  }
+
+  if(e != NULL)
+  {
+    matchtype_t recorded = e->result;
+
+#ifndef PONY_NDEBUG
+    // Compute the result again to find an input missing from the key. Results
+    // for nested union patterns are reused inside this computation without a
+    // check, so each check costs about one computation. It finds a missing
+    // input only where the input changes this call's result outside its
+    // nested union patterns. Its matches don't add to union_match_count.
+    if(!union_memo_checking)
+    {
+      size_t count = union_match_count;
+      union_memo_checking = true;
+      matchtype_t fresh = match_union_pattern_impl(operand, pattern, match,
+        NULL, opt);
+      union_memo_checking = false;
+      union_match_count = count;
+      pony_assert(fresh == recorded);
+    }
+#endif
+
+    return recorded;
+  }
+
+  matchtype_t ok = match_union_pattern_impl(operand, pattern, match, NULL, opt);
+
+  if(union_memo == NULL)
+  {
+    union_memo = POOL_ALLOC(union_memo_t);
+    union_memo_init(union_memo, 8);
+  }
+
+  e = POOL_ALLOC(union_memo_entry_t);
+  e->operand = ast_dup(operand);
+  e->pattern_node = key.pattern_node;
+  e->pattern_copy = in_root ? NULL : ast_dup(pattern);
+  e->hash = key.hash;
+  e->mode = key.mode;
+  e->result = ok;
+  union_memo_put(union_memo, e);
+  return ok;
+}
+
+size_t matchtype_union_match_count(void)
+{
+  return union_match_count;
+}
+
+static matchtype_t match_union_pattern_impl(ast_t* operand, ast_t* pattern,
+  match_fn_t match, ast_t** denied, pass_opt_t* opt)
+{
+  union_match_count++;
   matchtype_t ok = match_union_members(operand, pattern, match, opt);
 
   // A type parameter can be bound to a union, which code generation splits
@@ -779,6 +995,9 @@ static matchtype_t match_union_pattern(ast_t* operand, ast_t* pattern,
 static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
 {
+  // The error report below matches the members again, in the same scope, so
+  // it reuses the results of this match.
+  bool owner = union_memo_begin(pattern);
   ast_t* denied = NULL;
   matchtype_t ok = match_union_pattern(operand, pattern, is_x_match_x_quiet,
     (errorf != NULL) ? &denied : NULL, opt);
@@ -821,6 +1040,7 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
   if(denied != NULL)
     ast_free_unattached(denied);
 
+  union_memo_end(owner);
   return ok;
 }
 
@@ -1099,12 +1319,6 @@ bool is_alias_compat_type(ast_t* a, ast_t* b, pass_opt_t* opt)
   ast_free_unattached(pair);
   return ok;
 }
-
-static __pony_thread_local bool in_extractable = false;
-
-// Defaults to false so non-tuple matches keep using TK_EPHEMERAL (see #7012).
-// When true, trait and interface capability checks use operand ephemerality.
-static __pony_thread_local bool check_operand_eph = false;
 
 // #send and #any contain iso or trn, but they also contain tag, so
 // cap_can_be_tag rejects them before the caller reaches this check. Check the
