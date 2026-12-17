@@ -460,10 +460,7 @@ static bool is_antecedent_dependent(ast_t* arg)
 // type annotation.
 static bool lambda_has_untyped_params(ast_t* node)
 {
-  // Lambda: child 3 = params, bare lambda: child 4 = params.
-  ast_t* params = (ast_id(node) == TK_LAMBDA)
-    ? ast_childidx(node, 3)
-    : ast_childidx(node, 4);
+  ast_t* params = ast_childidx(node, 3);
 
   if(ast_id(params) == TK_NONE)
     return false;

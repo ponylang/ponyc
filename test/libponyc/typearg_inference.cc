@@ -1955,6 +1955,72 @@ TEST_F(TypeArgInferenceTest, NotWidened_CallersOwnTypeParams)
   TEST_EQUIV(inferred, explicit_form);
 }
 
+TEST_F(TypeArgInferenceTest, BareLambda_UntypedParam)
+{
+  // x gives A, and then y's type comes from f's type.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A](f: @{(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(@{(y) => y}, U32(1))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A](f: @{(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U32](@{(y) => y}, U32(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, BareLambda_UntypedParamInBranches)
+{
+  // Each branch is a bare lambda with an untyped parameter.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A](f: @{(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo(if true then @{(y) => y} else @{(z) => z} end, U32(1))\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A](f: @{(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Bar.foo[U32](if true then @{(y) => y} else @{(z) => z} end, U32(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, BareLambda_UntypedParamConstructor)
+{
+  // The constructor call infers the type's type argument.
+  const char* inferred =
+    "class Foo[A: Any val]\n"
+    "  new create(f: @{(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Foo(@{(y) => y}, U32(1))\n";
+
+  const char* explicit_form =
+    "class Foo[A: Any val]\n"
+    "  new create(f: @{(A): A}, x: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Foo[U32](@{(y) => y}, U32(1))\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
 
 // --- Multiple arguments for the same type parameter ---
 
