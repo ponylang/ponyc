@@ -1176,7 +1176,7 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, pass_opt_t* opt)
 
 // Whether `typearg`, as the type argument after the decided `typeargs`,
 // satisfies `typeparam`'s constraint.
-static bool widened_meets_constraint(ast_t* typeparam, ast_t* typearg,
+static bool candidate_meets_constraint(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
 {
   ast_t* trial = ast_dup(typeargs);
@@ -1211,7 +1211,7 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
   ast_free_unattached(trial);
 
   if(open ||
-    widened_meets_constraint(typeparam, type, typeparams, typeargs, opt))
+    candidate_meets_constraint(typeparam, type, typeparams, typeargs, opt))
     return NULL;
 
   // First try each viewpoint at its upper bound, which keeps the
@@ -1225,7 +1225,7 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     {
       ast_t* wp = consume_type(upper, TK_NONE, false, NULL, opt);
       bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
-        widened_meets_constraint(typeparam, upper, typeparams, typeargs, opt);
+        candidate_meets_constraint(typeparam, upper, typeparams, typeargs, opt);
 
       if(wp != NULL)
         ast_free_unattached(wp);
@@ -1255,7 +1255,7 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     // so an iso^ argument fits box, but a trn local doesn't fit trn.
     ast_t* wp = consume_type(candidate, TK_NONE, false, NULL, opt);
     bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
-      widened_meets_constraint(typeparam, candidate, typeparams, typeargs,
+      candidate_meets_constraint(typeparam, candidate, typeparams, typeargs,
         opt);
 
     if(wp != NULL)
@@ -1534,13 +1534,29 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
         }
         else
         {
-          // Default is usable. Check if all arguments fit it: as their
-          // aliases, and as their own types, which differ for an iso^ or
-          // trn^ argument.
+          // The default names no undecided type parameter. Check if all
+          // arguments fit it: as their aliases, and as their own types, which
+          // differ for an iso^ or trn^ argument.
           bool alias_ok = true;
           bool own_ok = true;
+          bool has_inferred = (rec->state == REC_BOUND) ||
+            (rec->state == REC_PINNED);
 
-          if(rec->state == REC_BOUND || rec->state == REC_PINNED)
+          // A constraint that names a later type parameter can't be judged yet.
+          bool constraint_decided = find_dangling_default_ref(
+            ast_childidx(tp_node, 1), typeparams, i + 1) == NULL;
+
+          // A call that uses a default outside the type parameter's constraint
+          // is always an error, so use the type that the arguments give.
+          if(has_inferred && constraint_decided &&
+            (!typearg_concrete_if_required(tp_node, reified_default) ||
+            !candidate_meets_constraint(tp_node, reified_default, typeparams,
+              typeargs, opt)))
+          {
+            alias_ok = false;
+            own_ok = false;
+          }
+          else if(has_inferred)
           {
             // Check argument assignability under the default.
             ast_t* p2 = ast_child(params);
@@ -1639,7 +1655,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
             ast_t* inferred = (rec->state == REC_BOUND) ?
               rec->bound.type : rec->pinned.type;
 
-            default_ok = !widened_meets_constraint(tp_node, inferred,
+            default_ok = !candidate_meets_constraint(tp_node, inferred,
               typeparams, typeargs, opt);
           }
 

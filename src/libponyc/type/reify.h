@@ -86,6 +86,13 @@ void deferred_reify_free(deferred_reification_t* deferred);
 bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt);
 
+/**
+ * Whether `typearg` is concrete, or `typeparam`'s constraint doesn't need it to
+ * be. A constraint with a constructor can only be fulfilled by a concrete type
+ * argument.
+ */
+bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg);
+
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);
 
