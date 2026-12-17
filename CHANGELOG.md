@@ -335,6 +335,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `is` and `isnt` on tuples with a bare lambda element ([PR #7842](https://github.com/ponylang/ponyc/pull/7842))
 - Fix compiler crashes and false rejections for tuple literals in unions ([PR #7828](https://github.com/ponylang/ponyc/pull/7828))
 - Fix matching tuples against empty interfaces such as `Any` ([PR #7843](https://github.com/ponylang/ponyc/pull/7843))
+- Fix break values in discarded loops being treated as needed ([PR #7854](https://github.com/ponylang/ponyc/pull/7854))
 
 ### Added
 
