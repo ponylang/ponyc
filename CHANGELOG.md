@@ -344,6 +344,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix match capture soundness checks for viewpoint-adapted types ([PR #7889](https://github.com/ponylang/ponyc/pull/7889))
 - Fix soundness bug when aliasing occurs between chained viewpoint adaptations ([PR #7893](https://github.com/ponylang/ponyc/pull/7893))
 - Fix type argument inference choosing the wrong type when a type parameter has a default ([PR #7911](https://github.com/ponylang/ponyc/pull/7911))
+- Fix definite assignment for uninitialised var locals in scopes with no normal exit ([PR #7912](https://github.com/ponylang/ponyc/pull/7912))
 
 ### Added
 
