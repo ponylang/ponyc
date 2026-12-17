@@ -1042,3 +1042,16 @@ TEST_F(LiteralTest, InheritedMethod_PossiblyIntegerErrorUsesSourceName)
   };
   DO(test_expected_errors(src, "expr", errs));
 }
+
+
+// The type X->Y->Z is a viewpoint whose right side is a viewpoint.
+TEST_F(LiteralTest, Let_NestedViewpoint)
+{
+  const char* src =
+    "class G[X: Any #any, Y: Any #any, Z: (Real[Z] val & Number)]\n"
+    "  fun bar() =>\n"
+    "    let a: X->Y->Z = 2";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}

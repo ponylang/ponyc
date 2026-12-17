@@ -7461,7 +7461,7 @@ actor Main
 
 Here the default for `B` is `(String iso | None)`, which `#alias` doesn't allow. The compiler now infers `B` from the argument in this case, as `None`, and the program compiles.
 
-If the arguments don't give a type for the type parameter, as with a numeric literal, the call is still an error. It is also still an error when the type parameter's constraint names a later type parameter.
+If the arguments don't give a type for the type parameter, as with a numeric literal, the call is still an error.
 
 ## Fix match capture soundness checks for viewpoint-adapted types
 

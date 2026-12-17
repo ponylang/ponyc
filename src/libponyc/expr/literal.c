@@ -404,6 +404,7 @@ static int uifset(pass_opt_t* opt, ast_t* type, lit_chain_t* chain)
           case TK_NOMINAL:
           case TK_TYPEPARAMREF:
           case TK_TYPEALIASREF:
+          case TK_ARROW:
             return uifset(opt, rhs, chain);
 
           default:
@@ -852,6 +853,108 @@ static bool coerce_literal_to_type(ast_t** astp, ast_t* target_type,
   return (pass_expr(astp, opt) == AST_OK);
 }
 
+
+// Whether coerce_literal_to_type can give the literals in the expression a type
+// from the target type. Literal ranges aren't checked, and nothing is changed.
+static bool literal_can_coerce(ast_t* literal_expr, ast_t* target_type,
+  lit_chain_t* chain, pass_opt_t* opt)
+{
+  ast_t* lit_type = ast_type(literal_expr);
+
+  if((lit_type == NULL) || ((ast_id(lit_type) != TK_LITERAL) &&
+    (ast_id(lit_type) != TK_OPERATORLITERAL)))
+    return true;
+
+  // Control block literal
+  if(ast_child(lit_type) != NULL)
+  {
+    for(ast_t* p = ast_child(lit_type); p != NULL; p = ast_sibling(p))
+    {
+      if(!literal_can_coerce((ast_t*)ast_data(p), target_type, chain, opt))
+        return false;
+    }
+
+    return true;
+  }
+
+  switch(ast_id(literal_expr))
+  {
+    case TK_TUPLE:
+    {
+      lit_chain_t link;
+      chain_add(chain, &link, ast_childcount(literal_expr));
+      bool r = true;
+
+      for(ast_t* p = ast_child(literal_expr); r && (p != NULL);
+        p = ast_sibling(p), link.index++)
+        r = literal_can_coerce(p, target_type, &link, opt);
+
+      chain_remove(chain);
+      return r;
+    }
+
+    case TK_INT:
+    case TK_FLOAT:
+    {
+      lit_chain_t* head = chain;
+
+      while(head->cardinality != CHAIN_CARD_BASE)
+        head = head->next;
+
+      head->formal = NULL;
+      int r = uifset(opt, target_type, head->next);
+
+      if((r == UIF_ERROR) || (r == UIF_NO_TYPES))
+        return false;
+
+      if((ast_id(literal_expr) == TK_FLOAT) && ((r & UIF_INT_MASK) != 0))
+        return false;
+
+      return ((r & UIF_CONSTRAINED) != 0) || ((r & (r - 1)) == 0);
+    }
+
+    case TK_SEQ:
+      return literal_can_coerce(ast_childlast(literal_expr), target_type, chain,
+        opt);
+
+    case TK_CALL:
+    {
+      ast_t* arg = ast_child(ast_childidx(literal_expr, 1));
+
+      return literal_can_coerce(ast_child(literal_expr), target_type, chain,
+        opt) &&
+        ((arg == NULL) || literal_can_coerce(arg, target_type, chain, opt));
+    }
+
+    case TK_TILDE:
+    case TK_CHAIN:
+    case TK_DOT:
+      return literal_can_coerce(ast_child(literal_expr), target_type, chain,
+        opt);
+
+    case TK_RECOVER:
+      return literal_can_coerce(ast_childidx(literal_expr, 1), target_type,
+        chain, opt);
+
+    default:
+      return true;
+  }
+}
+
+bool literal_fits_type(ast_t* literal_expr, ast_t* target_type,
+  pass_opt_t* opt)
+{
+  lit_chain_t chain;
+  chain_init_head(&chain);
+
+  // uifset reports an error for an ambiguous union.
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  bool r = literal_can_coerce(literal_expr, target_type, &chain, opt);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+  return r;
+}
 
 bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* opt)
 {
