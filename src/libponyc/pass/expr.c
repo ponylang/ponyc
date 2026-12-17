@@ -785,16 +785,14 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       return antecedent_type(opt, body, is_recovered, out_owner, value_only);
     }
 
-    // For a break statement, recurse to the loop condition or body that
-    // contains it.
+    // The value of a break is the value of the loop that it leaves.
     case TK_BREAK:
     {
-      ast_t* loop_part = frame_loop_part(&opt->check);
-      if(loop_part == NULL)
+      ast_t* loop = break_target_loop(parent);
+      if(loop == NULL)
         return NULL;
 
-      return antecedent_type(opt, loop_part, is_recovered, out_owner,
-        value_only);
+      return antecedent_type(opt, loop, is_recovered, out_owner, value_only);
     }
 
     // For a recover block, note the recovery and move on to the parent.
