@@ -1845,6 +1845,116 @@ TEST_F(TypeArgInferenceTest, LiteralMisfitsDefaultWithOwnViewpoint)
   TEST_ERROR(src);
 }
 
+TEST_F(TypeArgInferenceTest, Widened_ConstructorCallInTheGenericItself)
+{
+  // A is inferred as a type that names the caller's own A. B's constraint is
+  // still decided, so String ref is widened to fit it.
+  const char* inferred =
+    "class Pair[A, B: (A & Any #send)]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again(s: String ref) =>\n"
+    "    let u: (A | String tag) = s\n"
+    "    Pair(u, s)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class Pair[A, B: (A & Any #send)]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again(s: String ref) =>\n"
+    "    let u: (A | String tag) = s\n"
+    "    Pair[(A! | String tag), String tag](u, s)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_MethodCallInTheGenericItself)
+{
+  // As a method's own type parameters, not a class's.
+  const char* inferred =
+    "primitive Bar\n"
+    "  fun foo[A, B: (A & Any #send)](a: A, b: B) =>\n"
+    "    let s: String ref = String\n"
+    "    let u: (A | String tag) = s\n"
+    "    foo(u, s)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "primitive Bar\n"
+    "  fun foo[A, B: (A & Any #send)](a: A, b: B) =>\n"
+    "    let s: String ref = String\n"
+    "    let u: (A | String tag) = s\n"
+    "    foo[(A! | String tag), String tag](u, s)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_CallersOwnTypeParamInMethod)
+{
+  // b's type is the caller's own B. It doesn't meet (Any tag | None), and B tag
+  // does.
+  const char* src =
+    "primitive Bar\n"
+    "  fun foo[A: Any #share, B: (A | None)](a: A, b: B) =>\n"
+    "    let v: Any tag = None\n"
+    "    foo(v, b)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_CallersOwnTypeParamInIftype)
+{
+  // As in a method, with a B that the iftype narrows.
+  const char* src =
+    "class Pair[A: Any #share, B: (A | None)]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again(v: Any tag, b: B) =>\n"
+    "    iftype B <: String val then\n"
+    "      Pair(v, b)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeArgInferenceTest, NotWidened_CallersOwnTypeParams)
+{
+  // With A for A, the caller's own B meets B's constraint.
+  const char* inferred =
+    "class Pair[A: Any #share, B: (A | None)]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again(a: A, b: B) =>\n"
+    "    Pair(a, b)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class Pair[A: Any #share, B: (A | None)]\n"
+    "  new create(a: A, b: B) => None\n"
+    "  fun again(a: A, b: B) =>\n"
+    "    Pair[A, B](a, b)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
 
 // --- Multiple arguments for the same type parameter ---
 
