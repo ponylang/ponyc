@@ -4389,6 +4389,79 @@ TEST_F(BadPonyTest, MatchTypeparamConsumedNonIsoNominalRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
+TEST_F(BadPonyTest, MatchConsumedTagTypeparamIsoTrnCaptureRejected)
+{
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "actor Main\n"
+    "  fun consumed_tag[T](x: T) =>\n"
+    "    let y = consume tag x\n"
+    "    match consume y\n"
+    "    | let i: A iso => None\n"
+    "    | let i: (A iso | B iso) => None\n"
+    "    | (let i: A iso, let n: None) => None\n"
+    "    | let i: A trn => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(BadPonyTest, MatchEmptyInterfaceValTupleTypeparamCapture)
+{
+  const char* bad_src =
+    "interface Empty\n"
+    "actor Main\n"
+    "  fun first[C](a: Any val) =>\n"
+    "    match a\n"
+    "    | (let x: C, let y: U32) => None\n"
+    "    end\n"
+    "  fun second[C](a: Any val) =>\n"
+    "    match a\n"
+    "    | (let y: U32, let x: C) => None\n"
+    "    end\n"
+    "  fun nested[C](a: Any val) =>\n"
+    "    match a\n"
+    "    | ((let x: C, let z: U32), let y: U32) => None\n"
+    "    end\n"
+    "  fun empty_interface[C](a: Empty val) =>\n"
+    "    match a\n"
+    "    | (let x: C, let y: U32) => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", errs));
+
+  const char* ok_src =
+    "actor Main\n"
+    "  fun val_constraint[C: Any val](a: Any val) =>\n"
+    "    match a\n"
+    "    | (let x: C, let y: U32) => None\n"
+    "    end\n"
+    "  fun share_constraint[C: Any #share](a: Any val) =>\n"
+    "    match a\n"
+    "    | (let x: C, let y: U32) => None\n"
+    "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(ok_src, "expr"));
+}
+
 TEST_F(BadPonyTest, MatchTypeparamConsumedAsCastRejected)
 {
   const char* src =

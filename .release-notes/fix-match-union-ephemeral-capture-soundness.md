@@ -1,4 +1,4 @@
-## Fix unsound match captures on union operands with an ephemeral member
+## Fix unsound match captures that need an ephemeral operand
 
 Previously, the compiler accepted unsound `match` captures when a capture (such as `iso`, `trn`, viewpoint-adapted `iso`/`trn`, or a type parameter) required an ephemeral operand. Programs with these captures could violate reference capability isolation, or an exhaustive `match` could execute the wrong case and crash with a segmentation fault at run time.
 
@@ -10,6 +10,11 @@ The compiler now rejects these unsound forms with `this capture is unsound`:
 - Matching a tuple, a union of tuples, or a tuple of unions that contains a non-ephemeral `iso` or `trn` element.
 - Using an explicit ephemeral capture (`let y: A^`), a parenthesized capture (`(let y: ...)`), a whole-tuple capture (`let t: (iso->A, U32)`), a typed don't-care capture (`let _: ...`), or a value pattern whose `eq` parameter requires an ephemeral value on a non-ephemeral operand.
 - Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral.
+
+The compiler also rejects two forms with `this capture is unsound` that never broke isolation at run time. Whether they matched depended on the type argument's capability, and `match` never tests capabilities:
+
+- Matching `consume tag x`, where `x` has an unconstrained type-parameter type such as `A`, against an `iso` or `trn` capture such as `let y: Foo iso`.
+- Matching a `val` operand whose type is an interface with no methods, such as `Any val`, against a tuple pattern with a capture whose type is an unconstrained type parameter, such as `(let x: A, let y: U32)`.
 
 Valid matches where an `iso` or `trn` member in a capture union (or in a union inside an intersection capture) cannot match the operand now compile.
 
@@ -50,3 +55,5 @@ actor Main
 
   new create(env: Env) => None
 ```
+
+Remove a case that matches `consume tag x` against an `iso` or `trn` capture: it never matched at run time. For a capture of an unconstrained type parameter on a `val` operand, constrain the type parameter so that every capability it allows can hold a `val` value, for example `A: Any val` or `A: Any #share`.

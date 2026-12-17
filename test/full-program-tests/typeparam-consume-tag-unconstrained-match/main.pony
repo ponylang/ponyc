@@ -1,7 +1,7 @@
-// `consume tag` on an unconstrained type parameter gives a `tag`. Matching
-// that `tag` against an `iso`, `ref` or `box` pattern must fail at run time
-// for every kind of type argument, or the program could hold two live `iso`
-// references or read through a `tag`.
+// `consume tag` on an unconstrained type parameter gives a `tag`. While the
+// compiler accepts `ref` and `box` captures of that `tag`, they must never
+// match at run time, for any kind of type argument, or the program could read
+// through a `tag`.
 class A
   var n: U64 = 0
   fun ref set(v: U64) => n = v
@@ -22,28 +22,20 @@ primitive Readable
     match consume y
     | let r: A ref => true
     | let b: A box => true
+    | (let r: A ref, let n: None) => true
+    | (let b: A box, let n: None) => true
     else
       false
     end
 
 actor Main
-  fun matched[T](x: T): Bool =>
-    let y = consume tag x
-    match consume y
-    | let i: A iso => true
-    | let i: (A iso | B iso) => true
-    | (let i: A iso, let n: None) => true
-    else
-      false
-    end
-
   new create(env: Env) =>
     var count: USize = 0
-    if matched[A iso](recover iso A end) then count = count + 1 end
-    if matched[(A iso | B iso)](recover iso A end) then count = count + 1 end
-    if matched[(A iso, None)]((recover iso A end, None)) then
+    if Readable[A iso](recover iso A end) then count = count + 1 end
+    if Readable[(A iso | B iso)](recover iso A end) then count = count + 1 end
+    if Readable[(A iso, None)]((recover iso A end, None)) then
       count = count + 1
     end
-    if matched[Pair]((recover iso A end, None)) then count = count + 1 end
+    if Readable[Pair]((recover iso A end, None)) then count = count + 1 end
     if H[A ref](A).matched() then count = count + 1 end
     env.out.print(count.string())
