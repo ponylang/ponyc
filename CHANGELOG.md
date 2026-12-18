@@ -365,6 +365,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject generic local and field types that can be `iso^` or `trn^` ([PR #7971](https://github.com/ponylang/ponyc/pull/7971))
 - Fix compiler crash on a match with refcap viewpoints in type arguments ([PR #7967](https://github.com/ponylang/ponyc/pull/7967))
 - Fix the garbage collector freeing the fields of objects held as a trait or interface in a union ([PR #7975](https://github.com/ponylang/ponyc/pull/7975))
+- Fix a compile error when a program declares `pony_asio_event_setnsec` correctly ([PR #7979](https://github.com/ponylang/ponyc/pull/7979))
 
 ### Added
 
