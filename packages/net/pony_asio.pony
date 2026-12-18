@@ -10,7 +10,7 @@ use @pony_asio_event_resubscribe_read[None](event: AsioEventID)
 use @pony_asio_event_resubscribe_write[None](event: AsioEventID)
 use @pony_asio_event_set_readable[None](event: AsioEventID, readable: Bool)
 use @pony_asio_event_set_writeable[None](event: AsioEventID, writeable: Bool)
-use @pony_asio_event_setnsec[U32](event: AsioEventID, nsec: U64)
+use @pony_asio_event_setnsec[None](event: AsioEventID, nsec: U64)
 use @pony_asio_event_unsubscribe[None](event: AsioEventID)
 
 primitive PonyAsio

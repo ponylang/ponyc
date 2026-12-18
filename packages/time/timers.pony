@@ -5,7 +5,7 @@ use @pony_asio_event_create[AsioEventID](
   flags: U32,
   nsec: U64,
   noisy: Bool)
-use @pony_asio_event_setnsec[U32](event: AsioEventID, nsec: U64)
+use @pony_asio_event_setnsec[None](event: AsioEventID, nsec: U64)
 use @pony_asio_event_unsubscribe[None](event: AsioEventID)
 use @pony_asio_event_destroy[None](event: AsioEventID)
 
