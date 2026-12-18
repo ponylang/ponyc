@@ -690,26 +690,49 @@ pony_static_assert((PONY_TRACE_MUTABLE == 0) &&
 // Whether code can extract a value with the capability cap.
 typedef bool (*extractable_fn)(token_id cap, void* data);
 
-// The trace mode for a value held with the capability cap. Probes iso when cap
-// is iso, then val unless cap is tag, then tag, and returns the mode for the
-// first capability that code can extract the value with. Returns -1 if code
-// can't extract it with any of them.
+// Whether cap is trn, ref or box: code that can read a value held with cap
+// reads it as box.
+static bool is_box_family(token_id cap)
+{
+  return (cap == TK_TRN) || (cap == TK_REF) || (cap == TK_BOX);
+}
+
+// Whether type is written trn, ref or box, not as an alias. TODO: probe such a
+// type when #7823 is fixed. Until then, a tuple pattern's probe treats the
+// sibling elements as don't-care and rejects reads that only a sibling
+// element's type makes safe, so such a type in a tuple pattern gets the
+// mutable trace without a probe. A trn! is probed: its object can be another
+// actor's object held as a tag member.
+static bool unprobed_in_tuples(ast_t* type)
+{
+  return (type_eph(type) != TK_ALIASED) && is_box_family(cap_single(type));
+}
+
+// The trace mode for a value held with the capability cap. For a trn, ref or
+// box value, probes box, which gives the mutable mode. Otherwise probes iso
+// when cap is iso, then val unless cap is tag. Then probes tag. Returns the
+// mode for the first capability that code can extract the value with, or -1
+// if code can't extract it with any of them.
 static int probe_trace_mode(token_id cap, extractable_fn extractable,
   void* data)
 {
-  // We can have a non-sendable rcap if we're tracing a field in a type's trace
-  // function. In this case we must always recurse and we have to trace the
-  // field as mutable.
-  if((cap == TK_TRN) || (cap == TK_REF) || (cap == TK_BOX))
-    return PONY_TRACE_MUTABLE;
+  if(is_box_family(cap))
+  {
+    // Code that can read a trn, ref or box value as box reads fields that no
+    // other actor changes: the object is this actor's, or a val. When code
+    // can't read it as box, the same object can be another actor's object held
+    // as a tag member, so the probe falls through to tag.
+    if(extractable(TK_BOX, data))
+      return PONY_TRACE_MUTABLE;
+  } else {
+    pony_assert((cap == TK_ISO) || (cap == TK_VAL) || (cap == TK_TAG));
 
-  pony_assert((cap == TK_ISO) || (cap == TK_VAL) || (cap == TK_TAG));
+    if((cap == TK_ISO) && extractable(TK_ISO, data))
+      return PONY_TRACE_MUTABLE;
 
-  if((cap == TK_ISO) && extractable(TK_ISO, data))
-    return PONY_TRACE_MUTABLE;
-
-  if((cap != TK_TAG) && extractable(TK_VAL, data))
-    return PONY_TRACE_IMMUTABLE;
+    if((cap != TK_TAG) && extractable(TK_VAL, data))
+      return PONY_TRACE_IMMUTABLE;
+  }
 
   if(extractable(TK_TAG, data))
     return PONY_TRACE_OPAQUE;
@@ -737,15 +760,19 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
 
+  // match_type is type itself unless type is an element of a tuple pattern.
+  if((match_type != type) && unprobed_in_tuples(type))
+    return PONY_TRACE_MUTABLE;
+
   // This probe runs after reachability, on a copy that only it uses, so it
-  // replaces the capability rather than recording changes.
-  token_id orig_cap = type_cap(type);
+  // replaces the capability rather than recording changes. An iso! or trn!
+  // member is probed as tag or box: its object can be a live iso or trn.
+  token_id orig_cap = cap_single(type);
   type_replace_cap(type, orig_cap);
 
   // The probe tests the pattern without ephemerality. gentrace makes the
   // operand consumed, on both the sending and the receiving side.
-  if(type_eph(type) == TK_EPHEMERAL)
-    type_set_eph(type, TK_NONE);
+  type_set_eph(type, TK_NONE);
 
   nominal_probe_t p = {opt, type, orig, match_type};
   return probe_trace_mode(orig_cap, nominal_extractable, &p);
@@ -803,7 +830,11 @@ static bool extractable_as(pass_opt_t* opt, ast_t* type, ast_t* pattern,
 static int class_trace_mode(pass_opt_t* opt, reach_type_t* sub, ast_t* type,
   ast_t* orig, ast_t* tuple)
 {
-  ast_t* probe = replace_cap_and_ephemeral(sub->ast, type_cap(type), TK_NONE);
+  // The run-time type stands in for type with the capability of type's alias.
+  // It stays an alias when type is one, so that in a tuple pattern it is
+  // probed as type is.
+  token_id eph = (type_eph(type) == TK_ALIASED) ? TK_ALIASED : TK_NONE;
+  ast_t* probe = replace_cap_and_ephemeral(sub->ast, cap_single(type), eph);
   int mode;
 
   if(tuple == NULL)
@@ -830,9 +861,8 @@ typedef struct tuple_probe_t
 
 // Whether code can extract any one element of a tuple of the type sub, with
 // the capability cap, when the tuple is held as the abstract type in the tuple
-// pattern. A tuple's run-time type doesn't record its elements' capabilities:
-// a boxed (String ref, String ref) and a boxed (String val, String val) have
-// the same run-time type.
+// pattern. A match on a boxed tuple doesn't test the capabilities its elements
+// had when it was built, so the probe lifts every element to cap.
 static bool tuple_element_extractable(token_id cap, void* data)
 {
   tuple_probe_t* p = (tuple_probe_t*)data;
@@ -871,19 +901,24 @@ static int tuple_trace_mode(pass_opt_t* opt, reach_type_t* sub, ast_t* type,
   ast_t* orig, ast_t* tuple)
 {
   tuple_probe_t p = {opt, sub, type, orig, tuple};
-  return probe_trace_mode(type_cap(type), tuple_element_extractable, &p);
+  return probe_trace_mode(cap_single(type), tuple_element_extractable, &p);
 }
 
 static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* orig, ast_t* tuple);
 
-// Run-time types and the trace mode for each.
+// Run-time types and the trace mode for each. by_descriptor is true when the
+// abstract type is trn, ref, box or trn!. Code that can read a tuple held as
+// such a type reads each element with the capability it had when the tuple was
+// built. So a tuple with a stronger mode is traced through its descriptor,
+// which traces each element with that capability, and not element by element.
 typedef struct subtype_modes_t
 {
   reach_type_t** types;
   int* modes;
   size_t count;
   size_t alloc;
+  bool by_descriptor;
 } subtype_modes_t;
 
 static void subtype_modes_push(subtype_modes_t* s, reach_type_t* t, int mode)
@@ -933,9 +968,13 @@ static bool add_subtype_modes(compile_t* c, subtype_modes_t* s, ast_t* type,
   // No run-time type can have a stronger mode when type is concrete, when code
   // can't extract type even as tag, or when type's capability allows no mode
   // stronger than mutability.
+  token_id cap = cap_single(type);
+
   if(is_known(type) || (mutability < 0) || !stronger_mode(
-    probe_trace_mode(type_cap(type), always_extractable, NULL), mutability))
+    probe_trace_mode(cap, always_extractable, NULL), mutability))
     return false;
+
+  s->by_descriptor = is_box_family(cap);
 
   reach_type_t* t = reach_type(c->reach, type, c->opt);
 
@@ -982,11 +1021,12 @@ static bool add_subtype_modes(compile_t* c, subtype_modes_t* s, ast_t* type,
 }
 
 // Whether the entry i in s, which add_subtype_modes filled for a type with the
-// trace mode mutability, is a tuple type with a stronger mode. Such a tuple's
-// elements are traced one at a time, each as code can extract it.
+// trace mode mutability, is a tuple type with a stronger mode that isn't traced
+// by its descriptor. Such a tuple's elements are traced one at a time, each as
+// code can extract it.
 static bool traces_tuple_elements(subtype_modes_t* s, size_t i, int mutability)
 {
-  return (s->types[i]->underlying == TK_TUPLETYPE) &&
+  return !s->by_descriptor && (s->types[i]->underlying == TK_TUPLETYPE) &&
     stronger_mode(s->modes[i], mutability);
 }
 
@@ -1028,7 +1068,7 @@ static bool trace_stronger_subtypes(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef object, LLVMValueRef desc, ast_t* type, ast_t* orig,
   ast_t* tuple, int mutability, LLVMBasicBlockRef next_block)
 {
-  subtype_modes_t s = {NULL, NULL, 0, 0};
+  subtype_modes_t s = {NULL, NULL, 0, 0, false};
 
   if(!add_subtype_modes(c, &s, type, orig, tuple, mutability, false))
   {
@@ -1365,6 +1405,12 @@ static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
       if(is_known(type))
         return false;
 
+      // Code that can read an inline tuple held as a trn, ref, box or trn!
+      // type reads each element with the capability it had when the tuple was
+      // built, and the descriptor traces each element with that capability.
+      if(is_box_family(cap_single(type)))
+        return true;
+
       int mutability = trace_cap_nominal(opt, type, orig, tuple);
       return (mutability == PONY_TRACE_MUTABLE) ||
         (mutability == PONY_TRACE_IMMUTABLE);
@@ -1422,7 +1468,7 @@ static void trace_stronger_inline_tuples(compile_t* c, LLVMValueRef ctx,
         return;
 
       int mutability = trace_cap_nominal(c->opt, type, orig, tuple);
-      subtype_modes_t s = {NULL, NULL, 0, 0};
+      subtype_modes_t s = {NULL, NULL, 0, 0, false};
 
       if(add_subtype_modes(c, &s, type, orig, tuple, mutability, true))
       {
@@ -1982,8 +2028,7 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
 
   ast_t* dst_type = ast_dup(type);
   type_replace_cap(dst_type, dst_cap);
-  if(type_eph(dst_type) == TK_EPHEMERAL)
-    type_set_eph(dst_type, TK_NONE);
+  type_set_eph(dst_type, TK_NONE);
 
   // We aren't always this type. We need to check dynamically.
   LLVMBasicBlockRef is_false = codegen_block(c, "");
@@ -2272,6 +2317,49 @@ void gentrace_prototype(compile_t* c, reach_type_t* t)
     genname_trace(t->name, c->opt->strtab), c->trace_fn, true);
 }
 
+// Replaces each iso! with tag and each trn! with box, in *type and in its
+// union, intersection and tuple members, and unfolds the type aliases among
+// them. Type arguments keep their capabilities. The caller must own *type.
+// Until #7012 is fixed, matching accepts extractions through an iso! or trn!
+// member that its alias, tag or box, rejects, so the probes see the alias
+// capability instead.
+static void resolve_aliased_members(ast_t** type)
+{
+  switch(ast_id(*type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(*type);
+        child != NULL;
+        child = ast_sibling(child))
+        resolve_aliased_members(&child);
+      return;
+
+    case TK_NOMINAL:
+      if(type_eph(*type) == TK_ALIASED)
+      {
+        type_replace_cap(*type, cap_single(*type));
+        type_set_eph(*type, TK_NONE);
+      }
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(*type);
+
+      if(unfolded != NULL)
+      {
+        ast_replace(type, unfolded);
+        resolve_aliased_members(type);
+      }
+      return;
+    }
+
+    default: {}
+  }
+}
+
 void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
   LLVMValueRef dst_value, ast_t* src_type, ast_t* dst_type)
 {
@@ -2361,13 +2449,15 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
       // iso^ or trn^ member can extract what a match on an iso or trn member
       // can't. So the trace probes what code can extract from a consumed dst.
       pony_assert(src_type == dst_type);
-      ast_t* consumed = consume_type(dst_type, TK_NONE, true, NULL, c->opt);
-      ast_t* orig = (consumed != NULL) ? consumed : dst_type;
+      ast_t* orig = consume_type(dst_type, TK_NONE, true, NULL, c->opt);
+
+      if((orig == NULL) || (orig == dst_type))
+        orig = ast_dup(dst_type);
+
+      resolve_aliased_members(&orig);
       LLVMBasicBlockRef next_block = codegen_block(c, "");
       trace_dynamic(c, ctx, dst_value, src_type, orig, NULL, next_block);
-
-      if((consumed != NULL) && (consumed != dst_type))
-        ast_free_unattached(consumed);
+      ast_free_unattached(orig);
 
       LLVMBuildBr(c->builder, next_block);
       LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));

@@ -2,13 +2,8 @@ use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 use @pony_exitcode[None](code: I32)
 
-// The garbage collector traces a B held as the U val in a (T iso! | U val),
-// because a match can extract a U val there. The program also uses a
-// (T tag | U val), first and last in `create`, so that the order in which the
-// compiler reaches the two types makes no difference to which trace function
-// each type gets. TODO(#7968): hold a class that provides both T and U. Once
-// #7968 is fixed, the two union types trace such a class differently, and the
-// test fails if they share one trace function.
+// The garbage collector traces a B held in a (T iso! | U val) as immutable:
+// B is a U and not a T, so a match can take a B val out.
 
 trait T
   fun t(): U8
@@ -26,7 +21,6 @@ actor Main
   var _rounds: USize = 0
 
   new create(env: Env) =>
-    Array[(T tag | U val)].push(B(0))
     var i: U64 = 0
     while i < 500 do
       let a = Array[(T iso! | U val)]
@@ -35,7 +29,6 @@ actor Main
       i = i + 1
     end
     churn()
-    Array[(T tag | U val)].push(B(0))
 
   be churn() =>
     let junk = Array[String]

@@ -6497,6 +6497,231 @@ TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
   EXPECT_TRUE(traces_unknown(nested_dispatch, PONY_TRACE_IMMUTABLE));
 }
 
+// The modes that the pony_traceunknown and pony_traceknown calls in a block
+// pass, in order.
+static std::vector<uint64_t> trace_block_modes(llvm::BasicBlock* bb)
+{
+  std::vector<uint64_t> modes;
+
+  for(auto& inst : *bb)
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+    if((call == nullptr) || (call->getCalledFunction() == nullptr))
+      continue;
+
+    auto name = call->getCalledFunction()->getName();
+    unsigned arg;
+
+    if(name == "pony_traceunknown")
+      arg = 2;
+    else if(name == "pony_traceknown")
+      arg = 3;
+    else
+      continue;
+
+    auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(arg));
+    if(mode != nullptr)
+      modes.push_back(mode->getZExtValue());
+  }
+
+  return modes;
+}
+
+// The function's only switch instruction, or nullptr if it has none or more
+// than one.
+static llvm::SwitchInst* only_switch(llvm::Function* fn)
+{
+  llvm::SwitchInst* sw = nullptr;
+
+  for(auto& bb : *fn)
+  {
+    auto* found = llvm::dyn_cast<llvm::SwitchInst>(bb.getTerminator());
+
+    if(found != nullptr)
+    {
+      if(sw != nullptr)
+        return nullptr;
+
+      sw = found;
+    }
+  }
+
+  return sw;
+}
+
+// The block that sw sends the type id to.
+static llvm::BasicBlock* switch_target(llvm::SwitchInst* sw, uint64_t id)
+{
+  for(auto& entry : sw->cases())
+  {
+    if(entry.getCaseValue()->getZExtValue() == id)
+      return entry.getCaseSuccessor();
+  }
+
+  return sw->getDefaultDest();
+}
+
+// Checks that the trace function named by prefix has one switch instruction,
+// which sends b to a trace with b_mode and, if c isn't null, c to a trace with
+// opaque. Also checks that no block other than b's traces with any mode but
+// opaque and extra_mode, and, when extra_mode is given, that exactly one trace
+// outside b's block uses it.
+static void check_union_trace(llvm::Module& module, const char* prefix,
+  reach_type_t* b, uint64_t b_mode, reach_type_t* c, int64_t extra_mode = -1)
+{
+  auto* fn = find_defined_function_with_prefix(module, prefix);
+  ASSERT_NE(fn, nullptr) << prefix;
+  llvm::SwitchInst* sw = only_switch(fn);
+  ASSERT_NE(sw, nullptr) << prefix;
+  llvm::BasicBlock* b_block = switch_target(sw, b->type_id);
+
+  EXPECT_EQ(trace_block_modes(b_block), std::vector<uint64_t>{b_mode})
+    << prefix;
+  if(c != nullptr)
+  {
+    EXPECT_EQ(trace_block_modes(switch_target(sw, c->type_id)),
+      std::vector<uint64_t>{PONY_TRACE_OPAQUE}) << prefix;
+  }
+
+  size_t extra = 0;
+
+  for(auto& bb : *fn)
+  {
+    if(&bb == b_block)
+      continue;
+
+    for(uint64_t mode : trace_block_modes(&bb))
+    {
+      if((int64_t)mode == extra_mode)
+        extra++;
+      else
+        EXPECT_EQ(mode, (uint64_t)PONY_TRACE_OPAQUE) << prefix;
+    }
+  }
+
+  if(extra_mode >= 0)
+    EXPECT_EQ(extra, 1u) << prefix;
+}
+
+// An alias of an iso is a tag and an alias of a trn is a box. In a
+// (T iso! | U val), in either order and through a type alias, the trace
+// function traces B, which is a U and not a T, as immutable, and C, which is
+// both a T and a U, as opaque: a C there can be a live iso that its owner
+// still changes. The same holds for the first elements of a
+// ((T iso!, U8) | (U val, U8)). In a (T trn! | U val), it traces B as
+// immutable, and traces any T, C included, as mutable in one place, through
+// the T trn! member.
+TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class B is U\n"
+    "class C is (T & U)\n"
+    "class HoldIsoAlias\n"
+    "  var x: (T iso! | U val)\n"
+    "  new create(x': (T iso! | U val)) => x = x'\n"
+    "class HoldIsoAliasLast\n"
+    "  var x: (U val | T iso!)\n"
+    "  new create(x': (U val | T iso!)) => x = x'\n"
+    "class HoldTrnAlias\n"
+    "  var x: (T trn! | U val)\n"
+    "  new create(x': (T trn! | U val)) => x = x'\n"
+    "type IsoAlias is (T iso! | U val)\n"
+    "class HoldIsoAliasByName\n"
+    "  var x: IsoAlias\n"
+    "  new create(x': IsoAlias) => x = x'\n"
+    "class HoldIsoAliasTuple\n"
+    "  var x: ((T iso!, U8) | (U val, U8))\n"
+    "  new create(x': ((T iso!, U8) | (U val, U8))) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldIsoAlias(recover val B end); HoldIsoAlias(recover val C end)\n"
+    "    HoldIsoAliasLast(recover val B end)\n"
+    "    HoldIsoAliasLast(recover val C end)\n"
+    "    HoldTrnAlias(recover val B end); HoldTrnAlias(recover val C end)\n"
+    "    HoldIsoAliasByName(recover val B end)\n"
+    "    HoldIsoAliasByName(recover val C end)\n"
+    "    HoldIsoAliasTuple((recover val B end, 0))\n"
+    "    HoldIsoAliasTuple((recover val C end, 0))";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* b = reach_type_name(compile->reach, "B", &opt);
+  reach_type_t* c = reach_type_name(compile->reach, "C", &opt);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+
+  auto* module = llvm::unwrap(compile->module);
+  check_union_trace(*module, "HoldIsoAlias_Trace", b, PONY_TRACE_IMMUTABLE, c);
+  check_union_trace(*module, "HoldIsoAliasLast_Trace", b,
+    PONY_TRACE_IMMUTABLE, c);
+  check_union_trace(*module, "HoldIsoAliasByName_Trace", b,
+    PONY_TRACE_IMMUTABLE, c);
+  check_union_trace(*module, "HoldIsoAliasTuple_Trace", b,
+    PONY_TRACE_IMMUTABLE, c);
+
+  // A C never reaches the U val member's switch: the T trn! member traces it.
+  check_union_trace(*module, "HoldTrnAlias_Trace", b, PONY_TRACE_IMMUTABLE,
+    nullptr, PONY_TRACE_MUTABLE);
+}
+
+// A C, which is both a T and a U, held in a (T tag | U box), (U box | T tag),
+// (T tag | U ref) or (T tag | U trn), can be another actor's object held as
+// the T tag member. So the trace function traces C as opaque, and B, which is
+// a U and not a T, as mutable. The same holds for the first elements of a
+// ((U trn!, U8) | (T tag, U8)), because a trn! element is probed in a tuple
+// pattern.
+TEST_F(CodegenTest, TraceBoxRefTrnUnionMemberBesideTagMember)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class B is U\n"
+    "class C is (T & U)\n"
+    "class HoldTagBox\n"
+    "  var x: (T tag | U box)\n"
+    "  new create(x': (T tag | U box)) => x = x'\n"
+    "class HoldBoxTag\n"
+    "  var x: (U box | T tag)\n"
+    "  new create(x': (U box | T tag)) => x = x'\n"
+    "class HoldTagRef\n"
+    "  var x: (T tag | U ref)\n"
+    "  new create(x': (T tag | U ref)) => x = x'\n"
+    "class HoldTagTrn\n"
+    "  var x: (T tag | U trn)\n"
+    "  new create(x': (T tag | U trn)) => x = consume x'\n"
+    "class HoldTrnAliasTuple\n"
+    "  var x: ((U trn!, U8) | (T tag, U8))\n"
+    "  new create(x': ((U trn!, U8) | (T tag, U8))) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldTagBox(B); HoldTagBox(C)\n"
+    "    HoldBoxTag(B); HoldBoxTag(C)\n"
+    "    HoldTagRef(B); HoldTagRef(C)\n"
+    "    HoldTagTrn(B); HoldTagTrn(C)\n"
+    "    HoldTrnAliasTuple((B, 0)); HoldTrnAliasTuple((C, 0))";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* b = reach_type_name(compile->reach, "B", &opt);
+  reach_type_t* c = reach_type_name(compile->reach, "C", &opt);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+
+  auto* module = llvm::unwrap(compile->module);
+  check_union_trace(*module, "HoldTagBox_Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldBoxTag_Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldTagRef_Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldTagTrn_Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldTrnAliasTuple_Trace", b, PONY_TRACE_MUTABLE,
+    c);
+}
+
 // In a (T tag | U val), B is a U and not a T, so a match can take a B val out,
 // and the trace function traces a B as immutable. C is both a T and a U, so a
 // match can't take a C val out, and the trace function traces a C as opaque.
@@ -6586,57 +6811,6 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
 
   auto* module = llvm::unwrap(compile->module);
 
-  // The modes of the pony_traceunknown calls in a block.
-  auto block_modes = [](llvm::BasicBlock* bb)
-  {
-    std::vector<uint64_t> modes;
-
-    for(auto& inst : *bb)
-    {
-      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-      if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
-        (call->getCalledFunction()->getName() != "pony_traceunknown"))
-        continue;
-
-      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(2));
-      if(mode != nullptr)
-        modes.push_back(mode->getZExtValue());
-    }
-
-    return modes;
-  };
-
-  // The block that the switch on the run-time type id sends a type id to.
-  auto target = [](llvm::SwitchInst* sw, uint64_t id)
-  {
-    for(auto& entry : sw->cases())
-    {
-      if(entry.getCaseValue()->getZExtValue() == id)
-        return entry.getCaseSuccessor();
-    }
-
-    return sw->getDefaultDest();
-  };
-
-  // The switch on the run-time type id in a function, if it has one.
-  auto find_switch = [](llvm::Function* fn) -> llvm::SwitchInst*
-  {
-    llvm::SwitchInst* sw = nullptr;
-
-    for(auto& bb : *fn)
-    {
-      auto* found = llvm::dyn_cast<llvm::SwitchInst>(bb.getTerminator());
-
-      if(found != nullptr)
-      {
-        EXPECT_EQ(sw, nullptr);
-        sw = found;
-      }
-    }
-
-    return sw;
-  };
-
   auto check = [&](const char* name, std::vector<const char*> stronger,
     uint64_t stronger_mode, std::vector<const char*> base, uint64_t base_mode,
     bool stronger_is_default)
@@ -6644,20 +6818,20 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
     auto* fn = find_defined_function_with_prefix(*module, name);
     ASSERT_NE(fn, nullptr) << name;
 
-    llvm::SwitchInst* sw = find_switch(fn);
+    llvm::SwitchInst* sw = only_switch(fn);
     ASSERT_NE(sw, nullptr) << name;
 
     for(const char* type : stronger)
     {
-      EXPECT_EQ(block_modes(target(sw, id(type))),
+      EXPECT_EQ(trace_block_modes(switch_target(sw, id(type))),
         std::vector<uint64_t>{stronger_mode}) << name << " " << type;
-      EXPECT_EQ(target(sw, id(type)) == sw->getDefaultDest(),
+      EXPECT_EQ(switch_target(sw, id(type)) == sw->getDefaultDest(),
         stronger_is_default) << name << " " << type;
     }
 
     for(const char* type : base)
     {
-      EXPECT_EQ(block_modes(target(sw, id(type))),
+      EXPECT_EQ(trace_block_modes(switch_target(sw, id(type))),
         std::vector<uint64_t>{base_mode}) << name << " " << type;
     }
   };
@@ -6689,17 +6863,25 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
   }
 
   ASSERT_NE(first, nullptr);
-  EXPECT_EQ(block_modes(target(first, id("B4"))),
+  EXPECT_EQ(trace_block_modes(switch_target(first, id("B4"))),
     std::vector<uint64_t>{PONY_TRACE_MUTABLE});
-  EXPECT_EQ(block_modes(target(first, id("D4"))),
+  EXPECT_EQ(trace_block_modes(switch_target(first, id("D4"))),
     std::vector<uint64_t>{PONY_TRACE_IMMUTABLE});
-  EXPECT_EQ(block_modes(target(first, id("C4"))),
+  EXPECT_EQ(trace_block_modes(switch_target(first, id("C4"))),
     std::vector<uint64_t>{PONY_TRACE_OPAQUE});
 
   for(const char* name : {"HoldPlain_Trace", "HoldOnlyC_Trace"})
   {
     auto* fn = find_defined_function_with_prefix(*module, name);
     ASSERT_NE(fn, nullptr) << name;
-    EXPECT_EQ(find_switch(fn), nullptr) << name;
+    size_t switches = 0;
+
+    for(auto& bb : *fn)
+    {
+      if(llvm::isa<llvm::SwitchInst>(bb.getTerminator()))
+        switches++;
+    }
+
+    EXPECT_EQ(switches, 0u) << name;
   }
 }
