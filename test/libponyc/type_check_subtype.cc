@@ -4522,7 +4522,16 @@ TEST_F(SubTypeTest, TypeArgMustMeetArrowConstraintForEveryLeftCap)
     "primitive Mk[L: Any #read]\n"
     "  fun take(h: Holder2[L->String ref, String ref]) => None";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  const char* frame1[] = {
+    "argument: String ref",
+    "constraint: L #read->String ref",
+    "String ref is not in constraint String val: ref is not in constraint val",
+    "String ref is not in constraint L #read->String ref: the viewpoint can be "
+      "String val",
+    NULL};
+  const char** frames[] = {frame1, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
 

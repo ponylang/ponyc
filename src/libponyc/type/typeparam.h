@@ -125,9 +125,13 @@ ast_t* typeparam_upper(ast_t* typeparamref);
 ast_t* typeparam_apply_series(ast_t* type, ast_t* from);
 
 /**
- * If a type T is a subtype of the lower bounds of a typeparamref, it is
- * always a subtype of the typeparamref. Returns null if there is no lower
- * bounds.
+ * If a type T is a subtype of the lower bounds of a typeparamref, it is a
+ * subtype of the typeparamref, except in a constraint check when the type
+ * parameter's capability is a set and its recorded changes have no
+ * conversion. The lower bounds keep the set, and a constraint check counts a
+ * set as met by any one of its members, so in that case a caller must also
+ * compare T with the lower bounds for each capability in the set. Returns
+ * null if there are no lower bounds.
  */
 ast_t* typeparam_lower(ast_t* typeparamref);
 

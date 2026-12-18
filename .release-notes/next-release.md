@@ -8064,7 +8064,7 @@ X #any ! is not a subtype of X #any: #any! is not a subcap of #any
 Y #alias ^ is not a subtype of X #any: Y's constraint is X #any !
 ```
 
-Related checks also let `X!` stand in for `X`. A type argument whose capability is an alias of `X`'s could be given where `X`'s own capability was required, as in `G[X, Y]` with `class G[X2, Y2: X2]` and `Y: X!`, `g[X, X!](x)` with `fun g[X2, Y2: X2]`, or `C[X]` with `class C[X2, Y2: X2 = X2!]`. And a method whose type parameter is constrained by `X` could implement a trait method whose type parameter is constrained by `X!`. The compiler now rejects such code unless `X` has a capability-set constraint on a class, such as `X: A #any`. It still accepts that case because of a separate problem with how it checks a type argument against a type parameter that has such a constraint.
+Related checks also let `X!` stand in for `X`. A type argument whose capability is an alias of `X`'s could be given where `X`'s own capability was required, as in `G[X, Y]` with `class G[X2, Y2: X2]` and `Y: X!`, `g[X, X!](x)` with `fun g[X2, Y2: X2]`, or `C[X]` with `class C[X2, Y2: X2 = X2!]`. And a method whose type parameter is constrained by `X` could implement a trait method whose type parameter is constrained by `X!`. The compiler now rejects such code.
 
 When aliasing every capability `X` can have gives that same capability, as with `X: A #read`, a `Y` can still be used as an `X`, and a `Y` can always be used as an `X!`.
 

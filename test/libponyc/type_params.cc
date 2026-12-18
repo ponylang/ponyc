@@ -1253,6 +1253,450 @@ TEST_F(TypeParamsTest, PartialApplication_KeepsWrittenModifiers)
   TEST_COMPILE(src);
 }
 
+// A type argument for Y in `Y: Z`, where Z has a capability set, must be in
+// the constraint for each capability Z's type argument can have, not just for
+// one of them. See ponylang/ponyc#7963.
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_ConcreteArgNotInConstraint)
+{
+  const char* src =
+    "trait T\n"
+    "class A is T\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun h[Z: A #any]() => C[Z, A ref]\n"
+    "  fun k[Z: A #any]() => C[Z, A val]\n"
+    "  fun t[Z: A #any]() => C[Z, A tag]\n"
+    "  fun r[Z: A #read]() => C[Z, A val]\n"
+    "  fun a[Z: A #alias]() => C[Z, A ref]\n"
+    "  fun s[Z: A #share]() => C[Z, A tag]\n"
+    "  fun i[Z: (A #any & T #any)]() => C[Z, A ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_FailingCapabilityFrames)
+{
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun h[Z: A #any]() => C[Z, A ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  const char* frame1[] = {
+    "argument: A ref",
+    "constraint: Z #any",
+    "A ref is not in constraint A iso: ref is not in constraint iso",
+    "A ref is not in constraint Z #any: when the type argument is iso",
+    NULL};
+  const char** frames[] = {frame1, NULL};
+  DO(test_expected_error_frames(src, "ir", errs, frames));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_FailsForEveryCapability)
+{
+  // When the argument fails for every capability, the error doesn't name
+  // one of them.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C[X, Y: X]\n"
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[Z: A #any]() => C[Id[Z] val, A ref]\n"
+    "  fun g[Z: A #any]() => C[Z, B ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  const char* frame1[] = {
+    "argument: A ref",
+    "constraint: Id[Z #any] val",
+    "A ref is not in constraint A val: ref is not in constraint val",
+    NULL};
+  const char* frame2[] = {
+    "argument: B ref",
+    "constraint: Z #any",
+    "B ref is not a subtype of A #any",
+    NULL};
+  const char** frames[] = {frame1, frame2, NULL};
+  DO(test_expected_error_frames(src, "ir", errs, frames));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_EphemeralConstraint)
+{
+  // When Z is A trn, A iso^ isn't in constraint A trn^.
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun f[Z: A #any]() => C[Z^, A iso^]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  const char* frame1[] = {
+    "argument: A iso^",
+    "constraint: Z #any ^",
+    "A iso^ is not in constraint A trn^: iso^ is not in constraint trn^",
+    "A iso^ is not in constraint Z #any ^: when the type argument is trn",
+    NULL};
+  const char** frames[] = {frame1, NULL};
+  DO(test_expected_error_frames(src, "ir", errs, frames));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_ArgInMethodBody)
+{
+  // With Z as A iso, this would turn an A ref into an A iso.
+  const char* src =
+    "class A\n"
+    "  var x: U64 = 0\n"
+    "class C[X, Y: X]\n"
+    "  fun f(y: Y): X^ => consume y\n"
+    "primitive P\n"
+    "  fun h[Z: A #any](a: A ref): Z^ => C[Z, A ref].f(a)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_AliasedTypeParamArg)
+{
+  const char* src =
+    "class A\n"
+    "class G[X2, Y2: X2]\n"
+    "primitive P\n"
+    "  fun g[X2, Y2: X2](y: Y2): X2 => y\n"
+    "  fun f[X: A #any, Y: X!](y: Y) => G[X, Y]\n"
+    "  fun h[X: A #send](x: X!): X => g[X, X!](x)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_UnrelatedTypeParamArg)
+{
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun f[Z: A #any, W: A #any]() => C[Z, W]\n"
+    "  fun g[Z: A #any, W: A #read]() => C[Z, W]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_AliasedConstraint)
+{
+  const char* src =
+    "class A\n"
+    "class D[X, Y: X!]\n"
+    "primitive P\n"
+    "  fun f[Z: A #share]() => D[Z, A val]\n"
+    "  fun g[Z: A #read]() => D[Z, A box]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_ConstraintChain)
+{
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun f[V: A #any, Z: V]() => C[Z, A ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_IftypeNarrowedToSet)
+{
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun f[Z: Any #any]() =>\n"
+    "    iftype Z <: A #read then C[Z, A ref] end\n"
+    "  fun g[Z: A #alias]() =>\n"
+    "    iftype Z <: A #send then C[Z, A val] end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  // In g, Z narrows to A #share, and A val doesn't fit Z as A tag.
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_ProvidesList)
+{
+  const char* src =
+    "class A\n"
+    "trait T[X, Y: X]\n"
+    "class K[Z: A #any] is T[Z, A ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_MethodGuard)
+{
+  // The guard narrows Z to A #read, and A ref doesn't fit Z as A val.
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "class K[Z: A #any]\n"
+    "  fun f() iftype Z <: A ref or Z <: A val => C[Z, A ref]\n"
+    "  fun f() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_LambdaBody)
+{
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun f[Z: A #any]() => {() => C[Z, A ref]; None}\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_ObjectBody)
+{
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun f[Z: A #any]() =>\n"
+    "    object\n"
+    "      fun apply() => C[Z, A ref]\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_DefaultTypeArg)
+{
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X = X!]\n"
+    "primitive P\n"
+    "  fun f[Z: A #any]() => C[Z]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_InferredTypeArg)
+{
+  const char* src =
+    "class A\n"
+    "primitive G\n"
+    "  fun g[X, Y: X](x: X, y: Y) => None\n"
+    "primitive P\n"
+    "  fun h[Z: A #any](z: Z, a: A ref) => G.g(consume z, a)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_UnionConstraint)
+{
+  const char* src =
+    "class A\n"
+    "class D[X, Y: (X | None)]\n"
+    "primitive P\n"
+    "  fun f[Z: A #any]() => D[Z, A ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_MethodNotCompatible)
+{
+  // When X is iso, T's f accepts a tag Y, but C's f requires an iso Y.
+  const char* src =
+    "class A\n"
+    "trait T[X: A #any]\n"
+    "  fun f[Y: X!](y: Y): X\n"
+    "class C[X: A #any] is T[X]\n"
+    "  fun f[Y: X](y: Y): X => y\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_TraitMethodConstraint)
+{
+  // When X is iso, T's f accepts an A ref Y, but C's f requires an iso Y.
+  const char* src =
+    "class A\n"
+    "trait T[X: A #any]\n"
+    "  fun f[Y: A ref](y: Y): None\n"
+    "class C[X: A #any] is T[X]\n"
+    "  fun f[Y: X](y: Y): None => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NoLowerBoundMessage)
+{
+  // A constraint that isn't a final type has no lower bound, and the error
+  // says so once, not once for each capability of the set.
+  const char* src =
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun f[Z: Any #share]() => C[Z, String ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  const char* frame1[] = {
+    "argument: String ref",
+    "constraint: Z #share",
+    "String ref is not a subtype of Z #share: the type parameter has no lower "
+      "bounds",
+    NULL};
+  const char** frames[] = {frame1, NULL};
+  DO(test_expected_error_frames(src, "ir", errs, frames));
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NarrowedSetTooWide)
+{
+  // Inside the iftype, Z's type argument can only be A ref, so this program
+  // is valid. But the narrowed Z keeps the capability set #read, and A ref
+  // isn't in constraint Z for val. The compiler rejects the program until
+  // the narrowed set is exact.
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "primitive P\n"
+    "  fun h[Z: A #read]() =>\n"
+    "    iftype Z <: (A ref | A tag) then C[Z, A ref] end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, CapSetTypeParamConstraint_ValidUses)
+{
+  // A written capability set in a constraint is met by any one of its
+  // members. An argument with a capability conversion, such as Id[Z] val,
+  // has that capability whatever Z's type argument is, also when Z is
+  // narrowed by a union.
+  const char* src =
+    "class A\n"
+    "class C[X, Y: X]\n"
+    "class D[X, Y: X!]\n"
+    "class E[X: A #any]\n"
+    "class U[X, Y: (X | None)]\n"
+    "class G[X2, Y2: X2]\n"
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun single[Z: A ref]() => C[Z, A ref]\n"
+    "  fun same[Z: A #any]() => C[Z, Z]\n"
+    "  fun chain[Z: A #any, W: Z]() => C[Z, W]\n"
+    "  fun alias_same[Z: A #share]() => D[Z, Z]\n"
+    "  fun alias_bang[Z: A #any]() => D[Z, Z!]\n"
+    "  fun read_alias[X: A #read, Y: X!]() => G[X, Y]\n"
+    "  fun narrowed[Z: A #any]() =>\n"
+    "    iftype Z <: A ref then C[Z, A ref] end\n"
+    "  fun written() => E[A ref]\n"
+    "  fun none[Z: A #any]() => U[Z, None]\n"
+    "  fun conv_val[Z: A #any]() => C[Id[Z] val, A val]\n"
+    "  fun conv_tag[Z: A #any]() => C[Id[Z] tag, A tag]\n"
+    "  fun conv_box[Z: A #read]() => C[Id[Z] box, A box]\n"
+    "  fun narrowed_conv[Z: A #any]() =>\n"
+    "    iftype Z <: A #read then C[Id[Z] val, A val] end\n"
+    "  fun union_conv[Z: (A #read & (A ref | A box))]() =>\n"
+    "    C[Id[Z] val, A val]\n"
+    "class K[Z: A #any]\n"
+    "  fun guard_conv() iftype Z <: A ref or Z <: A box =>\n"
+    "    C[Id[Z] val, A val]\n"
+    "  fun guard_conv() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
 // A concrete capability constraint requires that exact capability. See
 // ponylang/ponyc#7421.
 
