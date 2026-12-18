@@ -13,7 +13,7 @@ class \nodoc\ _FAServerDisconnect is AsioBackend
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target
 
-  fun ref create_event(the_actor: AsioEventNotify, fd: U32): AsioEventID =>
+  fun ref create_event(fd: U32): AsioEventID =>
     _fd = fd
     _main_event =
       _SyntheticEvent()
@@ -40,9 +40,7 @@ class \nodoc\ _FAServerDisconnect is AsioBackend
 
   fun ref resubscribe_write(event: AsioEventID) => None
 
-  fun ref create_timer_event(the_actor: AsioEventNotify, nsec: U64)
-    : AsioEventID
-  =>
+  fun ref create_timer_event(nsec: U64): AsioEventID =>
     _timer_event =
       _SyntheticEvent()
     _timer_event
@@ -67,7 +65,7 @@ class \nodoc\ _FAServerDisconnect is AsioBackend
 class \nodoc\ _FBRecvError is TCPBackend
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -82,7 +80,7 @@ class \nodoc\ _FBRecvError is TCPBackend
       @pony_os_socket_close(fd)
     end
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -140,7 +138,7 @@ class \nodoc\ _FADisconnectDuringBackpressure is AsioBackend
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target
 
-  fun ref create_event(the_actor: AsioEventNotify, fd: U32): AsioEventID =>
+  fun ref create_event(fd: U32): AsioEventID =>
     _fd = fd
     _main_event =
       _SyntheticEvent()
@@ -174,9 +172,7 @@ class \nodoc\ _FADisconnectDuringBackpressure is AsioBackend
       end
     end
 
-  fun ref create_timer_event(the_actor: AsioEventNotify, nsec: U64)
-    : AsioEventID
-  =>
+  fun ref create_timer_event(nsec: U64): AsioEventID =>
     _timer_event =
       _SyntheticEvent()
     _timer_event

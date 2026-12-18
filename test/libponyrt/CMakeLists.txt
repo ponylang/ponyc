@@ -4,6 +4,8 @@ project(libponyrt.tests VERSION ${PONYC_PROJECT_VERSION} LANGUAGES C CXX)
 
 add_executable(libponyrt.tests
     util.cc
+    asio/eventset.cc
+    asio/ownership.cc
     asio/teardown.cc
     asio/unsubscribe.cc
     ds/fun.cc

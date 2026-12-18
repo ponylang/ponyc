@@ -261,6 +261,10 @@ PONY_API uint32_t pony_active_schedulers();
 
 PONY_API int32_t pony_scheduler_index();
 
+/// The actor running on this thread, or NULL when the thread has no runtime
+/// context or no actor is running on it.
+pony_actor_t* ponyint_sched_current_actor();
+
 PONY_API schedulerstats_t* pony_scheduler_stats();
 
 /** Create a pony_ctx_t for a thread that the runtime uses but that is not a

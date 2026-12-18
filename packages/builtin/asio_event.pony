@@ -1,6 +1,15 @@
 type AsioEventID is Pointer[AsioEvent] tag
 
 trait tag AsioEventNotify
+  """
+  An actor that receives asio events declares exactly
+  `be _event_notify(event: AsioEventID, flags: U32, arg: U32)`.
+
+  The compiler rejects any other signature for an actor's `_event_notify`.
+
+  The actor that creates an event owns it and receives its notifications. A
+  runtime call on an event from any other actor does nothing.
+  """
   be _event_notify(event: AsioEventID, flags: U32, arg: U32)
 
 primitive AsioEvent
@@ -27,7 +36,9 @@ primitive AsioEvent
 
   fun disposable(flags: U32): Bool =>
     """
-    Returns true if the event should be disposed of.
+    Returns true if the event should be disposed of. A notification with
+    these flags is the last one for its event. The owner can destroy the event
+    when its `_event_notify` gets that notification, and not before.
     """
     flags == 0
 

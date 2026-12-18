@@ -461,6 +461,140 @@ static bool verify_any_final(pass_opt_t* opt, ast_t* ast)
   return ok;
 }
 
+// Whether type is exactly the builtin type name with capability cap. Type
+// aliases are unfolded first. An ephemeral or alias marker does not match.
+// When typearg is not NULL, type must have one type argument: the builtin
+// type typearg with capability typearg_cap. A union, intersection, tuple,
+// arrow or type parameter never matches, even when it is equivalent to that
+// type.
+static bool is_exact_builtin(ast_t* type, const char* name, token_id cap,
+  const char* typearg, token_id typearg_cap)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool r = is_exact_builtin(unfolded, name, cap, typearg, typearg_cap);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(type) != TK_NOMINAL)
+    return false;
+
+  AST_GET_CHILDREN(type, package, id, typeargs, tcap, eph);
+
+  // No other type can have the name of a builtin type, so the name is
+  // enough to identify one.
+  if(strcmp(ast_name(id), name) || (ast_id(tcap) != cap) ||
+    (ast_id(eph) != TK_NONE))
+    return false;
+
+  if(typearg == NULL)
+    return ast_id(typeargs) == TK_NONE;
+
+  return (ast_childcount(typeargs) == 1) &&
+    is_exact_builtin(ast_child(typeargs), typearg, typearg_cap, NULL,
+      TK_NONE);
+}
+
+// The runtime sends an actor its asio events as a message it builds itself:
+// an event, then two U32 values (asio_msg_t in libponyrt/asio/event.h). The
+// message goes to the actor's _event_notify, so on an actor that method has
+// one signature, as _final and a primitive's _init have. A method the actor
+// gets from a trait is checked too, because the runtime sends the message to
+// it.
+static bool verify_actor_event_notify(pass_opt_t* opt, ast_t* ast)
+{
+  if(ast_id(opt->check.frame->type) != TK_ACTOR)
+    return true;
+
+  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard, can_error);
+
+  if(strcmp(ast_name(id), "_event_notify"))
+    return true;
+
+  bool ok = true;
+
+  if(ast_id(ast) != TK_BE)
+  {
+    ast_error(opt->check.errors, ast,
+      "an actor _event_notify method must be a behaviour");
+    ok = false;
+  }
+
+  if(ast_id(typeparams) != TK_NONE)
+  {
+    ast_error(opt->check.errors, typeparams,
+      "an actor _event_notify method must not take type parameters");
+    ok = false;
+  }
+
+  if(ast_id(guard) != TK_NONE)
+  {
+    ast_error(opt->check.errors, guard,
+      "an actor _event_notify method must not have an iftype guard");
+    ok = false;
+  }
+
+  if(ast_id(can_error) != TK_NONE)
+  {
+    ast_error(opt->check.errors, can_error,
+      "an actor _event_notify method cannot be a partial function");
+    ok = false;
+  }
+
+  if(ast_childcount(params) != 3)
+  {
+    ast_error(opt->check.errors, params,
+      "an actor _event_notify method must take the parameters "
+      "(AsioEventID, U32, U32)");
+    return false;
+  }
+
+  AST_GET_CHILDREN(params, event, flags, arg);
+
+  if(!is_exact_builtin(ast_childidx(event, 1), "Pointer", TK_TAG, "AsioEvent",
+    TK_VAL))
+  {
+    ast_error(opt->check.errors, ast_childidx(event, 1),
+      "the first parameter of an actor _event_notify method must be "
+      "AsioEventID");
+    ok = false;
+  }
+
+  if(!is_exact_builtin(ast_childidx(flags, 1), "U32", TK_VAL, NULL, TK_NONE))
+  {
+    ast_error(opt->check.errors, ast_childidx(flags, 1),
+      "the second parameter of an actor _event_notify method must be U32");
+    ok = false;
+  }
+
+  if(!is_exact_builtin(ast_childidx(arg, 1), "U32", TK_VAL, NULL, TK_NONE))
+  {
+    ast_error(opt->check.errors, ast_childidx(arg, 1),
+      "the third parameter of an actor _event_notify method must be U32");
+    ok = false;
+  }
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    if(ast_id(ast_childidx(param, 2)) != TK_NONE)
+    {
+      ast_error(opt->check.errors, ast_childidx(param, 2),
+        "a parameter of an actor _event_notify method cannot have a default "
+        "value");
+      ok = false;
+    }
+  }
+
+  return ok;
+}
+
 static bool is_receiver_enclosing_type(pass_opt_t* opt, ast_t* type)
 {
   switch(ast_id(type))
@@ -735,7 +869,8 @@ bool verify_special_methods(pass_opt_t* opt, ast_t* ast)
   return verify_main_create(opt, ast) &&
     verify_main_runtime_override_defaults(opt, ast) &&
     verify_primitive_init(opt, ast) &&
-    verify_any_final(opt, ast);
+    verify_any_final(opt, ast) &&
+    verify_actor_event_notify(opt, ast);
 }
 
 bool verify_specialization_has_default(pass_opt_t* opt, ast_t* ast)

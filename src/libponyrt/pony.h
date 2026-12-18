@@ -118,6 +118,8 @@ typedef const struct _pony_type_t
   pony_trace_fn trace;
   pony_dispatch_fn dispatch;
   pony_final_fn final;
+  // The id of the type's _event_notify behaviour, or (uint32_t)-1 when it has
+  // none. A message with this id is an asio notification.
   uint32_t event_notify;
   bool might_reference_actor;
   // Flags that only the compiler and the runtime use.

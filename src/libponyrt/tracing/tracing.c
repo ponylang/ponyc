@@ -841,7 +841,7 @@ static void flight_recorder_dump_signal_handler(int sig, siginfo_t* siginfo, voi
       flight_recorder_dump_message.heap_next_gc = this_tracing_scheduler->sched->ctx.current->heap.next_gc;
       flight_recorder_dump_message.heap_used = this_tracing_scheduler->sched->ctx.current->heap.used;
       flight_recorder_dump_message.gc_rc = this_tracing_scheduler->sched->ctx.current->gc.rc;
-      flight_recorder_dump_message.live_asio_events = this_tracing_scheduler->sched->ctx.current->live_asio_events;
+      flight_recorder_dump_message.live_asio_events = ponyint_actor_live_asio_events(this_tracing_scheduler->sched->ctx.current);
     }
   
     // `backtrace` is not async signal safe, but according to the man page that's
@@ -973,7 +973,7 @@ static void windows_flight_recorder_dump(int signal_number, const char* signal_n
         flight_recorder_dump_message.heap_next_gc = this_tracing_scheduler->sched->ctx.current->heap.next_gc;
         flight_recorder_dump_message.heap_used = this_tracing_scheduler->sched->ctx.current->heap.used;
         flight_recorder_dump_message.gc_rc = this_tracing_scheduler->sched->ctx.current->gc.rc;
-        flight_recorder_dump_message.live_asio_events = this_tracing_scheduler->sched->ctx.current->live_asio_events;
+        flight_recorder_dump_message.live_asio_events = ponyint_actor_live_asio_events(this_tracing_scheduler->sched->ctx.current);
       }
     } else {
       flight_recorder_dump_message.index = -1;
@@ -1690,7 +1690,7 @@ void ponyint_tracing_actor_destroyed(pony_actor_t* actor, actor_destroyed_reason
   m->heap_next_gc = actor->heap.next_gc;
   m->heap_used = actor->heap.used;
   m->gc_rc = actor->gc.rc;
-  m->live_asio_events = actor->live_asio_events;
+  m->live_asio_events = ponyint_actor_live_asio_events(actor);
 #ifdef USE_RUNTIMESTATS
   memcpy(&m->actorstats, &actor->actorstats, sizeof(actorstats_t));
 #endif
@@ -1737,7 +1737,7 @@ void ponyint_tracing_thread_actor_run_stop(pony_actor_t* actor)
   m->heap_next_gc = actor->heap.next_gc;
   m->heap_used = actor->heap.used;
   m->gc_rc = actor->gc.rc;
-  m->live_asio_events = actor->live_asio_events;
+  m->live_asio_events = ponyint_actor_live_asio_events(actor);
 #ifdef USE_RUNTIMESTATS
   memcpy(&m->actorstats, &actor->actorstats, sizeof(actorstats_t));
 #endif

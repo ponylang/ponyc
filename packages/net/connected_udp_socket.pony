@@ -297,10 +297,9 @@ class ConnectedUDPSocket[
     | let _: _ConnectedUDPClosed[UDP] => return
     end
 
-    match \exhaustive\ (_enclosing, _ler)
-    | (let e: ConnectedUDPSocketActor[UDP] ref,
-      let ler: ConnectedUDPLifecycleEventReceiver[UDP] ref) =>
-      _event = _udp.bind(e, _host, _port where ip_version = _ip_version)
+    match \exhaustive\ _ler
+    | let ler: ConnectedUDPLifecycleEventReceiver[UDP] ref =>
+      _event = _udp.bind(_host, _port where ip_version = _ip_version)
 
       if not _event.is_null() then
         _fd = PonyAsio.event_fd(_event)
@@ -323,7 +322,7 @@ class ConnectedUDPSocket[
         _state = _ConnectedUDPClosed[UDP]
         ler._on_bind_failure()
       end
-    | (_, _) =>
+    | None =>
       _Unreachable()
     end
 

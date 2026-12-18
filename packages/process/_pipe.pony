@@ -1,5 +1,8 @@
-use @pony_asio_event_create[AsioEventID](owner: AsioEventNotify, fd: U32,
-  flags: U32, nsec: U64, noisy: Bool)
+use @pony_asio_event_create[AsioEventID](
+  fd: U32,
+  flags: U32,
+  nsec: U64,
+  noisy: Bool)
 use @pony_asio_event_unsubscribe[None](event: AsioEventID)
 use @pony_asio_event_destroy[None](event: AsioEventID)
 use @fcntl[I32](fd: U32, cmd: I32, ...)
@@ -138,17 +141,17 @@ class _Pipe
     let result = @fcntl(fd, _FSETFL(), flags)
     if result < 0 then error end
 
-  fun ref begin(owner: AsioEventNotify) =>
+  fun ref begin() =>
     """
     Prepare the pipe for read or write, and listening, after the far end has
-    been handed to the other process. A none/placeholder pipe (no fds) creates
-    no event.
+    been handed to the other process. The actor that makes the call owns the
+    pipe's event. A none/placeholder pipe (no fds) creates no event.
     """
     if near_fd != -1 then
       ifdef posix then
         let flags =
           if _outgoing then AsioEvent.write() else AsioEvent.read() end
-        event = @pony_asio_event_create(owner, near_fd, flags, 0, true)
+        event = @pony_asio_event_create(near_fd, flags, 0, true)
       elseif windows then
         // The readiness backend peeks the pipe (it has no readiness signal) and
         // delivers ASIO_READ/ASIO_WRITE. One direction flag, as on posix.
@@ -159,7 +162,7 @@ class _Pipe
             else
               AsioEvent.read()
             end
-        event = @pony_asio_event_create(owner, near_fd, flags, 0, true)
+        event = @pony_asio_event_create(near_fd, flags, 0, true)
       end
     end
     close_far()

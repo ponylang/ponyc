@@ -7,15 +7,15 @@ trait ref TCPBackend
   """
   new create()
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
     : AsioEventID
     """
-    Open a listening socket bound to `host`:`port` and subscribe
-    `the_actor` for accept-readiness events. Returns the ASIO event,
-    or a null event on failure.
+    Open a listening socket bound to `host`:`port` and subscribe the
+    actor that makes the call for accept-readiness events. Returns the
+    ASIO event, or a null event on failure.
     """
 
   fun ref accept(event: AsioEventID): I32
@@ -30,7 +30,7 @@ trait ref TCPBackend
     Close the socket.
     """
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,

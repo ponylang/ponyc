@@ -40,8 +40,9 @@ PONY_EXTERN_C_BEGIN
 //                          Windows WSAEWOULDBLOCK). Caller should retry later.
 //                          *count_out is 0.
 //   PONY_SOCKET_ERROR = 2  unrecoverable error, peer closed (POSIX recv
-//                          returning 0), or a null event (for the functions
-//                          that take one). *count_out is 0.
+//                          returning 0), or an event the calling actor does
+//                          not own, NULL included (for the functions that
+//                          take one). *count_out is 0.
 //
 // The functions ALWAYS write *count_out before returning; callers MUST
 // pass a non-NULL pointer to a writable size_t. Passing NULL will
@@ -100,8 +101,35 @@ PONY_API bool pony_os_sockname(int fd, ipaddress_t* ipaddr);
 
 PONY_API bool pony_os_peername(int fd, ipaddress_t* ipaddr);
 
+// The listen and connect functions open a socket and create its event. The
+// actor that makes the call owns the event. A listen function returns NULL
+// when it can't open the socket or create the event. A connect function
+// writes the events it created to out_events, at most max_events of them, and
+// returns how many.
+PONY_API asio_event_t* pony_os_listen_tcp(const char* host,
+  const char* service);
+PONY_API asio_event_t* pony_os_listen_tcp4(const char* host,
+  const char* service);
+PONY_API asio_event_t* pony_os_listen_tcp6(const char* host,
+  const char* service);
+PONY_API asio_event_t* pony_os_listen_udp(const char* host,
+  const char* service);
+PONY_API asio_event_t* pony_os_listen_udp4(const char* host,
+  const char* service);
+PONY_API asio_event_t* pony_os_listen_udp6(const char* host,
+  const char* service);
+PONY_API int pony_os_connect_tcp(const char* host, const char* service,
+  const char* from, uint32_t asio_flags, asio_event_t** out_events,
+  int max_events);
+PONY_API int pony_os_connect_tcp4(const char* host, const char* service,
+  const char* from, uint32_t asio_flags, asio_event_t** out_events,
+  int max_events);
+PONY_API int pony_os_connect_tcp6(const char* host, const char* service,
+  const char* from, uint32_t asio_flags, asio_event_t** out_events,
+  int max_events);
+
 // Returns the accepted socket, 0 when no connection is ready, or -1 on an
-// error, including a null event.
+// error, including an event the calling actor does not own.
 PONY_API int pony_os_accept(asio_event_t* ev);
 
 PONY_API pony_socket_result_t pony_os_recv(asio_event_t* ev, char* buf,

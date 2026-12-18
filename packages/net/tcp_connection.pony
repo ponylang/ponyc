@@ -1469,12 +1469,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     if _user_timer_token isnt None then return SetTimerAlreadyActive end
 
     let nsec = duration() * 1_000_000
-    match \exhaustive\ _enclosing
-    | let e: TCPConnectionActor[TCP, Asio] ref =>
-      _user_timer_event = _asio.create_timer_event(e, nsec)
-    | None =>
-      _Unreachable()
-    end
+    _user_timer_event = _asio.create_timer_event(nsec)
     let token = TimerToken._create(_next_timer_id = _next_timer_id + 1)
     _user_timer_token = token
     token
@@ -1490,12 +1485,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     if _idle_timeout_nsec == 0 then return end
     if not _timer_event.is_null() then return end
-    match \exhaustive\ _enclosing
-    | let e: TCPConnectionActor[TCP, Asio] ref =>
-      _timer_event = _asio.create_timer_event(e, _idle_timeout_nsec)
-    | None =>
-      _Unreachable()
-    end
+    _timer_event = _asio.create_timer_event(_idle_timeout_nsec)
 
   fun ref _reset_idle_timer() =>
     """
@@ -1559,13 +1549,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     No-op when `_connect_timeout_nsec == 0` (no timeout configured).
     """
     if _connect_timeout_nsec == 0 then return end
-    match \exhaustive\ _enclosing
-    | let e: TCPConnectionActor[TCP, Asio] ref =>
-      _connect_timer_event =
-        _asio.create_timer_event(e, _connect_timeout_nsec)
-    | None =>
-      _Unreachable()
-    end
+    _connect_timer_event = _asio.create_timer_event(_connect_timeout_nsec)
 
   fun ref _cancel_connect_timer() =>
     """
@@ -2002,22 +1986,17 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       return
     end
 
-    match \exhaustive\ _enclosing
-    | let e: TCPConnectionActor[TCP, Asio] ref =>
-      _state = _ClientConnecting[TCP, Asio]
+    _state = _ClientConnecting[TCP, Asio]
 
-      _inflight_events =
-        _tcp.connect(
-          e, _host, _port, _from, AsioEvent.read_write_oneshot()
-          where ip_version = _ip_version)
-      _had_inflight = _inflight_events.size() > 0
-      if _had_inflight then
-        _arm_connect_timer()
-      end
-      _connecting_callback()
-    | None =>
-      _Unreachable()
+    _inflight_events =
+      _tcp.connect(
+        _host, _port, _from, AsioEvent.read_write_oneshot()
+        where ip_version = _ip_version)
+    _had_inflight = _inflight_events.size() > 0
+    if _had_inflight then
+      _arm_connect_timer()
     end
+    _connecting_callback()
 
   fun ref _complete_server_initialization(
     s: ServerLifecycleEventReceiver[TCP, Asio] ref)
@@ -2034,31 +2013,26 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       return
     end
 
-    match \exhaustive\ _enclosing
-    | let e: TCPConnectionActor[TCP, Asio] ref =>
-      _event = _asio.create_event(e, _fd)
-      _set_readable()
-      _set_writeable()
+    _event = _asio.create_event(_fd)
+    _set_readable()
+    _set_writeable()
 
-      match \exhaustive\ _ssl
-      | let _: _TLS =>
-        _state = _SSLHandshaking[TCP, Asio]
-        // Flush any initial SSL data (usually no-op for servers).
-        // _on_started() and _arm_idle_timer() deferred until
-        // ssl_handshake_complete.
-        _ssl_flush_sends()
-      | _TLSDisposed | _TLSFailed =>
-        _Unreachable()
-      | _NoTLS =>
-        _state = _Open[TCP, Asio]
-        _arm_idle_timer()
-        s._on_started()
-      end
-
-      _queue_read()
-    | None =>
+    match \exhaustive\ _ssl
+    | let _: _TLS =>
+      _state = _SSLHandshaking[TCP, Asio]
+      // Flush any initial SSL data (usually no-op for servers).
+      // _on_started() and _arm_idle_timer() deferred until
+      // ssl_handshake_complete.
+      _ssl_flush_sends()
+    | _TLSDisposed | _TLSFailed =>
       _Unreachable()
+    | _NoTLS =>
+      _state = _Open[TCP, Asio]
+      _arm_idle_timer()
+      s._on_started()
     end
+
+    _queue_read()
 
   fun ref _set_readable() =>
     _readable = true

@@ -27,8 +27,11 @@ use "time"
 use @getpid[I32]() if posix
 use @system[I32](command: Pointer[U8] tag)
 use @pony_exitcode[None](code: I32)
-use @pony_asio_event_create[AsioEventID](owner: AsioEventNotify, fd: U32,
-  flags: U32, nsec: U64, noisy: Bool)
+use @pony_asio_event_create[AsioEventID](
+  fd: U32,
+  flags: U32,
+  nsec: U64,
+  noisy: Bool)
 use @pony_asio_event_destroy[None](event: AsioEventID)
 
 actor _PinnedSubscriber is AsioEventNotify
@@ -40,8 +43,7 @@ actor _PinnedSubscriber is AsioEventNotify
     ActorPinning.request_pin(auth)
     ifdef posix then
       // Not noisy, so the subscription does not keep the program running.
-      @pony_asio_event_create(this, 0, AsioEvent.signal(), Sig.winch().u64(),
-        false)
+      @pony_asio_event_create(0, AsioEvent.signal(), Sig.winch().u64(), false)
     end
 
   be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>

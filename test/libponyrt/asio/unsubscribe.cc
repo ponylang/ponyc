@@ -8,6 +8,7 @@
 #include <actor/messageq.h>
 #include <asio/asio.h>
 #include <asio/event.h>
+#include "receive.h"
 
 #if defined(ASIO_USE_EPOLL) && defined(GTEST_HAS_DEATH_TEST)
 
@@ -76,7 +77,7 @@ namespace
 
     while(std::chrono::steady_clock::now() < deadline)
     {
-      pony_msg_t* msg = ponyint_actor_messageq_pop(&owner->q);
+      pony_msg_t* msg = asio_test_receive(owner);
 
       if(msg == nullptr)
         continue;
@@ -99,7 +100,7 @@ namespace
 
     while(std::chrono::steady_clock::now() < deadline)
     {
-      pony_msg_t* msg = ponyint_actor_messageq_pop(&owner->q);
+      pony_msg_t* msg = asio_test_receive(owner);
 
       if(msg == nullptr)
         continue;
@@ -148,7 +149,7 @@ TEST_F(AsioUnsubscribeTest, TheAsioThreadClosesATimersDescriptor)
   ASSERT_EXIT(([] {
     pony_actor_t* owner = init_owner();
 
-    asio_event_t* ev = pony_asio_event_create(owner, -1, ASIO_TIMER,
+    asio_event_t* ev = pony_asio_event_create(-1, ASIO_TIMER,
       UINT64_C(86400000000000), false);
     require(ev != nullptr, "could not create a timer event");
     int fd = pony_asio_event_fd(ev);
@@ -179,8 +180,7 @@ TEST_F(AsioUnsubscribeTest, TheAsioThreadLeavesAReadEventsDescriptorOpen)
     int fds[2];
     require(pipe(fds) == 0, "could not create a pipe");
 
-    asio_event_t* ev = pony_asio_event_create(owner, fds[0], ASIO_READ, 0,
-      false);
+    asio_event_t* ev = pony_asio_event_create(fds[0], ASIO_READ, 0, false);
     require(ev != nullptr, "could not create a read event");
 
     pony_asio_event_unsubscribe(ev);
@@ -209,8 +209,7 @@ TEST_F(AsioUnsubscribeTest, TheOwnerAndTheAsioThreadBothWriteReadable)
     int fds[2];
     require(pipe(fds) == 0, "could not create a pipe");
 
-    asio_event_t* ev = pony_asio_event_create(owner, fds[0], ASIO_READ, 0,
-      false);
+    asio_event_t* ev = pony_asio_event_create(fds[0], ASIO_READ, 0, false);
     require(ev != nullptr, "could not create a read event");
     require(ponyint_asio_start(), "could not start ASIO");
 

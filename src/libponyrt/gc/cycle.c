@@ -1565,7 +1565,7 @@ void ponyint_cycle_block(pony_actor_t* actor, gc_t* gc)
 
   m->actor = actor;
   m->rc = ponyint_gc_rc(gc);
-  m->live_asio_events = actor->live_asio_events;
+  m->live_asio_events = ponyint_actor_live_asio_events(actor);
   m->delta = ponyint_gc_delta(gc);
   pony_assert(gc->delta == NULL);
 

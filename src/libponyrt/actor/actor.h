@@ -5,6 +5,7 @@
 #include "../sched/mpmcq.h"
 #include "../gc/gc.h"
 #include "../mem/heap.h"
+#include "../asio/eventset.h"
 #include "../pony.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -94,6 +95,11 @@ typedef struct pony_actor_t
   bool gc_native_alias : 1;
   uint8_t gc_wait_finaliser : 1;
   mpmcq_link_t sched_link;
+  // The actor's asio events, or NULL until it creates its first one. See
+  // asio/eventset.h. Only the actor's own thread uses it, but it is here, in
+  // padding that the alignment of heap leaves, so that it adds nothing to the
+  // size of an actor.
+  asio_eventset_t* asio_events;
 
   // keep things accessed by other actors on a separate cache line
   alignas(64) heap_t heap;
@@ -102,7 +108,6 @@ typedef struct pony_actor_t
   uint8_t internal_flags; // 4/8 bytes (after alignment)
   bool sent_to_overloaded;
   uint16_t batch_size;
-  uint32_t live_asio_events;
 #ifdef USE_RUNTIMESTATS
   actorstats_t actorstats; // 64/128 bytes
 #endif
@@ -216,6 +221,9 @@ PONY_API void pony_actor_set_pinned();
 PONY_API void pony_actor_unset_pinned();
 
 bool ponyint_actor_pendingdestroy(pony_actor_t* actor);
+
+/// The number of asio events the actor has created and not yet destroyed.
+uint32_t ponyint_actor_live_asio_events(pony_actor_t* actor);
 
 void ponyint_actor_setpendingdestroy(pony_actor_t* actor);
 

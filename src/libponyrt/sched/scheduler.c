@@ -2142,6 +2142,14 @@ PONY_API void ponyint_gc_native_alias(void)
     actor->gc_native_alias = true;
 }
 
+pony_actor_t* ponyint_sched_current_actor()
+{
+  if(this_scheduler == NULL)
+    return NULL;
+
+  return this_scheduler->ctx.current;
+}
+
 PONY_API pony_ctx_t* pony_ctx()
 {
   pony_assert(this_scheduler != NULL);

@@ -10,7 +10,7 @@ class \nodoc\ _FBPartialThenPartial is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -25,7 +25,7 @@ class \nodoc\ _FBPartialThenPartial is TCPBackend
       @pony_os_socket_close(fd)
     end
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,

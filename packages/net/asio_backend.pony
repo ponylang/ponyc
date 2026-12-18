@@ -7,21 +7,25 @@ trait ref AsioBackend
   """
   new create()
 
-  fun ref create_event(the_actor: AsioEventNotify, fd: U32): AsioEventID
+  fun ref create_event(fd: U32): AsioEventID
     """
-    Create a one-shot read/write ASIO event for `fd`, subscribed to
-    `the_actor`.
+    Create a one-shot read/write ASIO event for `fd`. The actor that makes
+    the call owns the event.
     """
 
   fun ref destroy(event: AsioEventID)
     """
-    Destroy an ASIO event after it has been disposed.
+    Destroy an ASIO event. Call it only when the actor's `_event_notify` gets
+    the event's last notification, the one for which
+    `AsioEvent.disposable(flags)` is true. Before that, a release runtime does
+    nothing and a debug runtime stops on an assertion.
     """
 
   fun ref unsubscribe(event: AsioEventID)
     """
-    Unsubscribe an ASIO event so no further notifications are
-    delivered.
+    Unsubscribe an ASIO event. A notification that is already on its way can
+    still arrive. The last one for the event is the notification for which
+    `AsioEvent.disposable(flags)` is true.
     """
 
   fun ref resubscribe_read(event: AsioEventID)
@@ -34,10 +38,10 @@ trait ref AsioBackend
     Re-arm the write side of a one-shot event.
     """
 
-  fun ref create_timer_event(the_actor: AsioEventNotify, nsec: U64)
-    : AsioEventID
+  fun ref create_timer_event(nsec: U64): AsioEventID
     """
-    Create a timer ASIO event that fires after `nsec` nanoseconds.
+    Create a timer ASIO event that fires after `nsec` nanoseconds. The
+    actor that makes the call owns the event.
     """
 
   fun ref set_timer(event: AsioEventID, nsec: U64)
@@ -67,10 +71,14 @@ trait ref AsioBackend
 
   fun ref event_fd(event: AsioEventID): U32
     """
-    Return the file descriptor stored in an ASIO event.
+    Return the file descriptor stored in an ASIO event. For an event the
+    calling actor does not own, the runtime's result is `U32.max_value()`.
     """
 
   fun ref get_disposable(event: AsioEventID): Bool
     """
-    True when the event has been marked disposable by the runtime.
+    True when the runtime has marked the event disposable. That happens when
+    the event is unsubscribed: at once for some events, and for others when
+    the runtime has handled the request. A true result does not mean that
+    `destroy` can be called; see `destroy`.
     """

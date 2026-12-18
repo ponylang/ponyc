@@ -23,7 +23,7 @@ class \nodoc\ _FBSendOkRecvRetry is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -35,7 +35,7 @@ class \nodoc\ _FBSendOkRecvRetry is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -87,7 +87,7 @@ class \nodoc\ _FBSendErrorRecvRetry is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -99,7 +99,7 @@ class \nodoc\ _FBSendErrorRecvRetry is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -146,7 +146,7 @@ class \nodoc\ _FBSendStepRecvRetryFailed is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -158,7 +158,7 @@ class \nodoc\ _FBSendStepRecvRetryFailed is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -220,7 +220,7 @@ class \nodoc\ _FBSendOkRecvHello is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -232,7 +232,7 @@ class \nodoc\ _FBSendOkRecvHello is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -296,7 +296,7 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -308,7 +308,7 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -372,7 +372,7 @@ class \nodoc\ _FBSendOkRecvSplit is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -384,7 +384,7 @@ class \nodoc\ _FBSendOkRecvSplit is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -453,7 +453,7 @@ class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -465,7 +465,7 @@ class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -531,7 +531,7 @@ class \nodoc\ _FBSendOkRecvFillBuffer is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -543,7 +543,7 @@ class \nodoc\ _FBSendOkRecvFillBuffer is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -607,7 +607,7 @@ class \nodoc\ _FBSendOkRecv10Yield is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -619,7 +619,7 @@ class \nodoc\ _FBSendOkRecv10Yield is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -680,7 +680,7 @@ class \nodoc\ _FBSendOkRecvError is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -692,7 +692,7 @@ class \nodoc\ _FBSendOkRecvError is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -749,7 +749,7 @@ class \nodoc\ _FBConnect0 is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -761,7 +761,7 @@ class \nodoc\ _FBConnect0 is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -805,7 +805,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -817,7 +817,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -828,7 +828,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
     let events = Array[AsioEventID](1)
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
     if fd >= 0 then
-      events.push(PonyAsio.create_event(the_actor, fd.u32()))
+      events.push(PonyAsio.create_event(fd.u32()))
     end
     events
 
@@ -866,7 +866,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -878,7 +878,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -891,7 +891,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
     while i < 2 do
       let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
       if fd >= 0 then
-        events.push(PonyAsio.create_event(the_actor, fd.u32()))
+        events.push(PonyAsio.create_event(fd.u32()))
       end
       i = i + 1
     end
@@ -934,7 +934,7 @@ class \nodoc\ _FBListenFail is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -946,7 +946,7 @@ class \nodoc\ _FBListenFail is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -993,7 +993,7 @@ class \nodoc\ _FBListenOk is TCPBackend
 
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -1001,7 +1001,7 @@ class \nodoc\ _FBListenOk is TCPBackend
   =>
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
     if fd < 0 then return AsioEvent.none() end
-    PonyAsio.create_event(the_actor, fd.u32())
+    PonyAsio.create_event(fd.u32())
 
   fun ref accept(event: AsioEventID): I32 =>
     let step = _step
@@ -1014,7 +1014,7 @@ class \nodoc\ _FBListenOk is TCPBackend
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
@@ -1059,7 +1059,7 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
   """
   new create() => None
 
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -1067,14 +1067,14 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
   =>
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
     if fd < 0 then return AsioEvent.none() end
-    PonyAsio.create_event(the_actor, fd.u32())
+    PonyAsio.create_event(fd.u32())
 
   fun ref accept(event: AsioEventID): I32 =>
     @socket(_AF.inet(), _SOCK.stream(), _SO.none())
 
   fun ref close(fd: U32) => @pony_os_socket_close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,

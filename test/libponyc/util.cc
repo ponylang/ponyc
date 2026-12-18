@@ -146,6 +146,8 @@ static const char* const _builtin =
   "struct Pointer[A]\n"
   "  new create() => compile_intrinsic\n"
   "  fun tag is_null(): Bool => compile_intrinsic\n"
+  "primitive AsioEvent\n"
+  "type AsioEventID is Pointer[AsioEvent] tag\n"
   "interface Seq[A]\n"
   "  fun apply(index: USize): this->A ?\n"
   // Fake up arrays (and iterators) enough to allow tests to

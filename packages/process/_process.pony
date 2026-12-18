@@ -179,10 +179,11 @@ interface _Process
     exited; does not block a scheduler thread.
     """
 
-  fun ref arm_exit_event(owner: AsioEventNotify): AsioEventID
+  fun ref arm_exit_event(): AsioEventID
     """
     Register the child's native exit event with the asio backend and return its
-    id. The event fires when the child exits.
+    id. The event fires when the child exits. The actor that makes the call
+    owns the event.
     """
 
   fun ref close_exit_source(event: AsioEventID)
@@ -358,15 +359,15 @@ class _ProcessPosix is _Process
       @kill(pid, sig)
     end
 
-  fun ref arm_exit_event(owner: AsioEventNotify): AsioEventID =>
+  fun ref arm_exit_event(): AsioEventID =>
     ifdef linux then
       // The pidfd goes readable when the child exits; register it as a plain
       // read event. epoll delivers it like any other fd.
-      @pony_asio_event_create(owner, _exit_fd.u32(), AsioEvent.read(), 0, true)
+      @pony_asio_event_create(_exit_fd.u32(), AsioEvent.read(), 0, true)
     elseif bsd or osx then
       // kqueue's EVFILT_PROC keys on the pid; the backend reads ASIO_PROC and
       // registers NOTE_EXIT.
-      @pony_asio_event_create(owner, pid.u32(), AsioEvent.proc(), 0, true)
+      @pony_asio_event_create(pid.u32(), AsioEvent.proc(), 0, true)
     else
       compile_error "unsupported posix platform for process exit event"
     end
@@ -573,14 +574,14 @@ class _ProcessWindows is _Process
       @ponyint_win_process_kill(h_process)
     end
 
-  fun ref arm_exit_event(owner: AsioEventNotify): AsioEventID =>
+  fun ref arm_exit_event(): AsioEventID =>
     ifdef windows then
       // Register a wait on the child's process handle. The handle rides in the
       // event's nsec slot; the readiness backend registers a wait on it and
       // fires ASIO_READ when the child exits. Arming the event hands the
       // handle's close to the backend (see close_exit_source and
       // ponyint_win_process_wait).
-      @pony_asio_event_create(owner, 0, AsioEvent.proc(), h_process.u64(), true)
+      @pony_asio_event_create(0, AsioEvent.proc(), h_process.u64(), true)
     else
       compile_error "unsupported platform"
     end

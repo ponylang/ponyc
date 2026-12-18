@@ -18,7 +18,7 @@ class ConnectedUDPRuntimeBackend is ConnectedUDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -26,11 +26,11 @@ class ConnectedUDPRuntimeBackend is ConnectedUDPBackend
   =>
     match \exhaustive\ ip_version
     | IP4 =>
-      @pony_os_listen_udp4(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_udp4(host.cstring(), port.cstring())
     | IP6 =>
-      @pony_os_listen_udp6(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_udp6(host.cstring(), port.cstring())
     | DualStack =>
-      @pony_os_listen_udp(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_udp(host.cstring(), port.cstring())
     end
 
   fun ref connect(fd: U32,

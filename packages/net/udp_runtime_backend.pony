@@ -1,10 +1,10 @@
-use @pony_os_listen_udp[AsioEventID](the_actor: AsioEventNotify,
+use @pony_os_listen_udp[AsioEventID](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag)
-use @pony_os_listen_udp4[AsioEventID](the_actor: AsioEventNotify,
+use @pony_os_listen_udp4[AsioEventID](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag)
-use @pony_os_listen_udp6[AsioEventID](the_actor: AsioEventNotify,
+use @pony_os_listen_udp6[AsioEventID](
   host: Pointer[U8] tag,
   port: Pointer[U8] tag)
 use @pony_os_sendto[U8](fd: U32,
@@ -19,7 +19,7 @@ class UDPRuntimeBackend is UDPBackend
   """
   new create() => None
 
-  fun ref bind(the_actor: AsioEventNotify,
+  fun ref bind(
     host: String,
     port: String,
     ip_version: IPVersion = DualStack)
@@ -27,11 +27,11 @@ class UDPRuntimeBackend is UDPBackend
   =>
     match \exhaustive\ ip_version
     | IP4 =>
-      @pony_os_listen_udp4(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_udp4(host.cstring(), port.cstring())
     | IP6 =>
-      @pony_os_listen_udp6(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_udp6(host.cstring(), port.cstring())
     | DualStack =>
-      @pony_os_listen_udp(the_actor, host.cstring(), port.cstring())
+      @pony_os_listen_udp(host.cstring(), port.cstring())
     end
 
   fun ref close(fd: U32) =>

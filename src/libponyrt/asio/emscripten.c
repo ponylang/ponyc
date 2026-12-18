@@ -96,7 +96,7 @@ static void handle_queue(asio_backend_t* b)
     switch(msg->flags)
     {
       case ASIO_DISPOSABLE:
-        pony_asio_event_send(ev, ASIO_DISPOSABLE, 0);
+        ponyint_asio_event_send(ev, ASIO_DISPOSABLE, 0);
         break;
 
       default: {}
@@ -127,7 +127,7 @@ DECLARE_THREAD_FN(ponyint_asio_backend_dispatch)
   return NULL;
 }
 
-PONY_API void pony_asio_event_subscribe(asio_event_t* ev)
+void ponyint_asio_event_subscribe(asio_event_t* ev)
 {
   (void)ev;
   // TODO: Implement a real ASIO backend for Emscripten. This is just a stub.

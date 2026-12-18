@@ -5,7 +5,7 @@ trait \nodoc\ _FBRecvBreaksContract is TCPBackend
   A server-side fake backend whose `receive` breaks the `TCPBackend.receive`
   contract. Each class below breaks it one way.
   """
-  fun ref listen(the_actor: AsioEventNotify,
+  fun ref listen(
     host: String,
     port: String,
     ip_version: IPVersion)
@@ -17,7 +17,7 @@ trait \nodoc\ _FBRecvBreaksContract is TCPBackend
 
   fun ref close(fd: U32) => RuntimeBackend.close(fd)
 
-  fun ref connect(the_actor: AsioEventNotify,
+  fun ref connect(
     host: String,
     port: String,
     from: String,
