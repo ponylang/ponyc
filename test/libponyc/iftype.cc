@@ -4140,3 +4140,140 @@ TEST_F(IftypeTest, CapabilityOnlyGuardDecidesThroughAlias)
 
   TEST_COMPILE(src);
 }
+
+// An iftype whose subject is constrained by another type parameter, or whose
+// supertype is a type parameter, compiles. See ponylang/ponyc#6920.
+
+TEST_F(IftypeTest, SubjectConstrainedByTypeParam)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[A: Any val, B: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 =>\n"
+    "    iftype B <: Show val then b.show() else 0 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => G[Item, Item].f(Item)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, GuardSubjectConstrainedByTypeParam)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[A: Any val, B: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 iftype B <: Show val => b.show()\n"
+    "  fun f(b: B): U8 => 0\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => G[Item, Item].f(Item)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LambdaSubjectConstrainedByTypeParam)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[A: Any val, B: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 =>\n"
+    "    {(b': B): U8 =>\n"
+    "      iftype B <: Show val then b'.show() else 0 end\n"
+    "    }(b)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => G[Item, Item].f(Item)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, SubjectInConstraintCycle)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[A: B, B: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 =>\n"
+    "    iftype B <: Show val then b.show() else 0 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => G[Item, Item].f(Item)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, SupertypeIsTypeParam)
+{
+  const char* src =
+    "primitive Item\n"
+    "primitive P\n"
+    "  fun f[T: Any val, U: Any val](u: U): U32 =>\n"
+    "    iftype U <: T then 1 else 0 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => P.f[Item, Item](Item)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, SubjectConstrainedByUnconstrainedTypeParam)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[A, B: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 =>\n"
+    "    iftype B <: Show val then b.show() else 0 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => G[Item, Item].f(Item)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, TupleConditionMakesConstraintLoop)
+{
+  // In the branch, A is narrowed to B and B to A, a loop that constrains
+  // nothing, so an A has no `show`.
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive P\n"
+    "  fun f[A, B](a: A): U8 =>\n"
+    "    iftype (A, B) <: (B, A) then a.show() else 0 end\n";
+
+  TEST_ERROR(src, "couldn't find 'show' in 'A'");
+}
+
+TEST_F(IftypeTest, GuardMakesConstraintLoop)
+{
+  // Under the guard, A is narrowed to B, and B's constraint is A, a loop
+  // that constrains nothing, so a B has no `show`.
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive P\n"
+    "  fun f[A, B: A](b: B): U8 iftype A <: B => b.show()\n"
+    "  fun f[A, B: A](b: B): U8 => 0\n";
+
+  TEST_ERROR(src, "couldn't find 'show' in 'B'");
+}

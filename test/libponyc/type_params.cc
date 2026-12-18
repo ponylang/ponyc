@@ -3264,3 +3264,73 @@ TEST_F(TypeParamsTest, InferredTypeParamViewpointWidensToBoxConstraint)
 
   TEST_COMPILE(src);
 }
+
+// Type parameters constrained by other type parameters. See
+// ponylang/ponyc#6920.
+
+TEST_F(TypeParamsTest, ConstraintChainThroughIsectDeclaredLater)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[C: B, B: (A & Show val), A: Any val]\n"
+    "  new create() => None\n"
+    "  fun f(c: C): U8 => c.show()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => G[Item, Item, Item].f(Item)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, ConstraintCycleHasNoMethods)
+{
+  // `[A: B, B: A]` constrains nothing, so a B has no `show`. See
+  // ponylang/ponyc#6920.
+  const char* src =
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[A: B, B: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 => b.show()\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'show' in 'B'");
+}
+
+TEST_F(TypeParamsTest, ConstraintLeadingIntoCycleHasNoMethods)
+{
+  // C's constraint leads into the loop between A and B, so the error names B,
+  // the first type parameter on the loop. `[A, C: A]` names A the same way.
+  const char* src =
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[C: B, B: A, A: B]\n"
+    "  new create() => None\n"
+    "  fun f(c: C): U8 => c.show()\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'show' in 'B'");
+}
+
+TEST_F(TypeParamsTest, ConstraintChainToUnconstrainedHasNoMethods)
+{
+  const char* src =
+    "class G[A, B: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 => b.show()\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'show' in 'A'");
+}
+
+TEST_F(TypeParamsTest, ConstraintCycleOfThreeHasNoMethods)
+{
+  const char* src =
+    "primitive Item\n"
+    "  fun show(): U8 => 3\n"
+    "class G[A: B, B: C, C: A]\n"
+    "  new create() => None\n"
+    "  fun f(b: B): U8 => b.show()\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'show' in 'B'");
+}
