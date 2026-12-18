@@ -749,6 +749,26 @@ token can create a less powerful one:
   resolution
 - [`UDPAuth`](/net/net-UDPAuth/) (from `AmbientAuth` or `NetAuth`) — bind a
   UDP socket
+- [`TCPBackendAuth`](/net/net-TCPBackendAuth/) (from `AmbientAuth`, `NetAuth`,
+  or `TCPAuth`) — make a `TCPBackend`, such as `RuntimeBackend`
+- [`UDPBackendAuth`](/net/net-UDPBackendAuth/) (from `AmbientAuth`, `NetAuth`,
+  or `UDPAuth`) — make a `UDPBackend` or a `ConnectedUDPBackend`, such as
+  `UDPRuntimeBackend`
+- [`AsioBackendAuth`](/net/net-AsioBackendAuth/) (from `AmbientAuth` or
+  `NetAuth`) — make an `AsioBackend`, such as `RuntimeAsio`
+
+A backend is the object a listener, connection or socket uses to call the
+runtime. Most programs never make one: `TCPListener`, `TCPConnection`,
+`UDPSocket` and `ConnectedUDPSocket` make their own from the auth they are
+given.
+
+Every auth in this list except `DNSAuth` lets its holder work on more than the
+sockets it opens. A backend works on the descriptor number it is given, and so
+does a server connection: `TCPConnection.server` and
+`TCPConnection.ssl_server` take a descriptor number with a `TCPServerAuth`. A
+listener, connection or socket also passes a backend auth to the class given
+as its backend type argument. Give any auth other than `DNSAuth` only to code
+that you trust with every descriptor the program has open.
 
 In practice, `Main` creates the auth tokens it needs from `env.root` and passes
 them to the actors that need them. The TCP echo server example above shows the

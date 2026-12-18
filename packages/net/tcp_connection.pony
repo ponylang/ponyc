@@ -11,8 +11,9 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
   initializer before that. An open plaintext connection can be upgraded to TLS
   with `start_tls`. See the package documentation for the full lifecycle.
   """
-  var _tcp: TCP = TCP
-  var _asio: Asio = Asio
+  // None only in a `none()` placeholder. The other constructors set both.
+  var _tcp: (TCP | None) = None
+  var _asio: (Asio | None) = None
   var _state: _ConnectionState[TCP, Asio] ref = _ConnectionNone[TCP, Asio]
   var _shutdown: Bool = false
   var _throttled: Bool = false
@@ -70,16 +71,39 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _tcp_ops(): TCP =>
     """
-    The TCP operations backend for this connection, used by state classes
-    that need to call receive.
+    The TCP operations backend for this connection. A `none()` placeholder
+    has no backend, and a call on one is a bug in this package.
     """
-    _tcp
+    match \exhaustive\ _tcp
+    | let tcp: TCP => tcp
+    | None => _no_tcp()
+    end
+
+  fun ref _no_tcp(): TCP =>
+    """
+    Ends the program.
+    """
+    _Unreachable()
+    // Never runs. Gives the method its return type.
+    _no_tcp()
 
   fun ref _asio_ops(): Asio =>
     """
-    The ASIO operations backend for this connection.
+    The ASIO operations backend for this connection. A `none()` placeholder
+    has no backend, and a call on one is a bug in this package.
     """
-    _asio
+    match \exhaustive\ _asio
+    | let asio: Asio => asio
+    | None => _no_asio()
+    end
+
+  fun ref _no_asio(): Asio =>
+    """
+    Ends the program.
+    """
+    _Unreachable()
+    // Never runs. Gives the method its return type.
+    _no_asio()
 
   new client(auth: TCPConnectAuth,
     host: String,
@@ -96,6 +120,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     bounds the TCP Happy Eyeballs phase. If the timeout fires before
     `_on_connected`, the connection fails with `ConnectionFailedTimeout`.
     """
+    _tcp = TCP(TCPBackendAuth._derive(auth))
+    _asio = Asio(AsioBackendAuth._derive(auth))
     _lifecycle_event_receiver = ler
     _enclosing = enclosing
     _host = host
@@ -122,6 +148,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     Create a server-side plaintext connection from an accepted socket `fd'`.
     """
     _fd = fd'
+    _tcp = TCP(TCPBackendAuth._derive(auth))
+    _asio = Asio(AsioBackendAuth._derive(auth))
     _lifecycle_event_receiver = ler
     _enclosing = enclosing
     _read_buffer_size = read_buffer_size()
@@ -150,6 +178,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     (TCP Happy Eyeballs + TLS handshake). If the timeout fires before
     `_on_connected`, the connection fails with `ConnectionFailedTimeout`.
     """
+    _tcp = TCP(TCPBackendAuth._derive(auth))
+    _asio = Asio(AsioBackendAuth._derive(auth))
     _lifecycle_event_receiver = ler
     _enclosing = enclosing
     _host = host
@@ -182,6 +212,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     fd.
     """
     _fd = fd'
+    _tcp = TCP(TCPBackendAuth._derive(auth))
+    _asio = Asio(AsioBackendAuth._derive(auth))
     _lifecycle_event_receiver = ler
     _enclosing = enclosing
     _read_buffer_size = read_buffer_size()
@@ -407,7 +439,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     match _user_timer_token
     | let t: TimerToken if t == token =>
-      _asio.unsubscribe(_user_timer_event)
+      _asio_ops().unsubscribe(_user_timer_event)
       _user_timer_event = AsioEvent.none()
       _user_timer_token = None
     end
@@ -483,7 +515,11 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     address returned is invalid.
     """
     let ip = recover NetAddress end
-    _tcp.sockname(_fd, ip)
+    // An application can call this on a `none()` placeholder.
+    match \exhaustive\ _tcp
+    | let tcp: TCP => tcp.sockname(_fd, ip)
+    | None => None
+    end
     ip
 
   fun ref remote_address(): NetAddress =>
@@ -492,7 +528,11 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     address returned is invalid.
     """
     let ip = recover NetAddress end
-    _tcp.peername(_fd, ip)
+    // An application can call this on a `none()` placeholder.
+    match \exhaustive\ _tcp
+    | let tcp: TCP => tcp.peername(_fd, ip)
+    | None => None
+    end
     ip
 
   fun ref mute() =>
@@ -669,7 +709,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     _cancel_idle_timer()
     _cancel_connect_timer()
     _cancel_user_timer()
-    _asio.unsubscribe(_event)
+    _asio_ops().unsubscribe(_event)
     _set_unreadable()
     _set_unwriteable()
     _bytes_in_read_buffer = 0
@@ -722,7 +762,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
         end
         if _has_pending_writes() then
           _set_unwriteable()
-          _asio.resubscribe_write(_event)
+          _asio_ops().resubscribe_write(_event)
           return
         end
       end
@@ -869,7 +909,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     _state.start_tls(this, ssl_ctx, host)
 
   fun ref _do_keepalive(secs: U32) =>
-    _tcp.keepalive(_fd, secs)
+    _tcp_ops().keepalive(_fd, secs)
 
   fun _do_getsockopt(level: I32,
     option_name: I32,
@@ -1018,12 +1058,12 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
     if _close_notify_pending then
       _set_unwriteable()
-      _asio.resubscribe_write(_event)
+      _asio_ops().resubscribe_write(_event)
       return
     end
 
     _shutdown = true
-    _tcp.shutdown(_fd)
+    _tcp_ops().shutdown(_fd)
 
   fun ref _enqueue(data: ByteSeq) =>
     """
@@ -1061,7 +1101,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     `_on_throttled` when it applies backpressure. Either can close the
     connection under the caller.
     """
-    let writev_batch_size: USize = _tcp.writev_max().usize()
+    let writev_batch_size: USize = _tcp_ops().writev_max().usize()
     var wrote_bytes: Bool = false
 
     while _writeable and (_pending.total() > 0) do
@@ -1072,7 +1112,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
         let bytes_to_send: USize = _pending.prefix_total(num_to_send)
 
         // sendv — three-state result with bytes-sent count
-        match \exhaustive\ _tcp.sendv(
+        match \exhaustive\ _tcp_ops().sendv(
           _event, _pending.buffers(), 0, num_to_send, _pending.first_offset())?
         | (SocketResultOk, let len: USize) =>
           if len > 0 then
@@ -1228,7 +1268,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
         n
       | SocketResultRetry =>
         _set_unreadable()
-        _asio.resubscribe_read(_event)
+        _asio_ops().resubscribe_read(_event)
         return None
       | SocketResultError => error
       end
@@ -1279,9 +1319,9 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
               hard_close()
             else
               close()
-              if not _asio.get_disposable(_event) then
+              if not _asio_ops().get_disposable(_event) then
                 _set_unreadable()
-                _asio.resubscribe_read(_event)
+                _asio_ops().resubscribe_read(_event)
               end
             end
             return
@@ -1379,7 +1419,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
         // throttled means we are also unwriteable
         // being unthrottled doesn't however mean we are writable
         _set_unwriteable()
-        _asio.resubscribe_write(_event)
+        _asio_ops().resubscribe_write(_event)
         // A hard close from the application fails every token still on the
         // queue, so report the sends this flush has completed before the
         // application runs. The `_on_sent` that reports them can itself
@@ -1469,7 +1509,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     if _user_timer_token isnt None then return SetTimerAlreadyActive end
 
     let nsec = duration() * 1_000_000
-    _user_timer_event = _asio.create_timer_event(nsec)
+    _user_timer_event = _asio_ops().create_timer_event(nsec)
     let token = TimerToken._create(_next_timer_id = _next_timer_id + 1)
     _user_timer_token = token
     token
@@ -1485,7 +1525,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     if _idle_timeout_nsec == 0 then return end
     if not _timer_event.is_null() then return end
-    _timer_event = _asio.create_timer_event(_idle_timeout_nsec)
+    _timer_event = _asio_ops().create_timer_event(_idle_timeout_nsec)
 
   fun ref _reset_idle_timer() =>
     """
@@ -1494,7 +1534,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     data received. Only resets an existing timer — does not create one.
     """
     if not _timer_event.is_null() then
-      _asio.set_timer(_timer_event, _idle_timeout_nsec)
+      _asio_ops().set_timer(_timer_event, _idle_timeout_nsec)
     end
 
   fun ref _cancel_idle_timer() =>
@@ -1505,7 +1545,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     branch disposable check.
     """
     if not _timer_event.is_null() then
-      _asio.unsubscribe(_timer_event)
+      _asio_ops().unsubscribe(_timer_event)
       _timer_event = AsioEvent.none()
       _idle_timeout_nsec = 0
     end
@@ -1549,7 +1589,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     No-op when `_connect_timeout_nsec == 0` (no timeout configured).
     """
     if _connect_timeout_nsec == 0 then return end
-    _connect_timer_event = _asio.create_timer_event(_connect_timeout_nsec)
+    _connect_timer_event = _asio_ops().create_timer_event(_connect_timeout_nsec)
 
   fun ref _cancel_connect_timer() =>
     """
@@ -1559,7 +1599,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     `_event_notify`'s else branch disposable check.
     """
     if not _connect_timer_event.is_null() then
-      _asio.unsubscribe(_connect_timer_event)
+      _asio_ops().unsubscribe(_connect_timer_event)
       _connect_timer_event = AsioEvent.none()
       _connect_timeout_nsec = 0
     end
@@ -1594,7 +1634,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     let token = _user_timer_token
     _user_timer_token = None
-    _asio.unsubscribe(_user_timer_event)
+    _asio_ops().unsubscribe(_user_timer_event)
     _user_timer_event = AsioEvent.none()
     match \exhaustive\ (token, _lifecycle_event_receiver)
     | (let t: TimerToken, let s: EitherLifecycleEventReceiver[TCP, Asio] ref) =>
@@ -1613,7 +1653,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     `_event_notify`'s else branch disposable check.
     """
     if not _user_timer_event.is_null() then
-      _asio.unsubscribe(_user_timer_event)
+      _asio_ops().unsubscribe(_user_timer_event)
       _user_timer_event = AsioEvent.none()
       _user_timer_token = None
     end
@@ -1744,8 +1784,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       // a retry_loop pipe write, doubling wakeup traffic per backpressure
       // cycle; skip it there.
       ifdef not bsd then
-        if _writeable and not _asio.get_disposable(_event) then
-          _asio.resubscribe_read(_event)
+        if _writeable and not _asio_ops().get_disposable(_event) then
+          _asio_ops().resubscribe_read(_event)
         end
       end
     end
@@ -1758,8 +1798,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     // Same as above: kqueue's independent filters make this unnecessary
     // on BSDs, and the redundant resubscribe adds retry_loop overhead.
     ifdef not bsd then
-      if _throttled and not _asio.get_disposable(_event) then
-        _asio.resubscribe_write(_event)
+      if _throttled and not _asio_ops().get_disposable(_event) then
+        _asio_ops().resubscribe_write(_event)
       end
     end
 
@@ -1813,7 +1853,11 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     Close the connection's fd directly, bypassing `_close_event_fd`. For use
     when no ASIO event was ever created for this fd.
     """
-    _tcp.close(_fd)
+    // An application can hard close a `none()` placeholder.
+    match \exhaustive\ _tcp
+    | let tcp: TCP => tcp.close(_fd)
+    | None => None
+    end
     _fd = -1
 
   fun ref _close_event_fd(fd: U32) =>
@@ -1831,7 +1875,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     `close` on both platforms.
     """
     ifdef not windows then
-      _tcp.close(fd)
+      _tcp_ops().close(fd)
     end
 
   fun ref _connecting_event_failed(event: AsioEventID, fd: U32) =>
@@ -1841,7 +1885,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     callback.
     """
     _remove_inflight_event(event)
-    _asio.unsubscribe(event)
+    _asio_ops().unsubscribe(event)
     _close_event_fd(fd)
     _connecting_callback()
 
@@ -1851,8 +1895,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     chosen. Unsubscribes the event and closes the fd.
     """
     _remove_inflight_event(event)
-    _asio.unsubscribe(event)
-    _close_event_fd(_asio.event_fd(event))
+    _asio_ops().unsubscribe(event)
+    _close_event_fd(_asio_ops().event_fd(event))
 
   fun ref _cancel_inflight_events() =>
     """
@@ -1862,8 +1906,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     """
     for ev in _inflight_events.values() do
       if not ev.is_null() then
-        _asio.unsubscribe(ev)
-        _close_event_fd(_asio.event_fd(ev))
+        _asio_ops().unsubscribe(ev)
+        _close_event_fd(_asio_ops().event_fd(ev))
       end
     end
     _inflight_events.clear()
@@ -1904,24 +1948,50 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     elseif event is _event then
       _state.own_event(this, flags)
       if AsioEvent.disposable(flags) then
-        _asio.destroy(event)
+        _asio_ops().destroy(event)
         _event = AsioEvent.none()
       end
     else
-      if AsioEvent.disposable(flags) then
-        _asio.destroy(event)
-      elseif _asio.get_disposable(event) then
-        // The message and the event struct disagree: this carries live flags
-        // for an event that has already been unsubscribed. Whatever the
-        // message is for was done when the event was unsubscribed, so there is
-        // nothing left to act on, and acting anyway means a second cleanup of
-        // an fd the OS may have reassigned and a second removal from the
-        // inflight array. Drop it rather than destroy it -- the unsubscribe
-        // sends a disposable notification of its own, and that one frees the
-        // struct.
-        None
-      else
-        _state.foreign_event(this, event, flags)
+      match \exhaustive\ _asio
+      | let asio: Asio =>
+        if AsioEvent.disposable(flags) then
+          asio.destroy(event)
+        elseif asio.get_disposable(event) then
+          // The message and the event struct disagree: this carries live
+          // flags for an event that has already been unsubscribed. Whatever
+          // the message is for was done when the event was unsubscribed, so
+          // there is nothing left to act on, and acting anyway means a second
+          // cleanup of an fd the OS may have reassigned and a second removal
+          // from the inflight array. Drop it rather than destroy it -- the
+          // unsubscribe sends a disposable notification of its own, and that
+          // one frees the struct.
+          None
+        else
+          _state.foreign_event(this, event, flags)
+        end
+      | None =>
+        // A `none()` placeholder owns no events, so each event it gets
+        // belongs to a connection that the actor replaced with the
+        // placeholder. A subscribed event keeps the program alive, so
+        // unsubscribe it. A readiness notification shows that the event is
+        // for a socket, so close the socket. An error notification does not
+        // show that: a timer's event can send one, and a timer's descriptor
+        // is the runtime's to close on epoll and is reported as 0 on kqueue.
+        // A socket whose registration failed therefore stays open. On Windows
+        // the runtime closes the socket when it handles the unsubscribe.
+        if AsioEvent.disposable(flags) then
+          _PonyAsio.destroy(event)
+        elseif not _PonyAsio.get_disposable(event) then
+          let fd = _PonyAsio.event_fd(event)
+          _PonyAsio.unsubscribe(event)
+          ifdef not windows then
+            if (fd != U32.max_value()) and
+              (AsioEvent.readable(flags) or AsioEvent.writeable(flags))
+            then
+              @pony_os_socket_close(fd)
+            end
+          end
+        end
       end
     end
 
@@ -1939,8 +2009,8 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       _Unreachable()
     end
 
-  fun _is_socket_connected(fd: U32): Bool =>
-    _tcp.is_socket_connected(fd)
+  fun ref _is_socket_connected(fd: U32): Bool =>
+    _tcp_ops().is_socket_connected(fd)
 
   fun ref _register_spawner(listener: TCPListenerActor[TCP, Asio]) =>
     if _spawned_by is None then
@@ -1989,7 +2059,7 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     _state = _ClientConnecting[TCP, Asio]
 
     _inflight_events =
-      _tcp.connect(
+      _tcp_ops().connect(
         _host, _port, _from, AsioEvent.read_write_oneshot()
         where ip_version = _ip_version)
     _had_inflight = _inflight_events.size() > 0
@@ -2006,14 +2076,14 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
       // after this early return), so close it directly on every platform. Do
       // NOT route this through `_close_event_fd` — that defers to the readiness
       // backend on Windows, which would never close this never-subscribed fd.
-      _tcp.close(_fd)
+      _tcp_ops().close(_fd)
       _fd = -1
       _state = _Closed[TCP, Asio]
       s._on_start_failure(StartFailedSSL)
       return
     end
 
-    _event = _asio.create_event(_fd)
+    _event = _asio_ops().create_event(_fd)
     _set_readable()
     _set_writeable()
 
@@ -2036,17 +2106,17 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
 
   fun ref _set_readable() =>
     _readable = true
-    _asio.set_readable(_event)
+    _asio_ops().set_readable(_event)
 
   fun ref _set_unreadable() =>
     _readable = false
-    _asio.set_unreadable(_event)
+    _asio_ops().set_unreadable(_event)
 
   fun ref _set_writeable() =>
     _writeable = true
-    _asio.set_writeable(_event)
+    _asio_ops().set_writeable(_event)
     _release_backpressure()
 
   fun ref _set_unwriteable() =>
     _writeable = false
-    _asio.set_unwriteable(_event)
+    _asio_ops().set_unwriteable(_event)

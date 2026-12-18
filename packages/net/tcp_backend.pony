@@ -4,8 +4,16 @@ trait ref TCPBackend
   `RuntimeBackend` is the production implementation; test code can
   substitute a fake to drive the connection state machine without
   real sockets.
+
+  A `TCPListener` or `TCPConnection` makes its own backend: an instance of
+  its `TCP` type argument.
   """
-  new create()
+  new create(auth: TCPBackendAuth)
+    """
+    Make a backend. A `TCPListener` or `TCPConnection` passes a
+    `TCPBackendAuth` that it makes from the authority it was given. An
+    implementation that does not use the runtime's sockets can ignore `auth`.
+    """
 
   fun ref listen(
     host: String,

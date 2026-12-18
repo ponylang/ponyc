@@ -21,7 +21,7 @@ class \nodoc\ _FBSendOkRecvRetry is TCPBackend
   """
   sendv: accepts all bytes.  receive: always retries.
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -85,7 +85,7 @@ class \nodoc\ _FBSendErrorRecvRetry is TCPBackend
   """
   sendv: always returns error.  receive: always retries.
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -144,7 +144,7 @@ class \nodoc\ _FBSendStepRecvRetryFailed is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -218,7 +218,7 @@ class \nodoc\ _FBSendOkRecvHello is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -294,7 +294,7 @@ class \nodoc\ _FBSendOkRecv10 is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -370,7 +370,7 @@ class \nodoc\ _FBSendOkRecvSplit is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -451,7 +451,7 @@ class \nodoc\ _FBSendOkRecvHelloMute is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -529,7 +529,7 @@ class \nodoc\ _FBSendOkRecvFillBuffer is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -605,7 +605,7 @@ class \nodoc\ _FBSendOkRecv10Yield is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -678,7 +678,7 @@ class \nodoc\ _FBSendOkRecvError is TCPBackend
   """
   sendv: accepts all bytes.  receive: always returns error.
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -747,7 +747,7 @@ class \nodoc\ _FBConnect0 is TCPBackend
   """
   connect: returns an empty array (all attempts failed — DNS failure path).
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -803,7 +803,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
   """
   connect: returns one event (one inflight attempt).
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -828,7 +828,7 @@ class \nodoc\ _FBConnect1 is TCPBackend
     let events = Array[AsioEventID](1)
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
     if fd >= 0 then
-      events.push(PonyAsio.create_event(fd.u32()))
+      events.push(_PonyAsio.create_event(fd.u32()))
     end
     events
 
@@ -864,7 +864,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
   """
   connect: returns two events (two inflight attempts).
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -891,7 +891,7 @@ class \nodoc\ _FBConnect2 is TCPBackend
     while i < 2 do
       let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
       if fd >= 0 then
-        events.push(PonyAsio.create_event(fd.u32()))
+        events.push(_PonyAsio.create_event(fd.u32()))
       end
       i = i + 1
     end
@@ -932,7 +932,7 @@ class \nodoc\ _FBListenFail is TCPBackend
   """
   listen: returns a null event (failure path).
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -991,7 +991,7 @@ class \nodoc\ _FBListenOk is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -1001,7 +1001,7 @@ class \nodoc\ _FBListenOk is TCPBackend
   =>
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
     if fd < 0 then return AsioEvent.none() end
-    PonyAsio.create_event(fd.u32())
+    _PonyAsio.create_event(fd.u32())
 
   fun ref accept(event: AsioEventID): I32 =>
     let step = _step
@@ -1057,7 +1057,7 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
   listen: creates a valid ASIO event from a raw socket.
   accept: always returns a fresh raw socket fd (never returns 0).
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -1067,7 +1067,7 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
   =>
     let fd = @socket(_AF.inet(), _SOCK.stream(), _SO.none())
     if fd < 0 then return AsioEvent.none() end
-    PonyAsio.create_event(fd.u32())
+    _PonyAsio.create_event(fd.u32())
 
   fun ref accept(event: AsioEventID): I32 =>
     @socket(_AF.inet(), _SOCK.stream(), _SO.none())
@@ -1117,7 +1117,7 @@ class \nodoc\ _FBListenOkMulti is TCPBackend
 // ---------------------------------------------------------------------------
 primitive \nodoc\ _FakeServerFd
   """
-  Allocate a raw TCP socket fd suitable for PonyAsio.create_event. The fd is
+  Allocate a raw TCP socket fd suitable for _PonyAsio.create_event. The fd is
   never bound or connected — it exists only so ASIO has a valid file
   descriptor. The fake backend handles all I/O.
   """

@@ -227,7 +227,7 @@ class \nodoc\ _FBConnectedUDPOk is ConnectedUDPBackend
   Fake backend: bind and connect succeed, send returns Ok, recvfrom returns
   retry.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -271,7 +271,7 @@ class \nodoc\ _FBConnectedUDPConnectFail is ConnectedUDPBackend
   """
   Fake backend: bind succeeds, connect fails.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -315,7 +315,7 @@ class \nodoc\ _FBConnectedUDPBindFail is ConnectedUDPBackend
   """
   Fake backend: bind fails.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -351,7 +351,7 @@ class \nodoc\ _FBConnectedUDPSendWouldBlock is ConnectedUDPBackend
   """
   Fake backend: bind and connect succeed, send returns Retry.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -395,7 +395,7 @@ class \nodoc\ _FBConnectedUDPSendError is ConnectedUDPBackend
   """
   Fake backend: bind and connect succeed, send returns Error.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -442,7 +442,7 @@ class \nodoc\ _FBConnectedUDPRecvHello is ConnectedUDPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -496,7 +496,7 @@ class \nodoc\ _FBConnectedUDPRecvError is ConnectedUDPBackend
   Fake backend: bind and connect succeed, recvfrom always returns Error,
   send returns Ok.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -541,7 +541,7 @@ class \nodoc\ _FBConnectedUDPRecvAlways is ConnectedUDPBackend
   Fake backend: bind and connect succeed, recvfrom always returns a 1-byte
   datagram.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,

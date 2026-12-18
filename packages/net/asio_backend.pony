@@ -4,8 +4,17 @@ trait ref AsioBackend
   runtime. `RuntimeAsio` is the production implementation; test code
   can substitute a fake to intercept event subscriptions, timers, and
   readiness state without real ASIO events.
+
+  A `TCPListener` or `TCPConnection` makes its own backend: an instance of
+  its `Asio` type argument.
   """
-  new create()
+  new create(auth: AsioBackendAuth)
+    """
+    Make a backend. A `TCPListener` or `TCPConnection` passes an
+    `AsioBackendAuth` that it makes from the authority it was given. An
+    implementation that does not use the runtime's ASIO events can ignore
+    `auth`.
+    """
 
   fun ref create_event(fd: U32): AsioEventID
     """

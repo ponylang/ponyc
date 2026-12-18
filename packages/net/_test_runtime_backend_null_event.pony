@@ -8,10 +8,12 @@ class \nodoc\ iso _TestRuntimeBackendNullEvent is UnitTest
   fun name(): String => "net/RuntimeBackendNullEvent"
 
   fun apply(h: TestHelper) =>
-    h.assert_eq[I32](-1, RuntimeBackend.accept(AsioEvent.none()), "accept")
+    let tcp = RuntimeBackend(TCPBackendAuth(h.env.root))
+    let udp_auth = UDPBackendAuth(h.env.root)
+    h.assert_eq[I32](-1, tcp.accept(AsioEvent.none()), "accept")
 
     (let received, let n, let back) =
-      RuntimeBackend.receive(
+      tcp.receive(
         AsioEvent.none(),
         recover Array[U8].init(0, 8) end,
         0)
@@ -21,7 +23,7 @@ class \nodoc\ iso _TestRuntimeBackendNullEvent is UnitTest
 
     try
       (let sent, let bytes) =
-        RuntimeBackend.sendv(AsioEvent.none(), ["hello"], 0, 1)?
+        tcp.sendv(AsioEvent.none(), ["hello"], 0, 1)?
       h.assert_is[SocketResult](SocketResultError, sent, "sendv")
       h.assert_eq[USize](0, bytes, "sendv count")
     else
@@ -29,14 +31,14 @@ class \nodoc\ iso _TestRuntimeBackendNullEvent is UnitTest
     end
 
     (let udp_result, _, let udp_buffer) =
-      UDPRuntimeBackend.recvfrom(
+      UDPRuntimeBackend(udp_auth).recvfrom(
         AsioEvent.none(),
         recover Array[U8].init(0, 8) end)
     h.assert_is[SocketResult](SocketResultError, udp_result, "UDP recvfrom")
     h.assert_eq[USize](0, (consume udp_buffer).size(), "UDP recvfrom buffer")
 
     (let connected_result, _, let connected_buffer) =
-      ConnectedUDPRuntimeBackend.recvfrom(
+      ConnectedUDPRuntimeBackend(udp_auth).recvfrom(
         AsioEvent.none(),
         recover Array[U8].init(0, 8) end)
     h.assert_is[SocketResult](

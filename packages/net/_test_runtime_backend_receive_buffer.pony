@@ -24,7 +24,8 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
   past the end of a buffer, then reads the datagram and closes the socket.
   """
   let _h: TestHelper
-  var _udp: UDPRuntimeBackend = UDPRuntimeBackend
+  let _udp: UDPRuntimeBackend
+  let _tcp: RuntimeBackend
   var _event: AsioEventID = AsioEvent.none()
   var _fd: U32 = -1
   var _checked: Bool = false
@@ -32,6 +33,8 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
 
   new create(h: TestHelper) =>
     _h = h
+    _udp = UDPRuntimeBackend(UDPBackendAuth(h.env.root))
+    _tcp = RuntimeBackend(TCPBackendAuth(h.env.root))
     let host = ifdef linux then "127.0.0.2" else "127.0.0.1" end
     _event = _udp.bind(host, "0", IP4)
     if _event.is_null() then
@@ -39,7 +42,7 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
       _h.complete(false)
       return
     end
-    _fd = PonyAsio.event_fd(_event)
+    _fd = _PonyAsio.event_fd(_event)
 
     let addr: NetAddress ref = NetAddress
     if not _udp.sockname(_fd, addr) then
@@ -56,7 +59,7 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
     end
 
     if AsioEvent.disposable(flags) then
-      PonyAsio.destroy(event)
+      _PonyAsio.destroy(event)
       if event is _event then
         _event = AsioEvent.none()
         _h.complete(_checked)
@@ -70,7 +73,7 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
       let start: Array[U8] iso = recover Array[U8](16) .> append([1; 2; 3]) end
       _h.assert_true(start.space() > 4)
       (let result, let n, let back) =
-        RuntimeBackend.receive(_event, consume start, offset)
+        _tcp.receive(_event, consume start, offset)
       _h.assert_is[SocketResult](
         SocketResultError,
         result,
@@ -81,7 +84,7 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
     end
 
     (let read_result, let read_count, _) =
-      RuntimeBackend.receive(_event, recover Array[U8].init(0, 8) end, 0)
+      _tcp.receive(_event, recover Array[U8].init(0, 8) end, 0)
     if read_result is SocketResultRetry then
       // Not readable yet. The next readable notification repeats the checks.
       // If a receive above took the datagram, none arrives and the test times
@@ -103,7 +106,7 @@ actor \nodoc\ _ReceiveOffsetPastEndSocket is AsioEventNotify
   fun ref _close() =>
     if _closed or _event.is_null() then return end
     _closed = true
-    PonyAsio.unsubscribe(_event)
+    _PonyAsio.unsubscribe(_event)
     ifdef not windows then
       _udp.close(_fd)
     end
@@ -149,8 +152,8 @@ actor \nodoc\ _RecvfromBufferReceiver is AsioEventNotify
   """
   let _h: TestHelper
   let _connected: Bool
-  var _udp: UDPRuntimeBackend = UDPRuntimeBackend
-  var _connected_udp: ConnectedUDPRuntimeBackend = ConnectedUDPRuntimeBackend
+  let _udp: UDPRuntimeBackend
+  let _connected_udp: ConnectedUDPRuntimeBackend
   var _event: AsioEventID = AsioEvent.none()
   var _fd: U32 = -1
   var _received: Bool = false
@@ -159,6 +162,9 @@ actor \nodoc\ _RecvfromBufferReceiver is AsioEventNotify
   new create(h: TestHelper, connected: Bool) =>
     _h = h
     _connected = connected
+    let auth = UDPBackendAuth(h.env.root)
+    _udp = UDPRuntimeBackend(auth)
+    _connected_udp = ConnectedUDPRuntimeBackend(auth)
     let host = ifdef linux then "127.0.0.2" else "127.0.0.1" end
     _event =
       if _connected then
@@ -171,7 +177,7 @@ actor \nodoc\ _RecvfromBufferReceiver is AsioEventNotify
       _h.complete(false)
       return
     end
-    _fd = PonyAsio.event_fd(_event)
+    _fd = _PonyAsio.event_fd(_event)
 
     let addr: NetAddress ref = NetAddress
     let named =
@@ -207,7 +213,7 @@ actor \nodoc\ _RecvfromBufferReceiver is AsioEventNotify
   be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>
     if event isnt _event then
       if AsioEvent.disposable(flags) then
-        PonyAsio.destroy(event)
+        _PonyAsio.destroy(event)
       end
       return
     end
@@ -217,7 +223,7 @@ actor \nodoc\ _RecvfromBufferReceiver is AsioEventNotify
     end
 
     if AsioEvent.disposable(flags) then
-      PonyAsio.destroy(event)
+      _PonyAsio.destroy(event)
       _event = AsioEvent.none()
       _h.complete(_received)
     end
@@ -249,7 +255,7 @@ actor \nodoc\ _RecvfromBufferReceiver is AsioEventNotify
   fun ref _close() =>
     if _closed or _event.is_null() then return end
     _closed = true
-    PonyAsio.unsubscribe(_event)
+    _PonyAsio.unsubscribe(_event)
     ifdef not windows then
       if _connected then
         _connected_udp.close(_fd)

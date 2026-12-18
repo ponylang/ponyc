@@ -2,7 +2,7 @@ use "pony_test"
 
 primitive \nodoc\ _FakeUDPFd
   """
-  Allocate a raw UDP socket fd suitable for PonyAsio.create_event. The fd is
+  Allocate a raw UDP socket fd suitable for _PonyAsio.create_event. The fd is
   never bound — it exists only so ASIO has a valid file descriptor. The fake
   backend handles all I/O.
   """
@@ -16,7 +16,7 @@ class \nodoc\ _FBUDPBindFail is UDPBackend
   """
   Fake backend: bind always fails (returns null event).
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -47,7 +47,7 @@ class \nodoc\ _FBUDPSendOk is UDPBackend
   """
   Fake backend: bind succeeds, sendto returns Ok, recvfrom returns retry.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -86,7 +86,7 @@ class \nodoc\ _FBUDPSendWouldBlock is UDPBackend
   """
   Fake backend: bind succeeds, sendto returns Retry (EWOULDBLOCK).
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -125,7 +125,7 @@ class \nodoc\ _FBUDPSendError is UDPBackend
   """
   Fake backend: bind succeeds, sendto returns Error.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -167,7 +167,7 @@ class \nodoc\ _FBUDPRecvHello is UDPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -568,7 +568,7 @@ class \nodoc\ _FBUDPRecvError is UDPBackend
   Ok. Used to verify that a per-datagram recvfrom error does not close the
   socket.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,
@@ -608,7 +608,7 @@ class \nodoc\ _FBUDPRecvAlways is UDPBackend
   Fake backend: bind succeeds, recvfrom always returns a 1-byte datagram.
   Used for testing YieldReading and read-loop budget enforcement.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) => None
 
   fun ref bind(
     host: String,

@@ -13,7 +13,7 @@ use @pony_asio_event_set_writeable[None](event: AsioEventID, writeable: Bool)
 use @pony_asio_event_setnsec[None](event: AsioEventID, nsec: U64)
 use @pony_asio_event_unsubscribe[None](event: AsioEventID)
 
-primitive PonyAsio
+primitive _PonyAsio
   """
   Wrappers for the runtime's `pony_asio_event_*` functions. Used internally to
   subscribe socket and timer events with the ASIO backend.

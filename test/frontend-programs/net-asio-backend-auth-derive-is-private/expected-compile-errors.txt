@@ -1,0 +1,1 @@
+main.pony:6:20: can't lookup private methods from outside the module

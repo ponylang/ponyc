@@ -16,7 +16,8 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
   `UDPSocket.none()` as the field initializer before that. See the package
   documentation for the full lifecycle.
   """
-  var _udp: UDP = UDP
+  // None only in a `none()` placeholder. `create` sets it.
+  var _udp: (UDP | None) = None
   var _state: _UDPSocketState[UDP] ref = _UDPNone[UDP]
   var _event: AsioEventID = AsioEvent.none()
   var _fd: U32 = -1
@@ -41,6 +42,7 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
     Bind a UDP socket to `host`:`port`. Port `"0"` lets the OS assign an
     ephemeral port.
     """
+    _udp = UDP(UDPBackendAuth(auth))
     _host = host
     _port = port
     _ip_version = ip_version
@@ -83,8 +85,30 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
     is invalid.
     """
     let ip = recover NetAddress end
-    _udp.sockname(_fd, ip)
+    // An application can call this on a `none()` placeholder.
+    match \exhaustive\ _udp
+    | let udp: UDP => udp.sockname(_fd, ip)
+    | None => None
+    end
     ip
+
+  fun ref _udp_ops(): UDP =>
+    """
+    The UDP operations backend for this socket. A `none()` placeholder has no
+    backend, and a call on one is a bug in this package.
+    """
+    match \exhaustive\ _udp
+    | let udp: UDP => udp
+    | None => _no_udp()
+    end
+
+  fun ref _no_udp(): UDP =>
+    """
+    Ends the program.
+    """
+    _Unreachable()
+    // Never runs. Gives the method its return type.
+    _no_udp()
 
   fun ref read_again() =>
     """
@@ -350,7 +374,7 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
         end
 
         (let result, let from, let buffer) =
-          _udp.recvfrom(
+          _udp_ops().recvfrom(
             _event,
             recover Array[U8] .> undefined(_read_buffer_size) end)
 
@@ -377,16 +401,16 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
     end
 
   fun ref _do_send_to(data: ByteSeq, to: NetAddress box): SendToResult =>
-    match \exhaustive\ _udp.sendto(_fd, data, to)
+    match \exhaustive\ _udp_ops().sendto(_fd, data, to)
     | SocketResultOk => SendToOk
     | SocketResultRetry => SendToWouldBlock
     | SocketResultError => SendToError
     end
 
   fun ref _do_close() =>
-    PonyAsio.unsubscribe(_event)
+    _PonyAsio.unsubscribe(_event)
     ifdef not windows then
-      _udp.close(_fd)
+      _udp_ops().close(_fd)
       _fd = -1
     end
     _state = _UDPClosed[UDP]
@@ -411,7 +435,7 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
   fun ref _event_notify(event: AsioEventID, flags: U32) =>
     if event isnt _event then
       if AsioEvent.disposable(flags) then
-        PonyAsio.destroy(event)
+        _PonyAsio.destroy(event)
       end
       return
     end
@@ -419,7 +443,7 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
     _state.event_notify(this, flags)
 
     if AsioEvent.disposable(flags) then
-      PonyAsio.destroy(event)
+      _PonyAsio.destroy(event)
       _event = AsioEvent.none()
     end
 
@@ -430,10 +454,10 @@ class UDPSocket[UDP: UDPBackend ref = UDPRuntimeBackend]
 
     match \exhaustive\ _ler
     | let ler: UDPLifecycleEventReceiver[UDP] ref =>
-      _event = _udp.bind(_host, _port where ip_version = _ip_version)
+      _event = _udp_ops().bind(_host, _port where ip_version = _ip_version)
 
       if not _event.is_null() then
-        _fd = PonyAsio.event_fd(_event)
+        _fd = _PonyAsio.event_fd(_event)
         _state = _UDPOpen[UDP]
         ler._on_bound()
       else

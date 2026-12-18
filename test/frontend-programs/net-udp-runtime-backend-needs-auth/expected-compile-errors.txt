@@ -1,0 +1,1 @@
+main.pony:5:22: not enough arguments
