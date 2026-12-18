@@ -72,6 +72,7 @@ add_executable(libponyc.tests
     timing.cc
     token.cc
     traits.cc
+    tracemode.cc
     type_check_bind.cc
     type_check_subtype.cc
     typearg_inference.cc

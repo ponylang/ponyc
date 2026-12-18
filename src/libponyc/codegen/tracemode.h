@@ -1,0 +1,75 @@
+#ifndef CODEGEN_TRACEMODE_H
+#define CODEGEN_TRACEMODE_H
+
+#include <platform.h>
+#include "../ast/ast.h"
+
+PONY_EXTERN_C_BEGIN
+
+/** The capability that one member of a holder type contributes to the trace
+ * mode of an object the member can hold. A holder type is the static type
+ * that code holds a value through, such as a parameter, field, `Array` element
+ * or stack root type.
+ *
+ * `member` must be a member of a normalized holder type: a nominal type, an
+ * intersection whose parts are nominal types or such intersections, or a
+ * type alias reference that unfolds to one of these. A union inside an
+ * intersection, such as `((A | B) & C)`, has no single capability, because
+ * which arm holds the object depends on the object, so normalization has to
+ * distribute the intersection over the union first.
+ *
+ * A `!` capability resolves to its alias capability (`iso!` gives `tag`,
+ * `trn!` gives `box`), and `^` is dropped. An intersection gives one
+ * capability from its parts: ignoring `tag` parts, `tag` if no part is left,
+ * `val` if every part left is `val`, `iso` if every part left is `iso` or
+ * `trn`, and `ref` otherwise.
+ *
+ * Returns TK_NONE, after a failed assertion in debug builds, for any other
+ * kind of member or for a type alias reference that doesn't unfold.
+ */
+token_id trace_member_cap(ast_t* member);
+
+/** The capabilities of the members of a holder type that can hold an
+ * object. Start from `{false, false, false, false}`.
+ */
+typedef struct trace_caps_t
+{
+  bool tag;     // tag
+  bool local;   // ref or box
+  bool val;     // val
+  bool unique;  // iso or trn
+} trace_caps_t;
+
+/** Adds the capability of one member that can hold the object. `cap` must be
+ * a capability that `trace_member_cap` returns, never TK_NONE. Any other
+ * value fails an assertion in debug builds and counts as `tag` in release
+ * builds, so the mode errs toward opaque.
+ */
+void trace_caps_add(trace_caps_t* caps, token_id cap);
+
+/** The trace mode for an object held through members with these
+ * capabilities:
+ * 1. PONY_TRACE_OPAQUE if any member is `tag`.
+ * 2. Otherwise PONY_TRACE_MUTABLE if any member is `ref` or `box`.
+ * 3. Otherwise PONY_TRACE_IMMUTABLE if any member is `val`.
+ * 4. Otherwise PONY_TRACE_MUTABLE: every member is `iso` or `trn`.
+ *
+ * The result doesn't depend on the order of the `trace_caps_add` calls. At
+ * least one capability must have been added.
+ */
+int trace_caps_mode(const trace_caps_t* caps);
+
+/** Adjusts the trace modes of the leaves of one tuple that a live `iso` or
+ * `trn` empty-interface member holds, such as `Any iso`. The leaves are the
+ * tuple's elements, including those of nested tuples, in any order.
+ *
+ * Code that takes such a tuple out can write through any mutable leaf, and
+ * the leaves can be the same object or reach each other. So if any leaf is
+ * PONY_TRACE_MUTABLE, every PONY_TRACE_IMMUTABLE leaf becomes
+ * PONY_TRACE_MUTABLE. PONY_TRACE_OPAQUE leaves don't change.
+ */
+void trace_unique_tuple_modes(int* modes, size_t count);
+
+PONY_EXTERN_C_END
+
+#endif
