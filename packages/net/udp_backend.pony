@@ -3,8 +3,16 @@ trait ref UDPBackend
   The UDP operations a socket needs from the runtime. `UDPRuntimeBackend` is
   the production implementation; test code can substitute a fake to drive the
   socket state machine without real sockets.
+
+  A `UDPSocket` makes its own backend: an instance of its `UDP` type
+  argument.
   """
-  new create()
+  new create(auth: UDPBackendAuth)
+    """
+    Make a backend. A `UDPSocket` passes a `UDPBackendAuth` that it makes from
+    the `UDPAuth` it was given. An implementation that does not use the
+    runtime's sockets can ignore `auth`.
+    """
 
   fun ref bind(
     host: String,

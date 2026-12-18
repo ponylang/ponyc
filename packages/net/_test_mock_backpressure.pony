@@ -9,7 +9,7 @@ class \nodoc\ _FABackpressureRetry is AsioBackend
   var _timer_disposed: Bool = false
   var _write_injected: Bool = false
 
-  new create() => None
+  new create(auth: AsioBackendAuth) => None
 
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target
@@ -73,7 +73,7 @@ class \nodoc\ _FABackpressureRetry is AsioBackend
 class \nodoc\ _FBBackpressureRetry is TCPBackend
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -143,7 +143,7 @@ class \nodoc\ _FBBackpressureRetry is TCPBackend
 class \nodoc\ _FBPartialWrite is TCPBackend
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -218,7 +218,7 @@ class \nodoc\ _FANoWriteable is AsioBackend
   var _main_disposed: Bool = false
   var _timer_disposed: Bool = false
 
-  new create() => None
+  new create(auth: AsioBackendAuth) => None
 
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target
@@ -437,7 +437,7 @@ class \nodoc\ _FAGracefulClose is AsioBackend
   var _timer_disposed: Bool = false
   var _write_injected: Bool = false
 
-  new create() => None
+  new create(auth: AsioBackendAuth) => None
 
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target
@@ -512,7 +512,7 @@ class \nodoc\ _FBGracefulClose is TCPBackend
   var _target: (_AsioEventInjectable tag | None) = None
   var _event: AsioEventID = AsioEvent.none()
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref set_close_target(
     target: _AsioEventInjectable tag,

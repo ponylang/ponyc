@@ -15,7 +15,12 @@ trait \nodoc\ _FBRecvBreaksContract is TCPBackend
 
   fun ref accept(event: AsioEventID): I32 => 0
 
-  fun ref close(fd: U32) => RuntimeBackend.close(fd)
+  fun ref _runtime(): RuntimeBackend
+    """
+    The runtime backend that closes the fake server's real socket.
+    """
+
+  fun ref close(fd: U32) => _runtime().close(fd)
 
   fun ref connect(
     host: String,
@@ -52,7 +57,11 @@ class \nodoc\ _FBRecvMoreThanFree is _FBRecvBreaksContract
   """
   receive: reports one byte more than the buffer had room for.
   """
-  new create() => None
+  let _real: RuntimeBackend
+
+  new create(auth: TCPBackendAuth) => _real = RuntimeBackend(auth)
+
+  fun ref _runtime(): RuntimeBackend => _real
 
   fun ref receive(event: AsioEventID,
     buffer: Array[U8] iso,
@@ -65,7 +74,11 @@ class \nodoc\ _FBRecvGrowsBuffer is _FBRecvBreaksContract
   """
   receive: appends one byte to the buffer and reports it.
   """
-  new create() => None
+  let _real: RuntimeBackend
+
+  new create(auth: TCPBackendAuth) => _real = RuntimeBackend(auth)
+
+  fun ref _runtime(): RuntimeBackend => _real
 
   fun ref receive(event: AsioEventID,
     buffer: Array[U8] iso,
@@ -79,7 +92,11 @@ class \nodoc\ _FBRecvShrinksBuffer is _FBRecvBreaksContract
   """
   receive: truncates the buffer at `offset` and reports one byte.
   """
-  new create() => None
+  let _real: RuntimeBackend
+
+  new create(auth: TCPBackendAuth) => _real = RuntimeBackend(auth)
+
+  fun ref _runtime(): RuntimeBackend => _real
 
   fun ref receive(event: AsioEventID,
     buffer: Array[U8] iso,
@@ -93,7 +110,11 @@ class \nodoc\ _FBRecvOkZero is _FBRecvBreaksContract
   """
   receive: reports `SocketResultOk` with zero bytes.
   """
-  new create() => None
+  let _real: RuntimeBackend
+
+  new create(auth: TCPBackendAuth) => _real = RuntimeBackend(auth)
+
+  fun ref _runtime(): RuntimeBackend => _real
 
   fun ref receive(event: AsioEventID,
     buffer: Array[U8] iso,

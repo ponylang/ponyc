@@ -4,8 +4,16 @@ trait ref ConnectedUDPBackend
   `UDPBackend` for bind and receive; adds connect and send for connected-mode
   I/O. `ConnectedUDPRuntimeBackend` is the production implementation. Test
   code can substitute a fake that implements only this trait.
+
+  A `ConnectedUDPSocket` makes its own backend: an instance of its `UDP` type
+  argument.
   """
-  new create()
+  new create(auth: UDPBackendAuth)
+    """
+    Make a backend. A `ConnectedUDPSocket` passes a `UDPBackendAuth` that it
+    makes from the `UDPAuth` it was given. An implementation that does not use
+    the runtime's sockets can ignore `auth`.
+    """
 
   fun ref bind(
     host: String,

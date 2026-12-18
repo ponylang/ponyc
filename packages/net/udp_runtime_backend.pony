@@ -16,8 +16,15 @@ use @pony_os_sendto[U8](fd: U32,
 class UDPRuntimeBackend is UDPBackend
   """
   Wrappers for the runtime's `pony_os_*` UDP functions.
+
+  The functions that take a descriptor work on any descriptor number. They do
+  not check that the caller opened it.
   """
-  new create() => None
+  new create(auth: UDPBackendAuth) =>
+    """
+    Make a backend for the runtime's UDP sockets.
+    """
+    None
 
   fun ref bind(
     host: String,

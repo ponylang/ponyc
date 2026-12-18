@@ -5,12 +5,12 @@ class \nodoc\ _RecordingAsio is AsioBackend
   TCPConnection routes timer creation and resets through the ASIO
   backend.
   """
-  let _inner: RuntimeAsio = RuntimeAsio
+  let _inner: RuntimeAsio
   var set_timer_count: USize = 0
   var create_timer_count: USize = 0
   var unsubscribe_count: USize = 0
 
-  new create() => None
+  new create(auth: AsioBackendAuth) => _inner = RuntimeAsio(auth)
 
   fun ref create_event(fd: U32): AsioEventID =>
     _inner.create_event(fd)

@@ -8,8 +8,9 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
   it. Create it with `TCPListener(auth, host, port, this)`, using
   `TCPListener.none()` as the field initializer before that.
   """
-  var _tcp: TCP = TCP
-  var _asio: Asio = Asio
+  // None only in a `none()` placeholder. `create` sets both.
+  var _tcp: (TCP | None) = None
+  var _asio: (Asio | None) = None
   let _host: String
   let _port: String
   let _limit: (MaxSpawn | None)
@@ -28,6 +29,8 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     ip_version: IPVersion = DualStack,
     limit: (MaxSpawn | None) = DefaultMaxSpawn())
   =>
+    _tcp = TCP(TCPBackendAuth._derive(auth))
+    _asio = Asio(AsioBackendAuth._derive(auth))
     _host = host
     _port = port
     _ip_version = ip_version
@@ -54,7 +57,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
         _listening = false
 
         if not _event.is_null() then
-          _asio.unsubscribe(_event)
+          _asio_ops().unsubscribe(_event)
           // POSIX closes the listener fd here. On Windows the readiness backend
           // owns the close: it happens when the deferred
           // ProcessSocketNotifications REMOVE from the unsubscribe above is
@@ -62,7 +65,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
           // accepted/rejected fds in _accept are raw (never subscribed), so
           // those closes stay cross-platform.
           ifdef not windows then
-            _tcp.close(_fd)
+            _tcp_ops().close(_fd)
           end
           _fd = -1
           e._on_closed()
@@ -78,8 +81,48 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     address returned is invalid.
     """
     let ip = recover NetAddress end
-    _tcp.sockname(_fd, ip)
+    // An application can call this on a `none()` placeholder.
+    match \exhaustive\ _tcp
+    | let tcp: TCP => tcp.sockname(_fd, ip)
+    | None => None
+    end
     ip
+
+  fun ref _tcp_ops(): TCP =>
+    """
+    The TCP operations backend for this listener. A `none()` placeholder has no
+    backend, and a call on one is a bug in this package.
+    """
+    match \exhaustive\ _tcp
+    | let tcp: TCP => tcp
+    | None => _no_tcp()
+    end
+
+  fun ref _no_tcp(): TCP =>
+    """
+    Ends the program.
+    """
+    _Unreachable()
+    // Never runs. Gives the method its return type.
+    _no_tcp()
+
+  fun ref _asio_ops(): Asio =>
+    """
+    The ASIO operations backend for this listener. A `none()` placeholder has
+    no backend, and a call on one is a bug in this package.
+    """
+    match \exhaustive\ _asio
+    | let asio: Asio => asio
+    | None => _no_asio()
+    end
+
+  fun ref _no_asio(): Asio =>
+    """
+    Ends the program.
+    """
+    _Unreachable()
+    // Never runs. Gives the method its return type.
+    _no_asio()
 
   fun _os_descriptor(): U32 =>
     """
@@ -102,7 +145,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     end
 
     if AsioEvent.disposable(flags) then
-      _asio.destroy(_event)
+      _asio_ops().destroy(_event)
       _event = AsioEvent.none()
       _listening = false
     end
@@ -112,7 +155,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     | let e: TCPListenerActor[TCP, Asio] ref =>
       if _listening then
         while not _at_connection_limit() do
-          var fd = _tcp.accept(_event)
+          var fd = _tcp_ops().accept(_event)
 
           // 0: would block, -1: error
           if fd <= 0 then
@@ -126,7 +169,7 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
           else
             // Rejected before an event was created — raw fd, close on both
             // platforms.
-            _tcp.close(fd.u32())
+            _tcp_ops().close(fd.u32())
           end
         end
 
@@ -156,9 +199,9 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
   fun ref _finish_initialization() =>
     match \exhaustive\ _enclosing
     | let e: TCPListenerActor[TCP, Asio] ref =>
-      _event = _tcp.listen(_host, _port where ip_version = _ip_version)
+      _event = _tcp_ops().listen(_host, _port where ip_version = _ip_version)
       if not _event.is_null() then
-        _fd = _asio.event_fd(_event)
+        _fd = _asio_ops().event_fd(_event)
         _listening = true
         e._on_listening()
       else

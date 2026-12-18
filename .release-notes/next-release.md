@@ -63,14 +63,11 @@ An inferred type argument can also change which branch an `iftype` takes, so a p
 
 An asio event now belongs to the actor that creates it. The functions that create an event no longer take the owning actor as an argument. This is a breaking change for code that calls them.
 
-In the `net` package, `PonyAsio.create_event` and `PonyAsio.create_timer_event` lose their first argument. So do the methods a backend implements: `AsioBackend.create_event` and `create_timer_event`, `TCPBackend.listen` and `connect`, `UDPBackend.bind`, and `ConnectedUDPBackend.bind`.
+In the `net` package, the methods a backend implements lose their first argument: `AsioBackend.create_event` and `create_timer_event`, `TCPBackend.listen` and `connect`, `UDPBackend.bind`, and `ConnectedUDPBackend.bind`.
 
 Before:
 
 ```pony
-let event = PonyAsio.create_event(this, fd)
-let timer = PonyAsio.create_timer_event(this, nsec)
-
 class MyBackend is TCPBackend
   fun ref listen(the_actor: AsioEventNotify, host: String, port: String,
     ip_version: IPVersion): AsioEventID
@@ -81,9 +78,6 @@ class MyBackend is TCPBackend
 After:
 
 ```pony
-let event = PonyAsio.create_event(fd)
-let timer = PonyAsio.create_timer_event(nsec)
-
 class MyBackend is TCPBackend
   fun ref listen(host: String, port: String, ip_version: IPVersion)
     : AsioEventID
@@ -190,15 +184,15 @@ be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>
   // ...
 ```
 
-After:
+After, where `_asio` is the actor's `RuntimeAsio`:
 
 ```pony
 be dispose() =>
-  PonyAsio.unsubscribe(_event)
+  _asio.unsubscribe(_event)
 
 be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>
   if AsioEvent.disposable(flags) then
-    PonyAsio.destroy(event)
+    _asio.destroy(event)
     if event is _event then _event = AsioEvent.none() end
     return
   end
@@ -213,9 +207,9 @@ A `TCPConnection` created with a `from` address that didn't resolve left one soc
 
 ## Fix a debug runtime abort when an asio event is unsubscribed twice
 
-On Linux, macOS and the BSDs, a program built with a debug runtime aborted on an assertion when it unsubscribed an event twice, or changed a timer after unsubscribing it. `PonyAsio.unsubscribe` and `PonyAsio.set_timer` could reach that assertion. After an actor unsubscribes an event, its later requests for that event now do nothing.
+On Linux, macOS and the BSDs, a program built with a debug runtime aborted on an assertion when it unsubscribed an event twice, or changed a timer after unsubscribing it. `RuntimeAsio.unsubscribe` and `RuntimeAsio.set_timer` could reach that assertion. After an actor unsubscribes an event, its later requests for that event now do nothing.
 
-Two more kinds of call aborted a debug runtime and now do nothing. One is `PonyAsio.resubscribe_read` or `PonyAsio.resubscribe_write` on an event that is not one-shot, such as a timer, on Linux and Windows. The other is a call with `AsioEvent.none()`: `set_timer`, `resubscribe_read`, `resubscribe_write` and `destroy` on every platform, and `unsubscribe` on Linux, macOS and the BSDs.
+Two more kinds of call aborted a debug runtime and now do nothing. One is `RuntimeAsio.resubscribe_read` or `RuntimeAsio.resubscribe_write` on an event that is not one-shot, such as a timer, on Linux and Windows. The other is a call with `AsioEvent.none()`: `set_timer`, `resubscribe_read`, `resubscribe_write` and `destroy` on every platform, and `unsubscribe` on Linux, macOS and the BSDs.
 
 ## Fix capability errors on union patterns where one member covers another
 

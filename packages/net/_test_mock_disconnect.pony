@@ -8,7 +8,7 @@ class \nodoc\ _FAServerDisconnect is AsioBackend
   var _main_disposed: Bool = false
   var _timer_disposed: Bool = false
 
-  new create() => None
+  new create(auth: AsioBackendAuth) => None
 
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target
@@ -63,7 +63,7 @@ class \nodoc\ _FAServerDisconnect is AsioBackend
     end
 
 class \nodoc\ _FBRecvError is TCPBackend
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,
@@ -133,7 +133,7 @@ class \nodoc\ _FADisconnectDuringBackpressure is AsioBackend
   var _timer_disposed: Bool = false
   var _write_injected: Bool = false
 
-  new create() => None
+  new create(auth: AsioBackendAuth) => None
 
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target

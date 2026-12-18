@@ -9,12 +9,13 @@ class \nodoc\ iso _TestRuntimeBackendSendvOffsetPastEnd is UnitTest
   fun name(): String => "net/RuntimeBackendSendvOffsetPastEnd"
 
   fun apply(h: TestHelper) =>
+    let tcp = RuntimeBackend(TCPBackendAuth(h.env.root))
     // 3 bytes in an allocation of at least 17, so offset 4 is inside the
     // allocation but past the bytes.
     let spare: String val = recover val String(16) .> append("abc") end
     h.assert_true(spare.space() > 4)
     let data: Array[ByteSeq] val = [spare]
     try
-      RuntimeBackend.sendv(AsioEvent.none(), data, 0, 1, 4)?
+      tcp.sendv(AsioEvent.none(), data, 0, 1, 4)?
       h.fail("sendv didn't raise for an offset past the end of the bytes")
     end

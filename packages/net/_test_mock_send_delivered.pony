@@ -8,7 +8,7 @@ class \nodoc\ _FBPartialThenPartial is TCPBackend
   """
   var _step: USize = 0
 
-  new create() => None
+  new create(auth: TCPBackendAuth) => None
 
   fun ref listen(
     host: String,

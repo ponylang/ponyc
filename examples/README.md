@@ -134,6 +134,10 @@ Minimal UDP echo server. A single actor binds a UDP socket and echoes every rece
 
 Demonstrates returning `YieldReading` for cooperative scheduler fairness. A flood client sends 100 messages and the server yields every 10 messages, exiting the read loop to let other actors run. Unlike `mute()`/`unmute()`, `YieldReading` is a one-shot pause that resumes automatically.
 
+### [custom-backend](networking/custom-backend/)
+
+A client and a server exchange one line each, then the program ends. The connections use a TCP backend that the program defines, which changes received bytes to upper case. Demonstrates a `TCPBackend` that wraps `RuntimeBackend` and is passed as the type argument of `TCPListener` and `TCPConnection`. The listener and the connections make the backend from the `TCPListenAuth`, `TCPServerAuth` and `TCPConnectAuth` they are given, and pass a `TCPBackendAuth` to its constructor.
+
 ### SSL
 
 #### [echo-server](networking/ssl/echo-server/)

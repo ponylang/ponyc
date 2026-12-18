@@ -22,7 +22,7 @@ class \nodoc\ _FAReadableWhileThrottled is AsioBackend
   var _timer_disposed: Bool = false
   var _readable_processed: Bool = false
 
-  new create() => None
+  new create(auth: AsioBackendAuth) => None
 
   fun ref set_target(target: _AsioEventInjectable tag) =>
     _target = target

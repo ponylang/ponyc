@@ -48,8 +48,15 @@ class RuntimeBackend is TCPBackend
   """
   Wrappers for the runtime's `pony_os_*` TCP functions -- connect, listen,
   accept, receive, sendv, keepalive, and socket teardown.
+
+  The functions that take a descriptor work on any descriptor number. They do
+  not check that the caller opened it.
   """
-  new create() => None
+  new create(auth: TCPBackendAuth) =>
+    """
+    Make a backend for the runtime's TCP sockets.
+    """
+    None
 
   fun listen(
     host: String,
