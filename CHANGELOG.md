@@ -371,6 +371,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix crashes and freed fields with union members that are `box`, `ref`, `trn`, `iso!` or `trn!` ([PR #7995](https://github.com/ponylang/ponyc/pull/7995))
 - Fix accepting type arguments that fit only one capability of a type parameter's capability set ([PR #7982](https://github.com/ponylang/ponyc/pull/7982))
 - Allow consuming a field in a `with` initialiser of an assignment that reassigns it ([PR #8007](https://github.com/ponylang/ponyc/pull/8007))
+- Reduce generated code size for sends to union-typed behaviour parameters ([PR #8019](https://github.com/ponylang/ponyc/pull/8019))
 
 ### Added
 
