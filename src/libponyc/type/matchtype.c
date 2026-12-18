@@ -2856,8 +2856,8 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
                         typeparam_root((ast_t*)ast_data(b_left));
             break;
 
-          // A refcap is not a type, so is_eqtype can't compare it. Two of the
-          // same refcap are the same viewpoint.
+          // A refcap is not a type, so is_eqtype can't compare it. Equal
+          // refcaps are the same viewpoint.
           case TK_ISO:
           case TK_TRN:
           case TK_REF:

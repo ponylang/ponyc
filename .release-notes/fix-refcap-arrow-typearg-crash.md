@@ -1,19 +1,15 @@
 ## Fix compiler crash on a match with refcap viewpoints in type arguments
 
-The compiler could crash with ``is_x_sub_x_impl: Assertion `0` failed`` when it checked a `match` or `as` whose operand and pattern both had a type argument with the same refcap viewpoint, such as `Wrap[ref->T]`. For example, the compiler crashed on this program:
+The compiler could crash with ``is_x_sub_x_impl: Assertion `0` failed`` when it checked a `match` or `as` that compared generic types whose type arguments used the same refcap viewpoint over different types, such as `Wrap[box->A]` and `Wrap[box->B]`. The same crash could happen when a match compared a class with an interface such as `Equatable[B]`, if the class's own methods also used such a viewpoint, such as `fun eq(that: box->A)`. For example, the compiler crashed on this program:
 
 ```pony
-class Inner
 class Wrap[X]
-type Eph[X] is X^
 
 class Holder
-  fun box f[T: Inner #send](
-    x: Wrap[Eph[ref->T]] iso, v: Wrap[ref->T] iso, b: Bool)
-  =>
-    match (if b then consume x else consume v end)
-    | let y: this->Wrap[ref->T] iso => None
+  fun f[A: Any val, B: Any val](x: (Wrap[box->A] | None)) =>
+    match x
+    | let y: Wrap[box->B] => None
     end
 ```
 
-The compiler now checks these matches without crashing.
+The compiler no longer crashes on these expressions.
