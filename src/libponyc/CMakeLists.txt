@@ -42,6 +42,7 @@ add_library(libponyc STATIC
     codegen/genprim.c
     codegen/genreference.c
     codegen/gentrace.c
+    codegen/tracemode.c
     codegen/gentype.c
     codegen/gendebug.cc
     codegen/genopt.cc
