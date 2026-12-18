@@ -226,6 +226,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
     enclosing._finish_initialization()
 
   new none() =>
+    """
+    A placeholder connection for the actor's field before real initialization,
+    replaced by a `client` or `server` connection once the actor starts.
+    """
     _enclosing = None
     _lifecycle_event_receiver = None
 
@@ -1970,27 +1974,10 @@ class TCPConnection[TCP: TCPBackend ref = RuntimeBackend,
           _state.foreign_event(this, event, flags)
         end
       | None =>
-        // A `none()` placeholder owns no events, so each event it gets
-        // belongs to a connection that the actor replaced with the
-        // placeholder. A subscribed event keeps the program alive, so
-        // unsubscribe it. A readiness notification shows that the event is
-        // for a socket, so close the socket. An error notification does not
-        // show that: a timer's event can send one, and a timer's descriptor
-        // is the runtime's to close on epoll and is reported as 0 on kqueue.
-        // A socket whose registration failed therefore stays open. On Windows
-        // the runtime closes the socket when it handles the unsubscribe.
+        // A `none()` placeholder has no backend. It destroys an event on its
+        // last notification, as the UDP sockets do.
         if AsioEvent.disposable(flags) then
           _PonyAsio.destroy(event)
-        elseif not _PonyAsio.get_disposable(event) then
-          let fd = _PonyAsio.event_fd(event)
-          _PonyAsio.unsubscribe(event)
-          ifdef not windows then
-            if (fd != U32.max_value()) and
-              (AsioEvent.readable(flags) or AsioEvent.writeable(flags))
-            then
-              @pony_os_socket_close(fd)
-            end
-          end
         end
       end
     end
