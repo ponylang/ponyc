@@ -64,6 +64,12 @@ bool refer_ended_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
  */
 bool refer_try_reassign_restricted(typecheck_t* t);
 
+/**
+ * Whether `ast` is an assignment that the sugar pass made to evaluate a `for`
+ * loop's iterator or a `with` block's initialiser.
+ */
+bool refer_is_moved_subexpr_assign(pass_opt_t* opt, ast_t* ast);
+
 ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options);
 ast_result_t pass_refer(ast_t** astp, pass_opt_t* options);
 
