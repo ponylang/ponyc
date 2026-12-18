@@ -416,3 +416,207 @@ TEST_F(FinalisersTest, FinalCannotCallUndecidedSpecializationThatSends)
 
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
+
+// A default argument that creates an actor. `call` is the body of `_final`.
+
+#define FINAL_DEFAULT_CREATES_ACTOR(call) \
+  "actor A\n" \
+  "  new create() => None\n" \
+  "primitive P\n" \
+  "  fun f(a: A = A): U8 => 0\n" \
+  "class C\n" \
+  "  fun _final() =>\n" \
+  call
+
+TEST_F(FinalisersTest, FinalCannotCreateActorInDefaultArgument)
+{
+  const char* src = FINAL_DEFAULT_CREATES_ACTOR("    P.f()");
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCannotCreateActorInDefaultArgumentOfPartialApplication)
+{
+  // Regression test for https://github.com/ponylang/ponyc/issues/7699
+  const char* src = FINAL_DEFAULT_CREATES_ACTOR(
+    "    let g = P~f()\n"
+    "    g()");
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCannotCreateActorInDefaultArgumentOfChainedPartialApplication)
+{
+  const char* src = FINAL_DEFAULT_CREATES_ACTOR(
+    "    let g = P~f()\n"
+    "    let h = g~apply()\n"
+    "    h()");
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCannotCreateActorInPartialApplicationInDefaultArgument)
+{
+  // `_final` has no partial application. The default of `h` has one, and it
+  // leaves out the argument whose default creates an actor.
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(a: A = A): U8 => 0\n"
+    "primitive Q\n"
+    "  fun h(x: U8 = (P~f())()): U8 => x\n"
+    "class C\n"
+    "  fun _final() =>\n"
+    "    Q.h()";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCannotCreateActorInDefaultArgumentOfPartialApplicationCallerFirst)
+{
+  // `C` is declared before `P`.
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun _final() =>\n"
+    "    let g = P~f()\n"
+    "    g()\n"
+    "primitive P\n"
+    "  fun f(a: A = A): U8 => 0";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCannotCreateActorInDefaultArgumentOfPartialApplicationInTraitMethod)
+{
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(a: A = A): U8 => 0\n"
+    "trait T\n"
+    "  fun tag m(): U8 =>\n"
+    "    let g = P~f()\n"
+    "    g()\n"
+    "class C is T\n"
+    "  fun _final() =>\n"
+    "    m()";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+// A default argument that calls a method that sends a message. `call` is the
+// body of `_final`.
+
+#define FINAL_DEFAULT_CALLS_METHOD_THAT_SENDS(call) \
+  "actor A\n" \
+  "  new create() => None\n" \
+  "  be b() => None\n" \
+  "primitive Q\n" \
+  "  fun m(): U8 => A.b(); 0\n" \
+  "primitive P\n" \
+  "  fun f(a: U8 = Q.m()): U8 => a\n" \
+  "class C\n" \
+  "  fun _final() =>\n" \
+  call
+
+TEST_F(FinalisersTest, FinalCannotSendMessageInMethodCalledByDefaultArgument)
+{
+  const char* src = FINAL_DEFAULT_CALLS_METHOD_THAT_SENDS("    P.f()");
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCannotSendMessageInMethodCalledByDefaultArgumentOfPartialApplication)
+{
+  const char* src = FINAL_DEFAULT_CALLS_METHOD_THAT_SENDS(
+    "    let g = P~f()\n"
+    "    g()");
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+// Default arguments that neither create an actor nor send a message. `call` is
+// the body of `_final`.
+
+#define FINAL_DEFAULT_CALLS_METHOD(call) \
+  "primitive Q\n" \
+  "  fun m(): U8 => 0\n" \
+  "primitive P\n" \
+  "  fun f(a: U8 = Q.m(), b: I64 = -1): U8 => a\n" \
+  "class C\n" \
+  "  fun _final() =>\n" \
+  call
+
+TEST_F(FinalisersTest, FinalCanCallMethodInDefaultArgument)
+{
+  const char* src = FINAL_DEFAULT_CALLS_METHOD("    P.f()");
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, FinalCanCallMethodInDefaultArgumentOfPartialApplication)
+{
+  const char* src = FINAL_DEFAULT_CALLS_METHOD(
+    "    let g = P~f()\n"
+    "    g()");
+
+  TEST_COMPILE(src);
+}
+
+// A default argument that calls a method on an interface value, so the method
+// that runs is not known. `call` is the body of `_final`.
+
+#define FINAL_DEFAULT_CALLS_INTERFACE_METHOD(call) \
+  "interface val I\n" \
+  "  fun m(): U8\n" \
+  "primitive Z\n" \
+  "  fun m(): U8 => 0\n" \
+  "primitive P\n" \
+  "  fun pick(): I => Z\n" \
+  "  fun f(a: U8 = P.pick().m()): U8 => a\n" \
+  "class C\n" \
+  "  fun _final() =>\n" \
+  call
+
+TEST_F(FinalisersTest, FinalCannotCallInterfaceMethodInDefaultArgument)
+{
+  const char* src = FINAL_DEFAULT_CALLS_INTERFACE_METHOD("    P.f()");
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCannotCallInterfaceMethodInDefaultArgumentOfPartialApplication)
+{
+  const char* src = FINAL_DEFAULT_CALLS_INTERFACE_METHOD(
+    "    let g = P~f()\n"
+    "    g()");
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  FinalCanCallPartialApplicationWithArgumentWhoseDefaultCreatesActor)
+{
+  // The call gives the argument, so the default is not evaluated.
+  const char* src =
+    "actor A\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f(a: (A | None) = A): U8 => 0\n"
+    "class C\n"
+    "  fun _final() =>\n"
+    "    let g = P~f()\n"
+    "    g(None)";
+
+  TEST_COMPILE(src);
+}

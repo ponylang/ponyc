@@ -345,11 +345,14 @@ bool normalise_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
 
 #ifndef PONY_NDEBUG
 // Codegen matches locals by declaration, so copied default-arg refs must point
-// inside the copy.
+// inside the copy. No node of the copy may keep AST_FLAG_PRESERVE, which makes
+// ast_visit skip it.
 static void assert_default_arg_closed(ast_t* root, ast_t* node)
 {
   if(node == NULL)
     return;
+
+  pony_assert(!ast_checkflag(node, AST_FLAG_PRESERVE));
 
   token_id id = ast_id(node);
 
@@ -396,6 +399,10 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
     // Just use default argument. Its errors are reported where it is
     // written; verify only records its flags here (pass_pre_verify).
     ast_replace(argp, ast_dup_closed(def_arg));
+    // partial_application sets AST_FLAG_PRESERVE on the default it copies
+    // into its lambda's parameter, and ast_visit skips a flagged subtree. This
+    // copy is evaluated, so the passes after expr must visit it.
+    ast_clearflag(*argp, AST_FLAG_PRESERVE);
 #ifndef PONY_NDEBUG
     assert_default_arg_closed(*argp, *argp);
 #endif
