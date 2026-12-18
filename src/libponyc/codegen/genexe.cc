@@ -3700,7 +3700,8 @@ static void reach_exported_types(compile_t* c, ast_t* program)
           ast_t* fun = member;
 
           if(ast_id(fun) == TK_METHODGROUP)
-            fun = ast_child(fun);
+            fun = select_export_specialization(fun, class_typeparams, typeargs,
+              c->opt);
 
           if(ast_id(fun) == TK_FUN &&
             should_export_method(fun, class_typeparams, typeargs))

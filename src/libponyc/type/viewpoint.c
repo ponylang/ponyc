@@ -1652,7 +1652,7 @@ static ast_t* viewpoint_type_mode(ast_t* l_type, ast_t* r_type,
   // re-parent the result via ast_append don't detach r_type from its
   // current parent.
   if(type_assume_enter_tagged(TYPE_ASSUME_VIEWPOINT, l_type, r_type,
-    (int)mode, NULL, false, 0, NULL) != -1)
+    (int)mode, NULL, false, 0, 0, NULL) != -1)
     return ast_dup(r_type);
 
   ast_t* result = viewpoint_type_impl(l_type, r_type, mode, opt);

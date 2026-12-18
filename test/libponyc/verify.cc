@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include "util.h"
+#include <string>
 
 
 #define TEST_COMPILE(src) DO(test_compile(src, "verify"))
@@ -8075,11 +8076,16 @@ TEST_F(VerifyTest, MethodGroupOrGuardShadowedBySimple)
     "  fun foo(): None iftype A <: Bar => None\n"
     "  fun foo(): None iftype A <: Bar or A <: Baz => None";
 
-  TEST_ERRORS_1(src, "specialization is unreachable");
+  DO(test_expected_error_with_frame(src, "verify",
+    "specialization is unreachable because a previous guard matches all the "
+    "same types",
+    "this guard shadows the unreachable specialization"));
 }
 
-TEST_F(VerifyTest, MethodGroupInterfaceMismatchedGuard)
+TEST_F(VerifyTest, MethodGroupInterfaceOtherGuardWithSameResult)
 {
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "trait val Bar\n"
     "trait val Baz\n"
@@ -8092,7 +8098,7 @@ TEST_F(VerifyTest, MethodGroupInterfaceMismatchedGuard)
     "  fun process(): I32 => 0\n"
     "  fun process(): I32 iftype A <: Baz => 1";
 
-  TEST_ERRORS_1(src, "type does not implement its provides list");
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(VerifyTest, MethodGroupInterfaceMatchingGuard)
@@ -8109,6 +8115,580 @@ TEST_F(VerifyTest, MethodGroupInterfaceMatchingGuard)
     "  fun process(): I32 iftype A <: Bar => 1";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnInterfaceShadowsEquivalentInterface)
+{
+  // I1 and I2 have the same specializations in another order, with the same
+  // result type where they overlap, so each is a subtype of the other.
+  const char* src =
+    "interface val I1\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "interface val I2\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: I2 => 1\n"
+    "  fun f(): U8 iftype M <: I1 => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnTraitDoesntShadowInterfaceThatProvidesIt)
+{
+  // X is a subtype of Z, and doesn't provide Su.
+  const char* src =
+    "trait val Su\n"
+    "  fun s(): U8 => 1\n"
+    "interface val Z is Su\n"
+    "primitive X\n"
+    "  fun s(): U8 => 1\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: Su => 1\n"
+    "  fun f(): U8 iftype M <: Z => 2\n"
+    "  fun f(): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => S[X].f()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnInterfaceShadowsIntersectionWithIt)
+{
+  // An intersection with I is always a subtype of I.
+  const char* src =
+    "interface val I\n"
+    "  fun i(): U8\n"
+    "interface val J\n"
+    "  fun j(): U8\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: I => 1\n"
+    "  fun f(): U8 iftype M <: (J & I) => 2\n"
+    "  fun f(): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "specialization is unreachable because a previous guard");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnTraitShadowsSubtrait)
+{
+  // Traits are nominal, so what provides Sb provides Su.
+  const char* src =
+    "trait val Su\n"
+    "trait val Sb is Su\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: Su => 1\n"
+    "  fun f(): U8 iftype M <: Sb => 2\n"
+    "  fun f(): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "specialization is unreachable because a previous guard");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardLambdaTypeParamIsntMethodTypeParam)
+{
+  // Q is the lambda type's own type parameter, and M is the method's.
+  const char* src =
+    "primitive S\n"
+    "  fun f[M: Any val, N: Any val](): U8\n"
+    "    iftype N <: {[Q: Any val](Q)} val => 1\n"
+    "  fun f[M: Any val, N: Any val](): U8\n"
+    "    iftype N <: {[Q: Any val](M)} val => 2\n"
+    "  fun f[M: Any val, N: Any val](): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnInterfaceShadowsItsSubtype)
+{
+  // X is an I, so the first guard holds for every type the second holds for.
+  const char* src =
+    "interface val I\n"
+    "  fun i(): U8\n"
+    "primitive X\n"
+    "  fun i(): U8 => 0\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: I => 1\n"
+    "  fun f(): U8 iftype M <: X => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnTraitDoesntShadowStruct)
+{
+  // A struct isn't a subtype of the traits that it provides.
+  const char* src =
+    "trait val Su\n"
+    "struct val St is Su\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: Su => 1\n"
+    "  fun f(): U8 iftype M <: St => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnInterfaceWithProvidedMethodsShadowsItsSubtype)
+{
+  // J provides I's method, and X has it, so X is a J.
+  const char* src =
+    "interface val I\n"
+    "  fun i(): U8\n"
+    "interface val J is I\n"
+    "primitive X\n"
+    "  fun i(): U8 => 0\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: J => 1\n"
+    "  fun f(): U8 iftype M <: X => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnOtherCapabilityDoesntShadow)
+{
+  // A type that satisfies a ref constraint never satisfies a val constraint.
+  const char* src =
+    "trait Su\n"
+    "class Cl is Su\n"
+    "primitive S[M: Any #any]\n"
+    "  fun f(): U8 iftype M <: Su val => 1\n"
+    "  fun f(): U8 iftype M <: Cl ref => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnRecursiveLambdaAliasesShadow)
+{
+  // F and G unfold to the same types, so they are the same type.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type F[X: Any val] is {[Q: Any val](X): K[F[Q]]} val\n"
+    "type G[X: Any val] is {[Q: Any val](X): K[G[Q]]} val\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: F[U8] => 1\n"
+    "  fun f(): U8 iftype M <: G[U8] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnLayeredAliasesUndecided)
+{
+  // The aliases are finite, and differ only in the innermost type argument, so
+  // neither guard shadows the other. The subtype check stops on types that
+  // nest one generic type this deep, and a check that stopped isn't an answer.
+  // TODO: accept this once the subtype check decides deeply nested finite
+  // types (ponylang/ponyc#7553).
+  const char* src =
+    "type L[X: Any val] is Array[X] val\n"
+    "type A1 is L[L[U8]]\n"
+    "type A2 is L[L[A1]]\n"
+    "type A3 is L[L[A2]]\n"
+    "type A4 is L[L[A3]]\n"
+    "type A5 is L[L[A4]]\n"
+    "type B1 is L[L[U16]]\n"
+    "type B2 is L[L[B1]]\n"
+    "type B3 is L[L[B2]]\n"
+    "type B4 is L[L[B3]]\n"
+    "type B5 is L[L[B4]]\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: A5 => 1\n"
+    "  fun f(): U8 iftype M <: B5 => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "cannot decide whether a previous guard shadows this specialization",
+    "this earlier guard could not be compared"));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnGrowingLambdaAliasesUndecided)
+{
+  // Through a lambda type, the type arguments of an alias can grow at each
+  // level, so the comparison never gets back to the same types.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type R[X: Any val] is {(X): K[R[Array[X] val]]} val\n"
+    "type S[X: Any val] is {(X): K[S[Array[X] val]]} val\n"
+    "primitive G[M: Any val]\n"
+    "  fun f(): U8 iftype M <: R[U8] => 1\n"
+    "  fun f(): U8 iftype M <: S[U8] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_ERRORS_1(src,
+    "cannot decide whether a previous guard shadows this specialization");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnDoublingGrowingAliasesUndecided)
+{
+  // Each alias names the next one twice, and the type arguments grow, so the
+  // work doubles with each level. The comparison has to give up.
+  std::string src = "class val K2[X: Any val, Y: Any val]\n";
+
+  for(const char* name : {"R", "S"})
+  {
+    for(int i = 0; i < 20; i++)
+    {
+      std::string next = name + std::to_string((i + 1) % 20) +
+        ((i < 19) ? "[X]" : "[Array[X] val]");
+      src += std::string("type ") + name + std::to_string(i) +
+        "[X: Any val] is {(X): K2[" + next + ", " + next + "]} val\n";
+    }
+  }
+
+  src +=
+    "primitive G[M: Any val]\n"
+    "  fun f(): U8 iftype M <: R0[U8] => 1\n"
+    "  fun f(): U8 iftype M <: S0[U8] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_ERRORS_1(src.c_str(),
+    "cannot decide whether a previous guard shadows this specialization");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnRecursiveLambdaParamsShadow)
+{
+  // F and G unfold to the same types, so they are the same type.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type F[X: Any val] is {[Q: Any val](X, K[F[Q]])} val\n"
+    "type G[X: Any val] is {[Q: Any val](X, K[G[Q]])} val\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: F[U8] => 1\n"
+    "  fun f(): U8 iftype M <: G[U8] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnNestedCompoundAliasesDontShadow)
+{
+  // The compiler must not compare the same members once for each way through
+  // the aliases, or the work doubles with each level.
+  std::string src = "trait val A0\ntrait val B0\n"
+    "type P0 is A0\ntype Q0 is B0\n";
+
+  for(int i = 1; i <= 30; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "trait val A" + n + "\ntrait val B" + n + "\n"
+      "type P" + n + " is (P" + p + " | A" + n + ")\n"
+      "type Q" + n + " is (Q" + p + " & B" + n + ")\n";
+  }
+
+  src +=
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: P30 => 1\n"
+    "  fun f(): U8 iftype M <: Q30 => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnDiamondAliasesDontShadow)
+{
+  // Each alias names the one before it in two ways. The compiler must not
+  // collect the same members once for each way, or the work doubles with each
+  // level.
+  std::string src = "trait val A\ntrait val Z\ntype P0 is A\n";
+
+  for(int i = 1; i <= 30; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "trait val B" + n + "\ntrait val C" + n + "\n"
+      "type L" + n + " is (P" + p + " | B" + n + ")\n"
+      "type R" + n + " is (P" + p + " | C" + n + ")\n"
+      "type P" + n + " is (L" + n + " | R" + n + ")\n";
+  }
+
+  src +=
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: P30 => 1\n"
+    "  fun f(): U8 iftype M <: Z => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, MethodGroupGuardShadowsItsOwnOpenAliasMember)
+{
+  // N[P] can't be unfolded, because that loses the capability of P.
+  const char* src =
+    "trait val A\n"
+    "type N[X: Any #any] is Array[X!] val\n"
+    "primitive S[M: Any val, P: Any #any]\n"
+    "  fun f(): U8 iftype M <: (A | N[P]) => 1\n"
+    "  fun f(): U8 iftype M <: N[P] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard matches all the "
+    "same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnLambdaParamOfOneSideDontShadow)
+{
+  // At the fourth level, the type parameter of F belongs to two lambda types,
+  // and P to none, so the types differ.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type F[X: Any val] is {[Q: Any val](X, K[F[Q]])} val\n"
+    "type E4[P: Any val] is {[D: Any val](P, K[F[D]])} val\n"
+    "type E3[X: Any val, P: Any val] is {[C: Any val](X, K[E4[P]])} val\n"
+    "type E2[X: Any val, P: Any val] is {[B: Any val](X, K[E3[B, P]])} val\n"
+    "type E1[P: Any val] is {[A: Any val](U8, K[E2[A, P]])} val\n"
+    "primitive S[M: Any val, P: Any val]\n"
+    "  fun f(): U8 iftype M <: F[U8] => 1\n"
+    "  fun f(): U8 iftype M <: E1[P] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnEmptyInterfaceShadowsOpenAlias)
+{
+  // N[P] can't be unfolded, and every type that it can name is an E.
+  const char* src =
+    "interface val E\n"
+    "type N[X: Any #any] is Array[X!] val\n"
+    "primitive S[M: Any #any, P: Any #any]\n"
+    "  fun f(): U8 iftype M <: E => 1\n"
+    "  fun f(): U8 iftype M <: N[P] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard matches all the "
+    "same types");
+}
+
+TEST_F(VerifyTest, MethodGroupGuardOnEmptyInterfaceDoesntShadowOpenAliasOfAnyCap)
+{
+  // Not every capability that P can have makes N[P] a val.
+  const char* src =
+    "interface val E\n"
+    "type N[X: Any #any] is X!\n"
+    "primitive S[M: Any #any, P: Any #any]\n"
+    "  fun f(): U8 iftype M <: E => 1\n"
+    "  fun f(): U8 iftype M <: N[P] => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupOrGuardShadowedByTwoEarlierGuards)
+{
+  // Neither earlier guard holds for every type that the `or` guard holds for,
+  // and the two together do.
+  const char* src =
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: U8 => 1\n"
+    "  fun f(): U8 iftype M <: U16 => 2\n"
+    "  fun f(): U8 iftype M <: U8 or M <: U16 => 3\n"
+    "  fun f(): U8 => 4\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "specialization is unreachable because previous guards together match "
+    "all the same types",
+    "this is one of the guards that shadow the unreachable specialization"));
+}
+
+TEST_F(VerifyTest, MethodGroupOrGuardShadowedByOneOfTwoEarlierGuards)
+{
+  // The first earlier guard covers one branch. The second covers both, so the
+  // report names one guard, not the two together.
+  const char* src =
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: U16 => 1\n"
+    "  fun f(): U8 iftype M <: (U8 | U16) => 2\n"
+    "  fun f(): U8 iftype M <: U8 or M <: U16 => 3\n"
+    "  fun f(): U8 => 4\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "specialization is unreachable because a previous guard matches all the "
+    "same types",
+    "this guard shadows the unreachable specialization"));
+
+  // The guard that the report names is the second one, on line 3.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  ASSERT_NE((errormsg_t*)NULL, e->frame);
+  ASSERT_EQ((size_t)3, e->frame->line);
+}
+
+TEST_F(VerifyTest, MethodGroupOrGuardWithABranchThatNoEarlierGuardCovers)
+{
+  // Control for MethodGroupOrGuardShadowedByTwoEarlierGuards: nothing earlier
+  // holds for a U32.
+  const char* src =
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: U8 => 1\n"
+    "  fun f(): U8 iftype M <: U16 => 2\n"
+    "  fun f(): U8 iftype M <: U8 or M <: U32 => 3\n"
+    "  fun f(): U8 => 4\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupInheritedOrGuardShadowedByLocalAndInheritedGuard)
+{
+  // C's own guard comes first and covers one branch of T's `or` guard. T's
+  // first guard covers the other branch. Neither covers the `or` guard alone.
+  const char* src =
+    "trait T\n"
+    "  fun f[A: Any val](): U8 => 0\n"
+    "  fun f[A: Any val](): U8 iftype A <: U8 => 1\n"
+    "  fun f[A: Any val](): U8 iftype A <: U8 or A <: U16 => 2\n"
+    "class C is T\n"
+    "  fun f[A: Any val](): U8 iftype A <: U16 => 3\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because previous guards together match "
+    "all the same types");
+}
+
+TEST_F(VerifyTest, MethodGroupInheritedOrGuardWithABranchThatNothingCovers)
+{
+  // Control for
+  // MethodGroupInheritedOrGuardShadowedByLocalAndInheritedGuard: nothing
+  // covers the U32 branch.
+  const char* src =
+    "trait T\n"
+    "  fun f[A: Any val](): U8 => 0\n"
+    "  fun f[A: Any val](): U8 iftype A <: U8 => 1\n"
+    "  fun f[A: Any val](): U8 iftype A <: U32 or A <: U16 => 2\n"
+    "class C is T\n"
+    "  fun f[A: Any val](): U8 iftype A <: U16 => 3\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupGuardsOnDiamondAliasInsideCompoundDontShadow)
+{
+  // As MethodGroupGuardsOnDiamondAliasesDontShadow, with the alias inside an
+  // intersection inside a union: the members of a nested union or
+  // intersection must be collected once each too.
+  std::string src = "trait val A\ntrait val Z\ntrait val W\ntrait val V\n"
+    "type P0 is A\n";
+
+  for(int i = 1; i <= 30; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "trait val B" + n + "\ntrait val C" + n + "\n"
+      "type L" + n + " is (P" + p + " | B" + n + ")\n"
+      "type R" + n + " is (P" + p + " | C" + n + ")\n"
+      "type P" + n + " is (L" + n + " | R" + n + ")\n";
+  }
+
+  src +=
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: ((P30 & W) | V) => 1\n"
+    "  fun f(): U8 iftype M <: Z => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, MethodGroupIntersectionGuardShadowsItsAndForm)
+{
+  const char* src =
+    "interface val I1\n"
+    "  fun a(): None\n"
+    "interface val I2\n"
+    "  fun b(): None\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: (I1 & I2) => 1\n"
+    "  fun f(): U8 iftype M <: I1 and M <: I2 => 2\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard matches all the "
+    "same types");
+}
+
+TEST_F(VerifyTest, MethodGroupAndGuardShadowsItsIntersectionForm)
+{
+  const char* src =
+    "interface val I1\n"
+    "  fun a(): None\n"
+    "interface val I2\n"
+    "  fun b(): None\n"
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: I1 and M <: I2 => 2\n"
+    "  fun f(): U8 iftype M <: (I1 & I2) => 1\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard matches all the "
+    "same types");
+}
+
+TEST_F(VerifyTest, MethodGroupLocalSpecializationThatNoTypeSatisfiesAccepted)
+{
+  // No type is both a U8 and a String, so the specialization is never chosen.
+  // ponyc doesn't report it.
+  const char* src =
+    "primitive S[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 and A <: String => 1\n"
+    "  fun f(): U8 => 3\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupAndGuardShadowsSingleGuard)
+{
+  // Each clause of the first guard shadows the second guard.
+  const char* src =
+    "primitive S[M: Any val]\n"
+    "  fun f(): U8 iftype M <: (U8 | U16) and M <: Any val => 1\n"
+    "  fun f(): U8 iftype M <: U8 => 2\n"
+    "  fun f(): U8 => 3\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "specialization is unreachable because a previous guard");
 }
 
 TEST_F(VerifyTest, MethodGroupLocalGuardShadowsInheritedMethodTypeParamGuard)
@@ -8311,8 +8891,11 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasToTypeParamShadowed)
 }
 
 TEST_F(VerifyTest,
-  MethodGroupGuardSubjectInheritedAliasShadowsLocalTypeParam)
+  MethodGroupGuardSubjectShadowedInheritedSpecDroppedBeforeLocalTypeParam)
 {
+  // T1[Id[A], A] simplifies away its shadowed `Q <: U32 val` specialization
+  // (shadowed by `Id[A] <: Any val`), so T2 does not inherit `Q <: U32 val`
+  // and its local `A <: U32 val` precedes `Id[A] <: Any val` (reachable).
   const char* src =
     "type Id[X] is X\n"
 
@@ -8322,6 +8905,30 @@ TEST_F(VerifyTest,
     "  fun foo(): U32 iftype Q <: U32 val\n"
 
     "trait T2[A] is T1[Id[A], A]\n"
+    "  fun foo(): U32 iftype A <: U32 val\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  MethodGroupGuardSubjectInheritedAliasFromSiblingTraitShadowsLocalTypeParam)
+{
+  // When two separate provided traits supply `P <: Any val` and `Q <: U32 val`,
+  // neither trait drops its own specialization, so T2's local `A <: U32 val`
+  // replaces T3's specialization behind T1's `Id[A] <: Any val` and is
+  // rejected as shadowed.
+  const char* src =
+    "type Id[X] is X\n"
+
+    "trait T1[P]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: Any val\n"
+
+    "trait T3[Q]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype Q <: U32 val\n"
+
+    "trait T2[A] is (T1[Id[A]] & T3[A])\n"
     "  fun foo(): U32 iftype A <: U32 val\n";
 
   TEST_ERRORS_1(src,
@@ -8497,8 +9104,9 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasAliasedVsParamNotShadowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasEphVsParamNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasEphShadowed)
 {
+  // Id[A]^ is A^, and a Foo iso^ is an Any iso^.
   const char* src =
     "class Foo\n"
     "type Id[X] is X\n"
@@ -8510,7 +9118,13 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasEphVsParamNotShadowed)
     "trait T2[A] is T1[Id[A]^]\n"
     "  fun foo(): U32 iftype A^ <: Any iso^\n";
 
-  TEST_COMPILE(src);
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasCapMatchesBoundNotShadowed)
@@ -8947,8 +9561,9 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasSelfNestedArrowShadowed)
     "matches all the same types");
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowLhsRefNotShadowed)
+TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowLhsRefShadowed)
 {
+  // A is ref, and ref->B is B for every capability of B.
   const char* src =
     "class Foo\n"
     "type View[L, R] is L->R\n"
@@ -8960,7 +9575,13 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasArrowLhsRefNotShadowed)
     "trait T2[A: Any ref, B] is T1[View[A, B]]\n"
     "  fun foo(): U32 iftype B <: Any iso^\n";
 
-  TEST_COMPILE(src);
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverFirstSafeSecondUnsafe)

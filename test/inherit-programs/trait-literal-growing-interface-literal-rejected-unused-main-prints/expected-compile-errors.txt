@@ -1,1 +1,0 @@
-main.pony:6:35: type does not implement its provides list

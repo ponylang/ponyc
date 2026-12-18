@@ -93,6 +93,7 @@ add_library(libponyc STATIC
     type/assemble.c
     type/cap.c
     type/compattype.c
+    type/guard.c
     type/lookup.c
     type/matchtype.c
     type/reify.c

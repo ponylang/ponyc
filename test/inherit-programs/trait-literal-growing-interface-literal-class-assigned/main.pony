@@ -1,6 +1,8 @@
 // Interface I[A]'s default m() builds a literal of I[Array[A] val], and Main
-// assigns a class C to I[None] structurally. Expects one error, the
-// provides-list error at the interface's literal (issue #1216).
+// assigns a class C to I[None] structurally.
+// The literal inherits every method of the interface that it lists after
+// `is`, so it provides that interface.
+// Expects "n".
 interface I[A: Any val]
   fun n(): String => "n"
   fun m(): I[Array[A] val] val => object val is I[Array[A] val] end

@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../pkg/program.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -11,6 +12,25 @@ PONY_EXTERN_C_BEGIN
  * required methods.
  */
 ast_result_t pass_traits(ast_t** astp, pass_opt_t* options);
+
+typedef enum
+{
+  SIMPLIFY_OK,
+  SIMPLIFY_IN_PROGRESS,
+  SIMPLIFY_ERROR
+} simplify_status_t;
+
+/** Simplify inherited iftype method specializations on `ast` (either a
+ * TK_PROGRAM or a single entity) after PASS_TRAITS builds entity member tables.
+ */
+bool simplify_inherited_methodgroups(ast_t* ast, pass_opt_t* opt);
+
+/** Simplify member `(entity, name)` on demand before a subtype or guard check
+ * reads it, keeping results independent of declaration order. `name` must be
+ * an interned string from stringtab.
+ */
+simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
+  const char* name, pass_opt_t* opt);
 
 /** The internal annotation on a class made from a literal written in a
  * trait's or interface's own text. A class made from a literal in ordinary

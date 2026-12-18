@@ -185,20 +185,61 @@ typedef bool (*type_assume_implies_t)(ast_t* query_a, ast_t* query_b,
  *     type_assume_leave_proven or type_assume_leave_refuted;
  *   - the index (>= 0) of a matching entry on the stack: the caller is on a
  *     cycle and returns the operation's base case without leaving;
- *   - TYPE_ASSUME_PROVEN when a proven pair matches, setting '*rests_on', if
- *     'rests_on' isn't NULL, to what that pair's proof rested on; the caller
- *     returns the base case without leaving;
+ *   - TYPE_ASSUME_PROVEN when a proven pair whose proof rests on index >=
+ *     'min_proven_rests_on' matches, setting '*rests_on', if 'rests_on' isn't
+ *     NULL, to what that pair's proof rested on; the caller returns the base
+ *     case without leaving;
  *   - TYPE_ASSUME_REFUTED when 'use_refuted' is set and a refuted pair
  *     recorded with 'refute_tag' is the same pair (no 'implies'); the caller
  *     returns the failure without leaving.
  *
- * type_assume_enter is this with tag 0, no 'implies', no refuted pairs and
- * no 'rests_on'.
+ * type_assume_enter is this with tag 0, no 'implies', no refuted pairs,
+ * 'min_proven_rests_on' 0 and no 'rests_on'.
  * Same lifetime contract as type_assume_enter.
  */
 int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
   int tag, type_assume_implies_t implies, bool use_refuted, int refute_tag,
-  int* rests_on);
+  size_t min_proven_rests_on, int* rests_on);
+
+/**
+ * Whether an active assumption at stack index < floor matches '(a, b)',
+ * regardless of the stored entry's tag. Used at non-monotone check boundaries.
+ */
+bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
+  size_t floor, type_assume_implies_t implies);
+
+/**
+ * Whether any active assumption at stack index < floor has the same
+ * definitions as '(a, b)' with differing structure (drifting cycle crossing
+ * a non-monotone boundary).
+ */
+bool type_assume_drift_crosses_floor(type_assume_op_t op, ast_t* a, ast_t* b,
+  size_t floor);
+
+typedef struct type_assume_saved_t
+{
+  void* assume_entries;
+  size_t assume_len;
+  size_t assume_cap;
+  void* proven_entries;
+  size_t proven_len;
+  size_t proven_cap;
+  void* refuted_entries;
+  size_t refuted_len;
+  size_t refuted_cap;
+} type_assume_saved_t;
+
+/**
+ * Save and clear the assumption, proven, and refuted stacks for `op` so an
+ * isolated top-level check can run without reading the caller's assumptions.
+ */
+type_assume_saved_t type_assume_swap_state(type_assume_op_t op);
+
+/**
+ * Free any buffers allocated during the isolated check for `op` and restore
+ * the stacks returned by type_assume_swap_state.
+ */
+void type_assume_restore_state(type_assume_op_t op, type_assume_saved_t saved);
 
 /**
  * What type_assume_enter_tagged returns, without pushing, when a pair proven

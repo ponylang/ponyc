@@ -374,6 +374,10 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(!visit_pass(astp, options, last, &r, PASS_TRAITS, pass_traits, NULL))
     return r;
 
+  if((last >= PASS_TRAITS) && (options->limit >= PASS_TRAITS) &&
+    !simplify_inherited_methodgroups(*astp, options))
+    return false;
+
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_TRAITS);
 

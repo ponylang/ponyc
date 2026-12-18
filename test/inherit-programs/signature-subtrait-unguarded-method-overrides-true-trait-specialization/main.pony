@@ -1,5 +1,6 @@
-// S defines its own unguarded d, and C takes T's guarded d through S as
-// T[U8]. Expects "u8".
+// In T[U8], the guard of T's specialization is true, so the specialization is
+// the unguarded d of T[U8]. S's own unguarded d overrides it, and C takes S's.
+// Expects "s-plain".
 trait T[A: Any val]
   fun d(): String => "plain"
   fun d(): String iftype A <: U8 val => "u8"

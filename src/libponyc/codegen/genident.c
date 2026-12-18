@@ -887,8 +887,9 @@ static bool known_may_be_same_object(ast_t* a, ast_t* b, pass_opt_t* opt)
 }
 
 // Whether a value of sub can be a value of super, ignoring capabilities. True
-// when the recursion-divergence guard stopped the check, because the guard's
-// false can be wrong.
+// when a recursion-divergence guard, non-monotone boundary, or indeterminate
+// iftype guard stopped the check, because a stopped subtype check returns
+// false conservatively.
 static bool may_be_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
   bool stopped = false;

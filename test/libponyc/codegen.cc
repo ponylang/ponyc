@@ -3036,6 +3036,56 @@ TEST_F(CodegenTest, ExportHeaderUsesNiceNameOfSynthesizedParam)
     << text;
 }
 
+TEST_F(CodegenTest, ExportHeaderOverriddenDefaultUsesLiveSpecialization)
+{
+  char tmpl[] = "/tmp/ponyc_export_overridden_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string dir = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{dir};
+  opt.output = dir.c_str();
+  opt.bin_name = "overridden";
+
+  const char* src =
+    "trait TFallback[A: Any val, B: Any val]\n"
+    "  fun f(): (U64 | (U64, U64)) ? => error\n"
+    "  fun f(): (U64, U64) iftype B <: String ? => error\n"
+    "  fun f(): U64 iftype A <: U8 => 42\n"
+
+    "primitive PFallback[B: Any val] is TFallback[U8, B]\n"
+    "type \\c_api\\ ExportFallback is PFallback[U16]\n"
+
+    "trait TEarlier[A: Any val, B: Any val]\n"
+    "  fun g(): (U64 | (U64, U64)) ? => error\n"
+    "  fun g(): U64 iftype B <: U8 => 7\n"
+    "  fun g(): (U64, U64) iftype A <: U8 ? => error\n"
+
+    "primitive PEarlier[B: Any val] is TEarlier[U8, B]\n"
+    "type \\c_api\\ ExportEarlier is PEarlier[U8]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+
+  FILE* fp = fopen((dir + "/overridden_export.h").c_str(), "r");
+  ASSERT_NE(fp, nullptr);
+  std::string text;
+  char buf[256];
+  size_t n;
+  while((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+    text.append(buf, n);
+  fclose(fp);
+
+  EXPECT_NE(text.find("extern uint64_t ExportFallback_f(void);"),
+    std::string::npos) << text;
+  EXPECT_NE(text.find("extern uint64_t ExportEarlier_g(void);"),
+    std::string::npos) << text;
+}
+
 #endif
 
 #ifdef PLATFORM_IS_LINUX

@@ -35,6 +35,93 @@ DECLARE_HASHMAP(template_map, template_map_t, template_t);
 DEFINE_HASHMAP(template_map, template_map_t, template_t, template_hash,
   template_cmp, template_free);
 
+// Map from an attached inherited method to its original written method.
+typedef struct provided_origin_t
+{
+  ast_t* method;
+  ast_t* origin;
+} provided_origin_t;
+
+static size_t provided_origin_hash(provided_origin_t* e)
+{
+  return ponyint_hash_ptr(e->method);
+}
+
+static bool provided_origin_cmp(provided_origin_t* a, provided_origin_t* b)
+{
+  return a->method == b->method;
+}
+
+static void provided_origin_free(provided_origin_t* e)
+{
+  POOL_FREE(provided_origin_t, e);
+}
+
+DECLARE_HASHMAP(provided_origin_map, provided_origin_map_t, provided_origin_t);
+DEFINE_HASHMAP(provided_origin_map, provided_origin_map_t, provided_origin_t,
+  provided_origin_hash, provided_origin_cmp, provided_origin_free);
+
+typedef struct ast_ptr_entry_t
+{
+  ast_t* node;
+} ast_ptr_entry_t;
+
+static size_t ast_ptr_hash(ast_ptr_entry_t* e)
+{
+  return ponyint_hash_ptr(e->node);
+}
+
+static bool ast_ptr_cmp(ast_ptr_entry_t* a, ast_ptr_entry_t* b)
+{
+  return a->node == b->node;
+}
+
+static void ast_ptr_free(ast_ptr_entry_t* e)
+{
+  POOL_FREE(ast_ptr_entry_t, e);
+}
+
+DECLARE_HASHMAP(ast_ptr_set, ast_ptr_set_t, ast_ptr_entry_t);
+DEFINE_HASHMAP(ast_ptr_set, ast_ptr_set_t, ast_ptr_entry_t, ast_ptr_hash,
+  ast_ptr_cmp, ast_ptr_free);
+
+typedef struct member_simplify_entry_t
+{
+  ast_t* entity;
+  const char* name;
+  bool ok;
+} member_simplify_entry_t;
+
+static size_t member_simplify_hash(member_simplify_entry_t* e)
+{
+  return ponyint_hash_ptr(e->entity) ^ (ponyint_hash_ptr(e->name) * 31);
+}
+
+static bool member_simplify_cmp(member_simplify_entry_t* a,
+  member_simplify_entry_t* b)
+{
+  return (a->entity == b->entity) && (a->name == b->name);
+}
+
+static void member_simplify_free(member_simplify_entry_t* e)
+{
+  POOL_FREE(member_simplify_entry_t, e);
+}
+
+DECLARE_HASHMAP(member_simplify_map, member_simplify_map_t,
+  member_simplify_entry_t);
+DEFINE_HASHMAP(member_simplify_map, member_simplify_map_t,
+  member_simplify_entry_t, member_simplify_hash, member_simplify_cmp,
+  member_simplify_free);
+
+typedef struct member_simplifying_frame_t
+{
+  ast_t* entity;
+  const char* name;
+  bool hit_in_progress;
+  struct member_simplifying_frame_t* next;
+} member_simplifying_frame_t;
+
 // The paths of each type parameter of a type alias definition, as
 // typealias.c records them.
 typedef struct alias_paths_entry_t
@@ -141,6 +228,13 @@ typedef struct program_t
   astlist_t* default_checks;
 
   template_map_t templates;
+  provided_origin_map_t provided_origins;
+  ast_ptr_set_t local_methods;
+  ast_ptr_set_t simplified_entities;
+  member_simplify_map_t member_simplified;
+  member_simplifying_frame_t* member_simplifying;
+  size_t member_simplifying_depth;
+  bool simplify_failed;
   alias_paths_map_t alias_paths;
   alias_renames_map_t alias_renames;
 
@@ -197,6 +291,13 @@ program_t* program_create()
   p->completeness_failed = false;
   p->default_checks = NULL;
   template_map_init(&p->templates, 64);
+  provided_origin_map_init(&p->provided_origins, 64);
+  ast_ptr_set_init(&p->local_methods, 64);
+  ast_ptr_set_init(&p->simplified_entities, 32);
+  member_simplify_map_init(&p->member_simplified, 64);
+  p->member_simplifying = NULL;
+  p->member_simplifying_depth = 0;
+  p->simplify_failed = false;
   alias_paths_map_init(&p->alias_paths, 16);
   alias_renames_map_init(&p->alias_renames, 16);
   p->alpha_typeparams = NULL;
@@ -214,6 +315,18 @@ void program_free(program_t* program)
   astlist_free(program->deferred);
   astlist_free(program->default_checks);
   template_map_destroy(&program->templates);
+  provided_origin_map_destroy(&program->provided_origins);
+  ast_ptr_set_destroy(&program->local_methods);
+  ast_ptr_set_destroy(&program->simplified_entities);
+  member_simplify_map_destroy(&program->member_simplified);
+
+  while(program->member_simplifying != NULL)
+  {
+    member_simplifying_frame_t* next = program->member_simplifying->next;
+    POOL_FREE(member_simplifying_frame_t, program->member_simplifying);
+    program->member_simplifying = next;
+  }
+
   alias_paths_map_destroy(&program->alias_paths);
   alias_renames_map_destroy(&program->alias_renames);
 
@@ -824,7 +937,10 @@ void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy)
   template_t* t = POOL_ALLOC(template_t);
   t->method = method;
   t->copy = copy;
-  template_map_put(&p->templates, t);
+  template_t* prev = template_map_put(&p->templates, t);
+
+  if(prev != NULL)
+    template_free(prev);
 }
 
 
@@ -836,6 +952,236 @@ ast_t* program_template(ast_t* anchor, ast_t* method)
   size_t index = HASHMAP_UNKNOWN;
   template_t* t = template_map_get(&p->templates, &key, &index);
   return (t == NULL) ? NULL : t->copy;
+}
+
+
+void program_remove_template(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  template_t key;
+  key.method = method;
+  template_t* prev = template_map_remove(&p->templates, &key);
+
+  if(prev != NULL)
+    template_free(prev);
+}
+
+
+void program_set_provided_origin(ast_t* anchor, ast_t* method, ast_t* origin)
+{
+  program_t* p = program_of(anchor);
+  provided_origin_t* e = POOL_ALLOC(provided_origin_t);
+  e->method = method;
+  e->origin = origin;
+  provided_origin_t* prev = provided_origin_map_put(&p->provided_origins, e);
+
+  if(prev != NULL)
+    provided_origin_free(prev);
+}
+
+
+ast_t* program_provided_origin(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  provided_origin_t key;
+  key.method = method;
+  size_t index = HASHMAP_UNKNOWN;
+  provided_origin_t* e = provided_origin_map_get(&p->provided_origins, &key,
+    &index);
+  return (e == NULL) ? NULL : e->origin;
+}
+
+
+void program_remove_provided_origin(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  provided_origin_t key;
+  key.method = method;
+  provided_origin_t* prev = provided_origin_map_remove(&p->provided_origins,
+    &key);
+
+  if(prev != NULL)
+    provided_origin_free(prev);
+}
+
+
+void program_set_local_method(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  ast_ptr_entry_t key;
+  key.node = method;
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(ast_ptr_set_get(&p->local_methods, &key, &index) != NULL)
+    return;
+
+  ast_ptr_entry_t* e = POOL_ALLOC(ast_ptr_entry_t);
+  e->node = method;
+  ast_ptr_set_putindex(&p->local_methods, e, index);
+}
+
+
+bool program_is_local_method(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  ast_ptr_entry_t key;
+  key.node = method;
+  size_t index = HASHMAP_UNKNOWN;
+  return ast_ptr_set_get(&p->local_methods, &key, &index) != NULL;
+}
+
+
+void program_remove_local_method(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  ast_ptr_entry_t key;
+  key.node = method;
+  ast_ptr_entry_t* prev = ast_ptr_set_remove(&p->local_methods, &key);
+
+  if(prev != NULL)
+    ast_ptr_free(prev);
+}
+
+
+bool program_entity_simplified(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  ast_ptr_entry_t key;
+  key.node = entity;
+  size_t index = HASHMAP_UNKNOWN;
+  return ast_ptr_set_get(&p->simplified_entities, &key, &index) != NULL;
+}
+
+
+void program_set_entity_simplified(ast_t* entity)
+{
+  program_t* p = program_of(entity);
+  ast_ptr_entry_t key;
+  key.node = entity;
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(ast_ptr_set_get(&p->simplified_entities, &key, &index) != NULL)
+    return;
+
+  ast_ptr_entry_t* e = POOL_ALLOC(ast_ptr_entry_t);
+  e->node = entity;
+  ast_ptr_set_putindex(&p->simplified_entities, e, index);
+}
+
+
+bool program_member_simplify_status(ast_t* entity, const char* name, bool* ok)
+{
+  program_t* p = program_of(entity);
+  member_simplify_entry_t key;
+  key.entity = entity;
+  key.name = name;
+  size_t index = HASHMAP_UNKNOWN;
+  member_simplify_entry_t* e = member_simplify_map_get(&p->member_simplified,
+    &key, &index);
+
+  if(e == NULL)
+    return false;
+
+  if(ok != NULL)
+    *ok = e->ok;
+
+  return true;
+}
+
+
+void program_set_member_simplify_status(ast_t* entity, const char* name,
+  bool ok)
+{
+  program_t* p = program_of(entity);
+  member_simplify_entry_t key;
+  key.entity = entity;
+  key.name = name;
+  size_t index = HASHMAP_UNKNOWN;
+  member_simplify_entry_t* e = member_simplify_map_get(&p->member_simplified,
+    &key, &index);
+
+  if(e != NULL)
+  {
+    e->ok = ok;
+    return;
+  }
+
+  e = POOL_ALLOC(member_simplify_entry_t);
+  e->entity = entity;
+  e->name = name;
+  e->ok = ok;
+  member_simplify_map_putindex(&p->member_simplified, e, index);
+}
+
+
+void program_member_simplify_begin(ast_t* entity, const char* name)
+{
+  program_t* p = program_of(entity);
+  member_simplifying_frame_t* f = POOL_ALLOC(member_simplifying_frame_t);
+  f->entity = entity;
+  f->name = name;
+  f->hit_in_progress = false;
+  f->next = p->member_simplifying;
+  p->member_simplifying = f;
+  p->member_simplifying_depth++;
+}
+
+
+bool program_member_simplify_end(ast_t* entity, const char* name)
+{
+  program_t* p = program_of(entity);
+  member_simplifying_frame_t* f = p->member_simplifying;
+  pony_assert(f != NULL);
+  pony_assert((f->entity == entity) && (f->name == name));
+  (void)entity;
+  (void)name;
+  bool hit = f->hit_in_progress;
+  p->member_simplifying = f->next;
+  p->member_simplifying_depth--;
+  POOL_FREE(member_simplifying_frame_t, f);
+  return hit;
+}
+
+
+void program_member_simplify_mark_hit(ast_t* anchor)
+{
+  program_t* p = program_of(anchor);
+
+  if(p->member_simplifying != NULL)
+    p->member_simplifying->hit_in_progress = true;
+}
+
+
+bool program_member_simplifying(ast_t* entity, const char* name)
+{
+  program_t* p = program_of(entity);
+
+  for(member_simplifying_frame_t* f = p->member_simplifying; f != NULL;
+    f = f->next)
+  {
+    if((f->entity == entity) && (f->name == name))
+      return true;
+  }
+
+  return false;
+}
+
+
+size_t program_member_simplify_depth(ast_t* anchor)
+{
+  return program_of(anchor)->member_simplifying_depth;
+}
+
+
+bool program_simplify_failed(ast_t* anchor)
+{
+  return program_of(anchor)->simplify_failed;
+}
+
+
+void program_set_simplify_failed(ast_t* anchor, bool failed)
+{
+  program_of(anchor)->simplify_failed = failed;
 }
 
 

@@ -11,14 +11,14 @@ class Pair[A: Any val, B: Any val]
   fun code(): I32 =>
     0
 
+  fun code(): I32 iftype (A, B) <: (Stringable val, Stringable val) =>
+    3
+
   fun code(): I32 iftype A <: Stringable val =>
     1
 
   fun code(): I32 iftype B <: Stringable val =>
     2
-
-  fun code(): I32 iftype (A, B) <: (Stringable val, Stringable val) =>
-    3
 
 actor Main
   new create(env: Env) =>

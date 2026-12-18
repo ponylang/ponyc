@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <ast/ast.h>
+#include <type/cap.h>
 
 #include "util.h"
 
@@ -762,8 +763,706 @@ TEST_F(TraitsTest, InterfaceStructuralMissingSpecializations)
 }
 
 
-TEST_F(TraitsTest, LocalMethodGroupAcceptsEquivalentInheritedGuard)
+TEST_F(TraitsTest, GuardOnMutualSubtypeInterfaceMatches)
 {
+  // I1 and I2 have the same specializations in another order, with the same
+  // result type where they overlap. They are subtypes of each other, and
+  // every type is a subtype of both or of neither, so the guards hold for
+  // the same types.
+  const char* src =
+    "interface val I1\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "interface val I2\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: I1\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: I2 => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, GuardOnMutualSubtypeInterfaceTypeArgMatches)
+{
+  // I1 and I2 are subtypes of each other, so Cell[I1] and Cell[I2] are the
+  // same type.
+  const char* src =
+    "interface val I1\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "interface val I2\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "class A\n"
+    "class B\n"
+    "class val Cell[Q: Any val]\n"
+    "  new val create() => None\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: Cell[I1]\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: Cell[I2] => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, EarlierGuardOnEquivalentInterfaceShadows)
+{
+  // I1 and I2 are subtypes of each other, so C's first guard holds for every
+  // type its second holds for.
+  const char* src =
+    "interface val I1\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "interface val I2\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: I1\n"
+    "  fun f(): B val iftype M <: U32\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: I2 and M <: Any val => recover val A end\n"
+    "  fun f(): A val iftype M <: I1 => recover val A end\n"
+    "  fun f(): B val iftype M <: U32 => recover val B end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardMatches)
+{
+  // The same lambda type written twice is the same type.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: {[Q: Any val](Q, M): Q ?} val\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: {[R: Any val](R, M): R ?} val => recover "
+      "val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherPartialRejected)
+{
+  // One lambda type is partial.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: {(U8): U8 ?} val\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: {(U8): U8} val => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherParameterRejected)
+{
+  // The parameter types differ.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: {(U8): U8} val\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: {(U16): U8} val => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherNameRejected)
+{
+  // The method names differ.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: {foo(U8): U8} val\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: {bar(U8): U8} val => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherReceiverRejected)
+{
+  // The receiver capabilities differ.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: {ref(U8): U8} val\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: {box(U8): U8} val => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherConstraintRejected)
+{
+  // The constraints of Q differ.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val iftype M <: {[Q: Any val](Q): Q} val\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val iftype M <: {[Q: Any ref](Q): Q} val => recover val "
+      "A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, GuardSubjectOnMutualSubtypeInterfacesRejected)
+{
+  // I1 and I2 are subtypes of each other. The guards `I1 <: N` and `I2 <: N`
+  // aren't written the same way, so C inherits two specializations, and T1's
+  // has no body.
+  const char* src =
+    "interface val I1\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "interface val I2\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "class A\n"
+    "class B\n"
+    "trait val T1[M: Any val, N: Any val]\n"
+    "  fun f(): A val iftype M <: N\n"
+    "  fun f(): (A val | B val)\n"
+    "trait val T2[M: Any val, N: Any val]\n"
+    "  fun f(): A val iftype M <: N => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n"
+    "primitive C[N: Any val] is (T2[I1, N] & T1[I2, N])\n";
+
+  const char* errs[] = {"no body found for method", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, TupleSpecializationAfterItsElementGuardIsUnreachable)
+{
+  // (M, N) <: (U8, U16) is M <: U8 and N <: U16, and every type that satisfies
+  // it satisfies the earlier N <: U16. If this compiled, an interface with
+  // such a specialization would have a subtype that a reordered, equivalent
+  // interface doesn't have.
+  const char* src =
+    "interface val NBM\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "    iftype (M, N) <: (U8, U16)\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, GuardOnProvidedTraitShadows)
+{
+  // K[NMB] provides Sb[NMB], which provides Su[NMB]. C doesn't need the
+  // specialization for K[NMB].
+  const char* src =
+    "interface val NMB\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
+    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
+    "class A\n"
+    "class B\n"
+    "trait val Su[Q: Any val]\n"
+    "trait val Sb[Q: Any val] is Su[Q]\n"
+    "primitive K[Q: Any val] is Sb[Q]\n"
+    "trait val T[M: Any val, Z: Any val]\n"
+    "  fun f(): (A val | B val) iftype M <: Su[NMB]\n"
+    "  fun f(): A val iftype M <: K[Z]\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M, NMB]\n"
+    "  fun f(): (A val | B val) iftype M <: Su[NMB] => recover val B end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherNestedTypeParamRejected)
+{
+  // R and Q are both the first type parameter of their lambda type, and they
+  // are different type parameters.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val\n"
+    "    iftype M <: {[Q: Any val](): {[R: Any val](R): U8} val} val\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val\n"
+    "    iftype M <: {[Q: Any val](): {[R: Any val](Q): U8} val} val\n"
+    "    => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, GuardWithEphemeralValMatchesVal)
+{
+  // `^` has no effect on a val.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): A val\n"
+    "    iftype M <: U8 val^\n"
+    "  fun f(): (A val | B val)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): A val\n"
+    "    iftype M <: U8 val\n"
+    "    => recover val A end\n"
+    "  fun f(): (A val | B val) => recover val B end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherDefaultMatches)
+{
+  // A default type argument isn't part of a lambda type: both guards hold
+  // for the same types.
+  const char* src =
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: {[Q: Any val = U8](Q)} val\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: {[Q: Any val = U16](Q)} val => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithMoreParametersRejected)
+{
+  // The numbers of parameters differ.
+  const char* src =
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: {(U8)} val\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: {(U8, U8)} val => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithMoreTypeParametersRejected)
+{
+  // The numbers of type parameters differ.
+  const char* src =
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: {[Q: Any val](U8)} val\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: {[Q: Any val, R: Any val](U8)} val => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, GuardOnNestedAliasMatches)
+{
+  // Nested uses of an alias are finite, however deep.
+  const char* src =
+    "type L[X: Any val] is Array[X] val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: L[L[L[L[L[L[U8]]]]]]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: L[L[L[L[L[L[U8]]]]]] => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, GuardOnAliasNestedFourDeepWithOtherTypeArgRejected)
+{
+  // The types differ only in the innermost type argument.
+  const char* src =
+    "type L[X: Any val] is Array[X] val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: L[L[L[L[U8]]]]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: L[L[L[L[U16]]]] => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "type does not implement its provides list",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, GuardOnNestedAliasWithOtherTypeArgRejected)
+{
+  // The types differ only in the innermost type argument. At six levels the
+  // subtype checks in the comparison stop.
+  // TODO: expect the frames of GuardOnAliasNestedFourDeepWithOtherTypeArgRejected
+  // when ponylang/ponyc#7553 is fixed.
+  const char* src =
+    "type L[X: Any val] is Array[X] val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: L[L[L[L[L[L[U8]]]]]]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: L[L[L[L[L[L[U16]]]]]] => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    "cannot decide iftype specialization guard for method 'f'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+TEST_F(TraitsTest, GuardOnSameRecursiveLambdaAliasMatches)
+{
+  // The same alias with the same type arguments is the same type.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type F[X: Any val] is {[Q: Any val](X): K[F[Q]]} val\n"
+    "trait val T[M: Any val, N: Any val]\n"
+    "  fun f(): U8 iftype M <: F[N]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val, N: Any val] is T[M, N]\n"
+    "  fun f(): U8 iftype M <: F[N] => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithDefaultOnOneSideMatches)
+{
+  // Default type arguments count only if both lambda types have one.
+  const char* src =
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: {[Q: Any val = U8](Q)} val\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: {[Q: Any val](Q)} val => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, GuardOnEquivalentRecursiveLambdaAliasMatches)
+{
+  // R and S are recursive, and they unfold to the same types.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type R[X: Any val] is {(X): K[R[X]]} val\n"
+    "type S[X: Any val] is {(X): K[S[X]]} val\n"
+    "trait val T[M: Any val, N: Any val]\n"
+    "  fun f(): U8 iftype M <: R[N]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val, N: Any val] is T[M, N]\n"
+    "  fun f(): U8 iftype M <: S[N] => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, GuardOnDoublingAliasesRejected)
+{
+  // Each alias names the one before it twice, so the work doubles with each
+  // level. The comparison has to give up.
+  std::string src;
+
+  for(const char* name : {"P", "Q"})
+  {
+    src += std::string("type ") + name + "0 is U8\n";
+
+    for(int i = 1; i <= 40; i++)
+    {
+      std::string level = name + std::to_string(i - 1);
+      src += std::string("type ") + name + std::to_string(i) + " is Array[(" +
+        level + ", " + level + ")] val\n";
+    }
+  }
+
+  src +=
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: P40\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: Q40 => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    "cannot decide iftype specialization guard for method 'f'", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+}
+
+TEST_F(TraitsTest, GuardOnOffsetRecursiveLambdaAliasesMatches)
+{
+  // G and H name each other, and both are the same type as F.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type F is {[A: Any val](A): K[F]} val\n"
+    "type G is {[B: Any val](B): K[H]} val\n"
+    "type H is {[C: Any val](C): K[G]} val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: F\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive P[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: G => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, GuardOnDoublingRecursiveAliasesRejected)
+{
+  // Each alias names the next one twice, and the last one names the first, so
+  // the work doubles with each level. The comparison has to give up.
+  std::string src;
+
+  for(const char* name : {"P", "Q"})
+  {
+    src += std::string("type ") + name + "0 is (U8 | Array[" + name +
+      "1] val)\n";
+
+    for(int i = 1; i < 40; i++)
+    {
+      std::string next = name + std::to_string(i + 1);
+      src += std::string("type ") + name + std::to_string(i) + " is Array[(" +
+        next + ", " + next + ")] val\n";
+    }
+
+    src += std::string("type ") + name + "40 is Array[" + name + "0] val\n";
+  }
+
+  src +=
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: P0\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: Q0 => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    "cannot decide iftype specialization guard for method 'f'", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+}
+
+// A trait T and a primitive Impl that provides it, with guards on the aliases
+// A and B, in one order or the other. C and D agree only if both A and B, and
+// P and Q, do. P and Q don't, so neither do A and B.
+static std::string aliases_that_fail_after_assuming(bool swap)
+{
+  return std::string(
+    "type A is (None | Array[C] val | Array[P] val | Array[Q] val)\n"
+    "type B is (None | Array[D] val | Array[P] val | Array[Q] val)\n"
+    "type C is Array[(A, P)] val\n"
+    "type D is Array[(B, Q)] val\n"
+    "type P is Array[(C, U8)] val\n"
+    "type Q is Array[(D, U16)] val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: ") + (swap ? "A" : "B") + "\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive Impl[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: " + (swap ? "B" : "A") + " => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+}
+
+static const char* aliases_that_fail_frames[] = {
+  "String val is not a subtype of U8 val",
+  "not every element of (U8 val | String val) is a subtype of U8 val",
+  "method result (U8 val | String val) is not a subtype of U8 val",
+  "this method 'f' isn't a subtype of the supertype's method below, "
+    "and ponyc can't show that the two are never chosen for the same types",
+  "the supertype's method",
+  NULL
+};
+
+TEST_F(TraitsTest, GuardOnAliasesThatFailAfterAssumingDontMatch)
+{
+  std::string src = aliases_that_fail_after_assuming(false);
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char** frames[] = {aliases_that_fail_frames, NULL};
+  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+}
+
+TEST_F(TraitsTest, GuardOnAliasesThatFailAfterAssumingDontMatchInOtherOrder)
+{
+  std::string src = aliases_that_fail_after_assuming(true);
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char** frames[] = {aliases_that_fail_frames, NULL};
+  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+}
+
+TEST_F(TraitsTest, GuardOnAliasesInSiblingLambdasRejected)
+{
+  // Each alias names the next one in two lambda types, so the work doubles
+  // with each level. The comparison has to give up.
+  std::string src =
+    "class val K[X: Any val]\n"
+    "class val K2[X: Any val, Y: Any val]\n";
+
+  for(const char* name : {"L", "R"})
+  {
+    for(int i = 0; i < 40; i++)
+    {
+      std::string next = name + std::to_string(i + 1);
+      src += std::string("type ") + name + std::to_string(i) +
+        "[X: Any val] is K2[{(X): K[" + next + "[X]]} val, {(X, U8): K[" +
+        next + "[X]]} val]\n";
+    }
+
+    src += std::string("type ") + name + "40[X: Any val] is K[X]\n";
+  }
+
+  src +=
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: {[S: Any val](S): K[L0[S]]} val\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: {[S: Any val](S): K[R0[S]]} val => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    "cannot decide iftype specialization guard for method 'f'", NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithUnusedTypeArgumentMatches)
+{
+  // X isn't in the lambda type's signature, so both guards are {(P)} val.
+  const char* src =
+    "interface val Takes[X: Any val]\n"
+    "  fun c(x: X)\n"
+    "primitive P\n"
+    "  fun c(x: (U8 | U16)) => None\n"
+    "type F[X: Any val, Y: Takes[X] val] is {(Y)} val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: F[U8, P]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: F[U16, P] => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, LambdaTypeGuardWithOtherTypeArgumentRejected)
+{
+  // X is in the lambda type's signature.
+  const char* src =
+    "interface val Takes[X: Any val]\n"
+    "  fun c(x: X)\n"
+    "primitive P\n"
+    "  fun c(x: (U8 | U16)) => None\n"
+    "type F[X: Any val, Y: Takes[X] val] is {(Y, X)} val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: F[U8, P]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: F[U16, P] => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    "this method 'f' isn't a subtype of the supertype's method below, "
+      "and ponyc can't show that the two are never chosen for the same types",
+    "the supertype's method",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+TEST_F(TraitsTest, GuardOnRecursiveLambdaAliasRejected)
+{
+  // F's parameter takes the type parameter of the lambda type two levels up,
+  // and G's takes that of the one above it.
+  const char* src =
+    "class val K[X: Any val]\n"
+    "type F[X: Any val, Y: Any val] is {[S: Any val](X): K[F[Y, S]]} val\n"
+    "type P[Z: Any val] is\n"
+    "  {[D: Any val](Z): K[{[E: Any val](D):\n"
+    "    K[{[H: Any val](H): K[P[E]]} val]} val]} val\n"
+    "type G is {[D1: Any val](U8): K[{[D2: Any val](U8): K[P[D1]]} val]} val\n"
+    "trait val T[M: Any val]\n"
+    "  fun f(): U8 iftype M <: F[U8, U8]\n"
+    "  fun f(): (U8 | String)\n"
+    "primitive C[M: Any val] is T[M]\n"
+    "  fun f(): U8 iftype M <: G => 1\n"
+    "  fun f(): (U8 | String) => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, LocalMethodGroupAcceptsGuardOnEquivalentInterface)
+{
+  // First and Second have the same methods, so the guards hold for the same
+  // types.
   const char* src =
     "trait Group[A: Any val]\n"
     "  fun check(): U64 => 10\n"
@@ -1099,10 +1798,10 @@ TEST_F(TraitsTest, MultiInheritGenericMethodTypeParamEphemeralFail)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamIsNotSubtype)
+TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamWithSameResult)
 {
-  // The interface's specialization guards its first type parameter, A. C's
-  // guards its second, which C also names A.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
@@ -1116,15 +1815,7 @@ TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamIsNotSubtype)
     "  fun apply() =>\n"
     "    let i: I = C\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, InheritedMethodPackageQualifiedNameKeepsMeaning)
@@ -1148,10 +1839,10 @@ TEST_F(TraitsTest, InheritedMethodPackageQualifiedNameKeepsMeaning)
   TEST_COMPILE(src);
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamIsNotSubtypeInIsect)
+TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamWithSameResultInIsect)
 {
-  // Like SpecializationGuardOnDifferentTypeParamIsNotSubtype, through an
-  // intersection that contains C.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
@@ -1169,13 +1860,13 @@ TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamIsNotSubtypeInIsect)
     "  fun apply(c: (C & J)) =>\n"
     "    let i: I = c\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_compile(src, "expr"));
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnOtherTypeIsNotSubtype)
+TEST_F(TraitsTest, SpecializationGuardOnOtherTypeWithSameResult)
 {
-  // The guards test the same type parameter against different types.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val](a: A): U8\n"
@@ -1189,15 +1880,7 @@ TEST_F(TraitsTest, SpecializationGuardOnOtherTypeIsNotSubtype)
     "  fun apply() =>\n"
     "    let i: I = C\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, SpecializationMatchingGuardOtherSignatureNotSubtype)
@@ -1217,24 +1900,14 @@ TEST_F(TraitsTest, SpecializationMatchingGuardOtherSignatureNotSubtype)
     "    let j: J = D\n";
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'g' is missing a required specialization",
-    "this specialization has the required guard but an incompatible "
-      "signature",
-    "None val is not a subtype of U8 val",
-    "not every element of (U8 val | None val) is a subtype of U8 val",
-    "method result (U8 val | None val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnOtherTypeTwoTypeParamsIsNotSubtype)
+TEST_F(TraitsTest, SpecializationGuardOnOtherTypeTwoTypeParamsWithSameResult)
 {
-  // The guards test the type parameter in the same position, with different
-  // types.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
@@ -1248,15 +1921,7 @@ TEST_F(TraitsTest, SpecializationGuardOnOtherTypeTwoTypeParamsIsNotSubtype)
     "  fun apply() =>\n"
     "    let i: I = C\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, SpecializationWithFewerTypeParamsIsNotSubtype)
@@ -1277,25 +1942,14 @@ TEST_F(TraitsTest, SpecializationWithFewerTypeParamsIsNotSubtype)
     "    let i: I = C\n";
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "methods have a different number of type parameters",
-    "method 'f' has an incompatible signature",
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    "this specialization has a different number of type parameters, so its "
-      "guard was not compared",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, AndGuardOnOtherTypeParamsIsNotSubtype)
+TEST_F(TraitsTest, AndGuardOnOtherTypeParamsWithSameResult)
 {
-  // Both of the inherited guard's clauses test B, while the interface's test
-  // A and B. Both type parameters are narrowed to U32, but they are different
-  // type parameters.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
@@ -1313,15 +1967,7 @@ TEST_F(TraitsTest, AndGuardOnOtherTypeParamsIsNotSubtype)
     "  fun apply() =>\n"
     "    let i: I = C\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, AndGuardClausesInOtherOrderIsSubtype)
@@ -1364,10 +2010,10 @@ TEST_F(TraitsTest, AndGuardClausesWithDifferentTypesInOtherOrderIsSubtype)
   TEST_COMPILE(src);
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnClassTypeParamIsNotSubtype)
+TEST_F(TraitsTest, SpecializationGuardOnClassTypeParamWithSameResult)
 {
-  // I's guard tests f's first type parameter. C's tests C's own type
-  // parameter, which is U8 in C[U8], the type I's guard compares A against.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
@@ -1381,21 +2027,15 @@ TEST_F(TraitsTest, SpecializationGuardOnClassTypeParamIsNotSubtype)
     "  fun apply() =>\n"
     "    let i: I = C[U8]\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnTypeArgIsNotSubtype)
+TEST_F(TraitsTest, SpecializationGuardOnTypeArgSimplifiedIsSubtype)
 {
   // Both guards test the type's own type parameter, which is U32 for I and
-  // String for C.
+  // String for C. After guard simplification, I[U32]'s `U32 <: U32` evaluates
+  // to true and C[String]'s `String <: U32` evaluates to false, so both reduce
+  // to `fun f(): U8` and C[String] is a subtype of I[U32].
   const char* src =
     "interface I[T: Any val]\n"
     "  fun f(): U8\n"
@@ -1409,10 +2049,34 @@ TEST_F(TraitsTest, SpecializationGuardOnTypeArgIsNotSubtype)
     "  fun apply(c: C[String]) =>\n"
     "    let i: I[U32] = c\n";
 
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, SpecializationGuardOnTypeArgNarrowerTrueIsNotSubtype)
+{
+  // Companion to SpecializationGuardOnTypeArgSimplifiedIsSubtype: when
+  // I[U32]'s true specialization narrows the return type to U8 while
+  // C[String]'s surviving default returns (U8 | String), C[String] is not a
+  // subtype of I[U32].
+  const char* src =
+    "interface I[T: Any val]\n"
+    "  fun f(): (U8 | String)\n"
+    "  fun f(): U8 iftype T <: U32 val\n"
+
+    "class C[T: Any val]\n"
+    "  fun f(): (U8 | String) => \"x\"\n"
+    "  fun f(): U8 iftype T <: U32 val => 1\n"
+
+    "primitive P\n"
+    "  fun apply(c: C[String]) =>\n"
+    "    let i: I[U32] = c\n";
+
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    "method 'f' has an incompatible signature",
     NULL
   };
   const char** frames[] = {frame0, NULL};
@@ -1444,9 +2108,13 @@ TEST_F(TraitsTest, SpecializationGuardOnNarrowedTypeParamIsSubtype)
   TEST_COMPILE(src);
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnOtherNarrowedTypeParamIsNotSubtype)
+TEST_F(TraitsTest,
+  SpecializationGuardOnOtherNarrowedUnsatisfiableTypeParamIsSubtype)
 {
-  // Inside the iftypes, c is a C[B], which is not an I[A].
+  // U32 does not implement Showable, so `(A & U32)` and `(B & U32)` are both
+  // unsatisfiable once A and B are narrowed to Showable. Constructive
+  // refutation evaluates both guards to false, so both reduce to `fun f(): U8`
+  // and C[B] is a subtype of I[A].
   const char* src =
     "interface Showable\n"
     "  fun show(): U8\n"
@@ -1467,15 +2135,41 @@ TEST_F(TraitsTest, SpecializationGuardOnOtherNarrowedTypeParamIsNotSubtype)
     "      end\n"
     "    end\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
+  TEST_COMPILE(src);
+}
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+TEST_F(TraitsTest,
+  SpecializationGuardOnOtherNarrowedSatisfiableTypeParamWithSameResult)
+{
+  // Companion to
+  // SpecializationGuardOnOtherNarrowedUnsatisfiableTypeParamIsSubtype:
+  // Target implements Showable, so `A <: Target val` and `B <: Target val`
+  // remain undecided and distinct. Every method has the same result type, so
+  // C[B] is still an I[A].
+  const char* src =
+    "interface val Showable\n"
+    "  fun show(): U8\n"
+
+    "primitive Target\n"
+    "  fun show(): U8 => 0\n"
+
+    "interface I[T: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype T <: Target val\n"
+
+    "class C[T: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype T <: Target val => 1\n"
+
+    "primitive P\n"
+    "  fun apply[A: Any val, B: Any val](c: C[B]) =>\n"
+    "    iftype A <: Showable then\n"
+    "      iftype B <: Showable then\n"
+    "        let i: I[A] = c\n"
+    "      end\n"
+    "    end\n";
+
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, SpecializationGuardOnTypeParamsNarrowedToSameTypeIsSubtype)
@@ -1570,9 +2264,10 @@ TEST_F(TraitsTest, TupleGuardWithRenamedTypeParamsIsSubtype)
   TEST_COMPILE(src);
 }
 
-TEST_F(TraitsTest, TupleGuardOnTypeParamsInOtherOrderIsNotSubtype)
+TEST_F(TraitsTest, TupleGuardOnTypeParamsInOtherOrderWithSameResult)
 {
-  // C's guard tests its second type parameter, then its first.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
@@ -1588,21 +2283,13 @@ TEST_F(TraitsTest, TupleGuardOnTypeParamsInOtherOrderIsNotSubtype)
     "  fun apply() =>\n"
     "    let i: I = C\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
-TEST_F(TraitsTest, TupleGuardOnClassTypeParamIsNotSubtype)
+TEST_F(TraitsTest, TupleGuardOnClassTypeParamWithSameResult)
 {
-  // C's guard tests C's own type parameter where I's tests f's first type
-  // parameter.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
@@ -1618,15 +2305,7 @@ TEST_F(TraitsTest, TupleGuardOnClassTypeParamIsNotSubtype)
     "  fun apply() =>\n"
     "    let i: I = C[U8]\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, OrGuardClausesInOtherOrderIsSubtype)
@@ -1653,32 +2332,42 @@ TEST_F(TraitsTest, OrGuardClausesInOtherOrderIsSubtype)
   TEST_COMPILE(src);
 }
 
-TEST_F(TraitsTest, TupleGuardWithDifferentArityIsNotSubtype)
+// An interface I and a class C[Z] whose tuple guard has one more element, on
+// Z, and `P.apply`, which uses a C[`z`] as an I.
+static std::string tuple_guard_with_class_typeparam(const char* z)
 {
-  const char* src =
+  return std::string(
     "interface I\n"
-    "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): (U8 | None)\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
     "    iftype (A, B) <: (U32 val, U32 val)\n"
 
     "class C[Z: Any val]\n"
-    "  fun f[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): (U8 | None) => None\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
     "    iftype (A, B, Z) <: (U32 val, U32 val, U32 val) => 1\n"
 
     "primitive P\n"
     "  fun apply() =>\n"
-    "    let i: I = C[U32]\n";
+    "    let i: I = C[") + z + "]\n";
+}
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
+TEST_F(TraitsTest, TupleGuardWithMoreElementsThatHoldCovers)
+{
+  // With U32 for Z, C's guard is A <: U32 and B <: U32, which is I's guard.
+  std::string src = tuple_guard_with_class_typeparam("U32");
+  DO(test_compile(src.c_str(), "expr"));
+}
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+TEST_F(TraitsTest, TupleGuardWithMoreElementsThatDontHoldDoesntCover)
+{
+  // With U8 for Z, C's guard never holds, and C's unguarded method doesn't
+  // return what I's specialization returns.
+  std::string src = tuple_guard_with_class_typeparam("U8");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "right side must be a subtype of left side",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
 }
 
 TEST_F(TraitsTest, SecondSpecializationMatchingGuardOtherSignatureNotSubtype)
@@ -1701,49 +2390,35 @@ TEST_F(TraitsTest, SecondSpecializationMatchingGuardOtherSignatureNotSubtype)
     "    let j: J = D\n";
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'g' is missing a required specialization",
-    "this specialization has the required guard but an incompatible "
-      "signature",
-    "None val is not a subtype of U8 val",
-    "not every element of (U8 val | None val) is a subtype of U8 val",
-    "method result (U8 val | None val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, AndGuardWithFewerClausesIsNotSubtype)
+TEST_F(TraitsTest, AndGuardWithFewerClausesWithSameResult)
 {
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface val Named\n"
     "  fun name(): String\n"
+    "interface val Sized\n"
+    "  fun size(): USize\n"
 
     "interface I\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
-    "    iftype A <: U8 val and B <: U8 val and A <: Named\n"
+    "    iftype A <: Sized and B <: U8 val and A <: Named\n"
 
     "class C\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
-    "    iftype B <: U8 val and A <: U8 val => 1\n"
+    "    iftype B <: U8 val and A <: Sized => 1\n"
 
     "primitive P\n"
     "  fun apply() =>\n"
     "    let i: I = C\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, SpecializationWithExtraDefaultedTypeParamIsNotSubtype)
@@ -1765,21 +2440,20 @@ TEST_F(TraitsTest, SpecializationWithExtraDefaultedTypeParamIsNotSubtype)
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    "this specialization has a different number of type parameters, so its "
-      "guard was not compared",
+    "methods have a different number of type parameters",
+    "this method 'f' isn't a subtype of the supertype's method below, "
+      "and ponyc can't show that the two are never chosen for the same types",
+    "the supertype's method",
     NULL
   };
   const char** frames[] = {frame0, NULL};
-
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
-TEST_F(TraitsTest, OrGuardOnOtherTypeParamsIsNotSubtype)
+TEST_F(TraitsTest, OrGuardOnOtherTypeParamsWithSameResult)
 {
-  // Inside apply, A and B are different type parameters, so C's guard, which
-  // tests its second type parameter, is not I's, which tests its first.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "interface I[X: Any val, Y: Any val]\n"
     "  fun f(): U8\n"
@@ -1793,15 +2467,7 @@ TEST_F(TraitsTest, OrGuardOnOtherTypeParamsIsNotSubtype)
     "  fun apply[A: Any val, B: Any val](c: C[A, B]) =>\n"
     "    let i: I[A, B] = c\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, SpecializationWithExtraTypeParamAndOtherGuardIsNotSubtype)
@@ -1823,16 +2489,8 @@ TEST_F(TraitsTest, SpecializationWithExtraTypeParamAndOtherGuardIsNotSubtype)
     "    let j: I = D\n";
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    "this specialization has a different number of type parameters, so its "
-      "guard was not compared",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, SpecializationMatchingGuardAfterExtraTypeParamIsReported)
@@ -1856,24 +2514,14 @@ TEST_F(TraitsTest, SpecializationMatchingGuardAfterExtraTypeParamIsReported)
     "    let j: I = D\n";
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "this specialization has the required guard but an incompatible "
-      "signature",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, SpecializationGuardOnOtherPositionThanTraitNotProvided)
+TEST_F(TraitsTest, SpecializationGuardOnOtherPositionThanTraitWithSameResult)
 {
-  // C's specialization guards its second type parameter, and T's its first,
-  // so C doesn't have T's specialization.
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "trait T\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
@@ -1884,15 +2532,7 @@ TEST_F(TraitsTest, SpecializationGuardOnOtherPositionThanTraitNotProvided)
     "  fun f[B: Any val, A: Any val](a: B, b: A): U8\n"
     "    iftype A <: U32 val => 2\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, OverrideWithRepeatedGuardClauseDoesNotReplace)
@@ -1927,6 +2567,34 @@ TEST_F(TraitsTest, OverrideWithFewerGuardClausesDoesNotReplace)
   const char* src =
     "interface val Named\n"
     "  fun name(): String\n"
+    "interface val Sized\n"
+    "  fun size(): USize\n"
+
+    "trait T\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
+    "    iftype A <: Sized and B <: U8 val and A <: Named => 1\n"
+
+    "class C is T\n"
+    "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
+    "    iftype A <: Sized and B <: U8 val => 2\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedSpecializationWithClausesThatCantHoldTogether)
+{
+  // No type is both a U32 and a Named, so T's specialization is never used,
+  // and C doesn't inherit it. Each clause alone can hold.
+  const char* src =
+    "interface val Named\n"
+    "  fun name(): String\n"
 
     "trait T\n"
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8 => 0\n"
@@ -1937,12 +2605,566 @@ TEST_F(TraitsTest, OverrideWithFewerGuardClausesDoesNotReplace)
     "  fun f[A: Any val, B: Any val](a: A, b: B): U8\n"
     "    iftype A <: U32 val and B <: U8 val => 2\n";
 
-  const char* errs[] = {
-    "specialization is unreachable because a previous guard matches all the "
-      "same types",
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, SpecializationWithClausesThatCantHoldTogetherIsNotRequired)
+{
+  // No type is both a U8 and a String, so T's specialization is never used.
+  // C, which has only an unguarded method with another result type, still
+  // provides T.
+  const char* src =
+    "trait T\n"
+    "  fun f[A: Any val](): (U8 | String)\n"
+    "  fun f[A: Any val](): U8 iftype A <: U8 and A <: String\n"
+
+    "class C is T\n"
+    "  fun f[A: Any val](): (U8 | String) => \"x\"\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, SpecializationWithClausesThatCanHoldTogetherIsRequired)
+{
+  // Control for SpecializationWithClausesThatCantHoldTogetherIsNotRequired:
+  // A <: U8 and B <: String can hold, so C has to
+  // have a method for it.
+  const char* src =
+    "trait T\n"
+    "  fun f[A: Any val, B: Any val](): (U8 | String)\n"
+    "  fun f[A: Any val, B: Any val](): U8 iftype A <: U8 and B <: String\n"
+
+    "class C is T\n"
+    "  fun f[A: Any val, B: Any val](): (U8 | String) => \"x\"\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedTupleGuardThatCantHoldAfterSubstitution)
+{
+  // In C, T's guard is (A, A) <: (U8, String): A <: U8 and A <: String, which
+  // no type satisfies. So C doesn't inherit the specialization, which has no
+  // body.
+  const char* src =
+    "trait T[X: Any val, Y: Any val]\n"
+    "  fun f(): (U8 | String) => \"x\"\n"
+    "  fun f(): U8 iftype (X, Y) <: (U8, String)\n"
+
+    "class C[A: Any val] is T[A, A]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedTupleGuardThatCanHoldAfterSubstitution)
+{
+  // Control for InheritedTupleGuardThatCantHoldAfterSubstitution:
+  // (A, B) <: (U8, String) can hold, so C inherits
+  // the specialization, and has to give it a body.
+  const char* src =
+    "trait T[X: Any val, Y: Any val]\n"
+    "  fun f(): (U8 | String) => \"x\"\n"
+    "  fun f(): U8 iftype (X, Y) <: (U8, String)\n"
+
+    "class C[A: Any val, B: Any val] is T[A, B]\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// Whether a class is a subtype of an interface, for a method `f` with two type
+// parameters. Each has an unguarded method with the result type (U8 | None),
+// and a specialization with the result type U8 and the given guard. The
+// class's unguarded method doesn't override the interface's specialization, so
+// the class is a subtype only if its own specialization is chosen for every
+// type that the interface's is chosen for.
+static std::string guarded_pair(const char* iface_guard,
+  const char* class_guard, const char* class_typeparams = "",
+  const char* class_typeargs = "")
+{
+  return std::string(
+    "interface I\n"
+    "  fun f[A: Any val, B: Any val](): (U8 | None)\n"
+    "  fun f[A: Any val, B: Any val](): U8 iftype ") + iface_guard + "\n"
+    "class C" + class_typeparams + "\n"
+    "  fun f[A: Any val, B: Any val](): (U8 | None) => None\n"
+    "  fun f[A: Any val, B: Any val](): U8 iftype " + class_guard + " => 1\n"
+    "primitive P\n"
+    "  fun apply(c: C" + class_typeargs + "): I => c\n";
+}
+
+TEST_F(TraitsTest, SpecializationWithSameGuardCoversInterfaceSpecialization)
+{
+  std::string src = guarded_pair("A <: U32", "A <: U32");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, SpecializationGuardOnOtherTypeParamDoesntCover)
+{
+  std::string src = guarded_pair("A <: U32", "B <: U32");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, SpecializationGuardOnOtherTypeDoesntCover)
+{
+  std::string src = guarded_pair("A <: U32", "A <: U16");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, SpecializationGuardOnWiderTypeCovers)
+{
+  // Every U32 is a (U32 | U16).
+  std::string src = guarded_pair("A <: U32", "A <: (U32 | U16)");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, SpecializationGuardOnNarrowerTypeDoesntCover)
+{
+  std::string src = guarded_pair("A <: (U32 | U16)", "A <: U32");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, TupleGuardInSameOrderCovers)
+{
+  std::string src = guarded_pair("(A, B) <: (U32, U16)",
+    "(A, B) <: (U32, U16)");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, TupleGuardIsItsElementClauses)
+{
+  std::string src = guarded_pair("(A, B) <: (U32, U16)",
+    "B <: U16 and A <: U32");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, TupleGuardInOtherOrderDoesntCover)
+{
+  std::string src = guarded_pair("(A, B) <: (U32, U16)",
+    "(B, A) <: (U32, U16)");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, SpecializationGuardOnClassTypeParamDoesntCover)
+{
+  std::string src = guarded_pair("A <: U32", "Z <: U32", "[Z: Any val]",
+    "[U8]");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, SpecializationGuardOnClassTypeParamThatHoldsCovers)
+{
+  // Control for SpecializationGuardOnClassTypeParamDoesntCover: with U32 for
+  // Z, C's guard always holds, so
+  // its specialization is its unguarded method.
+  std::string src = guarded_pair("A <: U32", "Z <: U32", "[Z: Any val]",
+    "[U32]");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, AndGuardWithFewerClausesCovers)
+{
+  std::string src = guarded_pair("A <: U32 and B <: U16", "A <: U32");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, AndGuardWithMoreClausesDoesntCover)
+{
+  std::string src = guarded_pair("A <: U32", "A <: U32 and B <: U16");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, OrGuardWithSameBranchesInOtherOrderCovers)
+{
+  std::string src = guarded_pair("A <: U32 or A <: U16",
+    "A <: U16 or A <: U32");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, OrGuardBranchWithoutCoverIsRejected)
+{
+  std::string src = guarded_pair("A <: U32 or A <: U16", "A <: U32");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, TwoSpecializationsTogetherCoverOrGuard)
+{
+  // Neither of C's specializations covers the interface's guard alone.
+  const char* src =
+    "interface I\n"
+    "  fun f[A: Any val](): (U8 | None)\n"
+    "  fun f[A: Any val](): U8 iftype A <: U32 or A <: U16\n"
+    "class C\n"
+    "  fun f[A: Any val](): (U8 | None) => None\n"
+    "  fun f[A: Any val](): U8 iftype A <: U32 => 1\n"
+    "  fun f[A: Any val](): U8 iftype A <: U16 => 2\n"
+    "primitive P\n"
+    "  fun apply(c: C): I => c\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TraitsTest, InheritedOrGuardCoveredByTwoEarlierGuardsIsDropped)
+{
+  // With U8 for X, T's third guard is covered by its first two together, so C
+  // doesn't inherit the third specialization, which has no body.
+  const char* src =
+    "trait T[X: Any val]\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U16 => 2\n"
+    "  fun f[M: Any val](): U8 iftype M <: X or M <: U16\n"
+    "  fun f[M: Any val](): U8 => 0\n"
+    "class C is T[U8]\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TraitsTest, InheritedOrGuardWithABranchThatNoEarlierGuardCoversIsKept)
+{
+  // Control for InheritedOrGuardCoveredByTwoEarlierGuardsIsDropped: with U32
+  // for X, nothing earlier covers the
+  // first branch, so C inherits the specialization and has to give it a body.
+  const char* src =
+    "trait T[X: Any val]\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8 => 1\n"
+    "  fun f[M: Any val](): U8 iftype M <: U16 => 2\n"
+    "  fun f[M: Any val](): U8 iftype M <: X or M <: U16\n"
+    "  fun f[M: Any val](): U8 => 0\n"
+    "class C is T[U32]\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// An interface Mid and an interface SuperI, each with one specialization of `f`
+// and no unguarded `f`, with the given guards.
+static std::string guard_only_pair(const char* mid_guard,
+  const char* super_guard)
+{
+  return std::string(
+    "interface SuperI[A: Any val]\n"
+    "  fun f(): String iftype ") + super_guard + "\n"
+    "interface Mid[A: Any val]\n"
+    "  fun f(): String iftype " + mid_guard + "\n"
+    "primitive P\n"
+    "  fun conv[B: Any val](m: Mid[B]): SuperI[B] => m\n";
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodWithoutCoverForOneOrBranchRejected)
+{
+  // Mid has no `f` for a U16, and SuperI has one.
+  std::string src = guard_only_pair("A <: U8", "A <: U8 or A <: U16");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "it has no method 'f' for some of the types that this method of the "
+    "supertype is chosen for"));
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodThatCoversEveryOrBranchIsSubtype)
+{
+  std::string src = guard_only_pair("A <: (U8 | U16)", "A <: U8 or A <: U16");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodOnTypeParamAtOtherPositionRejected)
+{
+  // The type parameters of the two methods match by position. Mid's guard is
+  // on its second one, and SuperI's on its first.
+  const char* src =
+    "interface SuperI\n"
+    "  fun f[A: Any val, B: Any val](): String iftype A <: U8\n"
+    "interface Mid\n"
+    "  fun f[X: Any val, Y: Any val](): String iftype Y <: U8\n"
+    "primitive P\n"
+    "  fun conv(m: Mid): SuperI => m\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "it has no method 'f' for some of the types that this method of the "
+    "supertype is chosen for"));
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodOnRenamedTypeParamAtSamePositionIsSubtype)
+{
+  const char* src =
+    "interface SuperI\n"
+    "  fun f[A: Any val, B: Any val](): String iftype A <: U8\n"
+    "interface Mid\n"
+    "  fun f[X: Any val, Y: Any val](): String iftype X <: U8\n"
+    "primitive P\n"
+    "  fun conv(m: Mid): SuperI => m\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodWithoutCoverForSupertypeGuardRejected)
+{
+  // No type satisfies both guards, so the two specializations are never
+  // chosen for one type. But Mid[String] has no `f` at all, and SuperI[String]
+  // has one, so Mid[B] isn't a SuperI[B]. With an unguarded `f` that returns a
+  // U64, a class is a Mid[String], and as a SuperI[String] its `f` would have
+  // to return a String.
+  std::string src = guard_only_pair("A <: U8", "A <: String");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "it has no method 'f' for some of the types that this method of the "
+    "supertype is chosen for"));
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodOnOtherTypeThanSupertypeGuardRejected)
+{
+  // The two specializations can be chosen for one type, a U8, and they agree
+  // there. But Mid has no `f` for a U16, and SuperI has one.
+  std::string src = guard_only_pair("A <: U8", "A <: (U8 | U16)");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type",
+    "it has no method 'f' for some of the types that this method of the "
+    "supertype is chosen for"));
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodWithSameGuardAsSupertypeAccepted)
+{
+  std::string src = guard_only_pair("A <: U8", "A <: U8");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, GuardOnlyMethodWithWiderGuardThanSupertypeAccepted)
+{
+  // Mid has an `f` for every type that SuperI has one for.
+  std::string src = guard_only_pair("A <: (U8 | U16)", "A <: U8");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, TypeParamConstraintIsComparedUnderBothGuards)
+{
+  // Where both specializations are chosen, A is a U8, so I's constraint A on
+  // B is a subtype of C's constraint U8.
+  const char* src =
+    "interface I\n"
+    "  fun f[A: Any val, B: A](): U8 => 0\n"
+    "  fun f[A: Any val, B: A](): U8 iftype A <: (U8 | U16) => 1\n"
+    "class C\n"
+    "  fun f[A: Any val, B: A](): U8 => 0\n"
+    "  fun f[A: Any val, B: U8](): U8 iftype A <: U8 => 2\n"
+    "primitive P\n"
+    "  fun apply(c: C): I => c\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TraitsTest, GuardsThatDependOnEachOtherCantBeDecided)
+{
+  // No type satisfies C's first guard and T1's guard: N would be an
+  // Array[M] val and an Array[U16] val, and M a U8. ponyc doesn't use what one
+  // clause says about M in the other clauses, so it can't show that.
+  const char* src =
+    "interface val T1\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
+    "primitive C\n"
+    "  fun f[M: Any val, N: Any val](): String\n"
+    "    iftype M <: U8 and N <: Array[M] val => \"s\"\n"
+    "  fun f[M: Any val, N: Any val](): U8 iftype N <: Array[U16] val => 1\n"
+    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n"
+    "primitive P\n"
+    "  fun apply(): T1 => C\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "cannot decide iftype specialization guard for method 'f'"));
+}
+
+TEST_F(TraitsTest, GuardOnTypeParamAtOtherPositionDoesntCover)
+{
+  // The type parameters of the two methods match by position, not by name. C's
+  // A is its second type parameter, and I's guard is on its first.
+  const char* src =
+    "interface I\n"
+    "  fun f[A: Any val, B: Any val](): (U8 | None)\n"
+    "  fun f[A: Any val, B: Any val](): U8 iftype A <: U32\n"
+    "class C\n"
+    "  fun f[B: Any val, A: Any val](): (U8 | None) => None\n"
+    "  fun f[B: Any val, A: Any val](): U8 iftype A <: U32 => 1\n"
+    "primitive P\n"
+    "  fun apply(c: C): I => c\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
+}
+
+TEST_F(TraitsTest, GuardOnRenamedTypeParamAtSamePositionCovers)
+{
+  // C's X is at the position of I's A.
+  const char* src =
+    "interface I\n"
+    "  fun f[A: Any val, B: Any val](): (U8 | None)\n"
+    "  fun f[A: Any val, B: Any val](): U8 iftype A <: U32\n"
+    "class C\n"
+    "  fun f[X: Any val, Y: Any val](): (U8 | None) => None\n"
+    "  fun f[X: Any val, Y: Any val](): U8 iftype X <: U32 => 1\n"
+    "primitive P\n"
+    "  fun apply(c: C): I => c\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(TraitsTest, AndGuardWithClausesInOtherOrderCovers)
+{
+  std::string src = guarded_pair("A <: U32 and B <: U16",
+    "B <: U16 and A <: U32");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, GuardOnUnionInOtherOrderCovers)
+{
+  std::string src = guarded_pair("A <: (U32 | U16)", "A <: (U16 | U32)");
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(TraitsTest, GuardOnIntersectionInOtherOrderCovers)
+{
+  const char* src =
+    "interface val I1\n"
+    "  fun a(): None\n"
+    "interface val I2\n"
+    "  fun b(): None\n"
+    "trait val T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I1 & I2)\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](): U8 iftype M <: (I2 & I1) => 1\n"
+    "  fun f[M: Any val](): (U8 | String) => \"x\"\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, OverlappingSpecializationWithoutNoallocRejected)
+{
+  // C's specialization is chosen for a U8, where T's 'noalloc' specialization
+  // is chosen.
+  const char* src =
+    "trait val T\n"
+    "  fun \\noalloc\\ f[M: Any val](m: M): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](m: M): U8\n"
+    "primitive C is T\n"
+    "  fun f[M: Any val](m: M): U8 iftype M <: (U8 | U16) => 1\n"
+    "  fun f[M: Any val](m: M): U8 => 0\n";
+
+  const char* errs[] = {"type does not implement its provides list", NULL};
+  const char* frame0[] = {
+    "a method that implements a 'noalloc' method must also be 'noalloc'",
+    "this method 'f' isn't a subtype of the supertype's method below, "
+      "and ponyc can't show that the two are never chosen for the same types",
+    "the supertype's method",
     NULL
   };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
 
+TEST_F(TraitsTest, OverlappingSpecializationWithNoallocAccepted)
+{
+  // Control for OverlappingSpecializationWithoutNoallocRejected.
+  const char* src =
+    "trait val T\n"
+    "  fun \\noalloc\\ f[M: Any val](m: M): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](m: M): U8\n"
+    "primitive C is T\n"
+    "  fun \\noalloc\\ f[M: Any val](m: M): U8 iftype M <: (U8 | U16) => 1\n"
+    "  fun f[M: Any val](m: M): U8 => 0\n";
+
+  DO(test_compile(src, "expr"));
+}
+
+// A class C that provides T[U], where U is a union of `members` primitives and
+// T has a specialization with the guard X <: Any val.
+static std::string guard_on_union_of(size_t members)
+{
+  std::string src;
+  std::string u;
+
+  for(size_t i = 0; i < members; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    src += "primitive " + name + "\n";
+    u += ((i > 0) ? " | " : "") + name;
+  }
+
+  return src +
+    "type U is (" + u + ")\n"
+    "trait T[X: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: Any val => 1\n"
+    "class C is T[U]\n";
+}
+
+TEST_F(TraitsTest, InheritedGuardOnUnionAtThePartsLimitIsEvaluated)
+{
+  // The guard is one clause for each member of the union: 256 clauses.
+  std::string src = guard_on_union_of(256);
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(TraitsTest, InheritedGuardOnUnionPastThePartsLimitCantBeDecided)
+{
+  std::string src = guard_on_union_of(257);
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedGuardOnUnionSubjectIsItsMemberClauses)
+{
+  // In C, T's second guard is (A | B) <: U8: A <: U8 and B <: U8. T's first
+  // guard, A <: U8, covers it, so C doesn't inherit the second specialization,
+  // which has no body.
+  const char* src =
+    "trait T[X: Any val, Y: Any val]\n"
+    "  fun f(): U8 iftype Y <: U8 => 1\n"
+    "  fun f(): U8 iftype X <: U8\n"
+    "  fun f(): U8 => 0\n"
+    "class C[A: Any val, B: Any val] is T[(A | B), A]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedGuardOnUnionSubjectThatNothingCoversIsKept)
+{
+  // Control for InheritedGuardOnUnionSubjectIsItsMemberClauses: E <: U8
+  // doesn't cover A <: U8 and B <: U8.
+  const char* src =
+    "trait T[X: Any val, Y: Any val]\n"
+    "  fun f(): U8 iftype Y <: U8 => 1\n"
+    "  fun f(): U8 iftype X <: U8\n"
+    "  fun f(): U8 => 0\n"
+    "class D[A: Any val, B: Any val, E: Any val] is T[(A | B), E]\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -2774,15 +3996,6 @@ TEST_F(TraitsTest, PrimitiveWithExplicitEqNeAndClassWithCaseDifferingEqCompile)
   TEST_COMPILE(src);
 }
 
-// Error frames for ponylang/ponyc#7389.
-#define EARLIER_SPEC_FRAME(super) \
-  "an earlier specialization of 'f' has an incompatible signature and might " \
-  "run in place of the specialization that " super " selects"
-#define EARLIER_SPEC_DETAIL(super) \
-  "this specialization comes before the one that matches the specialization " \
-  "below, and ponyc can't show that " super " selects one of its own " \
-  "earlier specializations wherever this specialization's guard holds"
-
 TEST_F(TraitsTest, EarlierSpecializationWithWiderResultRejected)
 {
   const char* src =
@@ -2797,18 +4010,8 @@ TEST_F(TraitsTest, EarlierSpecializationWithWiderResultRejected)
     "  fun f[M: Any val, N: Any val](m: M, n: N): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierPartialSpecializationRejected)
@@ -2826,19 +4029,20 @@ TEST_F(TraitsTest, EarlierPartialSpecializationRejected)
 
   const char* errs[] = {"type does not implement its provides list", NULL};
   const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
     "a partial function is not a subtype of a total function",
+    "this method 'f' isn't a subtype of the supertype's method below, "
+      "and ponyc can't show that the two are never chosen for the same types",
+    "the supertype's method",
     NULL
   };
   const char** frames[] = {frame0, NULL};
-
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
-TEST_F(TraitsTest, EarlierSpecializationWithoutNoallocRejected)
+TEST_F(TraitsTest, EarlierSpecializationWithoutNoallocOnOtherTypesAccepted)
 {
+  // No type is both a U16 and a U8, so C's first specialization is never
+  // chosen where T's 'noalloc' one is.
   const char* src =
     "trait val T\n"
     "  fun \\noalloc\\ f[M: Any val](m: M): U8 iftype M <: U8\n"
@@ -2849,23 +4053,13 @@ TEST_F(TraitsTest, EarlierSpecializationWithoutNoallocRejected)
     "  fun \\noalloc\\ f[M: Any val](m: M): U8 iftype M <: U8 => 42\n"
     "  fun f[M: Any val](m: M): U8 => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "a method that implements a 'noalloc' method must also be 'noalloc'",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
-TEST_F(TraitsTest, EarlierSpecializationOnOtherConcreteTypeRejected)
+TEST_F(TraitsTest, EarlierSpecializationOnOtherConcreteTypeAccepted)
 {
-  // U8 and U16 are different primitives, but `(U8 & U16)` passes both guards,
-  // so C's first specialization runs where T selects its `M <: U8` one.
+  // No type satisfies C's extra guard and the supertype's guard with the other
+  // result type together, so the two methods are never chosen for one type.
   const char* src =
     "trait val T\n"
     "  fun f[M: Any val](): U8 iftype M <: U8\n"
@@ -2876,23 +4070,13 @@ TEST_F(TraitsTest, EarlierSpecializationOnOtherConcreteTypeRejected)
     "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
-TEST_F(TraitsTest, EarlierSpecializationOnTypeParameterRejected)
+TEST_F(TraitsTest, EarlierSpecializationOnTypeParameterAccepted)
 {
+  // No type satisfies C's extra guard and the supertype's guard with the other
+  // result type together, so the two methods are never chosen for one type.
   const char* src =
     "trait val T[A: Any val]\n"
     "  fun f(): U8 iftype A <: U8\n"
@@ -2903,19 +4087,7 @@ TEST_F(TraitsTest, EarlierSpecializationOnTypeParameterRejected)
     "  fun f(): U8 iftype A <: U8 => 42\n"
     "  fun f(): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T[A val] val"),
-    EARLIER_SPEC_DETAIL("T[A val] val"),
-    "T[A val] val selects this specialization",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, EarlierTupleGuardSpecializationRejected)
@@ -2935,17 +4107,8 @@ TEST_F(TraitsTest, EarlierTupleGuardSpecializationRejected)
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierSpecializationMatchingLaterGuardRejected)
@@ -2965,15 +4128,14 @@ TEST_F(TraitsTest, EarlierSpecializationMatchingLaterGuardRejected)
 
   const char* errs[] = {"type does not implement its provides list", NULL};
   const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
     "String val is not a subtype of U8 val",
     "method result String val is not a subtype of U8 val",
+    "this method 'f' isn't a subtype of the supertype's method below, "
+      "and ponyc can't show that the two are never chosen for the same types",
+    "the supertype's method",
     NULL
   };
   const char** frames[] = {frame0, NULL};
-
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
@@ -2992,22 +4154,14 @@ TEST_F(TraitsTest, EarlierSpecializationWithSameGuardRejected)
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, EarlierSpecializationThroughInterfaceRejected)
+TEST_F(TraitsTest, EarlierSpecializationThroughInterfaceAccepted)
 {
+  // No type satisfies C's extra guard and the supertype's guard with the other
+  // result type together, so the two methods are never chosen for one type.
   const char* src =
     "interface val I\n"
     "  fun f[M: Any val](): U8 iftype M <: U8\n"
@@ -3022,27 +4176,13 @@ TEST_F(TraitsTest, EarlierSpecializationThroughInterfaceRejected)
     "  fun apply() =>\n"
     "    let i: I = C\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("I val^"),
-    EARLIER_SPEC_DETAIL("I val^"),
-    "I val^ selects this specialization",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
-TEST_F(TraitsTest, EarlierSpecializationThroughIntersectionRejected)
+TEST_F(TraitsTest, EarlierSpecializationThroughIntersectionAccepted)
 {
-  // Neither G nor H alone has all of I's methods, so only the intersection
-  // can be a subtype of I. This test differs from
-  // EarlierCompatibleSpecializationThroughIntersectionAccepted only in the
-  // result of H's first specialization.
+  // No type satisfies C's extra guard and the supertype's guard with the other
+  // result type together, so the two methods are never chosen for one type.
   const char* src =
     "interface val I\n"
     "  fun f[M: Any val](): U8 iftype M <: U8\n"
@@ -3061,16 +4201,7 @@ TEST_F(TraitsTest, EarlierSpecializationThroughIntersectionRejected)
     "  fun apply(x: (G & H)): I =>\n"
     "    x\n";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
-  const char* frame0[] = {
-    "function return type: I val",
-    "function body type: (G val^ & H val^)",
-    "no element of (G val^ & H val^) is a subtype of I val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, InheritedGroupWithEarlierSpecializationAccepted)
@@ -3166,16 +4297,15 @@ TEST_F(TraitsTest, EarlierRefGuardBeforeBoxGuardRejected)
 
   const char* errs[] = {"type does not implement its provides list", NULL};
   const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T[A #read, B val] val"),
-    EARLIER_SPEC_DETAIL("T[A #read, B val] val"),
-    "T[A #read, B val] val selects this specialization",
     "String val is not a subtype of U8 val",
     "not every element of (U8 val | String val) is a subtype of U8 val",
     "method result (U8 val | String val) is not a subtype of U8 val",
+    "this method 'f' isn't a subtype of the supertype's method below, "
+      "and ponyc can't show that the two are never chosen for the same types",
+    "the supertype's method",
     NULL
   };
   const char** frames[] = {frame0, NULL};
-
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
@@ -3196,16 +4326,8 @@ TEST_F(TraitsTest, EarlierSpecializationWithMoreTypeParametersRejected)
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "methods have a different number of type parameters",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierSpecializationImplyingAndGuardAccepted)
@@ -3247,10 +4369,10 @@ TEST_F(TraitsTest, EarlierSpecializationImplyingOrGuardAccepted)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, EarlierOrGuardCoveredByTwoEarlierGuardsAccepted)
+TEST_F(TraitsTest, OrGuardCoveredByTwoEarlierGuardsIsUnreachable)
 {
-  // Each branch of C's `or` guard implies a different one of T's first two
-  // guards, so wherever it holds T selects one of those.
+  // Each branch of C's `or` guard implies another one of C's first two guards,
+  // so C's third specialization is never chosen.
   const char* src =
     "trait val T\n"
     "  fun f[M: Any val](): U8 iftype M <: U8\n"
@@ -3265,7 +4387,13 @@ TEST_F(TraitsTest, EarlierOrGuardCoveredByTwoEarlierGuardsAccepted)
     "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = {
+    "specialization is unreachable because previous guards together match "
+      "all the same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(TraitsTest, EarlierSpecializationOnTypeParametersAccepted)
@@ -3305,17 +4433,8 @@ TEST_F(TraitsTest, EarlierGuardOnOtherSubjectRejected)
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierGuardImplyingPartOfAndGuardRejected)
@@ -3333,24 +4452,14 @@ TEST_F(TraitsTest, EarlierGuardImplyingPartOfAndGuardRejected)
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, EarlierOrGuardPartlyCoveredRejected)
+TEST_F(TraitsTest, EarlierOrGuardOnOtherTypesAccepted)
 {
-  // The `M <: U16` branch of C's `or` guard implies none of T's earlier guards,
-  // so for `(U16 & U32)` C runs that specialization where T selects its
-  // `M <: U32` one.
+  // No type satisfies C's extra guard and the supertype's guard with the other
+  // result type together, so the two methods are never chosen for one type.
   const char* src =
     "trait val T\n"
     "  fun f[M: Any val](): U8 iftype M <: U8\n"
@@ -3362,18 +4471,7 @@ TEST_F(TraitsTest, EarlierOrGuardPartlyCoveredRejected)
     "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, EarlierAndGuardImplyingNoEarlierGuardRejected)
@@ -3391,23 +4489,15 @@ TEST_F(TraitsTest, EarlierAndGuardImplyingNoEarlierGuardRejected)
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierCompatibleSpecializationThroughIntersectionAccepted)
 {
   // Only the intersection has all of I's methods. H's first specialization
-  // comes before the one that matches I's, but returns what I's returns.
+  // comes before the one with the guard of I's specialization, but returns
+  // what I's returns.
   const char* src =
     "interface val I\n"
     "  fun f[M: Any val](): U8 iftype M <: U8\n"
@@ -3451,19 +4541,43 @@ TEST_F(TraitsTest, SpecializationFromLaterIntersectionMemberAccepted)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, CompatibleMemberAfterEarlierSpecializationAccepted)
+TEST_F(TraitsTest, MemberWithEarlierIncompatibleSpecializationAloneRejected)
 {
-  // H's first specialization is selected before the one that matches I's
-  // and returns what I's doesn't, so H doesn't provide f. D does, whichever
-  // comes first.
+  // Control for CompatibleMemberAfterEarlierSpecializationAccepted: without
+  // D, nothing in the intersection has an f that is a subtype of I's.
   const char* src =
     "interface val I\n"
     "  fun f[M: Any val](): U8 iftype M <: U8\n"
     "  fun f[M: Any val](): (U8 | String)\n"
     "  fun g(): U8\n"
     "trait val H\n"
-    "  fun f[M: Any val](): (U8 | String) iftype M <: U16 => \"oops\"\n"
-    "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: (U8 | U16) =>\n"
+    "    \"oops\"\n"
+    "  fun f[M: Any val](): (U8 | String) => 0\n"
+    "trait val J\n"
+    "  fun g(): U8 => 1\n"
+    "primitive P\n"
+    "  fun a(x: (H & J)): I =>\n"
+    "    x\n";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "function body isn't the result type",
+    "no element of (H val^ & J val^) is a subtype of I val"));
+}
+
+TEST_F(TraitsTest, CompatibleMemberAfterEarlierSpecializationAccepted)
+{
+  // H's first specialization is chosen for a U8, where I's specialization is
+  // chosen, and it returns what I's doesn't, so H's f isn't a subtype of I's.
+  // D's is, whichever of the two comes first.
+  const char* src =
+    "interface val I\n"
+    "  fun f[M: Any val](): U8 iftype M <: U8\n"
+    "  fun f[M: Any val](): (U8 | String)\n"
+    "  fun g(): U8\n"
+    "trait val H\n"
+    "  fun f[M: Any val](): (U8 | String) iftype M <: (U8 | U16) =>\n"
+    "    \"oops\"\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n"
     "trait val D\n"
     "  fun f[M: Any val](): U8 iftype M <: U8 => 42\n"
@@ -3479,54 +4593,25 @@ TEST_F(TraitsTest, CompatibleMemberAfterEarlierSpecializationAccepted)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, EarlierInterfaceGuardBeforeOtherInterfaceGuardRejected)
+TEST_F(TraitsTest, TupleSpecializationAfterItsElementGuardIsUnreachableInType)
 {
-  // X is an I1 and I1 is an I2, but X isn't an I2: its tuple specialization
-  // can't satisfy I2's. So for f[X, U16], T selects its `N <: U16`
-  // specialization and C runs its first one. A test against I1 doesn't imply a
-  // test against I2.
+  // As above, in a primitive: X was a subtype of one of two interfaces that
+  // are subtypes of each other, and not of the other one.
   const char* src =
-    "interface val I2\n"
-    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
-    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
-
-    "interface val I1\n"
-    "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
-    "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8\n"
-    "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
-
     "primitive X\n"
     "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16 => 1\n"
     "  fun g[M: Any val, N: Any val](): (U8 | String)\n"
     "    iftype (M, N) <: (U8, U16) => \"x\"\n"
     "  fun g[M: Any val, N: Any val](): U8 iftype M <: U8 => 2\n"
-    "  fun g[M: Any val, N: Any val](): (U8 | String) => 3\n"
+    "  fun g[M: Any val, N: Any val](): (U8 | String) => 3\n";
 
-    "trait val T\n"
-    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype M <: I2\n"
-    "  fun f[M: Any val, N: Any val](): U8 iftype N <: U16\n"
-    "  fun f[M: Any val, N: Any val](): (U8 | String)\n"
-
-    "primitive C is T\n"
-    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype M <: I1 =>\n"
-    "    \"oops\"\n"
-    "  fun f[M: Any val, N: Any val](): (U8 | String) iftype M <: I2 => 1\n"
-    "  fun f[M: Any val, N: Any val](): U8 iftype N <: U16 => 42\n"
-    "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
-
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
     NULL
   };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(TraitsTest, EarlierGuardOnGenericTypeAccepted)
@@ -3552,8 +4637,9 @@ TEST_F(TraitsTest, EarlierGuardOnGenericTypeAccepted)
 TEST_F(TraitsTest, EarlierGuardWithReorderedUnionAccepted)
 {
   // C's first guard tests against T's union with its members in another
-  // order, which is the same type. The `M <: Any val` clause keeps C's first
-  // guard from matching T's first, so C's second specialization is the match.
+  // order, which is the same type. The `M <: U8` clause keeps C's first guard
+  // from matching T's first, so C's second specialization is the match, and
+  // from shadowing C's second.
   const char* src =
     "trait val T\n"
     "  fun f[M: Any val](): U8 iftype M <: (U8 | U16)\n"
@@ -3562,7 +4648,7 @@ TEST_F(TraitsTest, EarlierGuardWithReorderedUnionAccepted)
 
     "primitive C is T\n"
     "  fun f[M: Any val](): U8\n"
-    "    iftype M <: (U16 | U8) and M <: Any val => 1\n"
+    "    iftype M <: (U16 | U8) and M <: U8 => 1\n"
     "  fun f[M: Any val](): U8 iftype M <: (U8 | U16) => 2\n"
     "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n";
@@ -3592,10 +4678,11 @@ TEST_F(TraitsTest, EarlierAliasGuardAccepted)
 
 TEST_F(TraitsTest, EarlierGuardOnTypeArgumentWrittenDifferentlyRejected)
 {
-  // For I[(Foo val | Foo box), U8], C's first guard has the subject Foo box and
-  // I's has (Foo val | Foo box). The two are equal types, but only Foo box
-  // passes a Foo box guard, so C runs its first specialization where I
-  // selects its `B <: U8` one.
+  // For I[(Foo val | Foo box), U8], `(Foo val | Foo box) <: Foo box`
+  // simplifies to false and `U8 <: U8` simplifies to true, making I's
+  // effective method return U8. For C[Foo box, U8], `Foo box <: Foo box`
+  // simplifies to true, making C's effective method return (U8 | String),
+  // which is rejected directly as an incompatible signature.
   const char* src =
     "class Foo\n"
     "interface val I[A: Any #read, B: Any val]\n"
@@ -3614,17 +4701,44 @@ TEST_F(TraitsTest, EarlierGuardOnTypeArgumentWrittenDifferentlyRejected)
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   const char* frame0[] = {
-    EARLIER_SPEC_FRAME("I[(Foo val | Foo box), U8 val] val^"),
-    EARLIER_SPEC_DETAIL("I[(Foo val | Foo box), U8 val] val^"),
-    "I[(Foo val | Foo box), U8 val] val^ selects this specialization",
     "String val is not a subtype of U8 val",
     "not every element of (U8 val | String val) is a subtype of U8 val",
     "method result (U8 val | String val) is not a subtype of U8 val",
+    "method 'f' has an incompatible signature",
     NULL
   };
   const char** frames[] = {frame0, NULL};
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest,
+  EarlierGuardOnTypeArgumentWrittenDifferentlyUndecidedRejected)
+{
+  // Both guards stay undecided because `X` and `Y` are open. The earlier guard
+  // subjects `(X, (Foo val | Foo box))` and `(X, Foo box)` do not match under
+  // constraint-exact matching, so structural subtyping rejects C as I.
+  const char* src =
+    "class Foo\n"
+    "interface val I[A: Any #read, B: Any val]\n"
+    "  fun f[X: Any val](): (U8 | String)\n"
+    "    iftype (X, A) <: (U8, (Any val | Any box))\n"
+    "  fun f[X: Any val](): U8 iftype B <: U8\n"
+    "  fun f[X: Any val](): (U8 | String)\n"
+
+    "primitive C[A: Any #read, B: Any val]\n"
+    "  fun f[X: Any val](): (U8 | String)\n"
+    "    iftype (X, A) <: (U8, (Any val | Any box)) => \"oops\"\n"
+    "  fun f[X: Any val](): U8 iftype B <: U8 => 2\n"
+    "  fun f[X: Any val](): (U8 | String) => 0\n"
+
+    "primitive P\n"
+    "  fun apply[Y: Any val]() =>\n"
+    "    let i: I[(Foo val | Foo box), Y] = C[Foo box, Y]\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierGuardOnOtherTypeArgumentRejected)
@@ -3642,17 +4756,8 @@ TEST_F(TraitsTest, EarlierGuardOnOtherTypeArgumentRejected)
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierGuardOnOtherAliasRejected)
@@ -3670,17 +4775,8 @@ TEST_F(TraitsTest, EarlierGuardOnOtherAliasRejected)
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierAliasGuardMatchingExpansionAccepted)
@@ -3699,9 +4795,10 @@ TEST_F(TraitsTest, EarlierAliasGuardMatchingExpansionAccepted)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, EarlierTupleGuardContainingWholeTupleGuardAccepted)
+TEST_F(TraitsTest, EarlierTupleGuardContainingWholeTupleGuardShadows)
 {
-  // C's first guard has T's whole tuple test as one of its clauses.
+  // C's first guard has T's whole tuple test as one of its clauses, and its
+  // other clause always holds, so C's second specialization is never chosen.
   const char* src =
     "trait val T\n"
     "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U8, U16)\n"
@@ -3714,12 +4811,19 @@ TEST_F(TraitsTest, EarlierTupleGuardContainingWholeTupleGuardAccepted)
     "  fun f[M: Any val, N: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
-  DO(test_compile(src, "verify"));
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(TraitsTest, EarlierWholeTupleGuardOnOtherTypesRejected)
+TEST_F(TraitsTest, EarlierWholeTupleGuardOnOtherTypesAccepted)
 {
-  // `(U16, U16)` and `(U8, U16)` are different types.
+  // No type satisfies C's extra guard and the supertype's guard with the other
+  // result type together, so the two methods are never chosen for one type.
   const char* src =
     "trait val T\n"
     "  fun f[M: Any val, N: Any val](): U8 iftype (M, N) <: (U8, U16)\n"
@@ -3731,18 +4835,7 @@ TEST_F(TraitsTest, EarlierWholeTupleGuardOnOtherTypesRejected)
     "  fun f[M: Any val, N: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, EarlierTupleGuardImplyingThroughSecondElementAccepted)
@@ -3765,19 +4858,21 @@ TEST_F(TraitsTest, EarlierTupleGuardImplyingThroughSecondElementAccepted)
 TEST_F(TraitsTest, EarlierGuardWithReorderedIntersectionAccepted)
 {
   // C's first guard tests against T's intersection with its members in another
-  // order.
+  // order. The `M <: I3` clause keeps it from shadowing C's second.
   const char* src =
     "interface val I1\n"
     "  fun i1(): U8\n"
     "interface val I2\n"
     "  fun i2(): U8\n"
+    "interface val I3\n"
+    "  fun i3(): U8\n"
     "trait val T\n"
     "  fun f[M: Any val](): U8 iftype M <: (I1 & I2)\n"
     "  fun f[M: Any val](): String iftype M <: U32\n"
     "  fun f[M: Any val](): (U8 | String)\n"
     "primitive C is T\n"
     "  fun f[M: Any val](): U8\n"
-    "    iftype M <: (I2 & I1) and M <: Any val => 1\n"
+    "    iftype M <: (I2 & I1) and M <: I3 => 1\n"
     "  fun f[M: Any val](): U8 iftype M <: (I1 & I2) => 2\n"
     "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n";
@@ -3785,9 +4880,10 @@ TEST_F(TraitsTest, EarlierGuardWithReorderedIntersectionAccepted)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, EarlierGuardWithSmallerIntersectionRejected)
+TEST_F(TraitsTest, EarlierGuardWithSmallerIntersectionAccepted)
 {
-  // `M <: (I1 & I2)` doesn't imply `M <: (I1 & I2 & I3)`.
+  // A U32 has no method `i1`, so no type satisfies `M <: (I1 & I2)` and
+  // `M <: U32` together.
   const char* src =
     "interface val I1\n"
     "  fun i1(): U8\n"
@@ -3805,18 +4901,7 @@ TEST_F(TraitsTest, EarlierGuardWithSmallerIntersectionRejected)
     "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, EarlierGuardOnNestedAliasesRejected)
@@ -3837,24 +4922,14 @@ TEST_F(TraitsTest, EarlierGuardOnNestedAliasesRejected)
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "String val is not a subtype of U8 val",
-    "not every element of (U8 val | String val) is a subtype of U8 val",
-    "method result (U8 val | String val) is not a subtype of U8 val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, EarlierGuardWithRepeatedIntersectionMemberRejected)
+TEST_F(TraitsTest, EarlierGuardWithRepeatedIntersectionMemberAccepted)
 {
-  // `M <: (I1 & I1 & I2)` has as many members as `M <: (I1 & I2 & I3)` but
-  // doesn't imply it.
+  // A U32 has no method `i1`, so no type satisfies `M <: (I1 & I1 & I2)` and
+  // `M <: U32` together.
   const char* src =
     "interface val I1\n"
     "  fun i1(): U8\n"
@@ -3872,18 +4947,7 @@ TEST_F(TraitsTest, EarlierGuardWithRepeatedIntersectionMemberRejected)
     "  fun f[M: Any val](): String iftype M <: U32 => \"s\"\n"
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, EarlierGuardImplyingNoBranchOfOrGuardRejected)
@@ -3901,17 +4965,8 @@ TEST_F(TraitsTest, EarlierGuardImplyingNoBranchOfOrGuardRejected)
     "  fun f[M: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
 
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(TraitsTest, EarlierGuardOnOtherAliasArgumentRejected)
@@ -3930,15 +4985,3296 @@ TEST_F(TraitsTest, EarlierGuardOnOtherAliasArgumentRejected)
     "  fun f[M: Any val, N: Any val](): (U8 | String) => 0\n";
 
   const char* errs[] = {"type does not implement its provides list", NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// Tests for ponylang/ponyc#7836: inherited iftype method specialization
+// simplification after type-argument substitution.
+
+TEST_F(TraitsTest, InheritedIftypeTrueSpecializationOverriddenByLocalUnguarded)
+{
+  // On T1[U8], `A <: U8` evaluates to true, replacing T1's default so C1's
+  // local unguarded `f()` overrides it and leaves a plain TK_FUN (not a
+  // TK_METHODGROUP).
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+
+    "class C1 is T1[U8]\n"
+    "  fun f(): U8 => 2\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* c1 = lookup_type("C1");
+  ASSERT_NE(c1, nullptr);
+  ast_t* f = ast_get(c1, stringtab(opt.strtab, "f"), NULL);
+  ASSERT_NE(f, nullptr);
+  ASSERT_EQ(ast_id(f), TK_FUN);
+  ASSERT_EQ(ast_id(ast_childidx(f, 5)), TK_NONE);
+}
+
+TEST_F(TraitsTest, InheritedIftypeAndGuardSimplifiedMatchesLocalSpecialization)
+{
+  // On T2[U8], `A <: U8 and B <: U8` simplifies to `B <: U8`. C2's local
+  // `B <: U8` replaces it at its exact position behind `B <: U16`.
+  const char* src =
+    "trait T2[A: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype B <: U16 => 10\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 and B <: U8 => 1\n"
+
+    "class C2 is T2[U8]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* c2 = lookup_type("C2");
+  ASSERT_NE(c2, nullptr);
+  ast_t* group = ast_get(c2, stringtab(opt.strtab, "f"), NULL);
+  ASSERT_NE(group, nullptr);
+  ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+  // default + B <: U16 + replaced B <: U8 (no duplicate 3rd specialization).
+  ASSERT_EQ(ast_childcount(group), 3u);
+
+  ast_t* spec1 = ast_sibling(ast_child(group));
+  ASSERT_NE(spec1, nullptr);
+  ast_t* g1 = ast_childidx(spec1, 5);
+  ASSERT_EQ(ast_id(g1), TK_IFTYPEGUARD);
+  ASSERT_EQ(ast_name(ast_childidx(ast_childidx(g1, 1), 1)),
+    stringtab(opt.strtab, "U16"));
+
+  ast_t* spec2 = ast_sibling(spec1);
+  ASSERT_NE(spec2, nullptr);
+  ast_t* g2 = ast_childidx(spec2, 5);
+  ASSERT_EQ(ast_id(g2), TK_IFTYPEGUARD);
+  ASSERT_EQ(ast_name(ast_childidx(ast_childidx(g2, 1), 1)),
+    stringtab(opt.strtab, "U8"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOrGuardSimplifiedShadowedByLocal)
+{
+  // On T[String] with `B: (U8 | U16 | U32)`, `B <: String` is constructively
+  // refuted to false, simplifying `B <: A val or B <: U8` to `B <: U8`. Local
+  // `B <: (U8 | U16)` stays undecided and precedes/shadows the simplified
+  // inherited `B <: U8`.
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f[B: (U8 | U16 | U32)](): U8 => 0\n"
+    "  fun f[B: (U8 | U16 | U32)](): U8 iftype B <: A val or B <: U8 => 1\n"
+
+    "class C is T[String]\n"
+    "  fun f[B: (U8 | U16 | U32)](): U8 iftype B <: (U8 | U16) => 2\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeWithinInheritedShadowingDropsUnreachableSpec)
+{
+  // On T[(U8 | U16)], `B <: A val` (`B <: (U8 | U16)`) shadows `B <: U8`, so
+  // `B <: U8` is dropped before C inherits it. C's local `B <: U8` therefore
+  // precedes `B <: (U8 | U16)` and is reachable.
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype B <: A val => 1\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
+
+    "class C is T[(U8 | U16)]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 3\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* c = lookup_type("C");
+  ASSERT_NE(c, nullptr);
+  ast_t* group = ast_get(c, stringtab(opt.strtab, "f"), NULL);
+  ASSERT_NE(group, nullptr);
+  ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+  // default + local `B <: U8` + inherited `B <: (U8 | U16)`.
+  ASSERT_EQ(ast_childcount(group), 3u);
+
+  ast_t* spec1 = ast_sibling(ast_child(group));
+  ASSERT_NE(spec1, nullptr);
+  ast_t* g1 = ast_childidx(spec1, 5);
+  ASSERT_EQ(ast_id(g1), TK_IFTYPEGUARD);
+  ASSERT_EQ(ast_id(ast_childidx(g1, 1)), TK_NOMINAL);
+  ASSERT_EQ(ast_name(ast_childidx(ast_childidx(g1, 1), 1)),
+    stringtab(opt.strtab, "U8"));
+
+  ast_t* spec2 = ast_sibling(spec1);
+  ASSERT_NE(spec2, nullptr);
+  ast_t* g2 = ast_childidx(spec2, 5);
+  ASSERT_EQ(ast_id(g2), TK_IFTYPEGUARD);
+  ASSERT_EQ(ast_id(ast_childidx(g2, 1)), TK_UNIONTYPE);
+}
+
+TEST_F(TraitsTest, InheritedIftypeDiamondAndMultiLevelInheritance)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+
+    "trait S1 is T[U8]\n"
+    "trait S2 is T[U8]\n"
+    "class Diamond is (S1 & S2)\n"
+
+    "trait Trans1 is T[U8]\n"
+    "trait Trans2 is Trans1\n"
+    "class TransDiamond is (Trans2 & T[U8])\n"
+
+    "trait SubLocal is T[U8]\n"
+    "  fun f(): U8 => 2\n"
+    "class CSubLocal is SubLocal\n"
+
+    "trait SubParam[X: Any val] is T[X]\n"
+    "class CSubParam is SubParam[U8]\n"
+    "  fun f(): U8 => 3\n"
+
+    "trait TOpt[A: Any val]\n"
+    "  fun g[B: Any val](): U8\n"
+    "  fun g[B: Any val](): U8 iftype A <: U8 and B <: U8 => 1\n"
+
+    "trait DropPath is TOpt[U16]\n"
+    "trait KeepPath is TOpt[U8]\n"
+    "class SiblingKeep is (DropPath & KeepPath)\n"
+    "  fun g[B: Any val](): U8 => 0\n"
+
+    "trait TA\n"
+    "  fun h[B: Any val](): U8 => 0\n"
+    "  fun h[B: Any val](): U8 iftype B <: U8 => 1\n"
+
+    "trait TB\n"
+    "  fun h[B: Any val](): U8 => 0\n"
+    "  fun h[B: Any val](): U8 iftype B <: U16 => 2\n"
+
+    "class LocalDefTwoTraits is (TA & TB)\n"
+    "  fun h[B: Any val](): U8 => 9\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("Diamond"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("TransDiamond"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CSubLocal"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CSubParam"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+
+  ast_t* sib = ast_get(lookup_type("SiblingKeep"),
+    stringtab(opt.strtab, "g"), NULL);
+  ASSERT_EQ(ast_id(sib), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(sib), 2u);
+
+  ast_t* ldt = ast_get(lookup_type("LocalDefTwoTraits"),
+    stringtab(opt.strtab, "h"), NULL);
+  ASSERT_EQ(ast_id(ldt), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(ldt), 3u);
+}
+
+TEST_F(TraitsTest, InheritedIftypeSubtraitAbstractDiscardsPromotedBody)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+
+    "trait SubAbs is T[U8]\n"
+    "  fun f(): U8\n"
+
+    "class MissingBody is SubAbs\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeConcreteBodiesAccepted)
+{
+  // Abstract default satisfied by concrete true spec; abstract false spec
+  // dropped; dead wider default replaced by abstract true spec satisfied by
+  // sibling trait TImpl.
+  const char* src =
+    "trait TAbsDef[A: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "class C1 is TAbsDef[U8]\n"
+
+    "trait TAbsFalse[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U8\n"
+    "class C2 is TAbsFalse[U16]\n"
+
+    "trait TWiderDead[A: Any val]\n"
+    "  fun f(): (U8 | String) => \"dead\"\n"
+    "  fun f(): U8 iftype A <: U8\n"
+    "trait TImpl\n"
+    "  fun f(): U8 => 2\n"
+    "class C3 is (TWiderDead[U8] & TImpl)\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeAbstractTrueSpecRequiresBody)
+{
+  const char* src =
+    "trait TAbsTrue[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U8\n"
+    "class CBad is TAbsTrue[U8]\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeMultiTraitAmbiguityWithOtherTraitRejected)
+{
+  // T1's default is abstract so the ambiguity comes solely from T1[U8]'s
+  // promoted true specialization colliding with T2's body.
+  const char* bad_src =
+    "trait T1[A: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "trait T2\n"
+    "  fun f(): U8 => 2\n"
+    "class CAmbig is (T1[U8] & T2)\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "traits", errs));
+
+  // Counterfactual: on T1[U16], the false specialization drops and T2 provides
+  // the single body.
+  const char* ok_src =
+    "trait T1[A: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "trait T2\n"
+    "  fun f(): U8 => 2\n"
+    "class COk is (T1[U16] & T2)\n";
+
+  DO(test_compile(ok_src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeMultiTraitSameTraitDifferentInstAmbiguousA)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "class CAmbigA is (T1[U8] & T1[U16])\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeMultiTraitSameTraitDifferentInstAmbiguousB)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+    "class CAmbigB is (T1[U16] & T1[U8])\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeInterfaceGuardPostTraitsAndDeclOrder)
+{
+  // C is declared before D, which inherits `x()` from ProvidesX; CSelf
+  // provides ProvidesX for its own guard. Using an abstract default on T
+  // ensures C and CSelf only compile if the `A <: HasX` specialization
+  // simplifies to true and supplies the body.
+  const char* forward_src =
+    "interface HasX\n"
+    "  fun x(): U8\n"
+
+    "trait T[A]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: HasX => 1\n"
+
+    "class C is T[D]\n"
+
+    "trait ProvidesX\n"
+    "  fun x(): U8 => 7\n"
+
+    "class D is ProvidesX\n"
+
+    "class CSelf is (T[CSelf] & ProvidesX)\n";
+
+  DO(test_compile(forward_src, "verify"));
+
+  ast_t* c = lookup_type("C");
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(ast_id(ast_get(c, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+
+  ast_t* cself = lookup_type("CSelf");
+  ASSERT_NE(cself, nullptr);
+  ASSERT_EQ(ast_id(ast_get(cself, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+
+  // Non-cyclic mutually referencing A is TA[B] and B is TB[A] compiles in
+  // both declaration orders when IB.h and IA.m are satisfied. Abstract
+  // defaults ensure both guards promote to true.
+  const char* mutual1_src =
+    "interface IA\n"
+    "  fun m(): U8\n"
+    "interface IB\n"
+    "  fun h(): U8\n"
+
+    "trait TA[X]\n"
+    "  fun m(): U8\n"
+    "  fun m(): U8 iftype X <: IB => 1\n"
+
+    "trait TB[Y]\n"
+    "  fun h(): U8 => 0\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype Y <: IA => 1\n"
+
+    "class A is TA[B]\n"
+    "class B is TB[A]\n";
+
+  DO(test_compile(mutual1_src, "verify"));
+
+  ast_t* a1 = lookup_type("A");
+  ast_t* b1 = lookup_type("B");
+  ASSERT_NE(a1, nullptr);
+  ASSERT_NE(b1, nullptr);
+  ASSERT_EQ(ast_id(ast_get(a1, stringtab(opt.strtab, "m"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(b1, stringtab(opt.strtab, "k"), NULL)), TK_FUN);
+
+  const char* mutual2_src =
+    "interface IA\n"
+    "  fun m(): U8\n"
+    "interface IB\n"
+    "  fun h(): U8\n"
+
+    "trait TA[X]\n"
+    "  fun m(): U8\n"
+    "  fun m(): U8 iftype X <: IB => 1\n"
+
+    "trait TB[Y]\n"
+    "  fun h(): U8 => 0\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype Y <: IA => 1\n"
+
+    "class B is TB[A]\n"
+    "class A is TA[B]\n";
+
+  DO(test_compile(mutual2_src, "verify"));
+
+  ast_t* a2 = lookup_type("A");
+  ast_t* b2 = lookup_type("B");
+  ASSERT_NE(a2, nullptr);
+  ASSERT_NE(b2, nullptr);
+  ASSERT_EQ(ast_id(ast_get(a2, stringtab(opt.strtab, "m"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(b2, stringtab(opt.strtab, "k"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeTransitiveSelfCycleRejectedOrderA)
+{
+  const char* src =
+    "interface HasF\n"
+    "  fun f(): U8\n"
+
+    "trait Base[X]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: HasF => 1\n"
+
+    "trait Sub is Base[A]\n"
+    "class A is Sub\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeTransitiveSelfCycleRejectedOrderB)
+{
+  const char* src =
+    "interface HasF\n"
+    "  fun f(): U8\n"
+
+    "class A is Sub\n"
+    "trait Sub is Base[A]\n"
+
+    "trait Base[X]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: HasF => 1\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest,
+  InheritedIftypeEarlierSpecAgainstPromotedDefaultDirectRejected)
+{
+  // C[U8]'s `A <: U8` promotes to effective default returning U8, but its
+  // earlier `B <: U8` returns (U8 | String), which would run instead of I's
+  // U8 method for f[U8]().
+  const char* src =
+    "interface val I\n"
+    "  fun f[B: Any val](): U8\n"
+
+    "primitive C[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) => \"d\"\n"
+    "  fun f[B: Any val](): (U8 | String) iftype B <: U8 => \"oops\"\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i: I = C[U8]\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  // Counterfactual: when the earlier `B <: U8` returns U8, C[U8] <: I holds.
+  const char* ok_src =
+    "interface val I\n"
+    "  fun f[B: Any val](): U8\n"
+
+    "primitive C[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) => \"d\"\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i: I = C[U8]\n";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(TraitsTest,
+  InheritedIftypeEarlierSpecAgainstPromotedDefaultIsectRejected)
+{
+  const char* src =
+    "interface val I\n"
+    "  fun f[B: Any val](): U8\n"
+
+    "trait val Other\n"
+    "  fun other(): U8 => 0\n"
+
+    "primitive C[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) => \"d\"\n"
+    "  fun f[B: Any val](): (U8 | String) iftype B <: U8 => \"oops\"\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "primitive P\n"
+    "  fun apply(x: (C[U8] & Other)) =>\n"
+    "    let i: I = x\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+
+  // Positive intersection counterfactual: with compatible earlier spec,
+  // `(C[U8] & Other) <: I` compiles.
+  const char* ok_src =
+    "interface val I\n"
+    "  fun f[B: Any val](): U8\n"
+    "  fun other(): U8\n"
+
+    "trait val Other\n"
+    "  fun other(): U8 => 0\n"
+
+    "primitive C[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) => \"d\"\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "primitive P\n"
+    "  fun apply(x: (C[U8] & Other)) =>\n"
+    "    let i: I = x\n";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(TraitsTest, InheritedIftypeNonMonotoneFlipRejected)
+{
+  // Non-monotone check boundary soundness test (see "Finite recursive
+  // subtyping terminates without an arbitrary depth limit, and indeterminate
+  // checks are compile errors" in design/PONY_LANGUAGE_DESIGN.md): evaluating
+  // Flip.f's guard under FlipI's `A: Flip` re-enters `Flip <: FlipI` across
+  // a non-monotone check boundary and must be rejected.
+  const char* flip_src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "primitive P\n"
+    "  fun apply(x: Flip) =>\n"
+    "    let i: FlipI = x\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
   const char* frame0[] = {
-    EARLIER_SPEC_FRAME("T val"),
-    EARLIER_SPEC_DETAIL("T val"),
-    "T val selects this specialization",
-    "U8 val is not a subtype of String val",
-    "method result U8 val is not a subtype of String val",
+    "cannot decide iftype specialization guard for method 'f'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(flip_src, "expr", errs, frames));
+
+  // Counterfactual: when FlipI's method parameter constraint does not re-enter
+  // `Flip <: FlipI`, Flip <: FlipI holds.
+  const char* ok_src =
+    "class Other\n"
+    "interface FlipI\n"
+    "  fun f[A: Other](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): U8 => 0\n"
+
+    "primitive P\n"
+    "  fun apply(x: Flip) =>\n"
+    "    let i: FlipI = x\n";
+
+  TEST_COMPILE(ok_src);
+}
+
+TEST_F(TraitsTest, InheritedIftypeReflexiveSelfGuardInterfaceAccepted)
+{
+  const char* refl_src =
+    "class Foo\n"
+    "interface SelfI\n"
+    "  fun f[A: SelfI](): U8\n"
+    "  fun f[A: SelfI](): U8 iftype A <: SelfI\n"
+
+    "interface GenSelfI[X]\n"
+    "  fun f[A: GenSelfI[X]](): U8\n"
+    "  fun f[A: GenSelfI[X]](): U8 iftype A <: GenSelfI[X]\n"
+
+    "primitive P\n"
+    "  fun apply[X](x: SelfI, g: GenSelfI[X],\n"
+    "    g_eq: GenSelfI[(Foo val | Foo box)]) =>\n"
+    "    let i: SelfI = x\n"
+    "    let gi: GenSelfI[X] = g\n"
+    "    let geq: GenSelfI[Foo box] = g_eq\n";
+
+  TEST_COMPILE(refl_src);
+}
+
+TEST_F(TraitsTest, InheritedIftypeSubtypeReevalUnderSupertypeConstraint)
+{
+  // C has wider method typeparam constraint `[B: Any val]` with
+  // `iftype B <: U8 => 1`; I has `[B: U8](): U8`. Re-evaluating C's guard
+  // under I's constraint simplifies `B <: U8` to true, satisfying I.
+  const char* src =
+    "interface val I\n"
+    "  fun f[B: U8](): U8\n"
+
+    "primitive C\n"
+    "  fun f[B: Any val](): (U8 | String) => \"s\"\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 1\n"
+
+    // Chained method type parameters `[B: X val, D: B val]` on IChain[U8]:
+    // KChain has no specialization, proving IChain[U8] simplified `D <: U8`.
+    "interface val IChain[X: Any val]\n"
+    "  fun f[B: X val, D: B val](): U8\n"
+    "  fun f[B: X val, D: B val](): U8 iftype D <: U8\n"
+
+    "primitive KChain[X: Any val]\n"
+    "  fun f[B: X val, D: B val](): U8 => 0\n"
+
+    // Open A: Any val with `fun f[B: X val](): U8 iftype B <: X val` on
+    // IOpen[A].
+    "interface val IOpen[X: Any val]\n"
+    "  fun f[B: X val](): U8\n"
+    "  fun f[B: X val](): U8 iftype B <: X val\n"
+
+    "primitive KOpen[X: Any val]\n"
+    "  fun f[B: X val](): U8 => 0\n"
+
+    "primitive P\n"
+    "  fun apply[A: Any val]() =>\n"
+    "    let i: I = C\n"
+    "    let ic: IChain[U8] = KChain[U8]\n"
+    "    let io: IOpen[A] = KOpen[A]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, InheritedIftypeOpenEphemeralAndExactEphMatching)
+{
+  // `#send^` and `#any^` require ephemerality only for capabilities that
+  // include iso or trn, while exact-ephemerality matching distinguishes
+  // `iso^` from `iso`.
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_VAL, TK_NONE, TK_CAP_SEND,
+    TK_EPHEMERAL));
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_TAG, TK_NONE, TK_CAP_SEND,
+    TK_EPHEMERAL));
+  ASSERT_FALSE(is_cap_sub_cap_constraint(TK_ISO, TK_NONE, TK_CAP_SEND,
+    TK_EPHEMERAL));
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_ISO, TK_EPHEMERAL, TK_CAP_SEND,
+    TK_EPHEMERAL));
+  ASSERT_TRUE(is_cap_sub_cap_constraint(TK_REF, TK_NONE, TK_CAP_ANY,
+    TK_EPHEMERAL));
+  ASSERT_FALSE(is_cap_sub_cap_constraint(TK_TRN, TK_NONE, TK_CAP_ANY,
+    TK_EPHEMERAL));
+  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_EPHEMERAL,
+    TK_ISO, TK_NONE));
+  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_NONE,
+    TK_ISO, TK_EPHEMERAL));
+  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_EPHEMERAL,
+    TK_ISO, TK_EPHEMERAL));
+  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_TRN, TK_EPHEMERAL,
+    TK_TRN, TK_NONE));
+  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_TRN, TK_EPHEMERAL,
+    TK_TRN, TK_EPHEMERAL));
+  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_VAL, TK_NONE,
+    TK_VAL, TK_NONE));
+  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_VAL, TK_NONE,
+    TK_CAP_SEND, TK_EPHEMERAL));
+  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_NONE,
+    TK_CAP_SEND, TK_EPHEMERAL));
+  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_ISO, TK_EPHEMERAL,
+    TK_CAP_SEND, TK_EPHEMERAL));
+  ASSERT_FALSE(is_cap_sub_cap_constraint_exact_eph(TK_CAP_ANY, TK_EPHEMERAL,
+    TK_CAP_ANY, TK_NONE));
+  ASSERT_TRUE(is_cap_sub_cap_constraint_exact_eph(TK_CAP_ANY, TK_EPHEMERAL,
+    TK_CAP_ANY, TK_EPHEMERAL));
+
+  // Open `A <: Any iso^` and `ViewFooEph[X] <: Foo iso^` remain undecided,
+  // while `Array[X] ref <: Any val` is constructively refuted to false.
+  const char* undecided_eph_src =
+    "class Foo\n"
+    "type ViewFooEph[X: Any #read] is X->Foo iso^\n"
+
+    "trait T1[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Any iso^ => 1\n"
+
+    "class C1[X: Any #any] is T1[X]\n"
+
+    "trait T2[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Foo iso^ => 1\n"
+
+    "class C2[X: Any #read] is T2[ViewFooEph[X]]\n"
+
+    "trait T3[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Any val => 1\n"
+
+    "class C3[X: Any #any] is T3[Array[X] ref]\n";
+
+  TEST_COMPILE(undecided_eph_src);
+
+  ast_t* c1 = lookup_type("C1");
+  ASSERT_NE(c1, nullptr);
+  ASSERT_EQ(ast_id(ast_get(c1, stringtab(opt.strtab, "f"), NULL)),
+    TK_METHODGROUP);
+
+  ast_t* c2 = lookup_type("C2");
+  ASSERT_NE(c2, nullptr);
+  ASSERT_EQ(ast_id(ast_get(c2, stringtab(opt.strtab, "f"), NULL)),
+    TK_METHODGROUP);
+
+  ast_t* c3 = lookup_type("C3");
+  ASSERT_NE(c3, nullptr);
+  ASSERT_EQ(ast_id(ast_get(c3, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+
+  // Abstract default on TRecAbs ensures CRecU8 compiles only when `U8 <: Rec`
+  // promotes to true.
+  const char* rec_alias_src =
+    "type Rec is (U8 | Array[Rec] val)\n"
+
+    "trait TRec[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Rec => 1\n"
+
+    "trait TRecAbs[A: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: Rec => 1\n"
+
+    "class CRec[X: Any val] is TRec[X]\n"
+    "class CRecU8 is TRecAbs[U8]\n";
+
+  DO(test_compile(rec_alias_src, "verify"));
+
+  ast_t* crec = lookup_type("CRec");
+  ASSERT_NE(crec, nullptr);
+  ASSERT_EQ(ast_id(ast_get(crec, stringtab(opt.strtab, "f"), NULL)),
+    TK_METHODGROUP);
+
+  ast_t* crecu8 = lookup_type("CRecU8");
+  ASSERT_NE(crecu8, nullptr);
+  ASSERT_EQ(ast_id(ast_get(crecu8, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeMultipleAndNarrowingsAndTypeReference)
+{
+  // Multiple AND clauses narrowing the same type parameter + A.create()
+  // TK_REFERENCE in both a fully promoted specialization (C) and a partially
+  // simplified open-type-parameter specialization (COpen).
+  const char* src =
+    "interface val HasCreate\n"
+    "  new val create()\n"
+
+    "primitive PVal\n"
+    "  new create() => None\n"
+    "  fun val v(): U8 => 42\n"
+
+    "trait T[A: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: PVal and A <: HasCreate =>\n"
+    "    A.create().v()\n"
+
+    "class C is T[PVal]\n"
+
+    "trait TOpen[A: Any val, B: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: PVal and B <: HasCreate =>\n"
+    "    let _ = B.create()\n"
+    "    A.create().v()\n"
+
+    "class COpen[X: Any val] is TOpen[PVal, X]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* c = lookup_type("C");
+  ASSERT_NE(c, nullptr);
+  ASSERT_EQ(ast_id(ast_get(c, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+
+  ast_t* copen = lookup_type("COpen");
+  ASSERT_NE(copen, nullptr);
+  ast_t* copen_f = ast_get(copen, stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(copen_f), TK_METHODGROUP);
+  ast_t* copen_spec = ast_sibling(ast_child(copen_f));
+  ASSERT_NE(copen_spec, nullptr);
+  ASSERT_EQ(ast_id(ast_childidx(copen_spec, 5)), TK_IFTYPEGUARD);
+}
+
+TEST_F(TraitsTest, InheritedIftypeNoallocInterfaceAndObjectLiteral)
+{
+  const char* good_src =
+    "trait val TNoAlloc[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun \\noalloc\\ f(): U8 iftype A <: U8 => 1\n"
+
+    "interface val INoAlloc is TNoAlloc[U16]\n"
+    "primitive PNoAlloc is INoAlloc\n"
+
+    "interface val ValMaker\n"
+    "  fun make(): U8\n"
+
+    "trait TLambda[A: Any val]\n"
+    "  fun make(): ValMaker =>\n"
+    "    object val is ValMaker\n"
+    "      fun make(): U8 => 0\n"
+    "    end\n"
+    "  fun make(): ValMaker iftype A <: U8 =>\n"
+    "    object val is ValMaker\n"
+    "      fun make(): U8 => 1\n"
+    "    end\n"
+
+    "class CLambda is TLambda[U8]\n";
+
+  DO(test_compile(good_src, "verify"));
+
+  const char* bad_src =
+    "trait val TNoAlloc[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun \\noalloc\\ f(): U8 iftype A <: U8 => 1\n"
+
+    "interface val IBadNoAlloc is TNoAlloc[U8]\n";
+
+  const char* errs[] = {
+    "interface IBadNoAlloc inherits the 'noalloc' method f, "
+    "but interfaces can't have 'noalloc' methods",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteTupleAndEmptyInterfaceSoundness)
+{
+  // Tuples subtype empty interfaces such as Any when every element does.
+  // `(X, U8) <: Any val` must stay undecided (TK_METHODGROUP), whereas
+  // `(X, Foo ref) <: Any val` and `(X, U8) <: NonEmpty val` refute to false
+  // (TK_FUN).
+  const char* src =
+    "class Foo\n"
+    "interface val Empty\n"
+    "interface val NonEmpty\n"
+    "  fun g(): U8\n"
+
+    "trait TAny[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Any val => 1\n"
+
+    "trait TEmpty[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Empty => 1\n"
+
+    "trait TNonEmpty[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: NonEmpty => 1\n"
+
+    "class CKeepAny[X: Any #any] is TAny[(X, U8)]\n"
+    "class CKeepEmpty[X: Any #any] is TEmpty[(X, U8)]\n"
+    "class CDropCap[X: Any #any] is TAny[(X, Foo ref)]\n"
+    "class CDropNonEmpty[X: Any #any] is TNonEmpty[(X, U8)]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepAny"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepEmpty"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropCap"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropNonEmpty"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteBareTupleSoundness)
+{
+  // Tuple decomposition runs before bare-vs-non-bare checks.
+  const char* src =
+    "trait TTuplePair[P: Any #any, Q: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype (P, Q) <: (U8, U16) => 1\n"
+
+    "trait TBareTupleRight[P: Any #any, Q: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype (P, Q) <: (@{(): U8}, U8) => 1\n"
+
+    "class CKeepTuplePair[X: Any #any] is TTuplePair[X, U16]\n"
+    "class CDropTupleElem[X: Any #any] is TTuplePair[X, U8]\n"
+    "class CDropTupleBare[X: Any #any] is TBareTupleRight[X, U8]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepTuplePair"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropTupleElem"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropTupleBare"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteConcreteCapSetAndInvariantTypeArgs)
+{
+  const char* src =
+    "interface IFoo\n"
+    "  fun g(): U8\n"
+
+    "class Foo\n"
+    "  fun g(): U8 => 0\n"
+
+    "trait TConcAbs[A: Foo #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: IFoo val => 1\n"
+
+    "trait TInvEq[P: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype P <: Array[Foo box] ref => 1\n"
+
+    "trait TInvBad[P: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype P <: Array[Foo val] ref => 1\n"
+
+    "trait TUnsatIsect[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: (U8 & String) => 1\n"
+
+    "class CKeepConcAbs[X: Foo #any] is TConcAbs[X]\n"
+    "class CKeepInvEq[X: Any #any] is TInvEq[Array[(Foo val | X)] ref]\n"
+    "class CDropInvBad[X: Any #any] is TInvBad[Array[(Foo ref | X)] ref]\n"
+    "class CDropUnsatIsect[X: Any val] is TUnsatIsect[X]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepConcAbs"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepInvEq"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropInvBad"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropUnsatIsect"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeCompoundSimplifiesBeforeWithinTraitShadowing)
+{
+  // On T[String] with `B: (U8 | U16)`, spec 2's `(B <: A val) or (B <: U8)`
+  // simplifies to `B <: U8` before within-trait shadowing checks it against
+  // spec 1 (`B <: U8`), so spec 2 is dropped instead of surviving as a
+  // duplicate.
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f[B: (U8 | U16)](): U8 => 0\n"
+    "  fun f[B: (U8 | U16)](): U8 iftype B <: U8 => 1\n"
+    "  fun f[B: (U8 | U16)](): U8 iftype B <: A val or B <: U8 => 2\n"
+
+    "class C is T[String]\n"
+    "  fun f[B: (U8 | U16)](): U8 iftype B <: U8 => 3\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* c = lookup_type("C");
+  ASSERT_NE(c, nullptr);
+  ast_t* f = ast_get(c, stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(f), TK_METHODGROUP);
+  // Only the default and one `B <: U8` specialization survive.
+  ASSERT_EQ(ast_childcount(f), 2u);
+}
+
+TEST_F(TraitsTest, InheritedIftypeCompoundFourValuedAndMultiClause)
+{
+  // Abstract defaults on TAbsorbTrue and TAbsorbTrueRev prove the guards
+  // promote to true.
+  const char* src =
+    "interface HasF\n"
+    "  fun f(): U8\n"
+
+    "trait TMulti[A: Any val]\n"
+    "  fun f[B: Any val, C: Any val](): U8 => 0\n"
+    "  fun f[B: Any val, C: Any val](): U8\n"
+    "    iftype A <: U8 and B <: U8 and C <: U16 => 1\n"
+
+    "class CAnd2 is TMulti[U8]\n"
+
+    "trait TOr3[A: Any val]\n"
+    "  fun g[B: (U8 | U16 | U32)](b: B): (U8 | U16 | U32 | A val) => b\n"
+    "  fun g[B: (U8 | U16 | U32)](b: B): (U8 | U16 | A val)\n"
+    "    iftype B <: U8 or B <: A val or B <: U16 => b\n"
+
+    "class COr2 is TOr3[String]\n"
+
+    "trait TAbsorb[X, A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: String and X <: HasF\n"
+
+    "class CAbsorbFalse is TAbsorb[CAbsorbFalse, U8]\n"
+
+    "trait TAbsorbRev[X, A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: HasF and A <: String\n"
+
+    "class CAbsorbFalseRev is TAbsorbRev[CAbsorbFalseRev, U8]\n"
+
+    "trait TAbsorbTrue[X]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: Any ref or X <: HasF => 1\n"
+
+    "class CAbsorbTrue is TAbsorbTrue[CAbsorbTrue]\n"
+
+    "trait TAbsorbTrueRev[X]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: HasF or X <: Any ref => 1\n"
+
+    "class CAbsorbTrueRev is TAbsorbTrueRev[CAbsorbTrueRev]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* cand = ast_get(lookup_type("CAnd2"), stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(cand), TK_METHODGROUP);
+  ast_t* cand_g = ast_childidx(ast_sibling(ast_child(cand)), 5);
+  ASSERT_EQ(ast_id(cand_g), TK_IFTYPEGUARD_AND);
+  ASSERT_EQ(ast_childcount(cand_g), 2u);
+
+  ast_t* cor = ast_get(lookup_type("COr2"), stringtab(opt.strtab, "g"), NULL);
+  ASSERT_EQ(ast_id(cor), TK_METHODGROUP);
+  ast_t* cor_g = ast_childidx(ast_sibling(ast_child(cor)), 5);
+  ASSERT_EQ(ast_id(cor_g), TK_IFTYPEGUARD_OR);
+  ASSERT_EQ(ast_childcount(cor_g), 2u);
+  ast_t* cor_store = ast_childidx(ast_child(cor_g), 2);
+  ASSERT_NE(cor_store, nullptr);
+  ast_t* cor_narrowed = ast_child(cor_store);
+  ASSERT_NE(cor_narrowed, nullptr);
+  ast_t* cor_c = ast_childidx(cor_narrowed, 1);
+  ASSERT_EQ(ast_id(cor_c), TK_ISECTTYPE);
+  ast_t* cor_union = ast_childidx(cor_c, 1);
+  ASSERT_EQ(ast_id(cor_union), TK_UNIONTYPE);
+  ASSERT_EQ(ast_childcount(cor_union), 2u);
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbFalse"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbFalseRev"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbTrue"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbTrueRev"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedLocalWithoutDefaultRejected)
+{
+  const char* local_src =
+    "trait T[A: Any val]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 1\n"
+
+    "trait Sub[A: Any val] is T[A]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U16 => 2\n";
+
+  const char* errs[] = {
+    "overloaded 'f' has no default method (without a guard)",
+    NULL
+  };
+  DO(test_expected_errors(local_src, "traits", errs));
+}
+
+TEST_F(TraitsTest,
+  InheritedIftypeStandaloneGuardedTwoTraitsWithoutDefaultRejected)
+{
+  const char* two_trait_src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 1\n"
+
+    "trait T2[A: Any val]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U16 => 2\n"
+
+    "trait Sub[A: Any val] is (T1[A] & T2[A])\n";
+
+  const char* errs[] = {
+    "overloaded 'f' has no default method (without a guard)",
+    NULL
+  };
+  DO(test_expected_errors(two_trait_src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypePrimitiveComparableAndShadowingAfterDrop)
+{
+  // Dropping false standalone guarded `eq`/`ne` on a primitive (including a
+  // generic primitive) restores synthesized `eq`/`ne`, and dropping a false
+  // standalone guarded `x` allows a local `let x` without a spurious shadowing
+  // error.
+  const char* src =
+    "trait TEq[A: Any val]\n"
+    "  fun eq(that: P): Bool iftype A <: String => false\n"
+    "  fun ne(that: P): Bool iftype A <: String => false\n"
+
+    "trait TEqGen[A: Any val, X: Any val]\n"
+    "  fun eq(that: PGen[X]): Bool iftype A <: String => false\n"
+    "  fun ne(that: PGen[X]): Bool iftype A <: String => false\n"
+
+    "trait TX[A: Any val]\n"
+    "  fun x(): U8 iftype A <: String => 0\n"
+
+    "primitive P is (TEq[U8] & TX[U8])\n"
+    "  fun test(): Bool =>\n"
+    "    let x: U8 = 1\n"
+    "    (x == 1) and (P == P) and (not (P != P))\n"
+
+    "primitive PGen[X: Any val] is TEqGen[U8, X]\n"
+    "  fun test(): Bool =>\n"
+    "    (PGen[X] == PGen[X]) and (not (PGen[X] != PGen[X]))\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeMultiTraitMatchingSimplifiedSpecs)
+{
+  // T1[U8]'s `A <: U8 and B <: U8` simplifies to `B <: U8` and merges with
+  // T2's abstract `B <: U8` specialization.
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 and B <: U8 => 1\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8\n"
+
+    "class C is (T1[U8] & T2)\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(f), 2u);
+}
+
+TEST_F(TraitsTest, InheritedIftypeStructuralMismatchBeatsIndeterminateGuard)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](x: U8): U8\n"
+    "  fun f[A: Flip](x: U8): U8 iftype A <: FlipI\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 => 0\n"
+
+    "primitive P\n"
+    "  fun apply(x: Flip) =>\n"
+    "    let i: FlipI = x\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    "methods have a different number of parameters",
     NULL
   };
   const char** frames[] = {frame0, NULL};
 
   DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedIftypeSameTraitDifferentInstDistinctSpecs)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f[B: Any val](): U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: A val => 1\n"
+
+    "class C is (T[U8] & T[U16])\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+
+    "trait Mid[A: Any val] is T[A]\n"
+
+    "class CMid is (Mid[U8] & Mid[U16])\n"
+    "  fun f[B: Any val](): U8 => 0\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* cf = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(cf), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(cf), 3u);
+
+  ast_t* cmidf = ast_get(lookup_type("CMid"), stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(cmidf), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(cmidf), 3u);
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteAliasedTypeparamIsoTrn)
+{
+  // `(iso^)! = iso` and `(trn^)! = trn`, so A! keeps iso/trn possible when
+  // A's constraint permits them.
+  const char* src =
+    "trait TIso[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A! <: Any iso => 1\n"
+
+    "trait TTrn[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A! <: Any trn => 1\n"
+
+    "class CKeepIso[X: Any #any] is TIso[X]\n"
+    "class CKeepTrn[X: Any #any] is TTrn[X]\n"
+    "class CDropIso[X: Any val] is TIso[X]\n"
+    "class CDropTrn[X: Any val] is TTrn[X]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepIso"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepTrn"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIso"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropTrn"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
+{
+  // Outer `^`/`!` apply after capability adaptation; `box->Y^` keeps
+  // ephemeral-val adaptation, and `box->(X, Foo ref)` distributes over tuples.
+  const char* src =
+    "class Foo\n"
+    "type Id[T: Any #any] is T\n"
+
+    "trait TFooIsoEph[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Foo iso^ => 1\n"
+
+    "trait TFooIso[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Foo iso => 1\n"
+
+    "trait TInnerAliased[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A! <: Foo iso^ => 1\n"
+
+    "trait TVal[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Any val => 1\n"
+
+    "class CKeepCapSeriesEph[Y: Any #any] is TFooIsoEph[Id[Y] iso^]\n"
+    "class CKeepCapSeriesConvIsoEph[Y: Any #any] is TFooIsoEph[Id[Y] iso]\n"
+    "class CKeepCapSeriesAliasedIso[Y: Any #any] is TFooIso[Id[Y] iso!]\n"
+    "class CDropCapSeriesAliasedEph[Y: Any #any] is TFooIsoEph[Id[Y] iso!]\n"
+    "class CKeepArrowEphVal[Y: Any #any] is TVal[box->Y^]\n"
+    "class CDropArrowDistTuple[X: Any #any] is TVal[box->(X, Foo ref)]\n"
+    "class CReifyEphArg[Y: Any #any] is TInnerAliased[Y^]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesEph"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesConvIsoEph"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesAliasedIso"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropCapSeriesAliasedEph"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepArrowEphVal"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropArrowDistTuple"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CReifyEphArg"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteBareLambdaAndPointerAlias)
+{
+  // Bare lambda parameter refutation consumes parameter types like subtyping
+  // (reached via Array's invariant bare-lambda type argument) and unfolds
+  // pointer aliases.
+  const char* src =
+    "class Foo\n"
+    "type OpenPtr[Y: Any #any] is Pointer[Y] tag\n"
+
+    "trait TBareArr[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Array[@{(Foo iso): None}] ref => 1\n"
+
+    "trait TPtrAlias[Y: Any #any]\n"
+    "  fun f[B: @{(Y): None}](): U8 => 0\n"
+    "  fun f[B: @{(Y): None}](): U8 iftype B <: OpenPtr[Y] => 1\n"
+
+    "class CKeepBare[X: Any iso] is TBareArr[Array[@{(X): None}] ref]\n"
+    "class CDropBareArity[X: Any #any] is"
+    "  TBareArr[Array[@{(X, U8): None}] ref]\n"
+    "class CDropBareRet[X: Any #any] is TBareArr[Array[@{(X): U8}] ref]\n"
+    "class CKeepPtr[Y: Any #any] is TPtrAlias[Y]\n"
+    "class CDropClosedPtr is TPtrAlias[U8]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepBare"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropBareArity"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropBareRet"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepPtr"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropClosedPtr"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeEmptyAfterDropInterfaceIsTopType)
+{
+  // EmptyAfterDrop is declared after CAfter to test order independence.
+  const char* src =
+    "trait TAfter[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: EmptyAfterDrop => 1\n"
+
+    "class CAfter[X: Any #any] is TAfter[(X, U8)]\n"
+
+    "interface val Guarded[A: Any val]\n"
+    "  fun only_u8(): U8 iftype A <: U8\n"
+
+    "interface val EmptyAfterDrop is Guarded[U16]\n"
+
+    "trait TParamEmpty[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded[U16] => 1\n"
+
+    "trait TParamNonEmpty[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Guarded[U8] => 1\n"
+
+    "class CParamEmpty[X: Any #any] is TParamEmpty[(X, U8)]\n"
+    "class CParamNonEmpty[X: Any #any] is TParamNonEmpty[(X, U8)]\n"
+
+    "trait val M1\n"
+    "trait val M2\n"
+    "primitive P\n"
+    "  fun check(x: (M1 & M2)): Guarded[U16] => x\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CAfter"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CParamEmpty"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CParamNonEmpty"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeLocalCapMismatchBeatsIndetMember)
+{
+  // When receiver capability fails (`Flip box` vs `FlipI ref`), subtyping
+  // returns false on the capability mismatch without descending into Flip's
+  // indeterminate member check, so `Flip box <: FlipI ref` simplifies to false
+  // instead of an indeterminate-guard error.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T[A: Any #any]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype A <: FlipI ref\n"
+
+    "class C is T[Flip box]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("C"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeAmbiguousTraitMethodNotCheckedForShadowing)
+{
+  // A subtrait inheriting an ambiguous method from two parent traits does not
+  // declare that method locally, so parameters of the ambiguous method must
+  // not be checked for shadowing against the subtrait's own members.
+  const char* src =
+    "trait T1\n"
+    "  fun f(x: U8): U8 => x\n"
+
+    "trait T2\n"
+    "  fun f(x: U8): U8 => x + 1\n"
+
+    "trait Sub is (T1 & T2)\n"
+    "  fun x(): U8 => 0\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeTwoEntityMutualCycleRejectedOrderA)
+{
+  const char* src =
+    "interface HasF\n"
+    "  fun f(): U8\n"
+
+    "trait TA[X]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: HasF => 1\n"
+
+    "trait TB[Y]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype Y <: HasF => 1\n"
+
+    "class A is TA[B]\n"
+    "class B is TB[A]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeTwoEntityMutualCycleRejectedOrderB)
+{
+  const char* src =
+    "interface HasF\n"
+    "  fun f(): U8\n"
+
+    "trait TA[X]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype X <: HasF => 1\n"
+
+    "trait TB[Y]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype Y <: HasF => 1\n"
+
+    "class B is TB[A]\n"
+    "class A is TA[B]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneLocalAndObjectLiteral)
+{
+  const char* src =
+    "trait TDrop[A: Any val]\n"
+    "  fun f[B: Any val](): U8 iftype A <: String => 1\n"
+
+    "trait SubKeepLocal is TDrop[U8]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
+
+    "trait TMatch[A: Any val]\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 and B <: U8 => 1\n"
+
+    "trait SubOverrideMatch is TMatch[U8]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
+
+    "trait val TObj[A: Any val]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype A <: U8 => 1\n"
+
+    "trait val TObjAbs[A: Any val]\n"
+    "  fun g(): U8\n"
+    "  fun g(): U8 iftype A <: U8 => 1\n"
+
+    "primitive Maker\n"
+    "  fun make(): TObj[U8] =>\n"
+    "    object val is TObj[U8]\n"
+    "      fun g(): U8 => 2\n"
+    "    end\n"
+    "  fun make_abs(): TObjAbs[U8] =>\n"
+    "    object val is TObjAbs[U8]\n"
+    "    end\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* skl = ast_get(lookup_type("SubKeepLocal"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(skl), TK_FUN);
+  ASSERT_EQ(ast_id(ast_childidx(skl, 5)), TK_IFTYPEGUARD);
+
+  ast_t* som = ast_get(lookup_type("SubOverrideMatch"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(som), TK_FUN);
+  ASSERT_EQ(ast_id(ast_childidx(som, 5)), TK_IFTYPEGUARD);
+}
+
+TEST_F(TraitsTest, InheritedIftypeIsectIndetResolvedByOtherMember)
+{
+  // In `(Flip & Other) <: FlipI`, Flip's member check is indeterminate, but
+  // Other satisfies FlipI so the intersection subtype succeeds. Without Other,
+  // `(Flip & Unrelated) <: FlipI` is rejected.
+  const char* ok_src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "trait Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait Other\n"
+    "  fun f[A: Flip](): U8 => 0\n"
+
+    "primitive P\n"
+    "  fun apply(x: (Flip & Other)) =>\n"
+    "    let i: FlipI = x\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  const char* bad_src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "trait Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait Unrelated\n"
+    "  fun g(): U8 => 0\n"
+
+    "primitive P\n"
+    "  fun apply(x: (Flip & Unrelated)) =>\n"
+    "    let i: FlipI = x\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    "no element of (Flip ref & Unrelated ref) is a subtype of FlipI ref",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(bad_src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedIftypeVerifyIndeterminateShadowingRejected)
+{
+  // When comparing a local specialization guard against an inherited
+  // specialization guard in verify hits a non-monotone check boundary
+  // (`Flip <: FlipI`), verify rejects the specialization with an
+  // indeterminate shadowing error.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T\n"
+    "  fun g[B: Any ref](): U8 => 0\n"
+    "  fun g[B: Any ref](): U8 iftype B <: Flip => 2\n"
+
+    "class Checker is T\n"
+    "  fun g[B: Any ref](): U8 iftype B <: FlipI => 1\n";
+
+  const char* errs[] = {
+    "cannot decide whether a previous guard shadows this specialization",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedInterfaceCallTrueAccepted)
+{
+  const char* ok_src =
+    "interface val IGuarded[A: Any val]\n"
+    "  fun only_u8(): U8 iftype A <: U8\n"
+
+    "primitive HasOnly\n"
+    "  fun only_u8(): U8 => 1\n"
+
+    "primitive Caller\n"
+    "  fun call(x: IGuarded[U8]): U8 => x.only_u8()\n";
+
+  DO(test_compile(ok_src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedInterfaceCallFalseRejected)
+{
+  const char* bad_false_src =
+    "interface val IGuarded[A: Any val]\n"
+    "  fun only_u8(): U8 iftype A <: U8\n"
+
+    "primitive Empty\n"
+
+    "primitive Caller\n"
+    "  fun call(): U8 =>\n"
+    "    let ig: IGuarded[U16] = Empty\n"
+    "    ig.only_u8()\n";
+
+  const char* errs_false[] = {
+    "couldn't find 'only_u8' in 'IGuarded'",
+    NULL
+  };
+  DO(test_expected_errors(bad_false_src, "expr", errs_false));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedInterfaceCallOpenRejected)
+{
+  const char* bad_open_src =
+    "interface val IGuarded[A: Any val]\n"
+    "  fun only_u8(): U8 iftype A <: U8\n"
+
+    "primitive Caller[X: Any val]\n"
+    "  fun call(ig: IGuarded[X]): U8 =>\n"
+    "    ig.only_u8()\n";
+
+  const char* errs_open[] = {
+    "couldn't find 'only_u8' in 'IGuarded'",
+    NULL
+  };
+  DO(test_expected_errors(bad_open_src, "expr", errs_open));
+}
+
+TEST_F(TraitsTest, InheritedIftypeTupleAgainstUndecidedGuardedInterface)
+{
+  const char* src =
+    "interface val Guarded[A: Any val]\n"
+    "  fun only_u8(): U8 iftype A <: U8\n"
+
+    "trait TTuple[A: Any #any]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype A <: Guarded[B] => 1\n"
+
+    "trait TTupleIsect[A: Any #any]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype A <: (Guarded[B] & Any val) => 1\n"
+
+    "class CTuple is TTuple[(U8, U8)]\n"
+    "class CTupleIsect is TTupleIsect[(U8, U8)]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CTuple"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CTupleIsect"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+}
+
+TEST_F(TraitsTest, InheritedIftypeTrueSpecAfterIncompatibleUndecidedSpec)
+{
+  const char* src =
+    "trait val Base[X: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) => \"default\"\n"
+    "  fun f[B: Any val](): String iftype B <: U8 => \"u8\"\n"
+    "  fun f[B: Any val](): U8 iftype X <: U8 => 1\n"
+    "  fun f[B: Any val](): U8 iftype B <: I8 => 2\n"
+
+    "trait val BaseAbs[X: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String)\n"
+    "  fun f[B: Any val](): String iftype B <: U8 => \"u8\"\n"
+    "  fun f[B: Any val](): U8 iftype X <: U8 => 1\n"
+
+    "trait val BasePartial[X: Any val]\n"
+    "  fun f[B: Any val](): U8 ? => error\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 ? => error\n"
+    "  fun f[B: Any val](): U8 iftype X <: U8 => 1\n"
+
+    "trait val BaseNoAlloc[X: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 1\n"
+    "  fun \\noalloc\\ f[B: Any val](): U8 iftype X <: U8 => 2\n"
+
+    "class Sub is Base[U8]\n"
+    "class SubAbs is BaseAbs[U8]\n"
+    "class SubPartial is BasePartial[U8]\n"
+    "class SubNoAlloc is BaseNoAlloc[U8]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* sub_f = ast_get(lookup_type("Sub"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(sub_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(sub_f), 3u);
+
+  ast_t* sub_abs_f = ast_get(lookup_type("SubAbs"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(sub_abs_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(sub_abs_f), 3u);
+
+  ast_t* sub_part_f = ast_get(lookup_type("SubPartial"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(sub_part_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(sub_part_f), 3u);
+
+  ast_t* sub_na_f = ast_get(lookup_type("SubNoAlloc"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(sub_na_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(sub_na_f), 3u);
+
+  // A local default that widens the return type past the retained true
+  // specialization's U8 contract is rejected by provides subtyping.
+  const char* bad_src =
+    "trait val Base[X: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) => \"default\"\n"
+    "  fun f[B: Any val](): String iftype B <: U8 => \"u8\"\n"
+    "  fun f[B: Any val](): U8 iftype X <: U8 => 1\n"
+
+    "class SubLocalDefault is Base[U8]\n"
+    "  fun f[B: Any val](): (U8 | String) => U8(9)\n";
+
+  const char* errs[] = {
+    "type does not implement its provides list",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeLocalSpecDisambiguatesClashingTraits)
+{
+  const char* src =
+    "trait T0\n"
+    "  fun f[B: Any val](): (U8 | String | Bool) => true\n"
+
+    "trait T1[X: Any val] is T0\n"
+    "  fun f[B: Any val](): (U8 | String) iftype B <: X val => \"one\"\n"
+
+    "trait T2[X: Any val] is T0\n"
+    "  fun f[B: Any val](): (U8 | Bool) iftype B <: X val => false\n"
+
+    "class C is (T1[U8] & T2[U8])\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 1\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* cf = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(cf), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(cf), 2u);
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteOpenInvariantTypeargs)
+{
+  const char* src =
+    "class Foo\n"
+
+    "trait TDirect[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Array[U8] ref => 1\n"
+
+    "trait TBound[A: String val]\n"
+    "  fun f[B: Array[A] ref](): U8 => 0\n"
+    "  fun f[B: Array[A] ref](): U8 iftype B <: Array[U8] ref => 1\n"
+
+    "trait TKeepSub[X: Any #any]\n"
+    "  fun f[B: Array[(Foo val | X)] ref](): U8 => 0\n"
+    "  fun f[B: Array[(Foo val | X)] ref](): U8\n"
+    "    iftype B <: Array[Foo box] ref => 1\n"
+
+    "class CDropDirect[A: String val] is TDirect[Array[A] ref]\n"
+    "class CDropBound[A: String val] is TBound[A]\n"
+    "class CKeepCapSub[X: Any #any] is TKeepSub[X]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropDirect"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropBound"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSub"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+}
+
+TEST_F(TraitsTest, InheritedIftypeStructuralSubtypingSuperBeforeSub)
+{
+  // Checking `CSub <: ISuper` simplifies ISuper (dropping its dead standalone
+  // guarded method) before touching CSub's in-progress `f`, in both
+  // declaration orders.
+  const char* order_a =
+    "trait TSuper[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+
+    "trait TSub[X: Any #any]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: ISuper => 2\n"
+
+    "class CSub is TSub[CSub]\n"
+    "interface ISuper is TSuper[U16]\n";
+
+  DO(test_compile(order_a, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CSub"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+
+  const char* order_b =
+    "trait TSuper[A: Any val]\n"
+    "  fun f(): U8 iftype A <: U8 => 1\n"
+
+    "trait TSub[X: Any #any]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype X <: ISuper => 2\n"
+
+    "interface ISuper is TSuper[U16]\n"
+    "class CSub is TSub[CSub]\n";
+
+  DO(test_compile(order_b, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CSub"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeTopTypeEmptinessNonEmptyAndZeroArgDead)
+{
+  const char* src =
+    "trait TSelf[P: Any #any, A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype P <: A val => 1\n"
+
+    "interface val NonEmpty is TSelf[(U8, U8), NonEmpty]\n"
+    "  fun real_method(): U8\n"
+
+    "interface val ZeroArgDead\n"
+    "  fun dead[A: U16](): U8 iftype A <: U8\n"
+
+    "trait TZeroArg[A: Any #any]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype A <: ZeroArgDead => 1\n"
+
+    "class CZeroArg[X: Any #any] is TZeroArg[(X, U8)]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("NonEmpty"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CZeroArg"),
+    stringtab(opt.strtab, "g"), NULL)), TK_METHODGROUP);
+}
+
+TEST_F(TraitsTest, InheritedIftypeOrGuardDropNarrowsStoreConstraint)
+{
+  const char* src =
+    "trait TOrNarrow[A: Any val]\n"
+    "  fun f[B: (U8 | String)](x: B): (U8 | String) => x\n"
+    "  fun f[B: (U8 | String)](x: B): U8\n"
+    "    iftype B <: A val or B <: U8 =>\n"
+    "      iftype B <: U8 then x else 0 end\n"
+
+    "class COrNarrow is TOrNarrow[Bool]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* cf = ast_get(lookup_type("COrNarrow"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(cf), TK_METHODGROUP);
+  ast_t* spec = ast_sibling(ast_child(cf));
+  ASSERT_NE(spec, (ast_t*)NULL);
+  ast_t* guard = ast_childidx(spec, 5);
+  ASSERT_EQ(ast_id(guard), TK_IFTYPEGUARD);
+  ast_t* store = ast_childidx(guard, 2);
+  ASSERT_EQ(ast_id(store), TK_TYPEPARAMS);
+  ast_t* narrowed_tp = ast_child(store);
+  ASSERT_NE(narrowed_tp, (ast_t*)NULL);
+  ast_t* constraint = ast_childidx(narrowed_tp, 1);
+  // Constraint must be `(U8 | String) & U8`, not `(U8 | String) & (Bool | U8)`.
+  ASSERT_EQ(ast_id(constraint), TK_ISECTTYPE);
+  ast_t* rhs = ast_sibling(ast_child(constraint));
+  ASSERT_EQ(ast_id(rhs), TK_NOMINAL);
+  ASSERT_STREQ(ast_name(ast_childidx(rhs, 1)), "U8");
+}
+
+TEST_F(TraitsTest, InheritedIftypeUnionDefiniteSatBeatsIndetArm)
+{
+  // Arm `X` is satisfiable while arm `Flip` is indeterminate, so the guard
+  // stays undecided instead of reporting an indeterminate error.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait TUnion[X: Any ref]\n"
+    "  fun g[B: (X | Flip)](): U8 => 0\n"
+    "  fun g[B: (X | Flip)](): U8 iftype B <: FlipI => 1\n"
+
+    "class CUnion[X: Any ref] is TUnion[X]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CUnion"),
+    stringtab(opt.strtab, "g"), NULL)), TK_METHODGROUP);
+}
+
+TEST_F(TraitsTest, InheritedIftypeArrowRightThisTypeClosed)
+{
+  // `val->(this->Boxed ref)` simplifies away `this->` to `Boxed val`, so it is
+  // closed and `val->(this->Boxed ref) <: Boxed val` promotes to true,
+  // allowing an object literal to satisfy an abstract default.
+  const char* src =
+    "class Boxed\n"
+
+    "trait val TArrowThis[A: Any #any]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: Boxed val => 1\n"
+
+    "class Holder\n"
+    "  fun make(): TArrowThis[val->(this->Boxed ref)] =>\n"
+    "    object val is TArrowThis[val->(this->Boxed ref)]\n"
+    "    end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteIntersectionLHS)
+{
+  const char* src =
+    "primitive P\n"
+    "trait val SomeTrait\n"
+    "interface val I1[X: Any val]\n"
+    "  fun a(x: X)\n"
+    "interface val I2\n"
+    "  fun b()\n"
+    "interface val Empty1[X: Any val]\n"
+    "interface val Empty2\n"
+
+    "trait TIsectConc[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+
+    "trait TIsectTrait[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: SomeTrait => 1\n"
+
+    "trait TIsectTuple[A: Any #any]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype A <: Array[(U8, B)] ref => 1\n"
+
+    "class CDropIsectConc[B: Any val] is TIsectConc[(I1[B] val & I2 val)]\n"
+    "class CDropIsectTrait[B: Any val] is TIsectTrait[(I1[B] val & I2 val)]\n"
+    "class CDropIsectTuple[B: Any val] is"
+    "  TIsectTuple[Array[(Empty1[B] & Empty2)] ref]\n"
+    "class CKeepIsectOpen[B: Any val, X: Any val] is"
+    "  TIsectConc[(I1[B] val & X)]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectConc"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectTrait"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectTuple"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepIsectOpen"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+}
+
+TEST_F(TraitsTest, InheritedIftypeMethodTypeparamNarrowingRewrite)
+{
+  // Dropping a true clause in an AND guard that narrows the same method
+  // type parameter as a surviving clause rewrites refs to the surviving
+  // narrowing; promoting a true guard that narrows a method type parameter
+  // rewrites refs back to the root method type parameter.
+  const char* src =
+    "trait TAndNarrow[A: Any val]\n"
+    "  fun f[B: Any val](x: B): U8 => 0\n"
+    "  fun f[B: Any val](x: B): U8 iftype B <: A val and B <: U8 => x\n"
+
+    "trait TPromoteNarrow[A: Any val]\n"
+    "  fun f[B: Any val](x: B): B\n"
+    "  fun f[B: Any val](x: B): B iftype B <: A val => x\n"
+
+    "class CAndNarrow is TAndNarrow[Any val]\n"
+    "class CPromoteNarrow is TPromoteNarrow[Any val]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* cand = ast_get(lookup_type("CAndNarrow"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(cand), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_childidx(ast_sibling(ast_child(cand)), 5)),
+    TK_IFTYPEGUARD);
+
+  ast_t* cprom = ast_get(lookup_type("CPromoteNarrow"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(cprom), TK_FUN);
+  ASSERT_EQ(ast_id(ast_childidx(cprom, 5)), TK_NONE);
+}
+
+TEST_F(TraitsTest, InheritedIftypeCompoundMatchAndShadowing)
+{
+  const char* src =
+    "trait TReorderAnd[A: Any val]\n"
+    "  fun f[B: Any val, C: Any val](): U8 => 0\n"
+    "  fun f[B: Any val, C: Any val](): U8\n"
+    "    iftype A <: U8 and B <: U8 and C <: U16 => 1\n"
+
+    "class CReorderAnd is TReorderAnd[U8]\n"
+    "  fun f[B: Any val, C: Any val](): U8 iftype C <: U16 and B <: U8 => 2\n"
+
+    "trait TReorderOr[A: Any val]\n"
+    "  fun f[B: (U8 | U16 | String)](): U8 => 0\n"
+    "  fun f[B: (U8 | U16 | String)](): U8\n"
+    "    iftype B <: A val or B <: U8 or B <: U16 => 1\n"
+
+    "class CReorderOr is TReorderOr[Bool]\n"
+    "  fun f[B: (U8 | U16 | String)](): U8 iftype B <: U16 or B <: U8 => 2\n"
+
+    "trait TCompoundShadow[A: Any val]\n"
+    "  fun f[B: Any val, C: Any val](): U8 => 0\n"
+    "  fun f[B: Any val, C: Any val](): U8 iftype B <: A val => 1\n"
+    "  fun f[B: Any val, C: Any val](): U8 iftype B <: U8 and C <: U16 => 2\n"
+
+    "class CCompoundShadow is TCompoundShadow[(U8 | U16)]\n"
+
+    "trait TShadowLaterOr[A: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype B <: A val => 1\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 or B <: U16 => 2\n"
+
+    "class CShadowLaterOr is TShadowLaterOr[(U8 | U16)]\n"
+
+    "trait TShadowEarlierOr[A: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype B <: A val or B <: U32 => 1\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
+
+    "class CShadowEarlierOr is TShadowEarlierOr[(U8 | U16)]\n"
+
+    "trait TShadowEarlierAnd[A: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype B <: A val and B <: (U8 | U32) => 1\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
+
+    "class CShadowEarlierAnd is TShadowEarlierAnd[(U8 | U16)]\n"
+
+    "trait TMixedMatch[A: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype B <: A val and B <: (U8 | U16) => 1\n"
+
+    "class CMixedMatchSame is TMixedMatch[(U8 | U16)]\n"
+    "  fun f[B: Any val](): U8 iftype B <: (U8 | U16) or B <: (U8 | U16) => 2\n"
+
+    "class CMixedMatchDiff is TMixedMatch[(U16 | U32)]\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 or B <: U32 => 2\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* rand_f = ast_get(lookup_type("CReorderAnd"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(rand_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(rand_f), 2u);
+
+  ast_t* ror_f = ast_get(lookup_type("CReorderOr"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(ror_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(ror_f), 2u);
+
+  ast_t* csh_f = ast_get(lookup_type("CCompoundShadow"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(csh_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(csh_f), 2u);
+
+  ast_t* slo_f = ast_get(lookup_type("CShadowLaterOr"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(slo_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(slo_f), 2u);
+
+  ast_t* seo_f = ast_get(lookup_type("CShadowEarlierOr"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(seo_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(seo_f), 2u);
+
+  ast_t* sea_f = ast_get(lookup_type("CShadowEarlierAnd"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(sea_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(sea_f), 2u);
+
+  ast_t* mms_f = ast_get(lookup_type("CMixedMatchSame"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(mms_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(mms_f), 2u);
+
+  ast_t* mmd_f = ast_get(lookup_type("CMixedMatchDiff"),
+    stringtab(opt.strtab, "f"), NULL);
+  ASSERT_EQ(ast_id(mmd_f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(mmd_f), 3u);
+}
+
+TEST_F(TraitsTest, InheritedIftypeDeadVsLiveStandaloneClash)
+{
+  const char* ok_src =
+    "trait TWider[A: Any val]\n"
+    "  fun f(): String iftype A <: U8 => \"a\"\n"
+
+    "trait TImpl\n"
+    "  fun f(): U8 => 1\n"
+
+    "class COk is (TWider[U16] & TImpl)\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  const char* bad_src =
+    "trait TWider[A: Any val]\n"
+    "  fun f(): String iftype A <: U8 => \"a\"\n"
+
+    "trait TImpl\n"
+    "  fun f(): U8 => 1\n"
+
+    "class CBad is (TWider[U8] & TImpl)\n";
+
+  const char* errs[] = {
+    "clashing definitions for method 'f' provided, "
+    "local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedSupertypeTrue)
+{
+  const char* ok_src =
+    "interface val IGuarded[A: Any val]\n"
+    "  fun only_u8(): U8 iftype A <: U8\n"
+
+    "primitive HasOnly\n"
+    "  fun only_u8(): U8 => 1\n"
+
+    "primitive Checker\n"
+    "  fun check(): IGuarded[U8] => HasOnly\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  const char* bad_missing_src =
+    "interface val IGuarded[A: Any val]\n"
+    "  fun only_u8(): U8 iftype A <: U8\n"
+
+    "primitive Empty\n"
+
+    "primitive Checker\n"
+    "  fun check(): IGuarded[U8] => Empty\n";
+
+  const char* errs_missing[] = {
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(bad_missing_src, "expr", errs_missing));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedSupertypeIndetRejected)
+{
+  const char* bad_indet_src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "interface IIndet[A: Any ref]\n"
+    "  fun only_flip(): U8 iftype A <: FlipI\n"
+
+    "class Empty\n"
+
+    "primitive Checker\n"
+    "  fun check(e: Empty): IIndet[Flip] => e\n";
+
+  const char* errs_indet[] = {
+    "function body isn't the result type",
+    NULL
+  };
+  const char* frame0[] = {
+    "function return type: IIndet[Flip ref] ref",
+    "function body type: Empty ref",
+    "cannot decide iftype specialization guard for method 'only_flip'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(bad_indet_src, "expr", errs_indet, frames));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedMethodTypeparamCallRejected)
+{
+  const char* src =
+    "interface val I\n"
+    "  fun only_u8[B: Any val](): U8 iftype B <: U8\n"
+
+    "class val C\n"
+    "  fun only_u8[B: Any val](): (U8 | String) => \"not a U8\"\n"
+    "  fun only_u8[B: Any val](): U8 iftype B <: U8 => 1\n"
+
+    "primitive Caller\n"
+    "  fun call(): U8 =>\n"
+    "    let i: I = C\n"
+    "    i.only_u8[String]()\n";
+
+  const char* errs[] = {
+    "couldn't find 'only_u8' in 'I'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedIndeterminateCallRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "interface IIndet[A: Any ref]\n"
+    "  fun only_flip(): U8 iftype A <: FlipI\n"
+
+    "primitive Caller\n"
+    "  fun call(i: IIndet[Flip]): U8 =>\n"
+    "    i.only_flip()\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for method 'only_flip'",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneGuardedThisViewpointCall)
+{
+  const char* ok_src =
+    "interface val IThis[A: Any #any]\n"
+    "  fun box f(): U8 iftype A <: U8 val\n"
+
+    "class Holder\n"
+    "  fun box call(x: IThis[this->U8 val]): U8 =>\n"
+    "    x.f()\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  const char* bad_src =
+    "interface val IThis[A: Any #any]\n"
+    "  fun box f(): U8 iftype A <: String val\n"
+
+    "class Holder\n"
+    "  fun box call(x: IThis[this->String ref]): U8 =>\n"
+    "    x.f()\n";
+
+  const char* errs[] = {
+    "couldn't find 'f' in 'IThis'",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeArrowConstraintReifyNoAssert)
+{
+  const char* src =
+    "interface I[X: Any #any]\n"
+    "  fun f[A: X, B: A]()\n"
+    "  fun g[A: X #any](): U8\n"
+    "  fun g[A: X #any](): U8 iftype A <: String ref\n"
+
+    "class C[X: Any #any]\n"
+    "  fun f[A: X, B: A]() => None\n"
+    "  fun g[A: X #any](): U8 => 0\n"
+    "  fun g[A: X #any](): U8 iftype A <: String ref => 1\n"
+
+    "class Caller\n"
+    "  fun box check(c: C[this->String ref]) =>\n"
+    "    let i: I[this->String ref] = c\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeTupleDefiniteFailBeatsIndetElement)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait TTuple[A: Any ref, B: Any val]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype (A, B) <: (FlipI, String)\n"
+
+    "class CTuple is TTuple[Flip, U8]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CTuple"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeIsectAndUnionGuardPropagation)
+{
+  // `(Flip & Other) <: FlipI` promotes to true; `((Flip | Bad) & Unrelated)`
+  // refutes to false via union NO > INDET.
+  const char* ok_src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "trait Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait Other\n"
+    "  fun f[A: Flip](): U8 => 0\n"
+
+    "trait Bad\n"
+    "trait Unrelated\n"
+    "  fun h(): U8 => 0\n"
+
+    "trait TCheck[X: Any #any]\n"
+    "  fun g(): U8\n"
+    "  fun g(): U8 iftype X <: FlipI => 1\n"
+
+    "trait TDrop[X: Any #any]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype X <: FlipI\n"
+
+    "trait TDropIsectSuper[X: Any #any]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype X <: (FlipI & String ref)\n"
+
+    "class COk is TCheck[(Flip & Other)]\n"
+    "class CDrop is TDrop[((Flip | Bad) & Unrelated)]\n"
+    "class CDropUnion is TDrop[(Flip | Bad)]\n"
+    "class CDropIsectSuper is TDropIsectSuper[Flip]\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("COk"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDrop"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropUnion"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectSuper"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeIsectIndetInGuardRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "trait Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait Unrelated\n"
+    "  fun h(): U8 => 0\n"
+
+    "trait TIndet[X: Any #any]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype X <: FlipI => 1\n"
+
+    "class CIndet is TIndet[(Flip & Unrelated)]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneSuperIndetInGuardRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "interface IIndet[A: Any ref]\n"
+    "  fun only_flip(): U8 iftype A <: FlipI\n"
+
+    "class Empty\n"
+
+    "trait TIndet[X: Any ref]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype X <: IIndet[Flip] => 1\n"
+
+    "class CIndet is TIndet[Empty]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeWithinTraitIndetShadowingRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T[X: Any ref]\n"
+    "  fun g[B: Any ref](): U8 => 0\n"
+    "  fun g[B: Any ref](): U8 iftype B <: FlipI => 1\n"
+    "  fun g[B: Any ref](): U8 iftype B <: X ref => 2\n"
+
+    "class C is T[Flip]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeCrossTraitInterfaceGuardsDontMatch)
+{
+  // FlipI and (FlipI | Flip ref) are different types. The comparison doesn't
+  // check whether Flip is a subtype of FlipI, which can't be decided.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T1\n"
+    "  fun g[B: Any ref](): U8 => 0\n"
+    "  fun g[B: Any ref](): U8 iftype B <: FlipI => 1\n"
+
+    "trait T2[X: Any ref]\n"
+    "  fun g[B: Any ref](): U8\n"
+    "  fun g[B: Any ref](): U8 iftype B <: (FlipI | X ref) => 2\n"
+
+    "class C is (T1 & T2[Flip])\n";
+
+  DO(test_compile(src, "verify"));
+
+  // The default and both specializations.
+  ast_t* c = lookup_type("C");
+  ASSERT_NE(c, nullptr);
+  ast_t* group = ast_get(c, stringtab(opt.strtab, "g"), NULL);
+  ASSERT_NE(group, nullptr);
+  ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(group), 3u);
+}
+
+TEST_F(TraitsTest, InheritedIftypeLocalSpecIndetMatchRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T[X: Any ref]\n"
+    "  fun g[B: Any ref](): U8 => 0\n"
+    "  fun g[B: Any ref](): U8 iftype B <: (FlipI | X ref) => 1\n"
+
+    "class C is T[Flip]\n"
+    "  fun g[B: Any ref](): U8 iftype B <: FlipI => 2\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeCompoundUndecAndIndetRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T[X: Any ref]\n"
+    "  fun g[B: Any val](): U8 => 0\n"
+    "  fun g[B: Any val](): U8 iftype B <: U8 and X <: FlipI => 1\n"
+
+    "class C is T[Flip]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeCompoundUndecOrIndetRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T[X: Any ref]\n"
+    "  fun g[B: Any ref](): U8 => 0\n"
+    "  fun g[B: Any ref](): U8 iftype X <: FlipI or X <: B ref => 1\n"
+
+    "class C is T[Flip]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeReflexiveSelfGuardIsoEphMismatchRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "interface GenSelfI[X]\n"
+    "  fun produce(): X\n"
+    "  fun f[A: GenSelfI[X]](): U8\n"
+    "  fun f[A: GenSelfI[X]](): U8 iftype A <: GenSelfI[X]\n"
+
+    "primitive P\n"
+    "  fun apply(g: GenSelfI[Foo iso]) =>\n"
+    "    let geq: GenSelfI[Foo iso^] = g\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeArrowConstraintAliasedAndUnionCapFilter)
+{
+  // (this->String iso)! must not be rewritten to this->String tag (when this
+  // is val, (val->String iso)! is String val); and a union constraint with
+  // TK_ARROW must filter out arrows incompatible with the typeparam cap.
+  const char* src =
+    "interface IAlias[X: Any #any]\n"
+    "  fun box f[A: X #any](): U8\n"
+    "  fun box f[A: X #any](): U8 iftype A! <: String val\n"
+    "  fun box g[A: X #any](): U8\n"
+    "  fun box g[A: X #any](): U8 iftype A! <: String tag\n"
+
+    "class CAlias[X: Any #any]\n"
+    "  fun box f[A: X #any](): U8 => 0\n"
+    "  fun box f[A: X #any](): U8 iftype A! <: String val => 1\n"
+    "  fun box g[A: X #any](): U8 => 0\n"
+    "  fun box g[A: X #any](): U8 iftype A! <: String tag => 1\n"
+
+    "class Caller\n"
+    "  fun box check(c: CAlias[this->String iso]) =>\n"
+    "    let i: IAlias[this->String iso] = c\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeRefuteUnconstrainedLAndRightTypeparam)
+{
+  // Unconstrained L with unsatisfiable R (`M <: (String ref & Any val)`),
+  // concrete L vs right-side typeparam with disjoint concrete bound (`U8 <: Y`
+  // with `Y: String val`), and non-refutation of non-transitive interface
+  // bound on right-side typeparam (`X <: Y` with `Y: I2` where `X <: I1` and
+  // `I1 <: I2` but not `X <: I2`).
+  const char* src =
+    "trait TUnconstrainedL[M, A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype M <: (A val & U8 val)\n"
+
+    "trait TUnconstrainedKeep[M, A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype M <: A val => 1\n"
+
+    "trait TRightTpConc[X: Any val]\n"
+    "  fun f[Y: String val](): U8 => 0\n"
+    "  fun f[Y: String val](): U8 iftype X <: Y val\n"
+
+    "trait TRightTpIsect[X: Any val]\n"
+    "  fun f[Y: U8 val, Z: String val](): U8 => 0\n"
+    "  fun f[Y: U8 val, Z: String val](): U8 iftype X <: (Y val & Z val)\n"
+
+    "interface val I1\n"
+    "  fun m[A: Any val](): U8 iftype A <: U8\n"
+    "  fun m[A: Any val](): (U8 | String)\n"
+
+    "interface val I2\n"
+    "  fun m[A: Any val](): (U8 | String)\n"
+
+    "primitive PNotI2\n"
+    "  fun m[A: Any val](): (U8 | String) iftype A <: U16 => \"oops\"\n"
+    "  fun m[A: Any val](): U8 iftype A <: U8 => 1\n"
+    "  fun m[A: Any val](): (U8 | String) => 0\n"
+
+    "trait TRightTpIface[X: Any val]\n"
+    "  fun f[Y: I2](): U8 => 0\n"
+    "  fun f[Y: I2](): U8 iftype X <: Y val => 1\n"
+
+    "class CUnconstrainedL[M] is TUnconstrainedL[M, String]\n"
+    "class CUnconstrainedKeep[M] is TUnconstrainedKeep[M, U8]\n"
+    "class CRightTpConc is TRightTpConc[U8]\n"
+    "class CRightTpIsect is TRightTpIsect[U8]\n"
+    "class CRightTpIface is TRightTpIface[PNotI2]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CUnconstrainedL"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CUnconstrainedKeep"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CRightTpConc"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CRightTpIsect"),
+    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CRightTpIface"),
+    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+}
+
+TEST_F(TraitsTest, InheritedIftypeEqTypeargsDefiniteFailBeatsIndet)
+{
+  // Invariant type arguments: `Box[Flip] <: Box[FlipI]` is definitely false
+  // in both orders (`FlipI <: Flip` definitely fails), and
+  // `Pair[Flip, U8] <: Pair[FlipI, String]` is definitely false regardless of
+  // element order.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "class Box[T: Any #any]\n"
+    "class Pair[A: Any #any, B: Any #any]\n"
+
+    "trait TBox[X: Any #any]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype X <: Box[FlipI] ref\n"
+
+    "trait TPair[X: Any #any]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype X <: Pair[FlipI, String] ref\n"
+
+    "class CBox is TBox[Box[Flip] ref]\n"
+    "class CPair is TPair[Pair[Flip, U8] ref]\n";
+
+  DO(test_compile(src, "verify"));
+
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CBox"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(lookup_type("CPair"),
+    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+}
+
+TEST_F(TraitsTest, InheritedIftypeTupleAgainstIndetTopTypeRejected)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "interface IIndet[A: Any ref]\n"
+    "  fun only_flip(): U8 iftype A <: FlipI\n"
+
+    "primitive P\n"
+    "  fun check(t: (U8, U8)): IIndet[Flip] => t\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* frame0[] = {
+    "function return type: IIndet[Flip ref] ref",
+    "function body type: (U8 val^, U8 val^)",
+    "cannot decide iftype specialization guard",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedIftypeStandaloneMergeAndPurelyLocalAndObjLitError)
+{
+  // Two traits providing matching simplified standalone guarded methods merge
+  // cleanly; a purely local methodgroup overrides a simplifying trait.
+  const char* ok_src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 and B <: U16\n"
+
+    "trait T2[A: Any val]\n"
+    "  fun f[B: Any val](): U8 iftype B <: A val => 1\n"
+
+    "trait TMerge is (T1[U8] & T2[U16])\n"
+
+    "trait TBase[A: Any val]\n"
+    "  fun g[B: Any val](): U8 => 0\n"
+    "  fun g[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "class CPureLocal is TBase[U8]\n"
+    "  fun g[B: Any val](): U8 => 2\n"
+    "  fun g[B: Any val](): U8 iftype B <: U16 => 3\n";
+
+  DO(test_compile(ok_src, "verify"));
+
+  ast_t* cm_f = ast_get(lookup_type("TMerge"), stringtab(opt.strtab, "f"),
+    NULL);
+  ASSERT_EQ(ast_id(cm_f), TK_FUN);
+  ASSERT_EQ(ast_id(ast_childidx(cm_f, 5)), TK_IFTYPEGUARD);
+
+  ast_t* cp_g = ast_get(lookup_type("CPureLocal"), stringtab(opt.strtab, "g"),
+    NULL);
+  ASSERT_EQ(ast_id(cp_g), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(cp_g), 2u);
+
+  // An object literal failing guard simplification during PASS_EXPR reports
+  // the error cleanly.
+  const char* bad_obj_src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait TIndet[X: Any ref]\n"
+    "  fun g(): U8 => 0\n"
+    "  fun g(): U8 iftype X <: FlipI => 1\n"
+
+    "primitive Maker\n"
+    "  fun make(): TIndet[Flip] =>\n"
+    "    object is TIndet[Flip] end\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(bad_obj_src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeAmbiguousOrder1)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "class C is (T1[U8] & T2)\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeAmbiguousOrder2)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "class C is (T2 & T1[U8])\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeClashOrder1)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T3\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+
+    "class C is (T1[U8] & T3)\n";
+
+  const char* errs[] = {
+    "clashing definitions for method 'f' provided, local disambiguation "
+      "required",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeClashOrder2)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T3\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+
+    "class C is (T3 & T1[U8])\n";
+
+  const char* errs[] = {
+    "clashing definitions for method 'f' provided, local disambiguation "
+      "required",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultTwoSetsOfTypeargsRejected)
+{
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: Any val => 1\n"
+    "  fun g[B: Any val](): (U8 | String) ? => error\n"
+    "  fun g[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun g[B: Any val](): U8 iftype A <: Any val => 2\n"
+
+    "class C is (T[U8] & T[U16])\n";
+
+  const char* errs[] = {
+    "C can't take T's method 'f' under two sets of type arguments",
+    NULL
+  };
+  const char* frame0[] = {
+    "T[U8 val] comes from here",
+    "T[U16 val] comes from here",
+    "the method is here",
+    "C takes 3 more of T's methods this way",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+TEST_F(TraitsTest, InheritedIftypeSpecCompatIndetReportedAsError)
+{
+  // Flip <: FlipI is cyclic, so checking compatibility between the earlier
+  // undecided specialization and the IFTYPE_TRUE specialization is
+  // indeterminate.
+  const char* src =
+    "interface FlipI\n"
+    "  fun m[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun m[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun m[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T[A: Any val]\n"
+    "  fun f[B: Any val](): (Flip | FlipI) => Flip\n"
+    "  fun f[B: Any val](): Flip iftype B <: U16 => Flip\n"
+    "  fun f[B: Any val](): FlipI iftype A <: U8 =>\n"
+    "    object ref is FlipI\n"
+    "      fun m[D: Flip](): U8 => 0\n"
+    "    end\n"
+
+    "class C is T[U8]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeSpecCompatNoPrecedesIndet)
+{
+  // A definite incompatibility on a later undecided specialization overrides an
+  // earlier indeterminate check, keeping an overridden-default methodgroup.
+  const char* src =
+    "interface FlipI\n"
+    "  fun m[A: Flip](): U8\n"
+
+    "class Flip\n"
+    "  fun m[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun m[A: Any ref](): (U8 | String) => \"no\"\n"
+
+    "trait T[A: Any val]\n"
+    "  fun f[B: Any val](): (Flip | FlipI | U8) => U8(0)\n"
+    "  fun f[B: Any val](): Flip iftype B <: U16 => Flip\n"
+    "  fun f[B: Any val](): U8 iftype B <: U32 => 1\n"
+    "  fun f[B: Any val](): FlipI iftype A <: U8 =>\n"
+    "    object ref is FlipI\n"
+    "      fun m[D: Flip](): U8 => 0\n"
+    "    end\n"
+
+    "class C is T[U8]\n";
+
+  DO(test_compile(src, "verify"));
+  ast_t* c = lookup_in(module, "C");
+  ASSERT_NE(c, nullptr);
+  ast_t* f = lookup_in(c, "f");
+  ASSERT_NE(f, nullptr);
+  ASSERT_EQ(ast_id(f), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(f), (size_t)4);
+}
+
+TEST_F(TraitsTest, InheritedIftypeMixedCapIntersectionTypeargRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "trait Runner[A: T1 box]\n"
+    "  fun f(): (U64 | String) => \"default\"\n"
+    "  fun f(): U64 iftype A <: T2 ref => 42\n"
+
+    "class Sub[X: T1 box] is Runner[X]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Runner[(T1 box & T2 ref)] = Sub[(T1 box & T2 ref)]\n"
+    "    s.f()\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeIncomparableCapIntersectionTypeargRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "trait Runner[A: Any #any]\n"
+    "  fun f(): (U64 | String) => \"default\"\n"
+    "  fun f(): U64 iftype A <: T2 val => 42\n"
+
+    "class Sub[X: Any #any] is Runner[X]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Runner[(T1 ref & T2 val)] = Sub[(T1 ref & T2 val)]\n"
+    "    s.f()\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeMultiConcreteIntersectionTypeargRejected)
+{
+  const char* src =
+    "trait Runner[A: U8 val]\n"
+    "  fun f(): (U64 | String) => \"default\"\n"
+    "  fun f(): U64 iftype A <: String val => 42\n"
+
+    "class Sub[X: U8 val] is Runner[X]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Runner[(U8 val & String val)] = Sub[(U8 val & String val)]\n"
+    "    s.f()\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeIndirectIntersectionReachRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "trait Runner[A: T1 box]\n"
+    "  fun f(): (U64 | String) => \"default\"\n"
+    "  fun f(): U64 iftype A <: T2 ref => 42\n"
+
+    "class Sub[X: T1 box] is Runner[X]\n"
+
+    "class Outer[Y: T1 box]\n"
+    "  fun run(): (U64 | String) =>\n"
+    "    let s: Runner[Y] = Sub[Y]\n"
+    "    s.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Outer[(T1 box & T2 ref)].run()\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeInhabitedIntersectionTypeargAccepted)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "trait Runner[A: T1 ref]\n"
+    "  fun f(): (U64 | String) => \"default\"\n"
+    "  fun f(): U64 iftype A <: T2 box => 42\n"
+
+    "class Sub[X: T1 ref] is Runner[X]\n"
+
+    "trait AnyRunner[A: Any #any]\n"
+    "  fun g(): U64 => 1\n"
+    "  fun g(): U64 iftype A <: Any val => 2\n"
+
+    "class AnySub[X: Any #any] is AnyRunner[X]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s1: Runner[(T1 ref & T2 ref)] = Sub[(T1 ref & T2 ref)]\n"
+    "    let n1: (U64 | String) = s1.f()\n"
+    "    let s2: Runner[(T1 ref & T2 box)] = Sub[(T1 ref & T2 box)]\n"
+    "    let n2: U64 = s2.f()\n"
+    "    let s3: AnyRunner[(T1 ref & T2 box)] = AnySub[(T1 ref & T2 box)]\n"
+    "    let n3: U64 = s3.g()\n";
+
+  DO(test_compile(src, "reach"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeGuardEvalSingleUnsatisfiableIsect)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "trait T[A: Any #any]\n"
+    "  fun f(): U64 => 0\n"
+    "  fun f(): U64 iftype A <: T2 val => 42\n"
+
+    "class C is T[(T1 ref & T2 val)]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeMethodTypeargIntersectionRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "class C\n"
+    "  fun f[A: Any #any](): U64 => 0\n"
+    "  fun f[A: Any #any](): U64 iftype A <: T2 val => 42\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.f[(T1 ref & T2 val)]()\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeAliasAndTypeparamIntersectionRejected)
+{
+  const char* alias_src =
+    "trait T1\n"
+    "trait T2\n"
+    "type Bad is (T1 box & T2 ref)\n"
+
+    "trait Runner[A: T1 box]\n"
+    "  fun f(): (U64 | String) => \"default\"\n"
+    "  fun f(): U64 iftype A <: T2 ref => 42\n"
+
+    "type MyRunner[A: T1 box] is Runner[A]\n"
+
+    "primitive P\n"
+    "  fun check(x: MyRunner[Bad]) => None\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(alias_src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeTypeparamConstraintIntersectionRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "trait Runner[A: T1 box]\n"
+    "  fun f(): (U64 | String) => \"default\"\n"
+    "  fun f(): U64 iftype A <: T2 ref => 42\n"
+
+    "class Sub[X: (T1 box & T2 ref)] is Runner[X]\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeNestedTupleIntersectionRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+
+    "trait Runner[A: Any #any]\n"
+    "  fun f(): U64 => 0\n"
+    "  fun f(): U64 iftype A <: Any val => 42\n"
+
+    "class Sub[X: Any #any] is Runner[X]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Sub[(U8, (T1 ref & T2 val))] = Sub[(U8, (T1 ref & T2 val))]\n";
+
+  const char* errs[] = {
+    "unsatisfiable or mixed-capability intersection",
+    "unsatisfiable or mixed-capability intersection",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest,
+  InheritedIftypeOverriddenDefaultAbstractTrueSpecMergesConcreteTraitOrder1)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "class C is (T1[U8] & T2)\n";
+
+  const char* errs[] = {
+    "type does not implement its provides list",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest,
+  InheritedIftypeOverriddenDefaultAbstractTrueSpecMergesConcreteTraitOrder2)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "class C is (T2 & T1[U8])\n";
+
+  const char* errs[] = {
+    "type does not implement its provides list",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupMergeOrder1)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+    "  fun f[B: Any val](): U8 iftype B <: U32 => 3\n"
+
+    "class C is (T1[U8] & T2)\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupMergeOrder2)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+    "  fun f[B: Any val](): U8 iftype B <: U32 => 3\n"
+
+    "class C is (T2 & T1[U8])\n";
+
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest,
+  InheritedIftypeOverriddenDefaultMergesAbstractMethodgroupOrder1)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: U32 => 3\n"
+
+    "class C is (T1[U8] & T2)\n";
+
+  const char* errs[] = {
+    "type does not implement its provides list",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest,
+  InheritedIftypeOverriddenDefaultMergesAbstractMethodgroupOrder2)
+{
+  const char* src =
+    "trait T1[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ? => error\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "trait T2\n"
+    "  fun f[B: Any val](): U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: U32 => 3\n"
+
+    "class C is (T2 & T1[U8])\n";
+
+  const char* errs[] = {
+    "type does not implement its provides list",
+    NULL
+  };
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultSkipsForeignDefaultArg)
+{
+  const char* pkg_src =
+    "primitive _Helper\n"
+    "  fun priv(): U8 => 7\n"
+
+    "trait T[A: Any val]\n"
+    "  fun f[B: Any val](x: U8 = _Helper.priv()): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](x: U8 = _Helper.priv()): String\n"
+    "    iftype B <: String ? => error\n"
+    "  fun f[B: Any val](x: U8 = _Helper.priv()): U8\n"
+    "    iftype A <: U8 => x\n";
+
+  const char* main_src =
+    "use \"pkg_a\"\n"
+
+    "class C is T[U8]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n: (U8 | String) = try C.f[U16]()? else U8(0) end\n";
+
+  add_module("pkg_a", pkg_src);
+  DO(test_compile(main_src, "reach"));
+}
+
+TEST_F(TraitsTest, InheritedIftypePrimitiveThisViewpointCompat)
+{
+  const char* src =
+    "class X\n"
+    "primitive P[A: Any val]\n"
+    "  fun box get(): this->X ref ? => error\n"
+    "  fun box get(): this->X box iftype A <: U8 ? => error\n";
+
+  DO(test_compile(src, "verify"));
 }

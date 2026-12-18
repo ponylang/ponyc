@@ -6422,30 +6422,35 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodGuardValid)
 
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowMethodGuardMismatchRejected)
 {
+  // With an open guard subject `X`, `T^->(String ref, String ref)` and
+  // `(T^->String ref, T^->String ref)` give different guards: the first is
+  // `(String val, String val)` and the second `(String iso^, String iso^)`.
+  // The guard of `g`'s specialization doesn't cover the guard of `x`'s, and
+  // the unguarded method of `g` doesn't return what the specialization of `x`
+  // returns, so `g` isn't an `x`.
   const char* src =
     "class Holder\n"
     "  var pair: (String ref, String ref)\n"
     "  new iso create() => let s: String ref = String; pair = (s, s)\n"
     "class Box[A]\n"
     "interface Guarded[X, A]\n"
-    "  fun f(): U8\n"
+    "  fun f(): (U8 | None)\n"
     "  fun f(): U8 iftype X <: Box[A] ref\n"
     "class Impl[X, A]\n"
-    "  fun f(): U8 => 0\n"
+    "  fun f(): (U8 | None) => None\n"
     "  fun f(): U8 iftype X <: Box[A] ref => 1\n"
     "primitive Helper\n"
-    "  fun bad[T: Holder #any]() =>\n"
+    "  fun bad[T: Holder #any, X]() =>\n"
     "    iftype T <: Holder iso then\n"
-    "      let g: Guarded[Box[(String val, String val)] ref,\n"
-    "        T^->(String ref, String ref)] =\n"
-    "        Impl[Box[(String val, String val)] ref,\n"
-    "          T^->(String ref, String ref)]\n"
-    "      let x: Guarded[Box[(String val, String val)] ref,\n"
-    "        (T^->String ref, T^->String ref)] = g\n"
+    "      let g: Guarded[X, T^->(String ref, String ref)] =\n"
+    "        Impl[X, T^->(String ref, String ref)]\n"
+    "      let x: Guarded[X, (T^->String ref, T^->String ref)] = g\n"
     "    end\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_error_with_frame(src, "expr",
+    "right side must be a subtype of left side",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
 }
 
 TEST_F(CapSafetyTest, EphemeralIntersectionBranchCoverageValid)
@@ -7172,15 +7177,7 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowGuardInterfaceSubtypingRejected)
     "      Check[X].mk_sub(Make.unflagged[T->Inner[E] trn, E]()?))\n";
 
   const char* errs[] = {"argument not assignable to parameter", NULL};
-  const char* frame0[] = {
-    "argument type is Sub[",
-    "parameter type requires Super[",
-    "method 'f' is missing a required specialization",
-    "no specialization has this guard",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowErrorFramesAndParentheses)

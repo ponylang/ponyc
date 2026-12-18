@@ -31,7 +31,7 @@ trait G[A: Any val]
       0
     end
 
-class D is G[U8]
+class D[B: Any val] is G[B]
   new create() => None
 
 trait A0
@@ -42,4 +42,4 @@ trait A1 is A0
 actor Main
   new create(env: Env) =>
     env.out.print(C.mk()().string())
-    env.out.print(D.g(U8(3)).string())
+    env.out.print(D[U8].g(U8(3)).string())

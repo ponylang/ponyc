@@ -11,6 +11,7 @@
 #include "../pkg/package.h"
 #include "../pkg/program.h"
 #include "../type/assemble.h"
+#include "../type/guard.h"
 #include "../type/subtype.h"
 #include "../type/reify.h"
 #include "../type/typeparam.h"
@@ -68,6 +69,7 @@
 typedef struct method_t
 {
   ast_t* body_donor;  // Type body was defined in. NULL if we have no body.
+  ast_t* body_origin; // Original written method providing the body.
   ast_t* written_in;  // Type the signature is written in. NULL if local.
   ast_t* trait_ref;
   bool local_define;
@@ -82,7 +84,8 @@ static ast_t* provided_template(ast_t* member);
 static bool is_trait_literal_class(ast_t* entity, pass_opt_t* opt);
 static bool is_concrete_entity(ast_t* entity);
 static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
-  ast_t* trait_ref, pass_opt_t* opt);
+  ast_t* trait_ref, ast_t** origins, size_t origin_count,
+  bool use_semantic_guard_match, pass_opt_t* opt);
 
 // The name of a type as an error message shows it: "an object literal" for a
 // type the compiler made from one.
@@ -114,6 +117,7 @@ static method_t* attach_method_t(ast_t* method)
 
   method_t* p = POOL_ALLOC(method_t);
   p->body_donor = NULL;
+  p->body_origin = NULL;
   p->written_in = NULL;
   p->trait_ref = NULL;
   p->local_define = false;
@@ -145,12 +149,16 @@ static void setup_local_methods(ast_t* ast)
   {
     if(is_method(p))
     {
+      program_set_local_method(ast, p);
       setup_one_method(ast, p);
     }
     else if(ast_id(p) == TK_METHODGROUP)
     {
       for(ast_t* m = ast_child(p); m != NULL; m = ast_sibling(m))
+      {
+        program_set_local_method(ast, m);
         setup_one_method(ast, m);
+      }
     }
   }
 }
@@ -168,7 +176,8 @@ static bool finish_method(ast_t* entity, ast_t* method, pass_opt_t* opt,
   // signature is checked once, where it is written. A method that two traits
   // give different bodies has no single place it is written.
   if((body_donor == NULL) && (info->written_in != NULL) &&
-    ((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE)) &&
+    ((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE) ||
+      ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT)) &&
     !ast_checkflag(method, AST_FLAG_AMBIGUOUS))
     body_donor = info->written_in;
 
@@ -637,7 +646,7 @@ static void preserve_narrowed_types(ast_t* ast, ast_t* donor)
 }
 
 static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
-  ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeargs, bool bare_only, pass_opt_t* opt)
 {
   ast_t* store = typeparam_narrowing_store(ast);
 
@@ -652,6 +661,9 @@ static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
       if(typeparam_root(param) != root || ast_id(arg) != TK_TYPEPARAMREF)
         continue;
 
+      if(bare_only && ((type_eph(arg) != TK_NONE) || !cap_series_empty(arg)))
+        continue;
+
       ast_t* target = typeparam_root((ast_t*)ast_data(arg));
       ast_set_name(ast_child(narrowed), ast_name(ast_child(target)),
         opt->strtab);
@@ -661,7 +673,7 @@ static void reify_narrowed_params(ast_t* ast, ast_t* typeparams,
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    reify_narrowed_params(child, typeparams, typeargs, opt);
+    reify_narrowed_params(child, typeparams, typeargs, bare_only, opt);
 }
 
 // Whether no two type arguments are the same type parameter.
@@ -724,7 +736,7 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
         // for several parameters, their narrowings can't all become Y's, and
         // the intersections stay.
         if(distinct_param_args(type_args))
-          reify_narrowed_params(copy, type_params, type_args, opt);
+          reify_narrowed_params(copy, type_params, type_args, true, opt);
 
         preserve_narrowed_types(copy, method);
       }
@@ -732,7 +744,7 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
       bool has_narrowings = preserve_narrowed_constraints(copy, method);
       ast_t* reified = reify(copy, type_params, type_args, opt, false);
       if(has_narrowings)
-        reify_narrowed_params(reified, type_params, type_args, opt);
+        reify_narrowed_params(reified, type_params, type_args, false, opt);
       return reified;
     }
   }
@@ -939,7 +951,7 @@ static bool check_add_method(ast_t* entity, ast_t* trait_ref,
 // The basis_method is the reified method in the trait to add.
 // Return the newly added method or NULL on error.
 static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
-  pass_opt_t* opt)
+  ast_t* origin, pass_opt_t* opt)
 {
   pony_assert(entity != NULL);
   pony_assert(trait_ref != NULL);
@@ -971,7 +983,13 @@ static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
   info->trait_ref = trait_ref;
 
   if(ast_id(body) != TK_NONE)
+  {
     info->body_donor = body_donor;
+    info->body_origin = origin;
+  }
+
+  if(origin != NULL)
+    program_set_provided_origin(entity, local, origin);
 
   return local;
 }
@@ -1316,9 +1334,145 @@ static void graft_body_params(ast_t* ast, ast_t* body_params,
     graft_body_params(child, body_params, sig_params);
 }
 
+static bool is_local_methodgroup(ast_t* group)
+{
+  if((group == NULL) || (ast_id(group) != TK_METHODGROUP))
+    return false;
+
+  ast_t* first = ast_child(group);
+  ast_t* second = (first != NULL) ? ast_sibling(first) : NULL;
+
+  if((first == NULL) || (second == NULL))
+    return false;
+
+  method_t* first_info = (method_t*)ast_data(first);
+  method_t* second_info = (method_t*)ast_data(second);
+  return (first_info != NULL) && (second_info != NULL) &&
+    first_info->local_define && second_info->local_define;
+}
+
+static void strip_method_docstring(ast_t* method, pass_opt_t* opt)
+{
+  ast_t* doc = ast_childidx(method, 8);
+
+  if((doc != NULL) && (ast_id(doc) == TK_STRING))
+  {
+    ast_set_name(doc, "", opt->strtab);
+    ast_setid(doc, TK_NONE);
+    ast_settype(doc, NULL);
+  }
+}
+
+static void attach_inherited_method_meta(ast_t* entity, ast_t* method,
+  ast_t* trait_ref, ast_t* origin, pass_opt_t* opt)
+{
+  ast_t* donor = (ast_t*)ast_data(method);
+  method_t* info = attach_method_t(method);
+  info->written_in = donor;
+  info->trait_ref = trait_ref;
+
+  if(ast_id(ast_childidx(method, 7)) != TK_NONE)
+  {
+    info->body_donor = donor;
+    info->body_origin = origin;
+  }
+
+  if(origin != NULL)
+    program_set_provided_origin(entity, method, origin);
+
+  strip_method_docstring(method, opt);
+  rescope_copied_method(&method, entity, opt);
+}
+
+static bool method_is_true_spec(ast_t* method, pass_opt_t* opt)
+{
+  ast_t* g = ast_childidx(method, 5);
+  return (g != NULL) && (ast_id(g) != TK_NONE) &&
+    (guard_eval(g, method, opt) == IFTYPE_TRUE);
+}
+
+static ast_t* find_group_true_spec(ast_t* group, pass_opt_t* opt)
+{
+  if((group == NULL) || (ast_id(group) != TK_METHODGROUP))
+    return NULL;
+
+  ast_t* last = ast_childlast(group);
+
+  if((last != NULL) && (last != ast_child(group)) &&
+    method_is_true_spec(last, opt))
+    return last;
+
+  return NULL;
+}
+
+static void append_spec_to_methodgroup(ast_t* group, ast_t* spec,
+  bool use_semantic_guard_match, pass_opt_t* opt)
+{
+  if(use_semantic_guard_match)
+  {
+    ast_t* last = ast_childlast(group);
+
+    if((last != NULL) && (last != ast_child(group)) &&
+      method_is_true_spec(last, opt) && !method_is_true_spec(spec, opt))
+    {
+      ast_swap(last, spec);
+      ast_add_sibling(spec, last);
+      return;
+    }
+  }
+
+  ast_append(group, spec);
+}
+
+static ast_t* find_matching_spec(ast_t* first_spec, size_t limit,
+  ast_t* method, bool use_semantic_guard_match, bool* out_indet,
+  pass_opt_t* opt)
+{
+  *out_indet = false;
+  ast_t* m_guard = ast_childidx(method, 5);
+  bool method_is_true = use_semantic_guard_match &&
+    method_is_true_spec(method, opt);
+  ast_t* matched = NULL;
+  size_t seen = 0;
+
+  for(ast_t* s = first_spec; (s != NULL) && (seen < limit);
+    s = ast_sibling(s), seen++)
+  {
+    if(use_semantic_guard_match)
+    {
+      if(method_is_true && method_is_true_spec(s, opt))
+      {
+        if(matched == NULL)
+          matched = s;
+
+        continue;
+      }
+
+      guard_rel_t rel = guard_matches_3val(ast_childidx(s, 5), s,
+        ast_childidx(s, 2), m_guard, method, ast_childidx(method, 2), opt);
+
+      if(rel == GUARD_REL_INDETERMINATE)
+      {
+        *out_indet = true;
+        return NULL;
+      }
+
+      if((rel == GUARD_REL_YES) && (matched == NULL))
+        matched = s;
+    } else if(compare_signature_nodes(ast_childidx(s, 5), m_guard,
+      COMPARE_GUARDS)) {
+      if(matched == NULL)
+        matched = s;
+    }
+  }
+
+  return matched;
+}
+
 // The provided method must already be reified.
 static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
-  ast_t* method, ast_t* trait_ref, pass_opt_t* opt)
+  ast_t* method, ast_t* trait_ref, ast_t* origin,
+  bool use_semantic_guard_match, pass_opt_t* opt)
 {
   pony_assert(entity != NULL);
   pony_assert(existing_method != NULL);
@@ -1342,6 +1496,22 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   if(!compare_signature_nodes(existing_method, method,
     COMPARE_INHERITED_SIGNATURE))
   {
+    // During pass_traits, defer clashes involving guarded methods or method
+    // groups until post-PASS_TRAITS simplification resolves dead defaults.
+    if(!use_semantic_guard_match)
+    {
+      bool involves_guarded =
+        (ast_id(guard) != TK_NONE) ||
+        (ast_id(ast_childidx(existing_method, 5)) != TK_NONE) ||
+        ((ast_parent(existing_method) != NULL) &&
+          (ast_id(ast_parent(existing_method)) == TK_METHODGROUP)) ||
+        ((ast_parent(method) != NULL) &&
+          (ast_id(ast_parent(method)) == TK_METHODGROUP));
+
+      if(involves_guarded)
+        return true;
+    }
+
     pony_assert(info->trait_ref != NULL);
 
     ast_error(opt->check.errors, trait_ref,
@@ -1362,10 +1532,15 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   // Resolve bodies, if any.
   ast_t* existing_body = ast_childidx(existing_method, 7);
 
+  bool same_body_source =
+    (info->body_donor == (ast_t*)ast_data(method)) &&
+    ((info->body_origin == NULL) || (origin == NULL) ||
+      (info->body_origin == origin));
+
   bool multiple_bodies =
     (info->body_donor != NULL) &&
     (ast_id(method_body) != TK_NONE) &&
-    (info->body_donor != (ast_t*)ast_data(method));
+    !same_body_source;
 
   if(multiple_bodies ||
     ast_checkflag(existing_method, AST_FLAG_AMBIGUOUS) ||
@@ -1381,12 +1556,13 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     }
 
     info->body_donor = NULL;
+    info->body_origin = NULL;
+    program_remove_provided_origin(entity, existing_method);
     return true;
   }
 
   // No new body to resolve.
-  if((ast_id(method_body) == TK_NONE) ||
-    (info->body_donor == (ast_t*)ast_data(method)))
+  if((ast_id(method_body) == TK_NONE) || same_body_source)
     return true;
 
   // Trait provides default body. Use it and patch up symbol tables.
@@ -1405,27 +1581,53 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   rescope_copied_method(&existing_method, entity, opt);
 
   info->body_donor = (ast_t*)ast_data(method);
+  info->body_origin = origin;
   info->trait_ref = trait_ref;
+
+  if(origin != NULL)
+    program_set_provided_origin(entity, existing_method, origin);
+
   return true;
 }
 
 
+static ast_t* group_merge_target(ast_t* existing_group, ast_t* incoming,
+  bool use_semantic_guard_match, pass_opt_t* opt)
+{
+  ast_t* ex_default = ast_child(existing_group);
+
+  if(use_semantic_guard_match &&
+    ast_checkflag(ex_default, AST_FLAG_OVERRIDDEN_DEFAULT) &&
+    !ast_checkflag(incoming, AST_FLAG_OVERRIDDEN_DEFAULT))
+  {
+    ast_t* true_spec = find_group_true_spec(existing_group, opt);
+
+    if(true_spec != NULL)
+      return true_spec;
+  }
+
+  return ex_default;
+}
+
 static bool add_method_from_trait(ast_t* entity, ast_t* method,
-  ast_t* trait_ref, pass_opt_t* opt)
+  ast_t* trait_ref, ast_t* origin, bool use_semantic_guard_match,
+  pass_opt_t* opt)
 {
   const char* name = ast_name(ast_childidx(method, 1));
   ast_t* existing = find_method(entity, name);
+  bool method_guarded = (ast_id(ast_childidx(method, 5)) != TK_NONE);
 
   // A specialization the type already has, written or inherited, joins a
   // default it inherits from a trait: put the default in a group and add that
   // group. The group takes the method itself.
   if((existing != NULL) && (ast_id(existing) != TK_METHODGROUP) &&
-    (ast_id(ast_childidx(existing, 5)) != TK_NONE) &&
-    (ast_id(ast_childidx(method, 5)) == TK_NONE))
+    (ast_id(ast_childidx(existing, 5)) != TK_NONE) && !method_guarded)
   {
     ast_t* group = ast_from(method, TK_METHODGROUP);
     ast_append(group, method);
-    bool ok = add_methodgroup_from_trait(entity, group, trait_ref, opt);
+    ast_t* origins[1] = { origin };
+    bool ok = add_methodgroup_from_trait(entity, group, trait_ref, origins, 1,
+      use_semantic_guard_match, opt);
 
     if(!ok && (ast_parent(group) == NULL))
     {
@@ -1439,15 +1641,91 @@ static bool add_method_from_trait(ast_t* entity, ast_t* method,
     return ok;
   }
 
+  if((existing != NULL) && method_guarded)
+  {
+    if(ast_id(existing) == TK_METHODGROUP)
+    {
+      if(is_local_methodgroup(existing))
+        return true;
+
+      bool indet = false;
+      ast_t* match = find_matching_spec(ast_sibling(ast_child(existing)),
+        SIZE_MAX, method, use_semantic_guard_match, &indet, opt);
+
+      if(indet)
+      {
+        ast_error(opt->check.errors, ast_childidx(method, 5),
+          "cannot decide iftype specialization guard for inherited method '%s'",
+          name);
+        return false;
+      }
+
+      if(match != NULL)
+        return merge_inherited_method(entity, match, method, trait_ref, origin,
+          use_semantic_guard_match, opt);
+
+      if(!check_behaviour_allowed(entity, trait_ref, method, name, opt))
+        return false;
+
+      append_spec_to_methodgroup(existing, method, use_semantic_guard_match,
+        opt);
+      attach_inherited_method_meta(entity, method, trait_ref, origin, opt);
+      return true;
+    }
+
+    if(ast_id(ast_childidx(existing, 5)) == TK_NONE)
+    {
+      if(!check_behaviour_allowed(entity, trait_ref, method, name, opt))
+        return false;
+
+      ast_t* group = ast_from(existing, TK_METHODGROUP);
+      ast_swap(existing, group);
+      symtab_replace(ast_get_symtab(entity), name, group, opt->strtab);
+      ast_append(group, existing);
+      ast_append(group, method);
+      attach_inherited_method_meta(entity, method, trait_ref, origin, opt);
+      return true;
+    }
+
+    if(use_semantic_guard_match)
+    {
+      guard_rel_t rel = guard_matches_3val(ast_childidx(existing, 5), existing,
+        ast_childidx(existing, 2), ast_childidx(method, 5), method,
+        ast_childidx(method, 2), opt);
+
+      if(rel == GUARD_REL_INDETERMINATE)
+      {
+        ast_error(opt->check.errors, ast_childidx(method, 5),
+          "cannot decide iftype specialization guard for inherited method '%s'",
+          name);
+        return false;
+      }
+
+      if(rel == GUARD_REL_NO)
+      {
+        ast_error(opt->check.errors, method,
+          "overloaded '%s' has no default method (without a guard)", name);
+        ast_error_continue(opt->check.errors, existing,
+          "other definition is here");
+        return false;
+      }
+
+      return merge_inherited_method(entity, existing, method, trait_ref, origin,
+        true, opt);
+    }
+  }
+
   if(existing != NULL)
   {
     if(ast_id(existing) == TK_METHODGROUP)
-      existing = ast_child(existing);
+      existing = group_merge_target(existing, method, use_semantic_guard_match,
+        opt);
 
-    return merge_inherited_method(entity, existing, method, trait_ref, opt);
+    return merge_inherited_method(entity, existing, method, trait_ref, origin,
+      use_semantic_guard_match, opt);
   }
 
-  ast_t* local = add_method(entity, trait_ref, method, opt);
+  ast_t* local = add_method(entity, trait_ref, method, origin, opt);
 
   if(local == NULL)
     return false;
@@ -1458,7 +1736,8 @@ static bool add_method_from_trait(ast_t* entity, ast_t* method,
 
 
 static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
-  ast_t* trait_ref, pass_opt_t* opt)
+  ast_t* trait_ref, ast_t** origins, size_t origin_count,
+  bool use_semantic_guard_match, pass_opt_t* opt)
 {
   pony_assert(ast_id(group) == TK_METHODGROUP);
 
@@ -1470,24 +1749,69 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
 
   if((existing != NULL) && (ast_id(existing) == TK_METHODGROUP))
   {
-    // Semantic guard equality can require structural subtyping, which
-    // depends on the completed traits pass.
-    for(ast_t* m = default_method; m != NULL; m = ast_sibling(m))
+    if(is_local_methodgroup(existing))
+      return true;
+
+    ast_t* default_origin = (origin_count > 0) ? origins[0] : NULL;
+    ast_t* merge_target = group_merge_target(existing, default_method,
+      use_semantic_guard_match, opt);
+
+    if(!merge_inherited_method(entity, merge_target, default_method,
+      trait_ref, default_origin, use_semantic_guard_match, opt))
+      return false;
+
+    // Limit matching to specializations present before this trait's commit so
+    // two specializations from the same trait do not merge into each other.
+    size_t existing_spec_count = ast_childcount(existing) - 1;
+    size_t idx = 1;
+    ast_t* m = ast_sibling(default_method);
+
+    while(m != NULL)
     {
-      if(!merge_inherited_method(entity, ast_child(existing), m, trait_ref,
-        opt))
+      ast_t* next = ast_sibling(m);
+      ast_t* m_origin = (idx < origin_count) ? origins[idx] : NULL;
+      bool indet = false;
+      ast_t* match = find_matching_spec(ast_sibling(ast_child(existing)),
+        existing_spec_count, m, use_semantic_guard_match, &indet, opt);
+
+      if(indet)
+      {
+        ast_error(opt->check.errors, ast_childidx(m, 5),
+          "cannot decide iftype specialization guard for inherited method '%s'",
+          method_name);
         return false;
+      }
+
+      if(match != NULL)
+      {
+        if(!merge_inherited_method(entity, match, m, trait_ref, m_origin,
+          use_semantic_guard_match, opt))
+          return false;
+      } else {
+        if(!check_behaviour_allowed(entity, trait_ref, m, method_name, opt))
+          return false;
+
+        ast_t* ph = ast_from(m, TK_NONE);
+        ast_swap(m, ph);
+        ast_remove(ph);
+        append_spec_to_methodgroup(existing, m, use_semantic_guard_match, opt);
+        attach_inherited_method_meta(entity, m, trait_ref, m_origin, opt);
+      }
+
+      m = next;
+      idx++;
     }
 
     return true;
   }
-
 
   for(ast_t* m = default_method; m != NULL; m = ast_sibling(m))
   {
     if(!check_behaviour_allowed(entity, trait_ref, m, method_name, opt))
       return false;
   }
+
+  size_t match_idx = (size_t)-1;
 
   if(existing == NULL)
   {
@@ -1502,16 +1826,60 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
   }
   else
   {
-    ast_t* match = default_method;
     ast_t* guard = ast_childidx(existing, 5);
+    ast_t* match = NULL;
 
-    while((match != NULL) && !compare_signature_nodes(guard,
-      ast_childidx(match, 5), COMPARE_GUARDS))
-      match = ast_sibling(match);
+    if(ast_id(guard) == TK_NONE)
+    {
+      match = default_method;
+      match_idx = 0;
+    }
+    else if(!((method_t*)ast_data(existing))->local_define)
+    {
+      size_t idx = 1;
 
-    if((match != NULL) &&
-      !merge_inherited_method(entity, existing, match, trait_ref, opt))
-      return false;
+      for(ast_t* m = ast_sibling(default_method); m != NULL;
+        m = ast_sibling(m), idx++)
+      {
+        if(use_semantic_guard_match)
+        {
+          guard_rel_t rel = guard_matches_3val(guard, existing,
+            ast_childidx(existing, 2), ast_childidx(m, 5), m,
+            ast_childidx(m, 2), opt);
+
+          if(rel == GUARD_REL_INDETERMINATE)
+          {
+            ast_error(opt->check.errors, ast_childidx(m, 5),
+              "cannot decide iftype specialization guard for inherited "
+              "method '%s'", method_name);
+            return false;
+          }
+
+          if(rel == GUARD_REL_YES)
+          {
+            match = m;
+            match_idx = idx;
+            break;
+          }
+        }
+        else if(compare_signature_nodes(guard, ast_childidx(m, 5),
+          COMPARE_GUARDS))
+        {
+          match = m;
+          match_idx = idx;
+          break;
+        }
+      }
+    }
+
+    if(match != NULL)
+    {
+      ast_t* m_origin = (match_idx < origin_count) ? origins[match_idx] : NULL;
+
+      if(!merge_inherited_method(entity, existing, match, trait_ref, m_origin,
+        use_semantic_guard_match, opt))
+        return false;
+    }
 
     ast_swap(existing, group);
     symtab_replace(ast_get_symtab(entity), method_name, group, opt->strtab);
@@ -1527,28 +1895,21 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
     }
   }
 
+  size_t idx = 0;
+
   for(ast_t* m = ast_child(group); m != NULL; m = ast_sibling(m))
   {
     if(m == existing)
-      continue;
-
-    ast_t* donor = (ast_t*)ast_data(m);
-    method_t* info = attach_method_t(m);
-    info->written_in = donor;
-    info->trait_ref = trait_ref;
-
-    if(ast_id(ast_childidx(m, 7)) != TK_NONE)
-      info->body_donor = donor;
-
-    ast_t* doc = ast_childidx(m, 8);
-    if(ast_id(doc) == TK_STRING)
     {
-      ast_set_name(doc, "", opt->strtab);
-      ast_setid(doc, TK_NONE);
-      ast_settype(doc, NULL);
+      if(match_idx == idx)
+        idx++;
+
+      continue;
     }
 
-    rescope_copied_method(&m, entity, opt);
+    ast_t* m_origin = (idx < origin_count) ? origins[idx] : NULL;
+    attach_inherited_method_meta(entity, m, trait_ref, m_origin, opt);
+    idx++;
   }
 
   return true;
@@ -1924,6 +2285,11 @@ static bool provided_methods(ast_t* entity, pass_opt_t* opt)
       {
         // Build a reified copy of the entire group.
         ast_t* reified_group = ast_from(member, TK_METHODGROUP);
+        size_t count = ast_childcount(member);
+        ast_t* stack_origins[16];
+        ast_t** origins = (count <= 16) ? stack_origins :
+          (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+        size_t idx = 0;
         bool group_ok = true;
 
         for(ast_t* method = ast_child(member); method != NULL;
@@ -1939,18 +2305,24 @@ static bool provided_methods(ast_t* entity, pass_opt_t* opt)
             break;
           }
 
+          ast_t* origin = program_provided_origin(trait, method);
+          origins[idx++] = (origin != NULL) ? origin : method;
           ast_append(reified_group, reified);
         }
 
         if(group_ok)
         {
-          if(!add_methodgroup_from_trait(entity, reified_group, trait_ref, opt))
+          if(!add_methodgroup_from_trait(entity, reified_group, trait_ref,
+            origins, idx, false, opt))
             r = false;
         }
         else
         {
           r = false;
         }
+
+        if(origins != stack_origins)
+          ponyint_pool_free_size(count * sizeof(ast_t*), origins);
 
         ast_free_unattached(reified_group);
       }
@@ -1967,7 +2339,13 @@ static bool provided_methods(ast_t* entity, pass_opt_t* opt)
         }
         else
         {
-          if(!add_method_from_trait(entity, reified, trait_ref, opt))
+          ast_t* origin = program_provided_origin(trait, member);
+
+          if(origin == NULL)
+            origin = member;
+
+          if(!add_method_from_trait(entity, reified, trait_ref, origin, false,
+            opt))
             r = false;
 
           ast_free_unattached(reified);
@@ -2092,20 +2470,12 @@ bool check_entity_shadowing(ast_t* ast, ast_t* entity, pass_opt_t* opt)
 // A method the entity gets from a trait or interface, rather than declaring
 // itself, is checked for shadowing in the trait or interface where it's
 // written, against that trait's or interface's members.
-static bool written_elsewhere(ast_t* method)
-{
-  method_t* info = (method_t*)ast_data(method);
-  pony_assert(info != NULL);
-  return !info->local_define;
-}
-
-static bool should_check_method_shadowing(ast_t* entity, ast_t* method,
-  bool finished)
+static bool should_check_method_shadowing(ast_t* entity, ast_t* method)
 {
   if(ast_checkflag(method, AST_FLAG_SYNTHESIZED))
     return false;
 
-  return finished ? (ast_data(method) == entity) : !written_elsewhere(method);
+  return program_is_local_method(entity, method);
 }
 
 // Check the methods the entity declares for parameters and locals that shadow
@@ -2114,8 +2484,7 @@ static bool should_check_method_shadowing(ast_t* entity, ast_t* method,
 // The scope pass suppresses method-vs-local conflicts (is_method_def in
 // scope.c) and defers them here. Removing this check causes those conflicts
 // to be silently accepted.
-static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
-  bool finished)
+static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt)
 {
   ast_t* members = ast_childidx(entity, 4);
   bool ok = true;
@@ -2125,7 +2494,7 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
   {
     if(is_method(member))
     {
-      if(should_check_method_shadowing(entity, member, finished) &&
+      if(should_check_method_shadowing(entity, member) &&
         !check_shadows_in_subtree(member, entity, false, true, opt))
         ok = false;
     }
@@ -2133,7 +2502,7 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
     {
       for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
       {
-        if(should_check_method_shadowing(entity, m, finished) &&
+        if(should_check_method_shadowing(entity, m) &&
           !check_shadows_in_subtree(m, entity, false, true, opt))
           ok = false;
       }
@@ -2143,6 +2512,83 @@ static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt,
   return ok;
 }
 
+
+static bool check_concrete_bodies_member(ast_t* entity, ast_t* p,
+  bool defer_guarded, pass_opt_t* opt)
+{
+  token_id variety = ast_id(entity);
+
+  if((variety != TK_PRIMITIVE) && (variety != TK_STRUCT) &&
+    (variety != TK_CLASS) && (variety != TK_ACTOR))
+    return true;
+
+  bool r = true;
+
+  if(is_method(p))
+  {
+    method_t* info = (method_t*)ast_data(p);
+    pony_assert(info != NULL);
+
+    if(defer_guarded && !info->local_define &&
+      (ast_id(ast_childidx(p, 5)) != TK_NONE))
+      return true;
+
+    if(!info->failed)
+    {
+      const char* name = ast_name(ast_childidx(p, 1));
+
+      if(ast_checkflag(p, AST_FLAG_AMBIGUOUS))
+      {
+        ast_error(opt->check.errors, entity, "multiple possible bodies for "
+          "method %s, local disambiguation required", name);
+        r = false;
+      }
+      else if(info->body_donor == NULL)
+      {
+        pony_assert(info->trait_ref != NULL);
+        ast_error(opt->check.errors, info->trait_ref,
+          "no body found for method '%s'", name);
+        r = false;
+      }
+    }
+  }
+  else if(ast_id(p) == TK_METHODGROUP)
+  {
+    if(defer_guarded && !is_local_methodgroup(p))
+      return true;
+
+    for(ast_t* m = ast_child(p); m != NULL; m = ast_sibling(m))
+    {
+      if(!defer_guarded && ast_checkflag(m, AST_FLAG_OVERRIDDEN_DEFAULT))
+        continue;
+
+      method_t* info = (method_t*)ast_data(m);
+      pony_assert(info != NULL);
+
+      if(!info->failed)
+      {
+        const char* name = ast_name(ast_childidx(m, 1));
+
+        if(ast_checkflag(m, AST_FLAG_AMBIGUOUS))
+        {
+          ast_error(opt->check.errors, entity,
+            "multiple possible bodies for "
+            "method %s, local disambiguation required", name);
+          r = false;
+        }
+        else if(info->body_donor == NULL)
+        {
+          pony_assert(info->trait_ref != NULL);
+          ast_error(opt->check.errors, info->trait_ref,
+            "no body found for method '%s'", name);
+          r = false;
+        }
+      }
+    }
+  }
+
+  return r;
+}
 
 // Check that the given entity, if concrete, has bodies for all methods.
 static bool check_concrete_bodies(ast_t* entity, pass_opt_t* opt)
@@ -2160,58 +2606,8 @@ static bool check_concrete_bodies(ast_t* entity, pass_opt_t* opt)
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
   {
-    if(is_method(p))
-    {
-      method_t* info = (method_t*)ast_data(p);
-      pony_assert(info != NULL);
-
-      if(!info->failed)
-      {
-        const char* name = ast_name(ast_childidx(p, 1));
-
-        if(ast_checkflag(p, AST_FLAG_AMBIGUOUS))
-        {
-          ast_error(opt->check.errors, entity, "multiple possible bodies for "
-            "method %s, local disambiguation required", name);
-          r = false;
-        }
-        else if(info->body_donor == NULL)
-        {
-          pony_assert(info->trait_ref != NULL);
-          ast_error(opt->check.errors, info->trait_ref,
-            "no body found for method '%s'", name);
-          r = false;
-        }
-      }
-    }
-    else if(ast_id(p) == TK_METHODGROUP)
-    {
-      for(ast_t* m = ast_child(p); m != NULL; m = ast_sibling(m))
-      {
-        method_t* info = (method_t*)ast_data(m);
-        pony_assert(info != NULL);
-
-        if(!info->failed)
-        {
-          const char* name = ast_name(ast_childidx(m, 1));
-
-          if(ast_checkflag(m, AST_FLAG_AMBIGUOUS))
-          {
-            ast_error(opt->check.errors, entity,
-              "multiple possible bodies for "
-              "method %s, local disambiguation required", name);
-            r = false;
-          }
-          else if(info->body_donor == NULL)
-          {
-            pony_assert(info->trait_ref != NULL);
-            ast_error(opt->check.errors, info->trait_ref,
-              "no body found for method '%s'", name);
-            r = false;
-          }
-        }
-      }
-    }
+    if(!check_concrete_bodies_member(entity, p, true, opt))
+      r = false;
   }
 
   return r;
@@ -2296,6 +2692,25 @@ static bool is_trait_literal_class(ast_t* entity, pass_opt_t* opt)
   return ast_has_annotation(entity, ANON_TRAIT_ANNOTATION, opt->strtab);
 }
 
+static void mark_provided_member(ast_t* entity, ast_t* p, pass_opt_t* opt)
+{
+  if(is_method(p))
+  {
+    if((ast_data(p) != entity) &&
+      !ast_has_annotation(p, PROVIDED_ANNOTATION, opt->strtab))
+      ast_add_internal_annotation(p, PROVIDED_ANNOTATION, opt->strtab);
+  }
+  else if(ast_id(p) == TK_METHODGROUP)
+  {
+    for(ast_t* m = ast_child(p); m != NULL; m = ast_sibling(m))
+    {
+      if((ast_data(m) != entity) &&
+        !ast_has_annotation(m, PROVIDED_ANNOTATION, opt->strtab))
+        ast_add_internal_annotation(m, PROVIDED_ANNOTATION, opt->strtab);
+    }
+  }
+}
+
 // Mark each of `entity`'s methods that is written in another trait or
 // interface: its signature and any body are checked there, and the checked
 // method is attached after the expr pass.
@@ -2304,19 +2719,7 @@ static void mark_provided_methods(ast_t* entity, pass_opt_t* opt)
   ast_t* members = ast_childidx(entity, 4);
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-  {
-    if(is_method(p))
-    {
-      if(ast_data(p) != entity)
-        ast_add_internal_annotation(p, PROVIDED_ANNOTATION, opt->strtab);
-    } else if(ast_id(p) == TK_METHODGROUP) {
-      for(ast_t* m = ast_child(p); m != NULL; m = ast_sibling(m))
-      {
-        if(ast_data(m) != entity)
-          ast_add_internal_annotation(m, PROVIDED_ANNOTATION, opt->strtab);
-      }
-    }
-  }
+    mark_provided_member(entity, p, opt);
 }
 
 static void unbind_references(ast_t* ast)
@@ -2343,6 +2746,17 @@ static void unbind_unchecked_defaults(ast_t* params)
   }
 }
 
+static void unbind_provided_member_defaults(ast_t* p, pass_opt_t* opt)
+{
+  ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+  for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+  {
+    if(is_provided_method(m, opt))
+      unbind_unchecked_defaults(ast_childidx(m, 3));
+  }
+}
+
 // A trait or interface keeps unchecked copies of the methods it is provided
 // until the checked ones are attached. A call through it that supplies an
 // argument can carry a copy's default in the method's type, with its
@@ -2352,14 +2766,26 @@ static void unbind_provided_defaults(ast_t* entity, pass_opt_t* opt)
   ast_t* members = ast_childidx(entity, 4);
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-  {
-    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+    unbind_provided_member_defaults(p, opt);
+}
 
-    for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+static void strip_provided_member_bodies(ast_t* entity, ast_t* p)
+{
+  ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+  for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+  {
+    if(!is_method(m) || (ast_data(m) == entity))
+      continue;
+
+    ast_t* body = ast_childidx(m, 7);
+    if(ast_id(body) != TK_NONE)
     {
-      if(is_provided_method(m, opt))
-        unbind_unchecked_defaults(ast_childidx(m, 3));
+      remove_body_symbols(m, body);
+      ast_replace(&body, ast_from(body, TK_NONE));
     }
+
+    unbind_unchecked_defaults(ast_childidx(m, 3));
   }
 }
 
@@ -2371,24 +2797,7 @@ static void strip_provided_bodies(ast_t* entity)
   ast_t* members = ast_childidx(entity, 4);
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-  {
-    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
-
-    for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
-    {
-      if(!is_method(m) || (ast_data(m) == entity))
-        continue;
-
-      ast_t* body = ast_childidx(m, 7);
-      if(ast_id(body) != TK_NONE)
-      {
-        remove_body_symbols(m, body);
-        ast_replace(&body, ast_from(body, TK_NONE));
-      }
-
-      unbind_unchecked_defaults(ast_childidx(m, 3));
-    }
-  }
+    strip_provided_member_bodies(entity, p);
 }
 
 // A copy of `ast`, part of a method of `trait_ref`'s trait, with the trait's
@@ -2415,27 +2824,121 @@ static ast_t* reify_from_trait(ast_t* ast, ast_t* trait_ref, pass_opt_t* opt)
   return reify_from_trait_impl(ast, trait_ref, false, opt);
 }
 
+static bool trait_ref_retains_method(ast_t* trait_ref, ast_t* trait,
+  ast_t* method, ast_t* target_origin, pass_opt_t* opt);
+
+// Whether `m` on `ref`'s trait simplifies under `ref`'s type arguments to a
+// guard matching `method`'s guard (including promotion to TK_NONE).
+static bool guard_matches_method(ast_t* ref, ast_t* m, ast_t* method,
+  pass_opt_t* opt)
+{
+  ast_t* m_guard = ast_childidx(m, 5);
+  ast_t* method_guard = ast_childidx(method, 5);
+
+  if(ast_id(m_guard) == TK_NONE)
+    return (ast_id(method_guard) == TK_NONE) ||
+      method_is_true_spec(method, opt);
+
+  ast_t* r_guard = reify_from_trait(m_guard, ref, opt);
+
+  if(r_guard == NULL)
+    return false;
+
+  subtype_temp_typeparam_enter();
+  iftype_eval_t ev = IFTYPE_UNDECIDED;
+  ast_t* simp = guard_simplify_copy(r_guard, m, ast_childidx(m, 2),
+    ast_childidx(method, 2), &ev, opt);
+  ast_free_unattached(r_guard);
+
+  bool same = false;
+
+  if(ast_id(method_guard) == TK_NONE)
+  {
+    same = (ev == IFTYPE_TRUE);
+  }
+  else if(ev == IFTYPE_TRUE)
+  {
+    same = (guard_eval(method_guard, method, opt) == IFTYPE_TRUE);
+  }
+  else if((ev == IFTYPE_UNDECIDED) && (simp != NULL))
+  {
+    ast_t* dst_tps = (ast_childcount(ast_childidx(m, 2)) ==
+      ast_childcount(ast_childidx(method, 2))) ?
+      ast_childidx(method, 2) : ast_childidx(m, 2);
+    guard_rel_t rel = guard_matches_3val(simp, method, dst_tps, method_guard,
+      method, ast_childidx(method, 2), opt);
+    same = (rel == GUARD_REL_YES);
+  }
+
+  subtype_temp_typeparam_leave();
+  ast_free_unattached(simp);
+  return same;
+}
+
 // The method of the trait or interface `ref` names that corresponds to
-// `method`: the member with the same name and, in a method group, the same
-// guard. NULL if there is none.
+// `method`: when `method` has a transitive provided_origin, matches by both
+// provided_origin and guard (NULL if none); otherwise returns a non-methodgroup
+// member directly, or matches a TK_METHODGROUP child by guard (NULL if none).
 static ast_t* matching_member(ast_t* ref, ast_t* method, pass_opt_t* opt)
 {
-  ast_t* member = find_method((ast_t*)ast_data(ref),
-    ast_name(ast_childidx(method, 1)));
+  ast_t* trait = (ast_t*)ast_data(ref);
+  ast_t* member = find_method(trait, ast_name(ast_childidx(method, 1)));
 
-  if((member == NULL) || (ast_id(member) != TK_METHODGROUP))
+  if(member == NULL)
+    return NULL;
+
+  ast_t* target_origin = program_provided_origin(trait, method);
+
+  if(target_origin != NULL)
+  {
+    if(ast_id(member) == TK_METHODGROUP)
+    {
+      for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
+      {
+        if(((m == target_origin) ||
+            (program_provided_origin(trait, m) == target_origin)) &&
+          guard_matches_method(ref, m, method, opt))
+          return m;
+      }
+
+      return NULL;
+    }
+
+    if(((member == target_origin) ||
+        (program_provided_origin(trait, member) == target_origin)) &&
+      guard_matches_method(ref, member, method, opt))
+      return member;
+
+    return NULL;
+  }
+
+  if(ast_id(member) != TK_METHODGROUP)
     return member;
 
   // The provider's guards are written with the provider's type arguments,
-  // so compare each specialization's guard reified with them.
-  for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
-  {
-    ast_t* guard = reify_from_trait(ast_childidx(m, 5), ref, opt);
-    bool same = (guard != NULL) &&
-      compare_signature_nodes(guard, ast_childidx(method, 5), COMPARE_GUARDS);
-    ast_free_unattached(guard);
+  // so compare each specialization's guard reified with them. When `method`
+  // carries a guard, check guarded specializations before falling back to
+  // child 0 so an unguarded default never shadows a matching trailing
+  // IFTYPE_TRUE specialization.
+  ast_t* first = ast_child(member);
 
-    if(same)
+  if(ast_id(ast_childidx(method, 5)) != TK_NONE)
+  {
+    for(ast_t* m = ast_sibling(first); m != NULL; m = ast_sibling(m))
+    {
+      if(guard_matches_method(ref, m, method, opt))
+        return m;
+    }
+
+    if((first != NULL) && guard_matches_method(ref, first, method, opt))
+      return first;
+
+    return NULL;
+  }
+
+  for(ast_t* m = first; m != NULL; m = ast_sibling(m))
+  {
+    if(guard_matches_method(ref, m, method, opt))
       return m;
   }
 
@@ -2509,6 +3012,10 @@ static bool carries_method_of(ast_t* ref, ast_t* trait, ast_t* method,
   pass_opt_t* opt)
 {
   ast_t* member = matching_member(ref, method, opt);
+
+  if(program_provided_origin(trait, method) != NULL)
+    return (member != NULL) && (ast_data(member) == trait);
+
   return (member == NULL) || (ast_data(member) == trait);
 }
 
@@ -2529,6 +3036,21 @@ static void collect_carried(ast_t* type, ast_t* entry, ast_t* trait,
 
   if(def == trait)
   {
+    ast_t* target_origin = program_provided_origin(trait, method);
+    const char* name = ast_name(ast_childidx(method, 1));
+
+    if(target_origin != NULL)
+    {
+      ast_t* member = find_method(trait, name);
+
+      if((member != NULL) && ((ast_id(member) == TK_METHODGROUP) ||
+        (ast_id(ast_childidx(member, 5)) != TK_NONE)))
+      {
+        if(!trait_ref_retains_method(type, trait, method, target_origin, opt))
+          return;
+      }
+    }
+
     if(!holds_same_type(*found, type, opt))
     {
       *found = astlist_append(*found, ast_dup(type));
@@ -2639,6 +3161,9 @@ static bool provided_differently_below(ast_t* entity, ast_t* trait,
 static bool reports_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
   pass_opt_t* opt)
 {
+  if(ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT))
+    return false;
+
   astlist_t* types = carried_types(entity, trait, method, NULL, opt);
   bool two = (astlist_length(types) > 1) &&
     (provided_body_member(astlist_data(types), method, opt) != NULL);
@@ -2662,6 +3187,7 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
     for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
     {
       if((m == method) || !is_method(m) || (ast_data(m) != trait) ||
+        ast_checkflag(m, AST_FLAG_OVERRIDDEN_DEFAULT) ||
         (ast_id(ast_childidx(m, 7)) != TK_NONE))
         continue;
 
@@ -2690,14 +3216,21 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   ast_t* trait_ref = (types != NULL) ? astlist_data(types) : NULL;
 
   // A trait or interface can take an abstract method, and then takes only its
-  // checked signature. A concrete type defines each method whose trait method
-  // is abstract, so every method it takes from a trait has a body there.
+  // checked signature. A concrete type defines each reachable method whose
+  // trait method is abstract, so its trait methods have bodies except for an
+  // overridden child-0 default (AST_FLAG_OVERRIDDEN_DEFAULT), whose body is
+  // discarded so it keeps only its checked signature.
+  bool overridden_default = (ast_checkflag(method,
+    AST_FLAG_OVERRIDDEN_DEFAULT) != 0);
   ast_t* member = NULL;
 
   if(trait_ref != NULL)
-    member = is_concrete_entity(entity) ?
-      provided_body_member(trait_ref, method, opt) :
-      provided_member(trait_ref, method, opt);
+  {
+    if(is_concrete_entity(entity) && !overridden_default)
+      member = provided_body_member(trait_ref, method, opt);
+    else
+      member = provided_member(trait_ref, method, opt);
+  }
 
   if(member == NULL)
   {
@@ -2717,9 +3250,9 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // The body was checked once, in its trait. Under two different sets of the
   // trait's type arguments it can mean two different things, and taking
   // either would depend on the order of the provides list, so the type has to
-  // define the method itself. An abstract method has no body, and a trait or
-  // interface takes its signature from the first set.
-  if((astlist_length(types) > 1) &&
+  // define the method itself. An abstract method or an overridden default
+  // takes no body here; the entity takes its signature from the first set.
+  if(!overridden_default && (astlist_length(types) > 1) &&
     (ast_id(ast_childidx(member, 7)) != TK_NONE))
   {
     // When a trait or interface this type provides is itself provided the
@@ -2785,14 +3318,36 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // type parameters, so those stay, and the checked parts are pointed at
   // them in place of the checked method's.
   static const size_t taken[] = {3, 4, 5, 7};
-  for(size_t i = 0; i < sizeof(taken) / sizeof(taken[0]); i++)
+  size_t take_count = overridden_default ? 3 :
+    (sizeof(taken) / sizeof(taken[0]));
+
+  for(size_t i = 0; i < take_count; i++)
   {
     ast_t* from = ast_childidx(reified, taken[i]);
     ast_t* to = ast_childidx(method, taken[i]);
+
+    // When a retained IFTYPE_TRUE specialization inside a TK_METHODGROUP
+    // takes its body from another trait's unguarded default, keep its guard.
+    if((taken[i] == 5) && (ast_id(from) == TK_NONE) && (ast_id(to) != TK_NONE))
+      continue;
+
     graft_body_typeparams(from, ast_childidx(reified, 2),
       ast_childidx(method, 2), opt);
     ast_swap(from, ast_from(from, TK_NONE));
     ast_replace(&to, from);
+  }
+
+  if(overridden_default)
+  {
+    ast_t* reified_body = ast_childidx(reified, 7);
+
+    if(ast_id(reified_body) != TK_NONE)
+      remove_body_symbols(reified, reified_body);
+
+    ast_t* method_body = ast_childidx(method, 7);
+
+    if(ast_id(method_body) != TK_NONE)
+      ast_replace(&method_body, ast_from(method, TK_NONE));
   }
 
   unbind_unchecked_defaults(ast_childidx(method, 3));
@@ -2815,8 +3370,23 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     if(ast_id(def) == TK_TYPEPARAM)
     {
       int index = typeparam_root_index(ast_childidx(reified, 2), def);
-      def = (index >= 0) ?
-        ast_childidx(ast_childidx(method, 2), (size_t)index) : NULL;
+
+      if(index >= 0)
+      {
+        def = ast_childidx(ast_childidx(method, 2), (size_t)index);
+      }
+      else
+      {
+        // Keep narrowed TK_TYPEPARAMs whose narrowing store moved into
+        // `method`'s child 5; drop any still owned by `reified`.
+        ast_t* owner = ast_parent(def);
+
+        while((owner != NULL) && (owner != method) && (owner != reified))
+          owner = ast_parent(owner);
+
+        if(owner != method)
+          def = NULL;
+      }
     }
 
     if(def != NULL)
@@ -2824,6 +3394,31 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   }
 
   ast_free_unattached(reified);
+
+  // Replacing child 5 above brought in the trait's unsimplified checked guard.
+  // Re-simplify it on `method` so checked types and narrowing stores match the
+  // simplified signature, except when `method` is a retained IFTYPE_TRUE
+  // specialization in a methodgroup whose guard must stay non-TK_NONE.
+  bool keep_true_spec = (ast_parent(method) != NULL) &&
+    (ast_id(ast_parent(method)) == TK_METHODGROUP) &&
+    (ast_child(ast_parent(method)) != method) &&
+    method_is_true_spec(method, opt);
+
+  if((ast_id(ast_childidx(method, 5)) != TK_NONE) && !keep_true_spec)
+  {
+    iftype_eval_t e = guard_simplify_on_method(method, opt);
+
+    if(e == IFTYPE_INDETERMINATE)
+    {
+      ast_error(opt->check.errors, ast_childidx(method, 5),
+        "cannot decide iftype specialization guard for inherited method '%s'",
+        ast_name(ast_childidx(method, 1)));
+      return false;
+    }
+
+    pony_assert((e == IFTYPE_TRUE) || (e == IFTYPE_UNDECIDED));
+  }
+
   return true;
 }
 
@@ -3159,6 +3754,17 @@ bool attach_provided_bodies(ast_t* program, pass_opt_t* opt)
   return ok;
 }
 
+static void make_member_templates(ast_t* entity, ast_t* p)
+{
+  ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+  for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+  {
+    if(is_method(m))
+      program_set_template(entity, m, ast_dup_closed(m));
+  }
+}
+
 // Keep a closed copy of each method of a trait or interface, taken once its
 // methods are complete and their names bound where written, before any check
 // of them. Every type that provides the trait takes its signatures from
@@ -3168,15 +3774,7 @@ static void make_templates(ast_t* entity)
   ast_t* members = ast_childidx(entity, 4);
 
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-  {
-    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
-
-    for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
-    {
-      if(is_method(m))
-        program_set_template(entity, m, ast_dup_closed(m));
-    }
-  }
+    make_member_templates(entity, p);
 }
 
 // The trait method a provided method is copied from: its template, taken
@@ -3229,8 +3827,6 @@ static bool trait_entity(ast_t* entity, pass_opt_t* opt)
 
   bool r =
     provided_methods(entity, opt) &&
-    ((ast_id(entity) == TK_PRIMITIVE) ||
-      check_member_shadowing(entity, opt, false)) &&
     check_concrete_bodies(entity, opt);
 
   r = finish_methods(entity, opt, r);
@@ -3413,8 +4009,7 @@ static ast_result_t add_comparable_method(ast_t* ast, ast_t* members,
 
 
 // Add eq() and ne() functions to the given primitive, unless it has
-// NO_COMPARABLE_ANNOTATION, and check member shadowing now that its member
-// table is complete.
+// NO_COMPARABLE_ANNOTATION.
 static ast_result_t add_comparable(ast_t* ast, pass_opt_t* opt)
 {
   pony_assert(ast != NULL);
@@ -3449,13 +4044,8 @@ static ast_result_t add_comparable(ast_t* ast, pass_opt_t* opt)
   if((eq_res == AST_FATAL) || (ne_res == AST_FATAL))
     return AST_FATAL;
 
-  ast_result_t res = ((eq_res == AST_ERROR) || (ne_res == AST_ERROR)) ?
+  return ((eq_res == AST_ERROR) || (ne_res == AST_ERROR)) ?
     AST_ERROR : AST_OK;
-
-  if(!check_member_shadowing(ast, opt, true))
-    res = AST_ERROR;
-
-  return res;
 }
 
 
@@ -3497,4 +4087,1215 @@ ast_result_t pass_traits(ast_t** astp, pass_opt_t* options)
   }
 
   return AST_OK;
+}
+
+
+typedef struct per_trait_result_t
+{
+  ast_t* trait_ref;
+  ast_t* default_method;  // NULL if standalone guarded or dropped completely
+  ast_t* default_origin;
+  ast_t** specs;
+  ast_t** spec_origins;
+  size_t spec_count;
+  size_t spec_cap;
+  bool attached;          // true once ownership moved into entity
+} per_trait_result_t;
+
+static void per_trait_free(per_trait_result_t* r)
+{
+  if(r == NULL)
+    return;
+
+  if(!r->attached)
+  {
+    if(r->default_method != NULL)
+      ast_free_unattached(r->default_method);
+
+    for(size_t i = 0; i < r->spec_count; i++)
+    {
+      if(r->specs[i] != NULL)
+        ast_free_unattached(r->specs[i]);
+    }
+  }
+
+  if(r->specs != NULL)
+    ponyint_pool_free_size(r->spec_cap * sizeof(ast_t*), r->specs);
+
+  if(r->spec_origins != NULL)
+    ponyint_pool_free_size(r->spec_cap * sizeof(ast_t*), r->spec_origins);
+
+  memset(r, 0, sizeof(per_trait_result_t));
+}
+
+typedef enum
+{
+  PER_TRAIT_OK,
+  PER_TRAIT_INDET,
+  PER_TRAIT_ERROR
+} per_trait_status_t;
+
+static per_trait_status_t simplify_per_trait_member(ast_t* entity,
+  ast_t* trait_ref, ast_t* trait, const char* name, per_trait_result_t* out,
+  ast_t** out_indet_node, pass_opt_t* opt)
+{
+  memset(out, 0, sizeof(per_trait_result_t));
+  out->trait_ref = trait_ref;
+  *out_indet_node = NULL;
+
+  ast_t* member = find_method(trait, name);
+
+  if(member == NULL)
+    return PER_TRAIT_OK;
+
+  if((ast_id(member) != TK_METHODGROUP) &&
+    (ast_id(ast_childidx(member, 5)) == TK_NONE))
+  {
+    ast_t* reified = reify_provides_type(entity, provided_template(member),
+      trait_ref, false, opt);
+
+    if(reified == NULL)
+      return PER_TRAIT_ERROR;
+
+    ast_t* origin = program_provided_origin(trait, member);
+    out->default_method = reified;
+    out->default_origin = (origin != NULL) ? origin : member;
+    return PER_TRAIT_OK;
+  }
+
+  ast_t* first_spec = NULL;
+  size_t raw_spec_count = 0;
+
+  if(ast_id(member) == TK_METHODGROUP)
+  {
+    ast_t* raw_default = ast_child(member);
+    ast_t* r_default = reify_provides_type(entity,
+      provided_template(raw_default), trait_ref, false, opt);
+
+    if(r_default == NULL)
+      return PER_TRAIT_ERROR;
+
+    ast_t* d_origin = program_provided_origin(trait, raw_default);
+    out->default_method = r_default;
+    out->default_origin = (d_origin != NULL) ? d_origin : raw_default;
+    first_spec = ast_sibling(raw_default);
+    raw_spec_count = ast_childcount(member) - 1;
+  }
+  else
+  {
+    first_spec = member;
+    raw_spec_count = 1;
+  }
+
+  if(raw_spec_count > 0)
+  {
+    out->spec_cap = raw_spec_count;
+    out->specs = (ast_t**)ponyint_pool_alloc_size(
+      raw_spec_count * sizeof(ast_t*));
+    out->spec_origins = (ast_t**)ponyint_pool_alloc_size(
+      raw_spec_count * sizeof(ast_t*));
+    memset(out->specs, 0, raw_spec_count * sizeof(ast_t*));
+    memset(out->spec_origins, 0, raw_spec_count * sizeof(ast_t*));
+  }
+
+  for(ast_t* m = first_spec; m != NULL;
+    m = (ast_id(member) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
+  {
+    ast_t* r_spec = reify_provides_type(entity, provided_template(m),
+      trait_ref, false, opt);
+
+    if(r_spec == NULL)
+    {
+      per_trait_free(out);
+      return PER_TRAIT_ERROR;
+    }
+
+    ast_t* m_origin = program_provided_origin(trait, m);
+
+    if(m_origin == NULL)
+      m_origin = m;
+
+    ast_t* guard = ast_childidx(r_spec, 5);
+    iftype_eval_t e = guard_eval(guard, r_spec, opt);
+
+    if(e == IFTYPE_INDETERMINATE)
+    {
+      *out_indet_node = ast_childidx(m, 5);
+      ast_free_unattached(r_spec);
+      per_trait_free(out);
+      return PER_TRAIT_INDET;
+    }
+
+    if(e == IFTYPE_FALSE)
+    {
+      ast_free_unattached(r_spec);
+      continue;
+    }
+
+    // For undecided compound guards, simplify first so dropped false/true
+    // clauses are removed before checking shadowing against earlier surviving
+    // specializations. For IFTYPE_TRUE, check shadowing before clearing child
+    // 5 to TK_NONE.
+    if((e == IFTYPE_UNDECIDED) && (ast_id(guard) != TK_IFTYPEGUARD))
+    {
+      iftype_eval_t simplified = guard_simplify_on_method(r_spec, opt);
+
+      if(simplified == IFTYPE_INDETERMINATE)
+      {
+        *out_indet_node = ast_childidx(m, 5);
+        ast_free_unattached(r_spec);
+        per_trait_free(out);
+        return PER_TRAIT_INDET;
+      }
+
+      guard = ast_childidx(r_spec, 5);
+    }
+
+    bool shadowed = false;
+    bool shadow_indet = false;
+
+    if(out->spec_count > 0)
+    {
+      // The earlier specializations together can shadow this one.
+      size_t size = out->spec_count * sizeof(ast_t*);
+      ast_t** e_guards = (ast_t**)ponyint_pool_alloc_size(size);
+      ast_t** e_tps = (ast_t**)ponyint_pool_alloc_size(size);
+
+      for(size_t prev = 0; prev < out->spec_count; prev++)
+      {
+        e_guards[prev] = ast_childidx(out->specs[prev], 5);
+        e_tps[prev] = ast_childidx(out->specs[prev], 2);
+      }
+
+      guard_rel_t rel = guard_set_shadows_3val(e_guards, out->specs, e_tps,
+        out->spec_count, guard, r_spec, ast_childidx(r_spec, 2), NULL, NULL,
+        opt);
+      ponyint_pool_free_size(size, e_guards);
+      ponyint_pool_free_size(size, e_tps);
+
+      shadowed = (rel == GUARD_REL_YES);
+      shadow_indet = (rel == GUARD_REL_INDETERMINATE);
+    }
+
+    if(shadowed)
+    {
+      ast_free_unattached(r_spec);
+      continue;
+    }
+
+    if(shadow_indet)
+    {
+      *out_indet_node = ast_childidx(m, 5);
+      ast_free_unattached(r_spec);
+      per_trait_free(out);
+      return PER_TRAIT_INDET;
+    }
+
+    if(e == IFTYPE_TRUE)
+    {
+      // Promote r_spec to child 0 only if every earlier specialization stays
+      // compatible with it; otherwise keep out->default_method for its
+      // signature only and leave r_spec as the trailing fallback.
+      bool can_promote = true;
+      bool compat_indet = false;
+
+      for(size_t prev = 0; prev < out->spec_count; prev++)
+      {
+        spec_compat_t compat = guard_spec_compat_with_default(
+          out->specs[prev], r_spec, false, opt);
+
+        if(compat == SPEC_COMPAT_NO)
+        {
+          can_promote = false;
+          break;
+        }
+
+        if(compat == SPEC_COMPAT_INDET)
+          compat_indet = true;
+      }
+
+      if(can_promote && compat_indet)
+      {
+        *out_indet_node = ast_childidx(m, 5);
+        ast_free_unattached(r_spec);
+        per_trait_free(out);
+        return PER_TRAIT_INDET;
+      }
+
+      if(can_promote)
+      {
+        guard_clear_on_method(r_spec, opt);
+
+        if(out->default_method != NULL)
+          ast_free_unattached(out->default_method);
+
+        out->default_method = r_spec;
+        out->default_origin = m_origin;
+      } else {
+        if(out->default_method != NULL)
+        {
+          ast_setflag(out->default_method, AST_FLAG_OVERRIDDEN_DEFAULT);
+          ast_t* d_body = ast_childidx(out->default_method, 7);
+
+          if(ast_id(d_body) != TK_NONE)
+          {
+            remove_body_symbols(out->default_method, d_body);
+            ast_replace(&d_body, ast_from(out->default_method, TK_NONE));
+          }
+        }
+
+        out->specs[out->spec_count] = r_spec;
+        out->spec_origins[out->spec_count] = m_origin;
+        out->spec_count++;
+      }
+
+      break;
+    }
+
+    out->specs[out->spec_count] = r_spec;
+    out->spec_origins[out->spec_count] = m_origin;
+    out->spec_count++;
+  }
+
+  return PER_TRAIT_OK;
+}
+
+static bool trait_ref_retains_method(ast_t* trait_ref, ast_t* trait,
+  ast_t* method, ast_t* target_origin, pass_opt_t* opt)
+{
+  const char* name = ast_name(ast_childidx(method, 1));
+  ast_t* owner = method_entity(method);
+
+  if(owner == NULL)
+    owner = trait;
+
+  subtype_temp_typeparam_enter();
+  per_trait_result_t res;
+  ast_t* indet_node = NULL;
+  per_trait_status_t st = simplify_per_trait_member(owner, trait_ref, trait,
+    name, &res, &indet_node, opt);
+
+  if(st != PER_TRAIT_OK)
+  {
+    subtype_temp_typeparam_leave();
+    per_trait_free(&res);
+    return true;
+  }
+
+  ast_t* method_guard = ast_childidx(method, 5);
+  bool retained = false;
+
+  if(ast_id(method_guard) == TK_NONE)
+  {
+    if(ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT))
+      retained = (res.default_method != NULL) &&
+        (res.default_origin == target_origin);
+    else
+      retained = (res.default_method != NULL) &&
+        !ast_checkflag(res.default_method, AST_FLAG_OVERRIDDEN_DEFAULT) &&
+        (res.default_origin == target_origin);
+  }
+  else if(method_is_true_spec(method, opt))
+  {
+    retained = (res.default_method != NULL) &&
+      !ast_checkflag(res.default_method, AST_FLAG_OVERRIDDEN_DEFAULT) &&
+      (res.default_origin == target_origin);
+
+    for(size_t i = 0; !retained && (i < res.spec_count); i++)
+    {
+      if((res.spec_origins[i] == target_origin) &&
+        method_is_true_spec(res.specs[i], opt))
+        retained = true;
+    }
+  }
+  else
+  {
+    for(size_t i = 0; !retained && (i < res.spec_count); i++)
+    {
+      if(res.spec_origins[i] != target_origin)
+        continue;
+
+      guard_rel_t rel = guard_matches_3val(ast_childidx(res.specs[i], 5),
+        res.specs[i], ast_childidx(res.specs[i], 2), method_guard, method,
+        ast_childidx(method, 2), opt);
+
+      if(rel == GUARD_REL_YES)
+        retained = true;
+    }
+  }
+
+  subtype_temp_typeparam_leave();
+  per_trait_free(&res);
+  return retained;
+}
+
+static bool is_simplifiable_entity(ast_t* entity)
+{
+  if(entity == NULL)
+    return false;
+
+  switch(ast_id(entity))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static bool is_purely_local_methodgroup(ast_t* entity, ast_t* member)
+{
+  if((member == NULL) || (ast_id(member) != TK_METHODGROUP))
+    return false;
+
+  for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
+  {
+    if(!program_is_local_method(entity, m))
+      return false;
+  }
+
+  return true;
+}
+
+static bool member_is_affected(ast_t* entity, const char* name)
+{
+  ast_t* cur = find_method(entity, name);
+
+  if(cur != NULL)
+  {
+    if(ast_id(cur) == TK_METHODGROUP)
+      return true;
+
+    if(is_method(cur) && !program_is_local_method(entity, cur) &&
+      (ast_id(ast_childidx(cur, 5)) != TK_NONE))
+      return true;
+  }
+
+  ast_t* provides = ast_childidx(entity, 3);
+
+  for(ast_t* trait_ref = ast_child(provides); trait_ref != NULL;
+    trait_ref = ast_sibling(trait_ref))
+  {
+    ast_t* trait = (ast_t*)ast_data(trait_ref);
+
+    if(trait == NULL)
+      continue;
+
+    ast_t* tm = find_method(trait, name);
+
+    if((tm != NULL) && ((ast_id(tm) == TK_METHODGROUP) ||
+      (is_method(tm) && (ast_id(ast_childidx(tm, 5)) != TK_NONE))))
+      return true;
+  }
+
+  return false;
+}
+
+static void stamp_pass_recursive(ast_t* node, pass_id pass)
+{
+  if(node == NULL)
+    return;
+
+  // Never downgrade nodes already stamped for a later pass (such as
+  // TK_CAPENTRY stamped at pass_prev(PASS_ALL)).
+  if((pass_id)ast_checkflag(node, AST_FLAG_PASS_MASK) < pass)
+    ast_pass_record(node, pass);
+
+  for(ast_t* c = ast_child(node); c != NULL; c = ast_sibling(c))
+    stamp_pass_recursive(c, pass);
+}
+
+// Synthesize default eq/ne for a primitive when guard simplification dropped
+// an inherited standalone guarded eq/ne that had prevented add_comparable from
+// creating it during pass_traits.
+static bool add_missing_comparable_method(ast_t* entity, const char* name,
+  pass_opt_t* opt)
+{
+  if((ast_id(entity) != TK_PRIMITIVE) ||
+    ast_has_annotation(entity, NO_COMPARABLE_ANNOTATION, opt->strtab))
+    return true;
+
+  token_id cmp_op;
+
+  if(name == stringtab(opt->strtab, "eq"))
+    cmp_op = TK_IS;
+  else if(name == stringtab(opt->strtab, "ne"))
+    cmp_op = TK_ISNT;
+  else
+    return true;
+
+  AST_GET_CHILDREN(entity, id, typeparams, defcap, traits, members);
+  ast_t* typeargs = ast_from(typeparams, TK_NONE);
+
+  for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* p_id = ast_child(p);
+
+    BUILD(type, p_id, NODE(TK_NOMINAL, NONE TREE(p_id) NONE NONE NONE));
+    ast_append(typeargs, type);
+    ast_setid(typeargs, TK_TYPEARGS);
+  }
+
+  frame_push(&opt->check, NULL);
+  frame_push(&opt->check, ast_nearest(entity, TK_MODULE));
+  frame_push(&opt->check, ast_nearest(entity, TK_FILE));
+  frame_push(&opt->check, entity);
+
+  ast_result_t res = add_comparable_method(entity, members, id, typeargs, name,
+    cmp_op, opt);
+
+  frame_pop(&opt->check);
+  frame_pop(&opt->check);
+  frame_pop(&opt->check);
+  frame_pop(&opt->check);
+  ast_free_unattached(typeargs);
+  return res == AST_OK;
+}
+
+static void cleanup_old_inherited_method(ast_t* entity, ast_t* m)
+{
+  program_remove_provided_origin(entity, m);
+  program_remove_template(entity, m);
+}
+
+static bool finish_rebuilt_member(ast_t* entity, ast_t* member,
+  pass_opt_t* opt, bool composed)
+{
+  if(member == NULL)
+    return composed;
+
+  mutation_type_policy_t type_policy = mutation_type_policy(entity);
+  const mutation_type_policy_t* policy = composed ? &type_policy : NULL;
+  bool ok = composed;
+
+  if(is_method(member))
+  {
+    if(!finish_method(entity, member, opt, policy))
+      ok = false;
+  }
+  else if(ast_id(member) == TK_METHODGROUP)
+  {
+    for(ast_t* m = ast_child(member); m != NULL; m = ast_sibling(m))
+    {
+      if(!finish_method(entity, m, opt, policy))
+        ok = false;
+    }
+  }
+
+  return ok;
+}
+
+// Merge one pre-simplified per_trait_result_t into `entity` using semantic
+// guard matching. Transfers AST ownership of attached methods into `entity`.
+static bool merge_per_trait_into_entity(ast_t* entity, per_trait_result_t* r,
+  pass_opt_t* opt)
+{
+  if(r->attached || ((r->default_method == NULL) && (r->spec_count == 0)))
+    return true;
+
+  r->attached = true;
+
+  if((r->default_method != NULL) && (r->spec_count == 0))
+  {
+    ast_t* m = r->default_method;
+    r->default_method = NULL;
+    bool ok = add_method_from_trait(entity, m, r->trait_ref, r->default_origin,
+      true, opt);
+
+    if(ast_parent(m) == NULL)
+      ast_free_unattached(m);
+
+    return ok;
+  }
+
+  if((r->default_method == NULL) && (r->spec_count > 0))
+  {
+    bool ok = true;
+
+    for(size_t i = 0; i < r->spec_count; i++)
+    {
+      ast_t* m = r->specs[i];
+      r->specs[i] = NULL;
+
+      if(ok)
+        ok = add_method_from_trait(entity, m, r->trait_ref,
+          r->spec_origins[i], true, opt);
+
+      if(ast_parent(m) == NULL)
+        ast_free_unattached(m);
+    }
+
+    return ok;
+  }
+
+  ast_t* group = ast_from(r->default_method, TK_METHODGROUP);
+  size_t total = 1 + r->spec_count;
+  ast_t* stack_origins[16];
+  ast_t** origins = (total <= 16) ? stack_origins :
+    (ast_t**)ponyint_pool_alloc_size(total * sizeof(ast_t*));
+
+  ast_append(group, r->default_method);
+  origins[0] = r->default_origin;
+  r->default_method = NULL;
+
+  for(size_t i = 0; i < r->spec_count; i++)
+  {
+    ast_append(group, r->specs[i]);
+    origins[1 + i] = r->spec_origins[i];
+    r->specs[i] = NULL;
+  }
+
+  bool ok = add_methodgroup_from_trait(entity, group, r->trait_ref, origins,
+    total, true, opt);
+
+  if(origins != stack_origins)
+    ponyint_pool_free_size(total * sizeof(ast_t*), origins);
+
+  ast_free_unattached(group);
+  return ok;
+}
+
+// Install `*local_spec_ptr` in place as soon as a trait introduces a matching
+// specialization so merging a later clashing trait checks
+// `local_define == true`.
+static bool try_install_local_spec_match(ast_t* entity, const char* name,
+  ast_t** local_spec_ptr, pass_opt_t* opt)
+{
+  ast_t* local_spec = *local_spec_ptr;
+
+  if(local_spec == NULL)
+    return true;
+
+  ast_t* existing = find_method(entity, name);
+
+  if(existing == NULL)
+    return true;
+
+  ast_t* l_guard = ast_childidx(local_spec, 5);
+  ast_t* l_tps = ast_childidx(local_spec, 2);
+
+  if((ast_id(existing) != TK_METHODGROUP) &&
+    (ast_id(ast_childidx(existing, 5)) != TK_NONE))
+  {
+    guard_rel_t rel = guard_same_types_3val(l_guard, local_spec, l_tps,
+      ast_childidx(existing, 5), existing, ast_childidx(existing, 2), opt);
+
+    if(rel == GUARD_REL_INDETERMINATE)
+    {
+      ast_error(opt->check.errors, l_guard,
+        "cannot decide iftype specialization guard for method '%s'", name);
+      return false;
+    }
+
+    if(rel == GUARD_REL_YES)
+    {
+      setup_one_method(entity, local_spec);
+      ast_swap(existing, local_spec);
+      symtab_replace(ast_get_symtab(entity), name, local_spec, opt->strtab);
+      program_remove_provided_origin(entity, existing);
+      POOL_FREE(method_t, ast_data(existing));
+      ast_free_unattached(existing);
+      *local_spec_ptr = NULL;
+    }
+
+    return true;
+  }
+
+  if(ast_id(existing) == TK_METHODGROUP)
+  {
+    for(ast_t* s = ast_sibling(ast_child(existing)); s != NULL;
+      s = ast_sibling(s))
+    {
+      guard_rel_t rel = guard_same_types_3val(l_guard, local_spec, l_tps,
+        ast_childidx(s, 5), s, ast_childidx(s, 2), opt);
+
+      if(rel == GUARD_REL_INDETERMINATE)
+      {
+        ast_error(opt->check.errors, l_guard,
+          "cannot decide iftype specialization guard for method '%s'", name);
+        return false;
+      }
+
+      if(rel == GUARD_REL_YES)
+      {
+        setup_one_method(entity, local_spec);
+        ast_swap(s, local_spec);
+        program_remove_provided_origin(entity, s);
+        POOL_FREE(method_t, ast_data(s));
+        ast_free_unattached(s);
+        *local_spec_ptr = NULL;
+        return true;
+      }
+    }
+  }
+
+  return true;
+}
+
+simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
+  const char* name, pass_opt_t* opt)
+{
+  if(!is_simplifiable_entity(entity) || (name == NULL))
+    return SIMPLIFY_OK;
+
+  if(ast_checkflag(entity, AST_FLAG_ERROR_1))
+    return SIMPLIFY_ERROR;
+
+  if(program_entity_simplified(entity))
+    return SIMPLIFY_OK;
+
+  bool cached_ok = false;
+
+  if(program_member_simplify_status(entity, name, &cached_ok))
+    return cached_ok ? SIMPLIFY_OK : SIMPLIFY_ERROR;
+
+  if(program_member_simplifying(entity, name))
+  {
+    program_member_simplify_mark_hit(entity);
+    return SIMPLIFY_IN_PROGRESS;
+  }
+
+  // A purely local TK_METHODGROUP overrides everything inherited and cannot
+  // depend on provides.
+  ast_t* cur = find_method(entity, name);
+
+  if(is_purely_local_methodgroup(entity, cur))
+  {
+    program_set_member_simplify_status(entity, name, true);
+    return SIMPLIFY_OK;
+  }
+
+  size_t depth_before = program_member_simplify_depth(entity);
+  program_member_simplify_begin(entity, name);
+
+  ast_t* provides = ast_childidx(entity, 3);
+  size_t prov_count = ast_childcount(provides);
+
+  for(ast_t* trait_ref = ast_child(provides); trait_ref != NULL;
+    trait_ref = ast_sibling(trait_ref))
+  {
+    ast_t* trait = (ast_t*)ast_data(trait_ref);
+
+    if(trait == NULL)
+      continue;
+
+    simplify_status_t pst = traits_simplify_member_if_needed(trait, name, opt);
+
+    if(pst == SIMPLIFY_IN_PROGRESS)
+    {
+      program_member_simplify_end(entity, name);
+
+      if(depth_before > 0)
+      {
+        program_member_simplify_mark_hit(entity);
+        return SIMPLIFY_IN_PROGRESS;
+      }
+
+      ast_error(opt->check.errors, trait_ref,
+        "cannot decide iftype specialization guard for inherited method '%s'",
+        name);
+      program_set_member_simplify_status(entity, name, false);
+      program_set_simplify_failed(entity, true);
+      return SIMPLIFY_ERROR;
+    }
+
+    if(pst == SIMPLIFY_ERROR)
+    {
+      program_member_simplify_end(entity, name);
+      program_set_member_simplify_status(entity, name, false);
+      program_set_simplify_failed(entity, true);
+      return SIMPLIFY_ERROR;
+    }
+  }
+
+  if((prov_count == 0) || !member_is_affected(entity, name))
+  {
+    program_member_simplify_end(entity, name);
+    program_set_member_simplify_status(entity, name, true);
+    return SIMPLIFY_OK;
+  }
+
+  subtype_isolated_state_t saved_iso = subtype_isolate_begin(opt);
+
+  ast_t* local_decl = NULL;
+  bool local_is_spec = false;
+
+  if(cur != NULL)
+  {
+    if(is_method(cur) && program_is_local_method(entity, cur))
+    {
+      local_decl = cur;
+      local_is_spec = (ast_id(ast_childidx(cur, 5)) != TK_NONE);
+    }
+    else if(ast_id(cur) == TK_METHODGROUP)
+    {
+      for(ast_t* m = ast_child(cur); m != NULL; m = ast_sibling(m))
+      {
+        if(program_is_local_method(entity, m))
+        {
+          local_decl = m;
+          local_is_spec = (ast_id(ast_childidx(m, 5)) != TK_NONE);
+          break;
+        }
+      }
+    }
+  }
+
+  per_trait_result_t stack_results[8];
+  per_trait_result_t* results = (prov_count <= 8) ? stack_results :
+    (per_trait_result_t*)ponyint_pool_alloc_size(
+      prov_count * sizeof(per_trait_result_t));
+  memset(results, 0, prov_count * sizeof(per_trait_result_t));
+
+  // Finish trait simplification and guard-match checks on unattached copies
+  // before mutating `entity`, so error or SIMPLIFY_IN_PROGRESS exits leave
+  // `entity` untouched.
+  subtype_temp_typeparam_enter();
+
+  bool compute_ok = true;
+  bool compute_indet = false;
+  ast_t* indet_node = NULL;
+  size_t r_idx = 0;
+
+  for(ast_t* trait_ref = ast_child(provides);
+    compute_ok && (trait_ref != NULL);
+    trait_ref = ast_sibling(trait_ref), r_idx++)
+  {
+    ast_t* trait = (ast_t*)ast_data(trait_ref);
+
+    if(trait == NULL)
+      continue;
+
+    per_trait_status_t st = simplify_per_trait_member(entity, trait_ref, trait,
+      name, &results[r_idx], &indet_node, opt);
+
+    if(st == PER_TRAIT_INDET)
+    {
+      compute_ok = false;
+      compute_indet = true;
+    }
+    else if(st == PER_TRAIT_ERROR)
+    {
+      compute_ok = false;
+    }
+  }
+
+  for(size_t i = 0; compute_ok && (i < prov_count); i++)
+  {
+    for(size_t a = 0; compute_ok && (a < results[i].spec_count); a++)
+    {
+      ast_t* ma = results[i].specs[a];
+
+      for(size_t j = i + 1; compute_ok && (j < prov_count); j++)
+      {
+        for(size_t b = 0; compute_ok && (b < results[j].spec_count); b++)
+        {
+          ast_t* mb = results[j].specs[b];
+
+          guard_rel_t rel = guard_matches_3val(ast_childidx(ma, 5), ma,
+            ast_childidx(ma, 2), ast_childidx(mb, 5), mb,
+            ast_childidx(mb, 2), opt);
+
+          if(rel == GUARD_REL_INDETERMINATE)
+          {
+            compute_ok = false;
+            compute_indet = true;
+            indet_node = ast_childidx(mb, 5);
+          }
+        }
+      }
+    }
+  }
+
+  if(compute_ok && (local_decl != NULL) && local_is_spec)
+  {
+    ast_t* l_guard = ast_childidx(local_decl, 5);
+    ast_t* l_tps = ast_childidx(local_decl, 2);
+
+    for(size_t i = 0; compute_ok && (i < prov_count); i++)
+    {
+      for(size_t a = 0; compute_ok && (a < results[i].spec_count); a++)
+      {
+        ast_t* ma = results[i].specs[a];
+        guard_rel_t rel = guard_same_types_3val(l_guard, local_decl, l_tps,
+          ast_childidx(ma, 5), ma, ast_childidx(ma, 2), opt);
+
+        if(rel == GUARD_REL_INDETERMINATE)
+        {
+          compute_ok = false;
+          compute_indet = true;
+          indet_node = l_guard;
+        }
+      }
+    }
+  }
+
+  if(!compute_ok)
+  {
+    subtype_temp_typeparam_leave();
+    subtype_isolate_end(saved_iso, opt);
+    bool frame_hit_in_progress = program_member_simplify_end(entity, name);
+    bool defer_in_progress = compute_indet && (depth_before > 0) &&
+      frame_hit_in_progress;
+
+    if(compute_indet && !defer_in_progress)
+    {
+      ast_error(opt->check.errors, (indet_node != NULL) ? indet_node : entity,
+        "cannot decide iftype specialization guard for inherited method '%s'",
+        name);
+    }
+
+    for(size_t i = 0; i < prov_count; i++)
+      per_trait_free(&results[i]);
+
+    if(results != stack_results)
+      ponyint_pool_free_size(prov_count * sizeof(per_trait_result_t), results);
+
+    if(defer_in_progress)
+    {
+      program_member_simplify_mark_hit(entity);
+      return SIMPLIFY_IN_PROGRESS;
+    }
+
+    program_set_member_simplify_status(entity, name, false);
+    program_set_simplify_failed(entity, true);
+    return SIMPLIFY_ERROR;
+  }
+
+  ast_t* local_default = (!local_is_spec) ? local_decl : NULL;
+  ast_t* local_spec = local_is_spec ? local_decl : NULL;
+
+  // A local default overrides any inherited trailing IFTYPE_TRUE fallback spec
+  // that was not promoted because of an earlier undecided specialization.
+  if(local_default != NULL)
+  {
+    for(size_t i = 0; i < prov_count; i++)
+    {
+      if(results[i].spec_count > 0)
+      {
+        size_t last_idx = results[i].spec_count - 1;
+        ast_t* last = results[i].specs[last_idx];
+
+        if((last != NULL) && method_is_true_spec(last, opt))
+        {
+          ast_free_unattached(last);
+          results[i].specs[last_idx] = NULL;
+          results[i].spec_origins[last_idx] = NULL;
+          results[i].spec_count--;
+
+          if(results[i].default_method != NULL)
+            ast_clearflag(results[i].default_method,
+              AST_FLAG_OVERRIDDEN_DEFAULT);
+        }
+      }
+    }
+  }
+
+  if(cur != NULL)
+  {
+    if(ast_id(cur) == TK_METHODGROUP)
+    {
+      ast_t* m = ast_child(cur);
+
+      while(m != NULL)
+      {
+        ast_t* next = ast_sibling(m);
+
+        if(m == local_decl)
+        {
+          ast_t* ph = ast_from(m, TK_NONE);
+          ast_swap(m, ph);
+          ast_remove(ph);
+        } else {
+          cleanup_old_inherited_method(entity, m);
+        }
+
+        m = next;
+      }
+
+      symtab_remove_def(ast_get_symtab(entity), cur);
+      ast_remove(cur);
+    }
+    else
+    {
+      symtab_remove_def(ast_get_symtab(entity), cur);
+
+      if(cur == local_decl)
+      {
+        ast_t* ph = ast_from(cur, TK_NONE);
+        ast_swap(cur, ph);
+        ast_remove(ph);
+      }
+      else
+      {
+        cleanup_old_inherited_method(entity, cur);
+        ast_remove(cur);
+      }
+    }
+  }
+
+  bool ok = true;
+
+  if(local_default != NULL)
+  {
+    setup_one_method(entity, local_default);
+    ast_append(ast_childidx(entity, 4), local_default);
+    bool set = ast_set(entity, name, local_default, SYM_DEFINED, false,
+      opt->strtab);
+    (void)set;
+    pony_assert(set);
+  }
+
+  // Merge overridden-default groups before other defaults so another trait's
+  // default merges against the trailing IFTYPE_TRUE specialization regardless
+  // of provides order; merge standalone-guarded providers last so a default
+  // is in place before specializations join it.
+  for(size_t i = 0; ok && (i < prov_count); i++)
+  {
+    if((results[i].default_method != NULL) &&
+      ast_checkflag(results[i].default_method, AST_FLAG_OVERRIDDEN_DEFAULT))
+    {
+      if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
+        !try_install_local_spec_match(entity, name, &local_spec, opt))
+        ok = false;
+    }
+  }
+
+  for(size_t i = 0; ok && (i < prov_count); i++)
+  {
+    if((results[i].default_method != NULL) &&
+      !ast_checkflag(results[i].default_method, AST_FLAG_OVERRIDDEN_DEFAULT))
+    {
+      if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
+        !try_install_local_spec_match(entity, name, &local_spec, opt))
+        ok = false;
+    }
+  }
+
+  for(size_t i = 0; ok && (i < prov_count); i++)
+  {
+    if((results[i].default_method == NULL) && (results[i].spec_count > 0))
+    {
+      if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
+        !try_install_local_spec_match(entity, name, &local_spec, opt))
+        ok = false;
+    }
+  }
+
+  // setup_one_method runs only after guard matching succeeds so an unattached
+  // local_spec never leaks method_t* on error.
+  if(ok && (local_spec != NULL))
+  {
+    ast_t* existing = find_method(entity, name);
+
+    if(existing == NULL)
+    {
+      setup_one_method(entity, local_spec);
+      ast_append(ast_childidx(entity, 4), local_spec);
+      bool set = ast_set(entity, name, local_spec, SYM_DEFINED, false,
+        opt->strtab);
+      (void)set;
+      pony_assert(set);
+      local_spec = NULL;
+    }
+    else if((ast_id(existing) != TK_METHODGROUP) &&
+      (ast_id(ast_childidx(existing, 5)) != TK_NONE))
+    {
+      // Existing is a single standalone guarded inherited method that did not
+      // match local_spec in try_install_local_spec_match: never place a
+      // guarded method at child 0 of a TK_METHODGROUP.
+      ast_error(opt->check.errors, local_spec,
+        "overloaded '%s' has no default method (without a guard)", name);
+      ast_error_continue(opt->check.errors, existing,
+        "other definition is here");
+      ok = false;
+      goto done;
+    }
+    else if(ast_id(existing) == TK_METHODGROUP)
+    {
+      setup_one_method(entity, local_spec);
+      ast_add_sibling(ast_child(existing), local_spec);
+      local_spec = NULL;
+    }
+    else
+    {
+      setup_one_method(entity, local_spec);
+      ast_t* group = ast_from(existing, TK_METHODGROUP);
+      ast_swap(existing, group);
+      symtab_replace(ast_get_symtab(entity), name, group, opt->strtab);
+      ast_append(group, existing);
+      ast_append(group, local_spec);
+      local_spec = NULL;
+    }
+  }
+
+done:
+  subtype_temp_typeparam_leave();
+  subtype_isolate_end(saved_iso, opt);
+
+  // Always run finish_rebuilt_member so no dangling method_t* remains.
+  ast_t* rebuilt = find_method(entity, name);
+
+  if(ok && (rebuilt != NULL) &&
+    !check_concrete_bodies_member(entity, rebuilt, false, opt))
+    ok = false;
+
+  ok = finish_rebuilt_member(entity, rebuilt, opt, ok);
+
+  if(local_spec != NULL)
+  {
+    program_remove_template(entity, local_spec);
+    program_remove_local_method(entity, local_spec);
+    ast_free_unattached(local_spec);
+    local_spec = NULL;
+  }
+
+  for(size_t i = 0; i < prov_count; i++)
+    per_trait_free(&results[i]);
+
+  if(results != stack_results)
+    ponyint_pool_free_size(prov_count * sizeof(per_trait_result_t), results);
+
+  if(ok && (rebuilt != NULL))
+  {
+    stamp_pass_recursive(rebuilt, PASS_TRAITS);
+
+    if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
+    {
+      make_member_templates(entity, rebuilt);
+      mark_provided_member(entity, rebuilt, opt);
+      unbind_provided_member_defaults(rebuilt, opt);
+    }
+
+    if(is_trait_literal_class(entity, opt) || is_concrete_entity(entity))
+    {
+      mark_provided_member(entity, rebuilt, opt);
+      strip_provided_member_bodies(entity, rebuilt);
+    }
+  }
+  else if(ok && (rebuilt == NULL))
+  {
+    if(!add_missing_comparable_method(entity, name, opt))
+      ok = false;
+  }
+
+  program_member_simplify_end(entity, name);
+  program_set_member_simplify_status(entity, name, ok);
+
+  if(!ok)
+  {
+    program_set_simplify_failed(entity, true);
+    return SIMPLIFY_ERROR;
+  }
+
+  return SIMPLIFY_OK;
+}
+
+static bool simplify_entity(ast_t* entity, pass_opt_t* opt)
+{
+  if(!is_simplifiable_entity(entity))
+    return true;
+
+  if(ast_checkflag(entity, AST_FLAG_ERROR_1))
+    return false;
+
+  if(program_entity_simplified(entity))
+    return true;
+
+  ast_t* members = ast_childidx(entity, 4);
+  size_t count = ast_childcount(members);
+  const char* stack_names[32];
+  const char** names = (count <= 32) ? stack_names :
+    (const char**)ponyint_pool_alloc_size(count * sizeof(const char*));
+  size_t name_count = 0;
+
+  for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* m = (ast_id(p) == TK_METHODGROUP) ? ast_child(p) : p;
+
+    if((m != NULL) && is_method(m))
+      names[name_count++] = ast_name(ast_childidx(m, 1));
+  }
+
+  bool all_ok = true;
+
+  for(size_t i = 0; i < name_count; i++)
+  {
+    if(traits_simplify_member_if_needed(entity, names[i], opt) != SIMPLIFY_OK)
+      all_ok = false;
+  }
+
+  if(names != stack_names)
+    ponyint_pool_free_size(count * sizeof(const char*), names);
+
+  if(all_ok && (ast_id(entity) == TK_PRIMITIVE))
+  {
+    bool m_ok = true;
+
+    if((program_member_simplify_status(entity, stringtab(opt->strtab, "eq"),
+        &m_ok) && !m_ok) ||
+      (program_member_simplify_status(entity, stringtab(opt->strtab, "ne"),
+        &m_ok) && !m_ok))
+      all_ok = false;
+  }
+
+  if(all_ok && !check_member_shadowing(entity, opt))
+    all_ok = false;
+
+  if(all_ok)
+    program_set_entity_simplified(entity);
+
+  return all_ok;
+}
+
+bool simplify_inherited_methodgroups(ast_t* ast, pass_opt_t* opt)
+{
+  if(ast == NULL)
+    return true;
+
+  if(ast_id(ast) == TK_PROGRAM)
+  {
+    program_set_simplify_failed(ast, false);
+    bool ok = true;
+
+    for(ast_t* pkg = ast_child(ast); pkg != NULL; pkg = ast_sibling(pkg))
+    {
+      for(ast_t* mod = ast_child(pkg); mod != NULL; mod = ast_sibling(mod))
+      {
+        for(ast_t* entity = ast_child(mod); entity != NULL;
+          entity = ast_sibling(entity))
+        {
+          if(is_simplifiable_entity(entity) && !simplify_entity(entity, opt))
+            ok = false;
+        }
+      }
+    }
+
+    if(program_simplify_failed(ast))
+      ok = false;
+
+    return ok;
+  }
+
+  if(is_simplifiable_entity(ast))
+  {
+    bool prev_failed = program_simplify_failed(ast);
+    program_set_simplify_failed(ast, false);
+    bool ok = simplify_entity(ast, opt);
+    bool cur_failed = program_simplify_failed(ast);
+    program_set_simplify_failed(ast, prev_failed || cur_failed);
+
+    if(cur_failed)
+      ok = false;
+
+    return ok;
+  }
+
+  return true;
 }
