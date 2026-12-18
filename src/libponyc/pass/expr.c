@@ -189,8 +189,8 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
 
     case TK_BECHAIN:
     case TK_FUNCHAIN:
-      // A chain node is always the callee of a call, and a callee is always
-      // needed, so a chain's receiver is always needed.
+      // In a valid program, a chain node is the callee of a call, and a callee
+      // is always needed, so a chain's receiver is always needed.
       if(ast_childidx(parent, 0) == ast)
         return is_result_needed(parent, opt);
 

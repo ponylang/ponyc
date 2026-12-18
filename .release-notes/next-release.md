@@ -16,13 +16,15 @@ actor Main
 
 A multi-step chain such as `b.>get_ref().>get_ref()` was rejected even on its own line, because each step's value is the receiver of the next. These chains now compile.
 
-## Fix `.>` chains on intersection receivers keeping `iso^` after storing an argument
+## Fix `.>` chains on intersection receivers keeping `iso^` or `trn^` after storing an unsafe argument
 
-A `.>` chain on an ephemeral intersection receiver such as `(A iso^ & A trn^)` kept the receiver's `iso^` even when an argument was safe to store only in the `trn^` member. That let a program store a `trn` object inside a value it still typed `A iso`, keep a `box` alias of the stored object, and send the `A iso` to another actor, which could then change the object while the first actor read it. The chain now keeps `iso^` or `trn^` only when every argument is safe to store in every member of the receiver.
+A `.>` chain on an ephemeral intersection receiver such as `(A iso^ & A trn^)` kept the receiver's `iso^` even when an argument was safe to store only in the `trn^` member. That let a program store a `trn` object inside a value it still typed `A iso`, keep a `box` alias of the stored object, and send the `A iso` to another actor, which could then change the object while the first actor read it. A `(A trn^ & A ref^)` receiver could keep `trn^` the same way after storing a `ref` argument. The chain now keeps `iso^` or `trn^` only when every argument is safe to store in every member of the receiver.
 
-## Some programs that infer a type from a `.>` chain on an `iso^` or `trn^` receiver no longer compile or behave differently
+So some chains on intersection receivers whose members have different capabilities no longer compile. For example, `let a: A trn = mk().>keep(consume t)` with `mk(): (A iso^ & A trn^)` and `t: Holder trn` is now an error, and so is a chain on `(C iso^ & Any tag)` with any argument bound to `C iso`. The language design already doesn't allow intersection types whose members have different capabilities.
 
-Fixing `.>` chains on `iso` and `trn` receivers above means a chain on an ephemeral `iso^` or `trn^` receiver keeps its capability even when the chained method returns a type such as a `ref`. Before, `(consume b).>get_ref()` had the type `Boxed ref`. Now it is `Boxed iso^`, as it already was when the chained method returned `None`. Where Pony infers a type from such a chain, it now infers `iso` or `trn` instead of `ref`. Code that then used the value as `ref` no longer compiles:
+## Some programs that infer a type from a `.>` chain on an `iso^` or `trn^` receiver now fail to compile or behave differently
+
+The fix for rejected `.>` chains on `iso` and `trn` receivers also changes chains on ephemeral `iso^` and `trn^` receivers: the chain now keeps the receiver's `iso^` or `trn^` even when the chained method returns a type such as a `ref`. Before, `(consume b).>get_ref()` with `b: Boxed iso` had the type `Boxed ref`. Now it is `Boxed iso^`, as it already was when the chained method returned `None`. Where Pony infers a type from such a chain, it now infers `iso` or `trn` instead of `ref`. Code that then used the value as `ref` or `box` no longer compiles:
 
 ```pony
 class Boxed
@@ -45,7 +47,9 @@ actor Main
     let a2: Array[Boxed ref] = a // error: a is now Array[Boxed iso]
 ```
 
-Write the `ref` type where Pony used to infer it. Where Pony infers a type argument from the chain, as for `Id`, writing the type on the binding isn't enough; give the type argument instead:
+A type argument inferred as `Boxed iso` can also fall outside a constraint such as `Boxed #read`, which is a compile error too.
+
+Write the `ref` type where Pony used to infer it. Where Pony infers a type argument from the chain, as for `Id` or a function constrained to `Boxed #read`, writing the type on the binding isn't enough; give the type argument instead:
 
 ```pony
     let w: Boxed ref = (consume b1).>get_ref()
@@ -53,7 +57,7 @@ Write the `ref` type where Pony used to infer it. Where Pony infers a type argum
     let a: Array[Boxed ref] = [(consume b3).>get_ref()]
 ```
 
-An inferred type argument can also change which branch an `iftype` takes, so a program can behave differently without a compile error. With `fun describe[T: Boxed #any](x: T): String => iftype T <: Boxed iso then "iso" else "not iso" end`, the call `describe((consume b).>get_ref())` returned `"not iso"` and now returns `"iso"`. And a type argument inferred as `Boxed iso` can fall outside a constraint such as `Boxed #read`. Give the type argument in both cases: `describe[Boxed ref](...)`.
+An inferred type argument can also change which branch an `iftype` takes, so a program can behave differently without a compile error. With `fun describe[T: Boxed #any](x: T): String => iftype T <: Boxed iso then "iso" else "not iso" end` and `b: Boxed iso`, the call `describe((consume b).>get_ref())` returned `"not iso"` and now returns `"iso"`. To keep the old behavior, give the type argument: `describe[Boxed ref]((consume b).>get_ref())`.
 
 ## Remove the actor argument from asio event creation
 

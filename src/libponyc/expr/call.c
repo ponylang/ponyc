@@ -657,8 +657,7 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
 // safe_to_autorecover accepts an intersection receiver when an argument is safe
 // to write into any one member, but a chain that stays unique keeps every
 // member's iso^ or trn^. So each argument must be safe to write into every
-// member. This walks the receiver the way safe_to_autorecover does, except at
-// an intersection.
+// member.
 // TODO(#7705): once every member of an intersection value type must share one
 // capability, one member being safe means every member is, and this can go.
 static bool arg_safe_for_every_member(ast_t* receiver_type, ast_t* arg_type,
@@ -2364,8 +2363,7 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     ast_t* f_type = ast_type(lhs);
     token_id f_cap = ast_id(ast_child(f_type));
 
-    bool keep_unique = recovered &&
-      chain_keeps_unique(r_type, positional, opt);
+    bool keep_unique = recovered && chain_keeps_unique(r_type, positional, opt);
     ast_t* c_type = chain_type(r_type, f_cap, keep_unique, ast, opt);
     ast_settype(ast, recover_outer_value(opt, ast, c_type));
   } else {

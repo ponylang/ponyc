@@ -7,7 +7,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Fixed
 
 - Fix rejected `.>` chains on `iso` and `trn` receivers whose value is used ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
-- Fix `.>` chains on intersection receivers keeping `iso^` after storing an argument ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
+- Fix `.>` chains on intersection receivers keeping `iso^` or `trn^` after storing an unsafe argument ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
 - Fix capability errors on union patterns where one member covers another ([PR #7916](https://github.com/ponylang/ponyc/pull/7916))
 - Fix compiler crash when a matched class's type argument is a recursive type alias ([PR #7916](https://github.com/ponylang/ponyc/pull/7916))
 - Fix garbage collection skipping objects in union elements inside tuples paired with `Any` ([PR #7822](https://github.com/ponylang/ponyc/pull/7822))
@@ -379,7 +379,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
-- Some programs that infer a type from a `.>` chain on an `iso^` or `trn^` receiver no longer compile or behave differently ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
+- Some programs that infer a type from a `.>` chain on an `iso^` or `trn^` receiver now fail to compile or behave differently ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
 - Evaluate infix binary operators left to right ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Restrict short-circuiting `and` and `or` to static `Bool` infix expressions ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Alias infix binary operator receivers before evaluating the right operand ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))

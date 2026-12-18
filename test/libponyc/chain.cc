@@ -424,6 +424,7 @@ TEST_F(ChainTest, Chain_UniqueRefcapNonSendableResultUsed)
     "    let t: C trn = C\n"
     "    let t2: C box = t.>f()\n"
     "    let t3: C box = t.>f().>f()\n"
+    "    let t4: C box = t.>fa(\"x\")\n"
     "    take_box(t.>f())";
 
   TEST_COMPILE(src);
@@ -460,9 +461,13 @@ TEST_F(ChainTest, Chain_UniqueRefcapNonSendableResultUnsafeArg)
     "primitive P\n"
     "  fun apply(r: String ref) =>\n"
     "    let i: C iso = C\n"
-    "    let i2: C tag = i.>fa(r)";
+    "    let i2: C tag = i.>fa(r)\n"
+    "    let t: C trn = C\n"
+    "    let t2: C box = t.>fa(r)";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_ERRORS_2(src,
+    "receiver type is not a subtype of target type",
+    "receiver type is not a subtype of target type");
 }
 
 // An ephemeral receiver stays unique through a chain whose method returns a
@@ -490,14 +495,18 @@ TEST_F(ChainTest, Chain_UniqueEphNonSendableResultUsed)
     "    let t2: C trn = C.trn_create().>f().>f()\n"
     "  fun tp[T: C iso](x: T) =>\n"
     "    let y: T = (consume x).>f()\n"
+    "  fun tpt[T: C trn](x: T) =>\n"
+    "    let y: T = (consume x).>f()\n"
     "  fun u(x: (C iso | D iso)) =>\n"
-    "    let y: (C iso | D iso) = (consume x).>f()";
+    "    let y: (C iso | D iso) = (consume x).>f()\n"
+    "  fun ut(x: (C trn | D trn)) =>\n"
+    "    let y: (C trn | D trn) = (consume x).>f()";
 
   TEST_COMPILE(src);
 }
 
-// Pony infers the unique type for a binding of such a chain, so code can't use
-// the value as ref.
+// Pony infers the unique type for a binding of a chain on an ephemeral receiver
+// whose method returns a non-sendable type, so code can't use the value as ref.
 TEST_F(ChainTest, Chain_UniqueEphNonSendableResultInferredIsNotRef)
 {
   const char* src =
@@ -560,6 +569,7 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
     "  fun mk_ref(): (A iso^ & A ref^) => recover iso A end\n"
     "  fun mk_alias(): AI => recover iso A end\n"
     "  fun mk_union(): ((A iso^ & A trn^) | B trn^) => recover iso A end\n"
+    "  fun mk_trn_ref(): (A trn^ & A ref^) => recover trn A end\n"
     "  fun apply(t: H trn, t2: H trn, t3: H trn, t4: H trn, t5: H trn,\n"
     "    t6: H trn, r: H ref)\n"
     "  =>\n"
@@ -571,7 +581,8 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
     "    let d: A iso = mk_rev().>keep(consume t3)\n"
     "    let e: A iso = mk().>keep2(\"x\", consume t4)\n"
     "    let f: A iso = mk_alias().>keep(consume t5)\n"
-    "    let g: (A iso | B trn) = mk_union().>keep(consume t6)";
+    "    let g: (A iso | B trn) = mk_union().>keep(consume t6)\n"
+    "    let h: A trn = mk_trn_ref().>keep_ref(r)";
 
   const char* errs[] = {
     "right side must be a subtype of left side",
@@ -581,8 +592,19 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
     "right side must be a subtype of left side",
     "right side must be a subtype of left side",
     "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
+
+  // One error for each of the lines a through h.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+
+  for(size_t line = 23; line <= 30; line++)
+  {
+    ASSERT_NE((void*)NULL, e);
+    EXPECT_EQ(line, e->line);
+    e = e->next;
+  }
 }
 
 TEST_F(ChainTest, Chain_IntersectionEphArgSafeForEveryMemberIsUnique)
@@ -591,10 +613,18 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForEveryMemberIsUnique)
     "class A\n"
     "  var s: String ref = String\n"
     "  fun ref put(v: String val): String ref => s\n"
+    "class B\n"
+    "  var s: String ref = String\n"
+    "  fun ref put(v: String val): String ref => s\n"
+    "type AI is (A iso^ & A trn^)\n"
     "primitive P\n"
     "  fun mk(): (A iso^ & A trn^) => recover iso A end\n"
+    "  fun mk_alias(): AI => recover iso A end\n"
+    "  fun mk_union(): ((A iso^ & A trn^) | B trn^) => recover iso A end\n"
     "  fun apply() =>\n"
-    "    let a: A iso = mk().>put(\"x\")";
+    "    let a: A iso = mk().>put(\"x\")\n"
+    "    let b: A iso = mk_alias().>put(\"x\")\n"
+    "    let c: (A iso | B trn) = mk_union().>put(\"x\")";
 
   TEST_COMPILE(src);
 }
