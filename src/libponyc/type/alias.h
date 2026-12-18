@@ -49,13 +49,21 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt);
 
 /**
- * Consume a `match` pattern's type, as consume_type with no capability and
- * allow_ephemeral false does. Also returns NULL for a type that is `iso^` or
- * `trn^` for some type arguments or receiver, or for a union, intersection or
- * tuple with such a member, such as `A^` or `(A^ | None)` for `A: #send`,
- * because a pattern can't have such a type.
+ * Consume the declared type of a binding (a local, a field or a `match`
+ * pattern), as consume_type with no capability and allow_ephemeral false
+ * does. Also returns NULL for a type that is `iso^` or `trn^` for some type
+ * arguments or receiver, or for a union, intersection or tuple with such a
+ * member, such as `A^` or `(A^ | None)` for `A: #send`, because a binding
+ * can't have such a type.
  */
-ast_t* consume_pattern_type(ast_t* type, pass_opt_t* opt);
+ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Returns true when consume_binding_type rejects `type` only because `type`,
+ * or an element of it, is `iso^` or `trn^` for some type arguments or
+ * receiver.
+ */
+bool is_binding_type_maybe_unique_only(ast_t* type, pass_opt_t* opt);
 
 /**
  * Returns NULL when type can't be recovered to cap. Otherwise returns a new

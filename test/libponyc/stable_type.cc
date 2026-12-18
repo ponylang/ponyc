@@ -2058,3 +2058,356 @@ TEST_F(StableTypeTest, EphemeralArrowReversedUnionInIsectParamRejected)
   const char* errs[] = {"illegal type for parameter", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
+
+#define GENERIC_EPH_NOTE \
+  "the type, or an element of it, is iso^ or trn^ for some type arguments " \
+  "or receiver, and a local or field can't have such a type"
+
+TEST_F(StableTypeTest, GenericEphemeralLocalRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun dup[T: Inner #send](x: T): (T, T) =>\n"
+    "    let y: T^ = consume x\n"
+    "    let a: T = y\n"
+    "    let b: T = y\n"
+    "    (consume a, consume b)\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralAnyLocalRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #any](x: T) =>\n"
+    "    let y: T^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralFieldRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "class Holder[T: Inner #send]\n"
+    "  var f: T^\n"
+    "  new create(x: T) => f = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralTupleLocalRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let y: (T^, U8) = (consume x, 0)\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralUnionVarAssignedLaterRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[T](x: T) =>\n"
+    "    var y: (T^ | None) = None\n"
+    "    y = consume x\n";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment",
+    "Invalid type for field of assignment",
+    NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralVarWithoutInitialiserRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    var y: T^\n"
+    "    y = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralDestructuringLetRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    (let y: T^, let z: U8) = (consume x, U8(0))\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralObjectLiteralFieldRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let o = object ref\n"
+    "      var z: T^ = consume x\n"
+    "    end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralActorLiteralFieldRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let a = object\n"
+    "      var z: T^ = consume x\n"
+    "      be go() => None\n"
+    "    end\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralAliasLocalRejected)
+{
+  const char* src =
+    "type Eph[X] is X^\n"
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let y: Eph[T] = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralAliasCaptureRejected)
+{
+  const char* src =
+    "type Eph[X] is X^\n"
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let l = {ref()(y: Eph[T] = consume x) => None } ref\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralAliasDontcareCaptureRejected)
+{
+  const char* src =
+    "type Eph[X] is X^\n"
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let l = {()(_: Eph[T] = consume x) => None }\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralTypeArgumentFieldAssignRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "class Foo[A: Any #send]\n"
+    "  var f: (A | None) = None\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let foo = Foo[T^]\n"
+    "    foo.f = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// `this` in a class's `fun box` can be `ref`, and `ref->iso^` is `iso^`.
+TEST_F(StableTypeTest, GenericEphemeralThisArrowLocalRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "class C[T: Inner #send]\n"
+    "  fun box f(x: T) =>\n"
+    "    let y: this->T^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralRefArrowLocalRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let y: ref->T^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// `R->T` is `iso` for `R = Main ref` and `T = Inner iso`.
+TEST_F(StableTypeTest, GenericEphemeralTypeParamArrowLocalRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[R: Any #read, T: Inner #send](x: T) =>\n"
+    "    let y: R->T^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, GenericEphemeralAliasModifierLocalRejected)
+{
+  const char* src =
+    "type Id[X] is X\n"
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner #send](x: T) =>\n"
+    "    let y: Id[T]^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, EphemeralIsoLetHasNoTypeParamNote)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f(x: Inner iso) =>\n"
+    "    let y: Inner iso^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, EphemeralTrnLetHasNoTypeParamNote)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f(x: Inner trn) =>\n"
+    "    let y: Inner trn^ = consume x\n";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  const char* frame[] = {NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// The initialiser is assigned in each constructor.
+TEST_F(StableTypeTest, GenericEphemeralFieldInitialiserRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "class Holder[T: Inner #send]\n"
+    "  var f: (T^ | None) = None\n"
+    "  new create() => None\n"
+    "  new other() => None\n";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment",
+    "Invalid type for field of assignment",
+    NULL};
+  const char* frame[] = {GENERIC_EPH_NOTE, NULL};
+  const char** frames[] = {frame, frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(StableTypeTest, BindingTypesThatCannotBeUniqueShouldCompile)
+{
+  const char* src =
+    "type Eph[X] is X^\n"
+    "class Inner\n"
+    "primitive P[U: Inner #send]\n"
+    "  fun this_arrow(x: U) =>\n"
+    "    let y: this->U^ = consume x\n"
+    "primitive Q\n"
+    "  fun plain[T: Inner #send](x: T) =>\n"
+    "    let y: T = consume x\n"
+    "  fun read[B: Any #read](x: B) =>\n"
+    "    let y: B^ = consume x\n"
+    "  fun box_arrow[T: Inner #send](x: T) =>\n"
+    "    let y: box->T^ = x\n"
+    "  fun aliased[T: Inner #send](x: T) =>\n"
+    "    let y: Eph[T!] = x\n"
+    "  fun narrowed[T: Inner #send](x: T) =>\n"
+    "    iftype T <: Inner val then\n"
+    "      let y: T^ = consume x\n"
+    "    end\n"
+    "  fun share[T: Inner #share](x: T) =>\n"
+    "    let y: T^ = consume x\n"
+    "  fun alias[T: Inner #alias](x: T) =>\n"
+    "    let y: T^ = consume x\n"
+    "  fun concrete(x: Inner ref, z: Inner val) =>\n"
+    "    let y: Inner ref^ = x\n"
+    "    let w: Inner val^ = z\n"
+    "  fun read_arrow[T: Inner #read](x: T) =>\n"
+    "    let y: ref->T^ = x\n"
+    "  fun share_left[R: Any #share, T: Inner #send]() =>\n"
+    "    let y: (R->T^ | None) = None\n"
+    "  fun iso_receiver[T: Inner #send](x: T, h: Holder[T] iso) =>\n"
+    "    h.f = consume x\n"
+    "class Holder[T: Inner #send]\n"
+    "  var f: (T | None) = None\n"
+    "class Shared[T: Inner #share]\n"
+    "  var f: T^\n"
+    "  new create(x: T) => f = consume x\n";
+
+  TEST_COMPILE(src);
+}
