@@ -759,17 +759,21 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
   token_id tk = ast_id(ast);
 
   // pass/refer.c (check_assigned_same_expression) pairs each field consume
-  // only with its nearest enclosing TK_ASSIGN; if that changes, stopping at a
-  // nested TK_ASSIGN skips verifying it. Synthetic assignments inside a
+  // only with its nearest enclosing TK_ASSIGN that isn't a moved-subexpression
+  // assignment; if that changes, stopping at a nested TK_ASSIGN skips
+  // verifying the consume. Synthetic assignments inside a
   // LITERAL_FIELDS_ANNOTATION sequence wrap field initialisers and lambda
   // captures after refer, so keep walking through them to avoid missing
-  // references to a consumed outer field in later initialisers.
+  // references to a consumed outer field in later initialisers. Keep walking
+  // through moved-subexpression assignments too, because a field consume
+  // inside one pairs with assign_ast.
   if((ast != assign_ast) && (tk == TK_ASSIGN))
   {
     ast_t* parent = ast_parent(ast);
 
-    if((parent == NULL) ||
-      !ast_has_annotation(parent, LITERAL_FIELDS_ANNOTATION, opt->strtab))
+    if(((parent == NULL) ||
+      !ast_has_annotation(parent, LITERAL_FIELDS_ANNOTATION, opt->strtab)) &&
+      !refer_is_moved_subexpr_assign(opt, ast))
       return true;
   }
 
@@ -898,7 +902,11 @@ static bool verify_reassign_consumed(pass_opt_t* opt, ast_t* ast)
   }
   else if(ast_flags & AST_FLAG_FCNSM_REASGN)
   {
-    if(!verify_consume_field_not_referenced(opt, ast, ast))
+    // No field consume pairs with a moved-subexpression assignment, because
+    // its target is a hidden local. The walk from the enclosing paired
+    // assignment covers its subtree.
+    if(!refer_is_moved_subexpr_assign(opt, ast) &&
+      !verify_consume_field_not_referenced(opt, ast, ast))
       return false;
   }
   else if(((ast_flags & (AST_FLAG_CAN_ERROR | AST_FLAG_CNSM_REASGN)) ==

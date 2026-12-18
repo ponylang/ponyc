@@ -20643,3 +20643,705 @@ TEST_F(VerifyTest, ObjectLiteralActorEventNotifyWrongShape)
     "an actor _event_notify method must take the parameters "
     "(AsioEventID, U32, U32)");
 }
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = Mk(consume s) do None end\n"
+    "      recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeThisFieldInWithInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    this.s = (with r = Mk(consume this.s) do None end\n"
+    "      recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldInLaterWithInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    s = (with q = Mk(recover iso String end), r = Mk(consume s) do\n"
+    "      None\n"
+    "    end\n"
+    "    recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldPathInWithInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Holder\n"
+    "  var s: String iso = recover iso String end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.s = (with r = Mk(consume h.s) do None end\n"
+    "      recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenReadInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = Mk(consume s) do s end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenCallReadsFieldInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = Mk(consume s) do peek() end\n"
+    "      recover iso String end)\n"
+    "  fun box peek(): USize => digestof s";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type"
+    " after consume or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenErrorInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "primitive F\n"
+    "  fun apply() ? => error\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() ? =>\n"
+    "    s = (with r = Mk(consume s) do F()? end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "can't reassign to a consumed field in an expression if"
+    " there is a partial call involved");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenReturnInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = Mk(consume s) do return end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 's' while 's' is consumed");
+}
+
+TEST_F(VerifyTest, ConsumeFieldIntoLocalInWithInitialiser)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = (let u: String iso = consume s; Mk(consume u)) do\n"
+    "      None\n"
+    "    end\n"
+    "    recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in"
+    " the same expression");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserOfOtherField)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  var t: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    t = (with r = Mk(consume s) do None end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in"
+    " the same expression");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInForIteratorRejectedByLoopCheck)
+{
+  // TODO(#7946): the `try` that the `for` loop runs makes the loop check
+  // report the paired consume. This should compile once #7946 is fixed. Then
+  // add tests that reject a `next()` or `has_next()` that reads the consumed
+  // field through an alias.
+  const char* src =
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error\n"
+    "\n"
+    "primitive MkI\n"
+    "  fun apply(x: String iso): Iter => Iter\n"
+    "\n"
+    "actor Main\n"
+    "  var s: String iso = recover iso String end\n"
+    "  new create(env: Env) => None\n"
+    "  fun ref m() =>\n"
+    "    s = (for x in MkI(consume s) do None end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_2(src,
+    "identifier 's' is consumed when the loop exits",
+    "identifier 's' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ConsumeLocalInForIteratorReassigned)
+{
+  // A local consume stays a plain consume. If it paired with the enclosing
+  // assignment, the loop check would reject it (#7946).
+  const char* src =
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error\n"
+    "\n"
+    "primitive MkI\n"
+    "  fun apply(x: String iso): Iter => Iter\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: String iso = recover iso String end\n"
+    "    x = (for i in MkI(consume x) do None end\n"
+    "      recover iso String end)\n"
+    "    MkI(consume x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeLocalInWithInitialiserThenLoopReassigned)
+{
+  // The `for` loop is what distinguishes the two behaviours: if the local
+  // consume paired with the enclosing assignment, the loop check would reject
+  // it (#7946).
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    var x: String iso = recover iso String end\n"
+    "    x = (with r = Mk(consume x) do\n"
+    "      for i in [as U8: 1].values() do None end\n"
+    "    end\n"
+    "    recover iso String end)\n"
+    "    Mk(consume x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenDisposeReadsField)
+{
+  const char* src =
+    "class Res\n"
+    "  let foo: Foo ref\n"
+    "  new create(f: Foo ref, x: String iso) => foo = f\n"
+    "  fun dispose() => digestof foo.s\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = Res(this, consume s) do None end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type"
+    " after consume or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenErrorInInitialiser)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso, y: U8): Res => Res\n"
+    "\n"
+    "primitive F\n"
+    "  fun apply(): U8 ? => error\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() ? =>\n"
+    "    s = (with r = Mk(consume s, F()?) do None end\n"
+    "      recover iso String end)";
+
+  // The compiler reports the partial call at both the hidden initialiser
+  // assignment and the enclosing assignment.
+  TEST_ERRORS_2(src,
+    "can't reassign to a consumed field in an expression if"
+    " there is a partial call involved",
+    "can't reassign to a consumed field in an expression if"
+    " there is a partial call involved");
+}
+
+TEST_F(VerifyTest, ConsumeObjectLiteralFieldInWithInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var a: String iso = recover iso String end\n"
+    "      var b: U8 =\n"
+    "        (a = (with r = Mk(consume a) do None end\n"
+    "          recover iso String end); 0)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeObjectLiteralFieldInWithInitialiserThenReadInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      var a: String iso = recover iso String end\n"
+    "      var b: U8 =\n"
+    "        (a = (with r = Mk(consume a) do a end\n"
+    "          recover iso String end); 0)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeLambdaCaptureInWithInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {()(c: String iso = recover iso String end,\n"
+    "      d: U8 = (c = (with r = Mk(consume c) do None end\n"
+    "        recover iso String end); 0)) => None }";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldInNestedWithInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "primitive Mk2\n"
+    "  fun apply(r: Res): Res => Res\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = (with q = Mk(consume s) do Mk2(q) end) do None end\n"
+    "      recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldPathInWithInitialiserThenReadInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Holder\n"
+    "  var s: String iso = recover iso String end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.s = (with r = Mk(consume h.s) do h.s end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenBreakInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    while true do\n"
+    "      s = (with r = Mk(consume s) do break end\n"
+    "        recover iso String end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "identifier 's' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenForLoopInBody)
+{
+  // TODO(#7946): the `try` that the `for` loop runs makes the loop check
+  // report the paired consume. This should compile once #7946 is fixed.
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = Mk(consume s) do\n"
+    "      for x in [as U8: 1].values() do None end\n"
+    "    end\n"
+    "    recover iso String end)";
+
+  TEST_ERRORS_2(src,
+    "identifier 's' is consumed when the loop exits",
+    "identifier 's' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInMultiIteratorForRejectedByLoopCheck)
+{
+  // TODO(#7946): see ConsumeFieldInForIteratorRejectedByLoopCheck.
+  const char* src =
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error\n"
+    "\n"
+    "primitive MkI\n"
+    "  fun apply(x: String iso): Iter => Iter\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (for (a, b) in (MkI(consume s), MkI(recover iso String end)) do\n"
+    "      None\n"
+    "    end\n"
+    "    recover iso String end)";
+
+  TEST_ERRORS_2(src,
+    "identifier 's' is consumed when the loop exits",
+    "identifier 's' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, PartialWithInitialiserInTryAfterFieldConsume)
+{
+  // TODO(#6965): the compiler reports the partial call at the hidden
+  // initialiser assignment, even though the `try` keeps the error inside the
+  // enclosing assignment. A `let` with a partial initialiser gets the same
+  // error.
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso) => None\n"
+    "\n"
+    "primitive MkR\n"
+    "  fun apply(): Res ? => error\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (Mk(consume s); try with r = MkR()? do None end end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "can't reassign to a consumed field in an expression if"
+    " there is a partial call involved");
+}
+
+TEST_F(VerifyTest, ConsumeLambdaCaptureInWithInitialiserThenReadInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {()(c: String iso = recover iso String end,\n"
+    "      d: U8 = (c = (with r = Mk(consume c) do c end\n"
+    "        recover iso String end); 0)) => None }";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeFieldPathInWithInitialiserThenCallReadsFieldInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Holder\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun peek(): USize => digestof s\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.s = (with r = Mk(consume h.s) do h.peek() end\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type"
+    " after consume or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenContinueInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    while true do\n"
+    "      s = (with r = Mk(consume s) do continue end\n"
+    "        recover iso String end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "identifier 's' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenCaughtErrorInBody)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "primitive F\n"
+    "  fun apply(): U8 ? => error\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (try with r = Mk(consume s) do F()? end end\n"
+    "      recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenWhileLoopReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  var go: Bool = true\n"
+    "  fun ref m() =>\n"
+    "    s = (with r = Mk(consume s) do None end\n"
+    "      while go do go = false end\n"
+    "      recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserInObjectLiteralReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "primitive Keep\n"
+    "  fun apply(a: Any tag) => None\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (Keep(object tag\n"
+    "        let x: None = (with r = Mk(consume s) do None end)\n"
+    "      end)\n"
+    "      recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserInObjectLiteralThenCallReadsField)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "primitive Keep\n"
+    "  fun apply(a: Any tag) => None\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun box peek(): USize => digestof s\n"
+    "  fun ref m() =>\n"
+    "    s = (Keep(object tag\n"
+    "        let x: None = (with r = Mk(consume s) do None end)\n"
+    "      end)\n"
+    "      peek()\n"
+    "      recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "Cannot reference consumed field or a field of the same type"
+    " after consume or in any function called.");
+}
+
+TEST_F(VerifyTest, ConsumeFieldInWithInitialiserOfFieldInitialiserReassigned)
+{
+  const char* src =
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "primitive Mk\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  var t: U8 =\n"
+    "    (s = (with r = Mk(consume s) do None end\n"
+    "      recover iso String end); 0)";
+
+  TEST_COMPILE(src);
+}

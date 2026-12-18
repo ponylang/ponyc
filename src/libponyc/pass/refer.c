@@ -2357,13 +2357,26 @@ static bool assign_lhs_reassigned_after(pass_opt_t* opt, ast_t* lhs,
   return false;
 }
 
-// Pairs a consume only with its nearest enclosing TK_ASSIGN.
-// pass/verify.c (verify_consume_field_not_referenced) relies on this and stops
-// at nested TK_ASSIGN nodes; pairing with an outer TK_ASSIGN would bypass it.
+bool refer_is_moved_subexpr_assign(pass_opt_t* opt, ast_t* ast)
+{
+  return (ast_id(ast) == TK_ASSIGN) &&
+    ast_has_annotation(ast_childidx(ast, 1), MOVED_SUBEXPR_ANNOTATION,
+      opt->strtab);
+}
+
+// Pairs a consume with its nearest enclosing TK_ASSIGN. For a field consume,
+// the walk skips the assignments that the sugar pass makes for moved
+// subexpressions, because they are part of the enclosing assignment. A local
+// consume doesn't need to pair, so the walk stops at them and the consume
+// stays a plain consume.
+// pass/verify.c (verify_consume_field_not_referenced) walks from the paired
+// assignment and stops at other nested TK_ASSIGN nodes; pairing past one of
+// them skips that walk for the consume.
 static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
   ast_t* term_def, const char* name, ast_t** ret_assign_ast)
 {
   ast_t* stop_boundary = NULL;
+  bool is_field = (ast_id(term) == TK_DOT) || is_literal_field_def(term_def);
 
   if((term_def != NULL) && !is_this_dot(term) && !is_multi_dot(term))
   {
@@ -2389,7 +2402,8 @@ static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
   ast_t* assign_ast = term;
   ast_t* assign_branch = NULL;
 
-  while((assign_ast != NULL) && (ast_id(assign_ast) != TK_ASSIGN))
+  while((assign_ast != NULL) && ((ast_id(assign_ast) != TK_ASSIGN) ||
+    (is_field && refer_is_moved_subexpr_assign(opt, assign_ast))))
   {
     if((stop_boundary != NULL) && (assign_ast == stop_boundary))
     {
@@ -2502,7 +2516,8 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
         consumed_same_expr = true;
         ast_setflag(assign_ast, AST_FLAG_FCNSM_REASGN);
       }
-      else if(check_assigned_same_expression(opt, term, def, name, &assign_ast))
+      else if(check_assigned_same_expression(opt, term, def, name,
+        &assign_ast))
       {
         consumed_same_expr = true;
         ast_setflag(assign_ast, AST_FLAG_CNSM_REASGN);
