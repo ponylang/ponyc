@@ -2805,6 +2805,50 @@ static bool is_nominal_sub_nominal(ast_t* sub, ast_t* super,
   }
 }
 
+// Returns whether sub is in the constraint for each instance in r_super, a
+// tuple of super's instances, one for each capability a type parameter or
+// `this` in super can have. Comparing sub with a single bound that holds a
+// capability set would count the set as met by any one of its members. r_sub
+// holds sub's instances, split the same way, or is NULL to compare sub itself
+// with each instance. When by_cap is true, the error names the failing
+// instance by its capability; otherwise it prints the whole instance. The
+// caller frees r_super and r_sub.
+static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
+  ast_t* r_super, bool by_cap, errorframe_t* errorf, pass_opt_t* opt)
+{
+  bool ok = true;
+  ast_t* one_sub = (r_sub != NULL) ? ast_child(r_sub) : sub;
+
+  for(ast_t* one = ast_child(r_super); ok && (one != NULL);
+    one = ast_sibling(one))
+  {
+    ok = is_x_sub_x(one_sub, one, CHECK_CAP_EQ, NULL, opt);
+
+    if(!ok && (errorf != NULL))
+    {
+      is_x_sub_x(one_sub, one, CHECK_CAP_EQ, errorf, opt);
+
+      if(by_cap)
+      {
+        ast_error_frame(errorf, sub,
+          "%s is not in constraint %s: when the type argument is %s",
+          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+          cap_print(type_start_cap(one)));
+      } else {
+        ast_error_frame(errorf, sub,
+          "%s is not in constraint %s: the viewpoint can be %s",
+          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+          ast_print_type(one, opt->strtab));
+      }
+    }
+
+    if(r_sub != NULL)
+      one_sub = ast_sibling(one_sub);
+  }
+
+  return ok;
+}
+
 static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2831,6 +2875,11 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // N k <: lowerbound(A k')
   // ---
   // N k <: A k'
+  //
+  // Under a constraint check, when k' is a set:
+  // forall k'' in k' . N k <: lowerbound(A k'')
+  // ---
+  // N k <: A k'
   ast_t* super_lower = typeparam_lower(super);
 
   if(super_lower == NULL)
@@ -2845,19 +2894,41 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
     return false;
   }
 
+  // super is a type parameter Z whose capability is a set. Z's one type
+  // argument can have any capability in the set, so sub must be in the
+  // constraint for each: an A ref isn't in constraint Z with Z: A #any,
+  // because Z's type argument can be A iso. A conversion in Z's recorded
+  // changes gives every instance the same capability, so the lower bound as a
+  // whole is enough. A sub that fails the lower bound as a whole is rejected
+  // with that failure, without naming a capability.
+  //
+  // This rejects some valid programs. Z's set can hold capabilities that no
+  // type argument can have: with Z: A #read, iftype Z <: (A ref | A tag)
+  // still gives Z #read. And in C[Y, Z] with Y: Z, sub is Z's bound A #any,
+  // which fails each of Y's instances.
+  if((check_cap == CHECK_CAP_EQ) && is_cap_set(type_start_cap(super)) &&
+    !cap_series_has_conversion(super) &&
+    is_x_sub_x(sub, super_lower, check_cap, NULL, opt))
+  {
+    ast_free_unattached(super_lower);
+    ast_t* r_super = viewpoint_reifytypeparam(super, super, opt);
+    bool ok = is_x_sub_each_instance(sub, super, NULL, r_super, true, errorf,
+      opt);
+    ast_free_unattached(r_super);
+    return ok;
+  }
+
   bool ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
   ast_free_unattached(super_lower);
   return ok;
 }
 
-// Under a constraint check, a capability set in an arrow's lower bound counts
-// as met by any one of its members. But the arrow is one type for each
-// capability its type parameters or `this` can have: with L #read,
-// L->String ref is String ref, String val or String box. So the subtype must
-// meet each of those. The split replaces the same type parameter in the
-// subtype too, so a subtype that mentions it keeps its relation to the arrow.
-// Sets `split` to false, and checks nothing, when the arrow has nothing to
-// split.
+// An arrow is one type for each capability its type parameters or `this` can
+// have: with L #read, L->String ref is String ref, String val or String box.
+// Under a constraint check, the subtype must be in the constraint for each of
+// those. The split replaces the same type parameter in the subtype too, so a
+// subtype that mentions it keeps its relation to the arrow. Sets `split` to
+// false, and checks nothing, when the arrow has nothing to split.
 static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt, bool* split)
 {
@@ -2868,26 +2939,8 @@ static bool is_x_sub_each_arrow_instance(ast_t* sub, ast_t* super,
   if(!*split)
     return false;
 
-  bool ok = true;
-  ast_t* one_sub = ast_child(r_sub);
-
-  for(ast_t* one = ast_child(r_super); ok && (one != NULL);
-    one = ast_sibling(one))
-  {
-    ok = is_x_sub_x(one_sub, one, CHECK_CAP_EQ, NULL, opt);
-
-    if(!ok && (errorf != NULL))
-    {
-      is_x_sub_x(one_sub, one, CHECK_CAP_EQ, errorf, opt);
-      ast_error_frame(errorf, sub,
-        "%s is not in constraint %s: the viewpoint can be %s",
-        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-        ast_print_type(one, opt->strtab));
-    }
-
-    one_sub = ast_sibling(one_sub);
-  }
-
+  bool ok = is_x_sub_each_instance(sub, super, r_sub, r_super, false, errorf,
+    opt);
   ast_free_unattached(r_super);
   ast_free_unattached(r_sub);
   return ok;
