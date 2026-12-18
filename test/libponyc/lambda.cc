@@ -9276,6 +9276,584 @@ TEST_F(LambdaTest,
   DO(test_expected_errors(src, "expr", errs));
 }
 
+// A local that an initialiser declares in another scope doesn't stop a consume
+// of the outer variable of that name from being a consuming capture.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterBesideBranchLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (if true then let b: U64 = 1; b else 0 end) + (consume b).size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterBeforeBranchLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (consume b).size() + (if true then let b: U64 = 1; b else 0 end)\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterBesideCaseLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (U64 | None) = U64(1)\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (match x | let b: U64 => b else 0 end) + (consume b).size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterBesideForLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (for b in [as U64: 1].values() do b else 0 end) +\n"
+    "          (consume b).size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterBesideWithLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun n(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (with b = D do b.n() end) + (consume b).size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterBesideNestedCapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 = ({()(b: U8 = 0) => None}; (consume b).size())\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesOuterInEarlierCaptureValue)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let f: {(): None} val =\n"
+    "        {()(u: U64 = (consume b).size(), b: U8 = 0) => None} val\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterInCaptureOwnValue)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let f: {(): U64} val =\n"
+    "        {()(b: Buf val = consume b): U64 => b.size()}\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterBesideNoValueCapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf val = recover val Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 = ({()(b): U64 => b.size()}(); (consume b).size())\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesOuterInSharedCaseBody)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf val = recover val Buf end\n"
+    "    let x: (U64 | Buf val | None) = U64(1)\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        match x\n"
+    "        | let b: Buf val | let k: U64 => (consume b).size()\n"
+    "        else 0 end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesOuterAfterIfConditionLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (if let b: U64 = 1; b > 0 then 1 else 0 end) +\n"
+    "          (consume b).size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesOuterBesideWhileBodyLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        while false do let b: U64 = 1; b else (consume b).size() end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesOuterInCaseBesideLaterCaseBodyLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (U64 | U8 | None) = U64(1)\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        match x\n"
+    "        | let k: U64 => (consume b).size()\n"
+    "        | let j: U8 => let b: U64 = 1; b\n"
+    "        else 0 end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesOuterInGuardBesideLaterCaseCapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (U64 | U8 | None) = U64(1)\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        match x\n"
+    "        | let k: U64 if (consume b).size() > 0\n"
+    "        | let b: U8 => 1\n"
+    "        else 0 end\n"
+    "      be go() => None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+// A consume of an earlier capture of an enclosing lambda is a consuming capture
+// too, beside a nested lambda's capture of that name.
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesEarlierCaptureBesideNestedCapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let fn = {ref ()(t: Buf iso = recover Buf end,\n"
+    "      a: None = (t = (object\n"
+    "        let x: Buf iso = ({()(t: U8 = 0) => None}; consume t)\n"
+    "        be go() => None\n"
+    "      end; recover Buf end); None)) => None}\n"
+    "    fn()";
+
+  DO(test_compile(src, "verify"));
+}
+
+// A consume in the scope of a local of the same name consumes that local, not
+// the outer variable. The code after the literal consumes the outer `b`, so the
+// program compiles only if the literal doesn't consume it.
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfTuplePatternLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (U64, Buf val) = (1, recover val Buf end)\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        match x\n"
+    "        | (let k: U64, let b: Buf val) => (consume b).size()\n"
+    "        end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfParenPatternLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (Buf val | None) = recover val Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        match x\n"
+    "        | (let b: Buf val) => (consume b).size()\n"
+    "        else 0 end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfForTupleLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        for (k, b) in [as (U64, U64): (1, 2)].values() do\n"
+    "          consume b\n"
+    "        else 0 end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfWithTupleLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        with (k, b) = (Buf, Buf) do (consume b).size() end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfWhileConditionLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        while let b: Buf = Buf; false do 1\n"
+    "        else (consume b).size() end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeOfGuardLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (U64 | None) = U64(1)\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        match x\n"
+    "        | let k: U64 if let b: Buf iso = recover Buf end; true =>\n"
+    "          (consume b).size()\n"
+    "        else 0 end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfIfConditionLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        if let b: Buf iso = recover Buf end; false then 0\n"
+    "        else (consume b).size() end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfCaptureValueLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let a = object\n"
+    "      let f: {(): U64} val =\n"
+    "        {()(u: U64 = (let b: Buf = Buf; (consume b).size())): U64 => u}\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The body of a case is copied into each earlier case that has no body, so a
+// local of a shared body is in scope in those cases too. The guard's consume
+// is of the copied local, which is declared after it, so the compiler rejects
+// the program instead of consuming the outer `b`.
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumeOfSharedCaseBodyLocalIsNotACapture)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf iso = recover Buf end\n"
+    "    let x: (U64 | U8 | None) = U64(1)\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        match x\n"
+    "        | let k: U64 if (consume b).size() > 0\n"
+    "        | let j: U8 => let b: Buf iso = recover Buf end; 1\n"
+    "        else 0 end\n"
+    "      be go() => None\n"
+    "    end\n"
+    "    let after: Buf iso = consume b";
+
+  const char* errs[] = {
+    "declaration of 'b' appears after use",
+    "consume must take 'this', a local, or a parameter",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+// A read of an outer variable makes it a field of the literal, which a local
+// of that name collides with.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantReadOuterBesideBranchLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "  fun dispose() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Buf val = recover val Buf end\n"
+    "    let a = object\n"
+    "      let n: U64 =\n"
+    "        (if true then let b: U64 = 1; b else 0 end) + b.size()\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't reuse name 'b'",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
 // A consume of a field path from an outer variable is a consuming capture
 // too. The variable itself isn't captured, so it can be a ref.
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesFieldOfOuterLocal)
@@ -9293,6 +9871,30 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesFieldOfOuterLocal)
     "    let h = Holder\n"
     "    h.b = (object\n"
     "      let t: Buf iso = consume h.b\n"
+    "      be go() => None\n"
+    "    end; recover Buf end)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitConsumesFieldOfOuterBesideBranchLocal)
+{
+  const char* src =
+    "class Buf\n"
+    "  new create() => None\n"
+    "  fun size(): U64 => 0\n"
+    "\n"
+    "class Holder\n"
+    "  var b: Buf iso = recover Buf end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h = Holder\n"
+    "    h.b = (object\n"
+    "      let n: U64 =\n"
+    "        (if true then let h: U64 = 1; h else 0 end) +\n"
+    "          (consume h.b).size()\n"
     "      be go() => None\n"
     "    end; recover Buf end)";
 

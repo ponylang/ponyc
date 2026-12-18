@@ -6186,10 +6186,53 @@ static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
   return ok;
 }
 
-// Whether the expression `ast` declares a local or a lambda capture called
-// `name`. Doesn't look in a nested object literal, or in a lambda apart from
-// its captures.
-static bool declares_local(ast_t* ast, const char* name)
+// The part of the field initialiser `init` that holds every place where the
+// local `decl` is visible: the nearest node around `decl` that has a scope in
+// the parser's tree, or a `for` or `with`. For a local in the body of a `match` case
+// that an earlier case shares, the part is the cases of the `match`, because
+// sugar_case (pass/sugar.c) copies the shared body into each earlier case that
+// has none. The refer pass sees an actor literal's field initialisers before
+// sugar and the scope pass run on them. Those passes may make the local's scope
+// smaller than this part, but sugar_for, sugar_with, sugar_match_capture,
+// sugar_case (pass/sugar.c) and scope_subexpr (pass/scope.c) keep it inside.
+// If a local were visible outside this part, a consume of it there would
+// become a consuming capture of the outer variable of that name.
+static ast_t* local_region(ast_t* init, ast_t* decl)
+{
+  for(ast_t* p = ast_parent(decl); p != init; p = ast_parent(p))
+  {
+    if(ast_id(p) == TK_CASE)
+    {
+      ast_t* prev = ast_previous(p);
+
+      if((prev != NULL) && (ast_id(ast_childidx(prev, 2)) == TK_NONE) &&
+        ast_is_within(decl, ast_childidx(p, 2)))
+        return ast_parent(p);
+    }
+
+    if(ast_has_scope(p))
+      return p;
+
+    switch(ast_id(p))
+    {
+      case TK_FOR:
+      case TK_WITH:
+        return p;
+
+      default: {}
+    }
+  }
+
+  return init;
+}
+
+// Whether `ast`, in the field initialiser `init`, declares a local or a lambda
+// capture called `name` that may be visible at `consume`. A local may be
+// visible anywhere in its local_region. A lambda capture is visible in the
+// values of the lambda's later captures. Doesn't look in a nested object
+// literal, or in a lambda apart from its captures.
+static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* consume,
+  const char* name)
 {
   switch(ast_id(ast))
   {
@@ -6198,13 +6241,32 @@ static bool declares_local(ast_t* ast, const char* name)
 
     case TK_LAMBDA:
     case TK_BARELAMBDA:
-      return declares_local(ast_childidx(ast, 4), name);
+      return declares_local_at(init, ast_childidx(ast, 4), consume, name);
+
+    case TK_LAMBDACAPTURES:
+      for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+      {
+        if(ast_name(ast_child(c)) == name)
+        {
+          for(ast_t* later = ast_sibling(c); later != NULL;
+            later = ast_sibling(later))
+          {
+            if(ast_is_within(consume, later))
+              return true;
+          }
+        }
+
+        if(declares_local_at(init, ast_childidx(c, 2), consume, name))
+          return true;
+      }
+
+      return false;
 
     case TK_VAR:
     case TK_LET:
     case TK_MATCH_CAPTURE:
-    case TK_LAMBDACAPTURE:
-      if(ast_name(ast_child(ast)) == name)
+      if((ast_name(ast_child(ast)) == name) &&
+        ast_is_within(consume, local_region(init, ast)))
         return true;
 
       break;
@@ -6214,20 +6276,21 @@ static bool declares_local(ast_t* ast, const char* name)
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(declares_local(child, name))
+    if(declares_local_at(init, child, consume, name))
       return true;
   }
 
   return false;
 }
 
-// Whether `name`, in the initialiser of `field` of the actor literal
-// `literal`, is a variable from outside the literal: a local, a parameter, a
-// match capture, a capture of an enclosing lambda or a field of the enclosing
-// object. A name of an earlier field, a method that the literal declares or
-// inherits, or a local or lambda capture that the initialiser declares is not.
+// Whether `name`, consumed by `consume` in the initialiser of `field` of the
+// actor literal `literal`, is a variable from outside the literal: a local, a
+// parameter, a match capture, a capture of an enclosing lambda or a field of
+// the enclosing object. A name of an earlier field, a method that the literal
+// declares or inherits, or a local or lambda capture of the initialiser that
+// may be visible at `consume` is not.
 static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
-  const char* name)
+  ast_t* consume, const char* name)
 {
   if(is_name_dontcare(name))
     return false;
@@ -6261,7 +6324,9 @@ static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
     }
   }
 
-  if(declares_local(ast_childidx(field, 2), name))
+  ast_t* init = ast_childidx(field, 2);
+
+  if(declares_local_at(init, init, consume, name))
     return false;
 
   // An inherited method is visible in the initialiser, as a declared one is.
@@ -6324,7 +6389,7 @@ static void add_consuming_captures_in(pass_opt_t* opt, ast_t* literal,
       if(path == NULL)
         break;
 
-      if(!is_outer_variable_in_field_init(literal, field, root) ||
+      if(!is_outer_variable_in_field_init(literal, field, ast, root) ||
         (find_consuming_capture(opt, members, path) != NULL))
         return;
 

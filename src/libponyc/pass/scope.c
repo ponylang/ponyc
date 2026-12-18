@@ -1413,6 +1413,11 @@ static bool is_subexpr_seq(pass_opt_t* opt, ast_t* seq)
 
 // Give the sub-expression that declares the local `decl` its own scope, if it
 // has none. Most sub-expressions declare nothing and need no scope.
+//
+// local_region (pass/refer.c) relies on this scope being inside the nearest
+// scope that the parser gives the local, or the code that replaces the local's
+// `for` or `with`. A wider scope could make an actor literal consume an outer
+// variable that a field initialiser never consumes.
 static void scope_subexpr(pass_opt_t* opt, ast_t* decl)
 {
   for(ast_t* p = ast_parent(decl); (p != NULL) && !ast_has_scope(p);

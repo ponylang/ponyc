@@ -543,6 +543,11 @@ static ast_result_t sugar_try(ast_t* ast, pass_opt_t* opt)
 
 // check_partial_function_call (verify/verify_call.c) relies on the calls built
 // here: `has_next()` without `?` and `next()` with `?`, on hygienic receivers.
+//
+// local_region (pass/refer.c) relies on every local of the `for`, its bindings
+// included, staying visible only inside the code that replaces the `for`. If a
+// local were visible outside it, an actor literal could consume an outer
+// variable that a field initialiser never consumes.
 static ast_result_t sugar_for(pass_opt_t* opt, ast_t** astp)
 {
   AST_EXTRACT_CHILDREN(*astp, for_idseq, for_iter, for_body, for_else);
@@ -767,6 +772,10 @@ static bool build_with_dispose(pass_opt_t* opt, ast_t* dispose_clause, ast_t* id
 }
 
 
+// local_region (pass/refer.c) relies on every local of the `with`, its
+// bindings included, staying visible only inside the code that replaces the
+// `with`. If a local were visible outside it, an actor literal could consume an
+// outer variable that a field initialiser never consumes.
 static ast_result_t sugar_with(pass_opt_t* opt, ast_t** astp)
 {
   // Initialisers and bindings run in written order; dispose() calls run in
@@ -844,6 +853,10 @@ static ast_result_t sugar_with(pass_opt_t* opt, ast_t** astp)
 
 
 // Find all captures in the given pattern.
+//
+// local_region (pass/refer.c) relies on a capture staying visible only inside
+// its case. If it were visible outside the case, an actor literal could consume
+// an outer variable that a field initialiser never consumes.
 static bool sugar_match_capture(pass_opt_t* opt, ast_t* pattern)
 {
   switch(ast_id(pattern))
@@ -910,6 +923,10 @@ static bool sugar_match_capture(pass_opt_t* opt, ast_t* pattern)
 }
 
 
+// local_region (pass/refer.c) relies on a local of a shared body staying
+// visible only inside the cases of the `match`. If a copy took the body
+// outside them, an actor literal could consume an outer variable that a field
+// initialiser never consumes.
 static ast_result_t sugar_case(pass_opt_t* opt, ast_t* ast)
 {
   ast_result_t r = AST_OK;
