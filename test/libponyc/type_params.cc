@@ -1640,7 +1640,7 @@ TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NarrowedSetTooWide)
   // Inside the iftype, Z's type argument can only be A ref, so this program
   // is valid. But the narrowed Z keeps the capability set #read, and A ref
   // isn't in constraint Z for val. The compiler rejects the program until
-  // the narrowed set is exact.
+  // the narrowed set is exact. See ponylang/ponyc#7983.
   const char* src =
     "class A\n"
     "class C[X, Y: X]\n"
