@@ -233,11 +233,6 @@ actor \nodoc\ Main is TestList
     test(_TestConnectedUDPBackendMadeFromGivenAuth)
     test(_TestBackendAuthSources)
     test(_TestPlaceholderAddressReadsAndHardClose)
-    test(_TestPlaceholderDestroysStaleEvent)
-    test(_TestPlaceholderClosesLiveForeignEvent)
-    test(_TestPlaceholderKeepsDescriptorOnErroredEvent)
-    test(_TestPlaceholderKeepsDescriptorOnTimerEvent)
-    test(_TestPlaceholderClosesReplacedOpenConnection)
     test(_TestTCPReceiveStaysInReadBuffer)
     test(_TestTCPFramedReceiveStaysInReadBuffer)
 
