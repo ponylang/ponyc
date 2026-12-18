@@ -189,12 +189,12 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
 
     case TK_BECHAIN:
     case TK_FUNCHAIN:
-      // Result of the receiver expression is needed if the chain result is
-      // needed
+      // In a valid program, a chain node is the callee of a call, and a callee
+      // is always needed, so a chain's receiver is always needed.
       if(ast_childidx(parent, 0) == ast)
         return is_result_needed(parent, opt);
 
-      // Result of a chained method isn't needed.
+      // The method name and type arguments aren't values.
       return false;
 
     default: {}
