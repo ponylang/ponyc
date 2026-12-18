@@ -2856,6 +2856,17 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
                         typeparam_root((ast_t*)ast_data(b_left));
             break;
 
+          // A refcap is not a type, so is_eqtype can't compare it. Two of the
+          // same refcap are the same viewpoint.
+          case TK_ISO:
+          case TK_TRN:
+          case TK_REF:
+          case TK_VAL:
+          case TK_BOX:
+          case TK_TAG:
+            same_lhs = true;
+            break;
+
           default:
             same_lhs = is_eqtype(a_left, b_left, NULL, opt);
             break;

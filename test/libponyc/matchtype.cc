@@ -3450,6 +3450,85 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowThisViewpoint)
 }
 
 
+TEST_F(MatchTypeTest, TypeParamInTypeArgSameRefcapArrow)
+{
+  // A type argument whose viewpoint is a refcap (ref->A vs ref->B). Both
+  // sides share the viewpoint, and A and B could both reify to U8. The
+  // compiler rejects a tag->A type argument, so
+  // TypeParamInTypeArgSameTagArrowDoesNotCrash covers tag.
+  const char* src =
+    "class val Cell[C]\n"
+
+    "interface Test\n"
+    "  fun z[A: Any #share, B: Any #share, U: U8 val, S: String val]\n"
+    "    (ref_u: Cell[ref->U], ref_s: Cell[ref->S],\n"
+    "     iso_a: Cell[iso->A], iso_b: Cell[iso->B],\n"
+    "     trn_a: Cell[trn->A], trn_b: Cell[trn->B],\n"
+    "     ref_a: Cell[ref->A], ref_b: Cell[ref->B],\n"
+    "     val_a: Cell[val->A], val_b: Cell[val->B],\n"
+    "     box_a: Cell[box->A], box_b: Cell[box->B])";
+
+  TEST_COMPILE(src);
+
+  const char* caps[] = {"iso", "trn", "ref", "val", "box"};
+
+  for(const char* cap : caps)
+  {
+    std::string a = std::string(cap) + "_a";
+    std::string b = std::string(cap) + "_b";
+    ASSERT_EQ(MATCHTYPE_ACCEPT,
+      is_matchtype(type_of(a.c_str()), type_of(b.c_str()), NULL, &opt))
+      << cap;
+  }
+
+  // A shared refcap viewpoint doesn't make the arguments unify: U and S
+  // can't be the same type.
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("ref_u"), type_of("ref_s"), NULL, &opt));
+}
+
+
+TEST_F(MatchTypeTest, TypeParamInTypeArgSameTagArrowDoesNotCrash)
+{
+  // The compiler rejects tag->T as a type argument, but it still compares the
+  // two type arguments of the match. Comparing them must not abort.
+  const char* src =
+    "class Inner\n"
+    "class Wrap[X]\n"
+    "type Eph[X] is X^\n"
+
+    "class Holder\n"
+    "  fun box f[T: Inner #send](\n"
+    "    x: Wrap[Eph[tag->T]] iso, v: Wrap[tag->T] iso, b: Bool)\n"
+    "  =>\n"
+    "    match (if b then x else consume v end)\n"
+    "    | let y: this->Wrap[tag->T] iso => None\n"
+    "    end";
+
+  DO(test_error(src, "expr"));
+}
+
+
+TEST_F(MatchTypeTest, CaptureWithRefcapArrowTypeArgInEphemeralUnion)
+{
+  // Comparing the type arguments Eph[ref->T] and ref->T must not abort.
+  const char* src =
+    "class Inner\n"
+    "class Wrap[X]\n"
+    "type Eph[X] is X^\n"
+
+    "class Holder\n"
+    "  fun box f[T: Inner #send](\n"
+    "    x: Wrap[Eph[ref->T]] iso, v: Wrap[ref->T] iso, b: Bool)\n"
+    "  =>\n"
+    "    match (if b then consume x else consume v end)\n"
+    "    | let y: this->Wrap[ref->T] iso => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(MatchTypeTest, TypeParamInTypeArgArrowVsConcrete)
 {
   // Arrow type argument vs concrete type argument. The arrow side reduces
