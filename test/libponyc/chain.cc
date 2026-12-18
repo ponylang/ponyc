@@ -481,6 +481,7 @@ TEST_F(ChainTest, Chain_UniqueEphNonSendableResultUsed)
     "  new trn trn_create() => None\n"
     "  fun ref f(): String ref => s\n"
     "  fun box g(): this->String ref => s\n"
+    "  fun ref fa(a: String val): String ref => s\n"
     "class D\n"
     "  var s: String ref = String\n"
     "  fun ref f(): String ref => s\n"
@@ -493,8 +494,12 @@ TEST_F(ChainTest, Chain_UniqueEphNonSendableResultUsed)
     "    take(C.>f())\n"
     "    let t: C trn = C.trn_create().>f()\n"
     "    let t2: C trn = C.trn_create().>f().>f()\n"
+    "    let i4: C iso = C.>fa(\"x\")\n"
+    "    let t3: C trn = C.trn_create().>fa(\"x\")\n"
     "  fun tp[T: C iso](x: T) =>\n"
     "    let y: T = (consume x).>f()\n"
+    "  fun tpa[T: C iso](x: T) =>\n"
+    "    let y: T = (consume x).>fa(\"x\")\n"
     "  fun tpt[T: C trn](x: T) =>\n"
     "    let y: T = (consume x).>f()\n"
     "  fun u(x: (C iso | D iso)) =>\n"
@@ -596,7 +601,7 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 
-  // One error for each of the lines a through h.
+  // One error for each binding, a through h, on lines 23 to 30.
   errormsg_t* e = errors_get_first(opt.check.errors);
 
   for(size_t line = 23; line <= 30; line++)
@@ -613,6 +618,7 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForEveryMemberIsUnique)
     "class A\n"
     "  var s: String ref = String\n"
     "  fun ref put(v: String val): String ref => s\n"
+    "  fun ref put2(v: String val, w: String val): String ref => s\n"
     "class B\n"
     "  var s: String ref = String\n"
     "  fun ref put(v: String val): String ref => s\n"
@@ -621,10 +627,39 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForEveryMemberIsUnique)
     "  fun mk(): (A iso^ & A trn^) => recover iso A end\n"
     "  fun mk_alias(): AI => recover iso A end\n"
     "  fun mk_union(): ((A iso^ & A trn^) | B trn^) => recover iso A end\n"
+    "  fun mk_rev(): (A trn^ & A iso^) => recover iso A end\n"
+    "  fun mk_trn_ref(): (A trn^ & A ref^) => recover trn A end\n"
     "  fun apply() =>\n"
     "    let a: A iso = mk().>put(\"x\")\n"
     "    let b: A iso = mk_alias().>put(\"x\")\n"
-    "    let c: (A iso | B trn) = mk_union().>put(\"x\")";
+    "    let c: (A iso | B trn) = mk_union().>put(\"x\")\n"
+    "    let d: A iso = mk_rev().>put(\"x\")\n"
+    "    let e: A iso = mk().>put2(\"x\", \"y\")\n"
+    "    let f: A trn = mk_trn_ref().>put(\"x\")";
+
+  TEST_COMPILE(src);
+}
+
+// An intersection whose members share one capability, as the language design
+// requires, keeps its uniqueness through a chain with safe arguments.
+TEST_F(ChainTest, Chain_IntersectionSameCapEphStaysUnique)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun ref put(v: String val): String ref\n"
+    "trait T2\n"
+    "  fun ref put(v: String val): String ref\n"
+    "class A is (T1 & T2)\n"
+    "  var s: String ref = String\n"
+    "  fun ref put(v: String val): String ref => s\n"
+    "primitive P\n"
+    "  fun mk(): (T1 iso^ & T2 iso^) => recover iso A end\n"
+    "  fun mk_trn(): (T1 trn^ & T2 trn^) => recover trn A end\n"
+    "  fun apply() =>\n"
+    "    let a: T1 iso = mk().>put(\"x\")\n"
+    "    let b: T1 trn = mk_trn().>put(\"x\")\n"
+    "    let c = mk().>put(\"x\")\n"
+    "    let d: (T1 iso & T2 iso) = consume c";
 
   TEST_COMPILE(src);
 }

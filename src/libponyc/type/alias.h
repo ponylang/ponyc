@@ -77,8 +77,7 @@ ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt);
  * The type of a receiver after a `.>` call. `keep_unique` is true when the call
  * left no alias outside the receiver's isolation boundary: it was
  * auto-recovered and each argument is safe to write into every member of the
- * receiver type. `pos` is the call, and the recorded change keeps its
- * position.
+ * receiver type. `pos` is the call, and the recorded change keeps its position.
  */
 ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
   ast_t* pos, pass_opt_t* opt);

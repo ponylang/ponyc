@@ -659,7 +659,8 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
 // member's iso^ or trn^. So each argument must be safe to write into every
 // member.
 // TODO(#7705): once every member of an intersection value type must share one
-// capability, one member being safe means every member is, and this can go.
+// capability, one member being safe means every member is, and this function
+// can go.
 static bool arg_safe_for_every_member(ast_t* receiver_type, ast_t* arg_type,
   pass_opt_t* opt)
 {

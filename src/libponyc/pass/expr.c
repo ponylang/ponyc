@@ -194,7 +194,7 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
       if(ast_childidx(parent, 0) == ast)
         return is_result_needed(parent, opt);
 
-      // Result of a chained method isn't needed.
+      // The method name and type arguments aren't values.
       return false;
 
     default: {}

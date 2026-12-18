@@ -978,8 +978,7 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
 
       while(child != NULL)
       {
-        ast_append(c_type, chain_type(child, fun_cap, keep_unique, pos,
-          opt));
+        ast_append(c_type, chain_type(child, fun_cap, keep_unique, pos, opt));
         child = ast_sibling(child);
       }
 
@@ -993,8 +992,7 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = chain_type(unfolded, fun_cap, keep_unique, pos,
-        opt);
+      ast_t* result = chain_type(unfolded, fun_cap, keep_unique, pos, opt);
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -1005,8 +1003,7 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(cap_series_ends_in_view(type) && !keep_unique &&
-        (fun_cap != TK_TAG))
+      if(cap_series_ends_in_view(type) && !keep_unique && (fun_cap != TK_TAG))
       {
         token_id caps[CAP_SPLIT_MAX];
         token_id ephs[CAP_SPLIT_MAX];
@@ -1078,8 +1075,6 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
 
       pony_assert(type_eph(type) == TK_EPHEMERAL);
 
-      // If the call left no alias outside the object's isolation boundary,
-      // the receiver stays unique.
       if(keep_unique)
         return ast_dup(type);
 
@@ -1119,8 +1114,8 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
       }
 
       ast_t* c_type = ast_dup(type);
-      type_convert(c_type, CAPENTRY_CHAIN, fun_cap, fun_cap,
-        keep_unique ? TK_TRUE : TK_FALSE, type_eph(c_type), pos);
+      type_convert(c_type, CAPENTRY_CHAIN, fun_cap, fun_cap, TK_FALSE,
+        type_eph(c_type), pos);
       type_set_eph(c_type, TK_NONE);
       return c_type;
     }
@@ -1128,8 +1123,7 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-      ast_t* c_right = chain_type(right, fun_cap, keep_unique, pos,
-        opt);
+      ast_t* c_right = chain_type(right, fun_cap, keep_unique, pos, opt);
 
       return ast_from_arrow(type, left, c_right);
     }
