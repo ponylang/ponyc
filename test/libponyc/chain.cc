@@ -393,3 +393,208 @@ TEST_F(ChainTest, Chain_IntersectionReceiverNotRecovered)
   TEST_COMPILE(src);
 }
 
+// A .> chain discards the chained method's result, so the result doesn't
+// have to be safe to extract from a unique receiver, even when the chain's own
+// value is used. See #7944.
+TEST_F(ChainTest, Chain_UniqueRefcapNonSendableResultUsed)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  fun ref f(): String ref => s\n"
+    "  fun box g(): this->String ref => s\n"
+    "  fun ref fa(a: String val): String ref => s\n"
+    "  fun ref q[A](): String ref => s\n"
+    "  fun ref qa[A](a: A): String ref => s\n"
+    "  fun tag t() => None\n"
+    "primitive P\n"
+    "  fun take(c: C tag) => None\n"
+    "  fun take_box(c: C box) => None\n"
+    "  fun apply() =>\n"
+    "    let i: C iso = C\n"
+    "    i.>f().>f()\n"
+    "    let i2: C tag = i.>f()\n"
+    "    let i3: C tag = i.>g()\n"
+    "    let i4: C tag = i.>f().>f()\n"
+    "    let i5: C tag = i.>f().>t()\n"
+    "    let i6: C tag = i.>fa(\"x\")\n"
+    "    let i7: C tag = i.>q[U8]()\n"
+    "    let i8: C tag = i.>qa(U8(1))\n"
+    "    take(i.>f())\n"
+    "    let t: C trn = C\n"
+    "    let t2: C box = t.>f()\n"
+    "    let t3: C box = t.>f().>f()\n"
+    "    take_box(t.>f())";
+
+  TEST_COMPILE(src);
+}
+
+// The chain has the receiver's type, so its value can't be a ref alias of a
+// unique receiver.
+TEST_F(ChainTest, Chain_UniqueRefcapNonSendableResultUsedIsNotRef)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  fun ref f(): String ref => s\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i: C iso = C\n"
+    "    let i2: C ref = i.>f()\n"
+    "    let t: C trn = C\n"
+    "    let t2: C ref = t.>f()";
+
+  TEST_ERRORS_2(src,
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side");
+}
+
+// The arguments of a chained call still have to be safe to write into a
+// unique receiver.
+TEST_F(ChainTest, Chain_UniqueRefcapNonSendableResultUnsafeArg)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  fun ref fa(a: String ref): String ref => s\n"
+    "primitive P\n"
+    "  fun apply(r: String ref) =>\n"
+    "    let i: C iso = C\n"
+    "    let i2: C tag = i.>fa(r)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+// An ephemeral receiver stays unique through a chain whose method returns a
+// non-sendable type. See #7944.
+TEST_F(ChainTest, Chain_UniqueEphNonSendableResultUsed)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  new iso create() => None\n"
+    "  new trn trn_create() => None\n"
+    "  fun ref f(): String ref => s\n"
+    "  fun box g(): this->String ref => s\n"
+    "class D\n"
+    "  var s: String ref = String\n"
+    "  fun ref f(): String ref => s\n"
+    "primitive P\n"
+    "  fun take(c: C iso) => None\n"
+    "  fun apply() =>\n"
+    "    let i: C iso = C.>f()\n"
+    "    let i2: C iso = C.>g()\n"
+    "    let i3: C iso = C.>f().>f()\n"
+    "    take(C.>f())\n"
+    "    let t: C trn = C.trn_create().>f()\n"
+    "    let t2: C trn = C.trn_create().>f().>f()\n"
+    "  fun tp[T: C iso](x: T) =>\n"
+    "    let y: T = (consume x).>f()\n"
+    "  fun u(x: (C iso | D iso)) =>\n"
+    "    let y: (C iso | D iso) = (consume x).>f()";
+
+  TEST_COMPILE(src);
+}
+
+// Pony infers the unique type for a binding of such a chain, so code can't use
+// the value as ref.
+TEST_F(ChainTest, Chain_UniqueEphNonSendableResultInferredIsNotRef)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  new iso create() => None\n"
+    "  new trn trn_create() => None\n"
+    "  fun ref f(): String ref => s\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i = C.>f()\n"
+    "    let r: C ref = i\n"
+    "    let t = C.trn_create().>f()\n"
+    "    let r2: C ref = t";
+
+  TEST_ERRORS_2(src,
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side");
+}
+
+TEST_F(ChainTest, Chain_UniqueEphNonSendableResultInferredIsUnique)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  new iso create() => None\n"
+    "  new trn trn_create() => None\n"
+    "  fun ref f(): String ref => s\n"
+    "primitive P\n"
+    "  fun apply() =>\n"
+    "    let i = C.>f()\n"
+    "    let i2: C iso = consume i\n"
+    "    let t = C.trn_create().>f()\n"
+    "    let t2: C trn = consume t";
+
+  TEST_COMPILE(src);
+}
+
+// The call compiles when an argument is safe to write into one member of an
+// intersection receiver, but the chain stays unique only when the argument is
+// safe to write into every member. See #7981.
+TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
+{
+  const char* src =
+    "class H\n"
+    "class A\n"
+    "  var s: String ref = String\n"
+    "  var h: (H trn | H ref | None) = None\n"
+    "  fun ref keep(o: H trn) => h = consume o\n"
+    "  fun ref keep2(v: String val, o: H trn) => h = consume o\n"
+    "  fun ref keep_r(o: H trn): String ref => h = consume o; s\n"
+    "  fun ref keep_ref(o: H ref) => h = o\n"
+    "class B\n"
+    "  var h: (H trn | None) = None\n"
+    "  fun ref keep(o: H trn) => h = consume o\n"
+    "type AI is (A iso^ & A trn^)\n"
+    "primitive P\n"
+    "  fun mk(): (A iso^ & A trn^) => recover iso A end\n"
+    "  fun mk_rev(): (A trn^ & A iso^) => recover iso A end\n"
+    "  fun mk_ref(): (A iso^ & A ref^) => recover iso A end\n"
+    "  fun mk_alias(): AI => recover iso A end\n"
+    "  fun mk_union(): ((A iso^ & A trn^) | B trn^) => recover iso A end\n"
+    "  fun apply(t: H trn, t2: H trn, t3: H trn, t4: H trn, t5: H trn,\n"
+    "    t6: H trn, r: H ref)\n"
+    "  =>\n"
+    "    let a: A iso = mk().>keep(consume t)\n"
+    // The method's String ref result is discarded, so the call is recovered,
+    // and the chain still can't keep iso^.
+    "    let b: A iso = mk().>keep_r(consume t2)\n"
+    "    let c: A iso = mk_ref().>keep_ref(r)\n"
+    "    let d: A iso = mk_rev().>keep(consume t3)\n"
+    "    let e: A iso = mk().>keep2(\"x\", consume t4)\n"
+    "    let f: A iso = mk_alias().>keep(consume t5)\n"
+    "    let g: (A iso | B trn) = mk_union().>keep(consume t6)";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ChainTest, Chain_IntersectionEphArgSafeForEveryMemberIsUnique)
+{
+  const char* src =
+    "class A\n"
+    "  var s: String ref = String\n"
+    "  fun ref put(v: String val): String ref => s\n"
+    "primitive P\n"
+    "  fun mk(): (A iso^ & A trn^) => recover iso A end\n"
+    "  fun apply() =>\n"
+    "    let a: A iso = mk().>put(\"x\")";
+
+  TEST_COMPILE(src);
+}

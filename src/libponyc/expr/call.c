@@ -626,9 +626,10 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
 
   // We can recover the receiver (ie not alias the receiver type) if all
   // arguments are safe and the result is either safe or unused.
-  // The result of a chained method is always unused.
+  // The result of a chained method is always unused, even when the chain's
+  // value, which is its receiver, is used.
   ast_t* call = ast_parent(ast);
-  if(is_result_needed(call, opt) &&
+  if((ast_id(ast) != TK_FUNCHAIN) && is_result_needed(call, opt) &&
     !safe_to_autorecover(receiver_type, result, EXTRACT, false, opt))
     return false;
 
@@ -648,6 +649,61 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
     }
 
     arg = ast_sibling(arg);
+  }
+
+  return true;
+}
+
+// safe_to_autorecover accepts an intersection receiver when an argument is safe
+// to write into any one member, but a chain that stays unique keeps every
+// member's iso^ or trn^. So each argument must be safe to write into every
+// member. This walks the receiver the way safe_to_autorecover does, except at
+// an intersection.
+// TODO(#7705): once every member of an intersection value type must share one
+// capability, one member being safe means every member is, and this can go.
+static bool arg_safe_for_every_member(ast_t* receiver_type, ast_t* arg_type,
+  pass_opt_t* opt)
+{
+  switch(ast_id(receiver_type))
+  {
+    case TK_ISECTTYPE:
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* child = ast_child(receiver_type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!arg_safe_for_every_member(child, arg_type, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(receiver_type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = arg_safe_for_every_member(unfolded, arg_type, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return safe_to_autorecover(receiver_type, arg_type, WRITE, true, opt);
+  }
+}
+
+static bool chain_keeps_unique(ast_t* receiver_type, ast_t* positional,
+  pass_opt_t* opt)
+{
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    if((ast_id(arg) != TK_NONE) &&
+      !arg_safe_for_every_member(receiver_type, ast_type(arg), opt))
+      return false;
   }
 
   return true;
@@ -2308,7 +2364,9 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     ast_t* f_type = ast_type(lhs);
     token_id f_cap = ast_id(ast_child(f_type));
 
-    ast_t* c_type = chain_type(r_type, f_cap, recovered, ast, opt);
+    bool keep_unique = recovered &&
+      chain_keeps_unique(r_type, positional, opt);
+    ast_t* c_type = chain_type(r_type, f_cap, keep_unique, ast, opt);
     ast_settype(ast, recover_outer_value(opt, ast, c_type));
   } else {
     ast_settype(ast, recover_outer_value(opt, ast, r_type));
