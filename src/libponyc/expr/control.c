@@ -282,15 +282,6 @@ static bool same_bare_signature(pass_opt_t* opt, ast_t* a, ast_t* b)
   return true;
 }
 
-// A copy of `type`, a type in a method's signature, that the passes can run
-// on again. The copy keeps the ephemerality of each type parameter reference.
-static ast_t* signature_type(pass_opt_t* opt, ast_t* type)
-{
-  ast_t* clean = sanitise_type(type, opt);
-  sanitise_keep_ephemerality(clean, type);
-  return clean;
-}
-
 // Replaces the type of `control` with the bare lambda type that has the
 // signature of `method`, the bare method of a branch's type. The signature can
 // name type parameters of the type and the method that enclose `control`. The
@@ -307,7 +298,7 @@ static bool set_bare_lambda_type(pass_opt_t* opt, ast_t* control,
   for(ast_t* p = ast_child(m_params); p != NULL; p = ast_sibling(p))
   {
     ast_setid(params, TK_PARAMS);
-    ast_append(params, signature_type(opt, ast_childidx(p, 1)));
+    ast_append(params, sanitise_written_type(ast_childidx(p, 1), opt));
   }
 
   BUILD(lambda_type, control,
@@ -316,7 +307,7 @@ static bool set_bare_lambda_type(pass_opt_t* opt, ast_t* control,
       ID(ast_name(m_id))
       NONE // type parameters
       TREE(params)
-      TREE(signature_type(opt, m_result))
+      TREE(sanitise_written_type(m_result, opt))
       NONE // partial
       NODE(TK_VAL) // object cap
       NONE)); // object cap mod

@@ -2691,8 +2691,7 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
         return false;
       }
 
-      ast_t* clean = sanitise_type(written, opt);
-      sanitise_keep_ephemerality(clean, written);
+      ast_t* clean = sanitise_written_type(written, opt);
       ast_free_unattached(written);
       set_position(clean, ast);
       ast_replace(astp, clean);
@@ -2992,7 +2991,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         (ast_data(current_def) != NULL) &&
         ((ast_t*)ast_data(current_def) != current_def))
       {
-        ast_t* narrowed = sanitise_type(ast_childidx(current_def, 1), opt);
+        ast_t* narrowed = sanitise_written_type(ast_childidx(current_def, 1),
+          opt);
         ast_t* old_constraint = ast_childidx(tp, 1);
         ast_swap(old_constraint, narrowed);
         ast_free(old_constraint);

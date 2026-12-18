@@ -54,16 +54,19 @@ bool declares_typeparam_named(ast_t* ast, const char* name, pass_opt_t* opt);
 * past the syntax pass, so the passes after it run on it where it is placed.
 * Type parameter and type alias references keep the definitions they
 * refer to; an anonymous type that receives the copy points the type parameter
-* references at its own parameters.
+* references at its own parameters. A `!` or `^` on a type parameter reference
+* is dropped, except on the left side of a viewpoint arrow, so later passes
+* work it out from the parameter's constraint.
 */
 ast_t* sanitise_type(ast_t* type, pass_opt_t* opt);
 
-/** Puts back the ephemerality of each type parameter reference in `clean`, a
- * type that sanitise_type made from `from`. sanitise_type clears it so that a
- * later pass works it out from the parameter's constraint. One that is part
- * of the type, such as the `^` of a written `A^`, has to be kept.
+/** Returns a copy of `type` as sanitise_type does, but keeps the `!` or `^` of
+ * each type parameter reference in it. Use it for a type as written in a
+ * signature or a type parameter's constraint. The copy has to mean what the
+ * original means: without the `!` in Y: X!, Y's type argument would have X's
+ * capability instead of an alias of it.
  */
-void sanitise_keep_ephemerality(ast_t* clean, ast_t* from);
+ast_t* sanitise_written_type(ast_t* type, pass_opt_t* opt);
 
 
 PONY_EXTERN_C_END

@@ -149,6 +149,31 @@ static void reduce_deferred_arrows(ast_t** astp, pass_opt_t* opt)
   }
 }
 
+ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
+{
+  // Replay the reference's recorded capability changes on the type argument.
+  // A type argument that is itself a type parameter reference gets the
+  // changes after its own.
+  ast_t* converted = NULL;
+
+  if(!cap_series_empty(ref))
+  {
+    converted = typeparam_apply_series(typearg, ref);
+    typearg = converted;
+  }
+
+  // typeparam_apply_series computed final ephemerality for trailing views.
+  if(cap_series_ends_in_view(ref))
+    return typearg;
+
+  ast_t* modified = apply_modifier(typearg, type_eph(ref), opt);
+
+  if((converted != NULL) && (modified != converted))
+    ast_free_unattached(converted);
+
+  return modified;
+}
+
 static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
   ast_t* typeargs, bool defer_arrow)
 {
@@ -172,27 +197,10 @@ static void reify_typeparamref(pass_opt_t* opt, ast_t** astp, ast_t* typeparams,
     typearg = reduced;
   }
 
-  // Replay the reference's recorded capability changes on the type argument.
-  // A type argument that is itself a type parameter reference gets the
-  // changes after its own.
-  ast_t* converted = NULL;
+  ast_t* r_type = reify_typeparamref_typearg(ast, typearg, opt);
+  ast_replace(astp, r_type);
 
-  if(!cap_series_empty(ast))
-  {
-    converted = typeparam_apply_series(typearg, ast);
-    typearg = converted;
-  }
-
-  // typeparam_apply_series computed final ephemerality for trailing views.
-  if(!cap_series_ends_in_view(ast))
-    typearg = apply_modifier(typearg, type_eph(ast), opt);
-
-  ast_replace(astp, typearg);
-
-  if((converted != NULL) && (converted != typearg))
-    ast_free_unattached(converted);
-
-  if((reduced != NULL) && (reduced != typearg))
+  if((reduced != NULL) && (reduced != r_type))
     ast_free_unattached(reduced);
 }
 

@@ -3718,7 +3718,7 @@ TEST_F(CapSeriesTest, ReifyTrailingViewDoesNotDoubleAlias)
 }
 
 // sanitise_type strips trailing ephemeral on a trailing-view type parameter
-// while preserving aliasing, and sanitise_keep_ephemerality restores it.
+// while preserving aliasing, and sanitise_written_type keeps it.
 TEST_F(CapSeriesTest, SanitiseTypeStripsTrailingViewEphemeral)
 {
   const char* base =
@@ -3740,9 +3740,8 @@ TEST_F(CapSeriesTest, SanitiseTypeStripsTrailingViewEphemeral)
   ASSERT_EQ(TK_ISO, c);
   ASSERT_EQ(TK_NONE, e);
 
-  // sanitise_keep_ephemerality restores the original trailing entries.
-  ast_t* kept = sanitise_type(t, &opt);
-  sanitise_keep_ephemerality(kept, t);
+  // sanitise_written_type keeps the original trailing entries.
+  ast_t* kept = sanitise_written_type(t, &opt);
   type_set_start_cap(kept, TK_CAP_READ);
   ASSERT_TRUE(cap_series_replay(kept, TK_REF, TK_NONE, &c, &e));
   ASSERT_EQ(TK_ISO, c);

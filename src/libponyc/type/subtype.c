@@ -62,6 +62,19 @@ static void struct_cant_be_x(ast_t* sub, ast_t* super, errorframe_t* errorf,
     ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab), entity);
 }
 
+static void cap_not_in_constraint_frame(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(errorf == NULL)
+    return;
+
+  ast_error_frame(errorf, sub,
+    "%s is not in constraint %s: %s%s is not in constraint %s%s",
+    ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+    cap_print(type_cap(sub)), cap_print(type_eph(sub)),
+    cap_print(type_cap(super)), cap_print(type_eph(super)));
+}
+
 static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -120,15 +133,7 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
       if(is_cap_sub_cap_constraint(sub_cap, sub_eph, super_cap, super_eph))
         return true;
 
-      if(errorf != NULL)
-      {
-        ast_error_frame(errorf, sub,
-          "%s is not in constraint %s: %s%s is not in constraint %s%s",
-          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          cap_print(sub_cap), cap_print(sub_eph),
-          cap_print(super_cap), cap_print(super_eph));
-      }
-
+      cap_not_in_constraint_frame(sub, super, errorf, opt);
       return false;
     }
 
@@ -3050,17 +3055,29 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
-// Two references to the same type parameter hold the same type argument, so
-// they have the same capability. An iftype narrows a type parameter's
-// capability set, and a case split gives one capability of it. When every
-// capability the sub can have is one the super can have, with ephemerality
-// that fits for that capability, the sub is a subtype.
-static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super)
+// Sub and super have the same capability before each side's `!` or `^`: they
+// refer to one type parameter, or each constraint from sub's to super's is the
+// next one as written. An iftype narrows a type parameter's capability set,
+// and a case split gives one capability of it. When every
+// capability the sub can have is one the super can have, and `cmp` holds
+// between the two with each side's ephemerality, the sub fits the super.
+// Otherwise sets *fail_k, if it isn't NULL, to the first capability that
+// doesn't fit, or to TK_NONE when the sub has no capability to compare, and
+// sets *fail_missing, if it isn't NULL, to whether that capability is missing
+// from the super's capabilities.
+static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super,
+  cap_compare_t* cmp, token_id* fail_k, bool* fail_missing)
 {
   token_id sub_caps[6];
   token_id super_caps[6];
   int sub_count = cap_set_members(type_cap(sub), sub_caps);
   int super_count = cap_set_members(type_cap(super), super_caps);
+
+  if(fail_k != NULL)
+    *fail_k = TK_NONE;
+
+  if(fail_missing != NULL)
+    *fail_missing = false;
 
   if(sub_count == 0)
     return false;
@@ -3072,26 +3089,63 @@ static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super)
     for(int j = 0; !found && (j < super_count); j++)
       found = (sub_caps[i] == super_caps[j]);
 
-    if(!found || !is_cap_sub_cap_bound(sub_caps[i], type_eph(sub),
-      sub_caps[i], type_eph(super)))
+    if(!found || !cmp(sub_caps[i], type_eph(sub), sub_caps[i], type_eph(super)))
+    {
+      if(fail_k != NULL)
+        *fail_k = sub_caps[i];
+
+      if(fail_missing != NULL)
+        *fail_missing = !found;
+
       return false;
+    }
   }
 
   return true;
 }
 
-// Both references stand for the same type argument. Without recorded
-// changes on either side, a narrower capability set fits first, and
-// otherwise the plain capability check for a shared type argument applies.
-// With changes, for each capability the type argument can have, replay both
-// sides' changes from it and compare the results.
+// Sub and super are as for same_typeparam_caps_fit. With
+// recorded changes on either side, for each capability the type argument can
+// have, replay both sides' changes from it and compare the results.
 static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   if(cap_series_empty(sub) && cap_series_empty(super))
   {
-    if((check_cap == CHECK_CAP_BOUND) && same_typeparam_caps_fit(sub, super))
+    if((check_cap == CHECK_CAP_BOUND) &&
+      same_typeparam_caps_fit(sub, super, is_cap_sub_cap_bound, NULL, NULL))
       return true;
+
+    token_id k;
+    bool missing;
+
+    // Comparing the two capability sets on their own would put X! in
+    // constraint X, as #alias is in #any, but iso! isn't in constraint iso.
+    if(check_cap == CHECK_CAP_EQ)
+    {
+      if(same_typeparam_caps_fit(sub, super, is_cap_sub_cap_constraint, &k,
+        &missing))
+        return true;
+
+      if(k != TK_NONE)
+      {
+        if(errorf == NULL)
+          return false;
+
+        if(missing)
+          cap_not_in_constraint_frame(sub, super, errorf, opt);
+        else
+          ast_error_frame(errorf, sub,
+            "%s is not in constraint %s: when the type argument is %s, %s%s "
+            "is not in constraint %s%s",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab), cap_print(k), cap_print(k),
+            cap_print(type_eph(sub)), cap_print(k),
+            cap_print(type_eph(super)));
+
+        return false;
+      }
+    }
 
     return is_sub_cap_and_eph(sub, super, check_cap, errorf, opt);
   }
@@ -3133,13 +3187,21 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 }
 
 // Whether sub's type parameter is super's, or is bounded by it through a chain
-// of constraints.
-static bool typeparam_bounded_by(ast_t* sub, ast_t* super)
+// of constraints. When it is and `unchanged` isn't NULL, sets *unchanged to
+// whether each constraint in the chain is the next type parameter as written,
+// with no `!`, `^` or recorded changes. When *unchanged is true, sub's type
+// argument has super's capability. With Y: X!, Y's type argument has X's
+// capability aliased, which differs when X can be iso or trn. A recorded
+// change in a constraint also sets *unchanged to false.
+static bool typeparam_bounded_by(ast_t* sub, ast_t* super, bool* unchanged)
 {
   // Dig through defs if there are multiple layers of directly-bound
   // type params (created through the collect_type_params function).
   ast_t* sub_def = typeparam_root((ast_t*)ast_data(sub));
   ast_t* super_def = typeparam_root((ast_t*)ast_data(super));
+
+  if(unchanged != NULL)
+    *unchanged = true;
 
   if(sub_def == super_def)
     return true;
@@ -3160,6 +3222,10 @@ static bool typeparam_bounded_by(ast_t* sub, ast_t* super)
     if(ast_id(constraint) != TK_TYPEPARAMREF)
       break;
 
+    if((unchanged != NULL) && ((type_eph(constraint) != TK_NONE) ||
+      !cap_series_empty(constraint)))
+      *unchanged = false;
+
     ast_t* constraint_def = typeparam_root((ast_t*)ast_data(constraint));
 
     if(constraint_def == super_def)
@@ -3179,20 +3245,60 @@ static bool typeparam_bounded_by(ast_t* sub, ast_t* super)
   return found;
 }
 
+// Returns sub's constraint, a reference to the next type parameter in the
+// chain, with sub's recorded changes and `!` or `^` applied. The result is an
+// upper bound of sub that still names that type parameter. The caller frees
+// the result.
+static ast_t* typeparam_ref_as_constraint(ast_t* sub, pass_opt_t* opt)
+{
+  ast_t* def = typeparam_root((ast_t*)ast_data(sub));
+  ast_t* constraint = ast_childidx(def, 1);
+  pony_assert(ast_id(constraint) == TK_TYPEPARAMREF);
+
+  ast_t* r_type = reify_typeparamref_typearg(sub, constraint, opt);
+  return (r_type == constraint) ? ast_dup(constraint) : r_type;
+}
+
 static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
-  // k <: k'
-  // ---
-  // A k <: A k'
+  bool unchanged;
 
-  // We know the bounds on the rcap is the same, so we have different
-  // subtyping rules here.
-  if(check_cap == CHECK_CAP_SUB)
-    check_cap = CHECK_CAP_BOUND;
+  if(typeparam_bounded_by(sub, super, &unchanged))
+  {
+    if(!unchanged && (check_cap != CHECK_CAP_IGNORE))
+    {
+      // A constraint in the chain changes the capability, such as the ! in
+      // Y: X!, so compare one step along the chain. sub's chain to super is
+      // then one constraint shorter, so the recursion ends.
+      ast_t* r_sub = typeparam_ref_as_constraint(sub, opt);
+      bool ok = is_x_sub_x(r_sub, super, check_cap, errorf, opt);
 
-  if(typeparam_bounded_by(sub, super))
+      if(!ok && (errorf != NULL))
+      {
+        ast_t* def = typeparam_root((ast_t*)ast_data(sub));
+        ast_error_frame(errorf, sub,
+          "%s is not a subtype of %s: %s's constraint is %s",
+          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+          ast_name(ast_child(def)),
+          ast_print_type(ast_childidx(def, 1), opt->strtab));
+      }
+
+      ast_free_unattached(r_sub);
+      return ok;
+    }
+
+    // k <: k'
+    // ---
+    // A k <: A k'
+
+    // Both have the same capability before their `!` or `^`, so the bound
+    // check replaces the subcap check.
+    if(check_cap == CHECK_CAP_SUB)
+      check_cap = CHECK_CAP_BOUND;
+
     return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);
+  }
 
   if(errorf != NULL)
   {
@@ -3331,35 +3437,32 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(is_typeparam_base_sub_x(sub, super, check_cap, NULL, opt))
     return true;
 
+  // When super is sub's type parameter or bounds it, report the error from
+  // comparing the two type parameters. The upper bound's error names the
+  // constraint, not the type parameter the code uses, and a chain that ends in
+  // an unconstrained type parameter has no upper bound.
+  bool direct = (check_cap != CHECK_CAP_IGNORE) &&
+    (ast_id(super) == TK_TYPEPARAMREF) &&
+    typeparam_bounded_by(sub, super, NULL);
+
   // upperbound(A k) <: T
   // ---
   // A k <: T
   bool owned;
   ast_t* sub_upper = upper_bound_for_check(sub, check_cap, &owned, opt);
+  bool ok = false;
 
-  if(sub_upper == NULL)
+  if(sub_upper != NULL)
   {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, sub,
-        "%s is not a subtype of %s: the subtype has no constraint",
-        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
-    }
+    ok = is_x_sub_x(sub_upper, super, check_cap, direct ? NULL : errorf, opt);
 
-    return false;
+    if(owned)
+      ast_free_unattached(sub_upper);
+  } else if(!direct && (errorf != NULL)) {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: the subtype has no constraint",
+      ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
   }
-
-  // When super is sub's type parameter or bounds it, the direct comparison
-  // holds the rule that failed, so report it. The upper bound's error names
-  // the constraint, not the type parameter the code uses.
-  bool direct = (check_cap != CHECK_CAP_IGNORE) &&
-    (ast_id(super) == TK_TYPEPARAMREF) && typeparam_bounded_by(sub, super);
-
-  bool ok = is_x_sub_x(sub_upper, super, check_cap, direct ? NULL : errorf,
-    opt);
-
-  if(owned)
-    ast_free_unattached(sub_upper);
 
   if(!ok && direct && (errorf != NULL))
     is_typeparam_sub_typeparam(sub, super, check_cap, errorf, opt);
