@@ -379,6 +379,8 @@ class \nodoc\ iso _TestBackendAuthSources is UnitTest
 
     AsioBackendAuth(root)
     AsioBackendAuth(net_auth)
+    AsioBackendAuth(TCPAuth(root))
+    AsioBackendAuth(UDPAuth(root))
 
 class \nodoc\ iso _TestPlaceholderAddressReadsAndHardClose is UnitTest
   """

@@ -6,7 +6,7 @@ The types that work on a raw descriptor now need an authority:
 
 - `RuntimeBackend` and any other `TCPBackend` take a `TCPBackendAuth` in their constructor. A `TCPBackendAuth` is made from `AmbientAuth`, `NetAuth` or `TCPAuth`.
 - `UDPRuntimeBackend`, `ConnectedUDPRuntimeBackend` and any other `UDPBackend` or `ConnectedUDPBackend` take a `UDPBackendAuth`. It is made from `AmbientAuth`, `NetAuth` or `UDPAuth`.
-- `RuntimeAsio` and any other `AsioBackend` take an `AsioBackendAuth`. It is made from `AmbientAuth` or `NetAuth`.
+- `RuntimeAsio` and any other `AsioBackend` take an `AsioBackendAuth`. It is made from `AmbientAuth`, `NetAuth`, `TCPAuth` or `UDPAuth`.
 - `PonyAsio` is no longer public. Use a `RuntimeAsio`. It has the same functions, but `create_event` and `create_timer_event` no longer take the actor.
 
 A program that uses `TCPListener`, `TCPConnection`, `UDPSocket` and `ConnectedUDPSocket` with their default backends doesn't change. Each of them makes its backend from the authority it already takes.

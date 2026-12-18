@@ -12,8 +12,8 @@ primitive TCPAuth
   """
   Authority to use TCP. Made from `AmbientAuth` or `NetAuth`.
 
-  The holder can make a `TCPBackendAuth`. It can get an `AsioBackendAuth`
-  through the auths made from it. See those types for what they allow.
+  The holder can make a `TCPBackendAuth` and an `AsioBackendAuth`. See those
+  types for what they allow.
   """
   new create(from: (AmbientAuth | NetAuth)) =>
     None
@@ -70,7 +70,8 @@ primitive UDPAuth
   Authority to use UDP. Made from `AmbientAuth` or `NetAuth`. Passed to
   `UDPSocket`.
 
-  The holder can make a `UDPBackendAuth`. See that type for what it allows.
+  The holder can make a `UDPBackendAuth` and an `AsioBackendAuth`. See those
+  types for what they allow.
   """
   new create(from: (AmbientAuth | NetAuth)) =>
     None
@@ -124,8 +125,8 @@ primitive AsioBackendAuth
   it is given, and to timers. The descriptor can be one that another actor's
   socket uses. The holder can then stop that socket from getting its events.
 
-  Made from `AmbientAuth` or `NetAuth`. Passed to the constructor of an
-  `AsioBackend`.
+  Made from `AmbientAuth`, `NetAuth`, `TCPAuth` or `UDPAuth`. Passed to the
+  constructor of an `AsioBackend`.
 
   A program that uses `TCPListener` and `TCPConnection` does not make one. The
   listener or connection makes its backend from the authority it is given. A
@@ -134,7 +135,7 @@ primitive AsioBackendAuth
   `TCPConnectAuth` or `TCPServerAuth` can get one: it passes its own class as
   the type argument.
   """
-  new create(from: (AmbientAuth | NetAuth)) =>
+  new create(from: (AmbientAuth | NetAuth | TCPAuth | UDPAuth)) =>
     None
 
   new _derive(from: (TCPListenAuth | TCPConnectAuth | TCPServerAuth)) =>

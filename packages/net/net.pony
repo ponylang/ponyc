@@ -754,8 +754,9 @@ token can create a less powerful one:
 - [`UDPBackendAuth`](/net/net-UDPBackendAuth/) (from `AmbientAuth`, `NetAuth`,
   or `UDPAuth`) — make a `UDPBackend` or a `ConnectedUDPBackend`, such as
   `UDPRuntimeBackend`
-- [`AsioBackendAuth`](/net/net-AsioBackendAuth/) (from `AmbientAuth` or
-  `NetAuth`) — make an `AsioBackend`, such as `RuntimeAsio`
+- [`AsioBackendAuth`](/net/net-AsioBackendAuth/) (from `AmbientAuth`,
+  `NetAuth`, `TCPAuth` or `UDPAuth`) — make an `AsioBackend`, such as
+  `RuntimeAsio`
 
 A backend is the object a listener, connection or socket uses to call the
 runtime. Most programs never make one: `TCPListener`, `TCPConnection`,
