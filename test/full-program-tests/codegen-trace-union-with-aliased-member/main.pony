@@ -2,11 +2,13 @@ use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 use @pony_exitcode[None](code: I32)
 
-// The garbage collector traces the U val in a (T iso! | U val), because a
-// match can extract it. A match can't extract it from a (T tag | U val), so
-// the collector doesn't trace it there. The two need separate trace functions.
-// The program uses the second type first and last in `create`, so that the
-// order in which the compiler reaches the types makes no difference.
+// The garbage collector traces a B held as the U val in a (T iso! | U val),
+// because a match can extract a U val there. The program also uses a
+// (T tag | U val), first and last in `create`, so that the order in which the
+// compiler reaches the two types makes no difference to which trace function
+// each type gets. TODO(#7968): hold a class that provides both T and U. Once
+// #7968 is fixed, the two union types trace such a class differently, and the
+// test fails if they share one trace function.
 
 trait T
   fun t(): U8

@@ -6496,3 +6496,210 @@ TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
   ASSERT_NE(nested_dispatch, nullptr);
   EXPECT_TRUE(traces_unknown(nested_dispatch, PONY_TRACE_IMMUTABLE));
 }
+
+// In a (T tag | U val), B is a U and not a T, so a match can take a B val out,
+// and the trace function traces a B as immutable. C is both a T and a U, so a
+// match can't take a C val out, and the trace function traces a C as opaque.
+// The same holds for iso, with B traced as mutable. Three classes provide W
+// and not T (B1, B2, B3), and one provides both (C1), so the trace functions
+// of HoldManyVal and HoldManyIso trace B1, B2 and B3 in the switch's default,
+// and C1 and the primitive P get cases of their own. In a (T val | U iso) held
+// by HoldIsoBesideVal, a match can take B out as iso and C only as val, so B
+// is traced as mutable and C as immutable. In a (U val | None) held by
+// HoldPlain, nothing a match can take out needs a stronger trace than U val
+// gets, and in a (T tag | X val) held by HoldOnlyC, the only X is C2, a class
+// that also provides T, so neither trace function has a switch.
+TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "trait W\n"
+    "  fun w(): U8 => 0\n"
+    "trait X\n"
+    "  fun x(): U8 => 0\n"
+    "class C2 is (T & X)\n"
+    "trait U4\n"
+    "  fun u4(): U8 => 0\n"
+    "trait Z\n"
+    "  fun z(): U8 => 0\n"
+    "class B4 is U4\n"
+    "class C4 is (T & U4)\n"
+    "class D4 is (U4 & Z)\n"
+    "class HoldThree\n"
+    "  var x: (T tag | U4 iso | Z val)\n"
+    "  new create(x': (T tag | U4 iso | Z val)) => x = consume x'\n"
+    "class B is U\n"
+    "class C is (T & U)\n"
+    "class B1 is W\n"
+    "class B2 is W\n"
+    "class B3 is W\n"
+    "class C1 is (T & W)\n"
+    "primitive P is W\n"
+    "class HoldVal\n"
+    "  var x: (T tag | U val)\n"
+    "  new create(x': (T tag | U val)) => x = x'\n"
+    "class HoldIso\n"
+    "  var x: (T tag | U iso)\n"
+    "  new create(x': (T tag | U iso)) => x = consume x'\n"
+    "class HoldManyVal\n"
+    "  var x: (T tag | W val)\n"
+    "  new create(x': (T tag | W val)) => x = x'\n"
+    "class HoldManyIso\n"
+    "  var x: (T tag | W iso)\n"
+    "  new create(x': (T tag | W iso)) => x = consume x'\n"
+    "class HoldIsoBesideVal\n"
+    "  var x: (T val | U iso)\n"
+    "  new create(x': (T val | U iso)) => x = consume x'\n"
+    "class HoldOnlyC\n"
+    "  var x: (T tag | X val)\n"
+    "  new create(x': (T tag | X val)) => x = x'\n"
+    "class HoldPlain\n"
+    "  var x: (U val | None)\n"
+    "  new create(x': (U val | None)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldVal(recover val B end); HoldVal(recover val C end)\n"
+    "    HoldIso(recover iso B end); HoldIso(recover iso C end)\n"
+    "    HoldManyVal(recover val B1 end); HoldManyVal(recover val B2 end)\n"
+    "    HoldManyVal(recover val B3 end); HoldManyVal(recover val C1 end)\n"
+    "    HoldManyVal(P)\n"
+    "    HoldManyIso(recover iso B1 end); HoldManyIso(recover iso B2 end)\n"
+    "    HoldManyIso(recover iso B3 end); HoldManyIso(recover iso C1 end)\n"
+    "    HoldPlain(recover val B end)\n"
+    "    HoldIsoBesideVal(recover iso B end)\n"
+    "    HoldIsoBesideVal(recover iso C end)\n"
+    "    HoldOnlyC(recover val C2 end)\n"
+    "    HoldThree(recover iso B4 end); HoldThree(recover iso C4 end)\n"
+    "    HoldThree(recover iso D4 end)";
+
+  TEST_COMPILE(src);
+
+  auto id = [&](const char* name) -> uint64_t
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    EXPECT_NE(t, nullptr) << name;
+    return (t == nullptr) ? UINT64_MAX : t->type_id;
+  };
+
+  auto* module = llvm::unwrap(compile->module);
+
+  // The modes of the pony_traceunknown calls in a block.
+  auto block_modes = [](llvm::BasicBlock* bb)
+  {
+    std::vector<uint64_t> modes;
+
+    for(auto& inst : *bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+        (call->getCalledFunction()->getName() != "pony_traceunknown"))
+        continue;
+
+      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(2));
+      if(mode != nullptr)
+        modes.push_back(mode->getZExtValue());
+    }
+
+    return modes;
+  };
+
+  // The block that the switch on the run-time type id sends a type id to.
+  auto target = [](llvm::SwitchInst* sw, uint64_t id)
+  {
+    for(auto& entry : sw->cases())
+    {
+      if(entry.getCaseValue()->getZExtValue() == id)
+        return entry.getCaseSuccessor();
+    }
+
+    return sw->getDefaultDest();
+  };
+
+  // The switch on the run-time type id in a function, if it has one.
+  auto find_switch = [](llvm::Function* fn) -> llvm::SwitchInst*
+  {
+    llvm::SwitchInst* sw = nullptr;
+
+    for(auto& bb : *fn)
+    {
+      auto* found = llvm::dyn_cast<llvm::SwitchInst>(bb.getTerminator());
+
+      if(found != nullptr)
+      {
+        EXPECT_EQ(sw, nullptr);
+        sw = found;
+      }
+    }
+
+    return sw;
+  };
+
+  auto check = [&](const char* name, std::vector<const char*> stronger,
+    uint64_t stronger_mode, std::vector<const char*> base, uint64_t base_mode,
+    bool stronger_is_default)
+  {
+    auto* fn = find_defined_function_with_prefix(*module, name);
+    ASSERT_NE(fn, nullptr) << name;
+
+    llvm::SwitchInst* sw = find_switch(fn);
+    ASSERT_NE(sw, nullptr) << name;
+
+    for(const char* type : stronger)
+    {
+      EXPECT_EQ(block_modes(target(sw, id(type))),
+        std::vector<uint64_t>{stronger_mode}) << name << " " << type;
+      EXPECT_EQ(target(sw, id(type)) == sw->getDefaultDest(),
+        stronger_is_default) << name << " " << type;
+    }
+
+    for(const char* type : base)
+    {
+      EXPECT_EQ(block_modes(target(sw, id(type))),
+        std::vector<uint64_t>{base_mode}) << name << " " << type;
+    }
+  };
+
+  check("HoldVal_Trace", {"B"}, PONY_TRACE_IMMUTABLE, {"C"},
+    PONY_TRACE_OPAQUE, false);
+  check("HoldIso_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"}, PONY_TRACE_OPAQUE,
+    false);
+  check("HoldManyVal_Trace", {"B1", "B2", "B3"}, PONY_TRACE_IMMUTABLE,
+    {"C1", "P"}, PONY_TRACE_OPAQUE, true);
+  check("HoldManyIso_Trace", {"B1", "B2", "B3"}, PONY_TRACE_MUTABLE,
+    {"C1", "P"}, PONY_TRACE_OPAQUE, true);
+  check("HoldIsoBesideVal_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"},
+    PONY_TRACE_IMMUTABLE, false);
+
+  // In a (T tag | U4 iso | Z val), the U4 iso member's switch sends B4 (a U4
+  // and nothing else) to a mutable trace, D4 (a U4 and a Z) to an immutable
+  // trace, and C4 (a U4 and a T) to an opaque trace.
+  auto* three = find_defined_function_with_prefix(*module, "HoldThree_Trace");
+  ASSERT_NE(three, nullptr);
+  llvm::SwitchInst* first = nullptr;
+
+  for(auto& bb : *three)
+  {
+    auto* found = llvm::dyn_cast<llvm::SwitchInst>(bb.getTerminator());
+
+    if((found != nullptr) && (first == nullptr))
+      first = found;
+  }
+
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(block_modes(target(first, id("B4"))),
+    std::vector<uint64_t>{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(block_modes(target(first, id("D4"))),
+    std::vector<uint64_t>{PONY_TRACE_IMMUTABLE});
+  EXPECT_EQ(block_modes(target(first, id("C4"))),
+    std::vector<uint64_t>{PONY_TRACE_OPAQUE});
+
+  for(const char* name : {"HoldPlain_Trace", "HoldOnlyC_Trace"})
+  {
+    auto* fn = find_defined_function_with_prefix(*module, name);
+    ASSERT_NE(fn, nullptr) << name;
+    EXPECT_EQ(find_switch(fn), nullptr) << name;
+  }
+}
