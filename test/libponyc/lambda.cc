@@ -5499,7 +5499,6 @@ TEST_F(LambdaTest, SingleBranchIfThisFieldAssignInLiteralInitRejected)
 
   const char* errs[] = {
     "field left undefined in constructor",
-    "constructor with undefined fields is here",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
@@ -5967,7 +5966,6 @@ TEST_F(LambdaTest, NestedObjectLiteralIfSingleBranchThisFieldAssignRejected)
 
   const char* errs[] = {
     "field left undefined in constructor",
-    "constructor with undefined fields is here",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
@@ -6503,6 +6501,7 @@ TEST_F(LambdaTest, EarlierObjectFieldConsumedInTryBeforeErrorRejected)
     "    end";
 
   const char* errs[] = {
+    "can't use a consumed local or field in an expression",
     "can't reassign to a consumed field in an expression if there is a partial"
     " call involved",
     NULL};
@@ -6527,6 +6526,7 @@ TEST_F(LambdaTest, EarlierLambdaCaptureConsumedInTryBeforeErrorRejected)
     "      end) => None}";
 
   const char* errs[] = {
+    "can't use a consumed local or field in an expression",
     "can't reassign to a consumed field in an expression if there is a partial"
     " call involved",
     NULL};
@@ -10135,6 +10135,7 @@ TEST_F(LambdaTest,
     "    fn()";
 
   const char* errs[] = {
+    "can't use a consumed local or field in an expression",
     "can't reassign to a consumed field in an expression if there is a "
       "partial call involved",
     NULL};

@@ -105,7 +105,9 @@ primitive PassExpr
 
 primitive PassCompleteness
   """
-  Post-expression AST fixup before verification.
+  Checks definite assignment, consumes and constructor field completeness in
+  method bodies and default arguments. Runs after provided method bodies are
+  attached and before verification.
   """
   fun apply(): I32 => 11
 

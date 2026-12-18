@@ -2192,6 +2192,9 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // subtree survives and shields it from expr_object's ast_resetpass +
       // expr re-walk -- which would otherwise corrupt an already-typed
       // literal-operator default (e.g. `USize = -1` -> `(1).neg()`).
+      // is_partial_application_default also relies on this mark. Without it,
+      // the completeness pass checks the copy again and repeats the default
+      // argument's errors.
       ast_t* lambda_default = ast_childidx(lambda_param, 2);
       if(ast_id(lambda_default) != TK_NONE)
         ast_setflag(lambda_default, AST_FLAG_PRESERVE);
@@ -2830,4 +2833,10 @@ bool expr_call(pass_opt_t* opt, ast_t** astp)
   }
 
   return insert_apply(opt, astp);
+}
+
+bool is_partial_application_default(ast_t* def_arg)
+{
+  // partial_application marks its copy of a default argument PRESERVE.
+  return ast_checkflag(def_arg, AST_FLAG_PRESERVE) != 0;
 }

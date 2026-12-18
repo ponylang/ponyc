@@ -9004,7 +9004,7 @@ TEST_F(ReferTest, UninitVarSameExprPartialConsumeErrorPathReassignRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(ReferTest, SubExprExhaustiveMatchPreservesLaterUndefinedConsumeOnField)
+TEST_F(ReferTest, SubExprExhaustiveMatchThenConsumeOnErrorPathLeavesFieldUndefined)
 {
   const char* src =
     "primitive P1\n"
@@ -9028,23 +9028,15 @@ TEST_F(ReferTest, SubExprExhaustiveMatchPreservesLaterUndefinedConsumeOnField)
     "      None\n"
     "    end";
 
-  DO(test_compile(src, "completeness"));
-  ast_t* method = lookup_member("C", "create");
-  ASSERT_NE((ast_t*)NULL, method);
-  sym_status_t status = SYM_NONE;
-  ast_get(ast_childidx(method, 6), stringtab(opt.strtab, "f"), &status);
-  ASSERT_EQ(SYM_CONSUMED, status);
-
   const char* errs[] = {
-    "can't reassign to a consumed field in an expression if there is a partial call involved",
     "field left undefined in constructor",
-    "constructor with undefined fields is here",
+    "can't reassign to a consumed field in an expression if there is a partial call involved",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(ReferTest, ObjectFieldInitExhaustiveMatchPreservesLaterUndefinedConsumeOnField)
+TEST_F(ReferTest, ObjectFieldInitExhaustiveMatchThenConsumeOnErrorPathLeavesFieldUndefined)
 {
   const char* src =
     "primitive P1\n"
@@ -9070,17 +9062,9 @@ TEST_F(ReferTest, ObjectFieldInitExhaustiveMatchPreservesLaterUndefinedConsumeOn
     "      None\n"
     "    end";
 
-  DO(test_compile(src, "completeness"));
-  ast_t* method = lookup_member("C", "create");
-  ASSERT_NE((ast_t*)NULL, method);
-  sym_status_t status = SYM_NONE;
-  ast_get(ast_childidx(method, 6), stringtab(opt.strtab, "f"), &status);
-  ASSERT_EQ(SYM_CONSUMED, status);
-
   const char* errs[] = {
-    "can't reassign to a consumed field in an expression if there is a partial call involved",
     "field left undefined in constructor",
-    "constructor with undefined fields is here",
+    "can't reassign to a consumed field in an expression if there is a partial call involved",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));

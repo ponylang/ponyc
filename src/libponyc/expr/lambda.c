@@ -3145,9 +3145,6 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
         ast_take(init);
 
-        // Drop an empty FIELD_INIT_ANNOTATION wrapper after refer has run;
-        // non-empty wrappers remain for completeness_ended_scope and error
-        // info.
         if(ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab) &&
           (symtab_size(ast_get_symtab(init)) == 0))
         {

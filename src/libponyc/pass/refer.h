@@ -20,14 +20,6 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp);
 bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);
 
-/** Mark outer names (including enclosing `this.<field>` entries) that are
- * `SYM_DEFINED` in `ast` as assigned in its parent scope when the parent holds
- * an undefined status for them, preserving any consume level on the parent.
- * `ast` is the scope of a field initialiser, a capture value or a
- * sub-expression, or the scope around a lowered literal's initialisers.
- */
-void refer_propagate_defined_from_scope(pass_opt_t* opt, ast_t* ast);
-
 /** Give dst a scope that holds the statuses recorded on src. dst must not
  * have a scope yet. The scope only records statuses: a lookup from inside dst
  * finds the status there and the definition in an enclosing scope.

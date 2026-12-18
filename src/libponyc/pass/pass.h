@@ -165,10 +165,12 @@ interface also gets the checked signature of each abstract method it inherits.
 
 * Completeness pass (AST)
 
-Does fixup of the AST that needs to be done after the expression pass and before
-verification.
+Checks definite assignment, consumes and constructor field completeness on
+every method body and default argument, using the types the expression pass
+gave them. It runs after provided method bodies are attached, and checks each
+body and default argument once, where it is written.
 
-Mutates the AST.
+Does not mutate the AST.
 
 
 * Verify pass (AST)

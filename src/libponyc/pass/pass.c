@@ -414,20 +414,36 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
       return false;
   }
 
-  if(!visit_pass(astp, options, last, &r, PASS_COMPLETENESS, NULL,
-    pass_completeness))
+  size_t errors_before_completeness = errors_get_count(options->check.errors);
+
+  if(!visit_pass(astp, options, last, &r, PASS_COMPLETENESS,
+    pass_pre_completeness, pass_completeness))
     return r;
 
+  // An error that completeness records doesn't fail its visit
+  // (pass_completeness), so verify still runs on the same code. Record the
+  // failure on the program: a later run skips the nodes this run visited.
+  bool completeness_failed = false;
+
   if(is_program)
+  {
+    if(errors_get_count(options->check.errors) > errors_before_completeness)
+      program_set_completeness_failed(*astp);
+
+    completeness_failed = program_completeness_failed(*astp);
     plugin_visit_ast(*astp, options, PASS_COMPLETENESS);
+  }
 
   if(!visit_pass(astp, options, last, &r, PASS_VERIFY, pass_pre_verify,
     pass_verify))
-    return r;
+    return r && !completeness_failed &&
+      (errors_get_count(options->check.errors) == errors_before);
 
-  // An error verify reports in a provided method doesn't fail the visit
-  // (pass_pre_verify), so check the error count instead.
-  if(errors_get_count(options->check.errors) > errors_before)
+  // An error that verify reports in a provided method doesn't fail the visit
+  // (pass_pre_verify), so check the error count, or the completeness failure
+  // recorded above, instead.
+  if(completeness_failed ||
+    (errors_get_count(options->check.errors) > errors_before))
     return false;
 
   if(is_program)

@@ -340,51 +340,6 @@ static sym_status_t outer_this_field_status(pass_opt_t* opt, ast_t* ast,
   return status;
 }
 
-void refer_propagate_defined_from_scope(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_has_scope(ast));
-  ast_t* parent = ast_parent(ast);
-  symtab_t* symtab = ast_get_symtab(ast);
-  bool parent_in_init = in_field_init(opt, parent);
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(symtab, &i)) != NULL)
-  {
-    if((sym->def != NULL) || (sym->status != SYM_DEFINED))
-      continue;
-
-    if(is_this_field_key(sym->name))
-    {
-      sym_status_t outer = outer_this_field_status(opt, parent, sym->name);
-
-      if(sym_status_is_undefined(outer))
-      {
-        sym_status_t target_outer = outer;
-
-        if(parent_in_init)
-        {
-          target_outer = SYM_NONE;
-          ast_get(parent, sym->name, &target_outer);
-        }
-
-        const char* dst_name = parent_in_init ?
-          sym->name : this_field_name(opt->strtab, sym->name);
-        ast_setstatus(parent, dst_name,
-          sym_status_make(false, sym_status_consume_level(target_outer)));
-      }
-      continue;
-    }
-
-    sym_status_t outer;
-    ast_get(parent, sym->name, &outer);
-
-    if(sym_status_is_undefined(outer))
-      ast_setstatus(parent, sym->name,
-        sym_status_make(false, sym_status_consume_level(outer)));
-  }
-}
-
 static sym_status_t get_this_field_status(pass_opt_t* opt, ast_t* ast,
   const char* name)
 {

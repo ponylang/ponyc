@@ -1452,11 +1452,10 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionPartial)
 
   // The error path leaves the else clause with c consumed, so the constructor
   // can end with c undefined.
-  TEST_ERRORS_3(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved",
+  TEST_ERRORS_2(src,
     "field left undefined in constructor",
-    "constructor with undefined fields is here");
+    "can't reassign to a consumed field in an expression if there is a partial"
+    " call involved");
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpression)
@@ -7126,9 +7125,8 @@ TEST_F(VerifyTest, WhileElseNoFieldInitializationInBody)
     "    _s = None\n"
     "  end";
 
-    TEST_ERRORS_2(src,
-      "field left undefined in constructor",
-      "constructor with undefined fields is here");
+    TEST_ERRORS_1(src,
+      "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, WhileElseNoFieldInitializationInElse)
@@ -7144,9 +7142,8 @@ TEST_F(VerifyTest, WhileElseNoFieldInitializationInElse)
     "    None\n"
     "  end";
 
-    TEST_ERRORS_2(src,
-      "field left undefined in constructor",
-      "constructor with undefined fields is here");
+    TEST_ERRORS_1(src,
+      "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, WhileElseNoFieldInitialization)
@@ -7162,9 +7159,8 @@ TEST_F(VerifyTest, WhileElseNoFieldInitialization)
     "    None\n"
     "  end";
 
-    TEST_ERRORS_2(src,
-      "field left undefined in constructor",
-      "constructor with undefined fields is here");
+    TEST_ERRORS_1(src,
+      "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, TryElseNoFieldInitializationInBody)
@@ -7183,9 +7179,8 @@ TEST_F(VerifyTest, TryElseNoFieldInitializationInBody)
     "      \"\"\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, TryElseNoFieldInitializationInElse)
@@ -7206,9 +7201,8 @@ TEST_F(VerifyTest, TryElseNoFieldInitializationInElse)
     "      \"\"\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, RepeatFieldInitInBody)
@@ -7281,9 +7275,8 @@ TEST_F(VerifyTest, RepeatNoFieldInitialization)
     "      None\n"
     "    until true end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, RepeatNoFieldInitializationWithElse)
@@ -7298,9 +7291,8 @@ TEST_F(VerifyTest, RepeatNoFieldInitializationWithElse)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, RepeatFieldInitOnlyInElse)
@@ -7315,9 +7307,8 @@ TEST_F(VerifyTest, RepeatFieldInitOnlyInElse)
     "      _s = None\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, RepeatFieldInitInBodyNotElseWithBreak)
@@ -7354,9 +7345,8 @@ TEST_F(VerifyTest, RepeatFieldInitAfterBreak)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, RepeatFieldInitInConditionalWithBreak)
@@ -7377,15 +7367,14 @@ TEST_F(VerifyTest, RepeatFieldInitInConditionalWithBreak)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, RepeatFieldInitInBodyWithBreakAndContinue)
 {
-  // Both break and continue paths exist. Both route through else
-  // (valueless break and continue), so body and else must both init.
+  // Both break and continue paths exist. The body assigns the field before
+  // either jump.
   const char* src =
     "actor Main\n"
     "  var _s: (String | None)\n"
@@ -7406,7 +7395,8 @@ TEST_F(VerifyTest, RepeatFieldInitInBodyWithBreakAndContinue)
 
 TEST_F(VerifyTest, RepeatFieldInitInBodyNotElseWithBreakAndContinue)
 {
-  // Both break and continue paths exist but else does not init the field.
+  // The body assigns the field before either jump, so every path that leaves
+  // the loop has assigned it.
   const char* src =
     "actor Main\n"
     "  var _s: (String | None)\n"
@@ -7422,9 +7412,7 @@ TEST_F(VerifyTest, RepeatFieldInitInBodyNotElseWithBreakAndContinue)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, RepeatFieldInitInBodyNotElseWithBreakCodeAfterLoop)
@@ -7463,9 +7451,8 @@ TEST_F(VerifyTest, RepeatFieldInitConditionalBreakBeforeInit)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, RepeatFieldInitInBodyWithBreakValue)
@@ -12744,8 +12731,7 @@ TEST_F(VerifyTest, BreakInWhileConditionLeavesFieldUndefined)
     "  new create(c: Bool) =>\n"
     "    while (if c then break end; s = \"\"; false) do None end";
 
-  TEST_ERRORS_2(src, "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src, "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInTopLevelRepeatCondition)
@@ -12756,11 +12742,9 @@ TEST_F(VerifyTest, LetFieldAssignedInTopLevelRepeatCondition)
     "  new create(b: Bool) =>\n"
     "    repeat None until (f = 0; b) end";
 
-  // A repeat's condition doesn't define a field for the code after the loop,
-  // so the field is also left undefined.
-  TEST_ERRORS_3(src, "can't assign to a let field in a loop",
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  // Every path out of this loop runs the condition, so the field is defined
+  // after the loop.
+  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
 }
 
 TEST_F(VerifyTest, LoneSpecializationWithoutDefault)
@@ -12849,9 +12833,8 @@ TEST_F(VerifyTest, BreakWithValueInConstructorLoopSkipsFieldAssignment)
     "      USize(0)\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "constructor with undefined fields is here");
+  TEST_ERRORS_1(src,
+    "field left undefined in constructor");
 }
 
 TEST_F(VerifyTest, BreakWithValueInConstructorLoopAfterFieldAssignment)
@@ -13990,9 +13973,9 @@ TEST_F(VerifyTest, ShortCircuitConsumeThisFieldNamesFieldAtLoopExit)
     "    end";
 
   TEST_ERRORS_2(src,
+    "identifier 'c' is consumed when the loop exits",
     "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.",
-    "identifier 'c' is consumed when the loop exits");
+    " consume or in any function called.");
 }
 
 TEST_F(VerifyTest, ShortCircuitRestoreInRhsBeforeReturnRejected)
@@ -14071,8 +14054,8 @@ TEST_F(VerifyTest, ShortCircuitReexecutedLoopCondDeclReadsNewField)
     "Cannot reference consumed field or a field of the same type after"
     " consume or in any function called.";
   const char* loop_exit = "identifier 'o.f' is consumed when the loop exits";
-  const char* errs[] = {consumed_ref, loop_exit, consumed_ref, loop_exit,
-    consumed_ref, loop_exit, NULL};
+  const char* errs[] = {loop_exit, loop_exit, loop_exit, consumed_ref,
+    consumed_ref, consumed_ref, NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -14091,9 +14074,9 @@ TEST_F(VerifyTest, ShortCircuitConsumeLoopLocalFieldNamesPathAtLoopExit)
     "    end";
 
   TEST_ERRORS_2(src,
+    "identifier 'x.c' is consumed when the loop exits",
     "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.",
-    "identifier 'x.c' is consumed when the loop exits");
+    " consume or in any function called.");
 }
 
 TEST_F(VerifyTest, ShortCircuitTryElseSeesUnrestoredConsume)
@@ -14915,7 +14898,6 @@ TEST_F(VerifyTest, ShortCircuitWhileCondInitBreakLeavesVarUndefinedInElse)
     "      x\n"
     "    end";
 
-  DO(test_compile(src, "completeness"));
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
@@ -21345,3 +21327,537 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserOfFieldInitialiserReassigned)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, LoopConsumeReassignedOnSomePathsRejected)
+{
+  // From issue #7261
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, LoopConsumeReassignedOnAllPathsAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end else y = recover Box end end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, GuardConsumeSeenByElseRejected)
+{
+  // From issue #7030
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun h(x: Box iso): Box iso^ =>\n"
+    "    match U8(1)\n"
+    "    | let q: U8 if (Sink.take(consume x); false) => recover Box end\n"
+    "    else\n"
+    "      consume x\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, GuardWithoutConsumeElseConsumesAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive P\n"
+    "  fun h(x: Box iso): Box iso^ =>\n"
+    "    match U8(1)\n"
+    "    | let q: U8 if false => recover Box end\n"
+    "    else\n"
+    "      consume x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ValuePatternConsumeSeenByLaterCaseRejected)
+{
+  // From issue #7082
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso): U64 => 2\n"
+    "primitive P\n"
+    "  fun h(a: Box iso): Box iso^ =>\n"
+    "    match U64(1)\n"
+    "    | Sink.take(consume a) => recover Box end\n"
+    "    | U64(1) => consume a\n"
+    "    else\n"
+    "      recover Box end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ValuePatternWithoutConsumeLaterCaseConsumesAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive P\n"
+    "  fun h(a: Box iso): Box iso^ =>\n"
+    "    match U64(1)\n"
+    "    | U64(2) => recover Box end\n"
+    "    | U64(1) => consume a\n"
+    "    else\n"
+    "      recover Box end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ContinueOutOfConsumingAssignmentInLoopRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      x = (Sink.take(consume x)\n"
+    "        if d then x = recover Box end end\n"
+    "        if true then continue end\n"
+    "        recover Box end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ConsumingAssignmentInLoopWithoutContinueAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      x = (Sink.take(consume x)\n"
+    "        if d then x = recover Box end end\n"
+    "        recover Box end)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldAssignedInRepeatConditionDefinesIt)
+{
+  // Every path out of this loop runs the condition.
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    repeat None until (f = 0; b) end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldAssignedInRepeatConditionWithContinueDefinesIt)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    repeat\n"
+    "      if b then continue end\n"
+    "    until (f = 0; b) end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ProvidedMethodBodyCheckedOnce)
+{
+  // The trait's body is checked where it is written, not again in each type
+  // that takes it.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "trait T\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end end\n"
+    "    end\n"
+    "class C1 is T\n"
+    "class C2 is T";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ProvidedDefaultArgumentCheckedOnce)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive B\n"
+    "  fun c(): Bool => true\n"
+    "trait T\n"
+    "  fun f(c: Bool, d: Bool, n: U8 = (\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while B.c() do\n"
+    "      Sink.take(consume y)\n"
+    "      if B.c() then y = recover Box end end\n"
+    "    end\n"
+    "    0)) => None\n"
+    "class C1 is T\n"
+    "class C2 is T";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, PartialApplicationDefaultArgumentCheckedOnce)
+{
+  // A partial application copies the default argument into its lambda.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive B\n"
+    "  fun c(): Bool => true\n"
+    "class C\n"
+    "  fun f(c: Bool, d: Bool, n: U8 = (\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while B.c() do\n"
+    "      Sink.take(consume y)\n"
+    "      if B.c() then y = recover Box end end\n"
+    "    end\n"
+    "    0)) => None\n"
+    "primitive P\n"
+    "  fun g(c: C) =>\n"
+    "    let a = c~f(true, true)\n"
+    "    let b = c~f(false, false)";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, VariableStateErrorFailsAtCompleteness)
+{
+  // A run that stops after the completeness pass fails when the pass reports
+  // an error.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end end\n"
+    "    end";
+
+  const char* errs[] = {"identifier 'y' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "completeness", errs));
+}
+
+TEST_F(VerifyTest, ConsumeReassignedOnSomePathsInBranchRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    if a then\n"
+    "      if a then Sink.take(consume x) end\n"
+    "      if b then x = recover Box end end\n"
+    "    end\n"
+    "    Sink.take(consume x)";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeReassignedOnAllPathsInBranchAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(a: Bool, b: Bool) =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    if a then\n"
+    "      if a then Sink.take(consume x) end\n"
+    "      x = recover Box end\n"
+    "    end\n"
+    "    Sink.take(consume x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TryInLoopReassignOnSomePathsThenContinueRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun g(b: Bool) ? => if b then error end\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      x = (Sink.take(consume x)\n"
+    "        try\n"
+    "          if d then x = recover Box end end\n"
+    "          P.g(false)?\n"
+    "        end\n"
+    "        if true then continue end\n"
+    "        recover Box end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, TryInLoopReassignOnAllPathsThenContinueAllowed)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun g(b: Bool) ? => if b then error end\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var x: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      x = (Sink.take(consume x)\n"
+    "        try\n"
+    "          x = recover Box end\n"
+    "          P.g(false)?\n"
+    "        end\n"
+    "        if true then continue end\n"
+    "        recover Box end)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LoopConsumeInBehaviourRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "actor A\n"
+    "  be f(c: Bool, d: Bool) =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ProvidedBehaviourBodyCheckedOnce)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "trait T\n"
+    "  be f(c: Bool, d: Bool) =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end end\n"
+    "    end\n"
+    "actor A1 is T\n"
+    "actor A2 is T";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, FieldAssignedInNestedExhaustiveMatchDefinesIt)
+{
+  const char* src =
+    "class Box\n"
+    "class D\n"
+    "  var f: U8\n"
+    "  new create(a: (U8 | Box), c: Bool) =>\n"
+    "    if c then\n"
+    "      match a\n"
+    "      | let u: U8 => f = u\n"
+    "      | let b: Box => f = 1\n"
+    "      end\n"
+    "    else\n"
+    "      f = 0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldAssignedInRepeatBodyBeforeContinueDefinesIt)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    repeat\n"
+    "      f = 1\n"
+    "      if b then continue end\n"
+    "    until true end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, EachUndefinedFieldGetsOneErrorWithConstructorNote)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  var g: U8\n"
+    "  new create() =>\n"
+    "    None";
+
+  const char* errs[] = {"field left undefined in constructor",
+    "field left undefined in constructor", NULL};
+  const char* frame1[] = {"constructor with undefined fields is here", NULL};
+  const char* frame2[] = {"constructor with undefined fields is here", NULL};
+  const char** frames[] = {frame1, frame2, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+TEST_F(VerifyTest, GuardConsumeSeenByLaterCaseRejected)
+{
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun h(x: Box iso): Box iso^ =>\n"
+    "    match U64(1)\n"
+    "    | let q: U64 if (Sink.take(consume x); false) => recover Box end\n"
+    "    | U64(1) => consume x\n"
+    "    else\n"
+    "      recover Box end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, FieldAssignedInExhaustiveMatchInWhileBodyDefinesIt)
+{
+  const char* src =
+    "class Box\n"
+    "class D\n"
+    "  var f: U8\n"
+    "  new create(a: (U8 | Box), c: Bool) =>\n"
+    "    while c do\n"
+    "      match a\n"
+    "      | let u: U8 => f = u\n"
+    "      | let b: Box => f = 1\n"
+    "      end\n"
+    "    else\n"
+    "      f = 0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldAssignedInExhaustiveMatchInIftypeBranchDefinesIt)
+{
+  const char* src =
+    "class Box\n"
+    "class E[X]\n"
+    "  var f: U8\n"
+    "  new create(a: (U8 | Box)) =>\n"
+    "    iftype X <: U8 then\n"
+    "      match a\n"
+    "      | let u: U8 => f = u\n"
+    "      | let b: Box => f = 1\n"
+    "      end\n"
+    "    else\n"
+    "      f = 0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, VariableStateErrorThenVerifyStillChecksPartialSignature)
+{
+  // Verify still runs on a body the completeness pass rejected.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool) ? =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "identifier 'y' is consumed when the loop exits",
+    "function signature is marked as partial but the function body cannot"
+    " raise an error");
+}
+
+TEST_F(VerifyTest, VariableStateErrorHidesUndefinedFieldInSameConstructor)
+{
+  // The constructor field check runs only when the rest of the body passed,
+  // so the undefined field f isn't reported until the loop is fixed.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    var y: Box iso = recover Box end\n"
+    "    while c do\n"
+    "      Sink.take(consume y)\n"
+    "      if d then y = recover Box end end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, FieldAssignedInTryWithoutErrorThenDefinesIt)
+{
+  // The try body can't raise an error, so every path runs both the body and
+  // the then clause.
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  var g: U8\n"
+    "  new create() =>\n"
+    "    try f = 1 then g = 2 end";
+
+  TEST_COMPILE(src);
+}
+

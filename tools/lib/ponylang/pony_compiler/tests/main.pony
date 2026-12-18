@@ -27,6 +27,7 @@ actor \nodoc\ Main is TestList
     test(_ASTInheritedKinds)
     test(_CompileSessionAttachesProvidedBodies)
     test(_CompileSessionKeepsAttachFailure)
+    test(_CompileSessionKeepsCompletenessFailure)
     test(_CompileSessionFinalKeepsProgram)
     test(_CompileSessionFinalWithProgram)
     test(_CompileSessionFinalAfterContinue)
