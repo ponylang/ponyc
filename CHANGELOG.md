@@ -363,6 +363,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix missing debug information in Windows programs ([PR #7897](https://github.com/ponylang/ponyc/pull/7897))
 - Fix type parameters constrained by `X!` being usable as `X` ([PR #7961](https://github.com/ponylang/ponyc/pull/7961))
 - Reject generic local and field types that can be `iso^` or `trn^` ([PR #7971](https://github.com/ponylang/ponyc/pull/7971))
+- Fix compiler crash on a match with refcap viewpoints in type arguments ([PR #7967](https://github.com/ponylang/ponyc/pull/7967))
 
 ### Added
 
