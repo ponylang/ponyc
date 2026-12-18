@@ -367,6 +367,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix the garbage collector freeing the fields of objects held as a trait or interface in a union ([PR #7975](https://github.com/ponylang/ponyc/pull/7975))
 - Fix a compile error when a program declares `pony_asio_event_setnsec` correctly ([PR #7979](https://github.com/ponylang/ponyc/pull/7979))
 - Fix crashes and freed fields with union members that are `box`, `ref`, `trn`, `iso!` or `trn!` ([PR #7995](https://github.com/ponylang/ponyc/pull/7995))
+- Fix accepting type arguments that fit only one capability of a type parameter's capability set ([PR #7982](https://github.com/ponylang/ponyc/pull/7982))
 
 ### Added
 
