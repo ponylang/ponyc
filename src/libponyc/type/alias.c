@@ -761,9 +761,32 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
     allow_ephemeral ? EPH_KEEP : EPH_DENY_UNIQUE, pos, opt);
 }
 
-ast_t* consume_pattern_type(ast_t* type, pass_opt_t* opt)
+ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt)
 {
   return consume_type_rule(type, TK_NONE, EPH_DENY_MAYBE_UNIQUE, NULL, opt);
+}
+
+bool is_binding_type_maybe_unique_only(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* strict = consume_binding_type(type, opt);
+
+  if(strict != NULL)
+  {
+    if(strict != type)
+      ast_free_unattached(strict);
+
+    return false;
+  }
+
+  ast_t* plain = consume_type(type, TK_NONE, false, NULL, opt);
+
+  if(plain == NULL)
+    return false;
+
+  if(plain != type)
+    ast_free_unattached(plain);
+
+  return true;
 }
 
 static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,

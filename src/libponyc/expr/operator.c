@@ -1278,7 +1278,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  ast_t* wl_type = consume_type(fl_type, TK_NONE, false, NULL, opt);
+  ast_t* wl_type = consume_binding_type(fl_type, opt);
 
   // Free the result only when recover_type made a new type.
   ast_t* recovered_left_type = NULL;
@@ -1303,6 +1303,11 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   {
     ast_error_frame(&frame, ast, "Invalid type for field of assignment: %s",
         ast_print_type(fl_type, opt->strtab));
+
+    if(is_binding_type_maybe_unique_only(fl_type, opt))
+      ast_error_frame(&frame, left,
+        "the type, or an element of it, is iso^ or trn^ for some type "
+        "arguments or receiver, and a local or field can't have such a type");
 
     if(ast_checkflag(ast_type(right), AST_FLAG_INCOMPLETE))
       ast_error_frame(&frame, right,
