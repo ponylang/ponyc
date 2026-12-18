@@ -1219,17 +1219,7 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
   }
 
   // Trace while populating the message contents.
-  bool need_trace = false;
-
-  for(size_t i = 0; i < m->param_count; i++)
-  {
-    if(gentrace_needed(c, arg_types[i], m->params[i].ast))
-    {
-      need_trace = true;
-      break;
-    }
-  }
-
+  bool need_trace = gentrace_params_needed(c, m->params, m->param_count);
   LLVMValueRef ctx = codegen_ctx(c);
 
   if(need_trace)
@@ -1245,8 +1235,7 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
 
     for(size_t i = 0; i < m->param_count; i++)
     {
-      gentrace(c, ctx, args[i+1], cast_args[i+1], arg_types[i],
-        m->params[i].ast);
+      gentrace(c, ctx, cast_args[i+1], m->params[i].ast);
     }
 
     gc = gencall_runtime(c, "pony_send_done", &ctx, 1, "");
@@ -1358,6 +1347,17 @@ static bool can_inline_message_send(reach_type_t* t, reach_method_t* m,
     }
 
     if(has_boxed_param_mismatch(m, m_sub))
+      return false;
+
+    // When the actor's behaviour has the same mangled name, the actor's own
+    // dispatch case receives the message and traces it as the actor's
+    // parameter types. The actor can declare wider parameter types, and its
+    // dispatch can then trace an object with another mode, so the send calls
+    // the actor's sender instead. With another mangled name, a forwarding
+    // dispatch case receives the message and traces it as this method's
+    // parameter types.
+    if((m_sub->mangled_name == m->mangled_name) &&
+      !gentrace_params_agree(m, m_sub))
       return false;
   }
 
@@ -1717,7 +1717,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   if(is_message)
   {
     // If we're sending a message, trace and send here instead of calling the
-    // sender to trace the most specific types possible.
+    // sender. The trace uses the parameter types, as the receiver's does.
     codegen_debugloc(c, ast);
     gen_send_message(c, m, args, positional);
     codegen_debugloc(c, NULL);

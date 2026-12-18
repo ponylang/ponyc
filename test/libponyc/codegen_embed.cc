@@ -6,6 +6,8 @@
 #include <reach/reach.h>
 #include "../../src/libponyrt/gc/embedflags.h"
 #include "util.h"
+#include "trace_holder_util.h"
+#include <set>
 #include <llvm-c/Core.h>
 #include "llvm_config_begin.h"
 #include <llvm/IR/Constants.h>
@@ -21,21 +23,30 @@
 class CodegenEmbedTest : public PassTest
 {
 protected:
-  // Calls to the named function, in functions whose name starts with prefix.
+  // Calls to the named function, in functions whose name starts with prefix
+  // and in the holder trace functions those call, counting each function once.
   // With mutability at 0 or more, only calls whose last argument is that
   // constant.
   size_t calls_to(const char* name, const char* prefix = "",
     int mutability = -1)
   {
     auto module = llvm::unwrap(compile->module);
-    size_t count = 0;
+    std::set<llvm::Function*> functions;
 
     for(auto& function : *module)
     {
       if(!function.getName().starts_with(prefix))
         continue;
 
-      for(auto& block : function)
+      for(auto* f : with_holder_traces(&function))
+        functions.insert(f);
+    }
+
+    size_t count = 0;
+
+    for(auto* function : functions)
+    {
+      for(auto& block : *function)
       {
         for(auto& inst : block)
         {

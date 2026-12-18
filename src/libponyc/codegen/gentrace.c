@@ -12,6 +12,7 @@
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/gc/embedflags.h"
+#include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
@@ -394,93 +395,6 @@ static trace_t trace_type(ast_t* type, compile_t* c)
   return TRACE_DYNAMIC;
 }
 
-static trace_t trace_type_dst_cap(trace_t src_trace, trace_t dst_trace)
-{
-  // A trace method suitable for tracing src with the refcap of dst. A
-  // TRACE_DYNAMIC result means the value is traced as dst.
-  switch(src_trace)
-  {
-    case TRACE_NONE:
-    case TRACE_MACHINE_WORD:
-    case TRACE_NULLABLE_POINTER:
-    case TRACE_PRIMITIVE:
-    case TRACE_DYNAMIC:
-    case TRACE_TAG_KNOWN:
-    case TRACE_TAG_UNKNOWN:
-      return src_trace;
-
-    case TRACE_TUPLE:
-      if(dst_trace == TRACE_TUPLE)
-        return TRACE_TUPLE;
-      return TRACE_DYNAMIC;
-
-    case TRACE_VAL_KNOWN:
-      switch(dst_trace)
-      {
-        case TRACE_DYNAMIC:
-          return TRACE_DYNAMIC;
-
-        case TRACE_TAG_KNOWN:
-        case TRACE_TAG_UNKNOWN:
-          return TRACE_TAG_KNOWN;
-
-        default:
-          return TRACE_VAL_KNOWN;
-      }
-
-    case TRACE_VAL_UNKNOWN:
-      switch(dst_trace)
-      {
-        case TRACE_DYNAMIC:
-          return TRACE_DYNAMIC;
-
-        case TRACE_TAG_UNKNOWN:
-          return TRACE_TAG_UNKNOWN;
-
-        default:
-          return TRACE_VAL_UNKNOWN;
-      }
-
-    case TRACE_MUT_KNOWN:
-      switch(dst_trace)
-      {
-        case TRACE_DYNAMIC:
-          return TRACE_DYNAMIC;
-
-        case TRACE_TAG_KNOWN:
-        case TRACE_TAG_UNKNOWN:
-          return TRACE_TAG_KNOWN;
-
-        case TRACE_VAL_KNOWN:
-        case TRACE_VAL_UNKNOWN:
-          return TRACE_VAL_KNOWN;
-
-        default:
-          return TRACE_MUT_KNOWN;
-      }
-
-    case TRACE_MUT_UNKNOWN:
-      switch(dst_trace)
-      {
-        case TRACE_DYNAMIC:
-          return TRACE_DYNAMIC;
-
-        case TRACE_TAG_UNKNOWN:
-          return TRACE_TAG_UNKNOWN;
-
-        case TRACE_VAL_UNKNOWN:
-          return TRACE_VAL_UNKNOWN;
-
-        default:
-          return TRACE_MUT_UNKNOWN;
-      }
-
-    default:
-      pony_assert(0);
-      return src_trace;
-  }
-}
-
 static void trace_nullable_pointer(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef object, ast_t* type)
 {
@@ -494,7 +408,7 @@ static void trace_nullable_pointer(compile_t* c, LLVMValueRef ctx,
   LLVMBuildCondBr(c->builder, test, is_true, is_false);
 
   LLVMPositionBuilderAtEnd(c->builder, is_false);
-  gentrace(c, ctx, object, object, elem, elem);
+  gentrace(c, ctx, object, elem);
   LLVMBuildBr(c->builder, is_true);
 
   LLVMMoveBasicBlockAfter(is_true, LLVMGetInsertBlock(c->builder));
@@ -770,8 +684,8 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
   token_id orig_cap = cap_single(type);
   type_replace_cap(type, orig_cap);
 
-  // The probe tests the pattern without ephemerality. gentrace makes the
-  // operand consumed, on both the sending and the receiving side.
+  // The probe tests the pattern without ephemerality. The trace probes the
+  // consumed holder type on both the sending and the receiving side.
   type_set_eph(type, TK_NONE);
 
   nominal_probe_t p = {opt, type, orig, match_type};
@@ -1168,41 +1082,18 @@ static bool trace_stronger_subtypes(compile_t* c, LLVMValueRef ctx,
   return base_needed;
 }
 
-static void trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
-  LLVMValueRef dst_value, ast_t* src_type, ast_t* dst_type)
+static void trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* type)
 {
-  int i = 0;
+  pony_assert(ast_id(type) == TK_TUPLETYPE);
+  unsigned i = 0;
 
-  // We're a tuple, determined statically.
-  if(ast_id(dst_type) == TK_TUPLETYPE)
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
   {
-    ast_t* src_child = ast_child(src_type);
-    ast_t* dst_child = ast_child(dst_type);
-    while((src_child != NULL) && (dst_child != NULL))
-    {
-      // Extract each element and trace it.
-      LLVMValueRef elem = LLVMBuildExtractValue(c->builder, dst_value, i, "");
-      gentrace(c, ctx, elem, elem, src_child, dst_child);
-      i++;
-      src_child = ast_sibling(src_child);
-      dst_child = ast_sibling(dst_child);
-    }
-    pony_assert(src_child == NULL && dst_child == NULL);
-  } else {
-    // This is a boxed tuple. Trace the box, then handle the elements.
-    trace_unknown(c, ctx, dst_value, PONY_TRACE_OPAQUE, src_type);
-
-    // Extract the elements from the original unboxed tuple.
-    pony_assert(LLVMGetTypeKind(LLVMTypeOf(src_value)) == LLVMStructTypeKind);
-
-    ast_t* src_child = ast_child(src_type);
-    while(src_child != NULL)
-    {
-      LLVMValueRef elem = LLVMBuildExtractValue(c->builder, src_value, i, "");
-      gentrace(c, ctx, elem, elem, src_child, src_child);
-      i++;
-      src_child = ast_sibling(src_child);
-    }
+    LLVMValueRef elem = LLVMBuildExtractValue(c->builder, value, i, "");
+    gentrace(c, ctx, elem, child);
+    i++;
   }
 }
 
@@ -1966,7 +1857,7 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         LLVMMoveBasicBlockAfter(trace_block, LLVMGetInsertBlock(c->builder));
         LLVMPositionBuilderAtEnd(c->builder, trace_block);
         LLVMValueRef object = gendesc_fieldload(c, ptr, field_info);
-        gentrace(c, ctx, object, object, child, child);
+        gentrace(c, ctx, object, child);
         LLVMBuildBr(c->builder, skip_block);
 
         LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
@@ -2026,6 +1917,12 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
     default: {}
   }
 
+  // The probe never gives a mode stronger than the member's own capability
+  // allows, so tracing as the member with the probe's capability never
+  // strengthens the member's trace.
+  pony_assert((cap_single(type) != TK_TAG) || (dst_cap == TK_TAG));
+  pony_assert((cap_single(type) != TK_VAL) || (dst_cap != TK_ISO));
+
   ast_t* dst_type = ast_dup(type);
   type_replace_cap(dst_type, dst_cap);
   type_set_eph(dst_type, TK_NONE);
@@ -2056,7 +1953,7 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
   if(trace_stronger_subtypes(c, ctx, object, desc, type, orig, tuple,
     mutability, next_block))
   {
-    gentrace(c, ctx, object, object, type, dst_type);
+    gentrace(c, ctx, object, dst_type);
 
     // If we have traced as mut or val, we're done with this element.
     // Otherwise, continue tracing this as if the match had been unsuccessful.
@@ -2134,12 +2031,10 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
         // trace_dynamic_tuple's ast_swap into the enclosing tuple context)
         // always sees a non-NULL parent.
         //
-        // If the alias itself has no parent, the only way to get here is
-        // gentrace's own top-level TRACE_DYNAMIC case below, which always
-        // passes tuple == NULL, so trace_dynamic_tuple's in_tuple branch
-        // never runs and the missing parent does not matter. Every other
-        // caller of trace_dynamic passes an attached type, and the recursive
-        // self-call below preserves that invariant.
+        // A caller passes an alias with no parent only with tuple == NULL,
+        // so trace_dynamic_tuple's in_tuple branch never runs and the
+        // missing parent does not matter. The recursive self-call below
+        // keeps an attached type attached.
         if(ast_parent(type) != NULL)
         {
           ast_swap(type, unfolded);
@@ -2159,15 +2054,6 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   }
 }
 
-typedef struct trace_types_t
-{
-  ast_t* src;
-  ast_t* dst;
-  ast_t* src_unfolded;
-  ast_t* dst_unfolded;
-  trace_t method;
-} trace_types_t;
-
 static ast_t* unfold_alias(ast_t* type, ast_t** unfolded)
 {
   *unfolded = NULL;
@@ -2179,109 +2065,187 @@ static ast_t* unfold_alias(ast_t* type, ast_t** unfolded)
   return (*unfolded != NULL) ? *unfolded : type;
 }
 
-static void trace_types_init(compile_t* c, trace_types_t* t, ast_t* src_type,
-  ast_t* dst_type)
+// A holder type with a top-level alias unfolded, and how to trace a value
+// held through it.
+typedef struct holder_info_t
 {
-  t->src = unfold_alias(src_type, &t->src_unfolded);
-  t->dst = unfold_alias(dst_type, &t->dst_unfolded);
+  ast_t* type;
+  ast_t* unfolded;
+  trace_t method;
+} holder_info_t;
 
-  // gen_assign_cast unboxes a union or intersection value into the
-  // destination tuple, so the traced value has the destination's type.
-  if(((ast_id(t->src) == TK_UNIONTYPE) || (ast_id(t->src) == TK_ISECTTYPE)) &&
-    (ast_id(t->dst) == TK_TUPLETYPE))
-    t->src = t->dst;
-
-  t->method = trace_type(t->src, c);
-
-  if(t->src == t->dst)
-    return;
-
-  t->method = trace_type_dst_cap(t->method, trace_type(t->dst, c));
-
-  // When the trace tests the value's run-time type, the sender traces the
-  // value as dst, so it runs the same trace code as the receiver. What code
-  // can extract from a dst depends on dst's members and the objects' run-time
-  // types. A trace as src can trace other objects, or the same objects with
-  // other modes, and the sender's and receiver's reference counts then
-  // disagree.
-  if(t->method == TRACE_DYNAMIC)
-  {
-    t->src = t->dst;
-    t->method = trace_type(t->dst, c);
-  }
+static void holder_info_init(compile_t* c, holder_info_t* h, ast_t* holder)
+{
+  h->type = unfold_alias(holder, &h->unfolded);
+  h->method = trace_type(h->type, c);
 }
 
-static void trace_types_free(trace_types_t* t)
+static void holder_info_free(holder_info_t* h)
 {
-  if(t->src_unfolded != NULL)
-    ast_free_unattached(t->src_unfolded);
-
-  if(t->dst_unfolded != NULL)
-    ast_free_unattached(t->dst_unfolded);
+  if(h->unfolded != NULL)
+    ast_free_unattached(h->unfolded);
 }
 
-static bool trace_needed(compile_t* c, trace_types_t* t)
+static bool trace_needed(compile_t* c, holder_info_t* h)
 {
-  ast_t* src_type = t->src;
-  ast_t* dst_type = t->dst;
-
-  switch(t->method)
+  switch(h->method)
   {
     case TRACE_NONE:
       pony_assert(0);
       return false;
 
+    // A machine-word holder holds the raw word, which has no heap object.
     case TRACE_MACHINE_WORD:
-    {
-      if(ast_id(dst_type) == TK_NOMINAL)
-      {
-        ast_t* def = (ast_t*)ast_data(dst_type);
-
-        if(ast_id(def) == TK_PRIMITIVE)
-          return false;
-      }
-
-      return true;
-    }
-
     case TRACE_PRIMITIVE:
       return false;
 
     case TRACE_TUPLE:
     {
-      pony_assert(ast_id(src_type) == TK_TUPLETYPE);
-      pony_assert(ast_id(dst_type) == TK_TUPLETYPE);
+      pony_assert(ast_id(h->type) == TK_TUPLETYPE);
 
-      ast_t* src_child = ast_child(src_type);
-      ast_t* dst_child = ast_child(dst_type);
-
-      while((src_child != NULL) && (dst_child != NULL))
+      for(ast_t* child = ast_child(h->type); child != NULL;
+        child = ast_sibling(child))
       {
-        if(gentrace_needed(c, src_child, dst_child))
+        if(gentrace_needed(c, child))
           return true;
-
-        src_child = ast_sibling(src_child);
-        dst_child = ast_sibling(dst_child);
       }
 
-      pony_assert((src_child == NULL) && (dst_child == NULL));
       return false;
     }
 
-    default:
-      break;
+    default: {}
   }
 
   return true;
 }
 
-bool gentrace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type)
+bool gentrace_needed(compile_t* c, ast_t* holder)
 {
-  trace_types_t t;
-  trace_types_init(c, &t, src_type, dst_type);
-  bool result = trace_needed(c, &t);
-  trace_types_free(&t);
+  holder_info_t h;
+  holder_info_init(c, &h, holder);
+  bool result = trace_needed(c, &h);
+  holder_info_free(&h);
   return result;
+}
+
+bool gentrace_params_needed(compile_t* c, reach_param_t* params,
+  size_t count)
+{
+  for(size_t i = 0; i < count; i++)
+  {
+    if(gentrace_needed(c, params[i].ast))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether two holder types are the same type. A nominal type's definition,
+// type arguments, capability and ephemerality decide; its other children
+// record only how the type was written, such as an explicit package name.
+static bool holder_type_same(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_NOMINAL:
+      return (ast_data(a) == ast_data(b)) &&
+        holder_type_same(ast_childidx(a, 2), ast_childidx(b, 2)) &&
+        (ast_id(ast_childidx(a, 3)) == ast_id(ast_childidx(b, 3))) &&
+        (ast_id(ast_childidx(a, 4)) == ast_id(ast_childidx(b, 4)));
+
+    case TK_ID:
+      return ast_name(a) == ast_name(b);
+
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    case TK_ARROW:
+    case TK_CAPENTRY:
+      return type_same_tree(a, b);
+
+    default: {}
+  }
+
+  ast_t* ca = ast_child(a);
+  ast_t* cb = ast_child(b);
+
+  while((ca != NULL) && (cb != NULL))
+  {
+    if(!holder_type_same(ca, cb))
+      return false;
+
+    ca = ast_sibling(ca);
+    cb = ast_sibling(cb);
+  }
+
+  return (ca == NULL) && (cb == NULL);
+}
+
+// A hash of a holder type that is the same for any two types holder_type_same
+// accepts.
+static size_t holder_type_hash(ast_t* type)
+{
+  size_t h = ponyint_hash_size((size_t)ast_id(type));
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      h ^= ponyint_hash_ptr(ast_data(type));
+      h = (h * 31) + holder_type_hash(ast_childidx(type, 2));
+      h = (h * 31) + (size_t)ast_id(ast_childidx(type, 3));
+      return (h * 31) + (size_t)ast_id(ast_childidx(type, 4));
+
+    case TK_ID:
+      return h ^ ponyint_hash_ptr(ast_name(type));
+
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      h ^= ponyint_hash_ptr(ast_data(type));
+      break;
+
+    case TK_ARROW:
+    case TK_CAPENTRY:
+      return type_tree_hash(type);
+
+    default: {}
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    h = (h * 31) + holder_type_hash(c);
+
+  return h;
+}
+
+bool gentrace_params_agree(reach_method_t* a, reach_method_t* b)
+{
+  if(a->param_count != b->param_count)
+    return false;
+
+  for(size_t i = 0; i < a->param_count; i++)
+  {
+    ast_t* a_unfolded;
+    ast_t* b_unfolded;
+    ast_t* a_type = unfold_alias(a->params[i].ast, &a_unfolded);
+    ast_t* b_type = unfold_alias(b->params[i].ast, &b_unfolded);
+    bool same = holder_type_same(a_type, b_type);
+
+    if(a_unfolded != NULL)
+      ast_free_unattached(a_unfolded);
+
+    if(b_unfolded != NULL)
+      ast_free_unattached(b_unfolded);
+
+    if(!same)
+      return false;
+  }
+
+  return true;
 }
 
 void gentrace_prototype(compile_t* c, reach_type_t* t)
@@ -2302,8 +2266,7 @@ void gentrace_prototype(compile_t* c, reach_type_t* t)
 
   for(uint32_t i = 0; i < t->field_count; i++)
   {
-    ast_t* field_type = t->fields[i].ast;
-    if(gentrace_needed(c, field_type, field_type))
+    if(gentrace_needed(c, t->fields[i].ast))
     {
       need_trace = true;
       break;
@@ -2360,115 +2323,204 @@ static void resolve_aliased_members(ast_t** type)
   }
 }
 
-void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
-  LLVMValueRef dst_value, ast_t* src_type, ast_t* dst_type)
+struct holder_trace_t
 {
-  trace_types_t t;
-  trace_types_init(c, &t, src_type, dst_type);
-  src_type = t.src;
-  dst_type = t.dst;
-  trace_t trace_method = t.method;
+  // The holder type, owned by the cache.
+  ast_t* type;
+  LLVMValueRef fun;
 
-  switch(trace_method)
+  // The next entry, in request order.
+  holder_trace_t* next;
+};
+
+static size_t holder_trace_hash(holder_trace_t* h)
+{
+  return holder_type_hash(h->type);
+}
+
+static bool holder_trace_cmp(holder_trace_t* a, holder_trace_t* b)
+{
+  return holder_type_same(a->type, b->type);
+}
+
+static void holder_trace_free(holder_trace_t* h)
+{
+  ast_free_unattached(h->type);
+  POOL_FREE(holder_trace_t, h);
+}
+
+DEFINE_HASHMAP(holder_traces, holder_traces_t, holder_trace_t,
+  holder_trace_hash, holder_trace_cmp, holder_trace_free);
+
+// The trace function for a holder type whose trace tests the value's
+// run-time type, declared in the first module. Each holder type gets one,
+// and gentrace_holder_bodies emits the bodies.
+static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
+{
+  holder_trace_t key;
+  key.type = type;
+  size_t index = HASHMAP_UNKNOWN;
+  holder_trace_t* h = holder_traces_get(&c->holder_traces, &key, &index);
+
+  if(h == NULL)
+  {
+    pony_assert(!c->holder_traces_done);
+
+    char name[48];
+    snprintf(name, sizeof(name), GENTRACE_HOLDER_NAME "%zu",
+      holder_traces_size(&c->holder_traces));
+
+    size_t previous = c->current_module_index;
+
+    if(c->per_module_count > 0)
+      codegen_switch_module(c, 0);
+
+    h = POOL_ALLOC(holder_trace_t);
+    h->type = ast_dup(type);
+    h->next = NULL;
+    h->fun = codegen_addfun(c,
+      genname_program_fn(c->filename, name, c->opt->strtab), c->trace_fn, true);
+    LLVMSetVisibility(h->fun, LLVMHiddenVisibility);
+
+    // One call at every site keeps the code size from growing with the number
+    // of sites, and keeps a send in one basic block, so the optimiser can
+    // still merge consecutive sends.
+    LLVM_DECLARE_ATTRIBUTEREF(noinline_attr, noinline, 0);
+    LLVMAddAttributeAtIndex(h->fun, LLVMAttributeFunctionIndex, noinline_attr);
+
+    holder_traces_putindex(&c->holder_traces, h, index);
+
+    if(c->holder_trace_last == NULL)
+      c->holder_trace_first = h;
+    else
+      c->holder_trace_last->next = h;
+
+    c->holder_trace_last = h;
+
+    if(c->per_module_count > 0)
+      codegen_switch_module(c, previous);
+  }
+
+  return codegen_resolve_function(c, h->fun);
+}
+
+static void holder_trace_body(compile_t* c, holder_trace_t* h)
+{
+  codegen_startfun(c, h->fun, NULL, NULL, NULL, false);
+  LLVMValueRef ctx = LLVMGetParam(h->fun, 0);
+  LLVMValueRef object = LLVMGetParam(h->fun, 1);
+
+  // trace_dynamic swaps nodes in and out of the type, so this function passes
+  // it a copy.
+  ast_t* type = ast_dup(h->type);
+
+  // Code can consume a value before it matches on it, and a match on an
+  // iso^ or trn^ member can extract what a match on an iso or trn member
+  // can't. So the trace probes what code can extract from a consumed holder.
+  ast_t* orig = consume_type(type, TK_NONE, true, NULL, c->opt);
+
+  if((orig == NULL) || (orig == type))
+    orig = ast_dup(type);
+
+  resolve_aliased_members(&orig);
+  LLVMBasicBlockRef next_block = codegen_block(c, "");
+  trace_dynamic(c, ctx, object, type, orig, NULL, next_block);
+  ast_free_unattached(orig);
+  ast_free_unattached(type);
+
+  LLVMBuildBr(c->builder, next_block);
+  LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, next_block);
+  LLVMBuildRetVoid(c->builder);
+  codegen_finishfun(c);
+}
+
+void gentrace_holder_bodies(compile_t* c)
+{
+  pony_assert(!c->holder_traces_done);
+
+  if(c->per_module_count > 0)
+    codegen_switch_module(c, 0);
+
+  size_t count = holder_traces_size(&c->holder_traces);
+
+  // In the order the functions were requested, so the output doesn't depend
+  // on where the holder types are in memory.
+  for(holder_trace_t* h = c->holder_trace_first; h != NULL; h = h->next)
+  {
+    holder_trace_body(c, h);
+
+    // A body traces nested values through trace_dynamic, never through
+    // another holder function.
+    pony_assert(holder_traces_size(&c->holder_traces) == count);
+  }
+
+  (void)count;
+  c->holder_traces_done = true;
+}
+
+void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* holder)
+{
+  holder_info_t h;
+  holder_info_init(c, &h, holder);
+  ast_t* type = h.type;
+
+  switch(h.method)
   {
     case TRACE_NONE:
       pony_assert(0);
       break;
 
+    // A machine-word holder holds the raw word, which has no heap object.
     case TRACE_MACHINE_WORD:
-    {
-      bool boxed = true;
-
-      if(ast_id(dst_type) == TK_NOMINAL)
-      {
-        ast_t* def = (ast_t*)ast_data(dst_type);
-        if(ast_id(def) == TK_PRIMITIVE)
-          boxed = false;
-      }
-
-      if(boxed)
-      {
-        if(gentagged_has_any_taggable(c))
-        {
-          // A tagged pointer has no heap object — skip tracing.
-          LLVMValueRef is_tagged = gentagged_is_tagged(c, dst_value);
-          LLVMBasicBlockRef trace_block = codegen_block(c, "trace_heap_box");
-          LLVMBasicBlockRef skip_block = codegen_block(c, "trace_skip_tag");
-          LLVMBuildCondBr(c->builder, is_tagged, skip_block, trace_block);
-
-          LLVMPositionBuilderAtEnd(c->builder, trace_block);
-          trace_known(c, ctx, dst_value, src_type, PONY_TRACE_IMMUTABLE);
-          LLVMBuildBr(c->builder, skip_block);
-
-          LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
-          LLVMPositionBuilderAtEnd(c->builder, skip_block);
-        }
-        else
-        {
-          trace_known(c, ctx, dst_value, src_type, PONY_TRACE_IMMUTABLE);
-        }
-      }
-
+      pony_assert(LLVMGetTypeKind(LLVMTypeOf(value)) != LLVMPointerTypeKind);
       break;
-    }
 
     case TRACE_PRIMITIVE:
       break;
 
     case TRACE_NULLABLE_POINTER:
-      trace_nullable_pointer(c, ctx, dst_value, src_type);
+      trace_nullable_pointer(c, ctx, value, type);
       break;
 
     case TRACE_VAL_KNOWN:
-      trace_known(c, ctx, dst_value, src_type, PONY_TRACE_IMMUTABLE);
+      trace_known(c, ctx, value, type, PONY_TRACE_IMMUTABLE);
       break;
 
     case TRACE_VAL_UNKNOWN:
-      trace_unknown(c, ctx, dst_value, PONY_TRACE_IMMUTABLE, src_type);
+      trace_unknown(c, ctx, value, PONY_TRACE_IMMUTABLE, type);
       break;
 
     case TRACE_MUT_KNOWN:
-      trace_known(c, ctx, dst_value, src_type, PONY_TRACE_MUTABLE);
+      trace_known(c, ctx, value, type, PONY_TRACE_MUTABLE);
       break;
 
     case TRACE_MUT_UNKNOWN:
-      trace_unknown(c, ctx, dst_value, PONY_TRACE_MUTABLE, src_type);
+      trace_unknown(c, ctx, value, PONY_TRACE_MUTABLE, type);
       break;
 
     case TRACE_TAG_KNOWN:
-      trace_known(c, ctx, dst_value, src_type, PONY_TRACE_OPAQUE);
+      trace_known(c, ctx, value, type, PONY_TRACE_OPAQUE);
       break;
 
     case TRACE_TAG_UNKNOWN:
-      trace_unknown(c, ctx, dst_value, PONY_TRACE_OPAQUE, src_type);
+      trace_unknown(c, ctx, value, PONY_TRACE_OPAQUE, type);
       break;
 
     case TRACE_DYNAMIC:
     {
-      // Code can consume a value before it matches on it, and a match on an
-      // iso^ or trn^ member can extract what a match on an iso or trn member
-      // can't. So the trace probes what code can extract from a consumed dst.
-      pony_assert(src_type == dst_type);
-      ast_t* orig = consume_type(dst_type, TK_NONE, true, NULL, c->opt);
-
-      if((orig == NULL) || (orig == dst_type))
-        orig = ast_dup(dst_type);
-
-      resolve_aliased_members(&orig);
-      LLVMBasicBlockRef next_block = codegen_block(c, "");
-      trace_dynamic(c, ctx, dst_value, src_type, orig, NULL, next_block);
-      ast_free_unattached(orig);
-
-      LLVMBuildBr(c->builder, next_block);
-      LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));
-      LLVMPositionBuilderAtEnd(c->builder, next_block);
+      LLVMValueRef args[2];
+      args[0] = ctx;
+      args[1] = value;
+      codegen_call(c, c->trace_fn, holder_trace_fun(c, type), args, 2, true);
       break;
     }
 
     case TRACE_TUPLE:
-      trace_tuple(c, ctx, src_value, dst_value, src_type, dst_type);
+      trace_tuple(c, ctx, value, type);
       break;
   }
 
-  trace_types_free(&t);
+  holder_info_free(&h);
 }

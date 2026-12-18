@@ -1,16 +1,5 @@
-// Regression test for chained type aliases as array element types.
-//
-// Building an `Array[_Middle]` where `_Middle` is a chained alias to a
-// tuple triggers generation of the array's element trace function. The
-// trace codegen calls `gentrace` on the element type, which dispatches
-// via `trace_type` (`src/libponyc/codegen/gentrace.c:354`). For a chained
-// alias, the one-level unfold path reaches `trace_type`'s default
-// `pony_assert(0)` at line 383.
-//
-// This test exercises the array-element trace codegen path for chained
-// aliases, distinct from the actor-field path covered by
-// type-alias-chained-static-trace and the actor-message path covered by
-// type-alias-chained-actor-message. See ponylang/ponyc#5195.
+// Regression test for ponylang/ponyc#5195: an Array whose element type is a
+// chained type alias of a tuple. The program has to compile and run.
 
 use @pony_exitcode[None](code: I32)
 

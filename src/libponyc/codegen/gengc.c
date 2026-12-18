@@ -422,7 +422,7 @@ static root_need_t root_need(compile_t* c, ast_t* type)
     return ROOT_UNTRACEABLE;
   bool actor = ast_id(type) == TK_NOMINAL &&
     ast_id((ast_t*)ast_data(type)) == TK_ACTOR;
-  if(actor || !gentrace_needed(c, type, type))
+  if(actor || !gentrace_needed(c, type))
     return ROOT_NOT_NEEDED;
   return ROOT_NEEDED;
 }
@@ -652,7 +652,7 @@ static void trace_value(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   compile_type_t* ct = (compile_type_t*)t->c_type;
   value = gen_assign_cast(c, ct->use_type, value, type);
-  gentrace(c, ctx, value, value, type, type);
+  gentrace(c, ctx, value, type);
 }
 
 static void finish_with_roots(compile_t* c, LLVMValueRef trace_ctx,

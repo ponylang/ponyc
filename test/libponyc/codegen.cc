@@ -4,6 +4,7 @@
 #include <codegen/gentype.h>
 
 #include "util.h"
+#include "trace_holder_util.h"
 
 #include <codegen/genexe.h>
 #include <codegen/gencshim.h>
@@ -38,6 +39,7 @@
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Verifier.h>
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/TargetParser/Triple.h>
@@ -45,6 +47,7 @@
 
 #include "llvm_config_end.h"
 
+#include <algorithm>
 #include <set>
 #include <utility>
 #include <vector>
@@ -5758,8 +5761,9 @@ TEST_F(CodegenTest, TraceNosupertypeInDiscriminatedTupleUnions)
 
   auto* module = llvm::unwrap(compile->module);
   auto traces_nosup_mutable = [](llvm::Function* fn) -> bool {
-    for(auto& bb : *fn)
+    for(llvm::BasicBlock* block : trace_blocks(fn))
     {
+      llvm::BasicBlock& bb = *block;
       for(auto& inst : bb)
       {
         auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
@@ -5842,8 +5846,9 @@ TEST_F(CodegenTest, TraceInlineTupleReadableIsolatesUnionMembers)
   // trace_inline_tuple_fields invokes the descriptor's trace function
   // indirectly with (ctx, box).
   auto has_indirect_trace_call = [](llvm::Function* fn) -> bool {
-    for(auto& bb : *fn)
+    for(llvm::BasicBlock* block : trace_blocks(fn))
     {
+      llvm::BasicBlock& bb = *block;
       for(auto& inst : bb)
       {
         auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
@@ -5947,8 +5952,9 @@ TEST_F(CodegenTest, TraceUnionMembersIsolatedInNestedTuples)
   auto traces_known = [](llvm::Function* fn, const char* desc_name,
     uint64_t expected_mode) -> bool
   {
-    for(auto& bb : *fn)
+    for(llvm::BasicBlock* block : trace_blocks(fn))
     {
+      llvm::BasicBlock& bb = *block;
       for(auto& inst : bb)
       {
         auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
@@ -6463,8 +6469,9 @@ TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
   auto* module = llvm::unwrap(compile->module);
   auto traces_unknown = [](llvm::Function* fn, uint64_t expected_mode) -> bool
   {
-    for(auto& bb : *fn)
+    for(llvm::BasicBlock* block : trace_blocks(fn))
     {
+      llvm::BasicBlock& bb = *block;
       for(auto& inst : bb)
       {
         auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
@@ -6533,8 +6540,9 @@ static llvm::SwitchInst* only_switch(llvm::Function* fn)
 {
   llvm::SwitchInst* sw = nullptr;
 
-  for(auto& bb : *fn)
+  for(llvm::BasicBlock* block : trace_blocks(fn))
   {
+    llvm::BasicBlock& bb = *block;
     auto* found = llvm::dyn_cast<llvm::SwitchInst>(bb.getTerminator());
 
     if(found != nullptr)
@@ -6585,8 +6593,9 @@ static void check_union_trace(llvm::Module& module, const char* prefix,
 
   size_t extra = 0;
 
-  for(auto& bb : *fn)
+  for(llvm::BasicBlock* block : trace_blocks(fn))
   {
+    llvm::BasicBlock& bb = *block;
     if(&bb == b_block)
       continue;
 
@@ -6854,8 +6863,9 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
   ASSERT_NE(three, nullptr);
   llvm::SwitchInst* first = nullptr;
 
-  for(auto& bb : *three)
+  for(llvm::BasicBlock* block : trace_blocks(three))
   {
+    llvm::BasicBlock& bb = *block;
     auto* found = llvm::dyn_cast<llvm::SwitchInst>(bb.getTerminator());
 
     if((found != nullptr) && (first == nullptr))
@@ -6875,13 +6885,499 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
     auto* fn = find_defined_function_with_prefix(*module, name);
     ASSERT_NE(fn, nullptr) << name;
     size_t switches = 0;
+    size_t traces = 0;
 
-    for(auto& bb : *fn)
+    for(llvm::BasicBlock* block : trace_blocks(fn))
     {
+      llvm::BasicBlock& bb = *block;
       if(llvm::isa<llvm::SwitchInst>(bb.getTerminator()))
         switches++;
+
+      traces += trace_block_modes(&bb).size();
     }
 
+    // These blocks contain the field's trace calls, so the switch count isn't
+    // vacuous.
+    EXPECT_GT(traces, 0u) << name;
     EXPECT_EQ(switches, 0u) << name;
   }
+}
+
+// The names of the holder trace functions that fn calls. Each call has to use
+// the definition's calling convention, which is compile->callconv: the
+// declaration in another module has the C convention.
+static std::set<std::string> holder_calls(compile_t* compile,
+  llvm::Function* fn)
+{
+  std::set<std::string> names;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if((call == nullptr) || !is_holder_trace(call->getCalledFunction()))
+        continue;
+
+      EXPECT_EQ(call->getCallingConv(), (unsigned)compile->callconv)
+        << fn->getName().str();
+      names.insert(call->getCalledFunction()->getName().str());
+    }
+  }
+
+  return names;
+}
+
+static std::vector<llvm::Module*> program_modules(compile_t* compile)
+{
+  std::vector<llvm::Module*> modules;
+
+  for(size_t i = 0; i < compile->per_module_count; i++)
+    modules.push_back(llvm::unwrap(compile->per_module_states[i].module));
+
+  return modules;
+}
+
+// The modes of the pony_traceunknown and pony_traceknown calls in fn, in
+// block order.
+static std::vector<uint64_t> trace_modes(llvm::Function* fn)
+{
+  std::vector<uint64_t> modes;
+
+  for(auto& bb : *fn)
+  {
+    for(uint64_t mode : trace_block_modes(&bb))
+      modes.push_back(mode);
+  }
+
+  return modes;
+}
+
+// The one holder trace function the named function calls.
+static llvm::Function* only_holder_trace(llvm::Module& module,
+  const char* prefix)
+{
+  auto* fn = find_defined_function_with_prefix(module, prefix);
+  EXPECT_NE(fn, nullptr) << prefix;
+
+  if(fn == nullptr)
+    return nullptr;
+
+  auto holders = holder_traces_called(fn);
+  EXPECT_EQ(holders.size(), 1u) << prefix;
+  return (holders.size() == 1) ? holders[0] : nullptr;
+}
+
+// Every site that traces a value held as one holder type, whose trace tests
+// the value's run-time type, calls one trace function for that type: the
+// sends, the receiver, a tuple parameter's element, a class field, an Array
+// element and a stack root.
+TEST_F(CodegenTest, TraceHolderOneFunctionPerHolderType)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type H is (Foo iso | Bar val)\n"
+    "class Holder\n"
+    "  var h: H\n"
+    "  new create(h': H) => h = consume h'\n"
+    "class Spelled\n"
+    "  var h: (Foo iso | Bar val)\n"
+    "  new create(h': (Foo iso | Bar val)) => h = consume h'\n"
+    "actor Recv\n"
+    "  be take(h: H) => None\n"
+    "  be take_pair(p: (H, U8)) => None\n"
+    "actor Main\n"
+    "  let _arr: Array[H] = Array[H]\n"
+    "  new create(env: Env) =>\n"
+    "    let r = Recv\n"
+    "    r.take(recover iso Foo end)\n"
+    "    r.take(recover val Bar end)\n"
+    "    r.take(recover val Bar end)\n"
+    "    r.take_pair((recover val Bar end, U8(1)))\n"
+    "    _arr.push(recover val Bar end)\n"
+    "    Holder(recover val Bar end)\n"
+    "    Spelled(recover val Bar end)\n"
+    "    run(10)\n"
+    "  be run(n: U64) =>\n"
+    "    var x: H = recover val Bar end\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      sink(Array[U64])\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    keep(consume x)\n"
+    "  fun sink(a: Array[U64]) => None\n"
+    "  fun keep(x: H) => None";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  std::set<std::string> all;
+
+  auto sites = [&](const char* what, std::set<std::string> names)
+  {
+    EXPECT_FALSE(names.empty()) << what;
+    all.insert(names.begin(), names.end());
+  };
+
+  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  ASSERT_NE(create, nullptr);
+  sites("sends", holder_calls(compile, create));
+
+  // Spelled_Trace writes the union out, and the other sites use the alias.
+  for(const char* prefix : {"Recv_Dispatch", "Holder_Trace", "Spelled_Trace"})
+  {
+    auto* fn = find_defined_function_with_prefix(*module, prefix);
+    ASSERT_NE(fn, nullptr) << prefix;
+    sites(prefix, holder_calls(compile, fn));
+  }
+
+  // The tuple parameter's sender splits the tuple and traces its H element.
+  std::set<std::string> pair;
+
+  for(auto& fn : *module)
+  {
+    if(!fn.isDeclaration() && fn.getName().starts_with("Recv_tag_take_pair_"))
+    {
+      auto names = holder_calls(compile, &fn);
+      pair.insert(names.begin(), names.end());
+    }
+  }
+
+  sites("take_pair", pair);
+
+  // The Array[H] trace function is in the builtin package's module. The stack
+  // root x is traced in the loop's gc_finish_roots.
+  std::set<std::string> array;
+  std::set<std::string> roots;
+
+  for(auto* m : program_modules(compile))
+  {
+    for(auto& fn : *m)
+    {
+      if(fn.isDeclaration())
+        continue;
+
+      if(fn.getName().starts_with("Array_") && fn.getName().ends_with("_Trace"))
+      {
+        auto names = holder_calls(compile, &fn);
+        array.insert(names.begin(), names.end());
+      }
+
+      if(fn.getName().starts_with("gc_finish_roots"))
+      {
+        auto names = holder_calls(compile, &fn);
+        roots.insert(names.begin(), names.end());
+      }
+    }
+  }
+
+  sites("Array trace", array);
+  sites("stack root", roots);
+  ASSERT_EQ(all.size(), 1u);
+
+  // One definition, with the calls' convention and hidden visibility.
+  size_t definitions = 0;
+
+  for(auto* m : program_modules(compile))
+  {
+    auto* fn = m->getFunction(*all.begin());
+
+    if((fn != nullptr) && !fn->isDeclaration())
+    {
+      definitions++;
+      EXPECT_EQ(fn->getCallingConv(), (unsigned)compile->callconv);
+      EXPECT_TRUE(fn->hasHiddenVisibility());
+    }
+  }
+
+  EXPECT_EQ(definitions, 1u);
+}
+
+// The sender traces a value as the parameter type, the same way the receiver
+// does. A None, a U64 or an actor sent as (None | U64 | String val | Foo iso
+// | Bar) goes through the parameter's trace function, and no other trace call
+// in the sender traces it. A None sent as (String val | None) is traced, since
+// the receiver traces that parameter.
+TEST_F(CodegenTest, TraceHolderSenderTracesAsParameter)
+{
+  const char* src =
+    "class Foo\n"
+    "actor Bar\n"
+    "actor Recv\n"
+    "  be take(x: (None | U64 | String val | Foo iso | Bar)) => None\n"
+    "  be take_plain(x: (String val | None)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r = Recv\n"
+    "    r.take(None)\n"
+    "    r.take(U64(7))\n"
+    "    r.take(Bar)\n"
+    "    plain(r)\n"
+    "  fun plain(r: Recv) =>\n"
+    "    r.take_plain(None)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  ASSERT_NE(create, nullptr);
+
+  size_t holders = 0;
+  size_t others = 0;
+
+  for(auto& bb : *create)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if((call == nullptr) || (call->getCalledFunction() == nullptr))
+        continue;
+
+      auto name = call->getCalledFunction()->getName();
+
+      if(is_holder_trace(call->getCalledFunction()))
+        holders++;
+      else if(name.starts_with("pony_traceknown") ||
+        name.starts_with("pony_traceunknown"))
+        others++;
+    }
+  }
+
+  EXPECT_EQ(holders, 3u);
+  EXPECT_EQ(others, 0u);
+  EXPECT_EQ(holder_calls(compile, create).size(), 1u);
+
+  auto* plain = find_defined_function_with_prefix(*module, "Main_box_plain");
+  ASSERT_NE(plain, nullptr);
+  size_t sends = 0;
+
+  for(auto& bb : *plain)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+        (call->getCalledFunction()->getName() == "pony_gc_send"))
+        sends++;
+    }
+  }
+
+  EXPECT_EQ(sends, 1u);
+}
+
+// Until the trace mode stops depending on the order of a union's members
+// (Discussion #8014), holder types that differ only in that order keep
+// separate trace functions.
+TEST_F(CodegenTest, TraceHolderMemberOrderKeepsSeparateFunctions)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "trait V\n"
+    "  fun v(): U8 => 0\n"
+    "class C is (T & U & V)\n"
+    "class HoldOrder1\n"
+    "  var x: (T iso | U trn | V val)\n"
+    "  new create(x': (T iso | U trn | V val)) => x = consume x'\n"
+    "class HoldOrder2\n"
+    "  var x: (U trn | T iso | V val)\n"
+    "  new create(x': (U trn | T iso | V val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldOrder1(recover iso C end); HoldOrder2(recover iso C end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* first = only_holder_trace(*module, "HoldOrder1_Trace");
+  auto* second = only_holder_trace(*module, "HoldOrder2_Trace");
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(first, second);
+}
+
+// Holder types that differ only in a member's ephemerality, or only in a
+// member's type arguments, keep separate trace functions. A C, which is a T
+// and a U, is traced only as opaque through a T iso! member, and immutable
+// through a T iso member beside the U val one.
+TEST_F(CodegenTest, TraceHolderKeepsEphemeralityAndTypeArguments)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class C is (T & U)\n"
+    "class Foo\n"
+    "class Bar\n"
+    "class Box[A]\n"
+    "class HoldAlias\n"
+    "  var x: (T iso! | U val)\n"
+    "  new create(x': (T iso! | U val)) => x = x'\n"
+    "class HoldIso\n"
+    "  var x: (T iso | U val)\n"
+    "  new create(x': (T iso | U val)) => x = consume x'\n"
+    "class HoldBoxFoo\n"
+    "  var x: (Box[Foo] iso | T val)\n"
+    "  new create(x': (Box[Foo] iso | T val)) => x = consume x'\n"
+    "class HoldBoxBar\n"
+    "  var x: (Box[Bar] iso | T val)\n"
+    "  new create(x': (Box[Bar] iso | T val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldAlias(recover val C end); HoldIso(recover val C end)\n"
+    "    HoldBoxFoo(recover iso Box[Foo] end)\n"
+    "    HoldBoxBar(recover iso Box[Bar] end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* alias = only_holder_trace(*module, "HoldAlias_Trace");
+  auto* iso = only_holder_trace(*module, "HoldIso_Trace");
+  ASSERT_NE(alias, nullptr);
+  ASSERT_NE(iso, nullptr);
+  EXPECT_NE(alias, iso);
+
+  auto alias_modes = trace_modes(alias);
+  auto iso_modes = trace_modes(iso);
+  ASSERT_FALSE(alias_modes.empty());
+
+  for(uint64_t mode : alias_modes)
+    EXPECT_EQ(mode, (uint64_t)PONY_TRACE_OPAQUE);
+
+  EXPECT_NE(std::find(iso_modes.begin(), iso_modes.end(),
+    (uint64_t)PONY_TRACE_IMMUTABLE), iso_modes.end());
+
+  auto* box_foo = only_holder_trace(*module, "HoldBoxFoo_Trace");
+  auto* box_bar = only_holder_trace(*module, "HoldBoxBar_Trace");
+  ASSERT_NE(box_foo, nullptr);
+  ASSERT_NE(box_bar, nullptr);
+  EXPECT_NE(box_foo, box_bar);
+
+  // Each function tests for its own Box.
+  auto references = [](llvm::Function* fn, llvm::StringRef name) -> bool
+  {
+    for(auto& bb : *fn)
+    {
+      for(auto& inst : bb)
+      {
+        for(auto& op : inst.operands())
+        {
+          auto* global = llvm::dyn_cast<llvm::GlobalValue>(
+            op->stripPointerCasts());
+          if((global != nullptr) && (global->getName() == name))
+            return true;
+        }
+      }
+    }
+
+    return false;
+  };
+
+  EXPECT_TRUE(references(box_foo, "Box_Foo_ref_Desc"));
+  EXPECT_FALSE(references(box_foo, "Box_Bar_ref_Desc"));
+  EXPECT_TRUE(references(box_bar, "Box_Bar_ref_Desc"));
+  EXPECT_FALSE(references(box_bar, "Box_Foo_ref_Desc"));
+}
+
+// A holder whose boxed tuple member has an element whose own trace tests the
+// run-time type gets one trace function, which traces that element itself.
+TEST_F(CodegenTest, TraceHolderNestedDynamicElementIsOneFunction)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class HoldNested\n"
+    "  var x: (((Foo iso | Bar val), U8) | None)\n"
+    "  new create(x': (((Foo iso | Bar val), U8) | None)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldNested((recover val Bar end, U8(1)))";
+
+  TEST_COMPILE(src);
+
+  auto* holder = only_holder_trace(*llvm::unwrap(compile->module),
+    "HoldNested_Trace");
+  ASSERT_NE(holder, nullptr);
+  EXPECT_TRUE(holder_calls(compile, holder).empty());
+
+  // The function traces the nested element itself, with a non-opaque mode
+  // for a Foo iso or a Bar val.
+  auto modes = trace_modes(holder);
+  EXPECT_NE(std::find_if(modes.begin(), modes.end(),
+    [](uint64_t mode) { return mode != PONY_TRACE_OPAQUE; }), modes.end());
+
+  for(auto* m : program_modules(compile))
+    EXPECT_FALSE(llvm::verifyModule(*m, &llvm::errs()));
+}
+
+// An actor can implement an interface's behaviour with a wider parameter
+// type. Its dispatch traces the message as its own parameter type, so a send
+// through the interface has to trace the same way: the sender doesn't inline
+// the interface's trace, whose mode for a Foo (mutable) differs from the
+// actor's (immutable).
+TEST_F(CodegenTest, TraceHolderInterfaceSendTracesAsTheActor)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "interface tag I\n"
+    "  be take(x: (Foo iso | Bar val))\n"
+    "actor A is I\n"
+    "  be take(x: (Foo iso | Any val)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = A\n"
+    "    let i: I = a\n"
+    "    i.take(recover iso Foo end)\n"
+    "    a.take(recover val Foo end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* dispatch = find_defined_function_with_prefix(*module, "A_Dispatch");
+  ASSERT_NE(create, nullptr);
+  ASSERT_NE(dispatch, nullptr);
+
+  auto received = holder_calls(compile, dispatch);
+  ASSERT_FALSE(received.empty());
+
+  for(auto& name : holder_calls(compile, create))
+    EXPECT_EQ(received.count(name), 1u) << name;
+}
+
+// An interface send whose parameter types are the actor's, with one written
+// through a type alias, still traces at the send site: the sender calls the
+// holder trace function itself.
+TEST_F(CodegenTest, TraceHolderInterfaceSendWithTheActorsTypesIsInlined)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type H is (Foo iso | Bar val)\n"
+    "interface tag I\n"
+    "  be take(x: H)\n"
+    "actor A is I\n"
+    "  be take(x: (Foo iso | Bar val)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I = A\n"
+    "    i.take(recover iso Foo end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* dispatch = find_defined_function_with_prefix(*module, "A_Dispatch");
+  ASSERT_NE(create, nullptr);
+  ASSERT_NE(dispatch, nullptr);
+
+  auto sent = holder_calls(compile, create);
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(holder_calls(compile, dispatch), sent);
 }

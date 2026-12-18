@@ -6,15 +6,43 @@
 
 PONY_EXTERN_C_BEGIN
 
-bool gentrace_needed(compile_t* c, ast_t* src_type, ast_t* dst_type);
+// Part of the name of each holder trace function.
+#define GENTRACE_HOLDER_NAME "HolderTrace."
+
+/** Whether a value held through `holder` needs a trace. The holder is the
+ * static type through which code holds the value, such as the type of a
+ * parameter, field, tuple element, `Array` element or stack root.
+ */
+bool gentrace_needed(compile_t* c, ast_t* holder);
+
+/** Whether a message with these parameters needs a trace. Use it on both
+ * sides of a message, so they agree on whether the message is traced.
+ */
+bool gentrace_params_needed(compile_t* c, reach_param_t* params,
+  size_t count);
 
 void gentrace_prototype(compile_t* c, reach_type_t* t);
 
 void gentrace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   reach_type_t* t, int mutability);
 
-void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef src_value,
-  LLVMValueRef dst_value, ast_t* src_type, ast_t* dst_type);
+/** Whether each pair of the two methods' parameter types is the same holder
+ * type, which makes their parameters trace the same way. Types that differ
+ * only in how they were written, such as with and without a package name,
+ * count as the same.
+ */
+bool gentrace_params_agree(reach_method_t* a, reach_method_t* b);
+
+/** Traces `value`, held through `holder`. `value` has the holder's
+ * representation. Call gentrace_holder_bodies after the last call.
+ */
+void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* holder);
+
+/** Emits the bodies of the holder trace functions. Runs once, after the last
+ * call to gentrace.
+ */
+void gentrace_holder_bodies(compile_t* c);
 
 PONY_EXTERN_C_END
 

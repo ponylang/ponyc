@@ -703,7 +703,7 @@ static void trace_array_elements(compile_t* c, reach_type_t* t,
   ast_t* typeargs = ast_childidx(t->ast, 2);
   ast_t* typearg = ast_child(typeargs);
 
-  if(!gentrace_needed(c, typearg, typearg))
+  if(!gentrace_needed(c, typearg))
     return;
 
   reach_type_t* t_elem = reach_type(c->reach, typearg, c->opt);
@@ -734,7 +734,7 @@ static void trace_array_elements(compile_t* c, reach_type_t* t,
   LLVMValueRef elem = LLVMBuildLoad2(c->builder, c_t_elem->mem_type, elem_ptr,
     "");
   elem = gen_assign_cast(c, c_t_elem->use_type, elem, typearg);
-  gentrace(c, ctx, elem, elem, typearg, typearg);
+  gentrace(c, ctx, elem, typearg);
 
   // Add one to the phi node and branch back to the cond block.
   LLVMValueRef one = LLVMConstInt(c->intptr, 1, false);

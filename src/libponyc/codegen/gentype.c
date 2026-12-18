@@ -756,7 +756,7 @@ static bool make_trace(compile_t* c, reach_type_t* t)
       field = LLVMBuildLoad2(c->builder, f_c_t->mem_type, field, "");
       ast_t* field_type = f->ast;
       field = gen_assign_cast(c, f_c_t->use_type, field, field_type);
-      gentrace(c, ctx, field, field, field_type, field_type);
+      gentrace(c, ctx, field, field_type);
     } else {
       // Call the trace function directly without marking the field.
       LLVMValueRef trace_fn = f_c_t->trace_fn;
@@ -1070,6 +1070,9 @@ bool gentypes(compile_t* c)
 
     gendesc_init(c, t);
   }
+
+  // After the last call to gentrace.
+  gentrace_holder_bodies(c);
 
   // Switch back to the main module so program entry code emits into the right
   // place.

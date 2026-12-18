@@ -109,6 +109,9 @@ DECLARE_HASHMAP(shadow_map, shadow_map_t, shadow_entry_t);
 typedef struct callback_entry_t callback_entry_t;
 DECLARE_HASHMAP(callback_map, callback_map_t, callback_entry_t);
 
+typedef struct holder_trace_t holder_trace_t;
+DECLARE_HASHMAP(holder_traces, holder_traces_t, holder_trace_t);
+
 typedef struct per_module_state_t
 {
   LLVMModuleRef module;
@@ -289,6 +292,15 @@ typedef struct compile_t
   shadow_map_t shadow_map;
   bool x86_32;
   callback_map_t c_callbacks;
+
+  // The trace function of each holder type whose trace tests the value's
+  // run-time type, found by type and listed in request order.
+  holder_traces_t holder_traces;
+  holder_trace_t* holder_trace_first;
+  holder_trace_t* holder_trace_last;
+
+  // The bodies exist, and no holder type can be added.
+  bool holder_traces_done;
 } compile_t;
 
 // Gives the runtime functions in c->module the attributes that the runtime
