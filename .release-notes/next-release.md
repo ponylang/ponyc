@@ -8181,3 +8181,21 @@ actor Main
 
 The same happened when an actor sent such an object to a behaviour whose parameter has a union type like `(T tag | U val)`, when a tuple was held as the `Any val` in a union such as `(T tag | Any val)`, and when code consumed a union such as `(B iso | B val | None)` before matching a `B val` out of it. Some sends to a behaviour whose parameter is a union could also crash the program, for example sending a tuple held as `Any val` to a `(T tag | Any val | (String val, Foo tag))` parameter, sending a `(Foo iso, Bool)` tuple to a `((Foo tag, Bool) | Any val)` parameter, or sending an object typed as its class to a `(U iso | U val | None)` parameter. Now the garbage collector keeps these fields alive while code can still read them, and these sends no longer crash.
 
+## Fix a compile error when a program declares `pony_asio_event_setnsec` correctly
+
+The `net` and `time` packages declared the runtime function `pony_asio_event_setnsec` with a `U32` result. The function returns nothing. A program that used either package, directly or through another package, and declared the function with the correct `None` result failed to compile with "conflicting calls for FFI function: return values have incompatible types". The two packages now declare it with a `None` result.
+
+A program that has its own declaration of the function with a `U32` result, and uses `net` or `time` directly or through another package, no longer compiles. Change the declaration to `None`:
+
+Before:
+
+```pony
+use @pony_asio_event_setnsec[U32](event: AsioEventID, nsec: U64)
+```
+
+After:
+
+```pony
+use @pony_asio_event_setnsec[None](event: AsioEventID, nsec: U64)
+```
+
