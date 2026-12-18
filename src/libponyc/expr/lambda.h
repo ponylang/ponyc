@@ -65,6 +65,11 @@ bool object_literal_is_actor(ast_t* literal);
 const char* literal_consume_path(pass_opt_t* opt, ast_t* term,
   const char** root);
 
+/** Returns whether the binding `def` is a variable a literal can capture: a
+ * local, a parameter, a match capture, a lambda capture or a field.
+ */
+bool is_capturable_def(ast_t* def);
+
 /** Returns whether `def` is a pre-lowering lambda capture or a field declared
  * directly on an object literal.
  */

@@ -6222,10 +6222,10 @@ static bool declares_local(ast_t* ast, const char* name)
 }
 
 // Whether `name`, in the initialiser of `field` of the actor literal
-// `literal`, is a variable from outside the literal: a local, a parameter or a
-// field of the enclosing object. A name of an earlier field, a method that
-// the literal declares or inherits, or a local that the initialiser declares
-// is not.
+// `literal`, is a variable from outside the literal: a local, a parameter, a
+// match capture, a capture of an enclosing lambda or a field of the enclosing
+// object. A name of an earlier field, a method that the literal declares or
+// inherits, or a local or lambda capture that the initialiser declares is not.
 static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
   const char* name)
 {
@@ -6275,24 +6275,7 @@ static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
     return false;
 
   ast_t* def = ast_get(literal, name, NULL);
-
-  if(def == NULL)
-    return false;
-
-  switch(ast_id(def))
-  {
-    case TK_VAR:
-    case TK_LET:
-    case TK_PARAM:
-    case TK_MATCH_CAPTURE:
-    case TK_FVAR:
-    case TK_FLET:
-    case TK_EMBED:
-      return true;
-
-    default:
-      return false;
-  }
+  return (def != NULL) && is_capturable_def(def);
 }
 
 // Returns the consuming capture of the variable or field path `name` in
