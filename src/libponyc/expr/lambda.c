@@ -322,8 +322,7 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
 }
 
 
-// Whether a binding is a variable a literal can capture.
-static bool is_capturable_def(ast_t* def)
+bool is_capturable_def(ast_t* def)
 {
   switch(ast_id(def))
   {
