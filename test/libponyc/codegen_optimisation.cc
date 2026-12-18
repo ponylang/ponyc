@@ -24,6 +24,7 @@
 
 #include "polled_loops.h"
 #include "util.h"
+#include "trace_holder_util.h"
 
 #include "llvm_config_begin.h"
 
@@ -5613,4 +5614,58 @@ TEST_F(CodegenOptimisationTest, LoopPollsAfterLiteralAndLambdaShadowingOuterPara
                 return;
   FAIL() << "expected ponyint_gc_poll in Main.run after literal/lambda capture"
     " sharing parameter name";
+}
+
+// Holder trace functions aren't inlined, so a send stays in one block and
+// consecutive sends to a parameter whose trace tests the run-time type still
+// merge. The argument is the behaviour's own parameter, not a constant object
+// whose descriptor test the optimiser could fold away after inlining.
+TEST_F(CodegenOptimisationTest, MergedSendsCallTheHolderTrace)
+{
+  const char* src =
+    "class Foo\n"
+    "actor Bar\n"
+    "actor Sink\n"
+    "  be take(x: (Foo val | Bar tag)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    go(recover val Foo end)\n"
+    "  be go(x: (Foo val | Bar tag)) =>\n"
+    "    let s = Sink\n"
+    "    s.take(x)\n"
+    "    s.take(x)";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  ASSERT_GT(count_calls_to("pony_send_next"), (size_t)0);
+
+  size_t calls = 0;
+
+  for(auto& fn : *llvm::unwrap(compile->module))
+  {
+    // go's __send function traces x once more, as the message to go.
+    if(fn.isDeclaration() || !fn.getName().contains("Main_tag_go") ||
+      fn.getName().ends_with("__send"))
+      continue;
+
+    for(auto& block : fn)
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if((call == nullptr) || !is_holder_trace(call->getCalledFunction()))
+          continue;
+
+        calls++;
+        EXPECT_TRUE(call->getCalledFunction()->hasFnAttribute(
+          llvm::Attribute::NoInline));
+      }
+    }
+  }
+
+  EXPECT_EQ(calls, 2u);
 }

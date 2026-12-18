@@ -1,18 +1,5 @@
-// Regression test for chained type aliases in the static trace_tuple path.
-//
-// An actor field whose type is a chained alias to a tuple reaches
-// gentrace's TRACE_TUPLE branch when the actor's trace function is
-// generated. The single-level typealias_unfold at gentrace.c entry left the
-// field type as a TK_TYPEALIASREF, so the TK_TUPLETYPE check in
-// trace_tuple was false and the else branch iterated the alias ref's
-// children (TK_ID, typeargs, cap, eph) as if they were tuple elements,
-// recursively calling gentrace on a TK_ID which tripped trace_type's
-// default assertion. See ponylang/ponyc#5195.
-//
-// The fix made typealias_unfold transitive; this test exercises the
-// static trace path via an actor field (no digestof, no union wrapping,
-// which would route through gen_digestof_value or trace_dynamic
-// respectively).
+// Regression test for ponylang/ponyc#5195: an actor field whose type is a
+// chained type alias of a tuple. The program has to compile and run.
 
 use @pony_exitcode[None](code: I32)
 

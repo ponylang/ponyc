@@ -1451,6 +1451,8 @@ void codegen_cleanup(compile_t* c)
   shadow_map_destroy(&c->shadow_map);
   if(c->x86_32)
     callback_map_destroy(&c->c_callbacks);
+
+  holder_traces_destroy(&c->holder_traces);
 }
 
 void codegen_switch_module(compile_t* c, size_t index)

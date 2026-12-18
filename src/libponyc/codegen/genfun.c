@@ -523,23 +523,12 @@ static void add_dispatch_case(compile_t* c, reach_type_t* t,
   }
 
   // Trace the message.
-  bool need_trace = false;
-
-  for(size_t i = 0; i < count - 1; i++)
-  {
-    if(gentrace_needed(c, params[i].ast, params[i].ast))
-    {
-      need_trace = true;
-      break;
-    }
-  }
-
-  if(need_trace)
+  if(gentrace_params_needed(c, params, count - 1))
   {
     gencall_runtime(c, "pony_gc_recv", &ctx, 1, "");
 
     for(size_t i = 1; i < count; i++)
-      gentrace(c, ctx, args[i], args[i], params[i - 1].ast, params[i - 1].ast);
+      gentrace(c, ctx, args[i], params[i - 1].ast);
 
     gencall_runtime(c, "pony_recv_done", &ctx, 1, "");
   }
