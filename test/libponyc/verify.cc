@@ -13352,7 +13352,11 @@ TEST_F(VerifyTest, DefaultArgumentCantRaiseErrorWithPartialApplication)
     "    let h = P~f()\n"
     "    h()";
 
-  TEST_ERRORS_1(src.c_str(), DEFAULT_CANT_RAISE);
+  // `h()` leaves the argument out, so it can raise the default's error, and
+  // `g` is not partial. The direct call `P.f()` gets the same two errors.
+  TEST_ERRORS_2(src.c_str(), DEFAULT_CANT_RAISE,
+    "function signature is not marked as partial but the function body can "
+    "raise an error");
 }
 
 TEST_F(VerifyTest, DefaultArgumentHandlesItsError)
@@ -13362,6 +13366,81 @@ TEST_F(VerifyTest, DefaultArgumentHandlesItsError)
     "  fun f(a: U8 = try Q.v()? else 0 end): U8 => a\n"
     "primitive R\n"
     "  fun g(): U8 => P.f()";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, DefaultArgumentHandlesItsErrorWithPartialApplication)
+{
+  std::string src = std::string(partial_default_hdr) +
+    "primitive P\n"
+    "  fun f(a: U8 = try Q.v()? else 0 end): U8 => a\n"
+    "primitive R\n"
+    "  fun g(): U8 =>\n"
+    "    let h = P~f()\n"
+    "    h()";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// Defaults that the expr pass rewrites when it types them: a literal with an
+// operator, and a lambda that returns one. Typing such a default a second time
+// fails.
+static const char* retyped_default_hdr =
+  "primitive NegDefault\n"
+  "  fun apply(prec: I64 = -1): I64 => prec\n"
+  "primitive BinopDefault\n"
+  "  fun apply(x: I64 = 0 + 1): I64 => x\n"
+  "primitive GenericNegDefault\n"
+  "  fun apply[A: Any val](x: I64 = -1): I64 => x\n"
+  "class val LiteralDefaultConstructor\n"
+  "  let value: I64\n"
+  "  new val create(prec: I64 = -1) =>\n"
+  "    value = prec\n"
+  "primitive LambdaDefault\n"
+  "  fun apply(a: {(): I64} val = {(): I64 => -1}): I64 => a()\n";
+
+TEST_F(VerifyTest, DefaultIsNotRetypedByDirectCall)
+{
+  // Makes directly each call that DefaultIsNotRetypedByPartialApplication
+  // makes through a partial application.
+  std::string src = std::string(retyped_default_hdr) +
+    "primitive Direct\n"
+    "  fun in_default(x: I64 = NegDefault()): I64 => x\n"
+    "  fun apply(): I64 =>\n"
+    "    let a = NegDefault()\n"
+    "    let b = BinopDefault()\n"
+    "    let c = GenericNegDefault[U8]()\n"
+    "    let d = LiteralDefaultConstructor.value\n"
+    "    let e = LambdaDefault()\n"
+    "    let l = {()(x: I64 = NegDefault()): I64 => x}\n"
+    "    let o = object let x: I64 = NegDefault() end\n"
+    "    a + b + c + d + e + l() + o.x + in_default()";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, DefaultIsNotRetypedByPartialApplication)
+{
+  // Regression test for https://github.com/ponylang/ponyc/issues/2480
+  std::string src = std::string(retyped_default_hdr) +
+    "primitive Partial\n"
+    "  fun in_default(x: I64 = (NegDefault~apply())()): I64 => x\n"
+    "  fun apply(): I64 =>\n"
+    "    let f = NegDefault~apply()\n"
+    "    let a = f()\n"
+    "    let g = BinopDefault~apply()\n"
+    "    let b = g()\n"
+    "    let h = GenericNegDefault~apply[U8]()\n"
+    "    let c = h()\n"
+    "    let i = LiteralDefaultConstructor~create()\n"
+    "    let d = i().value\n"
+    "    let j = LambdaDefault~apply()\n"
+    "    let e = j()\n"
+    "    let l = {()(x: I64 = f()): I64 => x}\n"
+    "    let o = object let x: I64 = f() end\n"
+    "    let m = Partial~in_default()\n"
+    "    a + b + c + d + e + l() + o.x + in_default() + m()";
 
   TEST_COMPILE(src.c_str());
 }
