@@ -12724,3 +12724,351 @@ TEST_F(LambdaTest, EqAndNeNamesDontClashWithCompilerMadePrimitives)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(LambdaTest, TupleInLambdaTypeInsideConstraintCompiles)
+{
+  const char* src =
+    "type Pair is (U8, U8)\n"
+    "class C1[A: {((U8, U8))} val]\n"
+    "  fun apply(f: A) => f((1, 2))\n"
+    "class C2[A: {(): (U8, U8)} val]\n"
+    "  fun apply(f: A): (U8, U8) => f()\n"
+    "class C3[A: @{((U8, U8))}]\n"
+    "class C4[A: @{(): (U8, U8)}]\n"
+    "class C5[A: {[B = (U8, U8)](B)} val]\n"
+    "class C6[A: {(@{((U8, U8))})} val]\n"
+    "  fun apply(f: A, g: @{((U8, U8))}) => f(g)\n"
+    "class C7[A: ({((U8, U8))} val | None)]\n"
+    "class C8[A: {({((U8, U8))} val)} val]\n"
+    "class C9[A: {(Pair)} val]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C1[{((U8, U8))} val]({(p: (U8, U8)) => None})\n"
+    "    C2[{(): (U8, U8)} val]({(): (U8, U8) => (1, 2)})\n"
+    "    let c5 = C5[{[B = (U8, U8)](B)} val]\n"
+    "    C6[{(@{((U8, U8))})} val](\n"
+    "      {(g: @{((U8, U8))}) => None},\n"
+    "      @{(p: (U8, U8)) => None})\n"
+    "    let c7 = C7[None]\n"
+    "    let c8 = C8[{({((U8, U8))} val)} val]\n"
+    "    let c9 = C9[{(Pair)} val]";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, ViewpointInLambdaTypeInsideConstraintAndIftypeCompiles)
+{
+  const char* src =
+    "class C\n"
+    "  fun box f_param[A: {(this->String ref)} val](\n"
+    "    fn: A, s: this->String ref)\n"
+    "  =>\n"
+    "    fn(s)\n"
+    "  fun box f_ret[A: {(): this->String ref} val](fn: A):\n"
+    "    this->String ref\n"
+    "  =>\n"
+    "    fn()\n"
+    "  fun box f_bare_param[A: @{(this->String ref)}]() => None\n"
+    "  fun box f_bare_ret[A: @{(): this->String ref}]() => None\n"
+    "  fun box g_bare[A]() =>\n"
+    "    iftype A <: @{(this->String ref)} then None end\n"
+    "  fun box g_bare_ret[A]() =>\n"
+    "    iftype A <: @{(): this->String ref} then None end\n"
+    "  fun box g_reg[A]() =>\n"
+    "    iftype A <: {(this->String ref)} val then None end\n"
+    "  fun box g_reg_ret[A]() =>\n"
+    "    iftype A <: {(): this->String ref} val then None end\n"
+    "  fun box h_tp[T: Any #read, A: {(T->String ref)} val]() => None\n"
+    "  fun box h_tp_ret[T: Any #read, A: {(): T->String ref} val]() => None\n"
+    "  fun box h_tp_def[\n"
+    "    T: Any #read, A: {[B: Any #read = T->String ref](B)} val]()\n"
+    "  =>\n"
+    "    None\n"
+    "  fun box h_tp_iftype[T: Any #read, A]() =>\n"
+    "    iftype A <: @{(T->String ref)} then None end\n"
+    "  fun box h_tp_iftype_def[T: Any #read, A]() =>\n"
+    "    iftype A <: {[B: Any #read = T->String ref](B)} val then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    c.f_param[{(String ref)} val]({(s: String ref) => None}, String)\n"
+    "    c.f_ret[{(): String ref} val]({(): String ref => String})\n"
+    "    c.g_bare[U8]()\n"
+    "    c.g_bare_ret[U8]()\n"
+    "    c.g_reg[{(String ref)} val]()\n"
+    "    c.g_reg_ret[{(): String ref} val]()\n"
+    "    let cv: C val = recover val C end\n"
+    "    cv.f_param[{(String val)} val](\n"
+    "      {(s: String val) => None}, recover val String end)\n"
+    "    cv.f_ret[{(): String val} val]({(): String val => \"\"})\n"
+    "    cv.g_reg[{(String val)} val]()\n"
+    "    cv.g_reg_ret[{(): String val} val]()\n"
+    "    c.h_tp[C val, {(String val)} val]()\n"
+    "    c.h_tp_ret[C val, {(): String val} val]()\n"
+    "    c.h_tp_def[C val, {[B: Any #read = String val](B)} val]()\n"
+    "    c.h_tp_iftype[C val, U8]()\n"
+    "    c.h_tp_iftype_def[C val, {[B: Any #read = String val](B)} val]()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, OuterAndInnerConstraintCapSetsOnLambdaTypeCompile)
+{
+  const char* src =
+    "class C1[A: {()} #read]\n"
+    "class C2[A: {[B: String #read](B)} val]\n"
+    "class C3[A: {[B: {()} #read](B)} val]\n"
+    "class C4[A: {((U8, U8)): (U8, U8)} #read]\n"
+    "class C5[A: {[B = (U8, U8)](B): (U8, U8)} #read]\n"
+    "primitive P\n"
+    "  fun f1[A]() =>\n"
+    "    iftype A <: {()} #read then None end\n"
+    "  fun f2[A]() =>\n"
+    "    iftype A <: {[B: String #read](B)} val then None end\n"
+    "  fun f3[A]() =>\n"
+    "    iftype A <: {((U8, U8)): (U8, U8)} #read then None end\n"
+    "  fun f4[A]() =>\n"
+    "    iftype A <: {[B = (U8, U8)](B): (U8, U8)} #read then None end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c1 = C1[{()} val]\n"
+    "    let c2 = C2[{[B: String #read](B)} val]\n"
+    "    let c3 = C3[{[B: {()} #read](B)} val]\n"
+    "    let c4 = C4[{((U8, U8)): (U8, U8)} box]\n"
+    "    let c5 = C5[{[B = (U8, U8)](B): (U8, U8)} ref]\n"
+    "    P.f1[{()} box]()\n"
+    "    P.f2[{[B: String #read](B)} val]()\n"
+    "    P.f3[{((U8, U8)): (U8, U8)} box]()\n"
+    "    P.f4[{[B = (U8, U8)](B): (U8, U8)} val]()";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(LambdaTest, CapSetInLambdaParamInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: {(String #read)} val]";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetInLambdaParamInsideIftypeRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: {(String #read)} val then None end";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetInLambdaReturnInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: {(): String #read} val]";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetInBareLambdaParamInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: @{(String #read)}]";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetInBareLambdaParamInsideIftypeRejected)
+{
+  const char* src =
+    "class C[A]\n"
+    "  fun f() =>\n"
+    "    iftype A <: @{(String #read)} then None end";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetInBareLambdaReturnInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: @{(): String #read}]";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetInBareLambdaReturnInsideIftypeRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: @{(): String #read} then None end";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetInLambdaDefaultTypeArgInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: {[B: Any #read = String #read](B)} val]";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_EQ(1U, err->line);
+  ASSERT_EQ(36U, err->pos);
+}
+
+TEST_F(LambdaTest, CapSetInLambdaDefaultTypeArgInsideIftypeRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: {[B: Any #read = String #read](B)} val then None end";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  errormsg_t* err = errors_get_first(opt.check.errors);
+  ASSERT_EQ(3U, err->line);
+  ASSERT_EQ(41U, err->pos);
+}
+
+TEST_F(LambdaTest, CapSetOnNestedLambdaInParamInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: {({()} #read)} val]";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetOnNestedLambdaInReturnInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: {(): {()} #read} val]";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, CapSetOnNestedLambdaInReturnInsideIftypeRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: {(): {()} #read} val then None end";
+
+  const char* errs[] = {
+    "a capability set can only appear in a type constraint", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, TupleInLambdaTypeParamConstraintInsideConstraintRejected)
+{
+  const char* src =
+    "class C[A: {[B: (U8, U8)](B)} val]";
+
+  const char* errs[] = {
+    "tuple types can't be used as type constraints", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, TupleInLambdaTypeParamConstraintInsideIftypeRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A]() =>\n"
+    "    iftype A <: {[B: (U8, U8)](B)} val then None end";
+
+  const char* errs[] = {
+    "tuple types can't be used as type constraints", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, ArrowInLambdaTypeParamConstraintInsideConstraintRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun box f[A: {[B: this->String ref](B)} val]() => None";
+
+  const char* errs[] = {
+    "arrow types can't be used as type constraints", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(2U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, ArrowInLambdaTypeParamConstraintInsideIftypeRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun box f[A]() =>\n"
+    "    iftype A <: {[B: this->String ref](B)} val then None end";
+
+  const char* errs[] = {
+    "arrow types can't be used as type constraints", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, ThisViewpointInLambdaConstraintOutsideMethodRejected)
+{
+  const char* src =
+    "class C[A: {(this->String ref)} val]";
+
+  const char* errs[] = {
+    "can only use 'this' for a viewpoint in a method", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, ThisViewpointInLambdaConstraintInRefMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun ref f[A: {(this->String ref)} val]() => None";
+
+  const char* errs[] = {
+    "can only use 'this' for a viewpoint in a box function", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(2U, errors_get_first(opt.check.errors)->line);
+}
+
+TEST_F(LambdaTest, OuterCapSetOnBareLambdaInConstraintHasSingleError)
+{
+  const char* src =
+    "class C[A: @{(U8)} #read]";
+
+  const char* errs[] = {
+    "a bare lambda can only have a 'val' capability", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+  ASSERT_EQ(1U, errors_get_first(opt.check.errors)->line);
+}
