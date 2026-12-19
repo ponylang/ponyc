@@ -85,6 +85,55 @@ token_id trace_member_cap(ast_t* member)
   return TK_NONE;
 }
 
+int trace_cap_mode(token_id cap)
+{
+  trace_caps_t caps = {false, false, false, false};
+  trace_caps_add(&caps, cap);
+  return trace_caps_mode(&caps);
+}
+
+token_id trace_nullable_target_cap(token_id outer, token_id target)
+{
+  switch(outer)
+  {
+    case TK_TAG:
+      return TK_TAG;
+
+    // Through a val, iso^ or trn^ viewpoint or recover val, code can read the
+    // target as val. The collector traces the field under its declared box
+    // type, and box->iso is tag, so an opaque trace would free fields that
+    // code reads.
+    case TK_BOX:
+      if(target == TK_ISO)
+        return TK_BOX;
+      break;
+
+    // Code can write the target through ref aliases of the NullablePointer.
+    // Next to a val member, iso or trn would give an immutable trace, and ref
+    // gives a mutable one.
+    case TK_REF:
+      if((target == TK_ISO) || (target == TK_TRN))
+        return TK_REF;
+      break;
+
+    default: {}
+  }
+
+  // Otherwise, code reads the target, after it consumes the NullablePointer,
+  // with the ephemeral viewpoint outer^->target.
+  token_id cap = target;
+  token_id eph = TK_NONE;
+
+  if(!cap_view_upper(outer, TK_EPHEMERAL, &cap, &eph))
+  {
+    // Only a capability set fails here, and none is left after reification.
+    pony_assert(0);
+    return TK_TAG;
+  }
+
+  return cap;
+}
+
 bool trace_isect_has_union_part(ast_t* type)
 {
   pony_assert(ast_id(type) == TK_ISECTTYPE);

@@ -6555,6 +6555,113 @@ TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
   EXPECT_TRUE(traces_unknown(nested_dispatch, PONY_TRACE_IMMUTABLE));
 }
 
+// The modes that the pony_traceknown and pony_traceknown_routed calls in fn
+// pass with the descriptor named desc.
+static std::vector<uint64_t> desc_modes(llvm::Function* fn,
+  llvm::StringRef desc)
+{
+  std::vector<uint64_t> found;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+      if((call == nullptr) || (call->getCalledFunction() == nullptr))
+        continue;
+
+      auto name = call->getCalledFunction()->getName();
+
+      if((name != "pony_traceknown") && (name != "pony_traceknown_routed"))
+        continue;
+
+      auto* d = llvm::dyn_cast<llvm::GlobalValue>(
+        call->getArgOperand(2)->stripPointerCasts());
+
+      if((d == nullptr) || (d->getName() != desc))
+        continue;
+
+      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
+      if(mode != nullptr)
+        found.push_back(mode->getZExtValue());
+    }
+  }
+
+  return found;
+}
+
+// A non-null NullablePointer's struct target is traced with the mode from
+// trace_nullable_target_cap, at each level of a nested NullablePointer and
+// through a type alias.
+TEST_F(CodegenTest, TraceNullablePointerTargetUsesOuterCapability)
+{
+  const char* src =
+    "struct S\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+    "struct P\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+    "class HoldTag\n"
+    "  let x: NullablePointer[S ref] tag = NullablePointer[S ref].none()\n"
+    "type SA is S ref\n"
+    "type ST is S tag\n"
+    "class HoldVal\n"
+    "  let x: NullablePointer[S ref] val =\n"
+    "    recover val NullablePointer[S ref].none() end\n"
+    "class HoldRefIsoBox\n"
+    "  let x: NullablePointer[NullablePointer[P box] iso] ref =\n"
+    "    NullablePointer[NullablePointer[P box] iso].none()\n"
+    "class HoldAliasIso\n"
+    "  var x: NullablePointer[SA] iso =\n"
+    "    recover iso NullablePointer[SA].none() end\n"
+    "class HoldAliasTag\n"
+    "  let x: NullablePointer[ST] val =\n"
+    "    recover val NullablePointer[ST].none() end\n"
+    "class HoldIsoBox\n"
+    "  var x: NullablePointer[S box] iso =\n"
+    "    recover iso NullablePointer[S box].none() end\n"
+    "class HoldBoxIso\n"
+    "  let x: NullablePointer[S iso] box = NullablePointer[S iso].none()\n"
+    "class HoldRefTrn\n"
+    "  let x: NullablePointer[NullablePointer[P box] trn] ref =\n"
+    "    NullablePointer[NullablePointer[P box] trn].none()\n"
+    "class HoldNested\n"
+    "  let x: NullablePointer[NullablePointer[P ref] ref] tag =\n"
+    "    NullablePointer[NullablePointer[P ref] ref].none()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldTag; HoldVal; HoldIsoBox; HoldBoxIso; HoldRefTrn; HoldNested\n"
+    "    HoldRefIsoBox; HoldAliasIso; HoldAliasTag";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto modes = [&](const char* prefix, const char* desc)
+  {
+    auto* fn = find_defined_function_with_prefix(*module, prefix);
+    EXPECT_NE(fn, nullptr) << prefix;
+    return (fn == nullptr) ? std::vector<uint64_t>{} : desc_modes(fn, desc);
+  };
+
+  using v = std::vector<uint64_t>;
+  EXPECT_EQ(modes("HoldTag_Trace", "S_Desc"), v{PONY_TRACE_OPAQUE});
+  EXPECT_EQ(modes("HoldVal_Trace", "S_Desc"), v{PONY_TRACE_IMMUTABLE});
+  EXPECT_EQ(modes("HoldIsoBox_Trace", "S_Desc"), v{PONY_TRACE_IMMUTABLE});
+  EXPECT_EQ(modes("HoldBoxIso_Trace", "S_Desc"), v{PONY_TRACE_MUTABLE});
+  // ref over trn is ref, then ref over box is box; trn^ over box alone would
+  // be val.
+  EXPECT_EQ(modes("HoldRefTrn_Trace", "P_Desc"), v{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(modes("HoldNested_Trace", "P_Desc"), v{PONY_TRACE_OPAQUE});
+  // ref over iso is ref, then ref over box is box; iso^ over box alone would
+  // be val.
+  EXPECT_EQ(modes("HoldRefIsoBox_Trace", "P_Desc"), v{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(modes("HoldAliasIso_Trace", "S_Desc"), v{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(modes("HoldAliasTag_Trace", "S_Desc"), v{PONY_TRACE_OPAQUE});
+}
+
 // The modes, in order, that a block's calls to pony_traceunknown,
 // pony_traceknown and their routed forms pass.
 static std::vector<uint64_t> trace_block_modes(llvm::BasicBlock* bb)
@@ -8629,4 +8736,94 @@ TEST_F(CodegenTest, TraceTagHolderWalksBoxedTuples)
   // The walk over a box, and the trace of the inline tuple under take_inline's
   // Any tag element, both call the fields walk.
   EXPECT_GE(fields_calls, 2u);
+}
+
+// A NullablePointer element of a tuple in a union is never traced as
+// immutable when its target's own capability gives a mutable trace, at every
+// nesting level and in either member order (TODO(#8022): until the trace
+// combines every live member's capability). A tag NullablePointer's target
+// stays opaque. An element written as an alias counts as the type it names,
+// with any capability written on the alias.
+TEST_F(CodegenTest, TraceNullablePointerBoxElementNoWeaker)
+{
+  const char* src =
+    "struct S\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+    "struct P\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+    "struct Q\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+    "struct R\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+    "type NPR is NullablePointer[R ref]\n"
+    "struct T\n"
+    "  var x: U64 = 0\n"
+    "  new create() => None\n"
+    "type NPT is NullablePointer[T ref]\n"
+    "class ValFirst\n"
+    "  var x: ((NullablePointer[S ref] val, U32) |\n"
+    "    (NullablePointer[S ref] ref, U32) | None) = None\n"
+    "class RefFirst\n"
+    "  var x: ((NullablePointer[S ref] ref, U32) |\n"
+    "    (NullablePointer[S ref] val, U32) | None) = None\n"
+    "class NestedValFirst\n"
+    "  var x: ((NullablePointer[NullablePointer[P box] iso] val, U32) |\n"
+    "    (NullablePointer[NullablePointer[P box] iso] ref, U32) |\n"
+    "    None) = None\n"
+    "class NestedRefFirst\n"
+    "  var x: ((NullablePointer[NullablePointer[P box] iso] ref, U32) |\n"
+    "    (NullablePointer[NullablePointer[P box] iso] val, U32) |\n"
+    "    None) = None\n"
+    "class TagOnly\n"
+    "  var x: ((NullablePointer[Q ref] tag, U32) | None) = None\n"
+    "class Aliased\n"
+    "  var x: ((NPR val, U32) | (NPR, U32) | None) = None\n"
+    "class AliasedRefFirst\n"
+    "  var x: ((NPR, U32) | (NPR val, U32) | None) = None\n"
+    "class TagAliased\n"
+    "  var x: ((NPT tag, U32) | None) = None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ValFirst; RefFirst; NestedValFirst; NestedRefFirst; TagOnly; Aliased\n"
+    "    AliasedRefFirst; TagAliased";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto all_mutable = [&](const char* prefix, const char* desc)
+  {
+    auto* fn = only_holder_trace(*module, prefix);
+    ASSERT_NE(fn, nullptr) << prefix;
+    auto modes = desc_modes(fn, desc);
+    EXPECT_FALSE(modes.empty()) << prefix;
+
+    for(uint64_t mode : modes)
+      EXPECT_EQ(mode, (uint64_t)PONY_TRACE_MUTABLE) << prefix;
+  };
+
+  all_mutable("ValFirst_Trace", "S_Desc");
+  all_mutable("RefFirst_Trace", "S_Desc");
+  all_mutable("NestedValFirst_Trace", "P_Desc");
+  all_mutable("NestedRefFirst_Trace", "P_Desc");
+  all_mutable("Aliased_Trace", "R_Desc");
+  all_mutable("AliasedRefFirst_Trace", "R_Desc");
+
+  auto all_opaque = [&](const char* prefix, const char* desc)
+  {
+    auto* fn = only_holder_trace(*module, prefix);
+    ASSERT_NE(fn, nullptr) << prefix;
+    auto modes = desc_modes(fn, desc);
+    EXPECT_FALSE(modes.empty()) << prefix;
+
+    for(uint64_t mode : modes)
+      EXPECT_EQ(mode, (uint64_t)PONY_TRACE_OPAQUE) << prefix;
+  };
+
+  all_opaque("TagOnly_Trace", "Q_Desc");
+  all_opaque("TagAliased_Trace", "T_Desc");
 }

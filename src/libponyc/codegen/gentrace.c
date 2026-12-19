@@ -464,12 +464,42 @@ static trace_t trace_type(ast_t* type, compile_t* c)
   return TRACE_DYNAMIC;
 }
 
-static void trace_nullable_pointer(compile_t* c, LLVMValueRef ctx,
-  LLVMValueRef object, ast_t* type)
+static bool stronger_mode(int a, int b);
+
+static ast_t* unfold_alias(ast_t* type, ast_t** unfolded);
+
+// Traces the target of the NullablePointer at object, whose type is type, if
+// it isn't null, with the capability that trace_nullable_target_cap gives, and
+// a nested NullablePointer's target the same way.
+//
+// With no_weaker, a target is never traced as immutable when its own
+// capability gives a mutable trace. A holder's trace function traces a boxed
+// tuple's element once for each tuple member of a union, and the first trace
+// that isn't opaque sets the struct's mode, so an immutable trace from one
+// member could win over a mutable one from another. An opaque trace never
+// sets it, so a tag NullablePointer's target is traced opaquely, though a
+// non-tag NullablePointer element of another member still traces it.
+// TODO(#8022): combine the capabilities of every live member instead.
+static void trace_nullable_pointer_target(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef object, ast_t* type, bool no_weaker)
 {
-  // Only trace the element if it isn't NULL.
-  ast_t* type_args = ast_childidx(type, 2);
-  ast_t* elem = ast_child(type_args);
+  ast_t* unfolded_type;
+  type = unfold_alias(type, &unfolded_type);
+  pony_assert(ast_id(type) == TK_NOMINAL);
+
+  ast_t* unfolded;
+  ast_t* elem = unfold_alias(ast_child(ast_childidx(type, 2)), &unfolded);
+  pony_assert(ast_id(elem) == TK_NOMINAL);
+
+  token_id own = cap_single(elem);
+  token_id cap = trace_nullable_target_cap(cap_single(type), own);
+  int mode = trace_cap_mode(cap);
+
+  if(no_weaker && (mode != PONY_TRACE_OPAQUE) &&
+    stronger_mode(trace_cap_mode(own), mode))
+    cap = own;
+
+  ast_t* target = replace_cap_and_ephemeral(elem, cap, TK_NONE);
 
   LLVMValueRef test = LLVMBuildIsNull(c->builder, object, "");
   LLVMBasicBlockRef is_false = codegen_block(c, "");
@@ -477,12 +507,27 @@ static void trace_nullable_pointer(compile_t* c, LLVMValueRef ctx,
   LLVMBuildCondBr(c->builder, test, is_true, is_false);
 
   LLVMPositionBuilderAtEnd(c->builder, is_false);
-  gentrace(c, ctx, object, elem);
+
+  // A NullablePointer's value is its target's address, so a nested one's
+  // target is at the same address.
+  if(no_weaker && is_nullable_pointer(target))
+    trace_nullable_pointer_target(c, ctx, object, target, true);
+  else
+    gentrace(c, ctx, object, target);
+
   LLVMBuildBr(c->builder, is_true);
 
   LLVMMoveBasicBlockAfter(is_true, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, is_true);
+  ast_free_unattached(target);
+
+  if(unfolded != NULL)
+    ast_free_unattached(unfolded);
+
+  if(unfolded_type != NULL)
+    ast_free_unattached(unfolded_type);
 }
+
 
 void gentrace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   reach_type_t* t, int mutability)
@@ -2030,7 +2075,7 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         LLVMMoveBasicBlockAfter(trace_block, LLVMGetInsertBlock(c->builder));
         LLVMPositionBuilderAtEnd(c->builder, trace_block);
         LLVMValueRef object = gendesc_fieldload(c, ptr, field_info);
-        gentrace(c, ctx, object, child);
+        trace_nullable_pointer_target(c, ctx, object, child, true);
         LLVMBuildBr(c->builder, skip_block);
 
         LLVMMoveBasicBlockAfter(skip_block, LLVMGetInsertBlock(c->builder));
@@ -3518,7 +3563,7 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
       break;
 
     case TRACE_NULLABLE_POINTER:
-      trace_nullable_pointer(c, ctx, value, type);
+      trace_nullable_pointer_target(c, ctx, value, type, false);
       break;
 
     case TRACE_VAL_KNOWN:
