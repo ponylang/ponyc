@@ -11,6 +11,7 @@ actor \nodoc\ _TestResolveNotify is dep.ResolveNotify
   let _expected_fetched: USize
   let _expected_skipped: USize
   let _expected_error_substring: (String val | None)
+  let _expected_error_source: (String val | None)
 
   new create(
     h: TestHelper,
@@ -19,7 +20,8 @@ actor \nodoc\ _TestResolveNotify is dep.ResolveNotify
     expected_errors: USize = 0,
     expected_fetched: USize = 0,
     expected_skipped: USize = 0,
-    expected_error_substring: (String val | None) = None)
+    expected_error_substring: (String val | None) = None,
+    expected_error_source: (String val | None) = None)
   =>
     _h = h
     _expect_failed = expect_failed
@@ -28,6 +30,7 @@ actor \nodoc\ _TestResolveNotify is dep.ResolveNotify
     _expected_fetched = expected_fetched
     _expected_skipped = expected_skipped
     _expected_error_substring = expected_error_substring
+    _expected_error_source = expected_error_source
 
   be resolve_failed(message: String val) =>
     if not _expect_failed then
@@ -61,6 +64,15 @@ actor \nodoc\ _TestResolveNotify is dep.ResolveNotify
         end
         _h.assert_true(found,
           "no error message containing '" + sub + "'")
+      end
+      match _expected_error_source
+      | let src: String val =>
+        var found = false
+        for (source, _) in errors.values() do
+          if source == src then found = true; break end
+        end
+        _h.assert_true(found,
+          "no error source matching '" + src + "'")
       end
     end
     _h.complete(true)

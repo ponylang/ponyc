@@ -132,20 +132,14 @@ actor Main
       let doc_str = cmd.option("documentation-url").string()
       let doc_url: (String val | None) =
         if doc_str.size() == 0 then None else doc_str end
-      let config_path = cmd.arg("config-file").string()
-      let config_dir = Path.dir(config_path)
-      let config = ConfigAccess(auth, config_path)
-      Add(
+      Add.from_config_path(
         env,
-        config,
+        auth,
+        cmd.arg("config-file").string(),
         _AddHandler(env),
         cmd.arg("name").string(),
         cmd.arg("url").string()
-        where work_dir =
-            if config_dir.size() == 0 then "."
-            else config_dir
-            end,
-          dep_type = cmd.option("type").string(),
+        where dep_type = cmd.option("type").string(),
           ref_name = ref_opt,
           documentation_url = doc_url)
     | "remove" => _not_implemented(env, "remove")
