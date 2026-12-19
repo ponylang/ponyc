@@ -4277,3 +4277,449 @@ TEST_F(IftypeTest, GuardMakesConstraintLoop)
 
   TEST_ERROR(src, "couldn't find 'show' in 'B'");
 }
+
+// Outside the then branch, a narrowed value's type is the condition's
+// supertype, and a type parameter there keeps its own start capability. See
+// ponylang/ponyc#8047 and ponylang/ponyc#8053.
+
+TEST_F(IftypeTest, TypeParamSupertypeKeepsAllMembers)
+{
+  // With R = U = A ref, the value is an A ref, not a B.
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), U: R](u: U): B tag =>\n"
+    "    iftype U <: R then u else B end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeKeepsAllMembersOfReadConstraint)
+{
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | C box), U: R](u: U): C box =>\n"
+    "    iftype U <: R then u else C end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamInSupertypeUnionKeepsAllMembers)
+{
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "actor C\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), U: R](u: U): (B tag | C tag) =>\n"
+    "    iftype U <: (R | C tag) then u else B end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamInSupertypeIntersectionKeepsAllMembers)
+{
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), U: R](u: U): B tag =>\n"
+    "    iftype U <: (R & Any tag) then u else B end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeKeepsAllMembersThroughNestedIftypes)
+{
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), S: (A ref | B tag), U: R](u: U): B tag =>\n"
+    "    iftype R <: S then\n"
+    "      iftype U <: R then u else B end\n"
+    "    else\n"
+    "      B\n"
+    "    end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, AliasedTypeParamSupertypeStaysAliasedWhenConsumed)
+{
+  // With R = A iso and U = A tag, `consume u` is still an A tag, not an
+  // A iso^.
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[R: (A iso | C tag), U: R!](u: U): (A iso^ | C tag) =>\n"
+    "    iftype U <: R! then consume u else recover A end end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, AliasedTypeParamInSupertypeUnionStaysAliasedWhenConsumed)
+{
+  const char* src =
+    "class A\n"
+    "actor C\n"
+    "actor D\n"
+    "primitive P\n"
+    "  fun f[R: (A iso | C tag), U: (R! | D tag)](u: U):\n"
+    "    (A iso^ | C tag | D tag)\n"
+    "  =>\n"
+    "    iftype U <: (R! | D tag) then consume u else D end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeKeepsAllMembersInBreakValue)
+{
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), U: R](u: U): B tag =>\n"
+    "    while true do\n"
+    "      iftype U <: R then break u else B end\n"
+    "    else\n"
+    "      B\n"
+    "    end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeKeepsAllMembersInMatchSubject)
+{
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), U: R](u: U): B tag =>\n"
+    "    match iftype U <: R then u else B end\n"
+    "    | let x: B tag => x\n"
+    "    end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeKeepsAllMembersForTupleSubject)
+{
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), U: R, V: R](u: U, v: V): B tag =>\n"
+    "    iftype (U, V) <: (R, R) then u else B end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeThroughAliasKeepsAllMembers)
+{
+  const char* src =
+    "class A\n"
+    "actor B\n"
+    "  be go() => None\n"
+    "actor C\n"
+    "type Or[X] is (X | C tag)\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | B tag), U: R](u: U): (B tag | C tag) =>\n"
+    "    iftype U <: Or[R] then u else B end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeReplaysValConversion)
+{
+  // `consume val u` is a C val, and no member of R's constraint is a C val.
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "primitive P\n"
+    "  fun f[R: (C iso | C ref | D val), U: C iso](u: U): (R | None) =>\n"
+    "    iftype U <: R then consume val u else None end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeReplaysRecoverConversion)
+{
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "primitive P\n"
+    "  fun f[R: (C iso | C trn | D val), U: C iso](u: U): (R | None) =>\n"
+    "    iftype U <: R then recover ref consume u end else None end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, TypeParamSupertypeKeepsCapabilitiesOfOtherMembers)
+{
+  // R can be `(A ref | C val)` while U is an A ref. If x were written as
+  // `R ref`, T = `R ref` would meet `I ref` through R's A ref member alone,
+  // but T reifies as `(A ref | C val)`, so `g` would return the C val as an
+  // `Any ref`.
+  const char* src =
+    "interface I\n"
+    "  fun ref bump(): U64\n"
+    "class A\n"
+    "  var n: U64 = 0\n"
+    "  fun ref bump(): U64 => n = n + 1\n"
+    "class C\n"
+    "primitive Q\n"
+    "  fun g[T: I ref](t: T, c: C val): (Any ref | None) =>\n"
+    "    let z: (T | C val) = c\n"
+    "    match z\n"
+    "    | let y: T => y\n"
+    "    else None end\n"
+    "primitive P\n"
+    "  fun f[R: (A ref | C val), U: A ref](u: U, c: C val):\n"
+    "    (Any ref | None)\n"
+    "  =>\n"
+    "    let x = iftype U <: R then u else return None end\n"
+    "    Q.g(x, c)\n";
+
+  TEST_ERROR(src, "type argument is outside its constraint");
+}
+
+TEST_F(IftypeTest, LambdaParameterThroughAliasedTypeParamSupertype)
+{
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[R: (A iso | C tag), U: R!](u: U): (A tag | C tag) =>\n"
+    "    iftype U <: R! then\n"
+    "      let g = {(x: U): (A tag | C tag) => x}\n"
+    "      g(u)\n"
+    "    else\n"
+    "      A\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A ref = A\n"
+    "    P.f[A iso, A tag](a)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, NarrowedValueThroughNominalSupertypeKeepsCapability)
+{
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[U: (A ref | C ref)](u: U): A ref =>\n"
+    "    iftype U <: A box then u else A end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[A ref](A)\n"
+    "    P.f[C ref](C)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, NarrowedValueThroughViewpointAliasSupertype)
+{
+  const char* src =
+    "class A\n"
+    "type V is box->A\n"
+    "primitive P\n"
+    "  fun f[U: A #read](u: U): A box =>\n"
+    "    iftype U <: V then u else A end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[A box](A)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, NarrowedValueThroughViewpointAliasInSupertypeUnion)
+{
+  const char* src =
+    "class A\n"
+    "type V is box->A\n"
+    "primitive P\n"
+    "  fun f[U: (A #read | None)](u: U): (A box | None) =>\n"
+    "    iftype U <: (V | None) then u else None end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[A ref](A)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, ObjectLiteralParameterThroughViewpointAliasSupertype)
+{
+  const char* src =
+    "class A\n"
+    "type V is box->A\n"
+    "primitive P\n"
+    "  fun f[U: A #read](u: U): Bool =>\n"
+    "    iftype U <: V then\n"
+    "      let o = object fun h(x: U): Bool => true end\n"
+    "      true\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[A ref](A)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LiteralsThroughEphemeralAliasSupertype)
+{
+  // In the literals, A is a `String iso`, not an ephemeral one.
+  const char* src =
+    "type Ephem is String iso^\n"
+    "primitive P\n"
+    "  fun f[A](a: A): Bool =>\n"
+    "    iftype A <: Ephem then\n"
+    "      let o = object fun h(x: A): Bool => true end\n"
+    "      let c = {(x: A): A^ => consume x } val\n"
+    "      let t: {(A): Bool} val = {(x: A): Bool => true } val\n"
+    "      true\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[String iso](recover String end)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LambdaTypeThroughAliasedTypeParamSupertype)
+{
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun f[R: (A iso | C tag), U: R!](u: U): (A tag | C tag) =>\n"
+    "    iftype U <: R! then\n"
+    "      let t: {(U): (A tag | C tag)} val =\n"
+    "        {(x: U): (A tag | C tag) => x} val\n"
+    "      t(u)\n"
+    "    else\n"
+    "      A\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A ref = A\n"
+    "    P.f[A iso, A tag](a)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, FieldThroughUnionSupertypeInBoxMethod)
+{
+  // Read in a box method, the field is `this->U`, so the written union gets
+  // the viewpoint on each member.
+  const char* src =
+    "class A\n"
+    "class H[U: (A ref | None)]\n"
+    "  let x: U\n"
+    "  new create(x': U) => x = x'\n"
+    "  fun get(): (A box | None) =>\n"
+    "    iftype U <: (A ref | None) then x else None end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    H[A ref](A).get()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, FieldThroughUnionAliasSupertypeInBoxMethod)
+{
+  const char* src =
+    "class A\n"
+    "  fun hi(): String => \"hi\"\n"
+    "type Opt[X] is (X | None)\n"
+    "class H[R: A ref, U: (A ref | None)]\n"
+    "  let x: U\n"
+    "  new create(x': U) => x = x'\n"
+    "  fun get(): (A box | None) =>\n"
+    "    iftype U <: Opt[R] then x else None end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    match H[A ref, A ref](A).get()\n"
+    "    | let a: A box => a.hi()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, FieldThroughUnionSupertypeKeepsViewpoint)
+{
+  // In a box method the field is `this->U`, so its value is not a ref.
+  const char* src =
+    "class A\n"
+    "class C\n"
+    "class H[U: (A ref | C ref)]\n"
+    "  let x: U\n"
+    "  new create(x': U) => x = x'\n"
+    "  fun get(): (A ref | C ref) =>\n"
+    "    iftype U <: (A ref | C ref) then x else C end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
+
+TEST_F(IftypeTest, FieldThroughIntersectionSupertypeInBoxMethod)
+{
+  const char* src =
+    "interface I\n"
+    "  fun hi(): String\n"
+    "class A\n"
+    "  fun hi(): String => \"hi\"\n"
+    "class H[U: A ref]\n"
+    "  let x: U\n"
+    "  new create(x': U) => x = x'\n"
+    "  fun get(): (A box & I box) =>\n"
+    "    iftype U <: (A ref & I ref) then x else A end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    H[A ref](A).get().hi()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, FieldThroughIntersectionSupertypeKeepsViewpoint)
+{
+  const char* src =
+    "interface I\n"
+    "  fun hi(): String\n"
+    "class A\n"
+    "  fun hi(): String => \"hi\"\n"
+    "class H[U: A ref]\n"
+    "  let x: U\n"
+    "  new create(x': U) => x = x'\n"
+    "  fun get(): (A ref & I ref) =>\n"
+    "    iftype U <: (A ref & I ref) then x else A end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}
