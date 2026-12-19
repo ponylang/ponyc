@@ -14856,7 +14856,11 @@ TEST_F(VerifyTest, ShortCircuitRepeatContinueConsumeRejected)
     "      take(consume x)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
+  // The continue path leaves x consumed when `cond` is false, and the else
+  // clause consumes it again.
+  TEST_ERRORS_2(src,
+    "identifier 'x' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(VerifyTest, ShortCircuitRepeatContinueReachesElse)
@@ -22362,4 +22366,594 @@ TEST_F(VerifyTest, LetFieldOfEmbedFieldNotCheckedForSingleAssignment)
   TEST_ERRORS_2(src,
     "can't reassign to a let field",
     "can't reassign to a let field");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignNestedScopeExitsAllReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var a: U32\n"
+    "    if c then\n"
+    "      var b: U32\n"
+    "      if d then b = 1 end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Local variable b is not assigned a value in all code paths",
+    "Local variable a is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardConsumeInBodySingleError)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: K iso; c and ((k = K); true) =>\n"
+    "      Sink(consume k)\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignErrorInRepeatBodyDoesNotHideAssignment)
+{
+  // Every path through the loop assigns y, so only the read of k is an error.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: U8\n"
+    "    repeat\n"
+    "      y = 1\n"
+    "      var k: U8\n"
+    "      if c and ((k = 1); true) then None end\n"
+    "      k\n"
+    "    until c end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignErrorInWhileBodyDoesNotHideAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: U8\n"
+    "    while c do\n"
+    "      y = 1\n"
+    "      var k: U8\n"
+    "      if c and ((k = 1); true) then None end\n"
+    "      k\n"
+    "    else\n"
+    "      return\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignErrorInGuardDoesNotHideGuardLocal)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 if\n"
+    "      var g: U8; var k: Bool; (c and ((k = true); true)) and k =>\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "Local variable g is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignErrorInLoopBeforeJumpDoesNotHideAssignment)
+{
+  // The repeat assigns y on every path, so `return 1` leaves y assigned.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool): U8 =>\n"
+    "    if d then\n"
+    "      var y: U8\n"
+    "      if c then\n"
+    "        repeat\n"
+    "          y = 1\n"
+    "          var k: U8\n"
+    "          if c and ((k = 1); true) then None end\n"
+    "          k\n"
+    "        until c end\n"
+    "        return 1\n"
+    "      end\n"
+    "      y = 2\n"
+    "      return y\n"
+    "    end\n"
+    "    0";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignErrorInThenClauseDoesNotHideAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: U8\n"
+    "    try\n"
+    "      x = 1\n"
+    "      try error else error then\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReturnThroughErroringThenStillChecked)
+{
+  // The error path reaches `return 0` with y unassigned; the return runs the
+  // then clause, which has a compile error.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(b: Bool) ? => if b then error end\n"
+    "primitive P\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    if c then\n"
+    "      var y: U8\n"
+    "      try\n"
+    "        Q(c)?\n"
+    "        y = 1\n"
+    "        return y\n"
+    "      else\n"
+    "        return 0\n"
+    "      then\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      end\n"
+    "    end\n"
+    "    0";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "Local variable y is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignConstructorReturnAfterErrorInLoop)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then return end\n"
+    "    then\n"
+    "      repeat\n"
+    "        f = 1\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      until c end\n"
+    "    end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignPartialErrorInThenClauseDoesNotHideAssignment)
+{
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(b: Bool) ? => if b then error end\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: U8\n"
+    "    try\n"
+    "      x = 1\n"
+    "      try Q(c)? else Q(c)? then\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignErrorInLoopInBranchDoesNotHideAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: U8\n"
+    "    if c then\n"
+    "      repeat\n"
+    "        y = 1\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      until c end\n"
+    "    else\n"
+    "      y = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignErrorInLoopInCaseDoesNotHideAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 =>\n"
+    "      var y: U8\n"
+    "      repeat\n"
+    "        y = 1\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      until c end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignUnassignedInLoopLaterReadAllowed)
+{
+  // Only x is unassigned; y is assigned on every path through the loop.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    var y: U32\n"
+    "    repeat\n"
+    "      var x: U32\n"
+    "      if c then x = 1 end\n"
+    "      y = 1\n"
+    "    until true end\n"
+    "    y";
+
+  TEST_ERRORS_1(src,
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignUnassignedInLoopsAllReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var a: U32\n"
+    "    while c do\n"
+    "      var z: U32\n"
+    "      None\n"
+    "    end\n"
+    "    while c do\n"
+    "      var y: U32\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_3(src,
+    "Local variable z is not assigned a value in all code paths",
+    "Local variable y is not assigned a value in all code paths",
+    "Local variable a is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignNestedScopeInConditionScopeReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    if var a: U8; c then\n"
+    "      var b: U32\n"
+    "      if d then b = 1 end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Local variable b is not assigned a value in all code paths",
+    "Local variable a is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignNestedScopeInCaseReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, d: Bool) =>\n"
+    "    match x\n"
+    "    | let v: U8 =>\n"
+    "      var a: U8\n"
+    "      if d then\n"
+    "        var b: U32\n"
+    "        if d then b = 1 end\n"
+    "        a = 1\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Local variable b is not assigned a value in all code paths",
+    "Local variable a is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignContinueThroughErroringThenChecked)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      var x: U8\n"
+    "      if c then x = 1 end\n"
+    "      try\n"
+    "        continue\n"
+    "      then\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignBreakThroughErroringThenChecked)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      var x: U8\n"
+    "      if c then x = 1 end\n"
+    "      try\n"
+    "        break\n"
+    "      then\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignMatchGuardAssignValueInBodySingleError)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, c: Bool): U8 =>\n"
+    "    match x\n"
+    "    | let v: U8 if var k: U8; c and ((k = 1); true) =>\n"
+    "      k = 2\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignExhaustiveMatchWithoutElseAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool) =>\n"
+    "    var y: U32\n"
+    "    match a\n"
+    "    | true => y = 1\n"
+    "    | false => y = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignRepeatWithContinueAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: U32\n"
+    "    repeat\n"
+    "      y = 1\n"
+    "      if c then continue end\n"
+    "    until c end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchOperandScopeReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(x: U8, d: Bool) =>\n"
+    "    match var a: U8; x\n"
+    "    | let v: U8 =>\n"
+    "      var b: U32\n"
+    "      if d then b = 1 end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Local variable a is not assigned a value in all code paths",
+    "Local variable b is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignWhileConditionScopeReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while var w: U32; c do\n"
+    "      var b: U32\n"
+    "      if c then b = 1 end\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "Local variable b is not assigned a value in all code paths",
+    "Local variable w is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignRepeatConditionScopeReported)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      var b: U32\n"
+    "      if c then b = 1 end\n"
+    "    until var r: U32; c end";
+
+  TEST_ERRORS_2(src,
+    "Local variable b is not assigned a value in all code paths",
+    "Local variable r is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatConditionCheckedAfterBodyError)
+{
+  // The condition is first walked after the body; the body's error doesn't hide
+  // the condition's.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      var k: Bool\n"
+    "      if c and ((k = true); true) then None end\n"
+    "      k\n"
+    "    until\n"
+    "      var j: Bool\n"
+    "      if c and ((j = true); true) then None end\n"
+    "      j\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignContinuePathCheckedAfterConditionError)
+{
+  // The condition has an error; the continue path still reaches the else clause
+  // with y unassigned.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: U8\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      y = 1\n"
+    "    until\n"
+    "      var k: Bool\n"
+    "      if c and ((k = true); true) then None end\n"
+    "      k\n"
+    "    else\n"
+    "      None\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "Local variable y is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignValueBreakThroughErroringThenChecked)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): (U8 | None) =>\n"
+    "    while c do\n"
+    "      var x: U8\n"
+    "      if c then x = 1 end\n"
+    "      try\n"
+    "        break 0\n"
+    "      then\n"
+    "        var k: U8\n"
+    "        if c and ((k = 1); true) then None end\n"
+    "        k\n"
+    "      end\n"
+    "    else\n"
+    "      1\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "Local variable x is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeclarationBeforeJumpInLeftSideAllowed)
+{
+  // The left side runs before the right side, so z is assigned before the
+  // return.
+  const char* src =
+    "class C\n"
+    "  var f: U8 = 0\n"
+    "  fun ref g(b: Bool): U8 =>\n"
+    "    (var z: U8; z = 1; this).f = (if b then return 0 else U8(1) end)\n"
+    "    if b then return 1 else return 2 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeclarationBeforeBreakInLeftSideAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8 = 0\n"
+    "  fun ref g(b: Bool): U8 =>\n"
+    "    while\n"
+    "      (var w: U8; w = 1; this).f = (if b then break 0 else U8(1) end)\n"
+    "      b\n"
+    "    do\n"
+    "      1\n"
+    "    else\n"
+    "      2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignRepeatedConditionWalkDoesNotHideLocal)
+{
+  // Only the walk of the condition after `continue` reads q unassigned, and its
+  // reports are discarded after the body's error; q is still reported where its
+  // scope ends.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var q: Bool\n"
+    "    repeat\n"
+    "      var k: Bool\n"
+    "      if c and ((k = true); true) then None end\n"
+    "      k\n"
+    "      if c then continue end\n"
+    "      q = true\n"
+    "    until q end";
+
+  TEST_ERRORS_2(src,
+    "can't use an undefined variable in an expression",
+    "Local variable q is not assigned a value in all code paths");
 }

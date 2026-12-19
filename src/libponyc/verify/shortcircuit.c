@@ -114,9 +114,11 @@ typedef struct sc_ctx_t
   // Incomplete `this` nodes seen during sc_walk, checked once the walk ends so
   // sibling subexpressions know which `this` occurrences were incomplete.
   sc_ast_set_t incomplete_this;
-  // TK_VAR nodes already reported as not assigned in all code paths, so
-  // repeated cleanup or loop walks emit at most one error per declaration.
+  // TK_VAR nodes that already have a "not assigned in all code paths" error or
+  // an undefined-read error. A scope exit doesn't report a node in this set.
   sc_ast_set_t reported_undef_vars;
+  // Nonzero while a walk's reports go to a scratch list (sc_quiet_begin).
+  size_t quiet;
   // Assignments already reported as assigning a let or embed field more than
   // once, so repeated cleanup walks report each assignment at most once.
   sc_ast_set_t reported_reassigns;
@@ -868,7 +870,7 @@ static bool sc_is_uninit_var_sym(const symbol_t* sym)
 
 static void sc_report_undef_var(sc_ctx_t* ctx, ast_t* def, const char* name)
 {
-  if(!sc_ast_set_insert(&ctx->reported_undef_vars, def))
+  if((ctx->quiet > 0) || !sc_ast_set_insert(&ctx->reported_undef_vars, def))
     return;
 
   ast_error(ctx->opt->check.errors, def,
@@ -930,9 +932,7 @@ static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
 
 // For a scope with no reachable normal exit, an uninitialized `var` local must
 // be assigned on every live explicit jump leaving the scope after its
-// declaration (including crossed `try ... then` clauses). Keep in sync with
-// pass/refer.c (`refer_check_jumping_scope_vars_within`): diverging causes
-// false positives or missed definite-assignment errors.
+// declaration (including crossed `try ... then` clauses).
 static bool sc_check_var_scope_jumps(sc_ctx_t* ctx, ast_t* scope_ast,
   ast_t* within_ast, const sc_ast_set_t* leaving_undef)
 {
@@ -985,7 +985,7 @@ static bool sc_finish_var_scope(sc_ctx_t* ctx, ast_t* scope_ast,
     pony_assert(var_frame.kind == SC_FRAME_VAR_SCOPE);
   }
 
-  if(ok && ast_has_scope(scope_ast) &&
+  if(ast_has_scope(scope_ast) &&
     !sc_check_var_scope_part(ctx, scope_ast, within_ast, state,
       track_vars ? &var_frame.leaving_undef : NULL))
     ok = false;
@@ -1014,14 +1014,11 @@ static bool sc_is_rewalk_while_var(const sc_ctx_t* ctx, ast_t* decl)
   return symtab_find(tab, ast_name(id), NULL) == decl;
 }
 
-// Check definite assignment for uninitialized TK_WHILE-owned vars, matching
-// pass/refer.c (refer_while_statuses, apply_break_statuses,
-// set_break_statuses, refer_check_jumping_scope_vars_within): every live
+// Check definite assignment for uninitialized TK_WHILE-owned vars: every live
 // body/else exit and every value break after the variable's declaration must
 // assign it; when neither body nor else exits normally and no live value break
 // follows the declaration, every live explicit jump leaving the loop after the
-// declaration must assign it. Diverging causes false positives or missed
-// definite-assignment errors.
+// declaration must assign it.
 static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
   const sc_state_t* body_then_cond, const sc_state_t* else_exit,
   const sc_exit_states_t* live_exits, const sc_exit_states_t* dead_exits,
@@ -1392,41 +1389,49 @@ static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
   bool ok = true;
   bool live = false;
 
+  // A compile error reported in the cleanup doesn't stop the exits through it:
+  // the walk still applies every assignment in the cleanup.
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->cleanup_error_state, cache,
     &live))
     ok = false;
-  else if(live)
+
+  if(live)
     sc_route_error(ctx, &exits->cleanup_error_state, false, NULL);
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->cleanup_explicit_error_state,
     cache, &live))
     ok = false;
-  else if(live)
+
+  if(live)
     sc_route_error(ctx, &exits->cleanup_explicit_error_state, true, saved->ast);
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->return_state, cache, &live))
     ok = false;
-  else if(live && !sc_route_return(ctx, &exits->return_state,
+
+  if(live && !sc_route_return(ctx, &exits->return_state,
     is_live ? saved->return_site : NULL, saved->ast))
     ok = false;
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->break_value_state, cache,
     &live))
     ok = false;
-  else if(live)
+
+  if(live)
     sc_route_loop_jump(ctx, &exits->break_value_state, false, true,
       saved->loop_depth, saved->ast);
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->break_novalue_state, cache,
     &live))
     ok = false;
-  else if(live)
+
+  if(live)
     sc_route_loop_jump(ctx, &exits->break_novalue_state, false, false,
       saved->loop_depth, saved->ast);
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->continue_state, cache, &live))
     ok = false;
-  else if(live)
+
+  if(live)
     sc_route_loop_jump(ctx, &exits->continue_state, true, false,
       saved->loop_depth, saved->ast);
 
@@ -2440,6 +2445,18 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast, sym_status_t st)
   return true;
 }
 
+static bool sc_check_local_read(sc_ctx_t* ctx, ast_t* ast, ast_t* def,
+  sym_status_t st)
+{
+  if(sc_check_status_read(ctx, ast, st))
+    return true;
+
+  if(sym_status_is_undefined(st) && (ctx->quiet == 0))
+    sc_ast_set_insert(&ctx->reported_undef_vars, def);
+
+  return false;
+}
+
 static void sc_preregister_assign_decls(const sc_ctx_t* ctx, ast_t* node,
   sc_state_t* state)
 {
@@ -2542,7 +2559,8 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
       bool ok = true;
 
       if(need_value)
-        ok = sc_check_status_read(ctx, node, sc_state_get(state, def, NULL));
+        ok = sc_check_local_read(ctx, node, def,
+          sc_state_get(state, def, NULL));
 
       sc_state_set(state, def, NULL, SYM_DEFINED);
       sc_state_reset_subfields(state, def, NULL);
@@ -2995,13 +3013,11 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
         // Every non-jumping path through an unparenthesized match guard must
         // assign any `var` local declared directly in that guard, because a
-        // false guard exits the case without running its body. Keep in sync
-        // with pass/refer.c (refer_pre_case): diverging causes false positives
-        // or missed definite-assignment errors.
+        // false guard exits the case without running its body.
         sc_state_t after_guard = sc_state_empty(false);
         bool has_after_guard = false;
 
-        if(case_ok && !cs.jumps_away && (ast_id(guard) != TK_NONE) &&
+        if(!cs.jumps_away && (ast_id(guard) != TK_NONE) &&
           ast_has_scope(the_case) && sc_has_uninit_var_within(the_case, guard))
         {
           after_guard = sc_state_clone(&cs);
@@ -3029,25 +3045,25 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           pony_assert(case_var_frame.kind == SC_FRAME_VAR_SCOPE);
         }
 
-        if(case_ok && ast_has_scope(the_case))
+        bool guard_ok = !has_after_guard ||
+          sc_check_scope_vars_defined_within(ctx, the_case, guard,
+            &after_guard);
+
+        if(ast_has_scope(the_case))
         {
           const sc_ast_set_t* leaving =
             track_case_vars ? &case_var_frame.leaving_undef : NULL;
-          bool guard_ok = !has_after_guard ||
-            sc_check_scope_vars_defined_within(ctx, the_case, guard,
-              &after_guard);
-          // Keep jumping-case definite-assignment checks for `pattern`- and
-          // `body`-declared uninitialised `var` locals in sync with
-          // pass/refer.c (refer_case): diverging causes false positives or
-          // missed definite-assignment errors.
           bool pattern_ok = (ast_id(pattern) == TK_NONE) ||
             sc_check_var_scope_part(ctx, the_case, pattern, &cs, leaving);
           bool body_ok = (ast_id(body) == TK_NONE) ||
             sc_check_var_scope_part(ctx, the_case, body, &cs, leaving);
 
-          if(!guard_ok || !pattern_ok || !body_ok)
+          if(!pattern_ok || !body_ok)
             case_ok = false;
         }
+
+        if(!guard_ok)
+          case_ok = false;
 
         if(track_case_vars)
           sc_frame_free(&case_var_frame);
@@ -3091,7 +3107,7 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     }
   }
 
-  if(ok && ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
+  if(ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
     ok = false;
 
   return ok;
@@ -3288,18 +3304,50 @@ static void sc_walk_repeat_cond_entry(sc_ctx_t* ctx, ast_t* loop_ast,
   sc_state_free(&entry_copy);
 }
 
+// A walk that repeats code the loop's first walk already checked still runs
+// after the loop has reported an error, so the loop's exit state includes every
+// path. Its reports would repeat or follow from that error, so they go to a
+// scratch list, and the walk records nothing as reported.
+static void sc_quiet_begin(sc_ctx_t* ctx, errors_t** saved, bool quiet)
+{
+  *saved = NULL;
+
+  if(!quiet)
+    return;
+
+  *saved = ctx->opt->check.errors;
+  ctx->opt->check.errors = errors_alloc();
+  ctx->quiet++;
+}
+
+static void sc_quiet_end(sc_ctx_t* ctx, errors_t* saved)
+{
+  if(saved == NULL)
+    return;
+
+  errors_free(ctx->opt->check.errors);
+  ctx->opt->check.errors = saved;
+  ctx->quiet--;
+}
+
 static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
   ast_t* cond, ast_t* body_scope, size_t frame_idx, const sc_state_t* pre_loop,
   const sc_state_t* body_entry, const sc_state_t* body_exit,
   sc_state_t* out_body_then_cond, sc_state_t* out_continue_then_cond, bool* ok)
 {
   bool is_repeat = (ast_id(loop_ast) == TK_REPEAT);
+  // A while's condition is walked before its body; a repeat's is first walked
+  // here.
+  bool cond_walked = !is_repeat;
+  errors_t* saved = NULL;
 
   // Normal exit from body runs cond (skips else_clause on loop exit).
   sc_state_t body_then_cond = sc_state_empty(false);
 
-  if(*ok && body_exit->reachable && !body_exit->jumps_away)
+  if(body_exit->reachable && !body_exit->jumps_away)
   {
+    sc_quiet_begin(ctx, &saved, cond_walked && !*ok);
+
     if(is_repeat)
     {
       sc_walk_repeat_cond_entry(ctx, loop_ast, cond, frame_idx, body_exit,
@@ -3312,13 +3360,18 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
       if(!sc_walk_loop_backedge_cond(ctx, loop_ast, cond, &body_then_cond))
         *ok = false;
     }
+
+    sc_quiet_end(ctx, saved);
+    cond_walked = true;
   }
 
   // continue path runs cond (enters else_clause on loop exit).
   sc_state_t continue_then_cond = sc_state_empty(false);
 
-  if(*ok && ctx->frames[frame_idx].live.continue_state.reachable)
+  if(ctx->frames[frame_idx].live.continue_state.reachable)
   {
+    sc_quiet_begin(ctx, &saved, cond_walked && !*ok);
+
     if(is_repeat)
     {
       sc_walk_repeat_cond_entry(ctx, loop_ast, cond, frame_idx,
@@ -3332,6 +3385,8 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
       if(!sc_walk_loop_backedge_cond(ctx, loop_ast, cond, &continue_then_cond))
         *ok = false;
     }
+
+    sc_quiet_end(ctx, saved);
   }
 
   sc_state_t b1 = sc_state_meet(&body_then_cond, &continue_then_cond);
@@ -3340,8 +3395,9 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
     &b1, &ctx->frames[frame_idx].live))
     *ok = false;
 
-  if(*ok && sc_outer_state_degraded(body_scope, body_entry, &b1))
+  if(sc_outer_state_degraded(body_scope, body_entry, &b1))
   {
+    sc_quiet_begin(ctx, &saved, !*ok);
     sc_state_t pass2 = sc_state_meet(body_entry, &b1);
     sc_reset_loop_locals(body_scope, &pass2);
 
@@ -3362,6 +3418,7 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
     }
 
     sc_state_free(&pass2);
+    sc_quiet_end(ctx, saved);
   }
 
   sc_state_free(&b1);
@@ -3522,7 +3579,7 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     pony_assert(var_frame.kind == SC_FRAME_VAR_SCOPE);
   }
 
-  if(ok && ast_has_scope(ast) && !sc_check_while_vars_defined(ctx, ast,
+  if(ast_has_scope(ast) && !sc_check_while_vars_defined(ctx, ast,
     &body_then_cond, &else_exit, &saved.live, &saved.dead,
     track_vars ? &var_frame.leaving_undef : NULL))
     ok = false;
@@ -3695,7 +3752,7 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_state_free(state);
   *state = final_exit;
 
-  if(ok && ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
+  if(ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
     ok = false;
 
   sc_state_free(&exit1);
@@ -3757,7 +3814,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       if(def == NULL)
         return true;
 
-      return sc_check_status_read(ctx, ast, sc_state_get(state, def, NULL));
+      return sc_check_local_read(ctx, ast, def, sc_state_get(state, def, NULL));
     }
 
     case TK_FVARREF:
@@ -3804,7 +3861,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           return true;
 
         sym_status_t prev = sc_state_get(state, def, NULL);
-        bool ok = sc_check_status_read(ctx, term, prev);
+        bool ok = sc_check_local_read(ctx, term, def, prev);
         sc_state_set(state, def, NULL, status_meet(prev, SYM_CONSUMED));
         return ok;
       }
@@ -3995,8 +4052,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       (void)else_cond;
       bool ok = sc_walk_branch_pair(ctx, then_clause, else_clause, state);
 
-      if(ok && ast_has_scope(ast) &&
-        !sc_check_scope_vars_defined(ctx, ast, state))
+      if(ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
         ok = false;
 
       return ok;
@@ -4010,8 +4066,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       (void)super;
       bool ok = sc_walk_branch_pair(ctx, then_clause, else_clause, state);
 
-      if(ok && ast_has_scope(ast) &&
-        !sc_check_scope_vars_defined(ctx, ast, state))
+      if(ast_has_scope(ast) && !sc_check_scope_vars_defined(ctx, ast, state))
         ok = false;
 
       return ok;

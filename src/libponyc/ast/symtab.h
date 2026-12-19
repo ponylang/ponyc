@@ -135,8 +135,6 @@ bool symtab_can_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab);
 
 bool symtab_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab);
 
-bool symtab_check_all_defined(symtab_t* symtab, errors_t* errors);
-
 PONY_EXTERN_C_END
 
 #endif
