@@ -174,6 +174,10 @@ actor AgentServer
             _handle_check(id, nav)
           | "implementors" =>
             _handle_implementors(id, nav)
+          | "references" =>
+            _handle_references(id, nav)
+          | "outline" =>
+            _handle_outline(id, nav)
           | "errors" =>
             _handle_errors(id)
           | "reload" =>
@@ -333,6 +337,119 @@ actor AgentServer
       end
     else
       _emit_error(id, "exports requires 'module'")
+    end
+
+  fun ref _handle_references(id: JSONValue, nav: JSONNav) =>
+    try
+      let name = nav("name").as_string()?
+      let type_name: (String val | None) =
+        if nav("type").found() then
+          nav("type").as_string()?
+        else
+          None
+        end
+      let module_filter: (String val | None) =
+        if nav("module").found() then
+          nav("module").as_string()?
+        else
+          None
+        end
+
+      match \exhaustive\ _session
+      | let session: CompileSession =>
+        let ref_result =
+          ReferencesQuery(session, type_name, name, module_filter)
+        match \exhaustive\ ref_result
+        | let result: ReferencesResult val =>
+          var hits_arr = JSONArray
+          for hit in result.hits.values() do
+            var hit_obj = JSONObject
+              .update("file", hit.file)
+              .update("line", hit.line.i64())
+              .update("kind", hit.kind)
+            match \exhaustive\ hit.enclosing_type
+            | let s: String val =>
+              hit_obj = hit_obj.update("enclosing_type", s)
+            | None => None
+            end
+            match \exhaustive\ hit.enclosing_method
+            | let s: String val =>
+              hit_obj = hit_obj.update("enclosing_method", s)
+            | None => None
+            end
+            hits_arr = hits_arr.push(hit_obj)
+          end
+          _emit_response(
+            JSONObject
+              .update("id", id)
+              .update("target", result.target)
+              .update("target_kind", result.target_kind)
+              .update("target_line", result.target_line.i64())
+              .update("count", result.hits.size().i64())
+              .update("references", hits_arr))
+        | let err: String val =>
+          _emit_error(id, err)
+        end
+      else
+        _emit_error(id, "no compiled program available")
+      end
+    else
+      _emit_error(
+        id,
+        "references requires 'name' (optionally 'type' for a member, " +
+          "'module' to narrow the search)")
+    end
+
+  fun ref _handle_outline(id: JSONValue, nav: JSONNav) =>
+    try
+      let file = nav("file").as_string()?
+
+      match \exhaustive\ _session
+      | let session: CompileSession =>
+        let outline_result = OutlineQuery(session, file)
+        match \exhaustive\ outline_result
+        | let result: OutlineResult val =>
+          var types_arr = JSONArray
+          for t in result.types.values() do
+            var members_arr = JSONArray
+            for m in t.members.values() do
+              var member_obj = JSONObject
+                .update("name", m.name)
+                .update("kind", m.kind)
+                .update("line", m.line.i64())
+              if m.partial then
+                member_obj = member_obj.update("partial", true)
+              end
+              match \exhaustive\ m.cap
+              | let s: String val =>
+                member_obj = member_obj.update("cap", s)
+              | None => None
+              end
+              members_arr = members_arr.push(member_obj)
+            end
+            var type_obj = JSONObject
+              .update("name", t.name)
+              .update("kind", t.kind)
+              .update("line", t.line.i64())
+            if t.has_doc then
+              type_obj = type_obj.update("has_doc", true)
+            end
+            type_obj = type_obj.update("members", members_arr)
+            types_arr = types_arr.push(type_obj)
+          end
+          _emit_response(
+            JSONObject
+              .update("id", id)
+              .update("file", result.file)
+              .update("types", types_arr))
+        | let err: String val =>
+          _emit_error(id, err)
+        end
+      else
+        _emit_error(id, "no compiled program available")
+      end
+    else
+      _emit_error(id, "outline requires 'file'")
     end
 
   fun ref _handle_type_api(id: JSONValue, nav: JSONNav) =>

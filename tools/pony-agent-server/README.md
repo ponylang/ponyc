@@ -150,6 +150,84 @@ Response fields:
 | `nominal` | array | Types that explicitly declare the trait/interface in their provides list |
 | `structural` | array | Types that match the interface's method signatures without declaring it (interfaces only; traits require nominal declaration) |
 
+### references
+
+Every reference to a type or to one of its members, matched by resolved
+definition (same-named members of other types never match).
+
+```json
+{"query":"references", "name":"Describable"}
+{"query":"references", "type":"Collector", "name":"add"}
+{"query":"references", "type":"Collector", "name":"_items", "module":"fixture"}
+```
+
+`name` alone queries a type; `type` + `name` queries a member of that type.
+Optional `module` narrows the search to one module (qualified name or path).
+
+Response fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `target` | string | The queried name |
+| `target_kind` | string | `type`, `method`, or `field` |
+| `target_line` | integer | Line of the target's definition |
+| `count` | integer | Number of references found |
+| `references` | array | One object per reference |
+
+Each reference object:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `file` | string | Absolute path of the referring file |
+| `line` | integer | Line of the reference |
+| `kind` | string | `call` (methods), `read`/`write` (fields), `type-use` (types) |
+| `enclosing_type` | string | Type containing the reference, when any |
+| `enclosing_method` | string | Method containing the reference, when any |
+
+A field's declaration initializer counts as a `write`. Method resolution
+follows the call's receiver type, so a query for a trait method reports
+references to that trait method, not to individual implementations.
+Behaviour chains (`w~work("x")`) are reported at the chain's source line
+inside the desugared lambda. Function chains (`c~size()`) lower into a
+synthetic lambda wrapper that the AST visitor skips, so references through
+them are not reported.
+
+### outline
+
+The types and members declared in one source file, with line numbers —
+a structural map for orienting before reading.
+
+```json
+{"query":"outline", "file":"src/collector.pony"}
+```
+
+Response fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `file` | string | Absolute path of the file |
+| `types` | array | One object per type declared in the file |
+
+Each type object:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Type name |
+| `kind` | string | `class`, `actor`, `primitive`, `trait`, `interface`, `type_alias`, or `struct` |
+| `line` | integer | Line of the declaration |
+| `has_doc` | boolean | Whether the type has a docstring (omitted when false) |
+| `members` | array | Fields and methods in declaration order |
+
+Each member object:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Member name |
+| `kind` | string | `fun`, `be`, `new`, `var`, `let`, or `embed` |
+| `line` | integer | Line of the declaration |
+| `partial` | boolean | Whether the member is partial (omitted when false) |
+| `cap` | string | Receiver capability of a method (omitted for fields) |
+
 ### errors
 
 Compilation errors from the last compile or reload.

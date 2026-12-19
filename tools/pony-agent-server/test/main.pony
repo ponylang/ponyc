@@ -56,6 +56,19 @@ actor \nodoc\ Main is TestList
     test(_ImplementorsIntersectionProvidesTest)
     test(_ImplementorsPrivateFilterTest)
     test(_ImplementorsErrorTest)
+    test(_ReferencesFieldTest)
+    test(_ReferencesMethodTest)
+    test(_ReferencesTypeTest)
+    test(_ReferencesErrorTest)
+    test(_OutlineBasicTest)
+    test(_OutlineErrorTest)
+    test(_ReferencesBehaviourTest)
+    test(_ReferencesConstructorTest)
+    test(_ReferencesLetFieldTest)
+    test(_ReferencesEmbedFieldTest)
+    test(_ReferencesTyperefTest)
+    test(_ReferencesAliasTest)
+    test(_ReferencesChainTest)
 
 class \nodoc\ iso _InspectTypeTest is UnitTest
   fun name(): String => "inspect/type"
@@ -2112,3 +2125,413 @@ class \nodoc\ iso _ScopeLiteralFieldsTest is UnitTest
     end
 
     session.dispose()
+
+class \nodoc\ iso _ReferencesFieldTest is UnitTest
+  fun name(): String => "references/field"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // CapMethods._data: written in create/from_value/mutate,
+    // read in read_only/immutable_op/partial_lookup/with_default
+    match \exhaustive\ ReferencesQuery(session, "CapMethods", "_data", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("field", r.target_kind)
+      var writes: USize = 0
+      var reads: USize = 0
+      var wrong_kinds: USize = 0
+      var write_in_mutate = false
+      var read_in_read_only = false
+      for hit in r.hits.values() do
+        if (hit.kind != "write") and (hit.kind != "read") then
+          wrong_kinds = wrong_kinds + 1
+        end
+        if hit.kind == "write" then
+          writes = writes + 1
+          match hit.enclosing_method
+          | let m: String val =>
+            if m == "mutate" then write_in_mutate = true end
+          | None => None
+          end
+        elseif hit.kind == "read" then
+          reads = reads + 1
+          match hit.enclosing_method
+          | let m: String val =>
+            if m == "read_only" then read_in_read_only = true end
+          | None => None
+          end
+        end
+      end
+      h.assert_true(writes >= 3,
+        "expected at least 3 writes of _data, got " + writes.string())
+      h.assert_true(reads >= 4,
+        "expected at least 4 reads of _data, got " + reads.string())
+      h.assert_true(write_in_mutate,
+        "mutate should contain a write of _data")
+      h.assert_true(read_in_read_only,
+        "read_only should contain a read of _data")
+      h.assert_eq[USize](0, wrong_kinds,
+        "field references must all be read or write")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesMethodTest is UnitTest
+  fun name(): String => "references/method"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // Collector.add is called from Main.create (fixture line 70)
+    match \exhaustive\ ReferencesQuery(session, "Collector", "add", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("method", r.target_kind)
+      var found_call = false
+      var wrong_kinds: USize = 0
+      for hit in r.hits.values() do
+        if hit.kind != "call" then wrong_kinds = wrong_kinds + 1 end
+        if (hit.kind == "call") and (hit.line == 70) then
+          found_call = true
+          match hit.enclosing_type
+          | let t: String val =>
+            h.assert_eq[String val]("Main", t)
+          | None =>
+            h.fail("call hit has no enclosing type")
+          end
+        end
+      end
+      h.assert_true(found_call,
+        "expected a call hit for Collector.add at line 70")
+      h.assert_eq[USize](0, wrong_kinds,
+        "method references must all be calls")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesTypeTest is UnitTest
+  fun name(): String => "references/type"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // Describable is provided by Collector (fixture line 7)
+    match \exhaustive\ ReferencesQuery(session, None, "Describable", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("type", r.target_kind)
+      var found_use = false
+      var wrong_kinds: USize = 0
+      for hit in r.hits.values() do
+        if hit.kind != "type-use" then wrong_kinds = wrong_kinds + 1 end
+        if (hit.kind == "type-use") and (hit.line == 7) then
+          found_use = true
+        end
+      end
+      h.assert_eq[USize](0, wrong_kinds,
+        "type references must all be type-use")
+      h.assert_true(found_use,
+        "expected a type-use hit for Describable at line 7")
+      h.assert_true(r.hits.size() >= 2,
+        "SteppableCollector also provides Describable")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesErrorTest is UnitTest
+  fun name(): String => "references/error"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    match \exhaustive\ ReferencesQuery(session, "Collector", "nope", None)
+    | let _: ReferencesResult val =>
+      h.fail("expected an error for a missing member")
+    | let err: String val =>
+      h.assert_true(err.contains("member not found"),
+        "unexpected error: " + err)
+    end
+
+    match \exhaustive\ ReferencesQuery(session, None, "NoSuchType", None)
+    | let _: ReferencesResult val =>
+      h.fail("expected an error for a missing type")
+    | let err: String val =>
+      h.assert_true(err.contains("type not found"),
+        "unexpected error: " + err)
+    end
+
+class \nodoc\ iso _OutlineBasicTest is UnitTest
+  fun name(): String => "outline/basic"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let fixture = _FixtureHelper.fixture_path(h)
+    match \exhaustive\ OutlineQuery(session, fixture)
+    | let r: OutlineResult val =>
+      var found_collector = false
+      var found_worker = false
+      var found_helpers = false
+      for t in r.types.values() do
+        if t.name == "Collector" then
+          found_collector = true
+          h.assert_eq[String val]("class", t.kind)
+          h.assert_eq[USize](7, t.line)
+          var saw_add = false
+          var saw_items = false
+          var saw_name = false
+          for m in t.members.values() do
+            if (m.name == "add") and (m.kind == "fun") then
+              saw_add = true
+              h.assert_eq[USize](15, m.line)
+            end
+            if (m.name == "_items") and (m.kind == "var") then
+              saw_items = true
+            end
+            if (m.name == "_name") and (m.kind == "let") then
+              saw_name = true
+            end
+          end
+          h.assert_true(saw_add, "outline missing Collector.add")
+          h.assert_true(saw_items, "outline missing Collector._items")
+          h.assert_true(saw_name, "outline missing Collector._name")
+        elseif (t.name == "Worker") and (t.kind == "actor") then
+          found_worker = true
+        elseif (t.name == "Helpers") and (t.kind == "primitive") then
+          found_helpers = true
+        end
+      end
+      h.assert_true(found_collector, "outline missing Collector")
+      h.assert_true(found_worker, "outline missing Worker")
+      h.assert_true(found_helpers, "outline missing Helpers")
+    | let err: String val =>
+      h.fail("outline query failed: " + err)
+    end
+
+class \nodoc\ iso _OutlineErrorTest is UnitTest
+  fun name(): String => "outline/error"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    match \exhaustive\ OutlineQuery(session, "/nonexistent/file.pony")
+    | let _: OutlineResult val =>
+      h.fail("expected an error for a missing file")
+    | let err: String val =>
+      h.assert_true(err.contains("file not in compiled program"),
+        "unexpected error: " + err)
+    end
+
+class \nodoc\ iso _ReferencesBehaviourTest is UnitTest
+  fun name(): String => "references/behaviour"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // Worker.work: called from Main.create (line 75) and chained
+    // in ChainUser.use_chains
+    match \exhaustive\ ReferencesQuery(session, "Worker", "work", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("method", r.target_kind)
+      var main_call = false
+      var chain_hit = false
+      for hit in r.hits.values() do
+        h.assert_eq[String val]("call", hit.kind)
+        if hit.line == 75 then
+          main_call = true
+          match hit.enclosing_type
+          | let t: String val => h.assert_eq[String val]("Main", t)
+          | None => h.fail("no enclosing type for line 75 hit")
+          end
+        end
+        if hit.line == 284 then chain_hit = true end
+      end
+      h.assert_true(main_call, "expected a call hit at line 75")
+      h.assert_true(chain_hit,
+        "expected a bechain hit at line 284 (desugared lambda)")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesConstructorTest is UnitTest
+  fun name(): String => "references/constructor"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // Collector is constructed in Main.create at line 69
+    match \exhaustive\ ReferencesQuery(session, "Collector", "create", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("method", r.target_kind)
+      var found = false
+      for hit in r.hits.values() do
+        if (hit.kind == "call") and (hit.line == 69) then found = true end
+      end
+      h.assert_true(found,
+        "expected a constructor call hit for Collector.create at line 69")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesLetFieldTest is UnitTest
+  fun name(): String => "references/let_field"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // GenericBox._value: written in create, read in get
+    match \exhaustive\ ReferencesQuery(session, "GenericBox", "_value", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("field", r.target_kind)
+      var write_in_create = false
+      var read_in_get = false
+      for hit in r.hits.values() do
+        match hit.enclosing_method
+        | let m: String val =>
+          if (m == "create") and (hit.kind == "write") then
+            write_in_create = true
+          end
+          if (m == "get") and (hit.kind == "read") then
+            read_in_get = true
+          end
+        | None => None
+        end
+      end
+      h.assert_true(write_in_create, "expected a write of _value in create")
+      h.assert_true(read_in_get, "expected a read of _value in get")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesEmbedFieldTest is UnitTest
+  fun name(): String => "references/embed_field"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // EmbedHolder._buf: read (as call receiver) in create
+    match \exhaustive\ ReferencesQuery(session, "EmbedHolder", "_buf", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("field", r.target_kind)
+      var read_in_create = false
+      for hit in r.hits.values() do
+        match hit.enclosing_method
+        | let m: String val =>
+          if (m == "create") and (hit.kind == "read") then
+            read_in_create = true
+          end
+        | None => None
+        end
+      end
+      h.assert_true(read_in_create,
+        "expected a read of embed field _buf in create")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesTyperefTest is UnitTest
+  fun name(): String => "references/typeref"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // Helpers is referenced qualified in Main.create (line 79)
+    match \exhaustive\ ReferencesQuery(session, None, "Helpers", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("type", r.target_kind)
+      var found_qualified = false
+      for hit in r.hits.values() do
+        h.assert_eq[String val]("type-use", hit.kind)
+        if hit.line == 79 then found_qualified = true end
+      end
+      h.assert_true(found_qualified,
+        "expected a typeref hit for Helpers at line 79")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesAliasTest is UnitTest
+  fun name(): String => "references/alias"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // NameList (type alias) is used in EmbedHolder.alias_user
+    match \exhaustive\ ReferencesQuery(session, None, "NameList", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("type", r.target_kind)
+      var uses: USize = 0
+      for hit in r.hits.values() do
+        h.assert_eq[String val]("type-use", hit.kind)
+        match hit.enclosing_type
+        | let t: String val =>
+          if t == "EmbedHolder" then uses = uses + 1 end
+        | None => None
+        end
+      end
+      h.assert_true(uses >= 2,
+        "expected at least 2 alias uses in EmbedHolder, got " +
+          uses.string())
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _ReferencesChainTest is UnitTest
+  fun name(): String => "references/chain"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // Collector.size: direct call in Main (line 71). Note: funchain
+    // partial application (_c~size()) lowers into a synthetic lambda
+    // whose inner funref the AST visitor skips; that limitation is
+    // documented in the README.
+    match \exhaustive\ ReferencesQuery(session, "Collector", "size", None)
+    | let r: ReferencesResult val =>
+      h.assert_eq[String val]("method", r.target_kind)
+      var direct = false
+      for hit in r.hits.values() do
+        h.assert_eq[String val]("call", hit.kind)
+        if hit.line == 71 then direct = true end
+      end
+      h.assert_true(direct, "expected a direct call hit at line 71")
+    | let err: String val =>
+      h.fail("references query failed: " + err)
+    end

@@ -261,3 +261,26 @@ primitive ScopeLiteralFields
       fun get(): U32 => a + b
     end
     o.get()
+
+type NameList is Array[String]
+
+class EmbedHolder
+  embed _buf: Array[U8] = Array[U8]
+
+  new create() =>
+    _buf.push(1)
+
+  fun ref alias_user(): NameList =>
+    let nl: NameList = NameList
+    nl.push("x")
+    nl
+
+actor ChainUser
+  let _c: Collector = Collector("chain")
+  let _w: Worker = Worker("chainw")
+
+  be use_chains() =>
+    let f = _c~size()
+    let g = _w~work("chain")
+    f()
+    g()

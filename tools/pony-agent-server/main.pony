@@ -135,6 +135,20 @@ primitive \nodoc\ QueryHelp
     "  Types that implement a trait or interface.\n" +
     "  {\"query\":\"implementors\", \"type\":\"...\"}\n" +
     "\n" +
+    "references\n" +
+    "  Every reference to a type or one of its members,\n" +
+    "  matched by resolved definition. Kinds: call (methods),\n" +
+    "  read/write (fields), type-use (types).\n" +
+    "  {\"query\":\"references\", \"name\":\"...\"}\n" +
+    "  {\"query\":\"references\",\n" +
+    "   \"type\":\"...\", \"name\":\"...\"}\n" +
+    "  Optional \"module\" narrows the search to one module.\n" +
+    "\n" +
+    "outline\n" +
+    "  Types and members declared in a file, with line\n" +
+    "  numbers, partial markers, and receiver capabilities.\n" +
+    "  {\"query\":\"outline\", \"file\":\"...\"}\n" +
+    "\n" +
     "errors\n" +
     "  Errors from the last compile or reload.\n" +
     "  {\"query\":\"errors\"}\n" +
