@@ -3878,6 +3878,8 @@ TEST_F(CapSafetyTest, ConsumeFieldUsesExtractingViewpoint)
     "  fun ok_generic_read_trn_box[A: Any #read](b: BoxOpt[A] trn) =>\n"
     "    b.f = take_opt_box(consume box b.f)\n"
     "  fun ok_generic_read_trn_tag[A: Any #read](b: BoxOpt[A] trn) =>\n"
+    "    b.f = take_opt_tag(consume tag b.f)\n"
+    "  fun ok_generic_read_iso_tag[A: Any #read](b: BoxOpt[A] iso) =>\n"
     "    b.f = take_opt_tag(consume tag b.f)\n";
 
   TEST_COMPILE(src);

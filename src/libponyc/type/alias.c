@@ -617,6 +617,39 @@ static bool arrow_maybe_unique_ephemeral(ast_t* type, bool* listed)
   return false;
 }
 
+// `type`, the right side of a viewpoint, with `cap` recorded as a consume and
+// every arrow dropped. Doesn't check that the value can be consumed to `cap`:
+// the caller must check that against the whole viewpoint.
+static ast_t* consume_view_target(ast_t* type, token_id cap, ast_t* pos)
+{
+  switch(ast_id(type))
+  {
+    case TK_ARROW:
+      return consume_view_target(ast_childidx(type, 1), cap, pos);
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* r_type = ast_dup(type);
+      token_id eph = type_eph(r_type);
+
+      if(eph == TK_NONE)
+        type_set_eph(r_type, TK_EPHEMERAL);
+
+      pony_assert(pos != NULL);
+      type_convert(r_type, CAPENTRY_CONSUME, cap, cap, TK_NONE, eph, pos);
+      return r_type;
+    }
+
+    default: {}
+  }
+
+  // A viewpoint over a union, an intersection, a tuple or a type alias is
+  // distributed over it before it is the type of a value.
+  pony_assert(0);
+  return NULL;
+}
+
 static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt)
 {
@@ -711,36 +744,52 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
         }
       }
 
-      // The value's capability is what the viewpoint gives, not the right
-      // side's, so a capability can only be consumed to if the viewpoint's
-      // upper bound allows it.
-      if((cap != TK_NONE) && (cap != TK_ALIASED))
-      {
-        ast_t* upper = viewpoint_upper(type, opt);
+      bool to_cap = (cap != TK_NONE) && (cap != TK_ALIASED);
+      ast_t* r_right = consume_type_rule(right, to_cap ? TK_NONE : cap,
+        right_rule, pos, opt);
 
-        if(upper == NULL)
-          return NULL;
-
-        // Only the bound's capability matters here.
-        type_normalize_caps(upper);
-        ast_t* c_upper = consume_type_rule(upper, cap, rule, pos, opt);
-
-        if(c_upper != upper)
-          ast_free_unattached(c_upper);
-
-        ast_free_unattached(upper);
-
-        if(c_upper == NULL)
-          return NULL;
-      }
-
-      ast_t* r_right = consume_type_rule(right, cap, right_rule, pos, opt);
-      if (r_right == NULL)
-      {
+      if(r_right == NULL)
         return NULL;
-      }
 
-      return ast_from_arrow(type, left, r_right);
+      ast_t* consumed = ast_from_arrow(type, left, r_right);
+
+      if(!to_cap)
+        return consumed;
+
+      // The value's capability is what the viewpoint gives, not the right
+      // side's, so a capability can only be consumed to if the consumed
+      // viewpoint's upper bound allows it.
+      ast_t* upper = viewpoint_upper(consumed, opt);
+      ast_free_unattached(consumed);
+
+      if(upper == NULL)
+        return NULL;
+
+      // Only the bound's capability matters here. A bound that is a
+      // non-ephemeral iso or trn comes from the left side: iso->A^ is iso for
+      // a ref or trn A. Such a value can be a view into something that is
+      // still live, so it is checked as an alias. An iso^ or trn^ bound
+      // aliases to iso or trn, which the consume below makes ephemeral again;
+      // EPH_KEEP is for that, and the eph rule ran on the right side above.
+      type_normalize_caps(upper);
+      ast_t* a_upper = alias(upper, opt);
+      ast_t* c_upper = (a_upper != NULL) ?
+        consume_type_rule(a_upper, cap, EPH_KEEP, pos, opt) : NULL;
+
+      if((c_upper != a_upper) && (c_upper != upper))
+        ast_free_unattached(c_upper);
+
+      if(a_upper != upper)
+        ast_free_unattached(a_upper);
+
+      ast_free_unattached(upper);
+
+      if(c_upper == NULL)
+        return NULL;
+
+      // A value consumed to a fixed capability doesn't depend on the
+      // viewpoint: T->String ref consumed to box is String box for every T.
+      return consume_view_target(right, cap, pos);
     }
 
     case TK_FUNTYPE:
