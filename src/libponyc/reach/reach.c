@@ -1434,13 +1434,103 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   return t;
 }
 
+static void mark_typeargs_differ(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt);
+
+static bool may_be_ephemeral(ast_t* type);
+
+// Whether a type argument of a nominal type inside type, a union, intersection
+// or tuple, can be ephemeral, or a member is an alias, which can name such a
+// type.
+static bool members_may_be_ephemeral(ast_t* type)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    switch(ast_id(child))
+    {
+      case TK_NOMINAL:
+        if(may_be_ephemeral(ast_childidx(child, 2)))
+          return true;
+        break;
+
+      case TK_TYPEALIASREF:
+        return true;
+
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        if(members_may_be_ephemeral(child))
+          return true;
+        break;
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
+// Calls mark_typeargs_differ on each nominal type inside type, a union,
+// intersection or tuple, unfolding aliases. A reach type's name drops
+// ephemerality, so when type's reach type already exists, the nominal types
+// inside type can differ from those in that reach type's AST.
+static void mark_member_typeargs_differ(reach_t* r, ast_t* type,
+  pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* unfolded = NULL;
+    ast_t* member = child;
+
+    if(ast_id(child) == TK_TYPEALIASREF)
+    {
+      unfolded = typealias_unfold(child);
+
+      if(unfolded == NULL)
+        continue;
+
+      member = unfolded;
+    }
+
+    switch(ast_id(member))
+    {
+      case TK_NOMINAL:
+      {
+        reach_type_t* t = reach_type(r, member, opt);
+
+        if(t != NULL)
+          mark_typeargs_differ(r, t, member, opt);
+        break;
+      }
+
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        mark_member_typeargs_differ(r, member, opt);
+        break;
+
+      default: {}
+    }
+
+    if(unfolded != NULL)
+      ast_free_unattached(unfolded);
+  }
+}
+
 static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
   pass_opt_t* opt)
 {
   reach_type_t* t = reach_type(r, type, opt);
 
   if(t != NULL)
+  {
+    if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
+      mark_member_typeargs_differ(r, type, opt);
+
     return t;
+  }
 
   t = add_reach_type(r, type, opt);
 
@@ -1478,7 +1568,12 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   reach_type_t* t = reach_type(r, type, opt);
 
   if(t != NULL)
+  {
+    if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
+      mark_member_typeargs_differ(r, type, opt);
+
     return t;
+  }
 
   t = add_reach_type(r, type, opt);
 
@@ -1532,12 +1627,70 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   return t;
 }
 
+// Whether the nominal types a and b, which have the same definition, have
+// equivalent type arguments.
+static bool same_typeargs(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  ast_t* a_arg = ast_child(ast_childidx(a, 2));
+  ast_t* b_arg = ast_child(ast_childidx(b, 2));
+
+  while((a_arg != NULL) && (b_arg != NULL))
+  {
+    if(!is_eqtype(a_arg, b_arg, NULL, opt))
+      return false;
+
+    a_arg = ast_sibling(a_arg);
+    b_arg = ast_sibling(b_arg);
+  }
+
+  return (a_arg == NULL) && (b_arg == NULL);
+}
+
+// Whether a node under type is an ephemeral capability or a type alias, which
+// can name an ephemeral type.
+static bool may_be_ephemeral(ast_t* type)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if((ast_id(child) == TK_EPHEMERAL) || (ast_id(child) == TK_TYPEALIASREF) ||
+      may_be_ephemeral(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Sets t->typeargs_differ if type, which has t as its reach type, has type
+// arguments that aren't equivalent to those of t->ast. Two types with one
+// reach type have one name, so their type arguments can differ only in
+// ephemerality, which an alias can hide.
+static void mark_typeargs_differ(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt)
+{
+  if(t->typeargs_differ)
+    return;
+
+  if(!may_be_ephemeral(ast_childidx(type, 2)) &&
+    !may_be_ephemeral(ast_childidx(t->ast, 2)))
+    return;
+
+  if(!same_typeargs(type, t->ast, opt))
+  {
+    t->typeargs_differ = true;
+    r->any_typeargs_differ = true;
+  }
+}
+
 static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   reach_type_t* t = reach_type(r, type, opt);
 
   if(t != NULL)
+  {
+    mark_typeargs_differ(r, t, type, opt);
     return t;
+  }
 
   t = add_reach_type(r, type, opt);
   ast_t* def = (ast_t*)ast_data(type);
@@ -2343,6 +2496,7 @@ reach_t* reach_new()
   r->total_type_count = 0;
   r->trait_type_count = 0;
   r->limit_exceeded = false;
+  r->any_typeargs_differ = false;
   r->stopped = NULL;
   r->stopped_count = 0;
   r->stopped_size = 0;
@@ -2421,19 +2575,7 @@ bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt)
   if(genname_type(a, opt->strtab) == genname_type(b, opt->strtab))
     return true;
 
-  ast_t* a_arg = ast_child(ast_childidx(a, 2));
-  ast_t* b_arg = ast_child(ast_childidx(b, 2));
-
-  while((a_arg != NULL) && (b_arg != NULL))
-  {
-    if(!is_eqtype(a_arg, b_arg, NULL, opt))
-      return false;
-
-    a_arg = ast_sibling(a_arg);
-    b_arg = ast_sibling(b_arg);
-  }
-
-  return (a_arg == NULL) && (b_arg == NULL);
+  return same_typeargs(a, b, opt);
 }
 
 reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt)

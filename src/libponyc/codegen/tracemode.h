@@ -19,10 +19,8 @@ PONY_EXTERN_C_BEGIN
  * distribute the intersection over the union first.
  *
  * A `!` capability resolves to its alias capability (`iso!` gives `tag`,
- * `trn!` gives `box`), and `^` is dropped. An intersection gives one
- * capability from its parts: ignoring `tag` parts, `tag` if no part is left,
- * `val` if every part left is `val`, `iso` if every part left is `iso` or
- * `trn`, and `ref` otherwise.
+ * `trn!` gives `box`), and `^` is dropped. An intersection gives
+ * `trace_isect_cap` of its parts.
  *
  * Returns TK_NONE, after a failed assertion in debug builds, for any other
  * kind of member or for a type alias reference that doesn't unfold.
@@ -39,6 +37,19 @@ typedef struct trace_caps_t
   bool val;     // val
   bool unique;  // iso or trn
 } trace_caps_t;
+
+/** The capability of an intersection. `parts` holds the capabilities of the
+ * intersection's non-`tag` parts, added with `trace_caps_add`; `parts->tag` is
+ * ignored. Returns `tag` if no such part was added, `val` if every part added
+ * is `val`, `iso` if every part added is `iso` or `trn`, and `ref` otherwise.
+ */
+token_id trace_isect_cap(const trace_caps_t* parts);
+
+/** Whether a part of the intersection type, after unfolding aliases and
+ * flattening nested intersections, is a union. `trace_member_cap` doesn't
+ * accept such an intersection.
+ */
+bool trace_isect_has_union_part(ast_t* type);
 
 /** Adds the capability of one member that can hold the object. `cap` must be
  * a capability that `trace_member_cap` returns, never TK_NONE. Any other

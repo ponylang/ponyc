@@ -48,6 +48,7 @@
 #include "llvm_config_end.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -6504,8 +6505,8 @@ TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
   EXPECT_TRUE(traces_unknown(nested_dispatch, PONY_TRACE_IMMUTABLE));
 }
 
-// The modes that the pony_traceunknown and pony_traceknown calls in a block
-// pass, in order.
+// The modes, in order, that a block's calls to pony_traceunknown,
+// pony_traceknown and their routed forms pass.
 static std::vector<uint64_t> trace_block_modes(llvm::BasicBlock* bb)
 {
   std::vector<uint64_t> modes;
@@ -6519,9 +6520,9 @@ static std::vector<uint64_t> trace_block_modes(llvm::BasicBlock* bb)
     auto name = call->getCalledFunction()->getName();
     unsigned arg;
 
-    if(name == "pony_traceunknown")
+    if((name == "pony_traceunknown") || (name == "pony_traceunknown_routed"))
       arg = 2;
-    else if(name == "pony_traceknown")
+    else if((name == "pony_traceknown") || (name == "pony_traceknown_routed"))
       arg = 3;
     else
       continue;
@@ -6618,8 +6619,8 @@ static void check_union_trace(llvm::Module& module, const char* prefix,
 // both a T and a U, as opaque: a C there can be a live iso that its owner
 // still changes. The same holds for the first elements of a
 // ((T iso!, U8) | (U val, U8)). In a (T trn! | U val), it traces B as
-// immutable, and traces any T, C included, as mutable in one place, through
-// the T trn! member.
+// immutable, and any T, C included, as mutable: the T trn! member holds it as
+// box.
 TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
 {
   const char* src =
@@ -6672,7 +6673,7 @@ TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
   check_union_trace(*module, "HoldIsoAliasTuple_Trace", b,
     PONY_TRACE_IMMUTABLE, c);
 
-  // A C never reaches the U val member's switch: the T trn! member traces it.
+  // A C is held as box and as val, so it gets a mutable trace.
   check_union_trace(*module, "HoldTrnAlias_Trace", b, PONY_TRACE_IMMUTABLE,
     nullptr, PONY_TRACE_MUTABLE);
 }
@@ -6735,11 +6736,13 @@ TEST_F(CodegenTest, TraceBoxRefTrnUnionMemberBesideTagMember)
 // and the trace function traces a B as immutable. C is both a T and a U, so a
 // match can't take a C val out, and the trace function traces a C as opaque.
 // The same holds for iso, with B traced as mutable. Three classes provide W
-// and not T (B1, B2, B3), and one provides both (C1), so the trace functions
-// of HoldManyVal and HoldManyIso trace B1, B2 and B3 in the switch's default,
-// and C1 and the primitive P get cases of their own. In a (T val | U iso) held
-// by HoldIsoBesideVal, a match can take B out as iso and C only as val, so B
-// is traced as mutable and C as immutable. In a (U val | None) held by
+// and not T (B1, B2, B3), and the trace functions of HoldManyVal and
+// HoldManyIso trace them as immutable and as mutable, respectively. Through
+// the T tag member, every class that provides T (C, C1, C2 and C4) is traced
+// as opaque. They outnumber B1, B2 and B3, so opaque is the switch default,
+// which the primitive P also takes. In a (T val | U iso) held by
+// HoldIsoBesideVal, a match can take B out as iso and C only as val, so B is
+// traced as mutable and C as immutable. In a (U val | None) held by
 // HoldPlain, nothing a match can take out needs a stronger trace than U val
 // gets, and in a (T tag | X val) held by HoldOnlyC, the only X is C2, a class
 // that also provides T, so neither trace function has a switch.
@@ -6821,8 +6824,7 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
   auto* module = llvm::unwrap(compile->module);
 
   auto check = [&](const char* name, std::vector<const char*> stronger,
-    uint64_t stronger_mode, std::vector<const char*> base, uint64_t base_mode,
-    bool stronger_is_default)
+    uint64_t stronger_mode, std::vector<const char*> base, uint64_t base_mode)
   {
     auto* fn = find_defined_function_with_prefix(*module, name);
     ASSERT_NE(fn, nullptr) << name;
@@ -6834,8 +6836,6 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
     {
       EXPECT_EQ(trace_block_modes(switch_target(sw, id(type))),
         std::vector<uint64_t>{stronger_mode}) << name << " " << type;
-      EXPECT_EQ(switch_target(sw, id(type)) == sw->getDefaultDest(),
-        stronger_is_default) << name << " " << type;
     }
 
     for(const char* type : base)
@@ -6845,20 +6845,30 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
     }
   };
 
-  check("HoldVal_Trace", {"B"}, PONY_TRACE_IMMUTABLE, {"C"},
-    PONY_TRACE_OPAQUE, false);
-  check("HoldIso_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"}, PONY_TRACE_OPAQUE,
-    false);
-  check("HoldManyVal_Trace", {"B1", "B2", "B3"}, PONY_TRACE_IMMUTABLE,
-    {"C1", "P"}, PONY_TRACE_OPAQUE, true);
-  check("HoldManyIso_Trace", {"B1", "B2", "B3"}, PONY_TRACE_MUTABLE,
-    {"C1", "P"}, PONY_TRACE_OPAQUE, true);
-  check("HoldIsoBesideVal_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"},
-    PONY_TRACE_IMMUTABLE, false);
+  // Four opaque classes outnumber three, so opaque is the default.
+  for(const char* name : {"HoldManyVal_Trace", "HoldManyIso_Trace"})
+  {
+    auto* fn = find_defined_function_with_prefix(*module, name);
+    ASSERT_NE(fn, nullptr) << name;
+    llvm::SwitchInst* sw = only_switch(fn);
+    ASSERT_NE(sw, nullptr) << name;
+    EXPECT_EQ(switch_target(sw, id("C1")), sw->getDefaultDest()) << name;
+    EXPECT_NE(switch_target(sw, id("B1")), sw->getDefaultDest()) << name;
+  }
 
-  // In a (T tag | U4 iso | Z val), the U4 iso member's switch sends B4 (a U4
-  // and nothing else) to a mutable trace, D4 (a U4 and a Z) to an immutable
-  // trace, and C4 (a U4 and a T) to an opaque trace.
+  check("HoldVal_Trace", {"B"}, PONY_TRACE_IMMUTABLE, {"C"},
+    PONY_TRACE_OPAQUE);
+  check("HoldIso_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"}, PONY_TRACE_OPAQUE);
+  check("HoldManyVal_Trace", {"B1", "B2", "B3"}, PONY_TRACE_IMMUTABLE,
+    {"C1", "P"}, PONY_TRACE_OPAQUE);
+  check("HoldManyIso_Trace", {"B1", "B2", "B3"}, PONY_TRACE_MUTABLE,
+    {"C1", "P"}, PONY_TRACE_OPAQUE);
+  check("HoldIsoBesideVal_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"},
+    PONY_TRACE_IMMUTABLE);
+
+  // In a (T tag | U4 iso | Z val), the switch on the type id sends B4 (a U4 and
+  // nothing else) to a mutable trace, D4 (a U4 and a Z) to an immutable trace,
+  // and C4 (a U4 and a T) to an opaque trace.
   auto* three = find_defined_function_with_prefix(*module, "HoldThree_Trace");
   ASSERT_NE(three, nullptr);
   llvm::SwitchInst* first = nullptr;
@@ -7258,30 +7268,1080 @@ TEST_F(CodegenTest, TraceHolderKeepsEphemeralityAndTypeArguments)
   ASSERT_NE(box_bar, nullptr);
   EXPECT_NE(box_foo, box_bar);
 
-  // Each function tests for its own Box.
-  auto references = [](llvm::Function* fn, llvm::StringRef name) -> bool
+  // Each function sends its own Box to a mutable trace, and has no case for
+  // the other Box, which it can't hold.
+  auto box_mode = [&](llvm::Function* fn, const char* name) -> uint64_t
   {
-    for(auto& bb : *fn)
-    {
-      for(auto& inst : bb)
-      {
-        for(auto& op : inst.operands())
-        {
-          auto* global = llvm::dyn_cast<llvm::GlobalValue>(
-            op->stripPointerCasts());
-          if((global != nullptr) && (global->getName() == name))
-            return true;
-        }
-      }
-    }
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    EXPECT_NE(t, nullptr) << name;
+    llvm::SwitchInst* sw = only_switch(fn);
+    EXPECT_NE(sw, nullptr) << name;
 
-    return false;
+    if((t == nullptr) || (sw == nullptr))
+      return UINT64_MAX;
+
+    auto modes = trace_block_modes(switch_target(sw, t->type_id));
+    return (modes.size() == 1) ? modes[0] : UINT64_MAX;
   };
 
-  EXPECT_TRUE(references(box_foo, "Box_Foo_ref_Desc"));
-  EXPECT_FALSE(references(box_foo, "Box_Bar_ref_Desc"));
-  EXPECT_TRUE(references(box_bar, "Box_Bar_ref_Desc"));
-  EXPECT_FALSE(references(box_bar, "Box_Foo_ref_Desc"));
+  auto has_case = [&](llvm::Function* fn, const char* name) -> bool
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    llvm::SwitchInst* sw = only_switch(fn);
+    EXPECT_NE(t, nullptr) << name;
+    EXPECT_NE(sw, nullptr) << name;
+    return (t != nullptr) && (sw != nullptr) &&
+      (switch_target(sw, t->type_id) != sw->getDefaultDest());
+  };
+
+  EXPECT_EQ(box_mode(box_foo, "Box_Foo_ref"), (uint64_t)PONY_TRACE_MUTABLE);
+  EXPECT_FALSE(has_case(box_foo, "Box_Bar_ref"));
+  EXPECT_EQ(box_mode(box_bar, "Box_Bar_ref"), (uint64_t)PONY_TRACE_MUTABLE);
+  EXPECT_FALSE(has_case(box_bar, "Box_Foo_ref"));
+}
+
+// For each named type, the trace modes in the block that the switch on the
+// type id sends it to. The switch is in the holder trace function that the
+// function named by prefix calls.
+static std::map<std::string, std::vector<uint64_t>> object_modes(
+  compile_t* compile, pass_opt_t* opt, llvm::Module& module,
+  const char* prefix, std::vector<const char*> names)
+{
+  std::map<std::string, std::vector<uint64_t>> modes;
+  auto* fn = only_holder_trace(module, prefix);
+
+  if(fn == nullptr)
+    return modes;
+
+  llvm::SwitchInst* sw = only_switch(fn);
+  EXPECT_NE(sw, nullptr) << prefix;
+
+  if(sw == nullptr)
+    return modes;
+
+  for(const char* name : names)
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, opt);
+    EXPECT_NE(t, nullptr) << prefix << " " << name;
+
+    if(t != nullptr)
+      modes[name] = trace_block_modes(switch_target(sw, t->type_id));
+  }
+
+  return modes;
+}
+
+static const std::vector<uint64_t> only_mutable{PONY_TRACE_MUTABLE};
+static const std::vector<uint64_t> only_immutable{PONY_TRACE_IMMUTABLE};
+static const std::vector<uint64_t> only_opaque{PONY_TRACE_OPAQUE};
+
+// An intersection member of a union holds an object only when the object
+// provides every part of it. A C provides T1 and U but not T2, so it's held
+// only through the U member, and gets U's mode.
+TEST_F(CodegenTest, TraceObjectThroughIntersectionNeedsEveryPart)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun t1(): U8 => 0\n"
+    "trait T2\n"
+    "  fun t2(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class C is (T1 & U)\n"
+    "class D is (T1 & T2 & U)\n"
+    "class E is (T1 & T2)\n"
+    "class HoldRef\n"
+    "  var x: ((T1 ref & T2 ref) | U val)\n"
+    "  new create(x': ((T1 ref & T2 ref) | U val)) => x = x'\n"
+    "class HoldTag\n"
+    "  var x: ((T1 tag & T2 tag) | U val)\n"
+    "  new create(x': ((T1 tag & T2 tag) | U val)) => x = x'\n"
+    "class HoldRefOrTag\n"
+    "  var x: ((T1 ref & T2 ref) | U tag | None)\n"
+    "  new create(x': ((T1 ref & T2 ref) | U tag | None)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldRef(recover val C end); HoldRef(E)\n"
+    "    HoldTag(recover val C end); HoldTag(E)\n"
+    "    HoldRefOrTag(recover val C end); HoldRefOrTag(recover val D end)\n"
+    "    HoldRefOrTag(E); HoldRefOrTag(None)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto by_ref = object_modes(compile, &opt, *module, "HoldRef_Trace",
+    {"C", "E"});
+  EXPECT_EQ(by_ref["C"], only_immutable);
+  EXPECT_EQ(by_ref["E"], only_mutable);
+
+  auto by_tag = object_modes(compile, &opt, *module, "HoldTag_Trace",
+    {"C", "E"});
+  EXPECT_EQ(by_tag["C"], only_immutable);
+  EXPECT_EQ(by_tag["E"], only_opaque);
+
+  auto ref_or_tag = object_modes(compile, &opt, *module, "HoldRefOrTag_Trace",
+    {"C", "D", "E"});
+  EXPECT_EQ(ref_or_tag["C"], only_opaque);
+  EXPECT_EQ(ref_or_tag["D"], only_opaque);
+  EXPECT_EQ(ref_or_tag["E"], only_mutable);
+}
+
+// An object's mode doesn't depend on the order of the holder's members. A C,
+// which is a T and a U, is traced as immutable through a T trn member beside
+// a U val one, in either order.
+TEST_F(CodegenTest, TraceObjectModeIgnoresMemberOrder)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class B is T\n"
+    "class C is (T & U)\n"
+    "class V is U\n"
+    "class TrnFirst\n"
+    "  var x: (T trn | U val)\n"
+    "  new create(x': (T trn | U val)) => x = consume x'\n"
+    "class ValFirst\n"
+    "  var x: (U val | T trn)\n"
+    "  new create(x': (U val | T trn)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    TrnFirst(recover trn B end); TrnFirst(recover val C end)\n"
+    "    TrnFirst(recover val V end)\n"
+    "    ValFirst(recover trn B end); ValFirst(recover val C end)\n"
+    "    ValFirst(recover val V end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  for(const char* prefix : {"TrnFirst_Trace", "ValFirst_Trace"})
+  {
+    auto modes = object_modes(compile, &opt, *module, prefix,
+      {"B", "C", "V"});
+    EXPECT_EQ(modes["B"], only_mutable) << prefix;
+    EXPECT_EQ(modes["C"], only_immutable) << prefix;
+    EXPECT_EQ(modes["V"], only_immutable) << prefix;
+  }
+}
+
+// An interface member holds the classes that provide it structurally, and a
+// class member holds the same generic class with equivalent type arguments,
+// such as Pair[(E2 & E1)] for a Pair[(E1 & E2)] member, which has a reach type
+// of its own.
+TEST_F(CodegenTest, TraceObjectModeForEachMemberKind)
+{
+  const char* src =
+    "interface I\n"
+    "  fun i(): U8\n"
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait E1\n"
+    "trait E2\n"
+    "class K\n"
+    "  fun i(): U8 => 0\n"
+    "class KT is T\n"
+    "  fun i(): U8 => 0\n"
+    "class KT2 is T\n"
+    "class KT3 is T\n"
+    "class P\n"
+    "class Pair[A]\n"
+    "class HoldInterface\n"
+    "  var x: (I val | T tag)\n"
+    "  new create(x': (I val | T tag)) => x = x'\n"
+    "class HoldPair\n"
+    "  var x: (Pair[(E1 & E2)] iso | T val)\n"
+    "  new create(x': (Pair[(E1 & E2)] iso | T val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldInterface(recover val K end); HoldInterface(KT)\n"
+    "    HoldPair(recover iso Pair[(E1 & E2)] end)\n"
+    "    HoldPair(recover iso Pair[(E2 & E1)] end)\n"
+    "    HoldPair(recover val KT end); HoldPair(recover val KT2 end)\n"
+    "    HoldPair(recover val KT3 end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto by_interface = object_modes(compile, &opt, *module,
+    "HoldInterface_Trace", {"K", "KT"});
+  EXPECT_EQ(by_interface["K"], only_immutable);
+  EXPECT_EQ(by_interface["KT"], only_opaque);
+
+  auto by_pair = object_modes(compile, &opt, *module, "HoldPair_Trace",
+    {"Pair_i2_E1_ref_E2_ref", "Pair_i2_E2_ref_E1_ref", "KT"});
+  EXPECT_EQ(by_pair["Pair_i2_E1_ref_E2_ref"], only_mutable);
+  EXPECT_EQ(by_pair["Pair_i2_E2_ref_E1_ref"], only_mutable);
+  EXPECT_EQ(by_pair["KT"], only_immutable);
+
+  // KT, KT2 and KT3 make the default immutable, so each Pair has a case.
+  auto* pair_fn = only_holder_trace(*module, "HoldPair_Trace");
+  ASSERT_NE(pair_fn, nullptr);
+  llvm::SwitchInst* pair_sw = only_switch(pair_fn);
+  ASSERT_NE(pair_sw, nullptr);
+  EXPECT_EQ(trace_block_modes(pair_sw->getDefaultDest()), only_immutable);
+}
+
+// An actor and a boxed machine word take the switch default, whatever the
+// members they're held through, because their trace doesn't depend on the
+// mode. Only classes get cases.
+TEST_F(CodegenTest, TraceObjectModeLeavesActorsAndMachineWordsToTheDefault)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait X\n"
+    "  fun x(): U8 => 0\n"
+    "actor A is T\n"
+    "class B1 is T\n"
+    "class B2 is T\n"
+    "class CX is (T & X)\n"
+    "class Hold\n"
+    "  var x: (A tag | U64 | T ref | X tag)\n"
+    "  new create(x': (A tag | U64 | T ref | X tag)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold(A); Hold(U64(1)); Hold(B1); Hold(B2); Hold(CX)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  llvm::SwitchInst* sw = only_switch(fn);
+  ASSERT_NE(sw, nullptr);
+
+  auto id = [&](const char* name) -> uint64_t
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    EXPECT_NE(t, nullptr) << name;
+    return (t == nullptr) ? UINT64_MAX : t->type_id;
+  };
+
+  // A is traced as opaque and U64 as immutable through their members, so
+  // either would need a case if its mode counted.
+  EXPECT_EQ(trace_block_modes(sw->getDefaultDest()), only_mutable);
+  EXPECT_EQ(trace_block_modes(switch_target(sw, id("CX"))), only_opaque);
+  EXPECT_EQ(sw->getNumCases(), 1u);
+  EXPECT_EQ(switch_target(sw, id("A")), sw->getDefaultDest());
+  EXPECT_EQ(switch_target(sw, id("U64")), sw->getDefaultDest());
+}
+
+// A holder with an intersection over a union part has a mode for each member
+// of the union that distributing the intersection gives. A K, which is a T1
+// and a U, is held through (T1 box & U val), which is ref; a Q, which is an X
+// and a U, through (X tag & U val), which is val.
+TEST_F(CodegenTest, TraceObjectModeDistributesIntersectionOverUnion)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun t1(): U8 => 0\n"
+    "trait X\n"
+    "  fun x(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class K is (T1 & U)\n"
+    "class Q is (X & U)\n"
+    "class R is (T1 & X & U)\n"
+    "class Hold\n"
+    "  var x: ((T1 box | X tag) & U val)\n"
+    "  new create(x': ((T1 box | X tag) & U val)) => x = x'\n"
+    "class HoldWeakFirst\n"
+    "  var x: ((X tag | T1 box) & U val)\n"
+    "  new create(x': ((X tag | T1 box) & U val)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold(recover val K end); Hold(recover val Q end)\n"
+    "    HoldWeakFirst(recover val R end); HoldWeakFirst(recover val Q end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto modes = object_modes(compile, &opt, *module, "Hold_Trace",
+    {"K", "Q"});
+  EXPECT_EQ(modes["K"], only_mutable);
+  EXPECT_EQ(modes["Q"], only_immutable);
+
+  // R is held through both members of the distributed union, so it gets ref
+  // and val, which is mutable, though the first member alone gives val.
+  auto weak_first = object_modes(compile, &opt, *module,
+    "HoldWeakFirst_Trace", {"R", "Q"});
+  EXPECT_EQ(weak_first["R"], only_mutable);
+  EXPECT_EQ(weak_first["Q"], only_immutable);
+}
+
+// Through a holder with an Any val member, most run-time types take the
+// immutable default, and the switch has a case only for each class whose mode
+// differs.
+TEST_F(CodegenTest, TraceObjectModeListsOnlyExceptions)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "class C is T\n"
+    "class Hold\n"
+    "  var x: (Any val | T tag)\n"
+    "  new create(x': (Any val | T tag)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold(\"a\"); Hold(C)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  llvm::SwitchInst* sw = only_switch(fn);
+  ASSERT_NE(sw, nullptr);
+  reach_type_t* c = reach_type_name(compile->reach, "C", &opt);
+  ASSERT_NE(c, nullptr);
+
+  EXPECT_EQ(trace_block_modes(sw->getDefaultDest()), only_immutable);
+  EXPECT_EQ(sw->getNumCases(), 1u);
+  EXPECT_EQ(trace_block_modes(switch_target(sw, c->type_id)), only_opaque);
+}
+
+// A field held as an intersection of a val and a box part is ref, so Hold's
+// trace function traces it as mutable.
+TEST_F(CodegenTest, TraceValAndBoxIntersectionInlineIsMutable)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class C is (T & U)\n"
+    "class Hold\n"
+    "  var x: (T val & U box)\n"
+    "  new create(x': (T val & U box)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold(recover val C end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  EXPECT_EQ(trace_modes(fn), only_mutable);
+}
+
+// fn's last block whose name starts with prefix, or nullptr if there is none.
+static llvm::BasicBlock* block_named(llvm::Function* fn, llvm::StringRef prefix)
+{
+  llvm::BasicBlock* found = nullptr;
+
+  for(auto& bb : *fn)
+  {
+    if(bb.getName().starts_with(prefix))
+      found = &bb;
+  }
+
+  return found;
+}
+
+// The numbers of pony_traceunknown_routed and pony_traceunknown calls in fn.
+static std::pair<size_t, size_t> count_trace_calls(llvm::Function* fn)
+{
+  size_t routed = 0;
+  size_t plain = 0;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+      if((call == nullptr) || (call->getCalledFunction() == nullptr))
+        continue;
+
+      auto name = call->getCalledFunction()->getName();
+
+      if(name == "pony_traceunknown_routed")
+        routed++;
+      else if(name == "pony_traceunknown")
+        plain++;
+    }
+  }
+
+  return {routed, plain};
+}
+
+// The modes of the traces in the blocks reachable from fn's block named start,
+// which must exist.
+static std::vector<uint64_t> modes_from(llvm::Function* fn,
+  llvm::StringRef start)
+{
+  std::vector<uint64_t> modes;
+  llvm::BasicBlock* first = block_named(fn, start);
+  EXPECT_NE(first, nullptr) << start.str();
+
+  if(first == nullptr)
+    return modes;
+
+  std::set<llvm::BasicBlock*> seen;
+  std::vector<llvm::BasicBlock*> pending{first};
+
+  while(!pending.empty())
+  {
+    llvm::BasicBlock* bb = pending.back();
+    pending.pop_back();
+
+    if(!seen.insert(bb).second)
+      continue;
+
+    for(uint64_t mode : trace_block_modes(bb))
+      modes.push_back(mode);
+
+    for(llvm::BasicBlock* next : llvm::successors(bb))
+      pending.push_back(next);
+  }
+
+  return modes;
+}
+
+// A boxed tuple held through an intersection of interfaces is traced through
+// that member. The (U8, Foo val) is an Any val and a Marker val, so
+// the box is traced as immutable, which traces Foo.
+TEST_F(CodegenTest, TraceBoxThroughInterfaceIntersection)
+{
+  const char* src =
+    "interface Marker\n"
+    "class Foo\n"
+    "class Bar\n"
+    "class Hold\n"
+    "  var x: ((Any val & Marker val) | Bar ref)\n"
+    "  new create(x': ((Any val & Marker val) | Bar ref)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((U8(1), recover val Foo end)); Hold(Bar)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+
+  auto modes = modes_from(fn, "box");
+  EXPECT_NE(std::find(modes.begin(), modes.end(),
+    (uint64_t)PONY_TRACE_IMMUTABLE), modes.end());
+}
+
+// The first switch reachable from fn's block named start.
+static llvm::SwitchInst* switch_from(llvm::Function* fn, llvm::StringRef start)
+{
+  llvm::BasicBlock* first = block_named(fn, start);
+
+  if(first == nullptr)
+    return nullptr;
+
+  std::set<llvm::BasicBlock*> seen;
+  std::vector<llvm::BasicBlock*> pending{first};
+
+  while(!pending.empty())
+  {
+    llvm::BasicBlock* bb = pending.front();
+    pending.erase(pending.begin());
+
+    if(!seen.insert(bb).second)
+      continue;
+
+    if(auto* sw = llvm::dyn_cast<llvm::SwitchInst>(bb->getTerminator()))
+      return sw;
+
+    for(llvm::BasicBlock* next : llvm::successors(bb))
+      pending.push_back(next);
+  }
+
+  return nullptr;
+}
+
+// The one tuple reach type whose name starts with prefix, or nullptr if there
+// isn't exactly one.
+static reach_type_t* only_tuple_named(compile_t* compile, const char* prefix)
+{
+  reach_type_t* found = nullptr;
+  size_t count = 0;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&compile->reach->types, &i)) != NULL)
+  {
+    if((t->underlying == TK_TUPLETYPE) &&
+      (strncmp(t->name, prefix, strlen(prefix)) == 0))
+    {
+      found = t;
+      count++;
+    }
+  }
+
+  EXPECT_EQ(count, 1u) << prefix;
+  return (count == 1) ? found : nullptr;
+}
+
+// Whether bb calls a function whose name ends with suffix.
+static bool calls_named(llvm::BasicBlock* bb, llvm::StringRef suffix)
+{
+  for(auto& inst : *bb)
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+    if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+      call->getCalledFunction()->getName().ends_with(suffix))
+      return true;
+  }
+
+  return false;
+}
+
+// An alias in a holder counts as the type it names: as a member, as a member
+// that names an intersection, and as a part of an intersection with a union
+// part. An intersection with a union part is traced through the holder trace
+// function. An alias to an intersection can also be a part of another
+// intersection.
+TEST_F(CodegenTest, TraceObjectModeUnfoldsAliasMembers)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait T1\n"
+    "  fun t1(): U8 => 0\n"
+    "trait T2\n"
+    "  fun t2(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "trait X\n"
+    "  fun x(): U8 => 0\n"
+    "type UV is U val\n"
+    "type Both is (T1 ref & T2 ref)\n"
+    "type UA is (T1 box | X tag)\n"
+    "type BothBox is (T1 box & T2 box)\n"
+    "type AB is ((T1 box | X tag) & Any val)\n"
+    "class B is U\n"
+    "class C1 is T\n"
+    "class C2 is T\n"
+    "class C is (T1 & U)\n"
+    "class E is (T1 & T2)\n"
+    "class K is (T1 & U)\n"
+    "class Q is (X & U)\n"
+    "class F is (T1 & T2 & U)\n"
+    "class HoldMember\n"
+    "  var x: (UV | T tag)\n"
+    "  new create(x': (UV | T tag)) => x = x'\n"
+    "class HoldIsect\n"
+    "  var x: (Both | U val)\n"
+    "  new create(x': (Both | U val)) => x = x'\n"
+    "class HoldPart\n"
+    "  var x: (UA & U val)\n"
+    "  new create(x': (UA & U val)) => x = x'\n"
+    "class HoldNested\n"
+    "  var x: ((BothBox | X tag) & U val)\n"
+    "  new create(x': ((BothBox | X tag) & U val)) => x = x'\n"
+    "class HoldAliasIsect\n"
+    "  var x: (AB & U val)\n"
+    "  new create(x': (AB & U val)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldMember(recover val B end); HoldMember(C1); HoldMember(C2)\n"
+    "    HoldIsect(recover val C end); HoldIsect(E)\n"
+    "    HoldPart(recover val K end); HoldPart(recover val Q end)\n"
+    "    HoldNested(recover val F end); HoldNested(recover val Q end)\n"
+    "    HoldAliasIsect(recover val K end)\n"
+    "    HoldAliasIsect(recover val Q end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto member = object_modes(compile, &opt, *module, "HoldMember_Trace",
+    {"B", "C1"});
+  EXPECT_EQ(member["B"], only_immutable);
+  EXPECT_EQ(member["C1"], only_opaque);
+
+  auto isect = object_modes(compile, &opt, *module, "HoldIsect_Trace",
+    {"C", "E"});
+  EXPECT_EQ(isect["C"], only_immutable);
+  EXPECT_EQ(isect["E"], only_mutable);
+
+  auto part = object_modes(compile, &opt, *module, "HoldPart_Trace",
+    {"K", "Q"});
+  EXPECT_EQ(part["K"], only_mutable);
+  EXPECT_EQ(part["Q"], only_immutable);
+
+  auto nested = object_modes(compile, &opt, *module, "HoldNested_Trace",
+    {"F", "Q"});
+  EXPECT_EQ(nested["F"], only_mutable);
+  EXPECT_EQ(nested["Q"], only_immutable);
+
+  auto alias_isect = object_modes(compile, &opt, *module,
+    "HoldAliasIsect_Trace", {"K", "Q"});
+  EXPECT_EQ(alias_isect["K"], only_mutable);
+  EXPECT_EQ(alias_isect["Q"], only_immutable);
+}
+
+// In a holder that can also hold a box, an object goes through the switch on
+// its type id and gets one trace with its mode.
+TEST_F(CodegenTest, TraceObjectModeBesideBoxBranch)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class Foo\n"
+    "class B is U\n"
+    "class C is (T & U)\n"
+    "class Hold\n"
+    "  var x: ((Foo iso, U8) | T tag | U val)\n"
+    "  new create(x': ((Foo iso, U8) | T tag | U val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((recover iso Foo end, U8(1)))\n"
+    "    Hold(recover val B end); Hold(recover val C end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  llvm::SwitchInst* sw = switch_from(fn, "object");
+  ASSERT_NE(sw, nullptr);
+  reach_type_t* b = reach_type_name(compile->reach, "B", &opt);
+  reach_type_t* c = reach_type_name(compile->reach, "C", &opt);
+  ASSERT_NE(b, nullptr);
+  ASSERT_NE(c, nullptr);
+
+  EXPECT_TRUE(trace_block_modes(sw->getParent()).empty());
+  EXPECT_EQ(trace_block_modes(switch_target(sw, b->type_id)), only_immutable);
+  EXPECT_EQ(trace_block_modes(switch_target(sw, c->type_id)), only_opaque);
+}
+
+// A tuple alias that is a member of a holder can hold a box, so the holder
+// trace function has a box branch, which traces the tuple's Foo as mutable.
+TEST_F(CodegenTest, TraceBoxThroughTupleAliasMember)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type P is (Foo ref, U8)\n"
+    "class Hold\n"
+    "  var x: (P | Bar val)\n"
+    "  new create(x': (P | Bar val)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((Foo, U8(1))); Hold(recover val Bar end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  auto modes = modes_from(fn, "box");
+  EXPECT_NE(std::find(modes.begin(), modes.end(),
+    (uint64_t)PONY_TRACE_MUTABLE), modes.end());
+}
+
+// G[String iso] and G[String iso^] are one type at run time, but the type
+// checker treats them as unrelated types, so it accepts a match of a
+// G[String iso^] ref out of a value that a G[String iso] tag member can hold.
+// In a program with such types, every holder is traced by testing each member
+// in turn:
+// - HoldSame and HoldOnlyI: G gets the mutable trace of the
+//   G[String iso^] ref member (HoldSame) or the I ref member (HoldOnlyI). Only G provides I, so a switch on the type id would give G the
+//   opaque trace of the G[String iso] tag member. HoldOnlyI's first field makes
+//   reach find G[String iso^] first, so that testing the I ref member takes a
+//   G[String iso^] out.
+// - HoldFoo: K[String iso^] provides Foo[String iso^], but reach found
+//   K[String iso] first, so K isn't one of the holder's run-time types. A K
+//   matches no member and gets the opaque trace, where a switch on the type id
+//   would give it the default, mutable.
+TEST_F(CodegenTest, TraceHolderWithDifferingTypeArgsTestsEachMember)
+{
+  const char* src =
+    "interface I\n"
+    "  fun only_g(): None\n"
+
+    "trait Foo[A]\n"
+    "class G[A]\n"
+    "  var s: String ref = String\n"
+    "  fun only_g() => None\n"
+
+    "class K[A] is Foo[A]\n"
+    "class Other\n"
+    "class HoldSame\n"
+    "  var x: (G[String iso] tag | G[String iso^] ref)\n"
+    "  new create(x': G[String iso^] ref) => x = x'\n"
+    "class HoldOnlyI\n"
+    "  var early: (G[String iso^] tag | None) = None\n"
+    "  var x: (G[String iso] tag | I ref)\n"
+    "  new create(x': G[String iso^] ref) => x = x'\n"
+
+    "class HoldFoo\n"
+    "  var early: (K[String iso] tag | None) = None\n"
+    "  var x: (Foo[String iso^] tag | Other ref) = Other\n"
+    "  new create(x': K[String iso^] ref) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g: G[String iso^] ref = G[String iso^]\n"
+    "    HoldSame(g); HoldOnlyI(g)\n"
+
+    "    HoldFoo(K[String iso^])";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"G_String_iso", "K_String_iso"})
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    ASSERT_NE(t, nullptr) << name;
+    EXPECT_TRUE(t->typeargs_differ) << name;
+  }
+
+  auto* module = llvm::unwrap(compile->module);
+
+  for(const char* prefix : {"HoldSame_Trace", "HoldOnlyI_Trace"})
+  {
+    auto* fn = only_holder_trace(*module, prefix);
+    ASSERT_NE(fn, nullptr) << prefix;
+    auto modes = trace_modes(fn);
+    EXPECT_NE(std::find(modes.begin(), modes.end(),
+      (uint64_t)PONY_TRACE_MUTABLE), modes.end()) << prefix;
+  }
+
+  auto* foo = only_holder_trace(*module, "HoldFoo_Trace");
+  ASSERT_NE(foo, nullptr);
+  auto foo_modes = trace_modes(foo);
+  EXPECT_NE(std::find(foo_modes.begin(), foo_modes.end(),
+    (uint64_t)PONY_TRACE_OPAQUE), foo_modes.end());
+}
+
+// In a program where only H is used with type arguments that differ only in
+// ephemerality (H[String iso] and H[String iso^]), a holder with no H member
+// is still traced by testing each member in turn. Its members are interfaces that only H provides. Testing each member
+// makes more than one trace call, where a switch on the type id would make
+// one.
+TEST_F(CodegenTest, TraceEveryHolderTestsEachMemberWhenTypeArgsDiffer)
+{
+  const char* src =
+    "interface J\n"
+    "  fun only_h(): None\n"
+    "interface JT\n"
+    "  fun only_h2(): None\n"
+    "class H[A]\n"
+    "  fun only_h() => None\n"
+    "  fun only_h2() => None\n"
+    "class Hold\n"
+    "  var x: (JT tag | J ref)\n"
+    "  new create(x': H[String iso] ref) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: H[String iso] ref = H[String iso]\n"
+    "    let h2: H[String iso^] ref = H[String iso^]\n"
+    "    Hold(h)";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* h = reach_type_name(compile->reach, "H_String_iso", &opt);
+  ASSERT_NE(h, nullptr);
+  EXPECT_TRUE(h->typeargs_differ);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  auto [routed, plain] = count_trace_calls(fn);
+  EXPECT_GT(routed + plain, 1u);
+}
+
+// Reach sets typeargs_differ when two nominal types with one reach type
+// have type arguments that aren't equivalent, in either order, through an
+// alias, and when the second one is a member of a union or tuple whose reach
+// type already exists.
+TEST_F(CodegenTest, TraceMarksDifferingTypeArgs)
+{
+  const char* src =
+    "type SE is String iso^\n"
+    "class G1[A]\n"
+    "class G2[A]\n"
+    "class G3[A]\n"
+    "class G4[A]\n"
+    "class G5[A]\n"
+    "class G6[A]\n"
+    "class G7[A]\n"
+    "class G8[A]\n"
+    "type G6T is G6[String iso] tag\n"
+    "class Hold\n"
+    "  var a1: (G1[String iso^] tag | None) = None\n"
+    "  var b1: (G1[String iso] tag | None) = None\n"
+    "  var a2: (G2[String iso] tag | None) = None\n"
+    "  var b2: (G2[String iso^] tag | None) = None\n"
+    "  var a3: ((G3[String iso^] tag | None), U8) = (None, 0)\n"
+    "  var b3: ((G3[String iso] tag | None), U8) = (None, 0)\n"
+    "  var a4: (G4[String iso] tag | None) = None\n"
+    "  var b4: (G4[SE] tag | None) = None\n"
+    "  var a6: (G6[String iso^] tag | None) = None\n"
+    "  var b6: (G6T | None) = None\n"
+    "  var only5: (G5[String iso] tag | None) = None\n"
+    "  var same7a: (G7[String iso^] tag | None) = None\n"
+    "  var same7b: (G7[String iso^] tag | U8) = U8(0)\n"
+    "  var val8a: (G8[String val] tag | None) = None\n"
+    "  var val8b: (G8[String val^] tag | U8) = U8(0)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"G1_String_iso", "G2_String_iso", "G3_String_iso",
+    "G4_String_iso", "G6_String_iso"})
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    ASSERT_NE(t, nullptr) << name;
+    EXPECT_TRUE(t->typeargs_differ) << name;
+  }
+
+  for(const char* name : {"G5_String_iso", "G7_String_iso", "G8_String_val"})
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    ASSERT_NE(t, nullptr) << name;
+    EXPECT_FALSE(t->typeargs_differ) << name;
+  }
+}
+
+// An intersection with a union part is traced through the holder trace
+// function, which gives each member of the distributed union its mode, even
+// when the union part alone is traced inline: a K, which is a T1 and a U, is
+// traced as opaque through ((T1 tag | X tag) & U tag) and as mutable through
+// ((T1 box | X box) & U val).
+TEST_F(CodegenTest, TraceIntersectionWithUnionPartUsesHolderFunction)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun t1(): U8 => 0\n"
+    "trait X\n"
+    "  fun x(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class K is (T1 & U)\n"
+    "class HoldTag\n"
+    "  var x: ((T1 tag | X tag) & U tag)\n"
+    "  new create(x': ((T1 tag | X tag) & U tag)) => x = x'\n"
+    "class HoldRefVal\n"
+    "  var x: ((T1 box | X box) & U val)\n"
+    "  new create(x': ((T1 box | X box) & U val)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldTag(K); HoldRefVal(recover val K end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* tag = only_holder_trace(*module, "HoldTag_Trace");
+  ASSERT_NE(tag, nullptr);
+  EXPECT_EQ(trace_modes(tag), only_opaque);
+
+  auto* ref_val = only_holder_trace(*module, "HoldRefVal_Trace");
+  ASSERT_NE(ref_val, nullptr);
+  EXPECT_EQ(trace_modes(ref_val), only_mutable);
+}
+
+// In a program where a type is used with type arguments that differ only in
+// ephemerality, an intersection keeps the trace it had before
+// trace_isect_cap: ((Tr[String iso] ref | Q ref) & R2[String iso] ref) is
+// traced inline as mutable, not through a holder function, which tests reach's
+// trait bitmaps, and reach left K out of Tr's subtypes because it found
+// K[String iso^] first.
+TEST_F(CodegenTest, TraceIntersectionKeepsInlineTraceWhenTypeArgsDiffer)
+{
+  const char* src =
+    "trait Tr[A]\n"
+    "trait R2[A]\n"
+    "trait Q\n"
+    "class K[A] is (Tr[A] & R2[A])\n"
+    "  var s: String ref = String\n"
+    "class Hold\n"
+    "  var early: (K[String iso^] tag | None) = None\n"
+    "  var x: ((Tr[String iso] ref | Q ref) & R2[String iso] ref)\n"
+    "  new create(x': K[String iso] ref) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold(K[String iso])";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = find_defined_function_with_prefix(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  EXPECT_TRUE(holder_traces_called(fn).empty());
+  auto modes = trace_modes(fn);
+  EXPECT_NE(std::find(modes.begin(), modes.end(),
+    (uint64_t)PONY_TRACE_MUTABLE), modes.end());
+}
+
+// When as many classes get one mode as another, the default is opaque, then
+// immutable. One class is held only as val and one also as tag, so opaque is
+// the default and the val class gets the one case.
+TEST_F(CodegenTest, TraceObjectModeTieGoesToOpaque)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class B is U\n"
+    "class C is (T & U)\n"
+    "class Hold\n"
+    "  var x: (T tag | U val)\n"
+    "  new create(x': (T tag | U val)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold(recover val B end); Hold(recover val C end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  llvm::SwitchInst* sw = only_switch(fn);
+  ASSERT_NE(sw, nullptr);
+  EXPECT_EQ(trace_block_modes(sw->getDefaultDest()), only_opaque);
+  EXPECT_EQ(sw->getNumCases(), 1u);
+}
+
+// A boxed tuple held through an Any box member gets a case of its own only
+// when its mode is stronger than the member's. Code can take (String, U8) and
+// (Foo tag, U8) out of the holder as box, so they get a mutable trace. The
+// member's own mode is opaque, so the switch default traces through tag, not
+// with the most common mode among the tuple types with a stronger mode.
+TEST_F(CodegenTest, TraceBoxKeepsBoxInterfaceMemberMode)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class Hold\n"
+    "  var x: ((Foo tag, U8) | Any box | Bar tag)\n"
+    "  new create(x': ((Foo tag, U8) | Any box | Bar tag)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((Foo, U8(1))); Hold((String, U8(2))); Hold(Bar)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  llvm::SwitchInst* sw = switch_from(fn, "box");
+  ASSERT_NE(sw, nullptr);
+  reach_type_t* string = only_tuple_named(compile, "t2_String_");
+  reach_type_t* foo = only_tuple_named(compile, "t2_Foo_tag_");
+  ASSERT_NE(string, nullptr);
+  ASSERT_NE(foo, nullptr);
+
+  EXPECT_EQ(trace_block_modes(switch_target(sw, string->type_id)),
+    only_mutable);
+  EXPECT_EQ(trace_block_modes(switch_target(sw, foo->type_id)),
+    only_mutable);
+  EXPECT_NE(switch_target(sw, string->type_id), sw->getDefaultDest());
+  EXPECT_TRUE(trace_block_modes(sw->getDefaultDest()).empty());
+  EXPECT_TRUE(calls_named(sw->getDefaultDest(), "TraceTag"));
+}
+
+// A holder of only tuple members gets a box branch. Its object branch, which
+// no value reaches, has no switch.
+TEST_F(CodegenTest, TraceTupleOnlyHolderHasBoxBranch)
+{
+  const char* src =
+    "class Foo\n"
+    "class Hold\n"
+    "  var x: ((Foo iso, U8) | (Foo val, U16))\n"
+    "  new create(x': ((Foo iso, U8) | (Foo val, U16))) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((recover iso Foo end, U8(1)))\n"
+    "    Hold((recover val Foo end, U16(2)))";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  EXPECT_NE(block_named(fn, "box"), nullptr);
+  llvm::BasicBlock* object = block_named(fn, "object");
+  ASSERT_NE(object, nullptr);
+  EXPECT_FALSE(llvm::isa<llvm::SwitchInst>(object->getTerminator()));
+}
+
+// A run-time type that matches a concrete member as the same nominal type,
+// with a reach type of its own, makes the holder's traces routed when that
+// type is routed.
+TEST_F(CodegenTest, TraceObjectModeIsRoutedForAnEquivalentNominalType)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait E1\n"
+    "trait E2\n"
+    "class Pair[A]\n"
+    "  var x: U64 = 7\n"
+    "class D is T\n"
+    "struct S\n"
+    "  embed p: Pair[(E2 & E1)] = Pair[(E2 & E1)]\n"
+    "  new create() => None\n"
+    "class Hold\n"
+    "  var x: (Pair[(E1 & E2)] iso | T val)\n"
+    "  new create(x': (Pair[(E1 & E2)] iso | T val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: S val = recover S end\n"
+    "    Hold(recover iso Pair[(E1 & E2)] end); Hold(recover val D end)";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* pair = reach_type_name(compile->reach, "Pair_i2_E1_ref_E2_ref",
+    &opt);
+  reach_type_t* embedded = reach_type_name(compile->reach,
+    "Pair_i2_E2_ref_E1_ref", &opt);
+  ASSERT_NE(pair, nullptr);
+  ASSERT_NE(embedded, nullptr);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  auto [routed, plain] = count_trace_calls(fn);
+  EXPECT_GT(routed, 0u);
+  EXPECT_EQ(plain, 0u);
+}
+
+// An object held through a holder that can reach a routed type is traced with
+// the routed call, whatever its mode.
+TEST_F(CodegenTest, TraceObjectModeIsRoutedWhenTheHolderCanBeRouted)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "class C\n"
+    "  var x: U64 = 7\n"
+    "class D is T\n"
+    "struct A\n"
+    "  embed c: C = C\n"
+    "  new create() => None\n"
+    "class Hold\n"
+    "  var x: (C iso | T val)\n"
+    "  new create(x': (C iso | T val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A val = recover A end\n"
+    "    Hold(recover iso C end); Hold(recover val D end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  auto [routed, plain] = count_trace_calls(fn);
+  EXPECT_GT(routed, 0u);
+  EXPECT_EQ(plain, 0u);
 }
 
 // A holder whose boxed tuple member has an element whose own trace tests the
