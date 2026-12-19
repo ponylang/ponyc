@@ -5,6 +5,7 @@
 #include "genname.h"
 #include "gentagged.h"
 #include "genprim.h"
+#include "tracemode.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -15,6 +16,8 @@
 #include "../../libponyrt/ds/fun.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <stdlib.h>
+#include <string.h>
 
 // Arranged from most specific to least specific.
 typedef enum
@@ -44,9 +47,16 @@ typedef enum
  * tuple being tested substituted into the right place. In other words, (A, B)
  * becomes the tuple (A, _) when tracing the first element, and (_, B) when
  * tracing the second element.
+ *
+ * boxes_only: The value is a boxed tuple, so a switch on its type id needs
+ * cases only for the tuple types with a mode stronger than the mode for type,
+ * and every other type keeps the mode for type.
  */
 static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
-  ast_t* type, ast_t* orig, ast_t* tuple, LLVMBasicBlockRef next_block);
+  ast_t* type, ast_t* orig, ast_t* tuple, bool boxes_only,
+  LLVMBasicBlockRef next_block);
+
+static bool holder_may_hold_box(compile_t* c, ast_t* type);
 
 static trace_t trace_type(ast_t* type, compile_t* c);
 static void call_tuple_walk_fields(compile_t* c, LLVMValueRef ctx,
@@ -241,7 +251,12 @@ static trace_t trace_type_union(ast_t* type, compile_t* c)
   return trace;
 }
 
-static trace_t trace_type_isect(ast_t* type, compile_t* c)
+// The trace for an intersection from its parts' traces: a val part makes it
+// val, then a ref or box part makes it mutable, then a tag part makes it tag.
+// This is how the trace for an intersection was chosen before trace_isect_cap,
+// kept for programs where holders keep testing each member (#8005; see
+// holder_trace_body).
+static trace_t isect_trace_by_parts(ast_t* type, compile_t* c)
 {
   trace_t trace = TRACE_DYNAMIC;
   bool dynamic = false;
@@ -250,9 +265,7 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
     child != NULL;
     child = ast_sibling(child))
   {
-    trace_t t = trace_type(child, c);
-
-    switch(t)
+    switch(trace_type(child, c))
     {
       case TRACE_NONE:
       case TRACE_NULLABLE_POINTER:
@@ -288,12 +301,65 @@ static trace_t trace_type_isect(ast_t* type, compile_t* c)
     }
   }
 
+  if(dynamic)
+    return TRACE_DYNAMIC;
+
+  return trace;
+}
+
+static trace_t trace_type_isect(ast_t* type, compile_t* c)
+{
+  if(c->reach->any_typeargs_differ)
+    return isect_trace_by_parts(type, c);
+
+  bool dynamic = false;
+
+  for(ast_t* child = ast_child(type);
+    child != NULL;
+    child = ast_sibling(child))
+  {
+    switch(trace_type(child, c))
+    {
+      case TRACE_NONE:
+      case TRACE_NULLABLE_POINTER:
+        // Can't be in an isect.
+        pony_assert(0);
+        return TRACE_NONE;
+
+      case TRACE_PRIMITIVE:
+        return TRACE_PRIMITIVE;
+
+      case TRACE_DYNAMIC:
+      case TRACE_TUPLE:
+        dynamic = true;
+        break;
+
+      default: {}
+    }
+  }
+
   // If any member is traced through each value's descriptor, trace the
   // intersection that way too.
   if(dynamic)
     return TRACE_DYNAMIC;
 
-  return trace;
+  // Distributing an intersection over a union part can give union members
+  // with different capabilities, so no one capability describes the type.
+  if(trace_isect_has_union_part(type))
+    return TRACE_DYNAMIC;
+
+  switch(trace_member_cap(type))
+  {
+    case TK_TAG:
+      return TRACE_TAG_UNKNOWN;
+
+    case TK_VAL:
+      return TRACE_VAL_UNKNOWN;
+
+    default: {}
+  }
+
+  return TRACE_MUT_UNKNOWN;
 }
 
 static trace_t trace_type_nominal(ast_t* type, compile_t* c)
@@ -542,21 +608,24 @@ static bool may_be_routed(compile_t* c, ast_t* type)
   }
 }
 
-static void trace_unknown(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
-  int mutability, ast_t* type)
+static void trace_unknown_mode(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef object, int mode, bool routed)
 {
   LLVMValueRef args[3];
   args[0] = ctx;
   args[1] = object;
-  args[2] = LLVMConstInt(c->i32, mutability, false);
+  args[2] = LLVMConstInt(c->i32, mode, false);
+  gencall_runtime(c,
+    routed ? "pony_traceunknown_routed" : "pony_traceunknown", args, 3, "");
+}
 
+static void trace_unknown(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
+  int mutability, ast_t* type)
+{
   // Only a trace that can reach a type sharing an address with an object of
   // another type needs the runtime to check the object's descriptor for
   // PONY_EMBED_ROUTED.
-  if(may_be_routed(c, type))
-    gencall_runtime(c, "pony_traceunknown_routed", args, 3, "");
-  else
-    gencall_runtime(c, "pony_traceunknown", args, 3, "");
+  trace_unknown_mode(c, ctx, object, mutability, may_be_routed(c, type));
 }
 
 static ast_t* find_dup(ast_t* original, ast_t* duplicate, ast_t* target)
@@ -983,32 +1052,37 @@ static void trace_tuple_elements(compile_t* c, LLVMValueRef ctx,
 // false.
 static bool trace_stronger_subtypes(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef object, LLVMValueRef desc, ast_t* type, ast_t* orig,
-  ast_t* tuple, int mutability, LLVMBasicBlockRef next_block)
+  ast_t* tuple, int mutability, bool boxes_only, LLVMBasicBlockRef next_block)
 {
   subtype_modes_t s = {NULL, NULL, 0, 0, false};
 
-  if(!add_subtype_modes(c, &s, type, orig, tuple, mutability, false))
+  if(!add_subtype_modes(c, &s, type, orig, tuple, mutability, boxes_only))
   {
     subtype_modes_free(&s);
     return true;
   }
 
-  // s holds every run-time type of type, so the switch default can take the
-  // most common mode among the types not traced element by element.
-  size_t counts[TRACE_MODE_COUNT] = {0};
-
-  for(size_t i = 0; i < s.count; i++)
-  {
-    if(!traces_tuple_elements(&s, i, mutability))
-      counts[s.modes[i]]++;
-  }
-
+  // Without boxes_only, s holds every run-time type of type, so the default
+  // can be the most common mode among the types not traced element by element.
+  // With boxes_only, it holds only the stronger tuple types, so the default
+  // stays mutability.
   int other_mode = mutability;
 
-  for(int m = 0; m < TRACE_MODE_COUNT; m++)
+  if(!boxes_only)
   {
-    if(counts[m] > counts[other_mode])
-      other_mode = m;
+    size_t counts[TRACE_MODE_COUNT] = {0};
+
+    for(size_t i = 0; i < s.count; i++)
+    {
+      if(!traces_tuple_elements(&s, i, mutability))
+        counts[s.modes[i]]++;
+    }
+
+    for(int m = 0; m < TRACE_MODE_COUNT; m++)
+    {
+      if(counts[m] > counts[other_mode])
+        other_mode = m;
+    }
   }
 
   LLVMBasicBlockRef blocks[TRACE_MODE_COUNT] = {NULL};
@@ -1126,7 +1200,7 @@ static bool is_struct_type(ast_t* type)
 
 static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef object, ast_t* type, ast_t* orig, ast_t* tuple,
-  LLVMBasicBlockRef next_block)
+  bool boxes_only, LLVMBasicBlockRef next_block)
 {
   // Trace as every type. This results in maximal tracing. It also results in
   // all tuple elements eventually being maximally traced.
@@ -1143,10 +1217,12 @@ static void trace_dynamic_union_or_isect(compile_t* c, LLVMValueRef ctx,
     if(tuple != NULL)
     {
       ast_t* standin = member_standin_begin(type, child);
-      trace_dynamic(c, ctx, object, standin, orig, tuple, next_block);
+      trace_dynamic(c, ctx, object, standin, orig, tuple, boxes_only,
+        next_block);
       member_standin_end(type, standin);
     } else {
-      trace_dynamic(c, ctx, object, child, orig, tuple, next_block);
+      trace_dynamic(c, ctx, object, child, orig, tuple, boxes_only,
+        next_block);
     }
   }
 
@@ -1797,7 +1873,8 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           if(stripped != NULL)
           {
             ast_swap(swap, stripped);
-            trace_dynamic(c, ctx, object, stripped, orig, tuple, next_block);
+            trace_dynamic(c, ctx, object, stripped, orig, tuple, false,
+              next_block);
             ast_swap(stripped, swap);
             ast_free_unattached(stripped);
           }
@@ -1855,7 +1932,7 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
         } else {
           // Trace dynamic, even when the element's static type isn't traced
           // dynamically.
-          trace_dynamic(c, ctx, object, swap, orig, tuple, next_block);
+          trace_dynamic(c, ctx, object, swap, orig, tuple, false, next_block);
           LLVMBuildBr(c->builder, next_block);
           LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));
           LLVMPositionBuilderAtEnd(c->builder, next_block);
@@ -1983,7 +2060,7 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
 
 static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef object, ast_t* type, ast_t* orig, ast_t* tuple,
-  LLVMBasicBlockRef next_block)
+  bool boxes_only, LLVMBasicBlockRef next_block)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
 
@@ -2047,7 +2124,7 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
   LLVMPositionBuilderAtEnd(c->builder, is_true);
 
   if(trace_stronger_subtypes(c, ctx, object, desc, type, orig, tuple,
-    mutability, next_block))
+    mutability, boxes_only, next_block))
   {
     gentrace(c, ctx, object, dst_type);
 
@@ -2067,14 +2144,15 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
 }
 
 static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
-  ast_t* type, ast_t* orig, ast_t* tuple, LLVMBasicBlockRef next_block)
+  ast_t* type, ast_t* orig, ast_t* tuple, bool boxes_only,
+  LLVMBasicBlockRef next_block)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       trace_dynamic_union_or_isect(c, ctx, object, type, orig, tuple,
-        next_block);
+        boxes_only, next_block);
       break;
 
     case TK_TUPLETYPE:
@@ -2113,7 +2191,8 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
     }
 
     case TK_NOMINAL:
-      trace_dynamic_nominal(c, ctx, object, type, orig, tuple, next_block);
+      trace_dynamic_nominal(c, ctx, object, type, orig, tuple, boxes_only,
+        next_block);
       break;
 
     case TK_TYPEALIASREF:
@@ -2134,11 +2213,13 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
         if(ast_parent(type) != NULL)
         {
           ast_swap(type, unfolded);
-          trace_dynamic(c, ctx, object, unfolded, orig, tuple, next_block);
+          trace_dynamic(c, ctx, object, unfolded, orig, tuple, boxes_only,
+            next_block);
           ast_swap(unfolded, type);
         } else {
           pony_assert(tuple == NULL);
-          trace_dynamic(c, ctx, object, unfolded, orig, tuple, next_block);
+          trace_dynamic(c, ctx, object, unfolded, orig, tuple, boxes_only,
+            next_block);
         }
 
         ast_free_unattached(unfolded);
@@ -2512,33 +2593,610 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
   return codegen_resolve_function(c, h->fun);
 }
 
-static void holder_trace_body(compile_t* c, holder_trace_t* h)
+// A part state is the local, val and unique flags of trace_caps_t for the
+// parts of an intersection, as a 3-bit index: bit 0 is local, bit 1 val and
+// bit 2 unique. A set of part states is a bit mask with bit i set for state i.
+#define PART_STATES 8
+
+// The set holding only the state of one part with the capability cap. A tag
+// part gives state 0.
+static uint8_t part_state_set(token_id cap)
 {
-  codegen_startfun(c, h->fun, NULL, NULL, NULL, false);
-  LLVMValueRef ctx = LLVMGetParam(h->fun, 0);
-  LLVMValueRef object = LLVMGetParam(h->fun, 1);
+  trace_caps_t parts = {false, false, false, false};
 
-  // trace_dynamic swaps nodes in and out of the type, so this function passes
-  // it a copy.
-  ast_t* type = ast_dup(h->type);
+  if(cap != TK_TAG)
+    trace_caps_add(&parts, cap);
 
-  // Code can consume a value before it matches on it, and a match on an
-  // iso^ or trn^ member can extract what a match on an iso or trn member
-  // can't. So the trace probes what code can extract from a consumed holder.
-  ast_t* orig = consume_type(type, TK_NONE, true, NULL, c->opt);
+  return (uint8_t)(1 << ((parts.local ? 1 : 0) | (parts.val ? 2 : 0) |
+    (parts.unique ? 4 : 0)));
+}
 
-  if((orig == NULL) || (orig == type))
-    orig = ast_dup(type);
+// The flags of the part state i.
+static trace_caps_t part_state_caps(int i)
+{
+  trace_caps_t parts = {false, false, false, false};
+  parts.local = (i & 1) != 0;
+  parts.val = (i & 2) != 0;
+  parts.unique = (i & 4) != 0;
+  return parts;
+}
+
+// A holder type with its aliases unfolded and each nominal's reach type looked
+// up, built once for all the run-time types an object held through it can
+// have.
+typedef struct object_type_t object_type_t;
+
+struct object_type_t
+{
+  // TK_NOMINAL, TK_UNIONTYPE or TK_ISECTTYPE; TK_NONE for any other type,
+  // such as a tuple or an alias that doesn't unfold, which no class, actor or
+  // primitive matches.
+  token_id id;
+
+  // The type, with an alias unfolded.
+  ast_t* ast;
+
+  // For a nominal: its reach type, whether it's a trait or an interface, its
+  // capability, and the part-state set for that capability.
+  reach_type_t* t;
+  bool abstract;
+  token_id cap;
+  uint8_t state;
+
+  // For a union or an intersection: its members.
+  size_t count;
+  object_type_t* children;
+
+  // The unfolded alias this node was built from, if any.
+  ast_t* owned;
+};
+
+static void object_type_init(compile_t* c, object_type_t* n, ast_t* type)
+{
+  memset(n, 0, sizeof(object_type_t));
+  n->id = TK_NONE;
+  n->ast = type;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      token_id def = ast_id((ast_t*)ast_data(type));
+      n->id = TK_NOMINAL;
+      n->ast = type;
+      n->t = reach_type(c->reach, type, c->opt);
+      n->abstract = (def == TK_INTERFACE) || (def == TK_TRAIT);
+      n->cap = cap_single(type);
+      n->state = part_state_set(n->cap);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      n->id = ast_id(type);
+      n->count = ast_childcount(type);
+      n->children = (object_type_t*)ponyint_pool_alloc_size(
+        n->count * sizeof(object_type_t));
+      size_t i = 0;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        object_type_init(c, &n->children[i++], child);
+
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded != NULL)
+      {
+        object_type_init(c, n, unfolded);
+        n->owned = unfolded;
+      }
+
+      return;
+    }
+
+    default: {}
+  }
+}
+
+static void object_type_destroy(object_type_t* n)
+{
+  for(size_t i = 0; i < n->count; i++)
+    object_type_destroy(&n->children[i]);
+
+  if(n->count > 0)
+    ponyint_pool_free_size(n->count * sizeof(object_type_t), n->children);
+
+  if(n->owned != NULL)
+    ast_free_unattached(n->owned);
+}
+
+// Whether an object of the run-time type k matches the nominal n, ignoring
+// capabilities, as a match on n does at run time. For a trait or interface,
+// that's whether reach counts k among its subtypes, which is what the trait
+// bitmap records. For a class, actor or primitive, it's whether k is its reach
+// type or the same nominal type.
+static bool object_leaf_live(compile_t* c, object_type_t* n, reach_type_t* k)
+{
+  if(n->abstract)
+  {
+    if(n->t == NULL)
+      return false;
+
+    size_t index = HASHMAP_UNKNOWN;
+    return reach_type_cache_get(&n->t->subtypes, k, &index) != NULL;
+  }
+
+  if(n->t == k)
+    return true;
+
+  return (ast_id(k->ast) == TK_NOMINAL) &&
+    reach_same_nominal(k->ast, n->ast, c->opt);
+}
+
+// The part states an object of the run-time type k can have through n, as a
+// part of an intersection. A union part gives the states of each member, so
+// this is the same as distributing the intersection over its union parts.
+static uint8_t object_part_states(compile_t* c, object_type_t* n,
+  reach_type_t* k)
+{
+  switch(n->id)
+  {
+    case TK_NOMINAL:
+      return object_leaf_live(c, n, k) ? n->state : 0;
+
+    case TK_UNIONTYPE:
+    {
+      uint8_t states = 0;
+
+      for(size_t i = 0; i < n->count; i++)
+        states |= object_part_states(c, &n->children[i], k);
+
+      return states;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      // Only state 0: no part added yet.
+      uint8_t states = 1;
+
+      for(size_t i = 0; (i < n->count) && (states != 0); i++)
+      {
+        uint8_t part = object_part_states(c, &n->children[i], k);
+        uint8_t joined = 0;
+
+        for(int a = 0; a < PART_STATES; a++)
+        {
+          if((states & (1 << a)) == 0)
+            continue;
+
+          for(int b = 0; b < PART_STATES; b++)
+          {
+            if((part & (1 << b)) != 0)
+              joined |= (uint8_t)(1 << (a | b));
+          }
+        }
+
+        states = joined;
+      }
+
+      return states;
+    }
+
+    default: {}
+  }
+
+  return 0;
+}
+
+// Adds to caps the capability of each member of n that can hold an object of
+// the run-time type k.
+static void add_object_caps(compile_t* c, trace_caps_t* caps, object_type_t* n,
+  reach_type_t* k)
+{
+  switch(n->id)
+  {
+    case TK_NOMINAL:
+      if(object_leaf_live(c, n, k))
+        trace_caps_add(caps, n->cap);
+      return;
+
+    case TK_UNIONTYPE:
+      for(size_t i = 0; i < n->count; i++)
+        add_object_caps(c, caps, &n->children[i], k);
+      return;
+
+    case TK_ISECTTYPE:
+    {
+      uint8_t states = object_part_states(c, n, k);
+
+      for(int i = 0; i < PART_STATES; i++)
+      {
+        if((states & (1 << i)) == 0)
+          continue;
+
+        trace_caps_t parts = part_state_caps(i);
+        trace_caps_add(caps, trace_isect_cap(&parts));
+      }
+      return;
+    }
+
+    default: {}
+  }
+}
+
+static void add_candidate(reach_type_cache_t* set, reach_type_t* t)
+{
+  switch(t->underlying)
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    {
+      size_t index = HASHMAP_UNKNOWN;
+
+      if(reach_type_cache_get(set, t, &index) == NULL)
+        reach_type_cache_putindex(set, t, index);
+      return;
+    }
+
+    default: {}
+  }
+}
+
+// Adds to set the concrete, non-tuple run-time types that a nominal in n can
+// match: a trait's or interface's reach subtypes, and a concrete type's own
+// reach type.
+static void add_candidates(reach_type_cache_t* set, object_type_t* n)
+{
+  if(n->id == TK_NOMINAL)
+  {
+    if(n->t == NULL)
+      return;
+
+    add_candidate(set, n->t);
+    size_t i = HASHMAP_BEGIN;
+    reach_type_t* sub;
+
+    while((sub = reach_type_cache_next(&n->t->subtypes, &i)) != NULL)
+      add_candidate(set, sub);
+
+    return;
+  }
+
+  for(size_t i = 0; i < n->count; i++)
+    add_candidates(set, &n->children[i]);
+}
+
+// The trace mode for an object of the run-time type k held through holder, or
+// -1 if no member can hold it.
+static int object_mode(compile_t* c, object_type_t* holder, reach_type_t* k)
+{
+  trace_caps_t caps = {false, false, false, false};
+  add_object_caps(c, &caps, holder, k);
+
+  if(!caps.tag && !caps.local && !caps.val && !caps.unique)
+    return -1;
+
+  return trace_caps_mode(&caps);
+}
+
+// Adds to set the run-time types an object held through holder, built from
+// type, can have.
+static void object_candidates(compile_t* c, reach_type_cache_t* set,
+  object_type_t* holder, ast_t* type)
+{
+  add_candidates(set, holder);
+  reach_type_t* whole = reach_type(c->reach, type, c->opt);
+  pony_assert(whole != NULL);
+
+  if(whole != NULL)
+  {
+    size_t i = HASHMAP_BEGIN;
+    reach_type_t* sub;
+
+    while((sub = reach_type_cache_next(&whole->subtypes, &i)) != NULL)
+      add_candidate(set, sub);
+  }
+}
+
+typedef struct object_mode_t
+{
+  reach_type_t* type;
+  int mode;
+} object_mode_t;
+
+static int compare_object_modes(const void* a, const void* b)
+{
+  uint32_t l = ((const object_mode_t*)a)->type->type_id;
+  uint32_t r = ((const object_mode_t*)b)->type->type_id;
+  return (l < r) ? -1 : ((l > r) ? 1 : 0);
+}
+
+// Whether a run-time type's trace mode changes how the runtime traces it. A
+// primitive, including a boxed machine word, references nothing, and an actor
+// goes to the actor trace whatever the mode, so only a class's mode does.
+static bool object_mode_matters(reach_type_t* t)
+{
+  return t->underlying == TK_CLASS;
+}
+
+// Traces object, described by desc and held through type, with the mode
+// object_mode gives for its run-time type, then branches to done. A class
+// whose mode differs from the switch default gets a case; every other type
+// takes the default.
+static void trace_object_by_mode(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef object, LLVMValueRef desc, ast_t* type, LLVMBasicBlockRef done)
+{
+  object_type_t holder;
+  object_type_init(c, &holder, type);
+  reach_type_cache_t set;
+  reach_type_cache_init(&set, 16);
+  object_candidates(c, &set, &holder, type);
+
+  size_t size = reach_type_cache_size(&set);
+  size_t alloc = ((size > 0) ? size : 1) * sizeof(object_mode_t);
+  object_mode_t* modes = (object_mode_t*)ponyint_pool_alloc_size(alloc);
+  size_t count = 0;
+  size_t counts[TRACE_MODE_COUNT] = {0};
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* k;
+
+  while((k = reach_type_cache_next(&set, &i)) != NULL)
+  {
+    int mode = object_mode(c, &holder, k);
+
+    // Some candidates match no member, such as a T1 that isn't a T2 for a
+    // (T1 & T2) member.
+    if(mode < 0)
+      continue;
+
+    modes[count].type = k;
+    modes[count].mode = mode;
+    count++;
+
+    if(object_mode_matters(k))
+      counts[mode]++;
+  }
+
+  // Sorted by type id, so the switch's cases don't depend on the order of the
+  // hash map.
+  qsort(modes, count, sizeof(object_mode_t), compare_object_modes);
+
+  // The default is the most common class mode, so for a holder with an Any
+  // member the switch has a case only for each class whose mode differs. A
+  // tie goes to opaque, then immutable.
+  int fallback = PONY_TRACE_OPAQUE;
+
+  if(counts[PONY_TRACE_IMMUTABLE] > counts[fallback])
+    fallback = PONY_TRACE_IMMUTABLE;
+
+  if(counts[PONY_TRACE_MUTABLE] > counts[fallback])
+    fallback = PONY_TRACE_MUTABLE;
+
+  // A run-time type can match a member as the same nominal type with a reach
+  // type of its own, such as Pair[(E2 & E1)] for Pair[(E1 & E2)], so also
+  // check whether those run-time types can be routed.
+  bool routed = may_be_routed(c, type);
+
+  for(size_t j = 0; !routed && (j < count); j++)
+    routed = type_may_be_routed(modes[j].type, 0);
+
+  LLVMBasicBlockRef blocks[TRACE_MODE_COUNT] = {NULL};
+  blocks[fallback] = codegen_block(c, "");
+  size_t cases = 0;
+
+  for(size_t j = 0; j < count; j++)
+  {
+    if(object_mode_matters(modes[j].type) && (modes[j].mode != fallback))
+      cases++;
+  }
+
+  if(cases == 0)
+  {
+    LLVMBuildBr(c->builder, blocks[fallback]);
+  } else {
+    LLVMValueRef sw = LLVMBuildSwitch(c->builder, gendesc_typeid(c, desc),
+      blocks[fallback], (unsigned)cases);
+
+    for(size_t j = 0; j < count; j++)
+    {
+      int m = modes[j].mode;
+
+      if(!object_mode_matters(modes[j].type) || (m == fallback))
+        continue;
+
+      if(blocks[m] == NULL)
+        blocks[m] = codegen_block(c, "");
+
+      LLVMAddCase(sw, LLVMConstInt(c->i32, modes[j].type->type_id, false),
+        blocks[m]);
+    }
+  }
+
+  for(int m = 0; m < TRACE_MODE_COUNT; m++)
+  {
+    if(blocks[m] == NULL)
+      continue;
+
+    LLVMMoveBasicBlockAfter(blocks[m], LLVMGetInsertBlock(c->builder));
+    LLVMPositionBuilderAtEnd(c->builder, blocks[m]);
+    trace_unknown_mode(c, ctx, object, m, routed);
+    LLVMBuildBr(c->builder, done);
+  }
+
+  ponyint_pool_free_size(alloc, modes);
+  reach_type_cache_destroy(&set);
+  object_type_destroy(&holder);
+}
+
+// The members of type that a boxed tuple can match: tuples, interfaces, and
+// intersections whose every part has such a member. An intersection is kept
+// whole. Returns NULL if there are none. The caller owns the result, a new
+// tree that trace_dynamic can swap nodes in.
+static ast_t* box_members(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return ast_dup(type);
+
+    case TK_NOMINAL:
+      if(ast_id((ast_t*)ast_data(type)) == TK_INTERFACE)
+        return ast_dup(type);
+
+      return NULL;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* member = box_members(child);
+
+        if(member == NULL)
+          return NULL;
+
+        ast_free_unattached(member);
+      }
+
+      return ast_dup(type);
+
+    case TK_UNIONTYPE:
+    {
+      ast_t* kept = ast_from(type, TK_UNIONTYPE);
+      size_t count = 0;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* member = box_members(child);
+
+        if(member != NULL)
+        {
+          ast_append(kept, member);
+          count++;
+        }
+      }
+
+      if(count == 0)
+      {
+        ast_free_unattached(kept);
+        return NULL;
+      }
+
+      if(count == 1)
+      {
+        ast_t* member = ast_pop(kept);
+        ast_free_unattached(kept);
+        return member;
+      }
+
+      return kept;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* member = box_members(unfolded);
+      ast_free_unattached(unfolded);
+      return member;
+    }
+
+    default: {}
+  }
+
+  return NULL;
+}
+
+// Traces object, held through holder, by testing it against each member of
+// type, then branches to done. type is a new tree, which this function frees;
+// trace_dynamic swaps nodes in it.
+static void trace_by_members(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef object, ast_t* holder, ast_t* type, bool boxes_only,
+  LLVMBasicBlockRef done)
+{
+  // Code can consume a value before it matches on it, and a match on an iso^
+  // or trn^ member can take out what a match on an iso or trn member can't.
+  // So the trace probes what code can take out of a consumed holder.
+  ast_t* orig = consume_type(holder, TK_NONE, true, NULL, c->opt);
+
+  if((orig == NULL) || (orig == holder))
+    orig = ast_dup(holder);
 
   resolve_aliased_members(&orig);
   LLVMBasicBlockRef next_block = codegen_block(c, "");
-  trace_dynamic(c, ctx, object, type, orig, NULL, next_block);
+  trace_dynamic(c, ctx, object, type, orig, NULL, boxes_only, next_block);
   ast_free_unattached(orig);
   ast_free_unattached(type);
 
   LLVMBuildBr(c->builder, next_block);
   LLVMMoveBasicBlockAfter(next_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, next_block);
+  LLVMBuildBr(c->builder, done);
+}
+
+static void holder_trace_body(compile_t* c, holder_trace_t* h)
+{
+  codegen_startfun(c, h->fun, NULL, NULL, NULL, false);
+  LLVMValueRef ctx = LLVMGetParam(h->fun, 0);
+  LLVMValueRef object = LLVMGetParam(h->fun, 1);
+  LLVMBasicBlockRef done = codegen_block(c, "done");
+
+  if(gentagged_has_any_taggable(c))
+  {
+    LLVMBasicBlockRef heap = codegen_block(c, "heap");
+    LLVMBuildCondBr(c->builder, gentagged_is_tagged(c, object), done, heap);
+    LLVMPositionBuilderAtEnd(c->builder, heap);
+  }
+
+  // When two nominal types share a reach type but their type arguments aren't
+  // equivalent, such as G[String iso] and G[String iso^] (#8005), a match can
+  // take a readable reference out of a value that a tag member holds, and
+  // reach can leave a type out of the run-time types of a holder that can hold
+  // it. trace_caps_mode and the switch on the type id don't cover either. Until
+  // #8005 is fixed, every holder in such a program tests the value against
+  // each member, and intersections are traced by isect_trace_by_parts.
+  if(c->reach->any_typeargs_differ)
+  {
+    trace_by_members(c, ctx, object, h->type, ast_dup(h->type), false, done);
+  } else {
+    // Only a tuple's descriptor has a field list. A boxed tuple is traced by
+    // testing it against the members that can hold a box, and any other
+    // object with the mode for its run-time type.
+    LLVMValueRef desc = gendesc_fetch(c, object);
+    ast_t* type = holder_may_hold_box(c, h->type) ?
+      box_members(h->type) : NULL;
+
+    if(type == NULL)
+    {
+      trace_object_by_mode(c, ctx, object, desc, h->type, done);
+    } else {
+      LLVMBasicBlockRef box_block = codegen_block(c, "box");
+      LLVMBasicBlockRef object_block = codegen_block(c, "object");
+      LLVMBuildCondBr(c->builder,
+        LLVMBuildIsNotNull(c->builder, gendesc_fieldlist(c, desc), ""),
+        box_block, object_block);
+
+      LLVMPositionBuilderAtEnd(c->builder, object_block);
+      trace_object_by_mode(c, ctx, object, desc, h->type, done);
+
+      LLVMMoveBasicBlockAfter(box_block, LLVMGetInsertBlock(c->builder));
+      LLVMPositionBuilderAtEnd(c->builder, box_block);
+      trace_by_members(c, ctx, object, h->type, type, true, done);
+    }
+  }
+
+  LLVMMoveBasicBlockAfter(done, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, done);
   LLVMBuildRetVoid(c->builder);
   codegen_finishfun(c);
 }

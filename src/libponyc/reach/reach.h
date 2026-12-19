@@ -122,6 +122,12 @@ struct reach_type_t
   uint32_t vtable_size;
   bool can_be_boxed;
   bool is_trait;
+
+  // Whether the program has nominal types with this reach type whose type
+  // arguments the type checker treats as not equivalent, such as
+  // G[String iso] and G[String iso^]. Code generation reads only
+  // reach_t.any_typeargs_differ; this field saves repeating the check.
+  bool typeargs_differ;
   uint16_t literal_mutation_exclusions;
   list_t* nested_literals;
 
@@ -148,6 +154,9 @@ typedef struct reach_t
   uint32_t tuple_type_count;
   uint32_t total_type_count;
   uint32_t trait_type_count;
+
+  // Whether any reach type has typeargs_differ set.
+  bool any_typeargs_differ;
 
   // Set when reachability aborted because a generic instantiation exceeded
   // REACH_TYPE_DEPTH_LIMIT or REACH_TYPE_SIZE_LIMIT. Per-run and transient: a
