@@ -55,7 +55,11 @@ static bool check_provides(pass_opt_t* opt, ast_t* type, ast_t* provides,
   return false;
 }
 
-static bool is_legal_dontcare_read(ast_t* ast)
+// Whether a bare `_` or a local declaration, neither of which has a value,
+// may stand where a value is needed: as an assignment target (directly, in
+// parentheses, or in a destructuring tuple) or, for `_` only, as a case
+// pattern.
+static bool is_legal_no_value_use(ast_t* ast)
 {
   // Unwrap only single-child TK_SEQ (parentheses) so multi-statement sequences
   // do not match as targets.
@@ -1046,7 +1050,7 @@ bool expr_dontcare(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_DONTCARE) || (ast_id(ast) == TK_DONTCAREREF));
 
-  if(is_result_needed(ast, opt) && !is_legal_dontcare_read(ast))
+  if(is_result_needed(ast, opt) && !is_legal_no_value_use(ast))
   {
     ast_error(opt->check.errors, ast, "can't read from '_'");
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
@@ -1061,9 +1065,14 @@ bool expr_dontcare(pass_opt_t* opt, ast_t* ast)
 
 bool expr_local(pass_opt_t* opt, ast_t* ast)
 {
-  (void)opt;
-  (void)ast;
   pony_assert(ast_type(ast) != NULL);
+
+  if(is_result_needed(ast, opt) && !is_legal_no_value_use(ast))
+  {
+    ast_error(opt->check.errors, ast,
+      "can't use a local declaration without an initialiser as a value");
+    return false;
+  }
 
   return true;
 }
