@@ -38,20 +38,49 @@ actor Add is (ConfigCheckNotify & ConfigWriteNotify)
     _documentation_url = documentation_url
     _temp_dir =
       Path.join(work_dir, ".pony-dep-add-" + name)
+    _start()
 
-    if dep_type != "par" then
-      notify.add_failed(
-        "unsupported dep type '" + dep_type + "'")
+  new from_config_path(
+    env: Env,
+    auth: FileAuth,
+    config_path: String val,
+    notify: AddNotify,
+    name: String val,
+    url: String val,
+    dep_type: String val = "par",
+    ref_name: (String val | None) = None,
+    documentation_url: (String val | None) = None)
+  =>
+    """
+    Fetches a dependency archive and records it in `config_path`, placing
+    temporary files in the directory containing `config_path`.
+    """
+    _env = env
+    _config = ConfigAccess(auth, config_path)
+    _notify = notify
+    _name = name
+    _dep_type = dep_type
+    _url = url
+    _ref_name = ref_name
+    _documentation_url = documentation_url
+    _temp_dir =
+      Path.join(ConfigPath.dir(config_path), ".pony-dep-add-" + name)
+    _start()
+
+  fun ref _start() =>
+    if _dep_type != "par" then
+      _notify.add_failed(
+        "unsupported dep type '" + _dep_type + "'")
       return
     end
 
-    match DepNameValidator(name)
+    match DepNameValidator(_name)
     | let err: String val =>
-      notify.add_failed(err)
+      _notify.add_failed(err)
       return
     end
 
-    config.check_name(name, this)
+    _config.check_name(_name, this)
 
   be dep_name_available() =>
     """

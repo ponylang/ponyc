@@ -308,7 +308,8 @@ class \nodoc\ _TestResolveTransitiveConfigParseError is UnitTest
       config_path,
       _TestResolveNotify(
         h where expected_skipped = 1, expected_errors = 1,
-        expected_error_substring = "expected 'version"),
+        expected_error_substring = "expected 'version",
+        expected_error_source = "foo@" + hash_a),
       out_dir)
 
 class \nodoc\ _TestResolveTransitiveUnsupportedDepType is UnitTest
@@ -362,5 +363,6 @@ class \nodoc\ _TestResolveTransitiveUnsupportedDepType is UnitTest
       config_path,
       _TestResolveNotify(
         h where expected_skipped = 2, expected_errors = 1,
-        expected_error_substring = "unsupported dep type"),
+        expected_error_substring = "unsupported dep type",
+        expected_error_source = "foo@" + hash_a),
       out_dir)

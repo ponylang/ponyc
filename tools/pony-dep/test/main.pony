@@ -158,8 +158,21 @@ actor \nodoc\ Main is TestList
     test(_TestCleanAliasedUseKept)
     test(_TestCleanFilesInExtIgnored)
 
+    // ConfigPath tests
+    test(_TestConfigPathBareFilename)
+    test(_TestConfigPathDotSlash)
+    test(_TestConfigPathRelative)
+    test(_TestConfigPathRedundantSegments)
+    test(_TestConfigPathAbsolute)
+    test(_TestConfigPathTrailingSlashAndEmpty)
+    test(_TestConfigPathNetwork)
+    test(_TestConfigPathWindows)
+
     // Add tests
     test(_TestAddUnsupportedType)
     test(_TestAddInvalidName)
     test(_TestAddDuplicateName)
     test(_TestAddConfigParseError)
+    test(_TestAddBareConfigFilename)
+    test(_TestAddBareConfigNewFile)
+    test(_TestAddNestedConfigPath)

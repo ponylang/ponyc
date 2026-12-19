@@ -86,7 +86,7 @@ actor ResolveDeps
 
     for dep in cf.deps.values() do
       if dep.dep_type != "par" then
-        let dep_dir = Path.base(Path.dir(config_path))
+        let dep_dir = _dep_dir(config_path)
         _errors.push((dep_dir,
           "unsupported dep type '" + dep.dep_type +
             "' for dep '" + dep.name + "'"))
@@ -120,7 +120,7 @@ actor ResolveDeps
     if is_root then
       _notify.resolve_failed("config file not found")
     else
-      let dep_dir = Path.base(Path.dir(config_path))
+      let dep_dir = _dep_dir(config_path)
       _errors.push((dep_dir, "config file not found"))
       _launch_queued()
       _check_done()
@@ -131,7 +131,7 @@ actor ResolveDeps
     if is_root then
       _notify.resolve_failed(message)
     else
-      let dep_dir = Path.base(Path.dir(config_path))
+      let dep_dir = _dep_dir(config_path)
       _errors.push((dep_dir, message))
       _launch_queued()
       _check_done()
@@ -259,6 +259,9 @@ actor ResolveDeps
     recover val
       String .> append(hash.substring(7)) .> lower_in_place()
     end
+
+  fun _dep_dir(config_path: String): String =>
+    Path.base(ConfigPath.dir(config_path))
 
 actor _ResolveConfigNotify is ConfigReadNotify
   """
