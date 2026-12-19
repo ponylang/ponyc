@@ -1940,9 +1940,9 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpoint)
   const char* full_form =
     "use \"builtin\"\n"
     "trait ref Foo[A: Any #read]\n"
-    "  fun box f(x: $T[A, this->Foo[A]]): None\n"
+    "  fun box f(x: $T[A, this->Any ref]): None\n"
 
-    "interface ref $T[A: Any #read, $This: Foo[A] #read]\n"
+    "interface ref $T[A: Any #read, $This: Any #read]\n"
     "  fun box apply($p1: $This->A): None";
 
   TEST_EQUIV(short_form, full_form);
@@ -1958,9 +1958,9 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointInReturnType)
   const char* full_form =
     "use \"builtin\"\n"
     "trait ref Foo[A: Any #read]\n"
-    "  fun box f(x: $T[A, this->Foo[A]]): None\n"
+    "  fun box f(x: $T[A, this->Any ref]): None\n"
 
-    "interface ref $T[A: Any #read, $This: Foo[A] #read]\n"
+    "interface ref $T[A: Any #read, $This: Any #read]\n"
     "  fun box apply(): $This->A";
 
   TEST_EQUIV(short_form, full_form);
@@ -1976,9 +1976,9 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointNoEntityTypeParams)
   const char* full_form =
     "use \"builtin\"\n"
     "trait ref Foo\n"
-    "  fun box f[A: Any #read](x: $T[A, this->Foo]): None\n"
+    "  fun box f[A: Any #read](x: $T[A, this->Any ref]): None\n"
 
-    "interface ref $T[A: Any #read, $This: Foo #read]\n"
+    "interface ref $T[A: Any #read, $This: Any #read]\n"
     "  fun box apply($p1: $This->A): None";
 
   TEST_EQUIV(short_form, full_form);
@@ -1994,9 +1994,9 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointInParamAndReturnType)
   const char* full_form =
     "use \"builtin\"\n"
     "trait ref Foo[A: Any #read]\n"
-    "  fun box f(x: $T[A, this->Foo[A]]): None\n"
+    "  fun box f(x: $T[A, this->Any ref]): None\n"
 
-    "interface ref $T[A: Any #read, $This: Foo[A] #read]\n"
+    "interface ref $T[A: Any #read, $This: Any #read]\n"
     "  fun box apply($p1: $This->A): $This->A";
 
   TEST_EQUIV(short_form, full_form);
@@ -2012,10 +2012,225 @@ TEST_F(SugarTest, LambdaTypeWithThisViewpointEntityAndMethodTypeParams)
   const char* full_form =
     "use \"builtin\"\n"
     "trait ref Foo[A: Any #read]\n"
-    "  fun box f[B: Any #read](x: $T[A, B, this->Foo[A]]): None\n"
+    "  fun box f[B: Any #read](x: $T[A, B, this->Any ref]): None\n"
 
-    "interface ref $T[A: Any #read, B: Any #read, $This: Foo[A] #read]\n"
+    "interface ref $T[A: Any #read, B: Any #read, $This: Any #read]\n"
     "  fun box apply($p1: $This->A, $p2: B): None";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointInTypeParamDefault)
+{
+  const char* short_form =
+    "trait Foo[A: Any #read]\n"
+    "  fun f(x: {[B = this->A](): B})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[A: Any #read]\n"
+    "  fun box f(x: $T[A, this->Any ref]): None\n"
+
+    "interface ref $T[A: Any #read, $This: Any #read]\n"
+    "  fun box apply[B: B = $This->A](): B";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointNestedInTypeParam)
+{
+  const char* short_form =
+    "trait Foo[A: Any #read]\n"
+    "  fun f(x: {[B: {(): this->A} val](B): this->A})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[A: Any #read]\n"
+    "  fun box f(x: $T1[A, this->Any ref]): None\n"
+
+    "interface ref $T1[A: Any #read, $This: Any #read]\n"
+    "  fun box apply[B: $T2[A, $This] val]($p1: B): $This->A\n"
+
+    "interface ref $T2[A: Any #read, $This: Any #read]\n"
+    "  fun box apply(): $This->A";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointInRetainedConstraint)
+{
+  const char* short_form =
+    "interface Boxed[X]\n"
+    "trait Foo\n"
+    "  fun f[A: Boxed[this->String ref] #read](x: {(A)})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "interface ref Boxed[X: X]\n"
+    "trait ref Foo\n"
+    "  fun box f[A: Boxed[this->String ref] #read](\n"
+    "    x: $T[A, this->Any ref]): None\n"
+
+    "interface ref $T[A: Boxed[$This->String ref] #read, $This: Any #read]\n"
+    "  fun box apply($p1: A): None";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointDropsUnusedEntityTypeParam)
+{
+  const char* short_form =
+    "trait Foo[Unused, A: Any #read]\n"
+    "  fun f(x: {(this->A)})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[Unused: Unused, A: Any #read]\n"
+    "  fun box f(x: $T[A, this->Any ref]): None\n"
+
+    "interface ref $T[A: Any #read, $This: Any #read]\n"
+    "  fun box apply($p1: $This->A): None";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointInRecursiveConstraint)
+{
+  const char* short_form =
+    "trait Foo\n"
+    "  fun f[B: {(B): this->String ref} val](b: B)";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo\n"
+    "  fun box f[B: $T[B, this->Any ref] val](b: B): None\n"
+
+    "interface ref $T[B: $T[B, $This->Any ref] val, $This: Any #read]\n"
+    "  fun box apply($p1: B): $This->String ref";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointInTransitiveConstraint)
+{
+  const char* short_form =
+    "interface Boxed[X]\n"
+    "trait Foo\n"
+    "  fun f[B: Boxed[A] #read, A: Boxed[this->String ref] #read](x: {(B)})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "interface ref Boxed[X: X]\n"
+    "trait ref Foo\n"
+    "  fun box f[B: Boxed[A] #read, A: Boxed[this->String ref] #read](\n"
+    "    x: $T[B, A, this->Any ref]): None\n"
+
+    "interface ref $T[B: Boxed[A] #read, A: Boxed[$This->String ref] #read,\n"
+    "  $This: Any #read]\n"
+    "  fun box apply($p1: B): None";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeDropsUnusedTypeParamWithThisViewpoint)
+{
+  const char* short_form =
+    "interface Boxed[X]\n"
+    "trait Foo\n"
+    "  fun f[Unused: Boxed[this->String ref] #read](x: {(): None})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "interface ref Boxed[X: X]\n"
+    "trait ref Foo\n"
+    "  fun box f[Unused: Boxed[this->String ref] #read](x: $T): None\n"
+
+    "interface ref $T\n"
+    "  fun box apply(): None";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointDropsAllEnclosingTypeParams)
+{
+  const char* short_form =
+    "trait Foo[Unused]\n"
+    "  fun f(x: {(this->String ref)})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[Unused: Unused]\n"
+    "  fun box f(x: $T[this->Any ref]): None\n"
+
+    "interface ref $T[$This: Any #read]\n"
+    "  fun box apply($p1: $This->String ref): None";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, BareLambdaTypeWithThisViewpoint)
+{
+  const char* short_form =
+    "trait Foo[A: Any #read]\n"
+    "  fun f(x: @{(): this->A})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "trait ref Foo[A: Any #read]\n"
+    "  fun box f(x: $T[A, this->Any ref] val): None\n"
+
+    "interface \\ponyint_bare\\ ref $T[A: Any #read, $This: Any #read]\n"
+    "  fun @apply(): $This->A";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeWithThisViewpointInTypeParamConstraint)
+{
+  const char* short_form =
+    "interface Boxed[X]\n"
+    "trait Foo[A: Any #read]\n"
+    "  fun f(x: {[B: Boxed[this->A] #read](B)})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "interface ref Boxed[X: X]\n"
+    "trait ref Foo[A: Any #read]\n"
+    "  fun box f(x: $T[A, this->Any ref]): None\n"
+
+    "interface ref $T[A: Any #read, $This: Any #read]\n"
+    "  fun box apply[B: Boxed[$This->A] #read]($p1: B): None";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, LambdaTypeRetainedConstraintWithDroppedEntityTypeParam)
+{
+  const char* short_form =
+    "interface Boxed[X]\n"
+    "trait Foo[Unused]\n"
+    "  fun f[A: Boxed[this->String ref] #read](x: {(A)})";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "interface ref Boxed[X: X]\n"
+    "trait ref Foo[Unused: Unused]\n"
+    "  fun box f[A: Boxed[this->String ref] #read](\n"
+    "    x: $T[A, this->Any ref]): None\n"
+
+    "interface ref $T[A: Boxed[$This->String ref] #read, $This: Any #read]\n"
+    "  fun box apply($p1: A): None";
 
   TEST_EQUIV(short_form, full_form);
 }
