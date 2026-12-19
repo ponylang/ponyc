@@ -1645,8 +1645,8 @@ static void add_as_type(pass_opt_t* opt, ast_t* type, ast_t* pattern,
       switch(ast_childcount(body_child))
       {
         case 0:
-          // Every element is "don't care": add nothing to the body, so
-          // expr_as reports that the cast keeps no value.
+          // Every element is "don't care": omit this tuple from the body.
+          // If no element remains at the top level, expr_as rejects the cast.
           ast_free(tuple_body);
           return;
 
