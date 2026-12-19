@@ -1,3 +1,67 @@
+## Fix false "undefined variable" and "not assigned" errors for variables assigned on every path
+
+The compiler rejected some programs in which every path assigns a local variable, or a field in a constructor, before the program reads it. It rejected a read after a `match` that covers every case without an `else`. It also rejected a read in a `repeat` loop's condition when the body assigns the variable before a `continue`.
+
+This program failed with "can't use an undefined variable in an expression" at the last line:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    env.out.print(f(env.args.size() > 1).string())
+
+  fun f(b: Bool): U8 =>
+    var x: U8
+    match b
+    | true => x = 1
+    | false => x = 2
+    end
+    x
+```
+
+This program failed with "Local variable x is not assigned a value in all code paths". The body assigns `x` before the `continue`, so the condition always reads an assigned `x`:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    let c = env.args.size() > 1
+    var x: String
+    repeat
+      x = "a"
+      if c then continue end
+    until (env.out.print(x); true) end
+```
+
+Both programs now compile.
+
+The compiler now checks these reads after type checking. When a program also has an error that the compiler finds earlier, such as a type error, the compiler reports that error and doesn't report "can't use an undefined variable in an expression" until the earlier error is fixed. `ponyc --pass=expr` and pony-lint stop before that check. They report the error only when a lambda's body uses a field that the constructor hasn't assigned yet and the lambda doesn't list the field as a capture.
+
+## Reject a constructor call through an unassigned variable whose type is a type parameter
+
+A call such as `x = x.create()` doesn't read `x` when `x` has a written type that is a class, actor, primitive or struct. It only names the type to construct, so the compiler allows it while `x` is unassigned. When the type of `x` is a type parameter, the call reads `x`.
+
+Before, the compiler accepted that call on an unassigned field whose type is a type parameter when a short-circuit `and` or `or` assigned the field on its right side:
+
+```pony
+interface Makeable
+  new create()
+
+class K[A: Makeable ref]
+  var x: A
+
+  new create(a: A, c: Bool) =>
+    if c and (x = a; true) then None end
+    x.create()
+    x = a
+```
+
+The right side of the `and` doesn't run when `c` is false, so `x` can be unassigned at `x.create()`. The compiler now rejects this program with "can't use an undefined variable in an expression" at `x.create()`. Assign the field on every path before the call:
+
+```pony
+  new create(a: A, c: Bool) =>
+    x = a
+    x.create()
+```
+
 ## Fix wrongly rejected types that inherit `iftype` method specializations
 
 Previously, `ponyc` handled some `iftype` method specializations wrongly when a type inherited them from a trait or interface with type arguments:
