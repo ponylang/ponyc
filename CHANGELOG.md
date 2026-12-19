@@ -386,6 +386,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Stop applying outer type constraint rules inside lambda types ([PR #8056](https://github.com/ponylang/ponyc/pull/8056))
 - Fix GC tracing of an object held through an intersection in a union ([PR #8058](https://github.com/ponylang/ponyc/pull/8058))
 - Fix `this->` viewpoints in lambda types ([PR #8063](https://github.com/ponylang/ponyc/pull/8063))
+- Fix GC tracing of the struct a NullablePointer points to ([PR #8071](https://github.com/ponylang/ponyc/pull/8071))
 
 ### Added
 
