@@ -8886,3 +8886,14 @@ actor Main
 
 Here `Main` holds the `C` only as `U tag`, and `Writer` changes it. `Main`'s garbage collector traced the `C` as `ref`, so it could read the `C` while `Writer` changed it. The collector now traces an object through an intersection member only when the object provides every part of that intersection. An object in a tuple that is itself held through a union or an interface, such as the `C` in a `((((T1 ref & T2 ref) | U tag), U8) | None)`, can still be traced as `ref`; issue #7992 tracks that case. In a program that uses a generic type with both `iso` and `iso^` (or `trn` and `trn^`) in its type arguments, such as both `G[String iso]` and `G[String iso^]`, the collector can still trace such an object as `ref`. Issue #8005 tracks that case.
 
+## Fix `this->` viewpoints in lambda types
+
+Previously, `ponyc` failed to compile or misadapted `this->` viewpoints in lambda types in several positions and enclosing types:
+
+- When `this->` appeared in a lambda type's own type-parameter constraint or default (such as `{[B: Array[this->String ref] #read](B)} val` or `{[B = this->String ref](): B} val`), `ponyc` adapted `this->` against the lambda's own receiver instead of the enclosing method's receiver.
+- When a nested lambda type using `this->` appeared inside another lambda type's type parameters (such as `{[B: {(): this->String ref} val](B)} val`), `ponyc` either adapted `this->` against the outer lambda type's receiver or failed to compile with `can't reuse name '$This'`.
+- When a lambda type referenced an enclosing method type parameter whose constraint used `this->` (including recursive constraints such as `fun box f[B: {(B): this->String ref} val]()`), `ponyc` failed to adapt `this->` to the enclosing method's receiver in that constraint.
+- When a lambda type using `this->` appeared inside a `struct`, an `actor`, a type with a non-`ref` default capability (such as `class val`, `class box`, `class iso`, `class tag`, `trait val`, `interface tag`, or `primitive`), a `fun box` method of an object literal, or a `box` lambda literal, `ponyc` failed to compile the lambda type.
+
+`ponyc` now compiles these lambda types and adapts `this->` to the enclosing receiver in all of these positions and enclosing types.
+
