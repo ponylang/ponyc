@@ -793,8 +793,7 @@ TEST_F(SubExprScopeTest,
     "    [let x: F = F; x](0)?.f = (let x: U8 = 2; x)";
 
   DO(test_compile(src, "scope"));
-  TEST_ERRORS_2(src, "the left side is undefined but its value is used",
-    "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
 }
 
 INITIALISER_REUSE_TEST(AnIfCondition,
@@ -2110,9 +2109,8 @@ TEST_F(SubExprScopeTest, SelfInitVarAssignAndReadRejected)
     "    var x: U8 = (x = 1; x)\n"
     "    x");
 
-  TEST_ERRORS_2(src,
-    "can't assign to a local variable inside its own initialiser",
-    "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitVarAssignValueNeededRejected)
@@ -2185,9 +2183,8 @@ TEST_F(SubExprScopeTest, SelfInitVarLiveShadowingRejected)
     "      x + y)\n"
     "    x");
 
-  TEST_ERRORS_2(src,
-    "can't assign to a local variable inside its own initialiser",
-    "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src,
+    "can't assign to a local variable inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitVarInCtorReceiverRejected)
@@ -2287,9 +2284,12 @@ TEST_F(SubExprScopeTest, SelfInitVarAssignInLambdaCaptureValueRejected)
 
 TEST_F(SubExprScopeTest, SelfInitAddressOfRejected)
 {
-  const char* src = IN_METHOD(
-    "    var x: U8 = (let p = addressof x; 1)\n"
-    "    x");
+  const char* src =
+    "use @f[None](p: Pointer[U8] tag)\n"
+    "class T\n"
+    "  fun t(): U8 =>\n"
+    "    var x: U8 = (@f(addressof x); 1)\n"
+    "    x";
 
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
@@ -2300,9 +2300,18 @@ TEST_F(SubExprScopeTest, SelfInitConsumeRejected)
     "    var x: U8 = (let y = consume x; 1)\n"
     "    x");
 
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(SubExprScopeTest, SelfInitLetConsumeRejected)
+{
+  const char* src = IN_METHOD(
+    "    let x: U8 = consume x\n"
+    "    0");
+
   TEST_ERRORS_2(src,
-    "can't use an undefined variable in an expression",
-    "consume must take 'this', a local, or a parameter");
+    "can't assign to a let or embed definition more than once",
+    "left side must be something that can be assigned to");
 }
 
 TEST_F(SubExprScopeTest, SelfInitDigestOfRejected)

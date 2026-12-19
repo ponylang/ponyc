@@ -146,6 +146,8 @@ void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast)
   ast_t* exact = ast_dup(tmp_type);
   ast_settype(left, exact);
   ast_settype(ast_child(left), exact);
+  // The local stands for a literal field, and the source gives a type for
+  // every field, so the local doesn't get AST_FLAG_INFERRED_TYPE.
   ast_t* speced_type = ast_childidx(left, 1);
   pony_assert(ast_id(speced_type) == TK_NONE);
   ast_replace(&speced_type, exact);

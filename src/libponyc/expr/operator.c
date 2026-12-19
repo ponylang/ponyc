@@ -263,11 +263,12 @@ static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,
       ast_settype(left, a_type);
       ast_settype(ast_child(left), a_type);
 
-      // Add the type to the var / let AST as if it had been specified by the
-      // user. Not really needed, but makes testing easier
+      // Store the inferred type in the type child, and flag the local so that
+      // later checks can tell that the source gives no type for it.
       ast_t* speced_type = ast_childidx(left, 1);
       pony_assert(ast_id(speced_type) == TK_NONE);
       ast_replace(&speced_type, a_type);
+      ast_setflag(left, AST_FLAG_INFERRED_TYPE);
 
       ast_free_unattached(infer_type);
       return INFER_OK;

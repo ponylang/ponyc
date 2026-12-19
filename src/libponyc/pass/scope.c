@@ -1201,7 +1201,7 @@ static bool check_duplicate_literal_names(pass_opt_t* opt, ast_t* list)
 
 // Check initialiser locals against syntactically visible literal members
 // during PASS_SCOPE so clashes report before PASS_REFER can fail on a
-// self-reference or undefined capture. expr/lambda.c (expr_object) runs
+// self-reference. expr/lambda.c (expr_object) runs
 // pass/traits.c (check_entity_shadowing) after the anonymous type completes
 // PASS_TRAITS to check against inherited methods, implicit captures, and
 // primitive eq/ne.

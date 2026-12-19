@@ -16,6 +16,22 @@ bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name);
  */
 bool refer_declared_after_jump(ast_t* def, ast_t* jump, strtable_t* strtab);
 
+/** Whether a reference to `def` that is the receiver of `method` only names
+ * the type to construct, so that the call doesn't read the variable or field.
+ * That holds when `def` is a local, a field or a lambda capture whose written
+ * type is a class, actor, primitive, struct, trait or interface (directly or
+ * through a type alias) with a constructor named `method`. It doesn't hold for
+ * a type parameter, a viewpoint that doesn't simplify to one of those types,
+ * or a local with no written type. The expr pass rejects a constructor call
+ * on a trait or an interface.
+ *
+ * Codegen must not read a receiver that this rule accepts, because the
+ * variable or field can be unassigned or consumed: receiver_has_no_effects in
+ * codegen/gencall.c skips such a receiver when it is a local, or a field of
+ * `this`, a local or a parameter.
+ */
+bool refer_def_names_constructor(ast_t* def, ast_t* method);
+
 bool refer_reference(pass_opt_t* opt, ast_t** astp);
 bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);

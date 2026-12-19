@@ -1288,8 +1288,8 @@ TEST_F(BadPonyTest, CircularTypeInfer)
         "let y = y.create()";
 
   TEST_ERRORS_2(src,
-    "can't use an undefined variable in an expression",
-    "can't use an undefined variable in an expression");
+    "cannot infer type of x",
+    "cannot infer type of y");
 }
 
 TEST_F(BadPonyTest, CallConstructorOnTypeIntersection)
