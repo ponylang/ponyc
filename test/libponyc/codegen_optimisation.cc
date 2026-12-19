@@ -1696,15 +1696,22 @@ TEST_F(CodegenOptimisationTest, NativeCallbackAndStructReferenceStore)
       for(auto& inst : block)
       {
         auto guard = llvm::dyn_cast<llvm::CallBase>(&inst);
-        if(guard == nullptr || guard->getCalledFunction() == nullptr ||
-          guard->getCalledFunction()->getName() != "ponyint_gc_native_alias")
+        if(guard == nullptr || guard->getCalledFunction() == nullptr)
           continue;
+        auto name = guard->getCalledFunction()->getName();
+        EXPECT_FALSE(name == "ponyint_gc_native_alias" &&
+          function.getName().contains("Slot_ref_replace"));
         auto next = inst.getNextNode();
-        if(function.getName().contains("Slot_ref_replace") &&
-          llvm::isa_and_nonnull<llvm::StoreInst>(next))
+        // The runtime needs the address that the store writes to.
+        auto store = llvm::dyn_cast_or_null<llvm::StoreInst>(next);
+        if(name == "ponyint_gc_native_store" &&
+          function.getName().contains("Slot_ref_replace") &&
+          store != nullptr && guard->arg_size() == 1 &&
+          guard->getArgOperand(0) == store->getPointerOperand())
           guarded_store = true;
         auto callback = llvm::dyn_cast_or_null<llvm::CallBase>(next);
-        if(function.getName().contains("Main_tag_invoke") &&
+        if(name == "ponyint_gc_native_alias" &&
+          function.getName().contains("Main_tag_invoke") &&
           callback != nullptr && callback->isIndirectCall())
           guarded_callback = true;
       }
@@ -1712,6 +1719,56 @@ TEST_F(CodegenOptimisationTest, NativeCallbackAndStructReferenceStore)
   }
   EXPECT_TRUE(guarded_store);
   EXPECT_TRUE(guarded_callback);
+}
+
+TEST_F(CodegenOptimisationTest, EachStructReferenceStoreHasItsOwnCheck)
+{
+  const char* src =
+    "class Payload\n"
+    "struct Slot\n"
+    "  var payload: Payload = Payload\n"
+    "class Pair\n"
+    "  fun set(a: Slot, b: Slot, p: Payload) =>\n"
+    "    a.payload = p\n"
+    "    b.payload = p\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Pair.set(Slot, Slot, Payload)\n";
+
+  TEST_COMPILE(src);
+  bool saw_set = false;
+  std::vector<llvm::Value*> checked;
+  unsigned stores = 0;
+  for(auto& function : *llvm::unwrap(compile->module))
+  {
+    if(!function.getName().contains("Pair_box_set"))
+      continue;
+    saw_set = true;
+    for(auto& block : function)
+    {
+      for(auto& inst : block)
+      {
+        auto call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr)
+          continue;
+        auto name = call->getCalledFunction()->getName();
+        EXPECT_NE(name, "ponyint_gc_native_alias");
+        if(name != "ponyint_gc_native_store")
+          continue;
+        stores++;
+        auto store =
+          llvm::dyn_cast_or_null<llvm::StoreInst>(inst.getNextNode());
+        if(store != nullptr && call->arg_size() == 1 &&
+          call->getArgOperand(0) == store->getPointerOperand())
+          checked.push_back(call->getArgOperand(0));
+      }
+    }
+  }
+  EXPECT_TRUE(saw_set);
+  // Each store has a call with its own address, right before it.
+  EXPECT_EQ(stores, 2u);
+  ASSERT_EQ(checked.size(), 2u);
+  EXPECT_NE(checked[0], checked[1]);
 }
 
 TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
@@ -1739,15 +1796,24 @@ TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
       for(auto& inst : block)
       {
         auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
-        if(call == nullptr || call->getCalledFunction() == nullptr ||
-          call->getCalledFunction()->getName() != "ponyint_gc_native_alias")
+        if(call == nullptr || call->getCalledFunction() == nullptr)
           continue;
+        auto name = call->getCalledFunction()->getName();
+        bool store_guard = name == "ponyint_gc_native_store";
+        if(!store_guard && (name != "ponyint_gc_native_alias"))
+          continue;
+        // The constructor stores only null, which needs neither call.
         EXPECT_FALSE(constructor);
-        if(fn.getName().contains("Slot_ref_replace") &&
-          llvm::isa_and_nonnull<llvm::StoreInst>(inst.getNextNode()))
+        EXPECT_FALSE(!store_guard && fn.getName().contains("Slot_ref_replace"));
+        auto* store =
+          llvm::dyn_cast_or_null<llvm::StoreInst>(inst.getNextNode());
+        if(store_guard && fn.getName().contains("Slot_ref_replace") &&
+          store != nullptr && call->arg_size() == 1 &&
+          call->getArgOperand(0) == store->getPointerOperand())
           guarded_store = true;
         auto* prev = llvm::dyn_cast_or_null<llvm::CallBase>(inst.getPrevNode());
-        if(prev != nullptr && prev->getCalledFunction() != nullptr &&
+        if(!store_guard &&
+          prev != nullptr && prev->getCalledFunction() != nullptr &&
           prev->getCalledFunction()->getName().contains("Main_ref_opaque"))
           guarded_result = true;
       }

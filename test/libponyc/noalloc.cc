@@ -1105,6 +1105,27 @@ protected:
     return (function != nullptr) && function->isDeclaration();
   }
 
+  // Whether a function whose name contains `caller` calls the runtime
+  // function `name`. Codegen declares some runtime functions in every
+  // program, and builtin calls some of them, so neither a declaration nor a
+  // call somewhere in the program shows that the code under test reaches one.
+  bool runtime_function_is_called_from(const char* name, const char* caller)
+  {
+    auto function = llvm::unwrap(compile->module)->getFunction(name);
+    if(function == nullptr)
+      return false;
+
+    for(auto user : function->users())
+    {
+      auto call = llvm::dyn_cast<llvm::CallBase>(user);
+      if((call != nullptr) && (call->getCalledFunction() == function) &&
+        call->getFunction()->getName().contains(caller))
+        return true;
+    }
+
+    return false;
+  }
+
   std::string errors_text()
   {
     std::string text;
@@ -1382,7 +1403,7 @@ TEST_F(NoAllocLTOTest, NoAllocStackPromotedAllocationPasses)
 
 TEST_F(NoAllocLTOTest, NoAllocPointerFieldStorePasses)
 {
-  // Storing a pointer in a struct field calls ponyint_gc_native_alias.
+  // Storing a pointer in a struct field calls ponyint_gc_native_store.
   const char* src =
     "struct S\n"
     "  var p: Pointer[U8] tag = Pointer[U8]\n"
@@ -1398,14 +1419,16 @@ TEST_F(NoAllocLTOTest, NoAllocPointerFieldStorePasses)
 
   opt.release = true;
   TEST_COMPILE(src);
-  ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_alias"));
+  ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_store"));
+  ASSERT_TRUE(
+    runtime_function_is_called_from("ponyint_gc_native_store", "C_box_set"));
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocNativeStoreCallPasses)
 {
-  // Codegen calls ponyint_gc_native_store only inside builtin, so this test
-  // calls it by name.
+  // Calls ponyint_gc_native_store by name, so that the test doesn't depend on
+  // which Pony code makes the compiler call it.
   const char* src =
     "use @ponyint_gc_native_store[None](address: Pointer[U8] tag)\n"
     "\n"
@@ -1425,6 +1448,36 @@ TEST_F(NoAllocLTOTest, NoAllocNativeStoreCallPasses)
   opt.release = true;
   TEST_COMPILE(src);
   ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_store"));
+  ASSERT_TRUE(runtime_function_is_called_from("ponyint_gc_native_store",
+    "Helper_box_store"));
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocNativeAliasCallPasses)
+{
+  // Calls ponyint_gc_native_alias by name, so that the test doesn't depend on
+  // which Pony code makes the compiler call it.
+  const char* src =
+    "use @ponyint_gc_native_alias[None]()\n"
+    "\n"
+    "class Helper\n"
+    "  fun alias(): U32 =>\n"
+    "    @ponyint_gc_native_alias()\n"
+    "    0\n"
+    "\n"
+    "class C\n"
+    "  fun \\noalloc\\ go(h: Helper): U32 =>\n"
+    "    h.alias()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C.go(Helper)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_alias"));
+  ASSERT_TRUE(runtime_function_is_called_from("ponyint_gc_native_alias",
+    "Helper_box_alias"));
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 

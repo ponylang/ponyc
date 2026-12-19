@@ -25,6 +25,18 @@ heap test of the poll.
 In a loop that allocates, entered when no collection is due: that the loop's
 poll collects once the actor's heap grows past its next collection threshold.
 
+For a `struct` with a field that refers to an object: that an actor still
+collects during a behavior after it stores an object in that field. The
+`struct` is in the actor's own heap, or is an `embed` field of a class in that
+heap, or is in `Main`'s heap and held as an `iso` or as a `val`, or is used
+only inside a method that has returned. In every case but the last, the
+collection also keeps the stored object. When the `struct` is in a foreign
+function's memory, or is an `embed` field of the actor, the store stops
+collection during behaviors. A store into a `struct` in a foreign function's
+memory also does so after a store into a `struct` in the actor's heap. An actor
+that holds a `struct` in a foreign function's memory without storing into it
+still collects.
+
 Also checks objects with finalizers, objects sent to or received from other
 actors, and the children of a shared `val` that a message also carries as a
 `tag`. It also checks that an actor collects during a loop that calls the

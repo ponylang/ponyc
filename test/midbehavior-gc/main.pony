@@ -45,11 +45,31 @@ actor \nodoc\ Main
     | "reassigned-field" => _ReassignedField
     | "nested-stack-objects" => _NestedStackObjects
     | "allocating-loop" => _AllocatingLoop
+    | "struct-own-heap" => _OwnHeapStruct
+    | "struct-actor-embed" => _ActorEmbedStruct
+    | "struct-class-embed" => _ClassEmbedStruct
+    | "struct-native" => _native_struct(true)
+    | "struct-native-control" => _native_struct(false)
+    | "struct-heap-then-native" => _HeapThenNativeStruct(_native_slot())
+    | "struct-other-heap" => _OtherHeapStruct(recover iso _Slot end)
+    | "struct-other-heap-val" =>
+      _OtherHeapValStruct.freeze(recover iso _Slot end)
+    | "struct-local" => _LocalStruct
     | "" | "check-finalizers" => _churn(43, true)
     else
       // An unknown mode fails instead of passing by running the default churn.
       @pony_exitcode(99)
     end
+
+  // The foreign function's memory is zeroed, and sending the slot traces the
+  // leaf without a null check, so the slot needs a leaf first.
+  fun _native_slot(): _Slot iso^ =>
+    let slot = @native_slot()
+    slot.leaf = recover val _Leaf(1) end
+    consume slot
+
+  fun _native_struct(store: Bool) =>
+    _NativeStruct(_native_slot(), store)
 
   fun _save(seed: U64) =>
     @retain_alias(Array[U64].init(seed, 1))

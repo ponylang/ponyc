@@ -24,3 +24,9 @@ void* take_alias(void)
   saved = 0;
   return p;
 }
+
+void* native_slot(void)
+{
+  static void* slot[1];
+  return slot;
+}

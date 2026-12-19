@@ -671,7 +671,15 @@ static LLVMValueRef assign_field(compile_t* c, LLVMValueRef l_value,
 
   if(native_storage && !LLVMIsNull(r_value) &&
     gengc_contains_pointer(c_t->mem_type))
-    gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
+  {
+    // A struct can be in memory that is not in a Pony heap chunk, such as a
+    // foreign function's memory. That function can use the struct after the
+    // actor drops its reference, and the collector can't see that use, so a
+    // store there stops collection during behaviors. An actor's own memory is
+    // not in a heap chunk either.
+    gencall_runtime(c, "ponyint_gc_native_store", &l_value, 1, "");
+  }
+
   LLVMValueRef store = LLVMBuildStore(c->builder, r_value, l_value);
 
   if(owner_has_finaliser)
