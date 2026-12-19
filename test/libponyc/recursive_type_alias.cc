@@ -567,13 +567,8 @@ TEST_F(RecursiveTypeAliasTest, ApplyCapOnRecursiveAlias)
 }
 
 
-TEST_F(RecursiveTypeAliasTest, ConstraintContainsTupleOnRecursiveAlias)
+TEST_F(RecursiveTypeAliasTest, ConstraintCheckTerminatesOnRecursiveAlias)
 {
-  // Forces constraint_contains_tuple to walk a recursive alias.
-  // Used in pass/flatten.c when examining a typeparam constraint
-  // for tuple shapes; the cycle base case (return false) keeps the
-  // walk terminating when the constraint references a recursive
-  // alias whose body lists a tuple-typed nominal typearg.
   const char* src =
     "type R is (None | Array[R])\n"
 
