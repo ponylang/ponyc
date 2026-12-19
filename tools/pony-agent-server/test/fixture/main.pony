@@ -292,3 +292,6 @@ class DocSample
   var _x: USize = 0
 
   fun ref bump() => _x = _x + 1
+
+class \nodoc\ AnnoNoDoc
+  var _y: USize = 0

@@ -2290,6 +2290,10 @@ class \nodoc\ iso _OutlineBasicTest is UnitTest
       var found_worker = false
       var found_helpers = false
       for t in r.types.values() do
+        h.assert_true(t.kind.size() > 0,
+          "outline returned a non-type entry: " + t.name)
+        h.assert_true(t.name != "?",
+          "outline entry with unresolved name, kind: " + t.kind)
         if t.name == "Collector" then
           found_collector = true
           h.assert_eq[String val]("class", t.kind)
@@ -2655,9 +2659,13 @@ class \nodoc\ iso _OutlineDocTest is UnitTest
         elseif t.name == "Collector" then
           h.assert_false(t.has_doc, "Collector should not have has_doc")
           checked = checked + 1
+        elseif t.name == "AnnoNoDoc" then
+          h.assert_false(t.has_doc,
+            "AnnoNoDoc has an annotation but no docstring")
+          checked = checked + 1
         end
       end
-      h.assert_eq[USize](2, checked, "expected both doc probes")
+      h.assert_eq[USize](3, checked, "expected all three doc probes")
     | let err: String val =>
       h.fail("outline query failed: " + err)
     end
