@@ -2411,3 +2411,49 @@ TEST_F(StableTypeTest, BindingTypesThatCannotBeUniqueShouldCompile)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(StableTypeTest, NonMutableArrowOverUniqueEphemeralShouldCompile)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive PrimIso[A: Inner iso]\n"
+    "  fun box param_concrete(x: this->Inner iso^) => None\n"
+    "  fun box param_tp(x: this->A^) => None\n"
+    "  fun box local_concrete(x: this->Inner iso) =>\n"
+    "    let y: this->Inner iso^ = consume x\n"
+    "  fun box local_tp(x: this->A) =>\n"
+    "    let y: this->A^ = consume x\n"
+    "primitive Q\n"
+    "  fun box_param[A: Inner iso](x: box->A^) => None\n"
+    "  fun box_trn_param[A: Inner trn](x: box->A^) => None\n"
+    "  fun val_param[A: Inner iso](x: val->A^) => None\n"
+    "  fun share_param[R: Any #share, A: Inner iso](x: R->A^) => None\n"
+    "  fun box_local[A: Inner iso](x: box->A) =>\n"
+    "    let y: box->A^ = consume x\n"
+    "  fun val_local[A: Inner iso](x: val->A) =>\n"
+    "    let y: val->A^ = consume x\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(StableTypeTest, RefArrowOverIsoTypeParamRejectedAsParam)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive Q\n"
+    "  fun bad[A: Inner iso](x: ref->A^) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(StableTypeTest, ClassThisArrowOverConcreteIsoRejectedAsParam)
+{
+  const char* src =
+    "class Inner\n"
+    "class G\n"
+    "  fun box bad(x: this->Inner iso^) => None\n";
+
+  const char* errs[] = {"illegal type for parameter", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}

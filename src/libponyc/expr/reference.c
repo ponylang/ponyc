@@ -19,6 +19,7 @@
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
 #include "../ast/astbuild.h"
+#include "../ast/lexer.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -1314,6 +1315,53 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
   return set_reference_type(opt, ast, ast_type(def), type);
 }
 
+static bool check_addressof_method_receiver(pass_opt_t* opt, ast_t* ast,
+  ast_t* expr, ast_t* receiver, ast_t* cap)
+{
+  // Automatic recovery never applies to fun iso or fun trn, so no receiver
+  // works.
+  if((ast_id(cap) == TK_ISO) || (ast_id(cap) == TK_TRN))
+  {
+    ast_error(opt->check.errors, ast,
+      "can't take the address of a 'fun %s' method",
+      lexer_print(ast_id(cap)));
+    ast_error_continue(opt->check.errors, cap,
+      "calling it requires an ephemeral receiver, and a bare function "
+      "parameter can't be ephemeral");
+    return false;
+  }
+
+  ast_t* receiver_type = ast_type(receiver);
+  ast_t* checked = consume_binding_type(receiver_type, opt);
+
+  if(checked == NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "invalid receiver type for addressof: %s",
+      ast_print_type(receiver_type, opt->strtab));
+
+    if(is_binding_type_maybe_unique_only(receiver_type, opt))
+    {
+      ast_error_continue(opt->check.errors, receiver,
+        "the receiver type, or an element of it, is iso^ or trn^ for some "
+        "type arguments or enclosing receiver, and a bare function parameter "
+        "can't have such a type");
+    }
+    else
+    {
+      ast_error_continue(opt->check.errors, receiver,
+        "a bare function parameter can't have this type");
+    }
+
+    return false;
+  }
+
+  if(checked != receiver_type)
+    ast_free_unattached(checked);
+
+  return check_method_ref_receiver(opt, ast, expr);
+}
+
 bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 {
   // Check if we're in an FFI call.
@@ -1453,9 +1501,11 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       // Set the type to a bare lambda type equivalent to the function type.
       bool bare = ast_id(cap) == TK_AT;
 
-      // The function's first parameter has the receiver's type, so that type
-      // must allow a call to the method.
-      if(!bare && !check_method_ref_receiver(opt, ast, expr))
+      // Check before viewpoint_this_as_receiver runs: in a class `fun box`,
+      // replacing `this->` with `box->` turns `this->A^` into `box->A^`,
+      // dropping the `iso^` instantiation.
+      if(!bare && !check_addressof_method_receiver(opt, ast, expr, receiver,
+        cap))
       {
         ast_free_unattached(r_def);
         deferred_reify_free(def);

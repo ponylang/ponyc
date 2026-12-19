@@ -49,12 +49,11 @@ ast_t* consume_type(ast_t* type, token_id cap, bool allow_ephemeral,
   ast_t* pos, pass_opt_t* opt);
 
 /**
- * Consume the declared type of a binding (a local, a field or a `match`
- * pattern), as consume_type with no capability and allow_ephemeral false
- * does. Also returns NULL for a type that is `iso^` or `trn^` for some type
- * arguments or receiver, or for a union, intersection or tuple with such a
- * member, such as `A^` or `(A^ | None)` for `A: #send`, because a binding
- * can't have such a type.
+ * Consume a type as consume_type with no capability and allow_ephemeral
+ * false does, and also return NULL for a type that is `iso^` or `trn^` for
+ * some type arguments or receiver, or for a union, intersection or tuple with
+ * such a member, such as `A^` or `(A^ | None)` for `A: #send`. Use for
+ * positions that can't hold an ephemeral type.
  */
 ast_t* consume_binding_type(ast_t* type, pass_opt_t* opt);
 
