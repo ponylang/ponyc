@@ -1285,16 +1285,6 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     ast_setid(interface_cap, TK_VAL);
   }
 
-  // Check if params or ret_type contain this-> viewpoints.
-  // If so, we need to capture the receiver capability via a $This type
-  // parameter on the generated interface, rather than preserving this->
-  // verbatim (which would refer to the interface's receiver, not the
-  // enclosing class's receiver).
-  bool has_thistype =
-    type_contains_thistype(params) || type_contains_thistype(ret_type);
-  const char* entity_name = NULL;
-  ast_t* entity_t_params_ast = NULL;
-
   // Walk enclosing entity and method in collect_type_params order.
   ast_t* entity = ast;
 
@@ -1314,22 +1304,11 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     method = ast_parent(method);
   }
 
-  if(has_thistype)
-  {
-    pony_assert(entity != NULL);
-    entity_name = ast_name(ast_child(entity));
-    entity_t_params_ast = ast_childidx(entity, 1);
-
-    // Replace this-> with $This-> in params and ret_type.
-    replace_thistype(params, opt);
-    replace_thistype(ret_type, opt);
-  }
-
   // Build a positional drop mask so the generated interface captures only the
   // enclosing type parameters that the lambda type references or that a type
-  // parameter declared in it shadows, plus those that $This's entity
-  // constraint or a retained parameter's constraint references. A shadowed
-  // parameter stays so that the scope pass reports the shadowing.
+  // parameter declared in it shadows, plus those that a retained parameter's
+  // constraint references. A shadowed parameter stays so that the scope pass
+  // reports the shadowing.
   size_t entity_tp_count = 0;
   size_t method_tp_count = 0;
 
@@ -1372,8 +1351,7 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
       for(ast_t* p = ast_child(entity_tps); p != NULL; p = ast_sibling(p))
       {
         all_params[idx] = p;
-        // $This's constraint names every entity type parameter.
-        drop_mask[idx] = !has_thistype;
+        drop_mask[idx] = true;
         idx++;
       }
     }
@@ -1450,6 +1428,36 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     }
   }
 
+  // Capture the enclosing receiver capability in $This so this-> refers to
+  // the enclosing method's receiver rather than the generated interface's.
+  bool has_thistype =
+    type_contains_thistype(apply_t_params) ||
+    type_contains_thistype(params) ||
+    type_contains_thistype(ret_type);
+
+  // Only an enclosing fun box's own method type parameters bind their this->
+  // to this method; entity type parameters on an anonymous type can carry a
+  // this-> copied from an outer fun box.
+  bool is_fun_box = (method != NULL) && (ast_id(method) == TK_FUN) &&
+    (ast_id(ast_child(method)) == TK_BOX);
+
+  if(is_fun_box)
+  {
+    for(size_t i = entity_tp_count; !has_thistype && (i < drop_count); i++)
+    {
+      if(!drop_mask[i] &&
+        type_contains_thistype(ast_childidx(all_params[i], 1)))
+        has_thistype = true;
+    }
+  }
+
+  if(has_thistype)
+  {
+    replace_thistype(apply_t_params, opt);
+    replace_thistype(params, opt);
+    replace_thistype(ret_type, opt);
+  }
+
   const char* i_name = module_hygienic_id(&opt->check, opt);
 
   ast_t* interface_t_params;
@@ -1461,36 +1469,16 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
   if(has_thistype)
   {
-    // Build type argument: this->EntityName[A, B, ...]
-    // This defers viewpoint adaptation to the call site, where this->
-    // refers to the enclosing method's receiver.
-    ast_t* ta_entity_args = ast_from(ast, TK_NONE);
-
-    for(ast_t* p = ast_child(entity_t_params_ast); p != NULL;
-      p = ast_sibling(p))
-    {
-      const char* pname = ast_name(ast_child(p));
-
-      BUILD(arg, ast,
-        NODE(TK_NOMINAL,
-          NONE
-          ID(pname)
-          NONE
-          NONE
-          NONE));
-
-      ast_append(ta_entity_args, arg);
-      ast_setid(ta_entity_args, TK_TYPEARGS);
-    }
-
+    // Pass this->Any ref to carry the enclosing receiver's capability
+    // regardless of the enclosing entity's kind or default capability.
     BUILD(this_arg, ast,
       NODE(TK_ARROW,
         NODE(TK_THISTYPE)
         NODE(TK_NOMINAL,
           NONE
-          ID(entity_name)
-          TREE(ta_entity_args)
+          ID("Any")
           NONE
+          NODE(TK_REF)
           NONE)));
 
     ast_append(t_args, this_arg);
@@ -1512,16 +1500,30 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   // we are an interface type parameter, we get ourselves as the constraint.
   collect_type_params(ast, &interface_t_params, NULL, opt);
 
-  // A lambda type that the compiler builds from the types of expressions
-  // holds type parameter references that already point at the enclosing type
-  // parameters. Point those references at the interface's own parameters.
+  // A lambda type built by the compiler or lowered inside an anonymous
+  // literal can hold type parameter references that already point at the
+  // enclosing type parameters. Point them at the interface's own parameters.
   if(ast_id(interface_t_params) == TK_TYPEPARAMS)
   {
+    remap_collected_typeparams(apply_t_params, interface_t_params);
     remap_collected_typeparams(params, interface_t_params);
     remap_collected_typeparams(ret_type, interface_t_params);
   }
 
   own_collected_typeparams(interface_t_params);
+
+  if(has_thistype && is_fun_box &&
+    (ast_id(interface_t_params) == TK_TYPEPARAMS))
+  {
+    size_t idx = 0;
+
+    for(ast_t* p = ast_child(interface_t_params); p != NULL;
+      p = ast_sibling(p), idx++)
+    {
+      if((idx >= entity_tp_count) && (idx < drop_count) && !drop_mask[idx])
+        replace_thistype(p, opt);
+    }
+  }
 
   if(drop_count > 0)
     filter_list(interface_t_params, drop_mask, drop_count);
@@ -1534,35 +1536,14 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
   if(has_thistype)
   {
-    // Build type parameter: $This: EntityName[A, B, ...] #read
-    // The #read constraint matches the receiver capability range of fun box
-    // methods, which is the only context where this-> is allowed.
-    ast_t* tp_entity_args = ast_from(ast, TK_NONE);
-
-    for(ast_t* p = ast_child(entity_t_params_ast); p != NULL;
-      p = ast_sibling(p))
-    {
-      const char* pname = ast_name(ast_child(p));
-
-      BUILD(arg, ast,
-        NODE(TK_NOMINAL,
-          NONE
-          ID(pname)
-          NONE
-          NONE
-          NONE));
-
-      ast_append(tp_entity_args, arg);
-      ast_setid(tp_entity_args, TK_TYPEARGS);
-    }
-
+    // #read matches the receiver capability range of fun box methods.
     BUILD(this_param, ast,
       NODE(TK_TYPEPARAM,
         ID("$This")
         NODE(TK_NOMINAL,
           NONE
-          ID(entity_name)
-          TREE(tp_entity_args)
+          ID("Any")
+          NONE
           NODE(TK_CAP_READ)
           NONE)
         NONE));
