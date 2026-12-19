@@ -8581,3 +8581,9 @@ Previously, using `_` inside a nested tuple in an `as` cast failed to compile wi
 
 Nested `_` wildcards now work at any tuple nesting depth in `as` casts. When a cast matches, the result omits `_` elements and inner tuples made only of `_`, and unwraps any remaining one-element tuple at any nesting depth. The compiler rejects a cast when no element remains overall, such as `x as (_, (_, _))`.
 
+## Fix `pony-dep add` failing on bare config filenames
+
+Previously, running `pony-dep add` with a config file that had no directory component (such as `dep.conf` instead of `./dep.conf`) failed with `error: cannot create output directory: dep.conf/.pony-dep-add-<name>` when the file already existed. When the file did not exist, `pony-dep add` created a directory named `dep.conf` and then failed with `error: cannot read config file: dep.conf`.
+
+`pony-dep add` now treats bare config filenames as files in the current working directory, matching `./dep.conf`.
+
