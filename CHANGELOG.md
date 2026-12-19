@@ -372,6 +372,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix accepting type arguments that fit only one capability of a type parameter's capability set ([PR #7982](https://github.com/ponylang/ponyc/pull/7982))
 - Allow consuming a field in a `with` initialiser of an assignment that reassigns it ([PR #8007](https://github.com/ponylang/ponyc/pull/8007))
 - Reduce generated code size for sends to union-typed behaviour parameters ([PR #8019](https://github.com/ponylang/ponyc/pull/8019))
+- Fix use of consumed variables after branches, loops, and `match` guards and patterns ([PR #8023](https://github.com/ponylang/ponyc/pull/8023))
 
 ### Added
 
