@@ -30,6 +30,12 @@ ast_t* pattern_value(ast_t* pattern);
  */
 bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr);
 
+/**
+ * Whether a `match` has an `else` path: false exactly when the expr pass found
+ * the `match` exhaustive. Call it only after the expr pass.
+ */
+bool match_has_else_path(ast_t* match);
+
 PONY_EXTERN_C_END
 
 #endif

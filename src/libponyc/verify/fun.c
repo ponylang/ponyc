@@ -1,5 +1,4 @@
 #include "fun.h"
-#include "shortcircuit.h"
 #include "../expr/call.h"
 #include "../pass/traits.h"
 #include "../type/alias.h"
@@ -808,62 +807,6 @@ static bool show_partiality(pass_opt_t* opt, ast_t* ast)
   return false;
 }
 
-bool verify_fields_are_defined_in_constructor(pass_opt_t* opt, ast_t* ast)
-{
-  bool result = true;
-
-  if(ast_id(ast) != TK_NEW)
-    return result;
-
-  // When no path reaches the end of the body, refer_return and
-  // jump_reaches_target (pass/refer.c) have checked the fields at each return.
-  ast_t* body = ast_childidx(ast, 7);
-
-  if(ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
-    return result;
-
-  ast_t* members = ast_parent(ast);
-
-  if(ast_id(members) == TK_METHODGROUP)
-    members = ast_parent(members);
-
-  ast_t* member = ast_child(members);
-
-  while(member != NULL)
-  {
-    switch(ast_id(member))
-    {
-      case TK_FVAR:
-      case TK_FLET:
-      case TK_EMBED:
-      {
-        sym_status_t status;
-        ast_t* id = ast_child(member);
-        ast_t* def = ast_get(ast, ast_name(id), &status);
-
-        if((def != member) || (status != SYM_DEFINED))
-        {
-          ast_error(opt->check.errors, def,
-            "field left undefined in constructor");
-          result = false;
-        }
-
-        break;
-      }
-
-      default: {}
-    }
-
-    member = ast_sibling(member);
-  }
-
-  if(!result)
-    ast_error(opt->check.errors, ast,
-      "constructor with undefined fields is here");
-
-  return result;
-}
-
 bool verify_special_methods(pass_opt_t* opt, ast_t* ast)
 {
   return verify_main_create(opt, ast) &&
@@ -909,9 +852,6 @@ bool verify_param(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  if(!opt->verify_flags_only && !verify_short_circuit_param(opt, def_arg))
-    return false;
-
   return true;
 }
 
@@ -926,11 +866,7 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
     return false;
 
   // Run checks tailored to specific kinds of methods, if any apply.
-  if(!verify_special_methods(opt, ast) ||
-    !verify_fields_are_defined_in_constructor(opt, ast))
-    return false;
-
-  if(!opt->verify_flags_only && !verify_short_circuit_fun(opt, ast))
+  if(!verify_special_methods(opt, ast))
     return false;
 
   // Check parameter types.

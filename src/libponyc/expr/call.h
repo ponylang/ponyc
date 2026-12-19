@@ -60,6 +60,12 @@ ast_t* unwrap_single_seq_expr(ast_t* ast);
 
 bool expr_call(pass_opt_t* opt, ast_t** astp);
 
+/**
+ * Whether `def_arg` is a partial application's copy of a method's default
+ * argument, rather than a default argument written in the source.
+ */
+bool is_partial_application_default(ast_t* def_arg);
+
 PONY_EXTERN_C_END
 
 #endif

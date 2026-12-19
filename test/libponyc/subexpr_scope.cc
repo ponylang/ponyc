@@ -6,8 +6,8 @@
 // A local declared in a sub-expression is visible only in that sub-expression
 // (design/PONY_LANGUAGE_DESIGN.md).
 
-// The verify pass: a status that an exhaustive match sets is complete only
-// after the completeness pass, which runs after the expr pass.
+// Compile to verify: the completeness pass, which runs after the expr pass,
+// checks assignments and consumes.
 #define TEST_COMPILE(src) DO(test_compile(src, "verify"))
 
 #define TEST_ERRORS_1(src, err1) \

@@ -4,6 +4,7 @@
 #include "../ast/stringtab.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
+#include "../expr/match.h"
 #include "../expr/operator.h"
 #include "../pass/expr.h"
 #include "../pass/refer.h"
@@ -114,27 +115,6 @@ typedef struct sc_ctx_t
   // repeated cleanup or loop walks emit at most one error per declaration.
   sc_ast_set_t reported_undef_vars;
 } sc_ctx_t;
-
-static bool subtree_has_short_circuit(ast_t* ast, strtable_t* strtab)
-{
-  if(ast == NULL)
-    return false;
-
-  if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, strtab))
-    return false;
-
-  if((ast_id(ast) == TK_CALL) &&
-    ast_has_annotation(ast, SHORT_CIRCUIT_ANNOTATION, strtab))
-    return true;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(subtree_has_short_circuit(child, strtab))
-      return true;
-  }
-
-  return false;
-}
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
 {
@@ -2395,8 +2375,8 @@ static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
 
   // PASS_REFER already marks `this` incomplete (tag) when it finds undefined
   // fields, and `recover` already types outer `this` as tag; only check uses
-  // that PASS_REFER treated as complete because of a short-circuit RHS field
-  // assignment.
+  // that PASS_REFER treated as complete, such as one after a field assignment
+  // in a short-circuit right operand.
   if((this_type != NULL) &&
     (ast_checkflag(this_type, AST_FLAG_INCOMPLETE) ||
       (!is_typecheck_error(this_type) && (type_cap(this_type) == TK_TAG))))
@@ -3015,7 +2995,7 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       }
     }
 
-    if(ast_id(else_clause) != TK_NONE)
+    if(match_has_else_path(ast))
     {
       sc_state_t es = sc_state_clone(&fallthrough);
 
@@ -4031,9 +4011,6 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
   (void)guard;
   (void)can_error;
 
-  if(!subtree_has_short_circuit(body, opt->strtab))
-    return true;
-
   sc_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
   ctx.opt = opt;
@@ -4116,9 +4093,6 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
 bool verify_short_circuit_param(pass_opt_t* opt, ast_t* def_arg)
 {
   if((def_arg == NULL) || (ast_id(def_arg) == TK_NONE))
-    return true;
-
-  if(!subtree_has_short_circuit(def_arg, opt->strtab))
     return true;
 
   sc_ctx_t ctx;

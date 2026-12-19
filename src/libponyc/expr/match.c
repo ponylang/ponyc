@@ -2764,3 +2764,10 @@ bool expr_match_capture(pass_opt_t* opt, ast_t* ast)
   ast_settype(ast_child(ast), type);
   return true;
 }
+
+bool match_has_else_path(ast_t* match)
+{
+  pony_assert(ast_id(match) == TK_MATCH);
+  pony_assert((pass_id)ast_checkflag(match, AST_FLAG_PASS_MASK) >= PASS_EXPR);
+  return ast_id(ast_childidx(match, 2)) != TK_NONE;
+}
