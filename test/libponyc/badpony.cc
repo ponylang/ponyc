@@ -8459,6 +8459,235 @@ TEST_F(BadPonyTest, AddressOfBehaviourOnThisInBoxMethod)
   TEST_COMPILE(src);
 }
 
+// The design doesn't yet specify `addressof r.m` when the type of `r` carries
+// `this->` (see "Unspecified non-bare `addressof`" in
+// design/PONY_LANGUAGE_DESIGN.md). The AddressOf...ThisArrow...InBoxMethod
+// tests below check that the compiler gets these programs through code
+// generation. They pass the result to a variadic FFI function so that they
+// don't depend on the type of the expression.
+
+TEST_F(BadPonyTest, AddressOfMethodReturningThisArrowOnThisInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  let s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "  fun box reg() =>\n"
+    "    @sink(addressof this.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let cv: C val = recover val C end\n"
+    "    c.reg()\n"
+    "    cv.reg()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodTakingThisArrowOnThisInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun box take(s: this->String ref) => None\n"
+    "  fun box reg() =>\n"
+    "    @sink(addressof this.take)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let cv: C val = recover val C end\n"
+    "    c.reg()\n"
+    "    cv.reg()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodReturningThisArrowOnFieldInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  let s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class D\n"
+    "  let i: C = C\n"
+    "  fun box reg() =>\n"
+    "    @sink(addressof i.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let d: D ref = D\n"
+    "    let dv: D val = recover val D end\n"
+    "    d.reg()\n"
+    "    dv.reg()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodTakingThisArrowOnFieldInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun box take(s: this->String ref) => None\n"
+    "class D\n"
+    "  let i: C = C\n"
+    "  fun box reg() =>\n"
+    "    @sink(addressof i.take)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let d: D ref = D\n"
+    "    let dv: D val = recover val D end\n"
+    "    d.reg()\n"
+    "    dv.reg()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodReturningGenericThisArrowOnThisInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class G[A: Any #read]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = a'\n"
+    "  fun box get(): this->A => a\n"
+    "  fun box reg() =>\n"
+    "    @sink(addressof this.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[String ref](String).reg()\n"
+    "    let gv: G[String val] val = recover val G[String val](\"a\") end\n"
+    "    gv.reg()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodReturningThisArrowTypeArgInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class Holder[A: Any #read]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = a'\n"
+    "  fun ref get(): A => a\n"
+    "class C\n"
+    "  fun box reg(r: Holder[this->String ref] ref) =>\n"
+    "    @sink(addressof r.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let cv: C val = recover val C end\n"
+    "    c.reg(Holder[String ref](String))\n"
+    "    cv.reg(Holder[String val](\"a\"))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodReturningThisArrowOnViewedParamInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  let s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "  fun box reg(x: this->C ref) =>\n"
+    "    @sink(addressof x.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let cv: C val = recover val C end\n"
+    "    c.reg(c)\n"
+    "    cv.reg(cv)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodTakingGenericThisArrowOnThisInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class G[A: Any #read]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = a'\n"
+    "  fun box take(a': this->A) => None\n"
+    "  fun box reg() =>\n"
+    "    @sink(addressof this.take)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[String ref](String).reg()\n"
+    "    let gv: G[String val] val = recover val G[String val](\"a\") end\n"
+    "    gv.reg()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodTakingThisArrowTypeArgInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class Holder[A: Any #read]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = a'\n"
+    "  fun ref set(a': A) => None\n"
+    "class C\n"
+    "  fun box reg(r: Holder[this->String ref] ref) =>\n"
+    "    @sink(addressof r.set)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let cv: C val = recover val C end\n"
+    "    c.reg(Holder[String ref](String))\n"
+    "    cv.reg(Holder[String val](\"a\"))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodOnThisArrowConstrainedReceiverInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class Holder[A: Any #read]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = a'\n"
+    "  fun ref get(): A => a\n"
+    "class C\n"
+    "  fun box reg[B: Holder[this->String ref] ref](r: B) =>\n"
+    "    @sink(addressof r.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let cv: C val = recover val C end\n"
+    "    c.reg[Holder[String ref] ref](Holder[String ref](String))\n"
+    "    cv.reg[Holder[String val] ref](Holder[String val](\"a\"))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodReturningThisArrowOnUnionFieldInBoxMethod)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  let s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class E\n"
+    "  let s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class U\n"
+    "  let x: (C | E) = C\n"
+    "  fun box reg() =>\n"
+    "    @sink(addressof x.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let u: U ref = U\n"
+    "    let uv: U val = recover val U end\n"
+    "    u.reg()\n"
+    "    uv.reg()";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(BadPonyTest, AddressOfMethodOnUnionFieldInBoxMethod)
 {
   // Each member of the field's type views through `this`.
