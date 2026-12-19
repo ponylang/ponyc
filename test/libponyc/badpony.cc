@@ -6369,6 +6369,97 @@ TEST_F(BadPonyTest, ConstructorArgumentJumpsAway)
     "an argument can't be an expression that jumps away with no value");
 }
 
+TEST_F(BadPonyTest, LiteralOperatorArgumentReturns)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    1 + (return 1)";
+
+  TEST_ERRORS_1(src,
+    "an argument can't be an expression that jumps away with no value");
+}
+
+TEST_F(BadPonyTest, LiteralOperatorArgumentErrors)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 ? =>\n"
+    "    1 + (error)";
+
+  TEST_ERRORS_1(src,
+    "an argument can't be an expression that jumps away with no value");
+}
+
+TEST_F(BadPonyTest, LiteralOperatorArgumentBranchesAllJumpAway)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    1 + (if c then return 1 else return 2 end)";
+
+  TEST_ERRORS_1(src,
+    "an argument can't be an expression that jumps away with no value");
+}
+
+TEST_F(BadPonyTest, LiteralMethodCallArgumentJumpsAway)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    1.add(return 1)";
+
+  TEST_ERRORS_1(src,
+    "an argument can't be an expression that jumps away with no value");
+}
+
+TEST_F(BadPonyTest, FloatLiteralOperatorArgumentJumpsAway)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): F32 =>\n"
+    "    1.5 + (return 1)";
+
+  TEST_ERRORS_1(src,
+    "an argument can't be an expression that jumps away with no value");
+}
+
+TEST_F(BadPonyTest, LiteralOperatorArgumentJumpsAwayInCallArgument)
+{
+  const char* src =
+    "class C\n"
+    "  fun g(a: U32): U32 => a\n"
+    "  fun f(): U32 =>\n"
+    "    g(1 + (return 1))";
+
+  TEST_ERRORS_1(src,
+    "an argument can't be an expression that jumps away with no value");
+}
+
+TEST_F(BadPonyTest, LiteralComparisonArgumentJumpsAwayInCondition)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    if 1 < (return 1) then 2 else 3 end";
+
+  TEST_ERRORS_1(src,
+    "an argument can't be an expression that jumps away with no value");
+}
+
+TEST_F(BadPonyTest, LiteralOperatorArgumentOneBranchJumpsAwayCompiles)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    1 + (if c then return 1 else 2 end)";
+
+  // U32.add is only in the real builtin.
+  set_builtin(NULL);
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(BadPonyTest, MethodReceiverJumpsAway)
 {
   const char* src =
