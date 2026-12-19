@@ -2501,3 +2501,374 @@ TEST_F(SugarExprTest, AsDontCareMultiTuple)
 
   TEST_EQUIV(short_form, full_form);
 }
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleUnwrap)
+{
+  const char* short_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class Foo\n"
+    "  fun f(a: (Foo, (Qux, U32))): (Foo, Bar) ? =>\n"
+    "    a as (Foo ref, (Bar ref, _))";
+
+  const char* full_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class ref Foo\n"
+    "  fun box f(a: (Foo, (Qux, U32))): (Foo, Bar) ? =>\n"
+    "    match a\n"
+    "    | ($let $1: Foo ref, ($let $2: Bar ref, _)) =>\n"
+    "      (consume $aliased $1, consume $aliased $2)\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleMultiRemaining)
+{
+  const char* short_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+    "class Baz is Qux\n"
+
+    "class Foo\n"
+    "  fun f(a: (Foo, (Qux, U32, Qux))): (Foo, (Bar, Baz)) ? =>\n"
+    "    a as (Foo ref, (Bar ref, _, Baz ref))";
+
+  const char* full_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+    "class Baz is Qux\n"
+
+    "class ref Foo\n"
+    "  fun box f(a: (Foo, (Qux, U32, Qux))): (Foo, (Bar, Baz)) ? =>\n"
+    "    match a\n"
+    "    | ($let $1: Foo ref, ($let $2: Bar ref, _, $let $3: Baz ref)) =>\n"
+    "      (consume $aliased $1, (consume $aliased $2, consume $aliased $3))\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleAllDontCareInner)
+{
+  const char* short_form =
+    "class Foo\n"
+    "  fun f(a: ((Foo, (U32, String)) | None)): Foo ? =>\n"
+    "    a as (Foo ref, (_, _))";
+
+  const char* full_form =
+    "class ref Foo\n"
+    "  fun box f(a: ((Foo, (U32, String)) | None)): Foo ? =>\n"
+    "    match a\n"
+    "    | ($let $1: Foo ref, (_, _)) =>\n"
+    "      consume $aliased $1\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleAllDontCareInnerMultiOuter)
+{
+  const char* short_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class Foo\n"
+    "  fun f(a: ((Foo, (U32, String), Qux) | None)): (Foo, Bar) ? =>\n"
+    "    a as (Foo ref, (_, _), Bar ref)";
+
+  const char* full_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class ref Foo\n"
+    "  fun box f(a: ((Foo, (U32, String), Qux) | None)): (Foo, Bar) ? =>\n"
+    "    match a\n"
+    "    | ($let $1: Foo ref, (_, _), $let $2: Bar ref) =>\n"
+    "      (consume $aliased $1, consume $aliased $2)\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleDoubleUnwrap)
+{
+  const char* short_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class Foo\n"
+    "  fun f(a: (U32, (Qux, String))): Bar ? =>\n"
+    "    a as (_, (Bar ref, _))";
+
+  const char* full_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class ref Foo\n"
+    "  fun box f(a: (U32, (Qux, String))): Bar ? =>\n"
+    "    match a\n"
+    "    | (_, ($let $1: Bar ref, _)) =>\n"
+    "      consume $aliased $1\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleDeep)
+{
+  const char* short_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class Foo is Qux\n"
+    "  fun f(a: ((U32, ((Qux, (U32, String)), (String, (Qux, U32)))) | None))\n"
+    "    : (Foo, Bar) ?\n"
+    "  =>\n"
+    "    a as (_, ((Foo ref, (_, _)), (_, (Bar ref, _))))";
+
+  const char* full_form =
+    "trait Qux\n"
+    "class Bar is Qux\n"
+
+    "class ref Foo is Qux\n"
+    "  fun box f(\n"
+    "    a: ((U32, ((Qux, (U32, String)), (String, (Qux, U32)))) | None))\n"
+    "    : (Foo, Bar) ?\n"
+    "  =>\n"
+    "    match a\n"
+    "    | (_, (($let $1: Foo ref, (_, _)), (_, ($let $2: Bar ref, _)))) =>\n"
+    "      (consume $aliased $1, consume $aliased $2)\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedAllElements)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as (_, (_, _))";
+
+  TEST_ERRORS_1(src, "Cannot treat value as \"don't care\"");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedAllElementsBothSides)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as ((_, _), (_, _))";
+
+  TEST_ERRORS_1(src, "Cannot treat value as \"don't care\"");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleSubtype)
+{
+  const char* src =
+    "class Bar\n"
+    "class Foo\n"
+    "  fun f(a: (Foo, (Bar, U32))): (Foo, Bar) ? =>\n"
+    "    a as (Foo, (Bar, _))";
+
+  TEST_ERRORS_1(src, "Cannot cast to subtype");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareRejectedInTopLevelUnion)
+{
+  const char* src =
+    "class Bar\n"
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as ((Foo, _) | Bar)";
+
+  TEST_ERRORS_1(src, "can't use '_' as a type name");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareRejectedInNestedUnion)
+{
+  const char* src =
+    "class Bar\n"
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as (Foo, (Bar | _))";
+
+  TEST_ERRORS_1(src, "can't use '_' as a type name");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareRejectedInTupleInsideNestedUnion)
+{
+  const char* src =
+    "class Bar\n"
+    "class Baz\n"
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as (Foo, ((Bar, _) | Baz))";
+
+  TEST_ERRORS_1(src, "can't use '_' as a type name");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareRejectedInNestedIsect)
+{
+  const char* src =
+    "trait Bar\n"
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as (Foo, (Bar & _))";
+
+  TEST_ERRORS_1(src, "can't use '_' as a type name");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareRejectedInNestedTypeArg)
+{
+  const char* src =
+    "class Boxed[A]\n"
+    "class Foo\n"
+    "  fun f(a: Any) ? =>\n"
+    "    a as (Foo, Boxed[_])";
+
+  TEST_ERRORS_1(src, "can't use '_' as a type name");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareRejectedInArrow)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun box f(a: Any) ? =>\n"
+    "    a as this->(Foo, _)";
+
+  TEST_ERRORS_1(src, "can't use '_' as a type name");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareRejectedInNestedArrow)
+{
+  const char* src =
+    "class Bar\n"
+    "class Foo\n"
+    "  fun box f(a: Any) ? =>\n"
+    "    a as (Foo, this->(Bar, _))";
+
+  TEST_ERRORS_1(src, "can't use '_' as a type name");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleEphemeralPreserved)
+{
+  const char* src =
+    "class Bar\n"
+    "class Foo\n"
+    "  fun f(a: ((Foo iso, (Bar iso, U32)) | None))\n"
+    "    : (Foo iso^, Bar iso^) ?\n"
+    "  =>\n"
+    "    (consume a) as (Foo iso^, (Bar iso^, _))";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleAliasedPreserved)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f[A: Any #any](a: ((Foo ref, (A, U32)) | None))\n"
+    "    : (Foo ref, A!) ?\n"
+    "  =>\n"
+    "    a as (Foo ref, (A!, _))";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleEmptyInterfaceIsoSingleLeaf)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(a: Any iso): Foo iso^ ? =>\n"
+    "    (consume a) as (Foo iso^, (_, _))";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleEmptyInterfaceIsoConflict)
+{
+  const char* src =
+    "class Bar\n"
+    "class Foo\n"
+    "  fun f(a: Any iso): (Foo iso^, Bar iso^) ? =>\n"
+    "    (consume a) as (Foo iso^, (Bar iso^, _))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleEmptyInterfaceTagOpaque)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(a: Any tag): Foo tag ? =>\n"
+    "    a as (Foo tag, (_, _))";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
+}
+
+
+TEST_F(SugarExprTest, AsDontCareNestedTupleTypeAliasSibling)
+{
+  const char* short_form =
+    "class Bar\n"
+    "class Baz\n"
+    "type Pair is (Bar ref, Baz ref)\n"
+
+    "class Foo\n"
+    "  fun f(a: ((Pair, (U32, String)) | None)): (Bar, Baz) ? =>\n"
+    "    a as (Pair, (_, _))";
+
+  const char* full_form =
+    "class Bar\n"
+    "class Baz\n"
+    "type Pair is (Bar ref, Baz ref)\n"
+
+    "class ref Foo\n"
+    "  fun box f(a: ((Pair, (U32, String)) | None)): (Bar, Baz) ? =>\n"
+    "    match a\n"
+    "    | (($let $1: Bar ref, $let $2: Baz ref), (_, _)) =>\n"
+    "      (consume $aliased $1, consume $aliased $2)\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  TEST_EQUIV(short_form, full_form);
+}

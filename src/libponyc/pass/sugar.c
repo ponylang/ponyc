@@ -994,32 +994,31 @@ static ast_result_t sugar_update(ast_t** astp, pass_opt_t* opt)
 }
 
 
-static ast_result_t sugar_as(pass_opt_t* opt, ast_t** astp)
+static void sugar_as_tuple(ast_t* type)
 {
-  (void)opt;
-  ast_t* ast = *astp;
+  pony_assert(ast_id(type) == TK_TUPLETYPE);
+
+  for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) == TK_TUPLETYPE)
+    {
+      sugar_as_tuple(p);
+    } else if((ast_id(p) == TK_NOMINAL) &&
+      is_name_dontcare(ast_name(ast_childidx(p, 1))))
+    {
+      ast_replace(&p, ast_from(p, TK_DONTCARETYPE));
+    }
+  }
+}
+
+
+static ast_result_t sugar_as(ast_t* ast)
+{
   pony_assert(ast_id(ast) == TK_AS);
   AST_GET_CHILDREN(ast, expr, type);
 
   if(ast_id(type) == TK_TUPLETYPE)
-  {
-    BUILD(new_type, type, NODE(TK_TUPLETYPE));
-
-    for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
-    {
-      if(ast_id(p) == TK_NOMINAL &&
-        is_name_dontcare(ast_name(ast_childidx(p, 1))))
-      {
-        BUILD(dontcare, new_type, NODE(TK_DONTCARETYPE));
-        ast_append(new_type, dontcare);
-      }
-      else
-        ast_append(new_type, p);
-    }
-
-    REPLACE(astp,
-      NODE(TK_AS, TREE(expr) TREE(new_type)));
-  }
+    sugar_as_tuple(type);
 
   return AST_OK;
 }
@@ -1917,7 +1916,7 @@ ast_result_t pass_sugar(ast_t** astp, pass_opt_t* options)
     case TK_WITH:                return sugar_with(options, astp);
     case TK_CASE:                return sugar_case(options, ast);
     case TK_ASSIGN:              return sugar_update(astp, options);
-    case TK_AS:                  return sugar_as(options, astp);
+    case TK_AS:                  return sugar_as(ast);
     // TK_PLUS handled in pass_sugar_post for compile-time string folding
     case TK_MINUS:               return sugar_binop(astp, "sub", "sub_partial", options);
     case TK_MULTIPLY:            return sugar_binop(astp, "mul", "mul_partial", options);
