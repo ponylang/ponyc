@@ -384,6 +384,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject ephemeral receivers and `fun iso`/`fun trn` methods in `addressof` ([PR #8050](https://github.com/ponylang/ponyc/pull/8050))
 - Reject `^` in a type parameter constraint that comes through a type alias or is written on a lambda type ([PR #8051](https://github.com/ponylang/ponyc/pull/8051))
 - Stop applying outer type constraint rules inside lambda types ([PR #8056](https://github.com/ponylang/ponyc/pull/8056))
+- Fix GC tracing of an object held through an intersection in a union ([PR #8058](https://github.com/ponylang/ponyc/pull/8058))
 
 ### Added
 
