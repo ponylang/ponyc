@@ -9,6 +9,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "../../common/lto_attributes.h"
 #include "../../common/lto_metadata.h"
+#include "../../common/runtime_names.h"
 #include <string.h>
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -27,6 +28,12 @@ bool gengc_contains_pointer(LLVMTypeRef type)
     }
   }
   return false;
+}
+
+void gengc_native_store(compile_t* c, LLVMTypeRef type, LLVMValueRef dest)
+{
+  if(gengc_contains_pointer(type))
+    gencall_runtime(c, PONY_GC_NATIVE_STORE_NAME, &dest, 1, "");
 }
 
 bool gengc_noncapturing_ffi(compile_t* c, const char* name)

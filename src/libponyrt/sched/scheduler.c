@@ -2120,6 +2120,10 @@ void ponyint_unregister_thread()
   ponyint_pool_thread_cleanup();
 }
 
+// This body must keep a use of `address` as an integer. After inlining, that
+// use is what stops HeapToStack (default case of canStackAlloc in
+// libponylto/heap_to_stack.cc) from moving an object with a checked store to
+// the stack, where the store would set gc_native_alias.
 PONY_API void ponyint_gc_native_store(void* address)
 {
   if(this_scheduler == NULL)
@@ -2128,8 +2132,25 @@ PONY_API void ponyint_gc_native_store(void* address)
   if(actor == NULL || actor->gc_native_alias)
     return;
 
-  if(ponyint_pagemap_get_chunk(address) == NULL)
-    actor->gc_native_alias = true;
+  // The page map lookup comes first because most destinations are in a heap
+  // chunk. The order is a measured choice.
+  if(ponyint_pagemap_get_chunk(address) != NULL)
+    return;
+
+  // Nothing can be stored at a null address.
+  if(address == NULL)
+    return;
+
+  // An actor's own memory is not in a heap chunk. The actor's trace function
+  // traces every field of the actor, including a struct that is an embed field
+  // or is embedded inside one, and the actor can't drop that memory. So the
+  // collector traces what a struct field store writes there. A Pointer into
+  // an actor's memory can only come from foreign code, and what a store
+  // through such a pointer keeps alive is that code's responsibility.
+  if(ponyint_actor_contains(actor, address))
+    return;
+
+  actor->gc_native_alias = true;
 }
 
 PONY_API void ponyint_gc_native_alias(void)

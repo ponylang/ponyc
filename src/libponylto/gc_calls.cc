@@ -1,4 +1,5 @@
 #include "gc_calls.h"
+#include "../common/runtime_names.h"
 #include "../common/lto_attributes.h"
 #include "../common/lto_metadata.h"
 
@@ -48,14 +49,7 @@ bool isGcPoll(const Function* callee)
 bool isAllocationFunction(const Function* callee)
 {
   static const char* const names[] = {
-    "pony_alloc",
-    "pony_alloc_small",
-    "pony_alloc_large",
-    "pony_alloc_small_shared_start",
-    "pony_alloc_large_shared_start",
-    "pony_alloc_final",
-    "pony_alloc_small_final",
-    "pony_alloc_large_final",
+    PONY_HEAP_ALLOC_NAMES,
     "pony_realloc",
     "pony_alloc_msg",
     "pony_create",

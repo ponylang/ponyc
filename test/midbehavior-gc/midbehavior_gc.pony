@@ -28,14 +28,20 @@ poll collects once the actor's heap grows past its next collection threshold.
 For a `struct` with a field that refers to an object: that an actor still
 collects during a behavior after it stores an object in that field. The
 `struct` is in the actor's own heap, or is an `embed` field of a class in that
-heap, or is in `Main`'s heap and held as an `iso` or as a `val`, or is used
-only inside a method that has returned. In every case but the last, the
-collection also keeps the stored object. When the `struct` is in a foreign
-function's memory, or is an `embed` field of the actor, the store stops
-collection during behaviors. A store into a `struct` in a foreign function's
-memory also does so after a store into a `struct` in the actor's heap. An actor
-that holds a `struct` in a foreign function's memory without storing into it
-still collects.
+heap, or is an `embed` field of the actor, or is inside an `embed` class or an
+`embed` struct of the actor, or is in `Main`'s heap and held as an `iso` or as
+a `val`. In each of these cases, the collection also keeps the stored object.
+The `struct` can also be used only inside a method that has returned. That
+method stores straight into a new `struct`, or into one of two, or into one
+that a loop replaces, or it passes the `struct` to the method that stores. When
+the `struct` is in a foreign function's memory, the store stops collection
+during behaviors. A store into a `struct` in a foreign function's memory also
+does so after a store into a `struct` in the actor's heap. An actor that holds
+a `struct` in a foreign function's memory without storing into it still
+collects.
+
+For an array: that an actor still collects during a behavior after it clones
+an empty array of objects.
 
 Also checks objects with finalizers, objects sent to or received from other
 actors, and the children of a shared `val` that a message also carries as a

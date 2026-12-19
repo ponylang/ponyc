@@ -33,17 +33,81 @@ actor \nodoc\ _OwnHeapStruct
 actor \nodoc\ _ActorEmbedStruct
   embed _scratch: _Scratch = _Scratch
   embed _slot: _Slot = _Slot
+  let _leaves: Array[_Leaf] = Array[_Leaf]
 
   new create() => _run()
 
-  // The slot is inside this actor's own memory, which is not in a heap chunk,
-  // so a store into it stops collection during behaviors. The slot's
-  // constructor already makes one. `_OwnHeapStruct` has the same field without
-  // `embed`, and it collects.
+  // The slot is inside this actor's own memory, which is not in a heap chunk.
+  // The actor's trace function traces the slot, so a store into it doesn't
+  // stop collection during behaviors.
   be _run() =>
     _slot.leaf = recover val _Leaf(0x7095) end
     let reused = _scratch.reuses_storage()
-    if reused then @pony_exitcode(80) end
+    if not reused then @pony_exitcode(80) end
+    // Only the slot refers to the leaf. If the collection freed the leaf, one
+    // of these leaves gets its storage.
+    let stored = digestof _slot.leaf
+    var i: USize = 0
+    while i < 4096 do
+      let leaf = _Leaf(0)
+      if (digestof leaf) == stored then @pony_exitcode(85) end
+      _leaves.push(leaf)
+      i = i + 1
+    end
+    if _slot.leaf.value != 0x7095 then @pony_exitcode(86) end
+
+actor \nodoc\ _ActorEmbedClassStruct
+  embed _scratch: _Scratch = _Scratch
+  embed _holder: _SlotHolder = _SlotHolder
+  let _leaves: Array[_Leaf] = Array[_Leaf]
+
+  new create() => _run()
+
+  // The slot is inside a class that is inside this actor's own memory.
+  be _run() =>
+    _holder.slot.leaf = recover val _Leaf(0x8031) end
+    let reused = _scratch.reuses_storage()
+    if not reused then @pony_exitcode(87) end
+    // Only the slot refers to the leaf. If the collection freed the leaf, one
+    // of these leaves gets its storage.
+    let stored = digestof _holder.slot.leaf
+    var i: USize = 0
+    while i < 4096 do
+      let leaf = _Leaf(0)
+      if (digestof leaf) == stored then @pony_exitcode(88) end
+      _leaves.push(leaf)
+      i = i + 1
+    end
+    if _holder.slot.leaf.value != 0x8031 then @pony_exitcode(89) end
+
+struct \nodoc\ _SlotOuter
+  // Puts the slot at an offset inside the outer struct.
+  var pad: U64 = 0
+  embed slot: _Slot = _Slot
+
+actor \nodoc\ _ActorEmbedStructStruct
+  embed _scratch: _Scratch = _Scratch
+  embed _outer: _SlotOuter = _SlotOuter
+  let _leaves: Array[_Leaf] = Array[_Leaf]
+
+  new create() => _run()
+
+  // The slot is inside a struct that is inside this actor's own memory.
+  be _run() =>
+    _outer.slot.leaf = recover val _Leaf(0x8032) end
+    let reused = _scratch.reuses_storage()
+    if not reused then @pony_exitcode(90) end
+    // Only the slot refers to the leaf. If the collection freed the leaf, one
+    // of these leaves gets its storage.
+    let stored = digestof _outer.slot.leaf
+    var i: USize = 0
+    while i < 4096 do
+      let leaf = _Leaf(0)
+      if (digestof leaf) == stored then @pony_exitcode(91) end
+      _leaves.push(leaf)
+      i = i + 1
+    end
+    if _outer.slot.leaf.value != 0x8032 then @pony_exitcode(92) end
 
 class \nodoc\ _SlotHolder
   embed slot: _Slot = _Slot
@@ -180,9 +244,82 @@ actor \nodoc\ _LocalStruct
     // the load, not what the collection keeps.
     if value != 0x7094 then @pony_exitcode(78) end
 
-  // The slot doesn't outlive this call. If an optimized build put the slot on
-  // the stack, the store would stop collection during behaviors.
+  // The slot doesn't outlive this call, and the store goes straight into the
+  // new slot. An optimized build needs no check for that store and can put
+  // the slot on the stack.
   fun \noinline\ _build(value: U64): U64 =>
     let slot = _Slot
     slot.leaf = recover val _Leaf(value) end
     slot.leaf.value
+
+// In `_LocalStructChoice`, `_LocalStructLoop` and `_LocalStructCallee`, a
+// method makes slots that don't outlive the call, and stores into one through
+// a path on which an optimized build can't prove that the destination is a new
+// slot. The store keeps its check. A slot on the stack is outside the Pony
+// heap, so if a slot with a checked store were on the stack, the store would
+// stop collection during behaviors.
+actor \nodoc\ _LocalStructChoice
+  embed _scratch: _Scratch = _Scratch
+  var _n: U64 = 3
+
+  new create() => _run()
+
+  be _run() =>
+    let value = _build(0x8033, _n > 2)
+    let reused = _scratch.reuses_storage()
+    if not reused then @pony_exitcode(93) end
+    if value != 0x8033 then @pony_exitcode(94) end
+
+  // The store goes into one of two slots.
+  fun \noinline\ _build(value: U64, first: Bool): U64 =>
+    let a: _Slot ref = _Slot
+    let b: _Slot ref = _Slot
+    let slot = if first then a else b end
+    slot.leaf = recover val _Leaf(value) end
+    slot.leaf.value
+
+actor \nodoc\ _LocalStructLoop
+  embed _scratch: _Scratch = _Scratch
+  var _n: U64 = 3
+
+  new create() => _run()
+
+  be _run() =>
+    let value = _build(0x8034, _n)
+    let reused = _scratch.reuses_storage()
+    if not reused then @pony_exitcode(95) end
+    if value != 0x8034 then @pony_exitcode(96) end
+
+  // The loop replaces the slot that the stores go into.
+  fun \noinline\ _build(value: U64, n: U64): U64 =>
+    var slot: _Slot ref = _Slot
+    var i: U64 = 0
+    while i < n do
+      slot.leaf = recover val _Leaf(value + i) end
+      if (i and 1) == 0 then slot = _Slot end
+      i = i + 1
+    end
+    slot.leaf = recover val _Leaf(value) end
+    slot.leaf.value
+
+actor \nodoc\ _LocalStructCallee
+  embed _scratch: _Scratch = _Scratch
+
+  new create() => _run()
+
+  be _run() =>
+    let value = _build(0x8035)
+    let reused = _scratch.reuses_storage()
+    if not reused then @pony_exitcode(97) end
+    if value != 0x8035 then @pony_exitcode(98) end
+
+  fun \noinline\ _build(value: U64): U64 =>
+    let slot: _Slot ref = _Slot
+    _set(slot, value)
+    slot.leaf.value
+
+  // The store is in a method that gets the slot as an argument, and it keeps
+  // its check. The slot stays on the heap because the call to this method can
+  // capture the slot.
+  fun \noinline\ _set(slot: _Slot, value: U64) =>
+    slot.leaf = recover val _Leaf(value) end

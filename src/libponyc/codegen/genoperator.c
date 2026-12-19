@@ -669,16 +669,13 @@ static LLVMValueRef assign_field(compile_t* c, LLVMValueRef l_value,
   if(r_value == NULL)
     return NULL;
 
-  if(native_storage && !LLVMIsNull(r_value) &&
-    gengc_contains_pointer(c_t->mem_type))
-  {
-    // A struct can be in memory that is not in a Pony heap chunk, such as a
-    // foreign function's memory. That function can use the struct after the
-    // actor drops its reference, and the collector can't see that use, so a
-    // store there stops collection during behaviors. An actor's own memory is
-    // not in a heap chunk either.
-    gencall_runtime(c, "ponyint_gc_native_store", &l_value, 1, "");
-  }
+  // A struct can be in memory that Pony did not allocate, such as a foreign
+  // function's memory. That function can use the struct after the actor drops
+  // its reference, and the collector can't see that use, so a store there
+  // stops collection during behaviors. A null needs no check: it refers to
+  // nothing that the collector could free.
+  if(native_storage && !LLVMIsNull(r_value))
+    gengc_native_store(c, c_t->mem_type, l_value);
 
   LLVMValueRef store = LLVMBuildStore(c->builder, r_value, l_value);
 

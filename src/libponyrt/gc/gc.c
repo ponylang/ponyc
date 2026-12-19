@@ -766,8 +766,7 @@ static pony_actor_t* embedded_field_owner(pony_ctx_t* ctx, void* p,
 
   pony_actor_t* current = ctx->current;
 
-  if((current != NULL) &&
-    (((uintptr_t)p - (uintptr_t)current) < current->type->size))
+  if((current != NULL) && ponyint_actor_contains(current, p))
     return current;
 
   return ponyint_actor_in_pool(p);

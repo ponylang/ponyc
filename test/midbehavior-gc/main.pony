@@ -47,6 +47,8 @@ actor \nodoc\ Main
     | "allocating-loop" => _AllocatingLoop
     | "struct-own-heap" => _OwnHeapStruct
     | "struct-actor-embed" => _ActorEmbedStruct
+    | "struct-actor-embed-class" => _ActorEmbedClassStruct
+    | "struct-actor-embed-struct" => _ActorEmbedStructStruct
     | "struct-class-embed" => _ClassEmbedStruct
     | "struct-native" => _native_struct(true)
     | "struct-native-control" => _native_struct(false)
@@ -55,6 +57,10 @@ actor \nodoc\ Main
     | "struct-other-heap-val" =>
       _OtherHeapValStruct.freeze(recover iso _Slot end)
     | "struct-local" => _LocalStruct
+    | "struct-local-choice" => _LocalStructChoice
+    | "struct-local-loop" => _LocalStructLoop
+    | "struct-local-callee" => _LocalStructCallee
+    | "array-empty-clone" => _EmptyArrayClone
     | "" | "check-finalizers" => _churn(43, true)
     else
       // An unknown mode fails instead of passing by running the default churn.

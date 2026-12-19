@@ -125,6 +125,16 @@ typedef struct pony_actor_t
   // reference the final member, its offset, and size
 } pony_actor_t;
 
+// Whether p is an address inside the actor's own memory, whose size the
+// actor's type gives. This must not be the only use of the address in
+// ponyint_gc_native_store (see the comment on that function in
+// sched/scheduler.c).
+static inline bool ponyint_actor_contains(pony_actor_t* actor, const void* p)
+{
+  // An address below the actor wraps to a large value.
+  return ((uintptr_t)p - (uintptr_t)actor) < actor->type->size;
+}
+
 /** Padding for actor types.
  *
  * Size of pony_actor_t minus the padding at the end and the pony_type_t* at the beginning.

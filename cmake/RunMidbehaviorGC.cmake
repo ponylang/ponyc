@@ -227,16 +227,32 @@ foreach(mode debug release)
         COMMAND_ERROR_IS_FATAL ANY)
     check_behavior_sweeps("${trace}" _OwnHeapStruct _run TRUE)
     file(REMOVE "${trace}")
-    # A store into a struct that is an embed field of an actor stops collection
-    # during behaviors, and the struct's constructor already makes one. The
-    # struct-own-heap mode has the same field without embed, and it collects.
+    # A struct that is an embed field of an actor, or is inside an embed class
+    # or an embed struct of the actor, is in the actor's own memory. A store
+    # into it doesn't stop collection during behaviors.
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
             struct-actor-embed --ponymaxthreads=1 --ponynoscale
             --ponytracingcategories=actor_behavior,actor_gc
         WORKING_DIRECTORY "${dir}"
         COMMAND_ERROR_IS_FATAL ANY)
-    check_behavior_sweeps("${trace}" _ActorEmbedStruct _run FALSE)
+    check_behavior_sweeps("${trace}" _ActorEmbedStruct _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-actor-embed-class --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _ActorEmbedClassStruct _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-actor-embed-struct --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _ActorEmbedStructStruct _run TRUE)
     file(REMOVE "${trace}")
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
@@ -297,5 +313,42 @@ foreach(mode debug release)
         WORKING_DIRECTORY "${dir}"
         COMMAND_ERROR_IS_FATAL ANY)
     check_behavior_sweeps("${trace}" _LocalStruct _run TRUE)
+    file(REMOVE "${trace}")
+    # In struct-local-choice, struct-local-loop and struct-local-callee, a
+    # store into a struct that doesn't outlive a method keeps its check. If an
+    # optimized build put that struct on the stack, the store would stop
+    # collection during behaviors.
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-local-choice --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _LocalStructChoice _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-local-loop --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _LocalStructLoop _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-local-callee --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _LocalStructCallee _run TRUE)
+    file(REMOVE "${trace}")
+    # Cloning an empty array copies zero elements to a null pointer.
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            array-empty-clone --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _EmptyArrayClone _run TRUE)
     file(REMOVE "${trace}")
 endforeach()

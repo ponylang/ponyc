@@ -10,6 +10,7 @@
 #include "genopt.h"
 #include "../ast/printbuf.h"
 #include "../../common/lto_metadata.h"
+#include "../../common/runtime_names.h"
 #include "gentype.h"
 #include "../pass/scope.h"
 #include "../pass/timing.h"
@@ -462,13 +463,17 @@ static void init_runtime_decls(compile_t* c)
   LLVMAddFunction(c->module, "ponyint_gc_final_ready", type);
   LLVMAddFunction(c->module, "ponyint_gc_final_cancel", type);
   type = LLVMFunctionType(c->void_type, params, 1, false);
-  // Don't mark this parameter captures(none). When a link doesn't merge the
-  // runtime bitcode, HeapToStack (libponylto/heap_to_stack.cc) sees only this
-  // declaration, and it leaves an allocation on the heap when a call can
-  // capture its address. A struct on the stack is outside the Pony heap, so a
-  // reference store into its field would turn off collection during behaviors
-  // for the actor.
-  LLVMAddFunction(c->module, "ponyint_gc_native_store", type);
+  // Don't mark this parameter captures(none), and don't give this function a
+  // memory attribute. A struct on the stack is outside the Pony heap, so this
+  // call for a store into its field would turn off collection during
+  // behaviors for the actor. HeapToStack (libponylto/heap_to_stack.cc)
+  // matches this call by the function's name and keeps the object on the heap
+  // when the call is in the function that allocates the object. When the call
+  // is in a function that gets the object as an argument, HeapToStack reads
+  // the capture attribute that LLVM infers for that function's parameter.
+  // When a link doesn't merge the runtime bitcode, LLVM infers it from this
+  // declaration.
+  LLVMAddFunction(c->module, PONY_GC_NATIVE_STORE_NAME, type);
   type = LLVMFunctionType(c->void_type, NULL, 0, false);
   LLVMAddFunction(c->module, "ponyint_gc_native_alias", type);
 

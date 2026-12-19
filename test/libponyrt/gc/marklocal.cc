@@ -86,6 +86,15 @@ void trace_cycle_node(pony_ctx_t* ctx, void* p)
     pony_traceknown(ctx, node->next, &cycle_type, PONY_TRACE_MUTABLE);
 }
 
+void dispatch_nothing(pony_ctx_t*, pony_actor_t*, pony_msg_t*)
+{
+}
+
+// An actor type with an embedded field. It is not in the descriptor section.
+_pony_type_t other_actor_type = test_type(
+  (uint32_t)(sizeof(pony_actor_t) + 64), nullptr, dispatch_nothing,
+  PONY_EMBED_ACTOR_LOOKUP);
+
 class LocalGc : public testing::Test
 {
 protected:
@@ -1281,6 +1290,70 @@ TEST_F(LocalGc, NativeStoreRecognisesManagedDestinations)
 
   Node external{};
   ponyint_gc_native_store(&external.child);
+  EXPECT_TRUE(actor.gc_native_alias);
+}
+
+// An actor's trace function traces the actor's own fields, so a store to an
+// address inside the running actor leaves the flag clear. The actor's type
+// gives the size of the actor's memory, which is larger than pony_actor_t when
+// the actor has fields. The address just before the actor, the address just
+// after it, and a field of another actor are outside it.
+TEST_F(LocalGc, NativeStoreRecognisesTheRunningActor)
+{
+  const size_t fields = 64;
+  actor_type.size = sizeof(pony_actor_t) + fields;
+  uintptr_t start = reinterpret_cast<uintptr_t>(&actor);
+  auto store = [](uintptr_t address)
+  {
+    ponyint_gc_native_store(reinterpret_cast<void*>(address));
+  };
+
+  store(start);
+  EXPECT_FALSE(actor.gc_native_alias);
+  store(start + sizeof(pony_actor_t) + (fields - 1));
+  EXPECT_FALSE(actor.gc_native_alias);
+
+  store(start + sizeof(pony_actor_t) + fields);
+  EXPECT_TRUE(actor.gc_native_alias);
+
+  actor.gc_native_alias = false;
+  store(start - 1);
+  EXPECT_TRUE(actor.gc_native_alias);
+
+  actor.gc_native_alias = false;
+  Node external{};
+  ponyint_gc_native_store(&external.child);
+  EXPECT_TRUE(actor.gc_native_alias);
+
+  // The other actor is one that pony_create made. Its type has
+  // PONY_EMBED_ACTOR_LOOKUP and is outside the descriptor section, so the page
+  // map records the actor for its memory.
+  actor.gc_native_alias = false;
+  ctx->current = nullptr;
+  pony_actor_t* other = pony_create(ctx, &other_actor_type, true);
+  ctx->current = &actor;
+  pony_actor_t* recorded = nullptr;
+  uintptr_t other_field =
+    reinterpret_cast<uintptr_t>(other) + sizeof(pony_actor_t) + 8;
+  EXPECT_EQ(nullptr,
+    ponyint_pagemap_get(reinterpret_cast<void*>(other_field), &recorded));
+  EXPECT_EQ(other, recorded);
+  store(other_field);
+  EXPECT_TRUE(actor.gc_native_alias);
+  ctx->current = nullptr;
+  ponyint_destroy(other);
+  ctx->current = &actor;
+}
+
+// Nothing can be stored at a null address, so it leaves the flag clear. Any
+// other address outside the Pony heap sets it.
+TEST_F(LocalGc, NativeStoreIgnoresNull)
+{
+  actor_type.size = sizeof(pony_actor_t);
+  ponyint_gc_native_store(nullptr);
+  EXPECT_FALSE(actor.gc_native_alias);
+
+  ponyint_gc_native_store(reinterpret_cast<void*>(uintptr_t(8)));
   EXPECT_TRUE(actor.gc_native_alias);
 }
 
